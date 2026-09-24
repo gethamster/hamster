@@ -158,6 +158,14 @@ def main() -> None:
         "release-request": release_request,
         "preview-record": preview_record,
         "acceptance-payload": acceptance,
+        "run-main-head-request": {"task": BASE["run_id"]},
+        "run-main-head-response": {
+            "run_id": BASE["run_id"],
+            "project_id": BASE["project_id"],
+            "branch_ref": "refs/heads/main",
+            "commit_sha": "c" * 40,
+            "expected_main_head": "c" * 40,
+        },
     }
     for name, message in examples.items():
         checker = validator(name)
@@ -186,7 +194,7 @@ def main() -> None:
     rejected(validator("run"), bad_run)
     vector = hmac.new(b"B" * 32, b'horde-run-checkpoint-v1\0{"run_id":"run-1"}', hashlib.sha256).hexdigest()
     assert vector == "e15cecc20555668b8f23e261159e379e8a9c34b144e425826e528a1a77eda5c5"
-    print("10 schemas, representative messages, and checkpoint signature vector validated")
+    print("12 schemas, representative messages, and checkpoint signature vector validated")
 
 
 if __name__ == "__main__":

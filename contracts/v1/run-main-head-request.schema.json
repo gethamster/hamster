@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gethamster.com/contracts/v1/run-main-head-request.schema.json",
+  "title": "Project-scoped Horde run_main_head request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["task"],
+  "properties": {
+    "task": {"type": "string", "minLength": 1, "maxLength": 128}
+  }
+}

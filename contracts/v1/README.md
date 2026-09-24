@@ -10,6 +10,8 @@ Run `uv run --with jsonschema python contracts/check.py` from the system reposit
 
 Only the service that owns a fact can emit it. Horde owns Run heads and validated checkpoints. Adam owns human feedback. The trusted builder owns the commit-to-image attestation and preview identity. Releases owns promotion and deployment records. Signals owns telemetry findings. A release must verify validation and build attestations before advancing `main`; these schemas alone do not authorize a release.
 
+Before acceptance, Adam calls Horde's project-scoped `run_main_head` operation with `{"task":"<run_id>"}`. Horde reads the live source remote's configured base branch and returns its full ref and SHA as `expected_main_head`. Adam must not reuse the Run's original base SHA, which can become stale while the Run is open.
+
 Horde signs the exact UTF-8 JSON bytes of a checkpoint payload with a dedicated 32-byte key: `HMAC-SHA256(key, "horde-run-checkpoint-v1\\0" || payload_bytes)`. The attestation transports those bytes as base64 and the signature as lowercase hex. Releases verifies the signature before parsing the payload and does not reserialize it for verification. Test vector: key `0x42` repeated 32 times, payload bytes `{"run_id":"run-1"}`, signature `e15cecc20555668b8f23e261159e379e8a9c34b144e425826e528a1a77eda5c5`. The vector only tests the signing algorithm; a real checkpoint must satisfy the full payload schema.
 
 Adam separately signs an accepted preview and checkpoint with `HMAC-SHA256(key, "adam-run-acceptance-v1\\0" || payload_bytes)`. Releases compares all signed identities and the preview's stored digest before changing Git. Keep the Horde and Adam keys separate, and do not give Releases a route that signs either proof.

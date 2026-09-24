@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gethamster.com/contracts/v1/run-main-head-response.schema.json",
+  "title": "Live source main head for a project-scoped Run",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "project_id", "branch_ref", "commit_sha", "expected_main_head"],
+  "properties": {
+    "run_id": {"type": "string", "minLength": 1},
+    "project_id": {"type": "string", "minLength": 1},
+    "branch_ref": {"type": "string", "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]*$"},
+    "commit_sha": {"$ref": "#/$defs/git_sha"},
+    "expected_main_head": {"$ref": "#/$defs/git_sha"}
+  },
+  "$defs": {
+    "git_sha": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"}
+  }
+}
