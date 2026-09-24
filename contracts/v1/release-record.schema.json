@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gethamster.com/contracts/v1/release-record.schema.json",
+  "title": "Releases promotion record v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "idempotency_key", "tenant_id", "project_id", "thread_id", "brief_id", "run_id", "branch_ref", "validation_id", "preview_id", "actor_id", "state", "commit_sha", "artifact_digest", "reason", "updated_at"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "idempotency_key": {"type": "string", "minLength": 1},
+    "tenant_id": {"type": "string", "minLength": 1},
+    "project_id": {"type": "string", "minLength": 1},
+    "thread_id": {"type": "string", "minLength": 1},
+    "brief_id": {"type": "string", "minLength": 1},
+    "run_id": {"type": "string", "minLength": 1},
+    "branch_ref": {"type": "string", "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]*$"},
+    "validation_id": {"type": "string", "minLength": 1},
+    "preview_id": {"type": "string", "minLength": 1},
+    "actor_id": {"type": "string", "minLength": 1},
+    "state": {"enum": ["pending", "git_promoted", "deployed", "succeeded", "held", "retryable_failure"]},
+    "commit_sha": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"},
+    "artifact_digest": {"type": "string", "pattern": "^[^@ ]+@sha256:[0-9a-f]{64}$"},
+    "reason": {"type": ["string", "null"]},
+    "updated_at": {"type": "string", "format": "date-time"}
+  }
+}

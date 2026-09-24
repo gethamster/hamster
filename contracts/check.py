@@ -147,6 +147,24 @@ def main() -> None:
         "reason": None,
         "updated_at": "2026-09-24T19:01:00Z",
     }
+    release_record = {
+        "schema_version": 1,
+        "idempotency_key": release_request["idempotency_key"],
+        "tenant_id": BASE["tenant_id"],
+        "project_id": BASE["project_id"],
+        "thread_id": BASE["thread_id"],
+        "brief_id": BASE["brief_id"],
+        "run_id": BASE["run_id"],
+        "branch_ref": run["branch_ref"],
+        "validation_id": checkpoint["validation_id"],
+        "preview_id": preview_record["preview_id"],
+        "actor_id": acceptance["actor_id"],
+        "state": "succeeded",
+        "commit_sha": SHA,
+        "artifact_digest": DIGEST,
+        "reason": None,
+        "updated_at": "2026-09-24T19:03:00Z",
+    }
     examples = {
         "run": run,
         "feedback": feedback,
@@ -157,6 +175,7 @@ def main() -> None:
         "preview-request": preview_request,
         "release-request": release_request,
         "preview-record": preview_record,
+        "release-record": release_record,
         "acceptance-payload": acceptance,
         "run-main-head-request": {"task": BASE["run_id"]},
         "run-main-head-response": {
@@ -194,7 +213,7 @@ def main() -> None:
     rejected(validator("run"), bad_run)
     vector = hmac.new(b"B" * 32, b'horde-run-checkpoint-v1\0{"run_id":"run-1"}', hashlib.sha256).hexdigest()
     assert vector == "e15cecc20555668b8f23e261159e379e8a9c34b144e425826e528a1a77eda5c5"
-    print("12 schemas, representative messages, and checkpoint signature vector validated")
+    print("13 schemas, representative messages, and checkpoint signature vector validated")
 
 
 if __name__ == "__main__":
