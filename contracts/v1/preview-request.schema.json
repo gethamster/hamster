@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gethamster.com/contracts/v1/preview-request.schema.json",
+  "title": "Releases preview request v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["checkpoint_payload_b64", "checkpoint_signature_hex"],
+  "properties": {
+    "checkpoint_payload_b64": {"type": "string", "minLength": 4, "contentEncoding": "base64"},
+    "checkpoint_signature_hex": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  }
+}

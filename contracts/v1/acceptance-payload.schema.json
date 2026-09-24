@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gethamster.com/contracts/v1/acceptance-payload.schema.json",
+  "title": "Adam accepted Run checkpoint v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["tenant_id", "project_id", "thread_id", "brief_id", "run_id", "branch_ref", "commit_sha", "validation_id", "preview_id", "artifact_digest", "decision", "actor_id", "accepted_at"],
+  "properties": {
+    "tenant_id": {"type": "string", "minLength": 1},
+    "project_id": {"type": "string", "minLength": 1},
+    "thread_id": {"type": "string", "minLength": 1},
+    "brief_id": {"type": "string", "minLength": 1},
+    "run_id": {"type": "string", "minLength": 1},
+    "branch_ref": {"type": "string", "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]*$"},
+    "commit_sha": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"},
+    "validation_id": {"type": "string", "minLength": 1},
+    "preview_id": {"type": "string", "minLength": 1},
+    "artifact_digest": {"type": "string", "pattern": "^[^@ ]+@sha256:[0-9a-f]{64}$"},
+    "decision": {"const": "accept"},
+    "actor_id": {"type": "string", "minLength": 1},
+    "accepted_at": {"type": "string", "format": "date-time"}
+  }
+}

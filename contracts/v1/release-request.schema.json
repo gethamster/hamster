@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gethamster.com/contracts/v1/release-request.schema.json",
+  "title": "Releases promotion request v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["idempotency_key", "expected_main_head", "checkpoint_payload_b64", "checkpoint_signature_hex", "preview_id", "artifact_digest", "acceptance_payload_b64", "acceptance_signature_hex"],
+  "properties": {
+    "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 256},
+    "expected_main_head": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"},
+    "checkpoint_payload_b64": {"type": "string", "minLength": 4, "contentEncoding": "base64"},
+    "checkpoint_signature_hex": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "preview_id": {"type": "string", "minLength": 1},
+    "artifact_digest": {"type": "string", "pattern": "^[^@ ]+@sha256:[0-9a-f]{64}$"},
+    "acceptance_payload_b64": {"type": "string", "minLength": 4, "contentEncoding": "base64"},
+    "acceptance_signature_hex": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  }
+}

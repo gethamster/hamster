@@ -1,6 +1,9 @@
 """Validate the versioned JSON Schemas and representative contract messages."""
 
 import copy
+import base64
+import hashlib
+import hmac
 import json
 from pathlib import Path
 
@@ -77,26 +80,113 @@ def main() -> None:
         "idempotency_key": "checkpoint-1",
         "payload": {"commit_sha": SHA},
     }
-    examples = {"run": run, "feedback": feedback, "preview": preview, "event": event}
+    checkpoint = {
+        "tenant_id": BASE["tenant_id"],
+        "project_id": BASE["project_id"],
+        "thread_id": BASE["thread_id"],
+        "brief_id": BASE["brief_id"],
+        "run_id": BASE["run_id"],
+        "branch_ref": run["branch_ref"],
+        "commit_sha": SHA,
+        "validation_id": "validation-1",
+        "passed_checks": [["cargo", "test", "--locked"]],
+    }
+    checkpoint_bytes = json.dumps(checkpoint, separators=(",", ":")).encode()
+    signature = hmac.new(b"B" * 32, b"horde-run-checkpoint-v1\0" + checkpoint_bytes, hashlib.sha256).hexdigest()
+    attestation = {
+        "algorithm": "hmac-sha256",
+        "payload_b64": base64.b64encode(checkpoint_bytes).decode(),
+        "signature_hex": signature,
+    }
+    preview_request = {
+        "checkpoint_payload_b64": attestation["payload_b64"],
+        "checkpoint_signature_hex": signature,
+    }
+    release_request = {
+        **preview_request,
+        "idempotency_key": "release-1",
+        "expected_main_head": "c" * 40,
+        "preview_id": "preview-1",
+        "artifact_digest": DIGEST,
+    }
+    acceptance = {
+        "tenant_id": BASE["tenant_id"],
+        "project_id": BASE["project_id"],
+        "thread_id": BASE["thread_id"],
+        "brief_id": BASE["brief_id"],
+        "run_id": BASE["run_id"],
+        "branch_ref": run["branch_ref"],
+        "commit_sha": SHA,
+        "validation_id": "validation-1",
+        "preview_id": "preview-1",
+        "artifact_digest": DIGEST,
+        "decision": "accept",
+        "actor_id": "person-1",
+        "accepted_at": "2026-09-24T19:02:00Z",
+    }
+    acceptance_bytes = json.dumps(acceptance, separators=(",", ":")).encode()
+    release_request["acceptance_payload_b64"] = base64.b64encode(acceptance_bytes).decode()
+    release_request["acceptance_signature_hex"] = hmac.new(
+        b"A" * 32, b"adam-run-acceptance-v1\0" + acceptance_bytes, hashlib.sha256
+    ).hexdigest()
+    preview_record = {
+        "schema_version": 1,
+        "preview_id": "preview-1",
+        "tenant_id": BASE["tenant_id"],
+        "project_id": BASE["project_id"],
+        "thread_id": BASE["thread_id"],
+        "brief_id": BASE["brief_id"],
+        "run_id": BASE["run_id"],
+        "branch_ref": run["branch_ref"],
+        "commit_sha": SHA,
+        "validation_id": "validation-1",
+        "artifact_digest": DIGEST,
+        "build_id": "build-1",
+        "url": "https://run-1.example.com",
+        "state": "ready",
+        "reason": None,
+        "updated_at": "2026-09-24T19:01:00Z",
+    }
+    examples = {
+        "run": run,
+        "feedback": feedback,
+        "preview": preview,
+        "event": event,
+        "checkpoint-payload": checkpoint,
+        "checkpoint-attestation": attestation,
+        "preview-request": preview_request,
+        "release-request": release_request,
+        "preview-record": preview_record,
+        "acceptance-payload": acceptance,
+    }
     for name, message in examples.items():
         checker = validator(name)
         accepted(checker, message)
-        wrong_version = copy.deepcopy(message)
-        wrong_version["schema_version"] = 2
-        rejected(checker, wrong_version)
-        missing_scope = copy.deepcopy(message)
-        del missing_scope["tenant_id"]
-        rejected(checker, missing_scope)
+        missing_field = copy.deepcopy(message)
+        del missing_field[next(iter(checker.schema["required"]))]
+        rejected(checker, missing_field)
+        if "schema_version" in message:
+            wrong_version = copy.deepcopy(message)
+            wrong_version["schema_version"] = 2
+            rejected(checker, wrong_version)
     bad_feedback = copy.deepcopy(feedback)
     del bad_feedback["file_path"]
     rejected(validator("feedback"), bad_feedback)
     bad_preview = copy.deepcopy(preview)
     bad_preview["artifact_digest"] = "registry.example/app:latest"
     rejected(validator("preview"), bad_preview)
+    bad_record = copy.deepcopy(preview_record)
+    bad_record["artifact_digest"] = None
+    rejected(validator("preview-record"), bad_record)
+    bad_acceptance = copy.deepcopy(acceptance)
+    bad_acceptance["decision"] = "reject"
+    rejected(validator("acceptance-payload"), bad_acceptance)
     bad_run = copy.deepcopy(run)
     bad_run["branch_ref"] = "refs/heads/horde/evil\nname"
     rejected(validator("run"), bad_run)
-    print("4 schemas and representative messages validated")
+    vector = hmac.new(b"B" * 32, b'horde-run-checkpoint-v1\0{"run_id":"run-1"}', hashlib.sha256).hexdigest()
+    assert vector == "e15cecc20555668b8f23e261159e379e8a9c34b144e425826e528a1a77eda5c5"
+    print("10 schemas, representative messages, and checkpoint signature vector validated")
 
 
 if __name__ == "__main__":
