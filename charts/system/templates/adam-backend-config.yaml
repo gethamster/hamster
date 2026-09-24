@@ -1,0 +1,13 @@
+{{- if and .Values.global.publicAdam.enabled (hasKey .Values.components "adam") }}
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: adam-health
+  labels:
+    {{- include "system.labels" . | nindent 4 }}
+spec:
+  healthCheck:
+    type: HTTP
+    requestPath: {{ .Values.components.adam.healthPath | quote }}
+    port: {{ .Values.components.adam.port }}
+{{- end }}

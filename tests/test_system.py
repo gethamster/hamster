@@ -98,6 +98,8 @@ class ConfigurationTests(unittest.TestCase):
         self.assertIn("secretName: releases-config", manifest)
         self.assertIn("name: horde-bridge", manifest)
         self.assertIn("name: horde-bridge-ingress", manifest)
+        self.assertIn("kind: BackendConfig", manifest)
+        self.assertIn('cloud.google.com/neg: \'{"ingress": true}\'', manifest)
         self.assertNotIn("kind: LoadBalancer", manifest)
 
     def test_backup_covers_each_retained_product_volume(self):
