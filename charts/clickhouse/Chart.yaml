@@ -1,0 +1,6 @@
+apiVersion: v2
+name: hamster-clickhouse
+description: Private single-node ClickHouse for Signals observations
+type: application
+version: 0.1.0
+appVersion: 26.9.1.1629

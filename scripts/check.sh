@@ -10,6 +10,7 @@ else
   python3 -m unittest discover -s tests -v
 fi
 helm lint charts/system
+helm lint charts/clickhouse
 
 if command -v tofu >/dev/null 2>&1; then
   tofu fmt -check -recursive infra/gcp

@@ -21,10 +21,7 @@ separate environment Secret as `WALGIT__SERVER__AUTH__SESSION_SECRET` with at
 least 32 bytes. Keep both Secrets outside Git. Preflight reads their key names
 and validates these settings without printing values.
 
-The chart retains the local cache PVC, but the GCS bucket is authoritative for
-Git data. Its versioning protects against accidental object replacement; a
-restore test must still recreate WALGIT in a separate namespace from a bucket
-snapshot or copy and verify clone, branch, push, and policy behavior. The
+The chart retains the local cache PVC, but the GCS bucket holds Git data. The
 private ClusterIP Service and ingress policy admit only Adam, Horde, Releases,
 and the intended AX/Substrate runtime peers. They do not expose Git to a laptop
 or the tailnet. Add a reviewed authenticated network path for human pushes

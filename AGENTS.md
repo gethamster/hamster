@@ -15,5 +15,5 @@ context; never use the default project. If CLI auth expires, ask Andrew to run
 Run `./scripts/check.sh` before a PR. Keep public ingress limited to the full
 OIDC-protected Adam host. Keep Horde, the bridge, Releases, Signals, AX,
 ClickStack, and WALGIT private. Do not treat a green Helm rollout as a live
-tenant canary or a completed restore test. Production install remains blocked
+tenant canary. Production install remains blocked
 until the gates in `docs/readiness.md` pass.

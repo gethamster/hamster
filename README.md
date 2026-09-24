@@ -3,7 +3,7 @@
 This repository installs the Adam, Horde, Releases, and Signals control plane as
 one versioned stack. Each product remains independently built and operated in
 its own repository. `system` owns deployment composition, pinned image references,
-cross-service contracts, and whole-stack recovery checks. It does not contain
+cross-service contracts, and whole-stack readiness checks. It does not contain
 product source code or share product databases.
 
 The first target is a private GKE Standard cluster. Adam is the only component
@@ -25,19 +25,17 @@ for the exact remaining gates.
    `tofu plan -var-file=production.tfvars`, and
    `tofu apply -var-file=production.tfvars` after reviewing the plan. The module
    creates a private cluster, separate system and AX node pools, Artifact
-   Registry, and versioned snapshot/backup buckets. Never commit tfvars or state.
+   Registry, and storage buckets. Never commit tfvars or state.
 2. Install AX and Agent Substrate at the pinned revisions in
    [AX prerequisites](docs/ax.md), including the Docker-enabled gVisor runner.
    Keep their APIs private. Prove Docker build and Compose inside an actor before
    admitting Docker-dependent Runs.
 3. Configure bundled WALGIT using its [private GCS and OIDC setup](docs/walgit.md).
    The chart installs WALGIT by digest and retains its bounded cache PVC; the
-   GCS bucket holds durable Git data. Provide a separately installed private
-   ClickStack/ClickHouse Service with pinned images and a tested restore path.
-   The installer checks its ClusterIP identity, ready endpoints, and exact pod
-   image against the lock. Full ClickStack installation remains outside this
-   command because the current official chart needs separate ClickHouse and
-   MongoDB operators and additional digest-pinned images.
+   GCS bucket holds Git data. Install the private, single-replica ClickHouse
+   chart described in [observability](docs/observability.md). The installer
+   checks its ClusterIP identity, ready endpoints, and exact pod image against
+   the lock. The full ClickStack UI is not required for Signals ingestion.
 4. Copy `stack.example.json` and `images.lock.example.json` outside this Git
    checkout. Supply real component image digests, source revisions, existing
    Kubernetes Secret names, the exact non-AX system node pool, OIDC settings,
@@ -85,6 +83,8 @@ checks in [readiness](docs/readiness.md) is not a production-ready system.
   A private Horde bridge sidecar shares the Horde Unix socket and accepts only
   Adam requests with per-project tokens. The optional conversational Adam
   ingress is gated by production preflight.
+- `charts/clickhouse` installs one private ClickHouse pod for Signals, with no
+  public Service or high-availability machinery.
 - `infra/gcp` creates the shared GCP substrate; it does not install product
   workloads or read secrets.
 - `contracts` contains versioned cross-service schemas and conformance checks.
@@ -94,6 +94,5 @@ an immutable commit and artifact digest, verifies the expected `main` head,
 and promotes without depending on a GitHub event. The system installer does not
 change branch protection or bypass source policy.
 
-Retained PVCs protect service data from ordinary pod replacement. Take and
-restore-test CSI volume snapshots as described in [backups](docs/backups.md);
-the cluster and snapshot bucket alone are not a backup procedure.
+Retained PVCs preserve service data across ordinary pod replacement. This
+installation has no high-availability or storage-recovery requirement.
