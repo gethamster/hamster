@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gethamster.com/contracts/v1/feedback.schema.json",
+  "title": "Run feedback v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "tenant_id", "project_id", "thread_id", "brief_id", "run_id", "feedback_id", "target_commit_sha", "author_id", "body", "created_at"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "tenant_id": {"type": "string", "minLength": 1},
+    "project_id": {"type": "string", "minLength": 1},
+    "thread_id": {"type": "string", "minLength": 1},
+    "brief_id": {"type": "string", "minLength": 1},
+    "run_id": {"type": "string", "minLength": 1},
+    "feedback_id": {"type": "string", "minLength": 1},
+    "target_commit_sha": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"},
+    "author_id": {"type": "string", "minLength": 1},
+    "body": {"type": "string", "minLength": 1},
+    "file_path": {"type": "string", "minLength": 1},
+    "line": {"type": "integer", "minimum": 1},
+    "created_at": {"type": "string", "format": "date-time"},
+    "stale": {"type": "boolean", "description": "Computed against the Run's current head; never used to rewrite target_commit_sha."}
+  },
+  "dependentRequired": {"line": ["file_path"]}
+}

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gethamster.com/contracts/v1/preview.schema.json",
+  "title": "Run preview v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "tenant_id", "project_id", "run_id", "branch_ref", "commit_sha", "artifact_digest", "url", "state", "updated_at"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "tenant_id": {"type": "string", "minLength": 1},
+    "project_id": {"type": "string", "minLength": 1},
+    "run_id": {"type": "string", "minLength": 1},
+    "branch_ref": {"type": "string", "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]*$"},
+    "commit_sha": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"},
+    "artifact_digest": {"type": "string", "pattern": "^[^@ ]+@sha256:[0-9a-f]{64}$"},
+    "url": {"type": "string", "format": "uri", "pattern": "^https://"},
+    "state": {"enum": ["building", "deploying", "ready", "failed"]},
+    "updated_at": {"type": "string", "format": "date-time"}
+  }
+}
