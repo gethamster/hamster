@@ -18,6 +18,11 @@ variable "cluster_name" {
   default = "hamster-system"
 }
 
+variable "system_namespace" {
+  type    = string
+  default = "hamster-system"
+}
+
 variable "admin_cidr" {
   description = "Operator subnet that can reach the private Kubernetes API over VPN or private routing."
   type        = string

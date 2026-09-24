@@ -7,6 +7,10 @@ not an application-level transaction across products. AX Redis, Substrate
 PostgreSQL, GCS actor snapshots, ClickStack, and WALGIT require their own
 product runbooks and restore tests.
 
+Bundled WALGIT's PVC is a disposable bounded cache; back up and restore its
+versioned GCS object bucket instead. The system VolumeSnapshot command does
+not include that cache.
+
 On a new cluster, install the retained GKE Persistent Disk snapshot class once:
 
 ```bash

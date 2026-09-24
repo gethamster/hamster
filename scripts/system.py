@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENTS = ("adam", "adam-runs", "horde", "releases", "signals")
@@ -70,6 +71,9 @@ def validate(stack: dict, images: dict) -> dict:
     expected_context = f'gke_{cluster["gcp_project"]}_{cluster["zone"]}_{cluster["name"]}'
     require(cluster.get("kube_context") == expected_context,
             f"kube_context must equal {expected_context}")
+    pull_secret = cluster.get("image_pull_secret", "")
+    require(not pull_secret or bool(DNS.fullmatch(pull_secret)),
+            "image_pull_secret must name an existing Kubernetes Secret")
 
     public = stack.get("public_adam", {})
     require(public.get("enabled") is True, "public Adam must be explicitly enabled")
@@ -92,6 +96,9 @@ def validate(stack: dict, images: dict) -> dict:
     require(set(dependency_pins) == set(dependencies),
             "WALGIT and ClickStack/ClickHouse image pins are required")
     for name, dependency in dependencies.items():
+        mode = dependency.get("mode", "")
+        require(mode == "external" or (name == "walgit" and mode == "bundled"),
+                f"{name} has unsupported installation mode")
         require(bool(DNS.fullmatch(dependency.get("namespace", ""))) and
                 bool(DNS.fullmatch(dependency.get("service", ""))),
                 f"{name} needs a private Kubernetes Service identity")
@@ -102,12 +109,28 @@ def validate(stack: dict, images: dict) -> dict:
                 f"{name} image must be an immutable OCI digest")
         require(bool(REVISION.fullmatch(pin.get("source_revision", ""))),
                 f"{name} source revision must be a full Git SHA")
+    walgit = dependencies["walgit"]
+    if walgit["mode"] == "bundled":
+        require(walgit["namespace"] == cluster["namespace"] and walgit["service"] == "walgit"
+                and walgit["port"] == 8080,
+                "bundled WALGIT must use its private Service in the system namespace")
+        require(bool(DNS.fullmatch(walgit.get("bucket", ""))),
+                "bundled WALGIT needs a GCS bucket")
+        require(bool(re.fullmatch(r"[a-z][a-z0-9-]*@[a-z][a-z0-9-]*\.iam\.gserviceaccount\.com",
+                                  walgit.get("gcp_service_account", ""))),
+                "bundled WALGIT needs a GCP Workload Identity service account")
+        for key in ("config_secret", "env_secret"):
+            require(bool(DNS.fullmatch(walgit.get(key, ""))),
+                    f"bundled WALGIT needs an existing {key}")
+        require(isinstance(walgit.get("cache_gib"), int) and walgit["cache_gib"] >= 20,
+                "bundled WALGIT cache PVC must be at least 20 GiB")
 
     configured = stack.get("components", {})
     locked = images.get("components", {})
     require(set(configured) == set(COMPONENTS), "stack must configure the four products and Adam Runs host")
     require(set(locked) == set(COMPONENTS), "image lock must pin the four products and Adam Runs host")
     values = {"global": {"namespace": cluster["namespace"],
+                         "imagePullSecret": pull_secret,
                          "systemNodePool": cluster["system_node_pool"],
                          "axNamespace": cluster["ax_namespace"],
                          "ateNamespace": cluster["ate_namespace"],
@@ -117,7 +140,15 @@ def validate(stack: dict, images: dict) -> dict:
                                         "oidcIssuer": public["oidc_issuer"],
                                         "oidcAudience": public["oidc_audience"],
                                         "allowedEmails": allowlist}},
-              "components": {}}
+              "components": {},
+              "dependencies": {"walgit": {
+                  "mode": walgit["mode"],
+                  **({"image": dependency_pins["walgit"]["image"],
+                      "port": walgit["port"], "configSecret": walgit["config_secret"],
+                      "envSecret": walgit["env_secret"], "cacheGi": walgit["cache_gib"],
+                      "gcpServiceAccount": walgit["gcp_service_account"]}
+                     if walgit["mode"] == "bundled" else {}),
+              }}}
     for name in COMPONENTS:
         config, pin = configured[name], locked[name]
         require(bool(IMAGE.fullmatch(pin.get("image", ""))),
@@ -193,11 +224,42 @@ def check_cluster(stack: dict) -> None:
     run("gcloud", "container", "node-pools", "describe", cluster["system_node_pool"],
         f'--cluster={cluster["name"]}', f'--zone={cluster["zone"]}',
         f'--project={cluster["gcp_project"]}', "--format=value(name)", output=True)
+    walgit = stack["dependencies"]["walgit"]
+    if walgit["mode"] == "bundled":
+        run("gcloud", "storage", "buckets", "describe", f'gs://{walgit["bucket"]}',
+            f'--project={cluster["gcp_project"]}', "--format=value(name)", output=True)
+        run("gcloud", "iam", "service-accounts", "describe", walgit["gcp_service_account"],
+            f'--project={cluster["gcp_project"]}', "--format=value(email)", output=True)
+        bucket_policy = json.loads(run("gcloud", "storage", "buckets", "get-iam-policy",
+                                       f'gs://{walgit["bucket"]}',
+                                       f'--project={cluster["gcp_project"]}',
+                                       "--format=json", output=True))
+        member = f'serviceAccount:{walgit["gcp_service_account"]}'
+        roles = {binding["role"] for binding in bucket_policy.get("bindings", [])
+                 if member in binding.get("members", [])}
+        require({"roles/storage.objectAdmin", "roles/storage.bucketViewer"} <= roles,
+                "WALGIT service account needs bucket-scoped object and bucket access")
+        sa_policy = json.loads(run("gcloud", "iam", "service-accounts", "get-iam-policy",
+                                   walgit["gcp_service_account"],
+                                   f'--project={cluster["gcp_project"]}',
+                                   "--format=json", output=True))
+        workload_member = (f'serviceAccount:{cluster["gcp_project"]}.svc.id.goog'
+                           f'[{cluster["namespace"]}/walgit]')
+        require(any(binding.get("role") == "roles/iam.workloadIdentityUser" and
+                    workload_member in binding.get("members", [])
+                    for binding in sa_policy.get("bindings", [])),
+                "WALGIT Kubernetes ServiceAccount lacks Workload Identity binding")
 
 
 def check_secrets(stack: dict) -> None:
     namespace = stack["cluster"]["namespace"]
     context = stack["cluster"]["kube_context"]
+    pull_secret = stack["cluster"].get("image_pull_secret", "")
+    if pull_secret:
+        secret = json.loads(run("kubectl", "--context", context, "-n", namespace,
+                                "get", "secret", pull_secret, "-o", "json", output=True))
+        require(secret.get("type") == "kubernetes.io/dockerconfigjson",
+                "image_pull_secret must be a Docker registry pull Secret")
     envs = {}
     for name, config in stack["components"].items():
         secret_name = config["existing_secret"]
@@ -222,6 +284,43 @@ def check_secrets(stack: dict) -> None:
     require("config.json" in bridge.get("data", {}),
             "Horde bridge Secret must contain config.json")
     check_secret_contract(stack, envs, bridge)
+    walgit = stack["dependencies"]["walgit"]
+    if walgit["mode"] == "bundled":
+        config_secret = json.loads(run("kubectl", "--context", context, "-n", namespace,
+                                       "get", "secret", walgit["config_secret"],
+                                       "-o", "json", output=True))
+        require("walgit.toml" in config_secret.get("data", {}),
+                "WALGIT config Secret must contain walgit.toml")
+        config_text = base64.b64decode(config_secret["data"]["walgit.toml"]).decode("utf-8")
+        check_walgit_config(config_text, walgit)
+        env_secret = json.loads(run("kubectl", "--context", context, "-n", namespace,
+                                    "get", "secret", walgit["env_secret"],
+                                    "-o", "json", output=True))
+        secret_value = env_secret.get("data", {}).get("WALGIT__SERVER__AUTH__SESSION_SECRET", "")
+        require(len(base64.b64decode(secret_value)) >= 32,
+                "WALGIT OIDC session secret needs at least 32 bytes")
+
+
+def check_walgit_config(text: str, dependency: dict) -> None:
+    config = tomllib.loads(text)
+    server = config.get("server", {})
+    auth = server.get("auth", {})
+    store = config.get("store", {})
+    cache = config.get("cache", {})
+    require(server.get("listen") == "0.0.0.0:8080", "WALGIT must bind its private Service port")
+    require(auth.get("mode") == "oidc" and auth.get("anonymous_read") is False,
+            "WALGIT must enforce OIDC without anonymous repository access")
+    require(auth.get("issuer", "").startswith("https://") and
+            bool(auth.get("allowed_emails") or auth.get("allowed_domains")),
+            "WALGIT OIDC needs a secure issuer and invite allowlist")
+    require(store.get("backend") == "gcs" and store.get("bucket") == dependency["bucket"],
+            "WALGIT config must use its locked GCS bucket")
+    require(cache.get("dir") == "/var/lib/walgit",
+            "WALGIT cache must use its retained PVC")
+    match = re.fullmatch(r"([1-9][0-9]*)GiB", cache.get("max_bytes", ""))
+    require(cache.get("mode") == "budget" and match is not None and
+            int(match.group(1)) * 5 <= dependency["cache_gib"] * 4,
+            "WALGIT cache budget must fit within 80% of its PVC")
 
 
 def check_secret_contract(stack: dict, envs: dict, bridge: dict) -> None:
@@ -301,9 +400,11 @@ def check_ax(stack: dict) -> None:
                 f"{service_name} must remain a private ClusterIP Service")
 
 
-def check_dependencies(stack: dict, images: dict) -> None:
+def check_dependencies(stack: dict, images: dict, before_install: bool = False) -> None:
     context = stack["cluster"]["kube_context"]
     for name, dependency in stack["dependencies"].items():
+        if before_install and dependency["mode"] == "bundled":
+            continue
         namespace, service_name = dependency["namespace"], dependency["service"]
         service = json.loads(run("kubectl", "--context", context, "-n", namespace,
                                  "get", "service", service_name, "-o", "json", output=True))
@@ -342,6 +443,9 @@ def status(stack: dict, images: dict) -> None:
                                  "get", "service", name, "-o", "json", output=True))
         require(service.get("spec", {}).get("type") == "ClusterIP",
                 f"{name} must remain a private ClusterIP Service")
+    if stack["dependencies"]["walgit"]["mode"] == "bundled":
+        run("kubectl", "--context", context, "-n", namespace,
+            "rollout", "status", "statefulset/walgit", "--timeout=120s")
     bridge_service = json.loads(run("kubectl", "--context", context, "-n", namespace,
                                     "get", "service", "horde-bridge", "-o", "json", output=True))
     require(bridge_service.get("spec", {}).get("type") == "ClusterIP",
@@ -369,7 +473,7 @@ def main() -> int:
             return 0
         check_secrets(stack)
         check_ax(stack)
-        check_dependencies(stack, images)
+        check_dependencies(stack, images, before_install=True)
         if args.action == "preflight":
             print("Preflight passed; no changes made")
             return 0

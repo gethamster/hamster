@@ -32,7 +32,11 @@ def configured():
         "oidc_issuer": "https://identity.example.test", "oidc_audience": "adam",
         "allowed_emails": ["operator@example.test"],
     })
-    stack["dependencies"]["walgit"].update({"namespace": "source", "service": "walgit"})
+    stack["dependencies"]["walgit"].update({
+        "mode": "bundled", "namespace": "hamster-system", "service": "walgit",
+        "bucket": "hamster-test-walgit", "gcp_service_account": "walgit@hamster-test.iam.gserviceaccount.com",
+        "config_secret": "walgit-config", "env_secret": "walgit-env", "cache_gib": 50,
+    })
     stack["dependencies"]["clickhouse"].update({"namespace": "signals", "service": "clickhouse"})
     for name in ("walgit", "clickhouse"):
         images["dependencies"][name].update({"image": f"registry.example.test/{name}@sha256:{'d' * 64}",
@@ -93,14 +97,16 @@ class ConfigurationTests(unittest.TestCase):
             result = subprocess.run(["helm", "template", "test", str(ROOT / "charts/system"),
                                      "-f", str(path)], check=True, capture_output=True, text=True)
         manifest = result.stdout
-        self.assertEqual(manifest.count("kind: StatefulSet"), 5)
-        self.assertEqual(manifest.count("type: ClusterIP"), 6)
+        self.assertEqual(manifest.count("kind: StatefulSet"), 6)
+        self.assertEqual(manifest.count("type: ClusterIP"), 7)
         self.assertEqual(manifest.count("kind: Ingress"), 1)
         self.assertIn("name: adam-runs", manifest)
         self.assertIn("secretName: releases-config", manifest)
         self.assertIn("name: horde-bridge", manifest)
         self.assertIn("name: horde-bridge-ingress", manifest)
-        self.assertEqual(manifest.count('cloud.google.com/gke-nodepool: "system"'), 5)
+        self.assertIn("name: walgit", manifest)
+        self.assertIn("iam.gke.io/gcp-service-account:", manifest)
+        self.assertEqual(manifest.count('cloud.google.com/gke-nodepool: "system"'), 6)
         self.assertIn("kind: BackendConfig", manifest)
         self.assertIn('cloud.google.com/neg: \'{"ingress": true}\'', manifest)
         self.assertNotIn("kind: LoadBalancer", manifest)
@@ -171,6 +177,31 @@ class ConfigurationTests(unittest.TestCase):
         invalid["adam-runs"]["ADAM_RELEASES_API_TOKEN"] = "x" * 32
         with self.assertRaisesRegex(system.InvalidConfiguration, "API tokens differ"):
             system.check_secret_contract(stack, invalid, bridge)
+
+    def test_walgit_config_requires_private_oidc_gcs_and_bounded_cache(self):
+        stack, _ = configured()
+        dependency = stack["dependencies"]["walgit"]
+        config = '''
+[server]
+listen = "0.0.0.0:8080"
+[server.auth]
+mode = "oidc"
+anonymous_read = false
+issuer = "https://identity.example.test"
+allowed_emails = ["operator@example.test"]
+[store]
+backend = "gcs"
+bucket = "hamster-test-walgit"
+[cache]
+dir = "/var/lib/walgit"
+mode = "budget"
+max_bytes = "20GiB"
+'''
+        system.check_walgit_config(config, dependency)
+        with self.assertRaisesRegex(system.InvalidConfiguration, "80%"):
+            system.check_walgit_config(config.replace("20GiB", "45GiB"), dependency)
+        with self.assertRaisesRegex(system.InvalidConfiguration, "OIDC"):
+            system.check_walgit_config(config.replace('mode = "oidc"', 'mode = "none"'), dependency)
 
 
 if __name__ == "__main__":

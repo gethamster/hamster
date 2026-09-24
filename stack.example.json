@@ -6,6 +6,7 @@
     "zone": "",
     "kube_context": "",
     "namespace": "hamster-system",
+    "image_pull_secret": "",
     "system_node_pool": "",
     "ax_namespace": "ax-system",
     "ate_namespace": "ate-system",
@@ -21,8 +22,8 @@
     "allowed_emails": []
   },
   "dependencies": {
-    "walgit": {"namespace": "", "service": "", "port": 8080},
-    "clickhouse": {"namespace": "", "service": "", "port": 8123}
+    "walgit": {"mode": "bundled", "namespace": "hamster-system", "service": "walgit", "port": 8080, "bucket": "", "gcp_service_account": "", "config_secret": "", "env_secret": "", "cache_gib": 50},
+    "clickhouse": {"mode": "external", "namespace": "", "service": "", "port": 8123}
   },
   "bridge": {"port": 8090, "config_secret": ""},
   "components": {

@@ -11,9 +11,11 @@ for public use until every gate below is demonstrated on the pinned images.
   host passes its authorization tests. The installer rejects it by default.
 - Real product and AX OCI digests must be published before `images.lock.json`
   can be completed. The example lock intentionally contains no deployable image.
-- WALGIT and ClickStack/ClickHouse need separately installed private Services,
-  pinned images, persistent storage, and restore-tested backups. The present
-  installer verifies Service type and ready endpoints, not application health.
+- Bundled WALGIT needs a published image digest, OIDC config and Secrets, GCS
+  bucket, Workload Identity grants, and a restore test. ClickStack/ClickHouse
+  still needs a separately installed private Service and operators with pinned
+  images and restore-tested storage. The installer verifies its Service type,
+  ready endpoints, and pod image, not application health.
 - Horde's production HTTP/network listener and health endpoint must be defined
   for this chart. Do not fill in a guessed port. A TCP probe alone proves only
   that a socket opened.
@@ -37,6 +39,13 @@ pushes. Preview must show the exact verified commit and OCI digest. A preview
 failure must preserve the branch and feedback. Release must hold if the Run or
 `main` head changes, retry idempotently after an unknown response, and deploy the
 reviewed digest. The accepted release closes the Run.
+
+The first public preview must use a per-Run hostname routed through Adam to a
+private Cloud Run service. It needs project-scoped OIDC authorization, a Cloud
+Run identity token on the upstream request, TLS, and cookie/redirect isolation
+between Runs. Static assets, POST requests, and WebSockets must work. Adam Runs
+currently records a preview URL but does not implement this reverse proxy, so
+no preview should be presented as a working public deployment yet.
 
 Exercise two tenants sharing provider accounts, including grants, budgets,
 worker loss, uncertain reservations, and disk pressure. Confirm Signals can

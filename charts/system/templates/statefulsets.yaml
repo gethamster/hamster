@@ -21,6 +21,10 @@ spec:
         app.kubernetes.io/name: {{ $name }}
     spec:
       terminationGracePeriodSeconds: 60
+      {{- if $.Values.global.imagePullSecret }}
+      imagePullSecrets:
+        - name: {{ $.Values.global.imagePullSecret }}
+      {{- end }}
       nodeSelector:
         cloud.google.com/gke-nodepool: {{ $.Values.global.systemNodePool | quote }}
       securityContext:

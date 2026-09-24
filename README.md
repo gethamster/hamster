@@ -28,14 +28,19 @@ preflight yet**. See [readiness](docs/readiness.md) for the exact missing gates.
    [AX prerequisites](docs/ax.md), including the Docker-enabled gVisor runner.
    Keep their APIs private. Prove Docker build and Compose inside an actor before
    admitting Docker-dependent Runs.
-3. Provide private WALGIT and ClickStack/ClickHouse Services, pinned and backed
-   up under their own runbooks. The installer checks their ClusterIP identities,
-   ready endpoints, and exact pod images against the lock. It does not install
-   them yet; the single-command whole-system setup remains incomplete.
+3. Configure bundled WALGIT using its [private GCS and OIDC setup](docs/walgit.md).
+   The chart installs WALGIT by digest and retains its bounded cache PVC; the
+   GCS bucket holds durable Git data. Provide a separately installed private
+   ClickStack/ClickHouse Service with pinned images and a tested restore path.
+   The installer checks its ClusterIP identity, ready endpoints, and exact pod
+   image against the lock. Full ClickStack installation remains outside this
+   command because the current official chart needs separate ClickHouse and
+   MongoDB operators and additional digest-pinned images.
 4. Copy `stack.example.json` and `images.lock.example.json` outside this Git
    checkout. Supply real component image digests, source revisions, existing
    Kubernetes Secret names, the exact non-AX system node pool, OIDC settings,
-   and the full Adam host contract.
+   and the full Adam host contract. Set `image_pull_secret` if the pinned images
+   are in a private registry.
    No credentials go in either JSON file.
 5. Configure `gcloud` and `kubectl` for the target private cluster. Then run:
 
@@ -67,7 +72,8 @@ checks in [readiness](docs/readiness.md) is not a production-ready system.
 - `stack.example.json` documents cluster identity, existing Secret references,
   per-service ports and health paths, and the public Adam authorization gate.
 - `charts/system` contains one StatefulSet, retained PVC, and private Service
-  per product, plus a separate Adam Runs API deployment from the Adam repository.
+  per product, plus a separate Adam Runs API deployment from the Adam repository
+  and a private WALGIT StatefulSet.
   A private Horde bridge sidecar shares the Horde Unix socket and accepts only
   Adam requests with per-project tokens. The optional conversational Adam
   ingress is gated by production preflight.

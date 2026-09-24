@@ -1,5 +1,6 @@
 global:
   namespace: hamster-system
+  imagePullSecret: ""
   systemNodePool: system
   axNamespace: ax-system
   ateNamespace: ate-system
@@ -16,3 +17,6 @@ bridge:
   image: ""
   port: 8090
   configSecret: ""
+dependencies:
+  walgit:
+    mode: external

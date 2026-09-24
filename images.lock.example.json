@@ -5,7 +5,7 @@
     "adam-runs": {"image": "", "source_revision": ""},
     "horde": {"image": "", "source_revision": ""},
     "releases": {"image": "", "source_revision": ""},
-    "signals": {"image": "", "source_revision": ""}
+    "signals": {"image": "", "source_revision": "4e73608e6d470b7835757ed0843776563e5a288f"}
   },
   "ax": {
     "revision": "d8ed0fe38bceb7842d3c47817d53d16ccdfcb601",
@@ -16,7 +16,7 @@
     "worker_image": ""
   },
   "dependencies": {
-    "walgit": {"image": "", "source_revision": ""},
+    "walgit": {"image": "", "source_revision": "80e9a20b29e29aefd16a4dae6f8e274cce85cca5"},
     "clickhouse": {"image": "", "source_revision": ""}
   },
   "bridge": {

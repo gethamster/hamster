@@ -17,3 +17,11 @@ output "snapshot_bucket" {
 output "backup_bucket" {
   value = google_storage_bucket.backups.name
 }
+
+output "walgit_bucket" {
+  value = google_storage_bucket.walgit.name
+}
+
+output "walgit_service_account" {
+  value = google_service_account.walgit.email
+}

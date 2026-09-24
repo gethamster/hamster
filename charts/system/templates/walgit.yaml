@@ -1,0 +1,105 @@
+{{- if eq .Values.dependencies.walgit.mode "bundled" }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: walgit
+  annotations:
+    iam.gke.io/gcp-service-account: {{ .Values.dependencies.walgit.gcpServiceAccount | quote }}
+  labels:
+    {{- include "system.labels" . | nindent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: walgit
+  labels:
+    {{- include "system.labels" . | nindent 4 }}
+    app.kubernetes.io/name: walgit
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/part-of: hamster-system
+    app.kubernetes.io/name: walgit
+  ports:
+    - name: http
+      port: {{ .Values.dependencies.walgit.port }}
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: walgit
+  labels:
+    {{- include "system.labels" . | nindent 4 }}
+    app.kubernetes.io/name: walgit
+spec:
+  replicas: 1
+  serviceName: walgit
+  selector:
+    matchLabels:
+      app.kubernetes.io/part-of: hamster-system
+      app.kubernetes.io/name: walgit
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: hamster-system
+        app.kubernetes.io/name: walgit
+    spec:
+      serviceAccountName: walgit
+      {{- if .Values.global.imagePullSecret }}
+      imagePullSecrets:
+        - name: {{ .Values.global.imagePullSecret }}
+      {{- end }}
+      nodeSelector:
+        cloud.google.com/gke-nodepool: {{ .Values.global.systemNodePool | quote }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: walgit
+          image: {{ .Values.dependencies.walgit.image | quote }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: {{ .Values.dependencies.walgit.port }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.dependencies.walgit.envSecret }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              memory: 4Gi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/walgit
+              readOnly: true
+            - name: cache
+              mountPath: /var/lib/walgit
+      volumes:
+        - name: config
+          secret:
+            secretName: {{ .Values.dependencies.walgit.configSecret }}
+  volumeClaimTemplates:
+    - metadata:
+        name: cache
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: {{ printf "%dGi" (int .Values.dependencies.walgit.cacheGi) | quote }}
+{{- end }}

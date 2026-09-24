@@ -107,6 +107,41 @@ resource "google_storage_bucket" "backups" {
   depends_on = [google_project_service.required]
 }
 
+resource "google_storage_bucket" "walgit" {
+  name                        = "${local.bucket_suffix}-system-walgit"
+  location                    = var.region
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+  force_destroy               = false
+  versioning { enabled = true }
+  lifecycle { prevent_destroy = true }
+  depends_on = [google_project_service.required]
+}
+
+resource "google_service_account" "walgit" {
+  account_id   = "hamster-system-walgit"
+  display_name = "WALGIT object store access"
+  depends_on   = [google_project_service.required]
+}
+
+resource "google_service_account_iam_member" "walgit_workload_identity" {
+  service_account_id = google_service_account.walgit.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "serviceAccount:${var.project_id}.svc.id.goog[${var.system_namespace}/walgit]"
+}
+
+resource "google_storage_bucket_iam_member" "walgit_objects" {
+  bucket = google_storage_bucket.walgit.name
+  role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:${google_service_account.walgit.email}"
+}
+
+resource "google_storage_bucket_iam_member" "walgit_bucket" {
+  bucket = google_storage_bucket.walgit.name
+  role   = "roles/storage.bucketViewer"
+  member = "serviceAccount:${google_service_account.walgit.email}"
+}
+
 resource "google_container_cluster" "system" {
   name                     = var.cluster_name
   location                 = var.zone
