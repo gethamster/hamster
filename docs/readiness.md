@@ -15,7 +15,8 @@ for public use until every gate below is demonstrated on the pinned images.
   alone cannot prove the invite boundary.
 - The remaining AX and ClickStack/ClickHouse OCI digests must be verified before
   `images.lock.json` can be completed. The example lock includes the published
-  product, WALGIT, bridge, and Substrate worker digests but still fails closed.
+  product, WALGIT, bridge, Horde AX runner, and Substrate worker digests but
+  still fails closed.
 - The deployed AX controller and server binaries report the supported upstream
   revision with `vcs.modified=true`. The controller requires Horde's recorded
   base-template patch, but these image builds lack a matching source-and-patch
