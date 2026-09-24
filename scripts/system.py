@@ -6,6 +6,9 @@ Configuration contains references to existing Secrets, never their values.
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
+import hmac
 import json
 from pathlib import Path
 import re
@@ -20,6 +23,20 @@ IMAGE = re.compile(r"[a-z0-9][a-z0-9./_:-]*@sha256:[a-f0-9]{64}\Z")
 REVISION = re.compile(r"[a-f0-9]{40}\Z")
 DNS = re.compile(r"[a-z][a-z0-9-]{0,61}[a-z0-9]\Z")
 ENV_KEY = re.compile(r"[A-Z_][A-Z0-9_]*\Z")
+REQUIRED_SECRET_KEYS = {
+    "adam": set(),
+    "adam-runs": {
+        "ADAM_RUNS_DATABASE", "ADAM_RUNS_OIDC_ISSUER", "ADAM_RUNS_OIDC_AUDIENCE",
+        "ADAM_RUNS_OIDC_JWKS_URL", "ADAM_RUNS_GRANTS_JSON",
+        "ADAM_RUNS_HORDE_BRIDGE_URL", "ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON",
+        "ADAM_RUNS_ACCEPTANCE_HMAC_KEY",
+    },
+    "horde": {"HORDE_RUN_ATTESTATION_KEY"},
+    "releases": {"RELEASES_API_TOKEN", "RELEASES_HORDE_ATTESTATION_KEY",
+                 "RELEASES_ADAM_ACCEPTANCE_KEY", "RELEASES_CONFIG", "RELEASES_DB",
+                 "RELEASES_BIND"},
+    "signals": {"TENANT_TOKENS_JSON", "DATABASE_PATH"},
+}
 
 
 class InvalidConfiguration(ValueError):
@@ -115,6 +132,8 @@ def validate(stack: dict, images: dict) -> dict:
         keys = config.get("required_secret_keys", [])
         require(isinstance(keys, list) and all(isinstance(k, str) and ENV_KEY.fullmatch(k)
                                                for k in keys), f"{name} secret keys are invalid")
+        require(REQUIRED_SECRET_KEYS[name] <= set(keys),
+                f"{name} required_secret_keys must include the service contract keys")
         config_secret = config.get("config_secret", "")
         config_mount = config.get("config_mount", "")
         require((not config_secret and not config_mount) or
@@ -170,6 +189,7 @@ def check_cluster(stack: dict) -> None:
 def check_secrets(stack: dict) -> None:
     namespace = stack["cluster"]["namespace"]
     context = stack["cluster"]["kube_context"]
+    envs = {}
     for name, config in stack["components"].items():
         secret_name = config["existing_secret"]
         secret = json.loads(run("kubectl", "--context", context, "-n", namespace,
@@ -177,6 +197,9 @@ def check_secrets(stack: dict) -> None:
         keys = set(secret.get("data", {}))
         missing = set(config.get("required_secret_keys", [])) - keys
         require(not missing, f"{name} Secret is missing keys: {', '.join(sorted(missing))}")
+        envs[name] = {key: base64.b64decode(value).decode("utf-8")
+                      for key, value in secret.get("data", {}).items()
+                      if key in REQUIRED_SECRET_KEYS[name]}
         if name == "releases":
             require(config.get("config_secret"), "Releases needs its project config Secret")
         if config.get("config_secret"):
@@ -189,6 +212,66 @@ def check_secrets(stack: dict) -> None:
                             "-o", "json", output=True))
     require("config.json" in bridge.get("data", {}),
             "Horde bridge Secret must contain config.json")
+    check_secret_contract(stack, envs, bridge)
+
+
+def check_secret_contract(stack: dict, envs: dict, bridge: dict) -> None:
+    """Check cross-service key agreement without printing secret material."""
+    def key(value: str, label: str) -> bytes:
+        try:
+            raw = base64.b64decode(value, validate=True)
+        except ValueError as error:
+            raise InvalidConfiguration(f"{label} must be base64") from error
+        require(len(raw) == 32, f"{label} must decode to 32 bytes")
+        return raw
+
+    adam_key = key(envs["adam-runs"]["ADAM_RUNS_ACCEPTANCE_HMAC_KEY"], "Adam acceptance key")
+    release_adam_key = key(envs["releases"]["RELEASES_ADAM_ACCEPTANCE_KEY"],
+                           "Releases Adam acceptance key")
+    require(hmac.compare_digest(adam_key, release_adam_key),
+            "Adam and Releases acceptance keys differ")
+    horde_key = key(envs["horde"]["HORDE_RUN_ATTESTATION_KEY"], "Horde checkpoint key")
+    release_horde_key = key(envs["releases"]["RELEASES_HORDE_ATTESTATION_KEY"],
+                            "Releases Horde checkpoint key")
+    require(hmac.compare_digest(horde_key, release_horde_key),
+            "Horde and Releases checkpoint keys differ")
+
+    adam = envs["adam-runs"]
+    public = stack["public_adam"]
+    require(adam["ADAM_RUNS_OIDC_ISSUER"] == public["oidc_issuer"] and
+            adam["ADAM_RUNS_OIDC_AUDIENCE"] == public["oidc_audience"],
+            "Adam Runs OIDC settings differ from the public identity contract")
+    require(adam["ADAM_RUNS_OIDC_JWKS_URL"].startswith("https://"),
+            "Adam Runs JWKS URL must use HTTPS")
+    require(adam["ADAM_RUNS_DATABASE"].startswith("/data/") and
+            envs["signals"]["DATABASE_PATH"].startswith("/data/") and
+            envs["releases"]["RELEASES_DB"].startswith("/var/lib/releases/"),
+            "SQLite paths must reside on their retained PVCs")
+    require(envs["releases"]["RELEASES_CONFIG"] == "/etc/releases/config.json",
+            "Releases config path must use the mounted Secret")
+    require(envs["releases"]["RELEASES_BIND"] == "0.0.0.0:8082",
+            "Releases must bind its declared Service port")
+    require(len(envs["releases"]["RELEASES_API_TOKEN"].encode()) >= 32,
+            "Releases API token must contain at least 32 bytes")
+
+    config = json.loads(base64.b64decode(bridge["data"]["config.json"]))
+    projects = config.get("projects", [])
+    require(isinstance(projects, list) and bool(projects) and
+            all(isinstance(item, dict) and isinstance(item.get("project_id"), str) and
+                re.fullmatch(r"[a-f0-9]{64}", item.get("token_sha256", ""))
+                for item in projects), "Horde bridge Secret has invalid project token hashes")
+    expected = {item["project_id"]: item["token_sha256"] for item in projects}
+    require(len(expected) == len(projects), "Horde bridge Secret has duplicate projects")
+    tokens = json.loads(adam["ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON"])
+    require(isinstance(tokens, dict) and bool(tokens) and set(tokens) <= set(expected),
+            "Adam Runs bridge tokens do not match configured projects")
+    for project, token in tokens.items():
+        require(isinstance(token, str) and len(token.encode()) >= 32 and
+                hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest(), expected[project]),
+                f"Adam Runs bridge token differs for project {project}")
+    bridge_url = adam["ADAM_RUNS_HORDE_BRIDGE_URL"]
+    expected_url = f'http://horde-bridge.{stack["cluster"]["namespace"]}.svc.cluster.local:{stack["bridge"]["port"]}'
+    require(bridge_url == expected_url, "Adam Runs must call the private Horde bridge Service")
 
 
 def check_ax(stack: dict) -> None:
@@ -288,7 +371,8 @@ def main() -> int:
         status(stack, images)
         print("Control-plane workloads installed; complete the end-to-end canary before production")
         return 0
-    except (InvalidConfiguration, OSError, json.JSONDecodeError, subprocess.CalledProcessError) as error:
+    except (InvalidConfiguration, OSError, KeyError, ValueError, UnicodeError,
+            json.JSONDecodeError, subprocess.CalledProcessError) as error:
         print(f"system: {error}", file=sys.stderr)
         return 1
 

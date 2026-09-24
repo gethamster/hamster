@@ -17,6 +17,9 @@ for public use until every gate below is demonstrated on the pinned images.
 - Horde's production HTTP/network listener and health endpoint must be defined
   for this chart. Do not fill in a guessed port. A TCP probe alone proves only
   that a socket opened.
+- Existing Secrets must provide the Adam Runs OIDC and project grant settings,
+  the private Horde bridge tokens, and the shared acceptance/checkpoint HMAC
+  keys. The installer checks matching keys without recording their values.
 - The existing AX GKE proof must be connected to the chart's Horde controller
   and pass the [AX canary](ax.md). GCP deploy credentials, public DNS/TLS, and
   tenant-owned Cloud Run targets must be supplied by their owners.

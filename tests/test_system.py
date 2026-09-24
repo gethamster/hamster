@@ -1,4 +1,6 @@
 import copy
+import base64
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -105,6 +107,45 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(claims, {f"data-{name}-0" for name in system.COMPONENTS})
         self.assertTrue(all(item["spec"]["volumeSnapshotClassName"] == "hamster-retain-pd"
                             for item in request["items"]))
+
+    def test_cross_service_secrets_must_agree(self):
+        stack, _ = configured()
+        token = "t" * 32
+        adam_key = base64.b64encode(bytes(range(32))).decode()
+        horde_key = base64.b64encode(bytes(range(32, 64))).decode()
+        envs = {
+            "adam-runs": {
+                "ADAM_RUNS_ACCEPTANCE_HMAC_KEY": adam_key,
+                "ADAM_RUNS_OIDC_ISSUER": "https://identity.example.test",
+                "ADAM_RUNS_OIDC_AUDIENCE": "adam",
+                "ADAM_RUNS_OIDC_JWKS_URL": "https://identity.example.test/jwks",
+                "ADAM_RUNS_DATABASE": "/data/runs.db",
+                "ADAM_RUNS_HORDE_BRIDGE_URL": "http://horde-bridge.hamster-system.svc.cluster.local:8090",
+                "ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON": json.dumps({"project": token}),
+            },
+            "horde": {"HORDE_RUN_ATTESTATION_KEY": horde_key},
+            "releases": {
+                "RELEASES_ADAM_ACCEPTANCE_KEY": adam_key,
+                "RELEASES_HORDE_ATTESTATION_KEY": horde_key,
+                "RELEASES_CONFIG": "/etc/releases/config.json",
+                "RELEASES_DB": "/var/lib/releases/releases.db",
+                "RELEASES_BIND": "0.0.0.0:8082",
+                "RELEASES_API_TOKEN": "r" * 32,
+            },
+            "signals": {"DATABASE_PATH": "/data/signals.sqlite"},
+        }
+        bridge_config = {"projects": [{"project_id": "project",
+                                       "token_sha256": hashlib.sha256(token.encode()).hexdigest()}]}
+        bridge = {"data": {"config.json": base64.b64encode(json.dumps(bridge_config).encode()).decode()}}
+        system.check_secret_contract(stack, envs, bridge)
+        invalid = copy.deepcopy(envs)
+        invalid["releases"]["RELEASES_ADAM_ACCEPTANCE_KEY"] = horde_key
+        with self.assertRaisesRegex(system.InvalidConfiguration, "acceptance keys differ"):
+            system.check_secret_contract(stack, invalid, bridge)
+        invalid = copy.deepcopy(envs)
+        invalid["adam-runs"]["ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON"] = json.dumps({"project": "x" * 32})
+        with self.assertRaisesRegex(system.InvalidConfiguration, "bridge token differs"):
+            system.check_secret_contract(stack, invalid, bridge)
 
 
 if __name__ == "__main__":

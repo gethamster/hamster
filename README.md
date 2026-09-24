@@ -48,7 +48,10 @@ preflight yet**. See [readiness](docs/readiness.md) for the exact missing gates.
    for workload readiness, and runs `status`. It never builds or retags images.
    A failing preflight makes no cluster changes. `status` checks Kubernetes
    readiness and the private AX control plane; it does not assert that a model
-   subscription or tenant deployment works.
+   subscription or tenant deployment works. Preflight also checks that Adam and
+   Releases share the acceptance key, Horde and Releases share the checkpoint
+   key, and Adam's project tokens match the bridge's stored token hashes. It
+   reports mismatches without printing secret values.
 
 The installer uses only the Google Cloud CLI for GCP inspection. It does not
 start login flows. If `gcloud` credentials expire, run `gcloud auth login` in
