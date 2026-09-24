@@ -10,7 +10,7 @@
   "ax": {
     "revision": "d8ed0fe38bceb7842d3c47817d53d16ccdfcb601",
     "substrate_revision": "672533541dbfcd29084e4de2475267088bda3651",
-    "runner_image": "",
+    "runner_image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/horde-ax-runner@sha256:840555f4916202a9cb3526989913dcf4262109c5a0e905d7b45fa034476e7cc0",
     "controller_image": "",
     "server_image": "",
     "worker_image": "us-central1-docker.pkg.dev/horde-fleet/horde-workers/substrate-worker@sha256:7118e033b856a2160649269cfb96d781b636b42d830d516224a5c9e208bcc94d"
