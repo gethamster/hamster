@@ -79,6 +79,8 @@ def main() -> None:
         "occurred_at": "2026-09-24T19:00:00Z",
         "idempotency_key": "checkpoint-1",
         "payload": {"commit_sha": SHA},
+        "branch_ref": run["branch_ref"],
+        "commit_sha": SHA,
     }
     checkpoint = {
         "tenant_id": BASE["tenant_id"],
