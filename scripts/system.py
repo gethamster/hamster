@@ -29,7 +29,7 @@ REQUIRED_SECRET_KEYS = {
         "ADAM_RUNS_DATABASE", "ADAM_RUNS_OIDC_ISSUER", "ADAM_RUNS_OIDC_AUDIENCE",
         "ADAM_RUNS_OIDC_JWKS_URL", "ADAM_RUNS_GRANTS_JSON",
         "ADAM_RUNS_HORDE_BRIDGE_URL", "ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON",
-        "ADAM_RUNS_ACCEPTANCE_HMAC_KEY",
+        "ADAM_RUNS_ACCEPTANCE_HMAC_KEY", "ADAM_RELEASES_API_TOKEN",
     },
     "horde": {"HORDE_RUN_ATTESTATION_KEY"},
     "releases": {"RELEASES_API_TOKEN", "RELEASES_HORDE_ATTESTATION_KEY",
@@ -256,6 +256,9 @@ def check_secret_contract(stack: dict, envs: dict, bridge: dict) -> None:
             "Releases must bind its declared Service port")
     require(len(envs["releases"]["RELEASES_API_TOKEN"].encode()) >= 32,
             "Releases API token must contain at least 32 bytes")
+    require(hmac.compare_digest(adam["ADAM_RELEASES_API_TOKEN"],
+                                envs["releases"]["RELEASES_API_TOKEN"]),
+            "Adam and Releases API tokens differ")
 
     config = json.loads(base64.b64decode(bridge["data"]["config.json"]))
     projects = config.get("projects", [])

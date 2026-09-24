@@ -103,7 +103,8 @@ class ConfigurationTests(unittest.TestCase):
         self.assertIn('cloud.google.com/neg: \'{"ingress": true}\'', manifest)
         self.assertNotIn("kind: LoadBalancer", manifest)
         resources = [item for item in yaml.safe_load_all(manifest) if item]
-        policy = next(item for item in resources if item["kind"] == "NetworkPolicy")
+        policy = next(item for item in resources if item["kind"] == "NetworkPolicy"
+                      and item["metadata"]["name"] == "horde-bridge-ingress")
         self.assertTrue(all(rule.get("from") for rule in policy["spec"]["ingress"]))
         control_sources = policy["spec"]["ingress"][0]["from"]
         self.assertEqual({source["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"]
@@ -111,6 +112,11 @@ class ConfigurationTests(unittest.TestCase):
         bridge_sources = policy["spec"]["ingress"][1]["from"]
         self.assertEqual({source["podSelector"]["matchLabels"]["app.kubernetes.io/name"]
                           for source in bridge_sources}, {"adam", "adam-runs"})
+        releases_policy = next(item for item in resources if item["kind"] == "NetworkPolicy"
+                               and item["metadata"]["name"] == "releases-ingress")
+        self.assertEqual({source["podSelector"]["matchLabels"]["app.kubernetes.io/name"]
+                          for source in releases_policy["spec"]["ingress"][0]["from"]},
+                         {"adam", "adam-runs"})
 
     def test_backup_covers_each_retained_product_volume(self):
         request = snapshot.manifest("hamster-system", "20260924120000")
@@ -134,6 +140,7 @@ class ConfigurationTests(unittest.TestCase):
                 "ADAM_RUNS_DATABASE": "/data/runs.db",
                 "ADAM_RUNS_HORDE_BRIDGE_URL": "http://horde-bridge.hamster-system.svc.cluster.local:8090",
                 "ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON": json.dumps({"project": token}),
+                "ADAM_RELEASES_API_TOKEN": "r" * 32,
             },
             "horde": {"HORDE_RUN_ATTESTATION_KEY": horde_key},
             "releases": {
@@ -157,6 +164,10 @@ class ConfigurationTests(unittest.TestCase):
         invalid = copy.deepcopy(envs)
         invalid["adam-runs"]["ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON"] = json.dumps({"project": "x" * 32})
         with self.assertRaisesRegex(system.InvalidConfiguration, "bridge token differs"):
+            system.check_secret_contract(stack, invalid, bridge)
+        invalid = copy.deepcopy(envs)
+        invalid["adam-runs"]["ADAM_RELEASES_API_TOKEN"] = "x" * 32
+        with self.assertRaisesRegex(system.InvalidConfiguration, "API tokens differ"):
             system.check_secret_contract(stack, invalid, bridge)
 
 

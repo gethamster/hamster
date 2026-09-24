@@ -19,7 +19,9 @@ for public use until every gate below is demonstrated on the pinned images.
   that a socket opened.
 - Existing Secrets must provide the Adam Runs OIDC and project grant settings,
   the private Horde bridge tokens, and the shared acceptance/checkpoint HMAC
-  keys. The installer checks matching keys without recording their values.
+  keys. Adam Runs must also hold the matching Releases API token once its
+  preview and promotion client is wired. The installer checks matching values
+  without recording them; Signals never receives this token.
 - The existing AX GKE proof must be connected to the chart's Horde controller
   and pass the [AX canary](ax.md). GCP deploy credentials, public DNS/TLS, and
   tenant-owned Cloud Run targets must be supplied by their owners.
