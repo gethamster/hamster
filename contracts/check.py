@@ -189,6 +189,22 @@ def main() -> None:
         },
         "run-events-request": {"task": BASE["run_id"], "after": 0, "limit": 100},
         "run-events-response": {"events": [event], "next_cursor": 1, "has_more": False},
+        "action-intent-request": {
+            **{key: BASE[key] for key in ("tenant_id", "project_id", "thread_id", "brief_id")},
+            "kind": "run",
+            "source_finding_id": "finding-1",
+            "policy_id": "routine-repair",
+            "objective": "Repair the failing service test.",
+            "repo": "/registered/repo",
+        },
+        "action-intent-response": {
+            "intent_id": "intent-1",
+            "run_id": BASE["run_id"],
+            "thread_id": BASE["thread_id"],
+            "brief_id": BASE["brief_id"],
+            "branch_ref": run["branch_ref"],
+            "state": "submitted",
+        },
     }
     for name, message in examples.items():
         checker = validator(name)
@@ -219,7 +235,7 @@ def main() -> None:
         accepted(validator("event"), system_event)
     vector = hmac.new(b"B" * 32, b'horde-run-checkpoint-v1\0{"run_id":"run-1"}', hashlib.sha256).hexdigest()
     assert vector == "e15cecc20555668b8f23e261159e379e8a9c34b144e425826e528a1a77eda5c5"
-    print("15 schemas, representative messages, and checkpoint signature vector validated")
+    print("17 schemas, representative messages, and checkpoint signature vector validated")
 
 
 if __name__ == "__main__":
