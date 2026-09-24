@@ -64,7 +64,7 @@ def validate(stack: dict, images: dict) -> dict:
     require(stack.get("schema_version") == 1, "unsupported stack schema")
     require(images.get("schema_version") == 1, "unsupported image lock schema")
     cluster = stack.get("cluster", {})
-    for key in ("gcp_project", "name", "zone", "namespace", "ax_namespace",
+    for key in ("gcp_project", "name", "zone", "namespace", "system_node_pool", "ax_namespace",
                 "ate_namespace", "ax_worker_pool"):
         require(bool(DNS.fullmatch(cluster.get(key, ""))), f"cluster.{key} must be a DNS name")
     expected_context = f'gke_{cluster["gcp_project"]}_{cluster["zone"]}_{cluster["name"]}'
@@ -108,6 +108,7 @@ def validate(stack: dict, images: dict) -> dict:
     require(set(configured) == set(COMPONENTS), "stack must configure the four products and Adam Runs host")
     require(set(locked) == set(COMPONENTS), "image lock must pin the four products and Adam Runs host")
     values = {"global": {"namespace": cluster["namespace"],
+                         "systemNodePool": cluster["system_node_pool"],
                          "axNamespace": cluster["ax_namespace"],
                          "ateNamespace": cluster["ate_namespace"],
                          "axWorkerPool": cluster["ax_worker_pool"],
@@ -187,6 +188,11 @@ def check_cluster(stack: dict) -> None:
     calico = (info.get("networkPolicy", {}).get("enabled") is True and
               info.get("addonsConfig", {}).get("networkPolicyConfig", {}).get("disabled") is not True)
     require(dataplane or calico, "cluster must enforce NetworkPolicy")
+    require(cluster["system_node_pool"] != "ax-workers",
+            "control-plane services cannot share the AX worker node pool")
+    run("gcloud", "container", "node-pools", "describe", cluster["system_node_pool"],
+        f'--cluster={cluster["name"]}', f'--zone={cluster["zone"]}',
+        f'--project={cluster["gcp_project"]}', "--format=value(name)", output=True)
 
 
 def check_secrets(stack: dict) -> None:

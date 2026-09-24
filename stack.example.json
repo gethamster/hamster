@@ -6,6 +6,7 @@
     "zone": "",
     "kube_context": "",
     "namespace": "hamster-system",
+    "system_node_pool": "",
     "ax_namespace": "ax-system",
     "ate_namespace": "ate-system",
     "ax_worker_pool": "horde-ax"

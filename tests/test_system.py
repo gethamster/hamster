@@ -24,6 +24,7 @@ def configured():
     images = json.loads((ROOT / "images.lock.example.json").read_text())
     stack["cluster"].update({"gcp_project": "hamster-test", "name": "system-test",
                              "zone": "us-central1-a",
+                             "system_node_pool": "system",
                              "kube_context": "gke_hamster-test_us-central1-a_system-test"})
     stack["public_adam"].update({
         "enabled": True, "full_conversation_host_ready": True,
@@ -99,6 +100,7 @@ class ConfigurationTests(unittest.TestCase):
         self.assertIn("secretName: releases-config", manifest)
         self.assertIn("name: horde-bridge", manifest)
         self.assertIn("name: horde-bridge-ingress", manifest)
+        self.assertEqual(manifest.count('cloud.google.com/gke-nodepool: "system"'), 5)
         self.assertIn("kind: BackendConfig", manifest)
         self.assertIn('cloud.google.com/neg: \'{"ingress": true}\'', manifest)
         self.assertNotIn("kind: LoadBalancer", manifest)

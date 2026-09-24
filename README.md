@@ -34,7 +34,8 @@ preflight yet**. See [readiness](docs/readiness.md) for the exact missing gates.
    them yet; the single-command whole-system setup remains incomplete.
 4. Copy `stack.example.json` and `images.lock.example.json` outside this Git
    checkout. Supply real component image digests, source revisions, existing
-   Kubernetes Secret names, OIDC settings, and the full Adam host contract.
+   Kubernetes Secret names, the exact non-AX system node pool, OIDC settings,
+   and the full Adam host contract.
    No credentials go in either JSON file.
 5. Configure `gcloud` and `kubectl` for the target private cluster. Then run:
 

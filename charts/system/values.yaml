@@ -1,5 +1,6 @@
 global:
   namespace: hamster-system
+  systemNodePool: system
   axNamespace: ax-system
   ateNamespace: ate-system
   axWorkerPool: horde-ax

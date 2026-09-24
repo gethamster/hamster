@@ -21,6 +21,8 @@ spec:
         app.kubernetes.io/name: {{ $name }}
     spec:
       terminationGracePeriodSeconds: 60
+      nodeSelector:
+        cloud.google.com/gke-nodepool: {{ $.Values.global.systemNodePool | quote }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
