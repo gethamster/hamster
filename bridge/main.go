@@ -35,6 +35,7 @@ var allowedOperations = map[string]bool{
 	"run_checkpoint": true,
 	"run_publish":    true,
 	"run_main_head":  true,
+	"run_events":     true,
 	"resume":         true,
 	"cancel":         true,
 }
