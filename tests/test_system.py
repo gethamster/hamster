@@ -125,6 +125,15 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual({source["podSelector"]["matchLabels"]["app.kubernetes.io/name"]
                           for source in releases_policy["spec"]["ingress"][0]["from"]},
                          {"adam", "adam-runs"})
+        walgit_policy = next(item for item in resources if item["kind"] == "NetworkPolicy"
+                              and item["metadata"]["name"] == "walgit-ingress")
+        walgit_sources = walgit_policy["spec"]["ingress"][0]["from"]
+        self.assertEqual({source["podSelector"]["matchLabels"].get("app.kubernetes.io/name")
+                          for source in walgit_sources if "namespaceSelector" not in source},
+                         {"adam", "adam-runs", "horde", "releases"})
+        self.assertEqual({source["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"]
+                          for source in walgit_sources if "namespaceSelector" in source},
+                         {"ax-system", "ate-system"})
 
     def test_backup_covers_each_retained_product_volume(self):
         request = snapshot.manifest("hamster-system", "20260924120000")
