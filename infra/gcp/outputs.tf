@@ -29,3 +29,15 @@ output "walgit_service_account" {
 output "releases_service_account" {
   value = google_service_account.releases.email
 }
+
+output "release_publisher_submitter" {
+  value = google_service_account.release_submit.email
+}
+
+output "release_publisher_builder" {
+  value = google_service_account.release_build.name
+}
+
+output "release_build_bucket" {
+  value = google_storage_bucket.release_builds.name
+}
