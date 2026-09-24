@@ -29,3 +29,18 @@ private ClusterIP Service and ingress policy admit only Adam, Horde, Releases,
 and the intended AX/Substrate runtime peers. They do not expose Git to a laptop
 or the tailnet. Add a reviewed authenticated network path for human pushes
 before declaring WALGIT a usable source for remote users.
+
+The pinned upstream WALGIT implements per-repository `protect` policies in
+receive-pack. A missing policy allows any writer to move any ref. Before a
+project uses native promotion, set and read back its repo policy through the
+WALGIT policy API or CLI: prohibit `force-push` and `delete` on Run branches,
+and restrict `main` `create`, `update`, and `delete` to the Releases principal
+and a documented recovery identity. Do not restrict every `main` update if
+Releases must advance it directly. Confirm that the OIDC principal seen by
+WALGIT matches the policy's principal or group membership. Canary with an
+authorized fast-forward Run push, a rejected Run rewind, a rejected direct
+human `main` update, and an accepted Releases fast-forward `main` update.
+Recheck on every new repository and policy change. This chart does not create
+per-repo policies or prove principal mapping, so WALGIT promotion is held until
+that canary passes. WALGIT's `history` and `size` policy effects are specified
+but not enforced at the pinned revision; do not rely on them for this gate.

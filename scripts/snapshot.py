@@ -9,7 +9,9 @@ from pathlib import Path
 import subprocess
 import sys
 
-PRODUCTS = ("adam", "adam-runs", "horde", "releases", "signals")
+CLAIMS = {"adam": "data-adam-0", "adam-runs": "runs-data-adam-0",
+          "horde": "data-horde-0", "releases": "data-releases-0",
+          "signals": "data-signals-0", "horde-repos": "repos-horde-0"}
 SNAPSHOT_CLASS = "hamster-retain-pd"
 
 
@@ -22,8 +24,8 @@ def manifest(namespace: str, stamp: str) -> dict:
                          "labels": {"app.kubernetes.io/part-of": "hamster-system",
                                     "hamster.system/component": name}},
             "spec": {"volumeSnapshotClassName": SNAPSHOT_CLASS,
-                     "source": {"persistentVolumeClaimName": f"data-{name}-0"}},
-        } for name in PRODUCTS],
+                     "source": {"persistentVolumeClaimName": claim}},
+        } for name, claim in CLAIMS.items()],
     }
 
 
@@ -61,9 +63,9 @@ def main() -> int:
         if (snapshot_class.get("driver") != "pd.csi.storage.gke.io" or
                 snapshot_class.get("deletionPolicy") != "Retain"):
             raise ValueError("snapshot class must use retained GKE Persistent Disk snapshots")
-        for name in PRODUCTS:
+        for claim in CLAIMS.values():
             run("kubectl", "--context", context, "-n", cluster["namespace"],
-                "get", "pvc", f"data-{name}-0", "-o", "name")
+                "get", "pvc", claim, "-o", "name")
         print(run("kubectl", "--context", context, "apply", "-f", "-",
                   input_text=json.dumps(request)))
         for item in request["items"]:

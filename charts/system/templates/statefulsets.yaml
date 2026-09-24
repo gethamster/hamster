@@ -1,4 +1,6 @@
 {{- range $name, $component := .Values.components }}
+{{- if ne $name "adam-runs" }}
+{{- $runs := index $.Values.components "adam-runs" }}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -21,6 +23,9 @@ spec:
         app.kubernetes.io/name: {{ $name }}
     spec:
       terminationGracePeriodSeconds: 60
+      {{- if eq $name "releases" }}
+      serviceAccountName: releases
+      {{- end }}
       {{- if $.Values.global.imagePullSecret }}
       imagePullSecrets:
         - name: {{ $.Values.global.imagePullSecret }}
@@ -77,11 +82,46 @@ spec:
           volumeMounts:
             - name: data
               mountPath: {{ $component.dataMount | quote }}
+            {{- if eq $name "horde" }}
+            - name: repos
+              mountPath: /repos
+            {{- end }}
             {{- if $component.configSecret }}
             - name: config
               mountPath: {{ $component.configMount | quote }}
               readOnly: true
             {{- end }}
+        {{- if eq $name "adam" }}
+        - name: adam-runs
+          image: {{ $runs.image | quote }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: runs
+              containerPort: {{ $runs.port }}
+          envFrom:
+            - secretRef:
+                name: {{ $runs.existingSecret }}
+          readinessProbe:
+            httpGet:
+              path: {{ $runs.healthPath | quote }}
+              port: runs
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: {{ $runs.healthPath | quote }}
+              port: runs
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          volumeMounts:
+            - name: runs-data
+              mountPath: /runs
+        {{- end }}
         {{- if eq $name "horde" }}
         - name: horde-bridge
           image: {{ $.Values.bridge.image | quote }}
@@ -132,4 +172,23 @@ spec:
         resources:
           requests:
             storage: {{ printf "%dGi" (int $component.storageGi) | quote }}
+    {{- if eq $name "adam" }}
+    - metadata:
+        name: runs-data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: {{ printf "%dGi" (int $runs.storageGi) | quote }}
+    {{- end }}
+    {{- if eq $name "horde" }}
+    - metadata:
+        name: repos
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: {{ printf "%dGi" (int $component.repositoriesStorageGi) | quote }}
+    {{- end }}
+{{- end }}
 {{- end }}

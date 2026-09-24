@@ -10,9 +10,11 @@ The first target is a private GKE Standard cluster. Adam is the only component
 that may receive public ingress, and the installer refuses public ingress until
 the full conversational Adam host, OIDC verification, and an invite allowlist are
 configured. Releases, Signals, Horde, AX, ClickStack, and WALGIT remain private.
-The current Adam Runs API is an embeddable service; it is not yet the full
-conversational host. This installation therefore **cannot pass production
-preflight yet**. See [readiness](docs/readiness.md) for the exact missing gates.
+The Adam conversation agent and Runs API run in one pod with separate retained
+volumes and an authenticated local API between them. The agent image is new and its authorization and
+end-to-end behavior still need a live canary. This installation therefore
+**cannot be called production ready yet**. See [readiness](docs/readiness.md)
+for the exact remaining gates.
 
 ## Install on GCP
 
@@ -42,6 +44,8 @@ preflight yet**. See [readiness](docs/readiness.md) for the exact missing gates.
    and the full Adam host contract. Set `image_pull_secret` if the pinned images
    are in a private registry.
    No credentials go in either JSON file.
+   Configure the Releases Workload Identity and each tenant's Cloud Run, GAR,
+   and build identities using [Releases target setup](docs/releases.md).
 5. Configure `gcloud` and `kubectl` for the target private cluster. Then run:
 
    ```bash
@@ -71,9 +75,11 @@ checks in [readiness](docs/readiness.md) is not a production-ready system.
   revision for each product.
 - `stack.example.json` documents cluster identity, existing Secret references,
   per-service ports and health paths, and the public Adam authorization gate.
-- `charts/system` contains one StatefulSet, retained PVC, and private Service
-  per product, plus a separate Adam Runs API deployment from the Adam repository
-  and a private WALGIT StatefulSet.
+- `charts/system` places Adam conversation and Runs API containers in one
+  StatefulSet, with separate retained PVCs and Services. The Runs API Service
+  is private. Horde,
+  Releases, and Signals each have their own private StatefulSet, Service, and
+  PVC. WALGIT has a private StatefulSet and disposable cache PVC.
   A private Horde bridge sidecar shares the Horde Unix socket and accepts only
   Adam requests with per-project tokens. The optional conversational Adam
   ingress is gated by production preflight.

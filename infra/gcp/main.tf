@@ -124,6 +124,18 @@ resource "google_service_account" "walgit" {
   depends_on   = [google_project_service.required]
 }
 
+resource "google_service_account" "releases" {
+  account_id   = "hamster-system-releases"
+  display_name = "Releases GKE workload identity"
+  depends_on   = [google_project_service.required]
+}
+
+resource "google_service_account_iam_member" "releases_workload_identity" {
+  service_account_id = google_service_account.releases.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "serviceAccount:${var.project_id}.svc.id.goog[${var.system_namespace}/releases]"
+}
+
 resource "google_service_account_iam_member" "walgit_workload_identity" {
   service_account_id = google_service_account.walgit.name
   role               = "roles/iam.workloadIdentityUser"

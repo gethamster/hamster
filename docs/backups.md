@@ -24,7 +24,8 @@ the snapshot request without writing:
 python3 scripts/snapshot.py --stack /secure/stack.json
 ```
 
-After reviewing the five PVC names and exact context, create and wait for the
+After reviewing the six PVC names, including `data-adam-0`,
+`runs-data-adam-0`, and `repos-horde-0`, and the exact context, create and wait for the
 snapshots:
 
 ```bash
@@ -34,7 +35,7 @@ python3 scripts/snapshot.py --stack /secure/stack.json \
 
 Store the snapshot manifest and the corresponding `images.lock.json` in an
 operator-controlled backup record. Retained snapshots have storage cost and do
-not expire automatically. Before an upgrade, check that all five snapshots are
+not expire automatically. Before an upgrade, check that all six snapshots are
 ready. To restore, create a **separate** test namespace and PVCs using each
 `VolumeSnapshot` as `dataSource`, start the same pinned product images against
 them, and run product recovery checks. Do not bind two live SQLite writers to

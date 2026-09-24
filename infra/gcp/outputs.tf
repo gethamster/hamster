@@ -25,3 +25,7 @@ output "walgit_bucket" {
 output "walgit_service_account" {
   value = google_service_account.walgit.email
 }
+
+output "releases_service_account" {
+  value = google_service_account.releases.email
+}

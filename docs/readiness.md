@@ -5,10 +5,14 @@ for public use until every gate below is demonstrated on the pinned images.
 
 ## Current blockers
 
-- Adam's Runs API is being packaged, but the full conversational Adam host does
-  not yet have a production image, a fixed port/health contract, or verified
-  OIDC invite enforcement. Set `full_conversation_host_ready` only after that
-  host passes its authorization tests. The installer rejects it by default.
+- Adam's conversation agent and Runs API have image build contracts and fixed
+  ports, but require published image digests and a live invite-only OIDC canary.
+  Set `full_conversation_host_ready` only after an anonymous GET to
+  `/eve/v1/info` returns 401, an invited OIDC bearer gets 200, and that identity
+  can access only its granted project-scoped Runs. The installer rejects the
+  gate by default. It checks that both containers use matching OIDC, explicit
+  subject/tenant/project grants, and SQLite settings, but a readiness probe
+  alone cannot prove the invite boundary.
 - Real product and AX OCI digests must be published before `images.lock.json`
   can be completed. The example lock intentionally contains no deployable image.
 - Bundled WALGIT needs a published image digest, OIDC config and Secrets, GCS
@@ -16,17 +20,24 @@ for public use until every gate below is demonstrated on the pinned images.
   still needs a separately installed private Service and operators with pinned
   images and restore-tested storage. The installer verifies its Service type,
   ready endpoints, and pod image, not application health.
+- WALGIT per-repository `protect` policy must block Run force pushes and reserve
+  `main` updates for Releases. Its default permits any writer to move refs;
+  the installer cannot verify future repo policy or principal mapping. Run the
+  [WALGIT policy canary](walgit.md) before native promotion.
 - Horde's production HTTP/network listener and health endpoint must be defined
   for this chart. Do not fill in a guessed port. A TCP probe alone proves only
   that a socket opened.
-- Existing Secrets must provide the Adam Runs OIDC and project grant settings,
+- Existing Secrets must provide both Adam containers' matching OIDC and project grant settings,
   the private Horde bridge tokens, and the shared acceptance/checkpoint HMAC
-  keys. Adam Runs must also hold the matching Releases API token once its
-  preview and promotion client is wired. The installer checks matching values
+  keys. Adam Runs must also hold the matching Releases API token for its
+  preview and promotion client. The installer checks matching values
   without recording them; Signals never receives this token.
 - The existing AX GKE proof must be connected to the chart's Horde controller
   and pass the [AX canary](ax.md). GCP deploy credentials, public DNS/TLS, and
-  tenant-owned Cloud Run targets must be supplied by their owners.
+  tenant-owned Cloud Run targets must be supplied by their owners. The
+  [Releases target setup](releases.md) requires target-scoped build/deploy IAM
+  and a live digest/health canary; preflight checks account existence and the
+  Releases GKE Workload Identity binding, not effective cross-project rights.
 - The Horde control port admits only the configured AX WorkerPool and
   Substrate egress pods. Other runtime peers need an explicit reviewed network
   policy change and private routing; they are not implicitly admitted.

@@ -16,9 +16,9 @@ spec:
   type: ClusterIP
   selector:
     app.kubernetes.io/part-of: hamster-system
-    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/name: {{ if eq $name "adam-runs" }}adam{{ else }}{{ $name }}{{ end }}
   ports:
     - name: http
       port: {{ $component.port }}
-      targetPort: http
+      targetPort: {{ if eq $name "adam-runs" }}runs{{ else }}http{{ end }}
 {{- end }}

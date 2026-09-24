@@ -11,7 +11,7 @@ global:
     tlsSecret: ""
     oidcIssuer: ""
     oidcAudience: ""
-    allowedEmails: []
+    invitedSubjects: []
 components: {}
 bridge:
   image: ""

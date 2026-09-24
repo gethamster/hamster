@@ -12,31 +12,43 @@ import hmac
 import json
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
+from urllib.error import HTTPError, URLError
+from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENTS = ("adam", "adam-runs", "horde", "releases", "signals")
-MOUNTS = {"adam": "/data", "adam-runs": "/data", "horde": "/data", "releases": "/var/lib/releases", "signals": "/data"}
+MOUNTS = {"adam": "/data", "adam-runs": "/runs", "horde": "/data", "releases": "/var/lib/releases", "signals": "/data"}
 IMAGE = re.compile(r"[a-z0-9][a-z0-9./_:-]*@sha256:[a-f0-9]{64}\Z")
 REVISION = re.compile(r"[a-f0-9]{40}\Z")
 DNS = re.compile(r"[a-z][a-z0-9-]{0,61}[a-z0-9]\Z")
 ENV_KEY = re.compile(r"[A-Z_][A-Z0-9_]*\Z")
+SERVICE_ACCOUNT = re.compile(r"[a-z][a-z0-9-]*@[a-z][a-z0-9-]*\.iam\.gserviceaccount\.com\Z")
 REQUIRED_SECRET_KEYS = {
-    "adam": set(),
+    "adam": {"ADAM_APP_ROOT", "ADAM_DB", "ADAM_RUNS_API_URL", "ADAM_RUNS_AGENT_TOKEN",
+             "ADAM_RUNS_OIDC_ISSUER", "ADAM_RUNS_OIDC_AUDIENCE",
+             "ADAM_RUNS_OIDC_JWKS_URL", "ADAM_RUNS_GRANTS_JSON", "ANTHROPIC_API_KEY"},
     "adam-runs": {
         "ADAM_RUNS_DATABASE", "ADAM_RUNS_OIDC_ISSUER", "ADAM_RUNS_OIDC_AUDIENCE",
         "ADAM_RUNS_OIDC_JWKS_URL", "ADAM_RUNS_GRANTS_JSON",
         "ADAM_RUNS_HORDE_BRIDGE_URL", "ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON",
-        "ADAM_RUNS_ACCEPTANCE_HMAC_KEY", "ADAM_RELEASES_API_TOKEN",
+        "ADAM_RUNS_ACCEPTANCE_HMAC_KEY", "ADAM_RUNS_RELEASES_API_URL",
+        "ADAM_RUNS_RELEASES_API_TOKEN", "ADAM_RUNS_AGENT_TOKEN",
     },
     "horde": {"HORDE_RUN_ATTESTATION_KEY"},
     "releases": {"RELEASES_API_TOKEN", "RELEASES_HORDE_ATTESTATION_KEY",
                  "RELEASES_ADAM_ACCEPTANCE_KEY", "RELEASES_CONFIG", "RELEASES_DB",
                  "RELEASES_BIND"},
     "signals": {"TENANT_TOKENS_JSON", "DATABASE_PATH"},
+}
+OPTIONAL_SECRET_KEYS = {
+    "adam-runs": {"ADAM_RUNS_SIGNALS_PROJECT_TOKENS_JSON", "ADAM_RUNS_ACTION_POLICIES_JSON"},
+    "signals": {"ADAM_INTENTS_BASE_URL", "ADAM_PROJECT_TOKENS_JSON", "POLICY_JSON"},
 }
 
 
@@ -84,10 +96,12 @@ def validate(stack: dict, images: dict) -> dict:
     require(bool(DNS.fullmatch(public.get("tls_secret", ""))), "public Adam needs a TLS Secret")
     require(public.get("oidc_issuer", "").startswith("https://"), "OIDC issuer must use HTTPS")
     require(bool(public.get("oidc_audience")), "OIDC audience is required")
-    allowlist = public.get("allowed_emails", [])
-    require(isinstance(allowlist, list) and bool(allowlist) and
-            all(isinstance(email, str) and "@" in email for email in allowlist),
-            "invite-only Adam needs at least one allowed email")
+    invited_subjects = public.get("invited_subjects", [])
+    require(isinstance(invited_subjects, list) and bool(invited_subjects) and
+            all(isinstance(subject, str) and subject and subject != "*"
+                for subject in invited_subjects) and
+            len(set(invited_subjects)) == len(invited_subjects),
+            "invite-only Adam needs explicit OIDC subjects")
 
     dependencies = stack.get("dependencies", {})
     dependency_pins = images.get("dependencies", {})
@@ -139,7 +153,7 @@ def validate(stack: dict, images: dict) -> dict:
                                         "tlsSecret": public["tls_secret"],
                                         "oidcIssuer": public["oidc_issuer"],
                                         "oidcAudience": public["oidc_audience"],
-                                        "allowedEmails": allowlist}},
+                                        "invitedSubjects": invited_subjects}},
               "components": {},
               "dependencies": {"walgit": {
                   "mode": walgit["mode"],
@@ -181,6 +195,35 @@ def validate(stack: dict, images: dict) -> dict:
             "configSecret": config_secret, "configMount": config_mount,
             "dataMount": MOUNTS[name],
         }
+        if name == "releases":
+            gcp_account = config.get("gcp_service_account", "")
+            require(bool(SERVICE_ACCOUNT.fullmatch(gcp_account)),
+                    "Releases needs a GCP Workload Identity service account")
+            values["components"][name]["gcpServiceAccount"] = gcp_account
+    require(configured["adam"]["port"] == 3000 and
+            configured["adam"]["health_path"] == "/eve/v1/health" and
+            configured["adam-runs"]["port"] == 8080 and
+            configured["adam-runs"]["health_path"] == "/healthz",
+            "Adam conversation and Runs hosts must use their verified ports and health paths")
+    horde_repos = configured["horde"].get("registered_repositories")
+    require(isinstance(configured["horde"].get("repositories_storage_gib"), int) and
+            configured["horde"]["repositories_storage_gib"] >= 100,
+            "Horde needs a retained repositories PVC of at least 100 GiB")
+    require(isinstance(horde_repos, list) and bool(horde_repos),
+            "Horde needs at least one registered repository checkout")
+    paths = set()
+    for repo in horde_repos:
+        require(isinstance(repo, dict) and
+                isinstance(repo.get("path"), str) and
+                repo["path"].startswith("/repos/") and
+                ".." not in Path(repo["path"]).parts and
+                isinstance(repo.get("remote"), str) and
+                repo["remote"].startswith(("https://", "ssh://", "git@")) and
+                not any(char.isspace() for char in repo["remote"]),
+                "Horde registered repositories need a canonical /repos path and Git remote")
+        require(repo["path"] not in paths, "Horde repository paths must be unique")
+        paths.add(repo["path"])
+    values["components"]["horde"]["repositoriesStorageGi"] = configured["horde"]["repositories_storage_gib"]
 
     ax = images.get("ax", {})
     require(ax.get("revision") == "d8ed0fe38bceb7842d3c47817d53d16ccdfcb601",
@@ -224,6 +267,18 @@ def check_cluster(stack: dict) -> None:
     run("gcloud", "container", "node-pools", "describe", cluster["system_node_pool"],
         f'--cluster={cluster["name"]}', f'--zone={cluster["zone"]}',
         f'--project={cluster["gcp_project"]}', "--format=value(name)", output=True)
+    releases_account = stack["components"]["releases"]["gcp_service_account"]
+    run("gcloud", "iam", "service-accounts", "describe", releases_account,
+        f'--project={cluster["gcp_project"]}', "--format=value(email)", output=True)
+    releases_policy = json.loads(run("gcloud", "iam", "service-accounts", "get-iam-policy",
+                                    releases_account, f'--project={cluster["gcp_project"]}',
+                                    "--format=json", output=True))
+    releases_member = (f'serviceAccount:{cluster["gcp_project"]}.svc.id.goog'
+                       f'[{cluster["namespace"]}/releases]')
+    require(any(binding.get("role") == "roles/iam.workloadIdentityUser" and
+                releases_member in binding.get("members", [])
+                for binding in releases_policy.get("bindings", [])),
+            "Releases Kubernetes ServiceAccount lacks Workload Identity binding")
     walgit = stack["dependencies"]["walgit"]
     if walgit["mode"] == "bundled":
         run("gcloud", "storage", "buckets", "describe", f'gs://{walgit["bucket"]}',
@@ -266,16 +321,31 @@ def check_secrets(stack: dict) -> None:
         secret = json.loads(run("kubectl", "--context", context, "-n", namespace,
                                 "get", "secret", secret_name, "-o", "json", output=True))
         keys = set(secret.get("data", {}))
+        if name == "signals":
+            require(not keys.intersection({"RELEASES_API_TOKEN", "ADAM_RUNS_RELEASES_API_TOKEN",
+                                           "ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON"}),
+                    "Signals Secret must not hold Releases or Horde credentials")
         missing = set(config.get("required_secret_keys", [])) - keys
         require(not missing, f"{name} Secret is missing keys: {', '.join(sorted(missing))}")
         envs[name] = {key: base64.b64decode(value).decode("utf-8")
                       for key, value in secret.get("data", {}).items()
-                      if key in REQUIRED_SECRET_KEYS[name]}
+                      if key in REQUIRED_SECRET_KEYS[name] | OPTIONAL_SECRET_KEYS.get(name, set())}
         if name == "releases":
             require(config.get("config_secret"), "Releases needs its project config Secret")
         if config.get("config_secret"):
-            run("kubectl", "--context", context, "-n", namespace,
-                "get", "secret", config["config_secret"], "-o", "name", output=True)
+            config_secret = json.loads(run("kubectl", "--context", context, "-n", namespace,
+                                           "get", "secret", config["config_secret"],
+                                           "-o", "json", output=True))
+            if name == "releases":
+                encoded = config_secret.get("data", {}).get("config.json", "")
+                require(bool(encoded), "Releases config Secret needs config.json")
+                try:
+                    targets = validate_releases_config(json.loads(base64.b64decode(encoded)))
+                except (ValueError, UnicodeDecodeError) as error:
+                    raise InvalidConfiguration("Releases config Secret is invalid JSON") from error
+                for target_project, account in targets:
+                    run("gcloud", "iam", "service-accounts", "describe", account,
+                        f"--project={target_project}", "--format=value(email)", output=True)
     run("kubectl", "--context", context, "-n", namespace,
         "get", "secret", stack["public_adam"]["tls_secret"], "-o", "name", output=True)
     bridge = json.loads(run("kubectl", "--context", context, "-n", namespace,
@@ -299,6 +369,45 @@ def check_secrets(stack: dict) -> None:
         secret_value = env_secret.get("data", {}).get("WALGIT__SERVER__AUTH__SESSION_SECRET", "")
         require(len(base64.b64decode(secret_value)) >= 32,
                 "WALGIT OIDC session secret needs at least 32 bytes")
+
+
+def validate_releases_config(config: dict) -> set[tuple[str, str]]:
+    """Require explicit tenant targets and existing identity references."""
+    projects = config.get("projects") if isinstance(config, dict) else None
+    require(isinstance(projects, list) and bool(projects),
+            "Releases config needs at least one tenant project")
+    identities = set()
+    seen = set()
+    for project in projects:
+        require(isinstance(project, dict), "Releases project entry must be an object")
+        tenant_id, project_id = project.get("tenant_id"), project.get("project_id")
+        require(all(isinstance(value, str) and value for value in (tenant_id, project_id)) and
+                (tenant_id, project_id) not in seen,
+                "Releases tenant/project mappings must be unique and nonempty")
+        seen.add((tenant_id, project_id))
+        checks = project.get("required_checks")
+        require(isinstance(project.get("git_remote"), str) and project["git_remote"] and
+                isinstance(project.get("allowed_image_prefix"), str) and
+                project["allowed_image_prefix"] and isinstance(checks, list) and
+                bool(checks) and all(isinstance(check, list) and bool(check)
+                                     for check in checks),
+                "Releases project needs Git remote, image prefix, and required checks")
+        target = project.get("cloud_run")
+        require(isinstance(target, dict), "Releases project needs a Cloud Run target")
+        target_project = target.get("project", "")
+        require(isinstance(target_project, str) and bool(DNS.fullmatch(target_project)) and
+                all(isinstance(target.get(field), str) and target[field]
+                    for field in ("region", "service", "preview_service_prefix")) and
+                isinstance(target.get("health_url"), str) and
+                target["health_url"].startswith("https://"),
+                "Releases Cloud Run target needs project, region, service, preview prefix, and HTTPS health URL")
+        for field in ("builder_service_account", "deployer_service_account",
+                      "runtime_service_account", "preview_runtime_service_account"):
+            account = target.get(field, "")
+            require(isinstance(account, str) and bool(SERVICE_ACCOUNT.fullmatch(account)),
+                    f"Releases target needs a valid {field}")
+            identities.add((target_project, account))
+    return identities
 
 
 def check_walgit_config(text: str, dependency: dict) -> None:
@@ -345,13 +454,43 @@ def check_secret_contract(stack: dict, envs: dict, bridge: dict) -> None:
             "Horde and Releases checkpoint keys differ")
 
     adam = envs["adam-runs"]
+    conversation = envs["adam"]
     public = stack["public_adam"]
     require(adam["ADAM_RUNS_OIDC_ISSUER"] == public["oidc_issuer"] and
             adam["ADAM_RUNS_OIDC_AUDIENCE"] == public["oidc_audience"],
             "Adam Runs OIDC settings differ from the public identity contract")
     require(adam["ADAM_RUNS_OIDC_JWKS_URL"].startswith("https://"),
             "Adam Runs JWKS URL must use HTTPS")
-    require(adam["ADAM_RUNS_DATABASE"].startswith("/data/") and
+    for key_name in ("ADAM_RUNS_OIDC_ISSUER", "ADAM_RUNS_OIDC_AUDIENCE",
+                     "ADAM_RUNS_OIDC_JWKS_URL", "ADAM_RUNS_GRANTS_JSON"):
+        require(hmac.compare_digest(conversation[key_name], adam[key_name]),
+                f"Adam conversation and Runs settings differ: {key_name}")
+    try:
+        grants = json.loads(adam["ADAM_RUNS_GRANTS_JSON"])
+    except json.JSONDecodeError as error:
+        raise InvalidConfiguration("Adam grants must be valid JSON") from error
+    allowed_roles = {"reader", "contributor", "operator", "release", "approver", "routine-policy"}
+    require(isinstance(grants, list) and bool(grants) and all(
+        isinstance(item, dict) and
+        all(isinstance(item.get(field), str) and item[field] and item[field] != "*"
+            for field in ("subject", "tenant_id", "project_id")) and
+        isinstance(item.get("roles"), list) and bool(item["roles"]) and
+        all(isinstance(role, str) for role in item["roles"]) and
+        set(item["roles"]) <= allowed_roles
+        for item in grants),
+        "Adam grants need explicit subject, tenant, project, and allowed roles")
+    require({item["subject"] for item in grants} == set(public["invited_subjects"]),
+            "Adam grants must match invited OIDC subjects")
+    require(conversation["ADAM_APP_ROOT"] == "/app" and
+            conversation["ADAM_DB"] == "/data/adam.db" and
+            bool(conversation["ANTHROPIC_API_KEY"]),
+            "Adam conversation needs its app root, retained database, and model key")
+    require(conversation["ADAM_RUNS_API_URL"] == "http://127.0.0.1:8080" and
+            len(conversation["ADAM_RUNS_AGENT_TOKEN"].encode()) >= 32 and
+            hmac.compare_digest(conversation["ADAM_RUNS_AGENT_TOKEN"],
+                                adam["ADAM_RUNS_AGENT_TOKEN"]),
+            "Adam conversation must call its local Runs API with a shared agent token")
+    require(adam["ADAM_RUNS_DATABASE"] == "/runs/runs.db" and
             envs["signals"]["DATABASE_PATH"].startswith("/data/") and
             envs["releases"]["RELEASES_DB"].startswith("/var/lib/releases/"),
             "SQLite paths must reside on their retained PVCs")
@@ -361,9 +500,13 @@ def check_secret_contract(stack: dict, envs: dict, bridge: dict) -> None:
             "Releases must bind its declared Service port")
     require(len(envs["releases"]["RELEASES_API_TOKEN"].encode()) >= 32,
             "Releases API token must contain at least 32 bytes")
-    require(hmac.compare_digest(adam["ADAM_RELEASES_API_TOKEN"],
+    require(hmac.compare_digest(adam["ADAM_RUNS_RELEASES_API_TOKEN"],
                                 envs["releases"]["RELEASES_API_TOKEN"]),
             "Adam and Releases API tokens differ")
+    expected_releases_url = f'http://releases.{stack["cluster"]["namespace"]}.svc.cluster.local:8082'
+    require(adam["ADAM_RUNS_RELEASES_API_URL"] == expected_releases_url,
+            "Adam Runs must call the private Releases Service")
+    check_signals_intents(stack, envs)
 
     config = json.loads(base64.b64decode(bridge["data"]["config.json"]))
     projects = config.get("projects", [])
@@ -383,6 +526,57 @@ def check_secret_contract(stack: dict, envs: dict, bridge: dict) -> None:
     bridge_url = adam["ADAM_RUNS_HORDE_BRIDGE_URL"]
     expected_url = f'http://horde-bridge.{stack["cluster"]["namespace"]}.svc.cluster.local:{stack["bridge"]["port"]}'
     require(bridge_url == expected_url, "Adam Runs must call the private Horde bridge Service")
+
+
+def check_signals_intents(stack: dict, envs: dict) -> None:
+    signals, adam = envs["signals"], envs["adam-runs"]
+    signal_keys = ("ADAM_INTENTS_BASE_URL", "ADAM_PROJECT_TOKENS_JSON")
+    adam_keys = ("ADAM_RUNS_SIGNALS_PROJECT_TOKENS_JSON", "ADAM_RUNS_ACTION_POLICIES_JSON")
+    if not any(key in signals for key in signal_keys) and not any(key in adam for key in adam_keys):
+        return
+    require(all(key in signals for key in signal_keys + ("POLICY_JSON",)) and
+            all(key in adam for key in adam_keys),
+            "Signals action intents need paired private URL, project tokens, and policies")
+    expected_url = f'http://adam-runs.{stack["cluster"]["namespace"]}.svc.cluster.local:8080'
+    require(signals["ADAM_INTENTS_BASE_URL"] == expected_url,
+            "Signals must send intents to the private Adam Runs Service")
+
+    def token_index(value: str) -> dict[tuple[str, str], str]:
+        entries = json.loads(value)
+        require(isinstance(entries, list) and bool(entries),
+                "Signals project tokens need a nonempty array")
+        tokens = {}
+        for entry in entries:
+            require(isinstance(entry, dict) and
+                    all(isinstance(entry.get(key), str) and entry[key]
+                        for key in ("tenant_id", "project_id", "token")) and
+                    len(entry["token"].encode()) >= 32,
+                    "Signals project tokens need tenant, project, and 32-byte token")
+            identity = (entry["tenant_id"], entry["project_id"])
+            require(identity not in tokens, "Signals project tokens have duplicate projects")
+            tokens[identity] = entry["token"]
+        return tokens
+
+    incoming = token_index(signals["ADAM_PROJECT_TOKENS_JSON"])
+    accepted = token_index(adam["ADAM_RUNS_SIGNALS_PROJECT_TOKENS_JSON"])
+    require(incoming.keys() == accepted.keys() and all(
+        hmac.compare_digest(value, accepted[key]) for key, value in incoming.items()),
+        "Signals and Adam Runs project intent tokens differ")
+    dispatched = json.loads(signals["POLICY_JSON"]).get("dispatch_rules", [])
+    policies = json.loads(adam["ADAM_RUNS_ACTION_POLICIES_JSON"])
+    require(isinstance(dispatched, list) and bool(dispatched) and
+            isinstance(policies, list) and bool(policies),
+            "Signals intents need explicit dispatch and Adam action policies")
+    fields = ("tenant_id", "project_id", "policy_id", "kind", "repo")
+    require(all(isinstance(item, dict) and all(isinstance(item.get(field), str)
+                for field in fields) for item in dispatched + policies),
+            "Signals intent policies have invalid fields")
+    allowed = {tuple(item[field] for field in fields) for item in policies}
+    require(all(tuple(item[field] for field in fields) in allowed for item in dispatched),
+            "Signals dispatch policy is not authorized by Adam Runs")
+    registered = {repo["path"] for repo in stack["components"]["horde"]["registered_repositories"]}
+    require(all(item["repo"] in registered for item in dispatched + policies),
+            "Signals and Adam action policy repos must be registered on Horde")
 
 
 def check_ax(stack: dict) -> None:
@@ -437,8 +631,11 @@ def status(stack: dict, images: dict) -> None:
     context = stack["cluster"]["kube_context"]
     namespace = stack["cluster"]["namespace"]
     for name in COMPONENTS:
+        if name == "adam-runs":
+            continue
         run("kubectl", "--context", context, "-n", namespace,
             "rollout", "status", f"statefulset/{name}", "--timeout=120s")
+    for name in COMPONENTS:
         service = json.loads(run("kubectl", "--context", context, "-n", namespace,
                                  "get", "service", name, "-o", "json", output=True))
         require(service.get("spec", {}).get("type") == "ClusterIP",
@@ -450,8 +647,50 @@ def status(stack: dict, images: dict) -> None:
                                     "get", "service", "horde-bridge", "-o", "json", output=True))
     require(bridge_service.get("spec", {}).get("type") == "ClusterIP",
             "Horde bridge must remain a private ClusterIP Service")
+    check_anonymous_rejection(context, namespace, "adam", 3000, "/eve/v1/info")
+    check_anonymous_rejection(context, namespace, "adam-runs", 8080,
+                              "/adam/v1/runs/test?tenant_id=test&project_id=test")
+    for repo in stack["components"]["horde"]["registered_repositories"]:
+        remote = run("kubectl", "--context", context, "-n", namespace, "exec",
+                     "horde-0", "-c", "horde", "--", "git", "-C", repo["path"],
+                     "remote", "get-url", "origin", output=True)
+        require(remote == repo["remote"],
+                f"Horde registered repository {repo['path']} has the wrong origin")
     check_ax(stack)
     check_dependencies(stack, images)
+
+
+def check_anonymous_rejection(context: str, namespace: str, service: str,
+                              remote_port: int, path: str) -> None:
+    """Verify the protected route itself refuses an anonymous request."""
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        local_port = listener.getsockname()[1]
+    command = ["kubectl", "--context", context, "-n", namespace, "port-forward",
+               f"service/{service}", f"127.0.0.1:{local_port}:{remote_port}"]
+    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            require(process.poll() is None, f"{service} authentication canary port-forward failed")
+            try:
+                with urlopen(f"http://127.0.0.1:{local_port}{path}", timeout=1) as response:
+                    raise InvalidConfiguration(
+                        f"{service} protected route returned {response.status} to an anonymous request")
+            except HTTPError as error:
+                require(error.code == 401,
+                        f"{service} protected route returned {error.code}, expected 401")
+                return
+            except URLError:
+                time.sleep(0.2)
+        raise InvalidConfiguration(f"{service} authentication canary timed out")
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
 
 
 def main() -> int:

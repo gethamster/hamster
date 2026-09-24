@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,7 +32,7 @@ def configured():
         "enabled": True, "full_conversation_host_ready": True,
         "host": "adam.example.test", "tls_secret": "adam-tls",
         "oidc_issuer": "https://identity.example.test", "oidc_audience": "adam",
-        "allowed_emails": ["operator@example.test"],
+        "invited_subjects": ["invited-subject"],
     })
     stack["dependencies"]["walgit"].update({
         "mode": "bundled", "namespace": "hamster-system", "service": "walgit",
@@ -46,7 +48,10 @@ def configured():
         images["components"][name].update({"image": f"registry.example.test/{name}@sha256:{'a' * 64}",
                                            "source_revision": "b" * 40})
     stack["components"]["horde"]["port"] = 8081
+    stack["components"]["horde"]["registered_repositories"] = [
+        {"path": "/repos/project", "remote": "https://git.example.test/project.git"}]
     stack["components"]["releases"]["config_secret"] = "releases-config"
+    stack["components"]["releases"]["gcp_service_account"] = "releases@hamster-test.iam.gserviceaccount.com"
     for name in ("runner_image", "controller_image", "server_image", "worker_image"):
         images["ax"][name] = f"registry.example.test/{name}@sha256:{'c' * 64}"
     images["bridge"] = {"image": f"registry.example.test/bridge@sha256:{'f' * 64}",
@@ -57,6 +62,51 @@ def configured():
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_auth_canary_requires_401_on_protected_route(self):
+        class Forward:
+            def poll(self):
+                return None
+
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 0
+
+        with patch.object(system.subprocess, "Popen", return_value=Forward()):
+            with patch.object(system, "urlopen", side_effect=HTTPError(
+                    "http://127.0.0.1/", 401, "Unauthorized", {}, None)):
+                system.check_anonymous_rejection("test", "hamster-system", "adam", 3000,
+                                                 "/eve/v1/info")
+            with patch.object(system, "urlopen", side_effect=HTTPError(
+                    "http://127.0.0.1/", 404, "Not Found", {}, None)):
+                with self.assertRaisesRegex(system.InvalidConfiguration, "expected 401"):
+                    system.check_anonymous_rejection("test", "hamster-system", "adam", 3000,
+                                                     "/eve/v1/info")
+
+    def test_releases_targets_need_explicit_tenant_identities(self):
+        target = {"projects": [{"tenant_id": "team", "project_id": "app",
+                  "git_remote": "https://git.example.test/team/app.git",
+                  "allowed_image_prefix": "us-central1-docker.pkg.dev/tenant/apps/",
+                  "required_checks": [["cargo", "test"]],
+                  "cloud_run": {"project": "tenant-project", "region": "us-central1",
+                                "service": "app", "preview_service_prefix": "preview-app",
+                                "health_url": "https://app.example.test/health",
+                                "builder_service_account": "builder@tenant-project.iam.gserviceaccount.com",
+                                "deployer_service_account": "deployer@tenant-project.iam.gserviceaccount.com",
+                                "runtime_service_account": "runtime@tenant-project.iam.gserviceaccount.com",
+                                "preview_runtime_service_account":
+                                    "preview@tenant-project.iam.gserviceaccount.com"}}]}
+        self.assertEqual(len(system.validate_releases_config(target)), 4)
+        invalid = copy.deepcopy(target)
+        invalid["projects"][0]["cloud_run"]["builder_service_account"] = ""
+        with self.assertRaisesRegex(system.InvalidConfiguration, "builder_service_account"):
+            system.validate_releases_config(invalid)
+        invalid = copy.deepcopy(target)
+        invalid["projects"].append(copy.deepcopy(invalid["projects"][0]))
+        with self.assertRaisesRegex(system.InvalidConfiguration, "unique"):
+            system.validate_releases_config(invalid)
+
     def test_examples_fail_closed(self):
         stack = json.loads((ROOT / "stack.example.json").read_text())
         images = json.loads((ROOT / "images.lock.example.json").read_text())
@@ -68,7 +118,7 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(len(system.validate(stack, images)["components"]), 5)
         for mutation, message in (
             (lambda s: s["public_adam"].update(full_conversation_host_ready=False), "conversational"),
-            (lambda s: s["public_adam"].update(allowed_emails=[]), "allowed email"),
+            (lambda s: s["public_adam"].update(invited_subjects=[]), "OIDC subjects"),
             (lambda s: s["dependencies"]["walgit"].update(service=""), "walgit"),
         ):
             invalid = copy.deepcopy(stack)
@@ -97,22 +147,43 @@ class ConfigurationTests(unittest.TestCase):
             result = subprocess.run(["helm", "template", "test", str(ROOT / "charts/system"),
                                      "-f", str(path)], check=True, capture_output=True, text=True)
         manifest = result.stdout
-        self.assertEqual(manifest.count("kind: StatefulSet"), 6)
+        self.assertEqual(manifest.count("kind: StatefulSet"), 5)
         self.assertEqual(manifest.count("type: ClusterIP"), 7)
         self.assertEqual(manifest.count("kind: Ingress"), 1)
         self.assertIn("name: adam-runs", manifest)
+        statefulsets = [item for item in yaml.safe_load_all(manifest)
+                        if item and item["kind"] == "StatefulSet"]
+        self.assertEqual({item["metadata"]["name"] for item in statefulsets},
+                         {"adam", "horde", "releases", "signals", "walgit"})
+        adam_set = next(item for item in statefulsets if item["metadata"]["name"] == "adam")
+        self.assertEqual({container["name"] for container in
+                          adam_set["spec"]["template"]["spec"]["containers"]},
+                         {"adam", "adam-runs"})
+        self.assertEqual({claim["metadata"]["name"] for claim in
+                          adam_set["spec"]["volumeClaimTemplates"]}, {"data", "runs-data"})
+        mounts = {container["name"]: container["volumeMounts"] for container in
+                  adam_set["spec"]["template"]["spec"]["containers"]}
+        self.assertEqual({mount["name"] for mount in mounts["adam"]}, {"data"})
+        self.assertEqual(mounts["adam-runs"], [{"name": "runs-data", "mountPath": "/runs"}])
+        self.assertEqual(sum(len(item["spec"]["volumeClaimTemplates"])
+                             for item in statefulsets), 7)
         self.assertIn("secretName: releases-config", manifest)
+        self.assertIn('iam.gke.io/gcp-service-account: "releases@hamster-test.iam.gserviceaccount.com"', manifest)
         self.assertIn("name: horde-bridge", manifest)
         self.assertIn("name: horde-bridge-ingress", manifest)
         self.assertIn("name: walgit", manifest)
         self.assertIn("iam.gke.io/gcp-service-account:", manifest)
-        self.assertEqual(manifest.count('cloud.google.com/gke-nodepool: "system"'), 6)
+        self.assertEqual(manifest.count('cloud.google.com/gke-nodepool: "system"'), 5)
         self.assertIn("kind: BackendConfig", manifest)
         self.assertIn('cloud.google.com/neg: \'{"ingress": true}\'', manifest)
         self.assertNotIn("kind: LoadBalancer", manifest)
         resources = [item for item in yaml.safe_load_all(manifest) if item]
         policy = next(item for item in resources if item["kind"] == "NetworkPolicy"
                       and item["metadata"]["name"] == "horde-bridge-ingress")
+        adam_policy = next(item for item in resources if item["kind"] == "NetworkPolicy"
+                           and item["metadata"]["name"] == "adam-ingress")
+        self.assertEqual(adam_policy["spec"]["ingress"][1]["from"][0]["podSelector"]
+                         ["matchLabels"]["app.kubernetes.io/name"], "signals")
         self.assertTrue(all(rule.get("from") for rule in policy["spec"]["ingress"]))
         control_sources = policy["spec"]["ingress"][0]["from"]
         self.assertEqual({source["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"]
@@ -139,7 +210,8 @@ class ConfigurationTests(unittest.TestCase):
         request = snapshot.manifest("hamster-system", "20260924120000")
         claims = {item["spec"]["source"]["persistentVolumeClaimName"]
                   for item in request["items"]}
-        self.assertEqual(claims, {f"data-{name}-0" for name in system.COMPONENTS})
+        self.assertEqual(claims, set(snapshot.CLAIMS.values()))
+        self.assertEqual(len(claims), 6)
         self.assertTrue(all(item["spec"]["volumeSnapshotClassName"] == "hamster-retain-pd"
                             for item in request["items"]))
 
@@ -148,16 +220,32 @@ class ConfigurationTests(unittest.TestCase):
         token = "t" * 32
         adam_key = base64.b64encode(bytes(range(32))).decode()
         horde_key = base64.b64encode(bytes(range(32, 64))).decode()
+        grants = json.dumps([{"subject": "invited-subject", "tenant_id": "tenant",
+                              "project_id": "project", "roles": ["reader", "approver"]}])
         envs = {
+            "adam": {
+                "ADAM_APP_ROOT": "/app",
+                "ADAM_DB": "/data/adam.db",
+                "ADAM_RUNS_API_URL": "http://127.0.0.1:8080",
+                "ADAM_RUNS_AGENT_TOKEN": "a" * 32,
+                "ADAM_RUNS_OIDC_ISSUER": "https://identity.example.test",
+                "ADAM_RUNS_OIDC_AUDIENCE": "adam",
+                "ADAM_RUNS_OIDC_JWKS_URL": "https://identity.example.test/jwks",
+                "ADAM_RUNS_GRANTS_JSON": grants,
+                "ANTHROPIC_API_KEY": "test-model-key",
+            },
             "adam-runs": {
                 "ADAM_RUNS_ACCEPTANCE_HMAC_KEY": adam_key,
                 "ADAM_RUNS_OIDC_ISSUER": "https://identity.example.test",
                 "ADAM_RUNS_OIDC_AUDIENCE": "adam",
                 "ADAM_RUNS_OIDC_JWKS_URL": "https://identity.example.test/jwks",
-                "ADAM_RUNS_DATABASE": "/data/runs.db",
+                "ADAM_RUNS_DATABASE": "/runs/runs.db",
+                "ADAM_RUNS_AGENT_TOKEN": "a" * 32,
+                "ADAM_RUNS_GRANTS_JSON": grants,
                 "ADAM_RUNS_HORDE_BRIDGE_URL": "http://horde-bridge.hamster-system.svc.cluster.local:8090",
                 "ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON": json.dumps({"project": token}),
-                "ADAM_RELEASES_API_TOKEN": "r" * 32,
+                "ADAM_RUNS_RELEASES_API_TOKEN": "r" * 32,
+                "ADAM_RUNS_RELEASES_API_URL": "http://releases.hamster-system.svc.cluster.local:8082",
             },
             "horde": {"HORDE_RUN_ATTESTATION_KEY": horde_key},
             "releases": {
@@ -183,8 +271,32 @@ class ConfigurationTests(unittest.TestCase):
         with self.assertRaisesRegex(system.InvalidConfiguration, "bridge token differs"):
             system.check_secret_contract(stack, invalid, bridge)
         invalid = copy.deepcopy(envs)
-        invalid["adam-runs"]["ADAM_RELEASES_API_TOKEN"] = "x" * 32
+        invalid["adam-runs"]["ADAM_RUNS_RELEASES_API_TOKEN"] = "x" * 32
         with self.assertRaisesRegex(system.InvalidConfiguration, "API tokens differ"):
+            system.check_secret_contract(stack, invalid, bridge)
+        invalid = copy.deepcopy(envs)
+        invalid["adam-runs"]["ADAM_RUNS_GRANTS_JSON"] = "[]"
+        invalid["adam"]["ADAM_RUNS_GRANTS_JSON"] = "[]"
+        with self.assertRaisesRegex(system.InvalidConfiguration, "explicit subject"):
+            system.check_secret_contract(stack, invalid, bridge)
+        signals_tokens = json.dumps([{"tenant_id": "tenant", "project_id": "project",
+                                      "token": "s" * 32}])
+        intent_policy = {"tenant_id": "tenant", "project_id": "project",
+                         "policy_id": "repair", "kind": "run", "repo": "/repos/project"}
+        envs["signals"].update({
+            "ADAM_INTENTS_BASE_URL": "http://adam-runs.hamster-system.svc.cluster.local:8080",
+            "ADAM_PROJECT_TOKENS_JSON": signals_tokens,
+            "POLICY_JSON": json.dumps({"dispatch_rules": [intent_policy]}),
+        })
+        envs["adam-runs"].update({
+            "ADAM_RUNS_SIGNALS_PROJECT_TOKENS_JSON": signals_tokens,
+            "ADAM_RUNS_ACTION_POLICIES_JSON": json.dumps([intent_policy]),
+        })
+        system.check_secret_contract(stack, envs, bridge)
+        invalid = copy.deepcopy(envs)
+        invalid["signals"]["ADAM_PROJECT_TOKENS_JSON"] = json.dumps([
+            {"tenant_id": "tenant", "project_id": "project", "token": "x" * 32}])
+        with self.assertRaisesRegex(system.InvalidConfiguration, "intent tokens differ"):
             system.check_secret_contract(stack, invalid, bridge)
 
     def test_walgit_config_requires_private_oidc_gcs_and_bounded_cache(self):
