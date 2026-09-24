@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gethamster.com/contracts/v1/run-events-response.schema.json",
+  "title": "Project-scoped Horde Run event page",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["events", "next_cursor", "has_more"],
+  "properties": {
+    "events": {"type": "array", "maxItems": 1000, "items": {"type": "object"}},
+    "next_cursor": {"type": "integer", "minimum": 0},
+    "has_more": {"type": "boolean"}
+  }
+}

@@ -1,0 +1,22 @@
+global:
+  namespace: hamster-system
+  imagePullSecret: ""
+  systemNodePool: system
+  axNamespace: ax-system
+  ateNamespace: ate-system
+  axWorkerPool: horde-ax
+  publicAdam:
+    enabled: false
+    host: ""
+    tlsSecret: ""
+    oidcIssuer: ""
+    oidcAudience: ""
+    invitedSubjects: []
+components: {}
+bridge:
+  image: ""
+  port: 8090
+  configSecret: ""
+dependencies:
+  walgit:
+    mode: external

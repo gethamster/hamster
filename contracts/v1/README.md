@@ -1,0 +1,23 @@
+# Branch-based Run contract, version 1
+
+These JSON Schemas define the identities exchanged by Adam, Horde, Releases, and Signals. A Run owns one mutable Git branch. A checkpoint identifies an immutable commit on that branch; a preview identifies the exact commit and OCI image it serves. Feedback stays attached to its target commit even after the branch moves.
+
+Use full branch refs such as `refs/heads/horde/<run_id>`, lowercase full Git object IDs, and OCI digests ending in `@sha256:<64 lowercase hex digits>`. Services must reject an unknown schema version instead of silently interpreting it as version 1.
+
+The event envelope is delivery-at-least-once. Consumers deduplicate by `event_id`; producers preserve the same `event_id` and payload when retrying. `idempotency_key` identifies the originating operation and may appear in several distinct events. IDs are opaque strings, scoped by `tenant_id` and `project_id`; clients must not infer authority from their shape.
+
+Run `uv run --with jsonschema python contracts/check.py` from the system repository to validate the schemas and representative valid and invalid messages.
+
+Only the service that owns a fact can emit it. Horde owns Run heads and validated checkpoints. Adam owns human feedback. The trusted builder owns the commit-to-image attestation and preview identity. Releases owns promotion and deployment records. Signals owns telemetry findings. A release must verify validation and build attestations before advancing `main`; these schemas alone do not authorize a release.
+
+Before acceptance, Adam calls Horde's project-scoped `run_main_head` operation with `{"task":"<run_id>"}`. Horde reads the live source remote's configured base branch and returns its full ref and SHA as `expected_main_head`. Adam must not reuse the Run's original base SHA, which can become stale while the Run is open.
+
+Horde's project-scoped `run_events` operation takes `task`, an optional nonnegative `after` cursor, and a `limit` of 1–1000. Every item in its returned `events` array satisfies the system event envelope. `next_cursor` is the stable SQLite sequence of the last delivered event; clients use it on the next request and deduplicate by `event_id`.
+
+Signals may ask Adam to start a policy-approved Brief or Run with `PUT /adam/v1/action-intents/{intent_id}`. The body includes the source finding, Thread/Brief, exact tenant/project policy ID, objective, and registered repository. Adam verifies a dedicated per-project Signals token and its own policy before submitting to Horde. A replay of the same intent returns the same Run; changed content is a conflict. Release intents are not accepted by this route.
+
+Horde signs the exact UTF-8 JSON bytes of a checkpoint payload with a dedicated 32-byte key: `HMAC-SHA256(key, "horde-run-checkpoint-v1\\0" || payload_bytes)`. The attestation transports those bytes as base64 and the signature as lowercase hex. Releases verifies the signature before parsing the payload and does not reserialize it for verification. Test vector: key `0x42` repeated 32 times, payload bytes `{"run_id":"run-1"}`, signature `e15cecc20555668b8f23e261159e379e8a9c34b144e425826e528a1a77eda5c5`. The vector only tests the signing algorithm; a real checkpoint must satisfy the full payload schema.
+
+Adam separately signs an accepted preview and checkpoint with `HMAC-SHA256(key, "adam-run-acceptance-v1\\0" || payload_bytes)`. Releases compares all signed identities and the preview's stored digest before changing Git. Keep the Horde and Adam keys separate, and do not give Releases a route that signs either proof.
+
+Releases stores the full immutable image reference (`<registry>/<image>@sha256:<digest>`) in preview and release records. Release idempotency is scoped by tenant and project. A retry first reads `GET /v1/releases/{idempotency_key}?tenant_id=<tenant>&project_id=<project>` and verifies the returned Run and accepted checkpoint identity before interpreting the state.

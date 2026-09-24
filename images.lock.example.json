@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "components": {
+    "adam": {"image": "", "source_revision": ""},
+    "adam-runs": {"image": "", "source_revision": ""},
+    "horde": {"image": "", "source_revision": ""},
+    "releases": {"image": "", "source_revision": ""},
+    "signals": {"image": "", "source_revision": "1d7c74cdbca8fdc781a681b6b6913bbebe171e85"}
+  },
+  "ax": {
+    "revision": "d8ed0fe38bceb7842d3c47817d53d16ccdfcb601",
+    "substrate_revision": "672533541dbfcd29084e4de2475267088bda3651",
+    "runner_image": "",
+    "controller_image": "",
+    "server_image": "",
+    "worker_image": ""
+  },
+  "dependencies": {
+    "walgit": {"image": "", "source_revision": "80e9a20b29e29aefd16a4dae6f8e274cce85cca5"},
+    "clickhouse": {"image": "", "source_revision": ""}
+  },
+  "bridge": {
+    "image": "",
+    "source_revision": "",
+    "horde_image": ""
+  }
+}

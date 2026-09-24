@@ -1,0 +1,43 @@
+{{- if hasKey .Values.components "horde" }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: horde-bridge-ingress
+  labels:
+    {{- include "system.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: hamster-system
+      app.kubernetes.io/name: horde
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.global.axNamespace | quote }}
+          podSelector:
+            matchLabels:
+              ate.dev/worker-pool: {{ .Values.global.axWorkerPool | quote }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.global.ateNamespace | quote }}
+          podSelector:
+            matchLabels:
+              app: atenet-egress
+      ports:
+        - protocol: TCP
+          port: {{ .Values.components.horde.port }}
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: hamster-system
+              app.kubernetes.io/name: adam
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: hamster-system
+              app.kubernetes.io/name: adam-runs
+      ports:
+        - protocol: TCP
+          port: {{ .Values.bridge.port }}
+{{- end }}

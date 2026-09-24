@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "cluster": {
+    "gcp_project": "",
+    "name": "",
+    "zone": "",
+    "kube_context": "",
+    "namespace": "hamster-system",
+    "image_pull_secret": "",
+    "system_node_pool": "",
+    "ax_namespace": "ax-system",
+    "ate_namespace": "ate-system",
+    "ax_worker_pool": "horde-ax"
+  },
+  "public_adam": {
+    "enabled": false,
+    "full_conversation_host_ready": false,
+    "host": "",
+    "tls_secret": "",
+    "oidc_issuer": "",
+    "oidc_audience": "",
+    "invited_subjects": []
+  },
+  "dependencies": {
+    "walgit": {"mode": "bundled", "namespace": "hamster-system", "service": "walgit", "port": 8080, "bucket": "", "gcp_service_account": "", "config_secret": "", "env_secret": "", "cache_gib": 50},
+    "clickhouse": {"mode": "external", "namespace": "", "service": "", "port": 8123}
+  },
+  "bridge": {"port": 8090, "config_secret": ""},
+  "components": {
+    "adam": {"port": 3000, "health_path": "/eve/v1/health", "storage_gib": 20, "existing_secret": "", "required_secret_keys": ["ADAM_APP_ROOT", "ADAM_DB", "ADAM_RUNS_API_URL", "ADAM_RUNS_AGENT_TOKEN", "ADAM_RUNS_OIDC_ISSUER", "ADAM_RUNS_OIDC_AUDIENCE", "ADAM_RUNS_OIDC_JWKS_URL", "ADAM_RUNS_GRANTS_JSON", "ANTHROPIC_API_KEY"], "config_secret": "", "config_mount": ""},
+    "adam-runs": {"port": 8080, "health_path": "/healthz", "storage_gib": 20, "existing_secret": "", "required_secret_keys": ["ADAM_RUNS_DATABASE", "ADAM_RUNS_OIDC_ISSUER", "ADAM_RUNS_OIDC_AUDIENCE", "ADAM_RUNS_OIDC_JWKS_URL", "ADAM_RUNS_GRANTS_JSON", "ADAM_RUNS_HORDE_BRIDGE_URL", "ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON", "ADAM_RUNS_ACCEPTANCE_HMAC_KEY", "ADAM_RUNS_RELEASES_API_URL", "ADAM_RUNS_RELEASES_API_TOKEN", "ADAM_RUNS_AGENT_TOKEN"], "config_secret": "", "config_mount": ""},
+    "horde": {"port": 0, "health_path": "", "storage_gib": 100, "repositories_storage_gib": 500, "registered_repositories": [], "existing_secret": "", "required_secret_keys": ["HORDE_RUN_ATTESTATION_KEY"], "config_secret": "", "config_mount": ""},
+    "releases": {"port": 8082, "health_path": "/healthz", "storage_gib": 20, "existing_secret": "", "required_secret_keys": ["RELEASES_API_TOKEN", "RELEASES_HORDE_ATTESTATION_KEY", "RELEASES_ADAM_ACCEPTANCE_KEY", "RELEASES_CONFIG", "RELEASES_DB", "RELEASES_BIND"], "config_secret": "", "config_mount": "/etc/releases", "gcp_service_account": ""},
+    "signals": {"port": 8080, "health_path": "/healthz", "storage_gib": 20, "existing_secret": "", "required_secret_keys": ["TENANT_TOKENS_JSON", "DATABASE_PATH"], "config_secret": "", "config_mount": ""}
+  }
+}

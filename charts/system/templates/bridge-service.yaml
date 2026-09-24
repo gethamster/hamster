@@ -1,0 +1,18 @@
+{{- if hasKey .Values.components "horde" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: horde-bridge
+  labels:
+    {{- include "system.labels" . | nindent 4 }}
+    app.kubernetes.io/name: horde-bridge
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/part-of: hamster-system
+    app.kubernetes.io/name: horde
+  ports:
+    - name: http
+      port: {{ .Values.bridge.port }}
+      targetPort: bridge
+{{- end }}

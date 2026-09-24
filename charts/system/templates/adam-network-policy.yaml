@@ -1,0 +1,26 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: adam-ingress
+  labels:
+    {{- include "system.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: hamster-system
+      app.kubernetes.io/name: adam
+  policyTypes: [Ingress]
+  ingress:
+    # The public conversation endpoint verifies OIDC and project grants.
+    - ports:
+        - protocol: TCP
+          port: 3000
+    # Signals delivers authenticated action intents to Adam Runs only.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: hamster-system
+              app.kubernetes.io/name: signals
+      ports:
+        - protocol: TCP
+          port: 8080

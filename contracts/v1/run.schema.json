@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gethamster.com/contracts/v1/run.schema.json",
+  "title": "Run snapshot v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "tenant_id", "project_id", "thread_id", "brief_id", "run_id", "branch_ref", "head_commit_sha", "state"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "tenant_id": {"type": "string", "minLength": 1},
+    "project_id": {"type": "string", "minLength": 1},
+    "thread_id": {"type": "string", "minLength": 1},
+    "brief_id": {"type": "string", "minLength": 1},
+    "run_id": {"type": "string", "minLength": 1},
+    "branch_ref": {"type": "string", "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]*$"},
+    "head_commit_sha": {"$ref": "#/$defs/git_sha"},
+    "state": {"enum": ["active", "held", "reviewing", "promoting", "released", "archived"]},
+    "verified_checkpoint_sha": {"$ref": "#/$defs/git_sha"}
+  },
+  "$defs": {
+    "git_sha": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"}
+  }
+}

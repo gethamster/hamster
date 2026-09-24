@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gethamster.com/contracts/v1/checkpoint-payload.schema.json",
+  "title": "Horde validated checkpoint payload v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["tenant_id", "project_id", "thread_id", "brief_id", "run_id", "branch_ref", "commit_sha", "validation_id", "passed_checks"],
+  "properties": {
+    "tenant_id": {"type": "string", "minLength": 1},
+    "project_id": {"type": "string", "minLength": 1},
+    "thread_id": {"type": "string", "minLength": 1},
+    "brief_id": {"type": "string", "minLength": 1},
+    "run_id": {"type": "string", "minLength": 1},
+    "branch_ref": {"type": "string", "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]*$"},
+    "commit_sha": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"},
+    "validation_id": {"type": "string", "minLength": 1},
+    "passed_checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+    }
+  }
+}

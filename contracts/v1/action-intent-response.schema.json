@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gethamster.com/contracts/v1/action-intent-response.schema.json",
+  "title": "Adam accepted action intent v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["intent_id", "run_id", "thread_id", "brief_id", "branch_ref", "state"],
+  "properties": {
+    "intent_id": {"type": "string", "minLength": 1, "maxLength": 256},
+    "run_id": {"type": "string", "minLength": 1, "maxLength": 256},
+    "thread_id": {"type": "string", "minLength": 1, "maxLength": 256},
+    "brief_id": {"type": "string", "minLength": 1, "maxLength": 256},
+    "branch_ref": {"type": "string", "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]*$"},
+    "state": {"const": "submitted"}
+  }
+}

@@ -1,0 +1,24 @@
+{{- if .Values.global.publicAdam.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: adam
+  labels:
+    {{- include "system.labels" . | nindent 4 }}
+spec:
+  ingressClassName: gce
+  tls:
+    - hosts: [{{ .Values.global.publicAdam.host | quote }}]
+      secretName: {{ .Values.global.publicAdam.tlsSecret | quote }}
+  rules:
+    - host: {{ .Values.global.publicAdam.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: adam
+                port:
+                  name: http
+{{- end }}

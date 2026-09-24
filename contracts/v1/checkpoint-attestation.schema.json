@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gethamster.com/contracts/v1/checkpoint-attestation.schema.json",
+  "title": "Horde checkpoint attestation v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["algorithm", "payload_b64", "signature_hex"],
+  "properties": {
+    "algorithm": {"const": "hmac-sha256"},
+    "payload_b64": {"type": "string", "minLength": 4, "contentEncoding": "base64"},
+    "signature_hex": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  }
+}
