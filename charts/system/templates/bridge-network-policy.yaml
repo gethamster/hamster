@@ -12,7 +12,20 @@ spec:
       app.kubernetes.io/name: horde
   policyTypes: [Ingress]
   ingress:
-    - ports:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.global.axNamespace | quote }}
+          podSelector:
+            matchLabels:
+              ate.dev/worker-pool: {{ .Values.global.axWorkerPool | quote }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.global.ateNamespace | quote }}
+          podSelector:
+            matchLabels:
+              app: atenet-egress
+      ports:
         - protocol: TCP
           port: {{ .Values.components.horde.port }}
     - from:

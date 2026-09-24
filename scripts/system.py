@@ -64,7 +64,8 @@ def validate(stack: dict, images: dict) -> dict:
     require(stack.get("schema_version") == 1, "unsupported stack schema")
     require(images.get("schema_version") == 1, "unsupported image lock schema")
     cluster = stack.get("cluster", {})
-    for key in ("gcp_project", "name", "zone", "namespace", "ax_namespace"):
+    for key in ("gcp_project", "name", "zone", "namespace", "ax_namespace",
+                "ate_namespace", "ax_worker_pool"):
         require(bool(DNS.fullmatch(cluster.get(key, ""))), f"cluster.{key} must be a DNS name")
     expected_context = f'gke_{cluster["gcp_project"]}_{cluster["zone"]}_{cluster["name"]}'
     require(cluster.get("kube_context") == expected_context,
@@ -108,6 +109,8 @@ def validate(stack: dict, images: dict) -> dict:
     require(set(locked) == set(COMPONENTS), "image lock must pin the four products and Adam Runs host")
     values = {"global": {"namespace": cluster["namespace"],
                          "axNamespace": cluster["ax_namespace"],
+                         "ateNamespace": cluster["ate_namespace"],
+                         "axWorkerPool": cluster["ax_worker_pool"],
                          "publicAdam": {"enabled": True, "host": public["host"],
                                         "tlsSecret": public["tls_secret"],
                                         "oidcIssuer": public["oidc_issuer"],
@@ -282,7 +285,7 @@ def check_ax(stack: dict) -> None:
     require(controller.get("status", {}).get("availableReplicas", 0) >= 1,
             "AX controller has no available replica")
     for service_namespace, service_name in ((namespace, "ax-server"),
-                                            ("ate-system", "atenet-router")):
+                                            (stack["cluster"]["ate_namespace"], "atenet-router")):
         service = json.loads(run("kubectl", "--context", context, "-n", service_namespace,
                                  "get", "service", service_name, "-o", "json", output=True))
         require(service.get("spec", {}).get("type") == "ClusterIP",

@@ -6,7 +6,9 @@
     "zone": "",
     "kube_context": "",
     "namespace": "hamster-system",
-    "ax_namespace": "ax-system"
+    "ax_namespace": "ax-system",
+    "ate_namespace": "ate-system",
+    "ax_worker_pool": "horde-ax"
   },
   "public_adam": {
     "enabled": false,

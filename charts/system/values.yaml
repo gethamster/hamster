@@ -1,6 +1,8 @@
 global:
   namespace: hamster-system
   axNamespace: ax-system
+  ateNamespace: ate-system
+  axWorkerPool: horde-ax
   publicAdam:
     enabled: false
     host: ""

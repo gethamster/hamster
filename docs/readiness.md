@@ -23,6 +23,9 @@ for public use until every gate below is demonstrated on the pinned images.
 - The existing AX GKE proof must be connected to the chart's Horde controller
   and pass the [AX canary](ax.md). GCP deploy credentials, public DNS/TLS, and
   tenant-owned Cloud Run targets must be supplied by their owners.
+- The Horde control port admits only the configured AX WorkerPool and
+  Substrate egress pods. Other runtime peers need an explicit reviewed network
+  policy change and private routing; they are not implicitly admitted.
 
 ## Whole-system acceptance
 

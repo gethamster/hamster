@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("system", ROOT / "scripts/system.py")
@@ -101,6 +102,15 @@ class ConfigurationTests(unittest.TestCase):
         self.assertIn("kind: BackendConfig", manifest)
         self.assertIn('cloud.google.com/neg: \'{"ingress": true}\'', manifest)
         self.assertNotIn("kind: LoadBalancer", manifest)
+        resources = [item for item in yaml.safe_load_all(manifest) if item]
+        policy = next(item for item in resources if item["kind"] == "NetworkPolicy")
+        self.assertTrue(all(rule.get("from") for rule in policy["spec"]["ingress"]))
+        control_sources = policy["spec"]["ingress"][0]["from"]
+        self.assertEqual({source["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"]
+                          for source in control_sources}, {"ax-system", "ate-system"})
+        bridge_sources = policy["spec"]["ingress"][1]["from"]
+        self.assertEqual({source["podSelector"]["matchLabels"]["app.kubernetes.io/name"]
+                          for source in bridge_sources}, {"adam", "adam-runs"})
 
     def test_backup_covers_each_retained_product_volume(self):
         request = snapshot.manifest("hamster-system", "20260924120000")
