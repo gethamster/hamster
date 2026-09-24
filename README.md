@@ -15,6 +15,8 @@ volumes and an authenticated local API between them. The agent image is new and 
 end-to-end behavior still need a live canary. This installation therefore
 **cannot be called production ready yet**. See [readiness](docs/readiness.md)
 for the exact remaining gates.
+For a new operator or agent continuing this installation, start with the
+[GCP handoff](docs/handoff.md).
 
 ## Install on GCP
 
