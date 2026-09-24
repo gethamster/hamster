@@ -62,6 +62,25 @@ def configured():
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_ax_checks_running_images_against_lock(self):
+        stack, images = configured()
+
+        def cluster_result(*args, output=True):
+            if "deployment" in args:
+                name = args[args.index("deployment") + 1]
+                pin = {"ax-controller": "controller_image", "ax-server": "server_image",
+                       "horde-ax": "worker_image"}[name]
+                return json.dumps({"status": {"availableReplicas": 1}, "spec": {"template": {
+                    "spec": {"containers": [{"image": images["ax"][pin]}]}}}})
+            return json.dumps({"spec": {"type": "ClusterIP"}})
+
+        with patch.object(system, "run", side_effect=cluster_result):
+            system.check_ax(stack, images)
+            changed = copy.deepcopy(images)
+            changed["ax"]["controller_image"] = f"registry.example.test/other@sha256:{'1' * 64}"
+            with self.assertRaisesRegex(system.InvalidConfiguration, "AX controller image"):
+                system.check_ax(stack, changed)
+
     def test_auth_canary_requires_401_on_protected_route(self):
         class Forward:
             def poll(self):
@@ -156,6 +175,13 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual({item["metadata"]["name"] for item in statefulsets},
                          {"adam", "horde", "releases", "signals", "walgit"})
         adam_set = next(item for item in statefulsets if item["metadata"]["name"] == "adam")
+        horde_set = next(item for item in statefulsets if item["metadata"]["name"] == "horde")
+        horde = next(container for container in
+                     horde_set["spec"]["template"]["spec"]["containers"]
+                     if container["name"] == "horde")
+        self.assertEqual(horde["readinessProbe"]["exec"]["command"],
+                         ["horde", "--data-dir", "/data", "call", "project_list", "{}"])
+        self.assertNotIn("tcpSocket", horde["readinessProbe"])
         self.assertEqual({container["name"] for container in
                           adam_set["spec"]["template"]["spec"]["containers"]},
                          {"adam", "adam-runs"})

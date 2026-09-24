@@ -579,13 +579,23 @@ def check_signals_intents(stack: dict, envs: dict) -> None:
             "Signals and Adam action policy repos must be registered on Horde")
 
 
-def check_ax(stack: dict) -> None:
+def check_ax(stack: dict, images: dict) -> None:
     context = stack["cluster"]["kube_context"]
     namespace = stack["cluster"]["ax_namespace"]
-    controller = json.loads(run("kubectl", "--context", context, "-n", namespace,
-                                "get", "deployment", "ax-controller", "-o", "json", output=True))
-    require(controller.get("status", {}).get("availableReplicas", 0) >= 1,
-            "AX controller has no available replica")
+    deployments = (("ax-controller", "controller_image", "controller"),
+                   ("ax-server", "server_image", "server"),
+                   (stack["cluster"]["ax_worker_pool"], "worker_image", "worker"))
+    for deployment_name, pin_name, label in deployments:
+        deployment = json.loads(run("kubectl", "--context", context, "-n", namespace,
+                                    "get", "deployment", deployment_name, "-o", "json",
+                                    output=True))
+        require(deployment.get("status", {}).get("availableReplicas", 0) >= 1,
+                f"AX {label} has no available replica")
+        running_images = {container.get("image") for container in
+                          deployment.get("spec", {}).get("template", {}).get("spec", {})
+                          .get("containers", [])}
+        require(images["ax"][pin_name] in running_images,
+                f"AX {label} image does not match the lock")
     for service_namespace, service_name in ((namespace, "ax-server"),
                                             (stack["cluster"]["ate_namespace"], "atenet-router")):
         service = json.loads(run("kubectl", "--context", context, "-n", service_namespace,
@@ -656,7 +666,7 @@ def status(stack: dict, images: dict) -> None:
                      "remote", "get-url", "origin", output=True)
         require(remote == repo["remote"],
                 f"Horde registered repository {repo['path']} has the wrong origin")
-    check_ax(stack)
+    check_ax(stack, images)
     check_dependencies(stack, images)
 
 
@@ -711,7 +721,7 @@ def main() -> int:
             print("Control-plane workloads and private AX endpoints are ready")
             return 0
         check_secrets(stack)
-        check_ax(stack)
+        check_ax(stack, images)
         check_dependencies(stack, images, before_install=True)
         if args.action == "preflight":
             print("Preflight passed; no changes made")

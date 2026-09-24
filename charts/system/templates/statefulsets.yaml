@@ -54,7 +54,19 @@ spec:
           envFrom:
             - secretRef:
                 name: {{ $component.existingSecret }}
-          {{- if $component.healthPath }}
+          {{- if eq $name "horde" }}
+          readinessProbe:
+            exec:
+              command:
+                - horde
+                - --data-dir
+                - /data
+                - call
+                - project_list
+                - "{}"
+            periodSeconds: 10
+            timeoutSeconds: 5
+          {{- else if $component.healthPath }}
           readinessProbe:
             httpGet:
               path: {{ $component.healthPath | quote }}

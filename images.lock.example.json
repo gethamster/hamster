@@ -13,7 +13,7 @@
     "runner_image": "",
     "controller_image": "",
     "server_image": "",
-    "worker_image": ""
+    "worker_image": "us-central1-docker.pkg.dev/horde-fleet/horde-workers/substrate-worker@sha256:7118e033b856a2160649269cfb96d781b636b42d830d516224a5c9e208bcc94d"
   },
   "dependencies": {
     "walgit": {"image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/walgit@sha256:58dc6f736dd76214604a41c1916ff9184b7cabb09208a387d4977e63286ac110", "source_revision": "80e9a20b29e29aefd16a4dae6f8e274cce85cca5"},
