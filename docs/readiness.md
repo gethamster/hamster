@@ -5,22 +5,22 @@ for public use until every gate below is demonstrated on the pinned images.
 
 ## Current blockers
 
-- Adam's conversation agent and Runs API have image build contracts and fixed
-  ports, but require published image digests and a live invite-only OIDC canary.
+- Adam's conversation agent and Runs API have pinned image digests and fixed
+  ports, but require a live invite-only OIDC canary.
   Set `full_conversation_host_ready` only after an anonymous GET to
   `/eve/v1/info` returns 401, an invited OIDC bearer gets 200, and that identity
   can access only its granted project-scoped Runs. The installer rejects the
   gate by default. It checks that both containers use matching OIDC, explicit
   subject/tenant/project grants, and SQLite settings, but a readiness probe
   alone cannot prove the invite boundary.
-- Horde, AX, the bridge, and remaining dependency OCI digests must be published
-  before `images.lock.json` can be completed. The example lock includes the
-  published Adam, Releases, and Signals bootstrap digests but still fails closed.
-- Bundled WALGIT needs a published image digest, OIDC config and Secrets, GCS
-  bucket, Workload Identity grants, and a restore test. ClickStack/ClickHouse
-  still needs a separately installed private Service and operators with pinned
-  images and restore-tested storage. The installer verifies its Service type,
-  ready endpoints, and pod image, not application health.
+- AX and ClickStack/ClickHouse OCI digests must be verified before
+  `images.lock.json` can be completed. The example lock includes the published
+  Adam, Horde, Releases, Signals, WALGIT, and bridge digests but still fails closed.
+- Bundled WALGIT has a pinned image, GCS bucket, and Workload Identity grant,
+  but still needs OIDC config and Secrets, a policy canary, and a restore test.
+- ClickStack/ClickHouse still needs a separately installed private Service and
+  operators with pinned images and restore-tested storage. The installer checks
+  its Service type, ready endpoints, and pod image, but not application health.
 - WALGIT per-repository `protect` policy must block Run force pushes and reserve
   `main` updates for Releases. Its default permits any writer to move refs;
   the installer cannot verify future repo policy or principal mapping. Run the
