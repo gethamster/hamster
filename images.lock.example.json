@@ -5,7 +5,7 @@
     "adam-runs": {"image": "", "source_revision": ""},
     "horde": {"image": "", "source_revision": ""},
     "releases": {"image": "", "source_revision": ""},
-    "signals": {"image": "", "source_revision": "1d7c74cdbca8fdc781a681b6b6913bbebe171e85"}
+    "signals": {"image": "", "source_revision": "06313f235735464a3a4759e08f6e5a323ac71ebe"}
   },
   "ax": {
     "revision": "d8ed0fe38bceb7842d3c47817d53d16ccdfcb601",
