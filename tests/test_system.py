@@ -62,6 +62,30 @@ def configured():
 
 
 class ConfigurationTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("helm"), "Helm is unavailable")
+    def test_clickhouse_chart_is_private_single_replica(self):
+        result = subprocess.run(["helm", "template", "test", str(ROOT / "charts/clickhouse"),
+                                 "--namespace", "hamster-observability"],
+                                check=True, capture_output=True, text=True)
+        resources = [item for item in yaml.safe_load_all(result.stdout) if item]
+        by_kind = {item["kind"]: item for item in resources}
+        statefulset = by_kind["StatefulSet"]
+        self.assertEqual(statefulset["spec"]["replicas"], 1)
+        images = json.loads((ROOT / "images.lock.example.json").read_text())
+        self.assertEqual(statefulset["spec"]["template"]["spec"]["containers"][0]["image"],
+                         images["dependencies"]["clickhouse"]["image"])
+        self.assertEqual(statefulset["spec"]["volumeClaimTemplates"][0]
+                         ["spec"]["resources"]["requests"]["storage"], "50Gi")
+        self.assertEqual(by_kind["Service"]["spec"]["type"], "ClusterIP")
+        self.assertEqual(by_kind["Service"]["spec"]["ports"][0]["port"], 8123)
+        ingress = by_kind["NetworkPolicy"]["spec"]["ingress"]
+        source = ingress[0]["from"][0]
+        self.assertEqual(source["namespaceSelector"]["matchLabels"]
+                         ["kubernetes.io/metadata.name"], "hamster-system")
+        self.assertEqual(source["podSelector"]["matchLabels"]
+                         ["app.kubernetes.io/name"], "signals")
+        self.assertNotIn("Ingress", by_kind)
+
     def test_ax_checks_running_images_against_lock(self):
         stack, images = configured()
 

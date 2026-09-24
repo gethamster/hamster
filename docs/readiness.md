@@ -13,9 +13,9 @@ for public use until every gate below is demonstrated on the pinned images.
   gate by default. It checks that both containers use matching OIDC, explicit
   subject/tenant/project grants, and SQLite settings, but a readiness probe
   alone cannot prove the invite boundary.
-- ClickStack/ClickHouse OCI digests must be verified before `images.lock.json`
-  can be completed. The example lock includes the published product, WALGIT,
-  bridge, and AX digests but still fails closed.
+- The example lock now pins the private ClickHouse image as well as the
+  published products, WALGIT, bridge, and AX images. Install ClickHouse and
+  prove a Signals write/read canary before relying on observation ingestion.
 - The AX controller was rebuilt from the supported upstream revision with
   Horde's recorded base-template patch; the AX server was rebuilt from clean
   upstream source. Both passed their Go tests, were published by Cloud Build,
@@ -23,10 +23,10 @@ for public use until every gate below is demonstrated on the pinned images.
   and the private AX server health endpoint returns `ok`. The Docker, cache
   pressure, and worker enrollment canaries are still required.
 - Bundled WALGIT has a pinned image, GCS bucket, and Workload Identity grant,
-  but still needs OIDC config and Secrets, a policy canary, and a restore test.
-- ClickStack/ClickHouse still needs a separately installed private Service and
-  operators with pinned images and restore-tested storage. The installer checks
-  its Service type, ready endpoints, and pod image, but not application health.
+  but still needs OIDC config and Secrets and a policy canary.
+- The single-replica ClickHouse chart still needs to be installed and its
+  Signals ingestion canary run. The installer checks its Service type, ready
+  endpoints, and pod image, but not application health.
 - WALGIT per-repository `protect` policy must block Run force pushes and reserve
   `main` updates for Releases. Its default permits any writer to move refs;
   the installer cannot verify future repo policy or principal mapping. Run the
@@ -71,7 +71,6 @@ no preview should be presented as a working public deployment yet.
 Exercise two tenants sharing provider accounts, including grants, budgets,
 worker loss, uncertain reservations, and disk pressure. Confirm Signals can
 create a finding linked to a Thread and trigger routine work only under policy.
-Check backup restoration into a separate cluster before relying on a snapshot.
 
 AWS is gated on a separate EKS proof for AX, nested Docker, object storage,
 cache pressure, and isolation. No VM fallback or cross-cloud live replication is

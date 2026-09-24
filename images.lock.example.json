@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "walgit": {"image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/walgit@sha256:58dc6f736dd76214604a41c1916ff9184b7cabb09208a387d4977e63286ac110", "source_revision": "80e9a20b29e29aefd16a4dae6f8e274cce85cca5"},
-    "clickhouse": {"image": "", "source_revision": ""}
+    "clickhouse": {"image": "clickhouse/clickhouse-server@sha256:42acb460c63b4e76b64bea7798b9e414178d59ef42eb92e86fe2abf7ceb6c51c", "source_revision": "bb16200a28a249679746508237b5ed3997b7292a"}
   },
   "bridge": {
     "image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/horde-bridge@sha256:cb8eaa0b85cfb67ea37e0de21207bccbbc4b4d1884b62f5837211db69d549c1b",
