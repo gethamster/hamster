@@ -1,9 +1,11 @@
 locals {
   services = toset([
     "artifactregistry.googleapis.com",
+    "cloudbuild.googleapis.com",
     "compute.googleapis.com",
     "container.googleapis.com",
     "iam.googleapis.com",
+    "run.googleapis.com",
     "storage.googleapis.com",
   ])
   bucket_suffix = replace(var.project_id, "_", "-")
@@ -75,7 +77,10 @@ resource "google_artifact_registry_repository" "system" {
   location      = var.region
   format        = "DOCKER"
   description   = "Digest-pinned system and AX images"
-  depends_on    = [google_project_service.required]
+  docker_config {
+    immutable_tags = true
+  }
+  depends_on = [google_project_service.required]
 }
 
 resource "google_artifact_registry_repository_iam_member" "node_pull" {
@@ -83,6 +88,89 @@ resource "google_artifact_registry_repository_iam_member" "node_pull" {
   repository = google_artifact_registry_repository.system.repository_id
   role       = "roles/artifactregistry.reader"
   member     = "serviceAccount:${google_service_account.nodes.email}"
+}
+
+resource "google_service_account" "release_submit" {
+  account_id   = "hamster-release-submit"
+  display_name = "Releases image publication submitter"
+  depends_on   = [google_project_service.required]
+}
+
+resource "google_service_account" "release_build" {
+  account_id   = "hamster-release-build"
+  display_name = "Releases image publication builder"
+  depends_on   = [google_project_service.required]
+}
+
+resource "google_project_iam_member" "release_submit_builds" {
+  project = var.project_id
+  role    = "roles/cloudbuild.builds.editor"
+  member  = "serviceAccount:${google_service_account.release_submit.email}"
+}
+
+resource "google_project_iam_member" "release_submit_service_usage" {
+  project = var.project_id
+  role    = "roles/serviceusage.serviceUsageConsumer"
+  member  = "serviceAccount:${google_service_account.release_submit.email}"
+}
+
+resource "google_project_iam_member" "release_build_logging" {
+  project = var.project_id
+  role    = "roles/logging.logWriter"
+  member  = "serviceAccount:${google_service_account.release_build.email}"
+}
+
+resource "google_service_account_iam_member" "release_submit_act_as_builder" {
+  service_account_id = google_service_account.release_build.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.release_submit.email}"
+}
+
+resource "google_artifact_registry_repository_iam_member" "release_submit_registry" {
+  location   = google_artifact_registry_repository.system.location
+  repository = google_artifact_registry_repository.system.repository_id
+  role       = "roles/artifactregistry.writer"
+  member     = "serviceAccount:${google_service_account.release_submit.email}"
+}
+
+resource "google_artifact_registry_repository_iam_member" "release_build_registry" {
+  location   = google_artifact_registry_repository.system.location
+  repository = google_artifact_registry_repository.system.repository_id
+  role       = "roles/artifactregistry.writer"
+  member     = "serviceAccount:${google_service_account.release_build.email}"
+}
+
+resource "google_storage_bucket" "release_builds" {
+  name                        = "${local.bucket_suffix}-system-releases-builds"
+  location                    = var.region
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+  force_destroy               = false
+  depends_on                  = [google_project_service.required]
+}
+
+resource "google_storage_bucket_iam_member" "release_submit_objects" {
+  bucket = google_storage_bucket.release_builds.name
+  role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:${google_service_account.release_submit.email}"
+}
+
+resource "google_storage_bucket_iam_member" "release_submit_bucket" {
+  bucket = google_storage_bucket.release_builds.name
+  role   = "roles/storage.bucketViewer"
+  member = "serviceAccount:${google_service_account.release_submit.email}"
+}
+
+resource "google_storage_bucket_iam_member" "release_build_objects" {
+  bucket = google_storage_bucket.release_builds.name
+  role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:${google_service_account.release_build.email}"
+}
+
+resource "google_storage_bucket_iam_member" "release_build_bucket" {
+  bucket = google_storage_bucket.release_builds.name
+  role   = "roles/storage.bucketViewer"
+  member = "serviceAccount:${google_service_account.release_build.email}"
 }
 
 resource "google_storage_bucket" "snapshots" {

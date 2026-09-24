@@ -19,6 +19,17 @@ The installer checks that binding and that all four target accounts exist in
 each named tenant project. It does **not** create tenant targets or grant
 cross-project rights.
 
+The system project also creates separate submitter and builder identities for
+explicit Releases image publication, a private source/log bucket, and an
+immutable-tag GAR repository. The submitter can create builds and add GAR tags;
+the builder can publish images and write logs. Both have access to only the
+system build bucket and repository for these operations. Give a named operator
+`roles/iam.serviceAccountTokenCreator` on the submitter identity before using
+the Releases `release-image` CLI, and pass the builder output as its full
+Cloud Build service-account resource name. Existing installations must import
+any manually created matching resources into OpenTofu state before applying
+the system module.
+
 Before admitting a tenant, grant the Releases workload identity only the
 tenant-scoped ability to submit Cloud Builds, read required GAR metadata, and
 impersonate the configured deployer. Grant the builder permission to build and
