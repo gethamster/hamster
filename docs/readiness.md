@@ -13,15 +13,15 @@ for public use until every gate below is demonstrated on the pinned images.
   gate by default. It checks that both containers use matching OIDC, explicit
   subject/tenant/project grants, and SQLite settings, but a readiness probe
   alone cannot prove the invite boundary.
-- The remaining AX and ClickStack/ClickHouse OCI digests must be verified before
-  `images.lock.json` can be completed. The example lock includes the published
-  product, WALGIT, bridge, Horde AX runner, and Substrate worker digests but
-  still fails closed.
-- The deployed AX controller and server binaries report the supported upstream
-  revision with `vcs.modified=true`. The controller requires Horde's recorded
-  base-template patch, but these image builds lack a matching source-and-patch
-  receipt. Rebuild or attest them before pinning their digests. The deployed
-  Substrate worker reports the expected revision with `vcs.modified=false`.
+- ClickStack/ClickHouse OCI digests must be verified before `images.lock.json`
+  can be completed. The example lock includes the published product, WALGIT,
+  bridge, and AX digests but still fails closed.
+- The AX controller was rebuilt from the supported upstream revision with
+  Horde's recorded base-template patch; the AX server was rebuilt from clean
+  upstream source. Both passed their Go tests, were published by Cloud Build,
+  and rolled out on GKE. The controller and server report one available replica,
+  and the private AX server health endpoint returns `ok`. The Docker, cache
+  pressure, and worker enrollment canaries are still required.
 - Bundled WALGIT has a pinned image, GCS bucket, and Workload Identity grant,
   but still needs OIDC config and Secrets, a policy canary, and a restore test.
 - ClickStack/ClickHouse still needs a separately installed private Service and

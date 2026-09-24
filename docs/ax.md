@@ -6,6 +6,10 @@ does not install or replace its AX and Agent Substrate control planes. The
 operator must use Horde's
 [GKE AX runbook](https://github.com/gethamster/horde/blob/main/docs/ax.md)
 and the pinned source revisions in `images.lock.json`.
+On this existing cluster, the node service account needs repository-scoped
+Artifact Registry reader access to `hamster-system` so it can pull the pinned
+control-plane and AX runner images. The OpenTofu module grants this access for
+new clusters; the existing `horde-workers` node identity was granted it directly.
 
 The AX deployment must include persistent Redis AOF, persistent Substrate
 PostgreSQL, GCS snapshots, a private ClusterIP AX API/router, a non-Spot worker
