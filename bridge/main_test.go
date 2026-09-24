@@ -53,6 +53,14 @@ func TestProjectBoundOperation(t *testing.T) {
 	}
 }
 
+func TestRunMainHeadUsesProjectBoundOperation(t *testing.T) {
+	b, called := testBridge(t)
+	w := request(b, "/v1/projects/team-a/operations/run_main_head", token, `{"run_id":"run-1"}`)
+	if w.Code != http.StatusOK || len(*called) != 8 || (*called)[4] != "team-a" || (*called)[6] != "run_main_head" {
+		t.Fatalf("run main head was not project bound: status=%d command=%q", w.Code, *called)
+	}
+}
+
 func TestUnauthorizedAndCrossProjectRequestsNeverReachHorde(t *testing.T) {
 	b, called := testBridge(t)
 	cases := []struct {
