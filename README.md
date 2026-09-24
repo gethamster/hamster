@@ -70,7 +70,9 @@ checks in [readiness](docs/readiness.md) is not a production-ready system.
 
 ## Structure
 
-- `images.lock.example.json` is the immutable image bill of materials. The
+- `images.lock.example.json` records the published bootstrap digests for the
+  `horde-fleet` registry and leaves unverified components blank. Copy it to a
+  private installation lock and complete every entry before deployment. The
   deployer accepts only OCI references with a SHA-256 digest and a full source
   revision for each product.
 - `stack.example.json` documents cluster identity, existing Secret references,

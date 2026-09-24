@@ -13,8 +13,9 @@ for public use until every gate below is demonstrated on the pinned images.
   gate by default. It checks that both containers use matching OIDC, explicit
   subject/tenant/project grants, and SQLite settings, but a readiness probe
   alone cannot prove the invite boundary.
-- Real product and AX OCI digests must be published before `images.lock.json`
-  can be completed. The example lock intentionally contains no deployable image.
+- Horde, AX, the bridge, and remaining dependency OCI digests must be published
+  before `images.lock.json` can be completed. The example lock includes the
+  published Adam, Releases, and Signals bootstrap digests but still fails closed.
 - Bundled WALGIT needs a published image digest, OIDC config and Secrets, GCS
   bucket, Workload Identity grants, and a restore test. ClickStack/ClickHouse
   still needs a separately installed private Service and operators with pinned
@@ -24,9 +25,12 @@ for public use until every gate below is demonstrated on the pinned images.
   `main` updates for Releases. Its default permits any writer to move refs;
   the installer cannot verify future repo policy or principal mapping. Run the
   [WALGIT policy canary](walgit.md) before native promotion.
-- Horde's production HTTP/network listener and health endpoint must be defined
-  for this chart. Do not fill in a guessed port. A TCP probe alone proves only
-  that a socket opened.
+- Horde's daemon has a Unix control socket and an optional mTLS gRPC federation
+  listener on port 7443. Networking is disabled by default, and the direct
+  provider requires a concrete bind address. The chart still needs a reviewed
+  Pod-address bind, certificate enrollment, and a health probe that verifies
+  the daemon through its private control path before Horde's port can be set.
+  A TCP probe alone proves only that a socket opened.
 - Existing Secrets must provide both Adam containers' matching OIDC and project grant settings,
   the private Horde bridge tokens, and the shared acceptance/checkpoint HMAC
   keys. Adam Runs must also hold the matching Releases API token for its
