@@ -1,0 +1,6 @@
+apiVersion: v2
+name: hamster-system
+description: Private, digest-pinned control plane for Adam, Horde, Releases, and Signals
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

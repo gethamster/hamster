@@ -1,2 +1,81 @@
-# system
-Whole-system installation and operations for Adam, Horde, Releases, and Signals
+# System
+
+This repository installs the Adam, Horde, Releases, and Signals control plane as
+one versioned stack. Each product remains independently built and operated in
+its own repository. `system` owns deployment composition, pinned image references,
+cross-service contracts, and whole-stack recovery checks. It does not contain
+product source code or share product databases.
+
+The first target is a private GKE Standard cluster. Adam is the only component
+that may receive public ingress, and the installer refuses public ingress until
+the full conversational Adam host, OIDC verification, and an invite allowlist are
+configured. Releases, Signals, Horde, AX, ClickStack, and WALGIT remain private.
+The current Adam Runs API is an embeddable service; it is not yet the full
+conversational host. This installation therefore **cannot pass production
+preflight yet**. See [readiness](docs/readiness.md) for the exact missing gates.
+
+## Install on GCP
+
+1. The first integration uses the existing private
+   `gke_horde-fleet_us-central1-a_horde-workers` cluster and its explicit
+   `horde-fleet` project. For a separate installation, create an operator-owned
+   GCP project and, from `infra/gcp`, run `tofu init`,
+   `tofu plan -var-file=production.tfvars`, and
+   `tofu apply -var-file=production.tfvars` after reviewing the plan. The module
+   creates a private cluster, separate system and AX node pools, Artifact
+   Registry, and versioned snapshot/backup buckets. Never commit tfvars or state.
+2. Install AX and Agent Substrate at the pinned revisions in
+   [AX prerequisites](docs/ax.md), including the Docker-enabled gVisor runner.
+   Keep their APIs private. Prove Docker build and Compose inside an actor before
+   admitting Docker-dependent Runs.
+3. Provide private WALGIT and ClickStack/ClickHouse Services, pinned and backed
+   up under their own runbooks. The installer checks their ClusterIP identities,
+   ready endpoints, and exact pod images against the lock. It does not install
+   them yet; the single-command whole-system setup remains incomplete.
+4. Copy `stack.example.json` and `images.lock.example.json` outside this Git
+   checkout. Supply real component image digests, source revisions, existing
+   Kubernetes Secret names, OIDC settings, and the full Adam host contract.
+   No credentials go in either JSON file.
+5. Configure `gcloud` and `kubectl` for the target private cluster. Then run:
+
+   ```bash
+   python3 scripts/system.py preflight --stack /secure/stack.json --images /secure/images.lock.json
+   python3 scripts/system.py install --stack /secure/stack.json --images /secure/images.lock.json
+   python3 scripts/system.py status --stack /secure/stack.json --images /secure/images.lock.json
+   ```
+
+   `install` performs the same preflight, renders the pinned Helm values, waits
+   for workload readiness, and runs `status`. It never builds or retags images.
+   A failing preflight makes no cluster changes. `status` checks Kubernetes
+   readiness and the private AX control plane; it does not assert that a model
+   subscription or tenant deployment works.
+
+The installer uses only the Google Cloud CLI for GCP inspection. It does not
+start login flows. If `gcloud` credentials expire, run `gcloud auth login` in
+your own terminal, then retry. A deployment that has not passed the end-to-end
+checks in [readiness](docs/readiness.md) is not a production-ready system.
+
+## Structure
+
+- `images.lock.example.json` is the immutable image bill of materials. The
+  deployer accepts only OCI references with a SHA-256 digest and a full source
+  revision for each product.
+- `stack.example.json` documents cluster identity, existing Secret references,
+  per-service ports and health paths, and the public Adam authorization gate.
+- `charts/system` contains one StatefulSet, retained PVC, and private Service
+  per product, plus a separate Adam Runs API deployment from the Adam repository.
+  A private Horde bridge sidecar shares the Horde Unix socket and accepts only
+  Adam requests with per-project tokens. The optional conversational Adam
+  ingress is gated by production preflight.
+- `infra/gcp` creates the shared GCP substrate; it does not install product
+  workloads or read secrets.
+- `contracts` contains versioned cross-service schemas and conformance checks.
+
+The source repository can be WALGIT or an external Git remote. Releases selects
+an immutable commit and artifact digest, verifies the expected `main` head,
+and promotes without depending on a GitHub event. The system installer does not
+change branch protection or bypass source policy.
+
+Retained PVCs protect service data from ordinary pod replacement. Take and
+restore-test CSI volume snapshots as described in [backups](docs/backups.md);
+the cluster and snapshot bucket alone are not a backup procedure.

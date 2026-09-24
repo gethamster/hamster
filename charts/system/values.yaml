@@ -1,0 +1,15 @@
+global:
+  namespace: hamster-system
+  axNamespace: ax-system
+  publicAdam:
+    enabled: false
+    host: ""
+    tlsSecret: ""
+    oidcIssuer: ""
+    oidcAudience: ""
+    allowedEmails: []
+components: {}
+bridge:
+  image: ""
+  port: 8090
+  configSecret: ""

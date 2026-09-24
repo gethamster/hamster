@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "cluster": {
+    "gcp_project": "",
+    "name": "",
+    "zone": "",
+    "kube_context": "",
+    "namespace": "hamster-system",
+    "ax_namespace": "ax-system"
+  },
+  "public_adam": {
+    "enabled": false,
+    "full_conversation_host_ready": false,
+    "host": "",
+    "tls_secret": "",
+    "oidc_issuer": "",
+    "oidc_audience": "",
+    "allowed_emails": []
+  },
+  "dependencies": {
+    "walgit": {"namespace": "", "service": "", "port": 8080},
+    "clickhouse": {"namespace": "", "service": "", "port": 8123}
+  },
+  "bridge": {"port": 8090, "config_secret": ""},
+  "components": {
+    "adam": {"port": 8080, "health_path": "/healthz", "storage_gib": 20, "existing_secret": "", "required_secret_keys": [], "config_secret": "", "config_mount": ""},
+    "adam-runs": {"port": 8080, "health_path": "/healthz", "storage_gib": 20, "existing_secret": "", "required_secret_keys": ["ADAM_RUNS_DATABASE", "ADAM_RUNS_OIDC_ISSUER", "ADAM_RUNS_OIDC_AUDIENCE", "ADAM_RUNS_OIDC_JWKS_URL", "ADAM_RUNS_GRANTS_JSON"], "config_secret": "", "config_mount": ""},
+    "horde": {"port": 0, "health_path": "", "storage_gib": 100, "existing_secret": "", "required_secret_keys": [], "config_secret": "", "config_mount": ""},
+    "releases": {"port": 8082, "health_path": "/healthz", "storage_gib": 20, "existing_secret": "", "required_secret_keys": ["RELEASES_API_TOKEN", "RELEASES_HORDE_ATTESTATION_KEY", "RELEASES_CONFIG", "RELEASES_DB"], "config_secret": "", "config_mount": "/etc/releases"},
+    "signals": {"port": 8080, "health_path": "/healthz", "storage_gib": 20, "existing_secret": "", "required_secret_keys": ["TENANT_TOKENS_JSON", "DATABASE_PATH"], "config_secret": "", "config_mount": ""}
+  }
+}
