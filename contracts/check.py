@@ -187,6 +187,8 @@ def main() -> None:
             "commit_sha": "c" * 40,
             "expected_main_head": "c" * 40,
         },
+        "run-events-request": {"task": BASE["run_id"], "after": 0, "limit": 100},
+        "run-events-response": {"events": [event], "next_cursor": 1, "has_more": False},
     }
     for name, message in examples.items():
         checker = validator(name)
@@ -213,9 +215,11 @@ def main() -> None:
     bad_run = copy.deepcopy(run)
     bad_run["branch_ref"] = "refs/heads/horde/evil\nname"
     rejected(validator("run"), bad_run)
+    for system_event in examples["run-events-response"]["events"]:
+        accepted(validator("event"), system_event)
     vector = hmac.new(b"B" * 32, b'horde-run-checkpoint-v1\0{"run_id":"run-1"}', hashlib.sha256).hexdigest()
     assert vector == "e15cecc20555668b8f23e261159e379e8a9c34b144e425826e528a1a77eda5c5"
-    print("13 schemas, representative messages, and checkpoint signature vector validated")
+    print("15 schemas, representative messages, and checkpoint signature vector validated")
 
 
 if __name__ == "__main__":
