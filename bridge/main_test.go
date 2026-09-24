@@ -1,0 +1,100 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const token = "0123456789abcdef0123456789abcdef"
+
+func testBridge(t *testing.T) (*bridge, *[]string) {
+	t.Helper()
+	hash := sha256.Sum256([]byte(token))
+	var called []string
+	b := &bridge{
+		grants:  []projectGrant{{ProjectID: "team-a", TokenSHA256: hex.EncodeToString(hash[:])}},
+		bin:     "/usr/local/bin/horde",
+		dataDir: "/data",
+		run: func(_ context.Context, binary string, args ...string) ([]byte, error) {
+			called = append([]string{binary}, args...)
+			return []byte(`{"task":"task-1"}`), nil
+		},
+	}
+	return b, &called
+}
+
+func request(b *bridge, path, auth, body string) *httptest.ResponseRecorder {
+	reader := strings.NewReader(body)
+	r := httptest.NewRequest(http.MethodPost, path, reader)
+	r.Header.Set("Content-Type", "application/json")
+	if auth != "" {
+		r.Header.Set("Authorization", "Bearer "+auth)
+	}
+	w := httptest.NewRecorder()
+	b.ServeHTTP(w, r)
+	return w
+}
+
+func TestProjectBoundOperation(t *testing.T) {
+	b, called := testBridge(t)
+	w := request(b, "/v1/projects/team-a/operations/submit_task", token, `{"objective":"fix it","repo":"/repos/a","request_id":"once"}`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"task":"task-1"`) {
+		t.Fatalf("response: %d %s", w.Code, w.Body.String())
+	}
+	if len(*called) != 8 || (*called)[0] != b.bin || (*called)[2] != b.dataDir || (*called)[4] != "team-a" || (*called)[6] != "submit_task" {
+		t.Fatalf("unexpected project-bound command: %q", *called)
+	}
+}
+
+func TestUnauthorizedAndCrossProjectRequestsNeverReachHorde(t *testing.T) {
+	b, called := testBridge(t)
+	cases := []struct {
+		path string
+		auth string
+		body string
+		code int
+	}{
+		{"/v1/projects/team-a/operations/inspect", "", `{}`, http.StatusUnauthorized},
+		{"/v1/projects/team-b/operations/inspect", token, `{}`, http.StatusUnauthorized},
+		{"/v1/projects/team-a/operations/inspect", "wrong-token", `{}`, http.StatusUnauthorized},
+		{"/v1/projects/team-a/operations/account_grant", token, `{}`, http.StatusNotFound},
+		{"/v1/projects/team-a/operations/inspect", token, `{"project":"team-b"}`, http.StatusForbidden},
+		{"/v1/projects/team-a/operations/inspect", token, `{"_admin":true}`, http.StatusBadRequest},
+		{"/v1/projects/team-a/operations/inspect", token, `{"task":"one"}{"task":"two"}`, http.StatusBadRequest},
+	}
+	for _, c := range cases {
+		w := request(b, c.path, c.auth, c.body)
+		if w.Code != c.code {
+			t.Errorf("%s: got %d, want %d", c.path, w.Code, c.code)
+		}
+	}
+	if len(*called) != 0 {
+		t.Fatalf("unauthorized operation reached Horde: %q", *called)
+	}
+}
+
+func TestConfigRejectsDuplicateProjectAndBadHashes(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "grants.json")
+	hash := sha256.Sum256([]byte(token))
+	good := hex.EncodeToString(hash[:])
+	for _, content := range []string{
+		`{"projects":[{"project_id":"a","token_sha256":"bad"}]}`,
+		`{"projects":[{"project_id":"a","token_sha256":"` + good + `"},{"project_id":"a","token_sha256":"` + good + `"}]}`,
+		`{"projects":[{"project_id":"../a","token_sha256":"` + good + `"}]}`,
+	} {
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadConfig(path); err == nil {
+			t.Fatalf("accepted invalid config: %s", content)
+		}
+	}
+}
