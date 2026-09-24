@@ -5,28 +5,32 @@ for public use until every gate below is demonstrated on the pinned images.
 
 ## Current blockers
 
-- Adam's conversation agent and Runs API have image build contracts and fixed
-  ports, but require published image digests and a live invite-only OIDC canary.
+- Adam's conversation agent and Runs API have pinned image digests and fixed
+  ports, but require a live invite-only OIDC canary.
   Set `full_conversation_host_ready` only after an anonymous GET to
   `/eve/v1/info` returns 401, an invited OIDC bearer gets 200, and that identity
   can access only its granted project-scoped Runs. The installer rejects the
   gate by default. It checks that both containers use matching OIDC, explicit
   subject/tenant/project grants, and SQLite settings, but a readiness probe
   alone cannot prove the invite boundary.
-- Real product and AX OCI digests must be published before `images.lock.json`
-  can be completed. The example lock intentionally contains no deployable image.
-- Bundled WALGIT needs a published image digest, OIDC config and Secrets, GCS
-  bucket, Workload Identity grants, and a restore test. ClickStack/ClickHouse
-  still needs a separately installed private Service and operators with pinned
-  images and restore-tested storage. The installer verifies its Service type,
-  ready endpoints, and pod image, not application health.
+- AX and ClickStack/ClickHouse OCI digests must be verified before
+  `images.lock.json` can be completed. The example lock includes the published
+  Adam, Horde, Releases, Signals, WALGIT, and bridge digests but still fails closed.
+- Bundled WALGIT has a pinned image, GCS bucket, and Workload Identity grant,
+  but still needs OIDC config and Secrets, a policy canary, and a restore test.
+- ClickStack/ClickHouse still needs a separately installed private Service and
+  operators with pinned images and restore-tested storage. The installer checks
+  its Service type, ready endpoints, and pod image, but not application health.
 - WALGIT per-repository `protect` policy must block Run force pushes and reserve
   `main` updates for Releases. Its default permits any writer to move refs;
   the installer cannot verify future repo policy or principal mapping. Run the
   [WALGIT policy canary](walgit.md) before native promotion.
-- Horde's production HTTP/network listener and health endpoint must be defined
-  for this chart. Do not fill in a guessed port. A TCP probe alone proves only
-  that a socket opened.
+- Horde's daemon has a Unix control socket and an optional mTLS gRPC federation
+  listener on port 7443. Networking is disabled by default, and the direct
+  provider requires a concrete bind address. The chart still needs a reviewed
+  Pod-address bind, certificate enrollment, and a health probe that verifies
+  the daemon through its private control path before Horde's port can be set.
+  A TCP probe alone proves only that a socket opened.
 - Existing Secrets must provide both Adam containers' matching OIDC and project grant settings,
   the private Horde bridge tokens, and the shared acceptance/checkpoint HMAC
   keys. Adam Runs must also hold the matching Releases API token for its
