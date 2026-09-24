@@ -230,6 +230,9 @@ def validate(stack: dict, images: dict) -> dict:
             "unsupported AX revision")
     require(ax.get("substrate_revision") == "672533541dbfcd29084e4de2475267088bda3651",
             "unsupported Substrate revision")
+    require(ax.get("controller_patch_sha256") ==
+            "e4a120d80c9a9927e37d147528ec4cf95bbc9ae2c34cf1a3b0eda88903aad844",
+            "unsupported AX controller patch")
     for key in ("runner_image", "controller_image", "server_image", "worker_image"):
         require(bool(IMAGE.fullmatch(ax.get(key, ""))), f"AX {key} needs a pinned digest")
     bridge = images.get("bridge", {})

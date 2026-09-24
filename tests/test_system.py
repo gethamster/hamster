@@ -135,6 +135,10 @@ class ConfigurationTests(unittest.TestCase):
     def test_private_dependencies_and_oidc_required(self):
         stack, images = configured()
         self.assertEqual(len(system.validate(stack, images)["components"]), 5)
+        unreviewed_patch = copy.deepcopy(images)
+        unreviewed_patch["ax"]["controller_patch_sha256"] = "0" * 64
+        with self.assertRaisesRegex(system.InvalidConfiguration, "AX controller patch"):
+            system.validate(stack, unreviewed_patch)
         for mutation, message in (
             (lambda s: s["public_adam"].update(full_conversation_host_ready=False), "conversational"),
             (lambda s: s["public_adam"].update(invited_subjects=[]), "OIDC subjects"),
