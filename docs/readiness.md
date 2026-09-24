@@ -24,9 +24,11 @@ for public use until every gate below is demonstrated on the pinned images.
   pressure, and worker enrollment canaries are still required.
 - Bundled WALGIT has a pinned image, GCS bucket, and Workload Identity grant,
   but still needs OIDC config and Secrets and a policy canary.
-- The single-replica ClickHouse chart still needs to be installed and its
-  Signals ingestion canary run. The installer checks its Service type, ready
-  endpoints, and pod image, but not application health.
+- The single-replica ClickHouse chart is installed on `horde-fleet`. A temporary
+  Signals pod in `hamster-system` wrote and read an observation through the
+  private Service. A permanent Signals deployment still needs tenant
+  credentials. The installer checks ClickHouse's Service type, ready endpoints,
+  and pod image, but not application health.
 - WALGIT per-repository `protect` policy must block Run force pushes and reserve
   `main` updates for Releases. Its default permits any writer to move refs;
   the installer cannot verify future repo policy or principal mapping. Run the

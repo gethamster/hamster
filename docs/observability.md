@@ -25,8 +25,9 @@ POST and a subsequent query through Signals before using telemetry to trigger
 work. Signals' `/healthz` alone does not test ClickHouse.
 
 On the `horde-fleet` cluster, the pinned ClickHouse StatefulSet reached 1/1
-ready, its Service had a ready endpoint, and a local Signals process using a
-port-forwarded ClickHouse connection returned HTTP 202 for an observation POST
-and HTTP 200 with the same observation ID on GET. That canary confirms the
-application write/read path. A deployed Signals pod and its network path still
-need a cluster canary when the full system configuration is supplied.
+ready with a private Service and ready endpoint. A temporary Signals pod using
+the pinned product image, the intended `hamster-system` namespace and pod
+label, and the private ClickHouse Service returned HTTP 202 for an observation
+POST and HTTP 200 with the same observation ID on GET. The canary pod and its
+temporary Secret were removed after the test. A permanent Signals deployment
+still needs the full system configuration and tenant credentials.
