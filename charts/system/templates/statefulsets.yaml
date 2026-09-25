@@ -40,6 +40,21 @@ spec:
         - name: {{ $name }}
           image: {{ $component.image | quote }}
           imagePullPolicy: IfNotPresent
+          {{- if eq $name "horde" }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              set -u
+              install -d -m 700 /run/horde-network/tls /data/config/horde
+              cp /etc/horde-network/ca.pem /run/horde-network/tls/ca.pem
+              cp /etc/horde-network/runtime.pem /run/horde-network/tls/runtime.pem
+              cp /etc/horde-network/runtime.key /run/horde-network/tls/runtime.key
+              cp /etc/horde-network/issuer.key /run/horde-network/tls/issuer.key
+              cp /etc/horde-network/runtimes.toml /data/config/horde/runtimes.toml
+              sed "s/@POD_IP@/$POD_IP/g" /etc/horde-network/network.toml > /data/config/horde/network.toml
+              chmod 600 /run/horde-network/tls/* /data/config/horde/*.toml
+              exec /usr/local/bin/horde --data-dir /data daemon
+          {{- else }}
           {{- with $component.command }}
           command:
             {{- toYaml . | nindent 12 }}
@@ -48,6 +63,7 @@ spec:
           args:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          {{- end }}
           ports:
             - name: http
               containerPort: {{ $component.port }}
@@ -55,6 +71,13 @@ spec:
             - secretRef:
                 name: {{ $component.existingSecret }}
           {{- if eq $name "horde" }}
+          env:
+            - name: XDG_CONFIG_HOME
+              value: /data/config
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
           readinessProbe:
             exec:
               command:
@@ -97,6 +120,8 @@ spec:
             {{- if eq $name "horde" }}
             - name: repos
               mountPath: /repos
+            - name: horde-network-private
+              mountPath: /run/horde-network
             {{- end }}
             {{- if $component.configSecret }}
             - name: config
@@ -169,12 +194,18 @@ spec:
         - name: bridge-config
           secret:
             secretName: {{ $.Values.bridge.configSecret }}
+        - name: horde-network-private
+          emptyDir:
+            medium: Memory
         {{- end }}
       {{- else if eq $name "horde" }}
       volumes:
         - name: bridge-config
           secret:
             secretName: {{ $.Values.bridge.configSecret }}
+        - name: horde-network-private
+          emptyDir:
+            medium: Memory
       {{- end }}
   volumeClaimTemplates:
     - metadata:

@@ -89,8 +89,9 @@ Keep the system repository's [readiness list](readiness.md) current as each
 canary passes. Give each product agent ownership of its own repository and
 send cross-service contract changes to the system integrator immediately.
 
-1. **Horde and AX:** Connect the chart's Horde controller to AX through a
-   reviewed private Pod-address bind and mTLS certificate enrollment. Prove an
+1. **Horde and AX:** Supply the chart's private network Secret and complete
+   mTLS certificate enrollment. The chart can bind Horde to its current Pod IP,
+   but no live Horde controller or worker has used this path yet. Prove an
    authenticated Horde worker can serve a project Run. Then prove a sandbox
    can clone, build Docker software, run tests and Compose, and commit. Exercise
    two tenants sharing subscription accounts under explicit grants and budgets,

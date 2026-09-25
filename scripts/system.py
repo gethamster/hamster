@@ -185,6 +185,11 @@ def validate(stack: dict, images: dict) -> dict:
                 f"{name} required_secret_keys must include the service contract keys")
         config_secret = config.get("config_secret", "")
         config_mount = config.get("config_mount", "")
+        if name == "horde":
+            require(config["port"] == 7443 and
+                    bool(DNS.fullmatch(config_secret)) and
+                    config_mount == "/etc/horde-network",
+                    "Horde network needs port 7443 and a Secret mounted at /etc/horde-network")
         require((not config_secret and not config_mount) or
                 (bool(DNS.fullmatch(config_secret)) and isinstance(config_mount, str)
                  and config_mount.startswith("/") and config_mount != MOUNTS[name]),
@@ -339,6 +344,8 @@ def check_secrets(stack: dict) -> None:
             config_secret = json.loads(run("kubectl", "--context", context, "-n", namespace,
                                            "get", "secret", config["config_secret"],
                                            "-o", "json", output=True))
+            if name == "horde":
+                check_horde_network_secret(config_secret.get("data", {}), namespace)
             if name == "releases":
                 encoded = config_secret.get("data", {}).get("config.json", "")
                 require(bool(encoded), "Releases config Secret needs config.json")
@@ -433,6 +440,31 @@ def check_walgit_config(text: str, dependency: dict) -> None:
     require(cache.get("mode") == "budget" and match is not None and
             int(match.group(1)) * 5 <= dependency["cache_gib"] * 4,
             "WALGIT cache budget must fit within 80% of its PVC")
+
+
+def check_horde_network_secret(data: dict, namespace: str) -> None:
+    required = {"network.toml", "runtimes.toml", "ca.pem", "runtime.pem",
+                "runtime.key", "issuer.key"}
+    require(required <= set(data), "Horde network Secret is missing required files")
+    try:
+        files = {name: base64.b64decode(data[name], validate=True) for name in required}
+        network = tomllib.loads(files["network.toml"].decode("utf-8"))
+        runtimes = tomllib.loads(files["runtimes.toml"].decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as error:
+        raise InvalidConfiguration("Horde network Secret contains invalid data") from error
+    require(all(files.values()), "Horde network Secret files must not be empty")
+    require(network.get("provider") == "direct" and network.get("bind") == "@POD_IP@" and
+            network.get("port") == 7443 and
+            network.get("ca_cert") == "/run/horde-network/tls/ca.pem" and
+            network.get("identity_cert") == "/run/horde-network/tls/runtime.pem" and
+            network.get("identity_key") == "/run/horde-network/tls/runtime.key",
+            "Horde network must bind the Pod IP with its private TLS files")
+    host = f"horde.{namespace}.svc.cluster.local"
+    require(runtimes.get("controller_address") == f"{host}:7443" and
+            runtimes.get("controller_tls_name") == host and
+            runtimes.get("issuer_key") == "/run/horde-network/tls/issuer.key" and
+            isinstance(runtimes.get("profiles"), dict) and runtimes["profiles"],
+            "Horde AX runtime needs the private Service address, issuer, and profiles")
 
 
 def check_secret_contract(stack: dict, envs: dict, bridge: dict) -> None:
