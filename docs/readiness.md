@@ -35,10 +35,11 @@ for public use until every gate below is demonstrated on the pinned images.
   [WALGIT policy canary](walgit.md) before native promotion.
 - Horde's daemon has a Unix control socket and an optional mTLS gRPC federation
   listener on port 7443. Networking is disabled by default, and the direct
-  provider requires a concrete bind address. The chart still needs a reviewed
-  Pod-address bind and certificate enrollment before Horde's port can be set.
-  Its readiness probe now queries the private Unix control socket; that probe
-  does not prove worker enrollment or network reachability.
+  provider requires a concrete bind address. The chart now resolves the current
+  Pod IP and stages TLS keys in a volume mounted only by Horde. A real network
+  Secret, certificate trust check, and worker enrollment canary are still
+  required. Its readiness probe queries the private Unix control socket; that
+  probe does not prove worker enrollment or network reachability.
 - Existing Secrets must provide both Adam containers' matching OIDC and project grant settings,
   the private Horde bridge tokens, and the shared acceptance/checkpoint HMAC
   keys. Adam Runs must also hold the matching Releases API token for its

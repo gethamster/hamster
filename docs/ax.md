@@ -19,6 +19,60 @@ space monitor and Horde's disk-pressure admission active before allowing agents
 to fetch large caches. The control-plane installer checks for private AX
 endpoints and a deployed controller; it cannot prove runtime health on its own.
 
+## Horde controller network Secret
+
+The system chart starts Horde's direct mTLS listener on its current Pod IP.
+Set `components.horde.port` to `7443`, `config_secret` to the name of an existing
+Secret, and `config_mount` to `/etc/horde-network`. The Secret must contain
+`network.toml`, `runtimes.toml`, `ca.pem`, `runtime.pem`, `runtime.key`, and
+`issuer.key`. Do not commit these files. Issue the controller certificate for
+`horde.hamster-system.svc.cluster.local` with server and client authentication
+usages, using a dedicated Horde CA. The issuer key must correspond to the CA.
+See Horde's [networking](https://github.com/gethamster/horde/blob/main/docs/networking.md)
+and [AX enrollment](https://github.com/gethamster/horde/blob/main/docs/ax.md)
+instructions for certificate and project profile setup.
+
+The Secret's `network.toml` must use these values. The chart replaces
+`@POD_IP@` at startup; Horde itself rejects wildcard binds.
+
+```toml
+provider = "direct"
+bind = "@POD_IP@"
+port = 7443
+ca_cert = "/run/horde-network/tls/ca.pem"
+identity_cert = "/run/horde-network/tls/runtime.pem"
+identity_key = "/run/horde-network/tls/runtime.key"
+```
+
+The `runtimes.toml` must point to the private Horde Service and include at
+least one project-scoped AX profile:
+
+```toml
+issuer_key = "/run/horde-network/tls/issuer.key"
+controller_address = "horde.hamster-system.svc.cluster.local:7443"
+controller_tls_name = "horde.hamster-system.svc.cluster.local"
+
+[profiles.project-worker]
+provider = "ax"
+project = "PROJECT_UUID"
+endpoint = "http://ax-server.ax-system.svc.cluster.local:8080"
+ax_router_endpoint = "http://atenet-router.ate-system.svc.cluster.local:80"
+ax_revision = "d8ed0fe38bceb7842d3c47817d53d16ccdfcb601"
+image = "PINNED_HORDE_AX_RUNNER_DIGEST"
+ax_egress = ["*:443"]
+cpus = 2
+memory_mb = 4096
+concurrency = 2
+executor_roles = ["planner", "worker", "reviewer"]
+```
+
+At startup, the Horde container copies the key material into a private
+container-only volume, sets mode 0600, writes the resolved `network.toml` and
+`runtimes.toml`, and starts the daemon. The bridge sidecar cannot mount that
+private volume. Preflight checks the Secret's keys and endpoint values; it does
+not prove certificate trust, worker enrollment, or Docker capability. Those
+still require the live canaries below.
+
 Before accepting tenant work, complete these live checks without model-provider
 calls:
 

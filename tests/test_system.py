@@ -47,7 +47,10 @@ def configured():
         config["existing_secret"] = f"{name}-env"
         images["components"][name].update({"image": f"registry.example.test/{name}@sha256:{'a' * 64}",
                                            "source_revision": "b" * 40})
-    stack["components"]["horde"]["port"] = 8081
+    stack["components"]["horde"].update({
+        "port": 7443, "config_secret": "horde-network",
+        "config_mount": "/etc/horde-network",
+    })
     stack["components"]["horde"]["registered_repositories"] = [
         {"path": "/repos/project", "remote": "https://git.example.test/project.git"}]
     stack["components"]["releases"]["config_secret"] = "releases-config"
@@ -85,6 +88,76 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(source["podSelector"]["matchLabels"]
                          ["app.kubernetes.io/name"], "signals")
         self.assertNotIn("Ingress", by_kind)
+
+    @unittest.skipUnless(shutil.which("helm"), "Helm is unavailable")
+    def test_horde_network_uses_pod_ip_and_private_key_copy(self):
+        stack, images = configured()
+        values = system.validate(stack, images)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "values.json"
+            path.write_text(json.dumps(values))
+            result = subprocess.run(["helm", "template", "test", str(ROOT / "charts/system"),
+                                     "-f", str(path)], check=True, capture_output=True, text=True)
+        statefulset = next(item for item in yaml.safe_load_all(result.stdout)
+                           if item and item["kind"] == "StatefulSet"
+                           and item["metadata"]["name"] == "horde")
+        pod = statefulset["spec"]["template"]["spec"]
+        horde = next(item for item in pod["containers"] if item["name"] == "horde")
+        self.assertEqual(horde["command"], ["/bin/sh", "-ec"])
+        self.assertIn("$POD_IP", horde["args"][0])
+        self.assertIn("chmod 600", horde["args"][0])
+        self.assertIn("/run/horde-network/tls/issuer.key", horde["args"][0])
+        self.assertIn("exec /usr/local/bin/horde --data-dir /data daemon", horde["args"][0])
+        subprocess.run(["sh", "-n"], input=horde["args"][0], text=True, check=True)
+        self.assertEqual(next(item for item in horde["env"] if item["name"] == "POD_IP")
+                         ["valueFrom"]["fieldRef"]["fieldPath"], "status.podIP")
+        self.assertEqual(next(item for item in pod["volumes"] if item["name"] == "config")
+                         ["secret"]["secretName"], "horde-network")
+        self.assertIn("horde-network-private", {mount["name"] for mount in horde["volumeMounts"]})
+        self.assertEqual(next(item for item in pod["volumes"]
+                              if item["name"] == "horde-network-private")["emptyDir"],
+                         {"medium": "Memory"})
+        bridge = next(item for item in pod["containers"] if item["name"] == "horde-bridge")
+        self.assertNotIn("horde-network-private",
+                         {mount["name"] for mount in bridge["volumeMounts"]})
+
+    def test_horde_network_requires_secret_and_fixed_mount(self):
+        stack, images = configured()
+        stack["components"]["horde"]["config_secret"] = ""
+        with self.assertRaisesRegex(system.InvalidConfiguration, "Horde network"):
+            system.validate(stack, images)
+        stack, images = configured()
+        stack["components"]["horde"]["config_mount"] = "/other"
+        with self.assertRaisesRegex(system.InvalidConfiguration, "Horde network"):
+            system.validate(stack, images)
+
+    def test_horde_network_secret_matches_private_service(self):
+        files = {
+            "network.toml": '''provider = "direct"
+bind = "@POD_IP@"
+port = 7443
+ca_cert = "/run/horde-network/tls/ca.pem"
+identity_cert = "/run/horde-network/tls/runtime.pem"
+identity_key = "/run/horde-network/tls/runtime.key"
+''',
+            "runtimes.toml": '''issuer_key = "/run/horde-network/tls/issuer.key"
+controller_address = "horde.hamster-system.svc.cluster.local:7443"
+controller_tls_name = "horde.hamster-system.svc.cluster.local"
+[profiles.ax-worker]
+provider = "ax"
+''',
+            "ca.pem": "test-ca", "runtime.pem": "test-cert",
+            "runtime.key": "test-key", "issuer.key": "test-issuer",
+        }
+        encoded = {name: base64.b64encode(value.encode()).decode()
+                   for name, value in files.items()}
+        system.check_horde_network_secret(encoded, "hamster-system")
+        invalid = copy.deepcopy(encoded)
+        invalid["network.toml"] = base64.b64encode(
+            files["network.toml"].replace('bind = "@POD_IP@"', 'bind = "0.0.0.0"').encode()
+        ).decode()
+        with self.assertRaisesRegex(system.InvalidConfiguration, "Pod IP"):
+            system.check_horde_network_secret(invalid, "hamster-system")
 
     def test_ax_checks_running_images_against_lock(self):
         stack, images = configured()
