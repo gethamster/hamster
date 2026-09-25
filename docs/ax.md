@@ -45,18 +45,21 @@ identity_key = "/run/horde-network/tls/runtime.key"
 ```
 
 The `runtimes.toml` must point to the private Horde Service and include at
-least one project-scoped AX profile:
+least one project-scoped AX profile. Horde currently parses the controller
+address as an IP socket address, so the chart resolves the Service's IPv4
+address when the pod starts. The TLS name stays the Service DNS name. Recreating
+the Service with a different IP requires re-enrolling existing workers.
 
 ```toml
 issuer_key = "/run/horde-network/tls/issuer.key"
-controller_address = "horde.hamster-system.svc.cluster.local:7443"
+controller_address = "@SERVICE_IP@:7443"
 controller_tls_name = "horde.hamster-system.svc.cluster.local"
 
 [profiles.project-worker]
 provider = "ax"
 project = "PROJECT_UUID"
-endpoint = "http://ax-server.ax-system.svc.cluster.local:8080"
-ax_router_endpoint = "http://atenet-router.ate-system.svc.cluster.local:80"
+endpoint = "http://127.0.0.1:9090"
+ax_router_endpoint = "http://127.0.0.1:8001"
 ax_revision = "d8ed0fe38bceb7842d3c47817d53d16ccdfcb601"
 image = "PINNED_HORDE_AX_RUNNER_DIGEST"
 ax_egress = ["*:443"]
@@ -68,10 +71,15 @@ executor_roles = ["planner", "worker", "reviewer"]
 
 At startup, the Horde container copies the key material into a private
 container-only volume, sets mode 0600, writes the resolved `network.toml` and
-`runtimes.toml`, and starts the daemon. The bridge sidecar cannot mount that
-private volume. Preflight checks the Secret's keys and endpoint values; it does
-not prove certificate trust, worker enrollment, or Docker capability. Those
-still require the live canaries below.
+`runtimes.toml`, and starts the daemon in an owned `/data/horde` directory. The
+bridge sidecar cannot mount that private volume. Preflight checks the Secret's
+keys and endpoint values; it does not prove certificate trust, worker
+enrollment, or Docker capability. Those still require the live canaries below.
+
+Horde rejects plain HTTP AX endpoints except on loopback. The current in-cluster
+AX API and router Services use HTTP, so they need a loopback tunnel inside the
+Horde pod or private HTTPS endpoints before `runtime create` can enroll a
+worker. Do not point the profile directly at those HTTP Service DNS names.
 
 Before accepting tenant work, complete these live checks without model-provider
 calls:

@@ -45,15 +45,18 @@ spec:
           args:
             - |
               set -u
-              install -d -m 700 /run/horde-network/tls /data/config/horde
+              install -d -m 700 /run/horde-network/tls /data/config/horde /data/horde
               cp /etc/horde-network/ca.pem /run/horde-network/tls/ca.pem
               cp /etc/horde-network/runtime.pem /run/horde-network/tls/runtime.pem
               cp /etc/horde-network/runtime.key /run/horde-network/tls/runtime.key
               cp /etc/horde-network/issuer.key /run/horde-network/tls/issuer.key
-              cp /etc/horde-network/runtimes.toml /data/config/horde/runtimes.toml
+              service_addresses=$(getent ahostsv4 horde.{{ $.Values.global.namespace }}.svc.cluster.local)
+              set -- $service_addresses
+              SERVICE_IP=${1:?Horde Service has no IPv4 address}
+              sed "s/@SERVICE_IP@/$SERVICE_IP/g" /etc/horde-network/runtimes.toml > /data/config/horde/runtimes.toml
               sed "s/@POD_IP@/$POD_IP/g" /etc/horde-network/network.toml > /data/config/horde/network.toml
               chmod 600 /run/horde-network/tls/* /data/config/horde/*.toml
-              exec /usr/local/bin/horde --data-dir /data daemon
+              exec /usr/local/bin/horde --data-dir /data/horde daemon
           {{- else }}
           {{- with $component.command }}
           command:
@@ -83,7 +86,7 @@ spec:
               command:
                 - horde
                 - --data-dir
-                - /data
+                - /data/horde
                 - call
                 - project_list
                 - "{}"
@@ -170,7 +173,7 @@ spec:
             - name: HORDE_BRIDGE_LISTEN
               value: "0.0.0.0:{{ $.Values.bridge.port }}"
             - name: HORDE_BRIDGE_DATA_DIR
-              value: /data
+              value: /data/horde
             - name: HORDE_BRIDGE_CONFIG
               value: /etc/horde-bridge/config.json
           readinessProbe:

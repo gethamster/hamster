@@ -107,7 +107,10 @@ class ConfigurationTests(unittest.TestCase):
         self.assertIn("$POD_IP", horde["args"][0])
         self.assertIn("chmod 600", horde["args"][0])
         self.assertIn("/run/horde-network/tls/issuer.key", horde["args"][0])
-        self.assertIn("exec /usr/local/bin/horde --data-dir /data daemon", horde["args"][0])
+        self.assertIn("install -d -m 700 /run/horde-network/tls /data/config/horde /data/horde", horde["args"][0])
+        self.assertIn("getent ahostsv4 horde.hamster-system.svc.cluster.local", horde["args"][0])
+        self.assertIn("s/@SERVICE_IP@/$SERVICE_IP/g", horde["args"][0])
+        self.assertIn("exec /usr/local/bin/horde --data-dir /data/horde daemon", horde["args"][0])
         subprocess.run(["sh", "-n"], input=horde["args"][0], text=True, check=True)
         self.assertEqual(next(item for item in horde["env"] if item["name"] == "POD_IP")
                          ["valueFrom"]["fieldRef"]["fieldPath"], "status.podIP")
@@ -118,6 +121,8 @@ class ConfigurationTests(unittest.TestCase):
                               if item["name"] == "horde-network-private")["emptyDir"],
                          {"medium": "Memory"})
         bridge = next(item for item in pod["containers"] if item["name"] == "horde-bridge")
+        self.assertEqual(next(item for item in bridge["env"] if item["name"] == "HORDE_BRIDGE_DATA_DIR")
+                         ["value"], "/data/horde")
         self.assertNotIn("horde-network-private",
                          {mount["name"] for mount in bridge["volumeMounts"]})
 
@@ -141,7 +146,7 @@ identity_cert = "/run/horde-network/tls/runtime.pem"
 identity_key = "/run/horde-network/tls/runtime.key"
 ''',
             "runtimes.toml": '''issuer_key = "/run/horde-network/tls/issuer.key"
-controller_address = "horde.hamster-system.svc.cluster.local:7443"
+controller_address = "@SERVICE_IP@:7443"
 controller_tls_name = "horde.hamster-system.svc.cluster.local"
 [profiles.ax-worker]
 provider = "ax"
@@ -152,6 +157,11 @@ provider = "ax"
         encoded = {name: base64.b64encode(value.encode()).decode()
                    for name, value in files.items()}
         system.check_horde_network_secret(encoded, "hamster-system")
+        files["runtimes.toml"] = files["runtimes.toml"].replace(
+            "@SERVICE_IP@:7443", "horde.hamster-system.svc.cluster.local:7443")
+        encoded["runtimes.toml"] = base64.b64encode(files["runtimes.toml"].encode()).decode()
+        with self.assertRaisesRegex(system.InvalidConfiguration, "private Service address"):
+            system.check_horde_network_secret(encoded, "hamster-system")
         invalid = copy.deepcopy(encoded)
         invalid["network.toml"] = base64.b64encode(
             files["network.toml"].replace('bind = "@POD_IP@"', 'bind = "0.0.0.0"').encode()
@@ -281,7 +291,7 @@ provider = "ax"
                      horde_set["spec"]["template"]["spec"]["containers"]
                      if container["name"] == "horde")
         self.assertEqual(horde["readinessProbe"]["exec"]["command"],
-                         ["horde", "--data-dir", "/data", "call", "project_list", "{}"])
+                         ["horde", "--data-dir", "/data/horde", "call", "project_list", "{}"])
         self.assertNotIn("tcpSocket", horde["readinessProbe"])
         self.assertEqual({container["name"] for container in
                           adam_set["spec"]["template"]["spec"]["containers"]},

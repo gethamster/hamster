@@ -1,6 +1,7 @@
 # GCP system handoff
 
-Status checked on 2026-09-24 at 23:37 UTC. This is a handoff snapshot, not a
+Base status checked on 2026-09-24 at 23:37 UTC; the Horde canary was checked on
+2026-09-25 at 01:03 UTC. This is a handoff snapshot, not a
 readiness certificate. Recheck repository heads, Kubernetes state, and the
 [readiness gates](readiness.md) before changing or deploying anything.
 
@@ -91,13 +92,17 @@ send cross-service contract changes to the system integrator immediately.
 
 1. **Horde and AX:** Supply the chart's private network Secret and complete
    mTLS certificate enrollment. The chart can bind Horde to its current Pod IP,
-   but no live Horde controller or worker has used this path yet. Prove an
+   and a temporary live controller passed daemon and bridge readiness using a
+   dedicated canary CA. `runtime create` stopped at Horde's HTTPS-or-loopback
+   requirement because AX's private Services expose HTTP. Provide pod-local
+   loopback tunnels or private HTTPS, then prove an
    authenticated Horde worker can serve a project Run. Then prove a sandbox
    can clone, build Docker software, run tests and Compose, and commit. Exercise
    two tenants sharing subscription accounts under explicit grants and budgets,
    plus a 30 GiB cache, cleanup request, scheduling pause, lost worker, and
-   uncertain reservation. See [AX gates](ax.md). Ready WorkerPool pods alone do
-   not pass this step.
+   uncertain reservation. The temporary canary release, Secrets, and PVCs were
+   removed after this check. See [AX gates](ax.md). Ready WorkerPool pods alone
+   do not pass this step.
 2. **WALGIT source policy:** Configure private OIDC, the GCS identity, and
    Secrets. For each repository, prove an authorized fast-forward Run push,
    rejected force push, rejected human `main` update, and accepted Releases

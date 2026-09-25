@@ -460,7 +460,7 @@ def check_horde_network_secret(data: dict, namespace: str) -> None:
             network.get("identity_key") == "/run/horde-network/tls/runtime.key",
             "Horde network must bind the Pod IP with its private TLS files")
     host = f"horde.{namespace}.svc.cluster.local"
-    require(runtimes.get("controller_address") == f"{host}:7443" and
+    require(runtimes.get("controller_address") == "@SERVICE_IP@:7443" and
             runtimes.get("controller_tls_name") == host and
             runtimes.get("issuer_key") == "/run/horde-network/tls/issuer.key" and
             isinstance(runtimes.get("profiles"), dict) and runtimes["profiles"],
