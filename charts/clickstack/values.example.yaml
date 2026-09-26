@@ -1,0 +1,7 @@
+# Operator canary only. Replace Secret names with pre-provisioned scoped Secrets.
+enabled: true
+appImage: docker.hyperdx.io/hyperdx/hyperdx@sha256:619783ca66d6c81f72a0106f4013d65865ac42e064491b19c0019ffec268f316
+mongoImage: mongo@sha256:01354084d2ae665d2e79b79b0cdc50c2c0c98873618912d9a2c8c9cb5c3d24e6
+envSecret: clickstack-canary-env
+configSecret: clickstack-canary-config
+mongoSecret: clickstack-canary-mongo

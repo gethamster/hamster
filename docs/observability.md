@@ -2,8 +2,10 @@
 
 Signals stores observations in a single ClickHouse pod. This installation has
 one private ClusterIP Service and a 50 Gi persistent volume. It does not provide
-high availability or a storage-recovery procedure. The ClickStack application and MCP endpoint are not installed yet. The next
-integration is described in [identity and transport](identity-and-transport.md).
+high availability or a storage-recovery procedure. A private ClickStack operator canary is installed alongside it. Its scoped MCP
+query and authentication checks passed on 2026-09-26; Adam and Horde worker
+access remains gated as described below and in
+[identity and transport](identity-and-transport.md).
 
 Create the `hamster-observability` namespace and an existing Secret named
 `clickhouse-auth` with a `password` key. Keep the password outside Git. Install
@@ -31,3 +33,53 @@ label, and the private ClickHouse Service returned HTTP 202 for an observation
 POST and HTTP 200 with the same observation ID on GET. The canary pod and its
 temporary Secret were removed after the test. A permanent Signals deployment
 still needs the full system configuration and tenant credentials.
+
+## ClickStack operator canary, 2026-09-26
+
+The opt-in [ClickStack chart](../charts/clickstack/README.md) deploys HyperDX
+2.39.1 and MongoDB 8.0.32 beside the existing ClickHouse. Both images are pinned
+by digest. Release `clickstack-canary` in `hamster-observability` has one ready
+application and one ready MongoDB pod, private ClusterIP Services, no public
+route, and no Adam or Horde client grant. MongoDB metadata uses a bounded
+2Gi ephemeral volume and 0.25GiB WiredTiger cache; no recovery or HA work is
+part of this installation.
+
+This cluster intercepts DNS at `10.96.0.10` through node-local DNS. Allowing only
+kube-dns pods timed out; the optional `dnsServiceIp` adds exactly that `/32` on
+UDP/TCP 53. After the policy correction, restart the app to recover its MongoDB
+session-store client if it failed during initial DNS resolution. A readiness
+probe alone did not establish that this client had recovered.
+
+The operator connection uses a new read-only ClickHouse identity, granted SELECT
+only on a SQL SECURITY DEFINER view filtered to the synthetic canary tenant and
+project. It has no underlying observation-table grant. The database caps query
+time at 30 seconds, memory at 256MiB, and result rows at 10,000. ClickStack's
+column introspection exceeded the initial 1,000-row cap; MCP search itself uses
+`maxResults: 10`. Signals' writer credentials were never given to ClickStack.
+
+Through a loopback Kubernetes port-forward, the
+[canary CLI](../scripts/clickstack_mcp_canary.py) verified:
+
+- A personal key authenticated MCP initialization and tool discovery; missing
+  and invalid keys returned 401 even with an operator session cookie.
+- Source discovery and a fixed-window search returned exactly the expected
+  synthetic observation. A second tenant's synthetic observation returned no
+  rows through the scoped view. An unknown source ID was denied.
+- A temporary unlabeled pod in `hamster-system` could not open the API TCP
+  connection; the same image with the explicit operator label could connect.
+  Both temporary test pods were removed.
+- Rotating the operator's personal key immediately denied the previous key and
+  allowed the replacement. The CLI emitted verification metadata, not keys,
+  cookies, passwords, or observation rows.
+
+These checks establish this operator path and row filter. They do not prove
+isolation against another team's valid source, enforced restrictions on mutation
+tools, private TLS, Adam client compatibility, or every Horde executor's MCP
+support. Complete those gates before granting worker access. The upstream
+server exposes mutation tools; a model's tool allowlist does not revoke them.
+Signals remains the authority for findings and policy-bound work requests; a
+successful ClickStack investigation is not permission to release software.
+
+The full system deployment and a permanent Signals deployment still await their
+configuration. No public browser login or end-to-end feedback/preview/promotion
+canary is claimed by this receipt.

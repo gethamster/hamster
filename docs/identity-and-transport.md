@@ -2,8 +2,8 @@
 
 Andrew approved Google sign-in with explicit invited subjects and project grants,
 private HTTP for durable operations, Streamable HTTP MCP for agent tools, and
-Horde's existing mTLS worker protocol. Browser login implementation is in progress
-in Adam. The public hostname, Google OAuth web client, and secret reference are
+Horde's existing mTLS worker protocol. Browser login and conversation ownership merged in Adam PR190; its 0.1.1
+release and image publication are still pending CI. The public hostname, Google OAuth web client, and secret reference are
 still needed; no public login is deployed. Use [readiness](readiness.md) for
 deployment gates.
 
@@ -18,9 +18,10 @@ deployment gates.
 | Adam Runs to Releases | Private HTTP; Releases API bearer token and signed checkpoint/acceptance proofs | Reduce broad credential scope and prove tenant separation |
 | Signals to Adam | Private HTTP action intents; project-bound tokens and policy checks on both sides | Configure a permanent deployment and test replay and denial |
 | Clients to Signals | HTTP; tenant bearer token and tenant header | Add project-scoped credentials before giving workers access |
-| Agents to ClickStack | No deployment or connection yet | Install the app, configure data access, and test MCP |
+| Agents to ClickStack | Private operator MCP canary passed; no worker grants | Prove second-team source denial, enforced tool limits, TLS, and client compatibility |
 
-The cluster currently has ClickHouse, not the full ClickStack application.
+The cluster has ClickHouse plus a private ClickStack operator canary.
+See the [operator receipt](observability.md#clickstack-operator-canary-2026-09-26).
 Signals writes a custom `signals_observations_v1` table; connecting ClickStack
 will also require an explicit source mapping. Signals findings, proposals, and
 action events remain authoritative in Signals' SQLite store.
