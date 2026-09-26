@@ -2,8 +2,8 @@
 
 Signals stores observations in a single ClickHouse pod. This installation has
 one private ClusterIP Service and a 50 Gi persistent volume. It does not provide
-high availability or a storage-recovery procedure. The full ClickStack UI is
-outside this initial installation.
+high availability or a storage-recovery procedure. The ClickStack application and MCP endpoint are not installed yet. The next
+integration is described in [identity and transport](identity-and-transport.md).
 
 Create the `hamster-observability` namespace and an existing Secret named
 `clickhouse-auth` with a `password` key. Keep the password outside Git. Install

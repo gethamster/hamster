@@ -16,7 +16,8 @@ end-to-end behavior still need a live canary. This installation therefore
 **cannot be called production ready yet**. See [readiness](docs/readiness.md)
 for the exact remaining gates.
 For a new operator or agent continuing this installation, start with the
-[GCP handoff](docs/handoff.md).
+[GCP handoff](docs/handoff.md). The next login and agent-observability integration
+is recorded in [identity and transport](docs/identity-and-transport.md).
 
 ## Install on GCP
 
