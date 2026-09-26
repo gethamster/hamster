@@ -6,7 +6,11 @@ for public use until every gate below is demonstrated on the pinned images.
 ## Current blockers
 
 - Adam's conversation agent and Runs API have pinned image digests and fixed
-  ports, but require a live invite-only OIDC canary.
+  ports, but require a live invite-only OIDC canary. The approved Google browser
+  login also needs a hostname and OAuth web client/secret reference, new pinned
+  images, and browser session, CSRF, logout, and conversation-isolation canaries.
+  See [identity and transport](identity-and-transport.md) for the optional
+  `browser_login_enabled` contract; enabling it does not satisfy readiness.
   Set `full_conversation_host_ready` only after an anonymous GET to
   `/eve/v1/info` returns 401, an invited OIDC bearer gets 200, and that identity
   can access only its granted project-scoped Runs. The installer rejects the

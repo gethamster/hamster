@@ -46,8 +46,18 @@ REQUIRED_SECRET_KEYS = {
                  "RELEASES_BIND"},
     "signals": {"TENANT_TOKENS_JSON", "DATABASE_PATH"},
 }
+GOOGLE_ISSUER = "https://accounts.google.com"
+GOOGLE_JWKS = "https://www.googleapis.com/oauth2/v3/certs"
+BROWSER_SECRET_KEYS = {
+    "adam": {"ADAM_BROWSER_PUBLIC_ORIGIN"},
+    "adam-runs": {"ADAM_BROWSER_PUBLIC_ORIGIN", "ADAM_BROWSER_GOOGLE_CLIENT_ID",
+                  "ADAM_BROWSER_GOOGLE_CLIENT_SECRET"},
+}
 OPTIONAL_SECRET_KEYS = {
-    "adam-runs": {"ADAM_RUNS_SIGNALS_PROJECT_TOKENS_JSON", "ADAM_RUNS_ACTION_POLICIES_JSON"},
+    "adam": BROWSER_SECRET_KEYS["adam"] | {"ADAM_BROWSER_GOOGLE_CLIENT_ID",
+                                         "ADAM_BROWSER_GOOGLE_CLIENT_SECRET"},
+    "adam-runs": BROWSER_SECRET_KEYS["adam-runs"] | {"ADAM_RUNS_SIGNALS_PROJECT_TOKENS_JSON",
+                                                  "ADAM_RUNS_ACTION_POLICIES_JSON"},
     "signals": {"ADAM_INTENTS_BASE_URL", "ADAM_PROJECT_TOKENS_JSON", "POLICY_JSON"},
 }
 
@@ -96,6 +106,11 @@ def validate(stack: dict, images: dict) -> dict:
     require(bool(DNS.fullmatch(public.get("tls_secret", ""))), "public Adam needs a TLS Secret")
     require(public.get("oidc_issuer", "").startswith("https://"), "OIDC issuer must use HTTPS")
     require(bool(public.get("oidc_audience")), "OIDC audience is required")
+    browser_enabled = public.get("browser_login_enabled", False)
+    require(isinstance(browser_enabled, bool), "browser_login_enabled must be a boolean")
+    if browser_enabled:
+        require(public["oidc_issuer"] == GOOGLE_ISSUER,
+                "browser login requires the Google OIDC issuer")
     invited_subjects = public.get("invited_subjects", [])
     require(isinstance(invited_subjects, list) and bool(invited_subjects) and
             all(isinstance(subject, str) and subject and subject != "*"
@@ -193,6 +208,16 @@ def validate(stack: dict, images: dict) -> dict:
                                                for k in keys), f"{name} secret keys are invalid")
         require(REQUIRED_SECRET_KEYS[name] <= set(keys),
                 f"{name} required_secret_keys must include the service contract keys")
+        if browser_enabled and name in BROWSER_SECRET_KEYS:
+            require(BROWSER_SECRET_KEYS[name] <= set(keys),
+                    f"{name} required_secret_keys must include browser login keys")
+        if not browser_enabled:
+            require(not set(keys).intersection(BROWSER_SECRET_KEYS["adam-runs"]),
+                    "browser login is disabled but browser Secret keys are declared")
+        if name != "adam-runs":
+            require(not set(keys).intersection({"ADAM_BROWSER_GOOGLE_CLIENT_ID",
+                                               "ADAM_BROWSER_GOOGLE_CLIENT_SECRET"}),
+                    "OAuth client credentials belong only in Adam Runs")
         config_secret = config.get("config_secret", "")
         config_mount = config.get("config_mount", "")
         if name == "horde":
@@ -343,6 +368,10 @@ def check_secrets(stack: dict) -> None:
             require(not keys.intersection({"RELEASES_API_TOKEN", "ADAM_RUNS_RELEASES_API_TOKEN",
                                            "ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON"}),
                     "Signals Secret must not hold Releases or Horde credentials")
+        if name != "adam-runs":
+            require(not keys.intersection({"ADAM_BROWSER_GOOGLE_CLIENT_ID",
+                                           "ADAM_BROWSER_GOOGLE_CLIENT_SECRET"}),
+                    "OAuth client credentials belong only in Adam Runs")
         missing = set(config.get("required_secret_keys", [])) - keys
         require(not missing, f"{name} Secret is missing keys: {', '.join(sorted(missing))}")
         envs[name] = {key: base64.b64decode(value).decode("utf-8")
@@ -477,6 +506,32 @@ def check_horde_network_secret(data: dict, namespace: str) -> None:
             "Horde AX runtime needs the private Service address, issuer, and profiles")
 
 
+def check_browser_login_contract(stack: dict, envs: dict) -> None:
+    """Validate the optional browser flow without revealing credential values."""
+    public = stack["public_adam"]
+    conversation, runs = envs["adam"], envs["adam-runs"]
+    browser_keys = BROWSER_SECRET_KEYS["adam-runs"]
+    require(not any(browser_keys.difference(BROWSER_SECRET_KEYS["adam"]).intersection(env)
+                    for name, env in envs.items() if name != "adam-runs"),
+            "OAuth client credentials belong only in Adam Runs")
+    if not public.get("browser_login_enabled", False):
+        require(not browser_keys.intersection(conversation) and
+                not browser_keys.intersection(runs),
+                "browser login is disabled but browser environment keys are configured")
+        return
+    for name, keys in BROWSER_SECRET_KEYS.items():
+        require(all(isinstance(envs[name].get(key), str) and envs[name][key].strip()
+                    for key in keys), f"{name} browser login settings are incomplete")
+        require(envs[name]["ADAM_BROWSER_PUBLIC_ORIGIN"] == f'https://{public["host"]}',
+                f"{name} browser origin must equal the public Adam HTTPS origin")
+        require(envs[name].get("ADAM_RUNS_OIDC_ISSUER") == GOOGLE_ISSUER and
+                envs[name].get("ADAM_RUNS_OIDC_JWKS_URL") == GOOGLE_JWKS,
+                f"{name} browser login requires Google's issuer and official JWKS")
+        require(envs[name].get("ADAM_RUNS_OIDC_AUDIENCE") ==
+                runs["ADAM_BROWSER_GOOGLE_CLIENT_ID"] == public["oidc_audience"],
+                f"{name} Google client ID must match the configured OIDC audience")
+
+
 def check_secret_contract(stack: dict, envs: dict, bridge: dict) -> None:
     """Check cross-service key agreement without printing secret material."""
     def key(value: str, label: str) -> bytes:
@@ -487,6 +542,7 @@ def check_secret_contract(stack: dict, envs: dict, bridge: dict) -> None:
         require(len(raw) == 32, f"{label} must decode to 32 bytes")
         return raw
 
+    check_browser_login_contract(stack, envs)
     adam_key = key(envs["adam-runs"]["ADAM_RUNS_ACCEPTANCE_HMAC_KEY"], "Adam acceptance key")
     release_adam_key = key(envs["releases"]["RELEASES_ADAM_ACCEPTANCE_KEY"],
                            "Releases Adam acceptance key")
