@@ -1,9 +1,9 @@
 # GCP system handoff
 
-Base status checked on 2026-09-24 at 23:37 UTC; the Horde canary was checked on
-2026-09-25 at 01:03 UTC. This is a handoff snapshot, not a
-readiness certificate. Recheck repository heads, Kubernetes state, and the
-[readiness gates](readiness.md) before changing or deploying anything.
+The Horde execution canary was rechecked on 2026-09-26. Older product image
+and ClickHouse observations below retain their original 2026-09-24 snapshot.
+This is a handoff snapshot, not a readiness certificate. Recheck repository
+heads, Kubernetes state, and the [readiness gates](readiness.md) before acting.
 
 ## Mission and decisions
 
@@ -36,7 +36,7 @@ follow the standing tested PR, merge, and established release workflow.
 
 | Repository | Local checkout | `origin/main` at this snapshot |
 | --- | --- | --- |
-| system | `/Users/andrew/code/system` | `76d4c01964bde89d4dc13ea5f6961a5accbc2a68` |
+| system | `/Users/andrew/code/system` | `b0cf01646cde980930454c02bfa5b06be5be1c18` (before this canary follow-up) |
 | Adam | `/Users/andrew/code/adam` | `8a8e63fa1fd508d64ce605f39f7b1343bcb424d7` |
 | Horde | `/Users/andrew/code/horde` | `18718650381a2ed0de82d6ec2bc39ccd25ad9ba8` |
 | Releases | `/Users/andrew/code/releases` | `f16ca38b1d6aeeb393255d37ee72ed6a636593ce` |
@@ -60,7 +60,8 @@ resume. Switching Codex accounts does not supply GCP or GitHub authorization.
 - `ax-system` has one ready AX controller, one ready AX server, one ready Redis
   StatefulSet, and six ready `horde-ax` WorkerPool pods. `ate-system` has ready
   API, controller, network, atelet, and PostgreSQL pods. These checks establish
-  pod readiness, not Horde worker enrollment or Docker capability.
+  pod readiness. The separate Horde execution canary below proves one
+  authenticated worker and scheduled Docker capability.
 - `hamster-observability` has a private ClickHouse Service and a 1/1 ready
   single-replica StatefulSet, pinned to
   `clickhouse/clickhouse-server@sha256:42acb460c63b4e76b64bea7798b9e414178d59ef42eb92e86fe2abf7ceb6c51c`.
@@ -70,8 +71,27 @@ resume. Switching Codex accounts does not supply GCP or GitHub authorization.
 - A temporary Signals pod using the pinned product image in `hamster-system`
   wrote an observation through the private ClickHouse Service (HTTP 202) and
   read back the same observation ID (HTTP 200). The canary pod and Secret were
-  removed. The `hamster-system` namespace currently has no permanent product
-  workload or Secret.
+  removed. `hamster-system` now retains the private Horde canary described below.
+- Helm release `ax-enrollment` in `hamster-system` retains `horde-0` at 4/4
+  ready, its private bridge and two loopback tunnel sidecars, and the existing
+  network/environment/bridge Secrets. Its PVCs are `data-horde-0` (1 GiB)
+  and `repos-horde-0` (5 GiB). Inspect nonsecret values with
+  `helm --kube-context gke_horde-fleet_us-central1-a_horde-workers get values ax-enrollment -n hamster-system`.
+  Keep these resources for the next private integration step.
+- Project `ax-canary` (`723c7e3e-9cc6-4cc6-afc9-b242c6161fde`) has authenticated
+  worker `ax-5`, resource `horde-ax-5-c282730f4ebc`, running Horde 0.6.12.
+  Its profile has two CPUs, 4 GiB memory, one slot, gVisor, Docker, and Compose.
+  Scheduled task `b44fd62a-0977-41e7-80de-6104e8e89e18` succeeded without
+  model-provider calls; it built an image, tested a Compose HTTP service,
+  and committed the receipt. See [the execution evidence and fixture](ax.md).
+- Image fetching required repository-scoped reader access for Workload Identity
+  principal `ate-system/atelet`; the node's reader grant alone was insufficient.
+  The live grant now matches the OpenTofu definition. Horde listener readiness
+  also checks TLS because a healthy Unix socket hid failed key loading.
+- Early attempts `ax-1` and `ax-2` failed key parsing without allocating AX
+  resources. `ax-3` failed its image pull and remains uncertain while its AX
+  actor deletion is pending. Keep the durable records and reconcile provider
+  state before retrying cleanup. `ax-4` was destroyed; `ax-5` remains active.
 - Adam, Horde, Releases, Signals, and WALGIT have published image pins in the
   system lock. Their presence in GAR does not mean the five-product stack is
   deployed. There is no public Adam host or live tenant release canary yet.
@@ -90,22 +110,16 @@ Keep the system repository's [readiness list](readiness.md) current as each
 canary passes. Give each product agent ownership of its own repository and
 send cross-service contract changes to the system integrator immediately.
 
-1. **Horde and AX:** Supply the chart's private network Secret and complete
-   mTLS certificate enrollment. The chart can bind Horde to its current Pod IP,
-   and a temporary live controller passed daemon and bridge readiness using a
-   dedicated canary CA. `runtime create` stopped at Horde's HTTPS-or-loopback
-   requirement because AX's private Services expose HTTP. The chart now has
-   opt-in Kubernetes API loopback tunnels with exact-pod RBAC; configure current
-   API and router pod names via `ax_management_tunnels`. On 2026-09-26 CLI
-   authentication expired before their live canary. Andrew must run
-   `gcloud auth login` himself, then recheck cluster state and prove an
-   authenticated Horde worker can serve a project Run. Then prove a sandbox
-   can clone, build Docker software, run tests and Compose, and commit. Exercise
-   two tenants sharing subscription accounts under explicit grants and budgets,
-   plus a 30 GiB cache, cleanup request, scheduling pause, lost worker, and
-   uncertain reservation. The temporary canary release, Secrets, and PVCs were
-   removed after this check. See [AX gates](ax.md). Ready WorkerPool pods alone
-   do not pass this step.
+1. **Horde and AX:** Preserve the working private canary and recheck `ax-5`
+   authenticated capability readiness before using it. Enrollment, scheduled
+   Docker build, Compose HTTP test, Git commit, and result retrieval passed.
+   The command fixture is `tests/fixtures/ax-docker`; use simulated executors
+   for infrastructure checks. Complete two-tenant subscription grants and
+   budgets, a 30 GiB cache with cleanup and scheduling pause, worker loss,
+   uncertain reservations, and durable Run branch reconciliation. Reconcile
+   the failed `ax-3` actor deletion without deleting authoritative records.
+   Exact tunnel pod names must be refreshed if AX or the router replaces its
+   pod. See [AX gates](ax.md).
 2. **WALGIT source policy:** Configure private OIDC, the GCS identity, and
    Secrets. For each repository, prove an authorized fast-forward Run push,
    rejected force push, rejected human `main` update, and accepted Releases
@@ -145,9 +159,9 @@ secret values in chat.
    and the current PRs. Fetch `origin/main` in every checkout. Preserve other
    agents' work and use separate branches or worktrees for edits.
 2. Recheck the live cluster with the exact context and project above. Confirm
-   ClickHouse 1/1 and that `hamster-system` has no permanent workloads before
-   claiming a stack deployment.
-3. Start the Horde enrollment/Docker/cache canary and WALGIT policy setup in
+   ClickHouse 1/1, the private Horde canary 4/4, and fresh `ax-5` readiness.
+   Adam, Releases, Signals, and WALGIT still need their product deployments.
+3. Continue the Horde subscription/cache canaries and WALGIT policy setup in
    parallel. Have Adam and Releases agents agree on the versioned checkpoint,
    acceptance, and preview identity contracts. Keep a list of missing OIDC and
    tenant target identifiers for Andrew.
@@ -162,7 +176,7 @@ Open `/Users/andrew/code/system/docs/handoff.md` and continue the GCP-only
 five-repository branch-based Runs installation. Verify the current repository
 heads and live cluster state before acting; treat the document's timestamp as
 a snapshot. Work through its dependency-ordered queue, starting with Horde
-worker enrollment and WALGIT branch policy. Coordinate versioned interfaces
+subscription/disk gates and WALGIT branch policy. Coordinate versioned interfaces
 with the Adam and Releases agents. Use only the Google Cloud CLI, keep secrets
 out of Git, skip AWS, HA, and recovery work, and ship tested changes through
 the repositories' PR, merge, and established release workflows. Report exact

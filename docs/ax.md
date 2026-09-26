@@ -10,10 +10,16 @@ On this existing cluster, the node service account needs repository-scoped
 Artifact Registry reader access to `hamster-system` so it can pull the pinned
 control-plane and AX runner images. The OpenTofu module grants this access for
 new clusters; the existing `horde-workers` node identity was granted it directly.
+Substrate's image fetcher runs as the `atelet` Kubernetes ServiceAccount and
+uses Workload Identity rather than the node's registry credentials. It also
+needs repository-scoped Artifact Registry reader access. The OpenTofu module
+grants this to `ate_namespace` / `atelet_service_account` (defaults
+`ate-system` / `atelet`). The existing fleet received the same scoped grant
+after a live runner pull failed without it.
 
-The AX deployment must include persistent Redis AOF, persistent Substrate
-PostgreSQL, GCS snapshots, a private ClusterIP AX API/router, a non-Spot worker
-pool, and the Docker-enabled gVisor runner bundle. Substrate's worker cache uses
+The AX deployment needs a private ClusterIP AX API/router, a non-Spot worker
+pool, and the Docker-enabled gVisor runner bundle. Existing persistent Redis,
+PostgreSQL, and snapshots can remain; recovery is outside the current gates. Substrate's worker cache uses
 host storage outside normal pod ephemeral-storage accounting. Keep a node free
 space monitor and Horde's disk-pressure admission active before allowing agents
 to fetch large caches. The control-plane installer checks for private AX
@@ -99,13 +105,45 @@ that a tunnel or Horde worker can serve a Run.
 This setup uses exact pod names to keep the grants narrow. If either deployment
 replaces its pod, update the stack's pod name and rerun the installer. The
 sidecars restart after a disconnected forward, but cannot discover replacement
-pods. The tunnels are not yet verified by a live worker enrollment canary.
+pods. Both tunnels passed a live worker enrollment canary on 2026-09-26.
+
+## Verified GCP execution canary
+
+On 2026-09-26, the private canary Horde controller using the pinned images enrolled
+`ax-5` with mTLS. Horde reported fresh authenticated readiness, `gvisor`
+isolation, Docker and Compose, and one available execution slot. A scheduled
+command task built a digest-pinned BusyBox image, started its HTTP service
+with Compose, checked the response, and committed `proof.txt` on the worker's
+task branch. The command checked that no Docker socket was mounted from the
+host. Docker used its `vfs` driver. No model provider was called.
+
+The controller task ID was `b44fd62a-0977-41e7-80de-6104e8e89e18`. The successful
+command recorded commit `b4aac58`; result retrieval produced snapshot
+`08080c4601c4daa23e4b1d0b18f1a45c8fe859f3b9e550cafd8730df6afe8320`
+in a separate checkout with the verified receipt. Result retrieval materializes
+a snapshot and does not preserve the worker's Git history.
+
+The repeatable command fixture is in `tests/fixtures/ax-docker`. Copy it into a
+new temporary repository, commit it, register that repository with the canary
+project, and validate `ax-canary` before submitting it to the AX worker. Use a
+command-only template and a simulated executor to avoid provider usage.
+
+The canary's LibreSSL-generated EC keys failed Horde's key parser. OpenSSL 3
+RSA PKCS#8 signing and controller keys passed. Use Horde-generated keys or
+verify manually generated keys with the live TLS and enrollment checks.
+The chart's readiness probe now checks both the Unix socket and a bounded TLS
+handshake against the controller identity. This proves local listener trust;
+worker enrollment still establishes the actual authenticated control path.
+
+This canary establishes one project's scheduled Docker execution. It does not
+pass the shared-subscription, two-tenant budget, 30 GiB cache, Run feedback,
+preview, or release-promotion gates.
 
 Before accepting tenant work, complete these live checks without model-provider
 calls:
 
 1. Confirm AX and Substrate source revisions and immutable image receipts.
-2. Verify persistent Redis, PostgreSQL, WorkerPool, and PVC readiness.
+2. Verify Redis, PostgreSQL, WorkerPool, and required volume readiness.
 3. Create an AX worker for each intended Horde project and require authenticated
    Horde capability readiness.
 4. Run Docker build and Docker Compose in a gVisor actor; ensure it has no host

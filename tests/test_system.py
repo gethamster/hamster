@@ -341,8 +341,14 @@ provider = "ax"
         horde = next(container for container in
                      horde_set["spec"]["template"]["spec"]["containers"]
                      if container["name"] == "horde")
-        self.assertEqual(horde["readinessProbe"]["exec"]["command"],
-                         ["horde", "--data-dir", "/data/horde", "call", "project_list", "{}"])
+        probe = horde["readinessProbe"]["exec"]["command"]
+        self.assertEqual(probe[:2], ["/bin/sh", "-ec"])
+        self.assertIn("horde --data-dir /data/horde call project_list", probe[2])
+        self.assertIn('"$POD_IP:7443"', probe[2])
+        self.assertIn("-verify_hostname horde.hamster-system.svc.cluster.local", probe[2])
+        self.assertIn("-verify_return_error", probe[2])
+        self.assertIn("timeout 3 openssl", probe[2])
+        subprocess.run(["sh", "-n"], input=probe[2], text=True, check=True)
         self.assertNotIn("tcpSocket", horde["readinessProbe"])
         self.assertEqual({container["name"] for container in
                           adam_set["spec"]["template"]["spec"]["containers"]},

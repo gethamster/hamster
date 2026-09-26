@@ -20,8 +20,8 @@ for public use until every gate below is demonstrated on the pinned images.
   Horde's recorded base-template patch; the AX server was rebuilt from clean
   upstream source. Both passed their Go tests, were published by Cloud Build,
   and rolled out on GKE. The controller and server report one available replica,
-  and the private AX server health endpoint returns `ok`. The Docker, cache
-  pressure, and worker enrollment canaries are still required.
+  and the private AX server health endpoint returns `ok`. Authenticated worker
+  enrollment and scheduled Docker/Compose canaries passed on 2026-09-26. Cache pressure and shared subscription canaries remain.
 - Bundled WALGIT has a pinned image, GCS bucket, and Workload Identity grant,
   but still needs OIDC config and Secrets and a policy canary.
 - The single-replica ClickHouse chart is installed on `horde-fleet`. A temporary
@@ -37,23 +37,21 @@ for public use until every gate below is demonstrated on the pinned images.
   listener on port 7443. Networking is disabled by default, and the direct
   provider requires a concrete bind address. The chart resolves the current
   Pod IP, resolves the private Service IP for worker enrollment, and stages TLS
-  keys in a volume mounted only by Horde. A temporary live Horde pod passed
-  daemon and bridge readiness. AX worker creation then stopped because Horde
-  requires HTTPS or loopback for the AX API and router, while this cluster's
-  private Services expose HTTP. The chart now offers opt-in, authenticated
-  Kubernetes API tunnels bound to pod-local loopback, with grants for exactly
-  the two configured control-plane pods. Their live canary is pending CLI
-  reauthentication. Enable those tunnels or provide private HTTPS before the
-  worker enrollment canary. The readiness probe queries the
-  private Unix control socket; that probe does not prove worker enrollment or
-  network reachability.
+  keys in a volume mounted only by Horde. The private `ax-enrollment` canary
+  enrolled `ax-5` and completed a scheduled Docker build, Compose HTTP test,
+  and Git commit. Opt-in Kubernetes API tunnels bind to pod-local loopback
+  and grant access to exactly two configured control-plane pods. Readiness
+  checks the Unix socket and a bounded TLS handshake; authenticated worker
+  capability readiness proves the separate enrollment path. This is a private
+  execution canary, not the complete branch-based Run or tenant installation.
 - Existing Secrets must provide both Adam containers' matching OIDC and project grant settings,
   the private Horde bridge tokens, and the shared acceptance/checkpoint HMAC
   keys. Adam Runs must also hold the matching Releases API token for its
   preview and promotion client. The installer checks matching values
   without recording them; Signals never receives this token.
-- The existing AX GKE proof must be connected to the chart's Horde controller
-  and pass the [AX canary](ax.md). GCP deploy credentials, public DNS/TLS, and
+- The connected AX worker must pass the remaining [AX gates](ax.md),
+  including shared grants, budgets, disk pressure, and worker-loss reconciliation.
+  GCP deploy credentials, public DNS/TLS, and
   tenant-owned Cloud Run targets must be supplied by their owners. The
   [Releases target setup](releases.md) requires target-scoped build/deploy IAM
   and a live digest/health canary; preflight checks account existence and the

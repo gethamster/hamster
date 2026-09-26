@@ -23,6 +23,18 @@ variable "system_namespace" {
   default = "hamster-system"
 }
 
+variable "ate_namespace" {
+  description = "Namespace of the Substrate atelet that pulls sandbox images."
+  type        = string
+  default     = "ate-system"
+}
+
+variable "atelet_service_account" {
+  description = "Kubernetes ServiceAccount used by the Substrate atelet."
+  type        = string
+  default     = "atelet"
+}
+
 variable "admin_cidr" {
   description = "Operator subnet that can reach the private Kubernetes API over VPN or private routing."
   type        = string
