@@ -81,6 +81,26 @@ AX API and router Services use HTTP, so they need a loopback tunnel inside the
 Horde pod or private HTTPS endpoints before `runtime create` can enroll a
 worker. Do not point the profile directly at those HTTP Service DNS names.
 
+Enable `ax_management_tunnels` in the stack configuration to use authenticated
+Kubernetes API port-forwards. Supply `api_pod` and `router_pod` with the exact
+current ready pods behind `ax-server` and `atenet-router`. Preflight checks the
+names against ready Service endpoints on port 8080. The chart adds two pinned
+kubectl sidecars listening only on `127.0.0.1:9090` and `127.0.0.1:8001`.
+Use those loopback origins in every AX profile as shown above.
+
+Only the tunnel containers mount the short-lived Kubernetes API token. Their
+ServiceAccount can get the two named pods and open port-forwards to them; it
+cannot list pods, read Secrets, or execute commands. Kubernetes RBAC permits
+forwarding to any port on each named pod, so the selected control-plane pods
+must remain dedicated to their management services. The API authenticates the
+connection and encrypts the tunnel. Kubernetes readiness does not establish
+that a tunnel or Horde worker can serve a Run.
+
+This setup uses exact pod names to keep the grants narrow. If either deployment
+replaces its pod, update the stack's pod name and rerun the installer. The
+sidecars restart after a disconnected forward, but cannot discover replacement
+pods. The tunnels are not yet verified by a live worker enrollment canary.
+
 Before accepting tenant work, complete these live checks without model-provider
 calls:
 

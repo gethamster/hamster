@@ -65,6 +65,57 @@ def configured():
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_ax_tunnel_preflight_rejects_stale_pod_names(self):
+        stack, _ = configured()
+        stack["ax_management_tunnels"] = {
+            "enabled": True, "api_pod": "api-pod", "router_pod": "router-pod"}
+        def response(name):
+            return json.dumps({"items": [{"ports": [{"port": 8080}], "endpoints": [
+                {"conditions": {"ready": True}, "targetRef": {"kind": "Pod", "name": name}}]}]})
+        with patch.object(system, "run", side_effect=[response("api-pod"), response("router-pod")]):
+            system.check_ax_tunnel_targets(stack)
+        with patch.object(system, "run", return_value=response("stale-pod")):
+            with self.assertRaisesRegex(system.InvalidConfiguration, "ready ax-server endpoint"):
+                system.check_ax_tunnel_targets(stack)
+
+    @unittest.skipUnless(shutil.which("helm"), "Helm is unavailable")
+    def test_ax_tunnels_use_exact_pod_grants_and_isolated_tokens(self):
+        stack, images = configured()
+        stack["ax_management_tunnels"] = {
+            "enabled": True, "api_pod": "ax-server-test", "router_pod": "atenet-router-test"}
+        values = system.validate(stack, images)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "values.json"
+            path.write_text(json.dumps(values))
+            result = subprocess.run(["helm", "template", "test", str(ROOT / "charts/system"),
+                                     "-f", str(path)], check=True, capture_output=True, text=True)
+        resources = [item for item in yaml.safe_load_all(result.stdout) if item]
+        pod = next(item for item in resources if item["kind"] == "StatefulSet"
+                   and item["metadata"]["name"] == "horde")["spec"]["template"]["spec"]
+        self.assertFalse(pod["automountServiceAccountToken"])
+        self.assertEqual(pod["serviceAccountName"], "horde-ax-tunnels")
+        for name, port, target in (("ax-api-tunnel", "9090:8080", "ax-server-test"),
+                                   ("ax-router-tunnel", "8001:8080", "atenet-router-test")):
+            container = next(item for item in pod["containers"] if item["name"] == name)
+            self.assertIn("--address=127.0.0.1", container["args"])
+            self.assertIn(port, container["args"])
+            self.assertIn("pod/" + target, container["args"])
+            self.assertIn("@sha256:", container["image"])
+        for name in ("horde", "horde-bridge"):
+            container = next(item for item in pod["containers"] if item["name"] == name)
+            self.assertNotIn("ax-tunnel-identity", {m["name"] for m in container["volumeMounts"]})
+        roles = [item for item in resources if item["kind"] == "Role"]
+        self.assertEqual(len(roles), 2)
+        for role, target in zip(sorted(roles, key=lambda x: x["metadata"]["name"]),
+                                ("ax-server-test", "atenet-router-test")):
+            for rule in role["rules"]:
+                self.assertEqual(rule["resourceNames"], [target])
+                self.assertNotIn("list", rule["verbs"])
+                self.assertNotIn("*", rule["resources"])
+        stack["ax_management_tunnels"]["api_pod"] = "*"
+        with self.assertRaises(system.InvalidConfiguration):
+            system.validate(stack, images)
+
     @unittest.skipUnless(shutil.which("helm"), "Helm is unavailable")
     def test_clickhouse_chart_is_private_single_replica(self):
         result = subprocess.run(["helm", "template", "test", str(ROOT / "charts/clickhouse"),

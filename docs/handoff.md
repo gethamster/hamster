@@ -94,8 +94,11 @@ send cross-service contract changes to the system integrator immediately.
    mTLS certificate enrollment. The chart can bind Horde to its current Pod IP,
    and a temporary live controller passed daemon and bridge readiness using a
    dedicated canary CA. `runtime create` stopped at Horde's HTTPS-or-loopback
-   requirement because AX's private Services expose HTTP. Provide pod-local
-   loopback tunnels or private HTTPS, then prove an
+   requirement because AX's private Services expose HTTP. The chart now has
+   opt-in Kubernetes API loopback tunnels with exact-pod RBAC; configure current
+   API and router pod names via `ax_management_tunnels`. On 2026-09-26 CLI
+   authentication expired before their live canary. Andrew must run
+   `gcloud auth login` himself, then recheck cluster state and prove an
    authenticated Horde worker can serve a project Run. Then prove a sandbox
    can clone, build Docker software, run tests and Compose, and commit. Exercise
    two tenants sharing subscription accounts under explicit grants and budgets,
