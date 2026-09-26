@@ -1,0 +1,30 @@
+# Explicitly opt in after provisioning Secrets. No workload is created by default.
+enabled: false
+appImage: ""
+mongoImage: ""
+# Existing Secret with MONGO_URI and any application secrets; never inline values.
+envSecret: ""
+# Existing Secret with connections.json and sources.json.
+configSecret: ""
+# Existing Secret with MONGO_INITDB_ROOT_USERNAME and MONGO_INITDB_ROOT_PASSWORD.
+mongoSecret: ""
+frontendUrl: http://localhost:3000
+nodePool: system-workloads
+# Optional exact DNS service address for clusters with node-local interception.
+dnsServiceIp: ""
+operatorNamespace: hamster-system
+clickhouseNamespace: hamster-observability
+clickhousePodLabel: clickhouse
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 2Gi
+mongoResources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 1Gi
+mongoDiskLimit: 2Gi

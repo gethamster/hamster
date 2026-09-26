@@ -11,6 +11,7 @@ else
 fi
 helm lint charts/system
 helm lint charts/clickhouse
+helm lint charts/clickstack
 
 if command -v tofu >/dev/null 2>&1; then
   tofu fmt -check -recursive infra/gcp

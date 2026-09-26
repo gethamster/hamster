@@ -162,6 +162,33 @@ The tenant Cloud Run identities and target project also need explicit values
 before a live promotion canary. Ask for those identifiers and grants, never
 secret values in chat.
 
+## Google login and ClickStack continuation, 2026-09-26
+
+System PR17 merged as `8f0746a2307ad8fab7890b4df78eae56cd6966bd`, adding the
+optional Google browser-login Secret/preflight contract. Adam PR190 merged as
+`67378ddafc031a61319e2b33571e6ebd49edafc7`, implementing Google PKCE, server-side
+sessions, CSRF checks, and Eve conversation ownership. Adam main has no branch
+protection, so auto-merge merged immediately; publication is held pending CI.
+Snapshot-only PR191 repairs the 0.1.1 release version in 15 expected outputs.
+The full local lint gate passed. The local workspace test run failed only those
+snapshots; all 56 TUI scenarios and the weather compile test passed after repair.
+Wait for PR191's current CI before merging and releasing. Do not tag a stale
+snapshot commit. Published Adam image pins still precede this login work.
+
+The public Adam hostname, Google OAuth web client ID, and secret reference await
+Andrew's input. Do not request a secret value in chat. No public login has been
+deployed. Browser chat UI and an authenticated Run preview gateway remain gates.
+
+A private `clickstack-canary` Helm release is running in
+`hamster-observability` with HyperDX 2.39.1 and MongoDB 8.0.32. The operator MCP
+canary passed authentication, scoped query, second-tenant row exclusion, unknown
+source denial, and key rotation. See the [receipt](observability.md) and
+[chart instructions](../charts/clickstack/README.md). No worker grants exist.
+Finish second-team valid-source denial, enforced tool restrictions, private TLS,
+and actual Adam/Horde client checks before expanding access. The existing
+ClickHouse policy has an additional narrow `clickhouse-clickstack-canary`
+ingress rule; do not broaden or remove the original Signals rule.
+
 ## First actions on resume
 
 1. Read this file, [readiness](readiness.md), the five repository instructions,
