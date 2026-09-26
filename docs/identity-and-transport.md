@@ -1,9 +1,11 @@
 # Identity, transport, and the first ClickStack connection
 
-This document records the current interfaces and a proposed next implementation.
-The login provider, invitation boundary, and common transport choice are pending
-Andrew's input. No public login or new service credential is configured by this
-change. Use [readiness](readiness.md) for deployment gates.
+Andrew approved Google sign-in with explicit invited subjects and project grants,
+private HTTP for durable operations, Streamable HTTP MCP for agent tools, and
+Horde's existing mTLS worker protocol. Browser login implementation is in progress
+in Adam. The public hostname, Google OAuth web client, and secret reference are
+still needed; no public login is deployed. Use [readiness](readiness.md) for
+deployment gates.
 
 ## Current interfaces
 
@@ -23,7 +25,7 @@ Signals writes a custom `signals_observations_v1` table; connecting ClickStack
 will also require an explicit source mapping. Signals findings, proposals, and
 action events remain authoritative in Signals' SQLite store.
 
-## Proposed transport convention
+## Approved transport convention
 
 Use private HTTP APIs for durable product operations, Streamable HTTP MCP for
 agent tools, and the existing mTLS worker protocol for Horde execution. MCP is
@@ -62,36 +64,57 @@ agent MCP endpoint across workers or outside the cluster, provide authenticated
 HTTPS. Adam's MCP server guard accepts cleartext only on loopback; this
 does not establish the external MCP client's policy. Verify the exact client
 and upstream server behavior before installing the connection. Choose private
-TLS or a colocated authenticated adapter after the transport choice is agreed.
+TLS or a colocated authenticated adapter for the selected endpoint before granting worker access.
 
-## Human login choices
+## Google browser login
 
-The first choice is Google sign-in with explicit invited accounts, Google
-Workspace with an organization restriction plus explicit invites, or a broader
-multi-provider login. Google is a plausible first provider, not a configured
-requirement.
+Use Google sign-in with explicit invitations by stable Google subject (`sub`) and
+per-tenant/project roles. There is no Google Workspace domain restriction and no
+email-suffix authorization. A valid Google identity without an invitation gets
+no application access. Google describes the stable identity in its
+[OIDC guide](https://developers.google.com/identity/openid-connect/openid-connect).
 
-Adam should own the browser login callback and application session. Keep OIDC
-verification and authorization separate: a valid identity without a project
-grant gets no access. Use a verified issuer/subject pair as the stable identity;
-email is a display or invitation attribute, not the durable actor ID.
+Adam Runs owns the authorization-code exchange, PKCE verifier, one-use state,
+nonce validation, and opaque server-side sessions. The conversation host exposes
+`GET /auth/login`, `GET /auth/callback`, `GET /auth/session`, and
+`POST /auth/logout`; it calls the Runs browser adapter through authenticated
+loopback HTTP. `/internal/browser/*` stays private. Google tokens never become
+conversation credentials or model-visible tool arguments.
 
-For Google Workspace, validate Google's hosted-domain claim when restricting
-an organization; an email suffix or an authorization-request domain hint does
-not enforce that boundary. Google documents the stable subject and domain
-claims in its [OIDC guide](https://developers.google.com/identity/openid-connect/openid-connect).
+Sessions use Secure, HttpOnly, SameSite=Lax host cookies. Cookie-authenticated
+writes require the exact application origin and a session-bound CSRF token.
+Expiry, logout, and invitation removal revoke access. Existing bearer clients
+keep their separate authentication path. This change protects the conversation
+API; public Runs product routes still require bearer authentication. A browser
+chat UI and its CSRF-token consumer are outside this patch. Eve must enforce
+conversation ownership
+for supplied session IDs before the public multi-user canary; a project grant
+alone does not authorize another person's conversation.
 
-The browser flow needs request-state and nonce checks, server-side token
-verification, secure session cookies, expiry/logout, and CSRF protection for
-cookie-authenticated writes. Keep provider tokens out of browser storage and
-agent prompts. The preview gateway must authorize the same tenant/project
-identity while isolating preview software's cookies and redirects.
+Enable `public_adam.browser_login_enabled` only with images that implement the
+browser flow. Its default is `false` so the existing bearer canary configuration
+remains usable; browser environment keys are rejected when the flag is disabled.
+The flag does not attest readiness or change image pins. When enabled:
 
-Decide the first provider, allowed identities/organization, public Adam hostname,
-and invitation administration with Andrew before implementing that flow. Then
-prove anonymous denial, invited access, valid-but-uninvited denial, cross-project
-denial, session expiry, and preview authorization. Existing bearer/JWKS tests
-are useful but do not constitute a browser login canary.
+- Set `public_adam.oidc_issuer` to `https://accounts.google.com` and its audience
+  to the Google OAuth web client ID.
+- Both Adam Secrets need `ADAM_BROWSER_PUBLIC_ORIGIN` exactly equal to
+  `https://<public_adam.host>`, with no trailing slash, and matching OIDC/grants
+  settings. Use `https://www.googleapis.com/oauth2/v3/certs` for the JWKS URL.
+- Only the Runs Secret holds `ADAM_BROWSER_GOOGLE_CLIENT_ID` and
+  `ADAM_BROWSER_GOOGLE_CLIENT_SECRET`. The conversation Secret must contain
+  neither OAuth client setting. Add the applicable keys to each component's
+  `required_secret_keys` list; preflight checks values without printing them.
+- Register `https://<public_adam.host>/auth/callback` as the Google web client's
+  redirect URI. Supply the client ID and a secret reference, never the secret
+  value in a document or conversation.
+
+The hostname and OAuth client/secret reference still await Andrew's input. Once
+configured, prove anonymous denial, invited access, valid-but-uninvited denial,
+cross-project and cross-conversation denial, CSRF rejection, expiry, and logout.
+Preview authorization remains a separate gate: a Run preview must honor project
+grants while isolating preview software's cookies and redirects. Existing
+bearer/JWKS tests do not constitute a browser login canary.
 
 ## Minimal ClickStack MCP integration
 
@@ -131,7 +154,8 @@ Horde executor has an external MCP client.
 
 ## Implementation order
 
-1. Agree on login and transport choices with Andrew and record them here.
+1. Use the approved Google invitation and transport conventions above. Obtain
+   the hostname and OAuth client/secret reference before the live login canary.
 2. Implement browser sign-in and session handling in Adam; run the invite and
    project-isolation canaries with the public host still gated until they pass.
 3. Install private ClickStack against existing ClickHouse, configure one scoped

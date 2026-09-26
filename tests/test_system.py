@@ -64,6 +64,92 @@ def configured():
     return stack, images
 
 
+class BrowserLoginTests(unittest.TestCase):
+    def fixture(self):
+        stack, images = configured()
+        stack["public_adam"].update(browser_login_enabled=True,
+                                     oidc_issuer="https://accounts.google.com",
+                                     oidc_audience="web-client")
+        env = {"ADAM_RUNS_OIDC_ISSUER": "https://accounts.google.com",
+               "ADAM_RUNS_OIDC_AUDIENCE": "web-client",
+               "ADAM_RUNS_OIDC_JWKS_URL": "https://www.googleapis.com/oauth2/v3/certs",
+               "ADAM_BROWSER_PUBLIC_ORIGIN": "https://adam.example.test"}
+        envs = {"adam": env.copy(), "adam-runs": {**env,
+                "ADAM_BROWSER_GOOGLE_CLIENT_ID": "web-client",
+                "ADAM_BROWSER_GOOGLE_CLIENT_SECRET": "not-a-real-secret"}}
+        for name, keys in (("adam", ["ADAM_BROWSER_PUBLIC_ORIGIN"]),
+                           ("adam-runs", ["ADAM_BROWSER_PUBLIC_ORIGIN",
+                                          "ADAM_BROWSER_GOOGLE_CLIENT_ID",
+                                          "ADAM_BROWSER_GOOGLE_CLIENT_SECRET"])):
+            stack["components"][name]["required_secret_keys"].extend(keys)
+        return stack, images, envs
+
+    def test_enabled_login_requires_google_and_declared_keys(self):
+        stack, images, _ = self.fixture()
+        system.validate(stack, images)
+        invalid = copy.deepcopy(stack)
+        invalid["public_adam"]["oidc_issuer"] = "https://other.example.test"
+        with self.assertRaisesRegex(system.InvalidConfiguration, "Google"):
+            system.validate(invalid, images)
+        invalid = copy.deepcopy(stack)
+        invalid["components"]["adam-runs"]["required_secret_keys"].remove(
+            "ADAM_BROWSER_GOOGLE_CLIENT_SECRET")
+        with self.assertRaisesRegex(system.InvalidConfiguration, "browser"):
+            system.validate(invalid, images)
+        invalid = copy.deepcopy(stack)
+        invalid["public_adam"]["browser_login_enabled"] = "true"
+        with self.assertRaisesRegex(system.InvalidConfiguration, "boolean"):
+            system.validate(invalid, images)
+
+    def test_declared_browser_keys_fail_when_disabled_or_outside_runs(self):
+        stack, images, _ = self.fixture()
+        stack["public_adam"]["browser_login_enabled"] = False
+        with self.assertRaisesRegex(system.InvalidConfiguration, "disabled"):
+            system.validate(stack, images)
+        for name in ("adam", "horde", "signals", "releases"):
+            stack, images, _ = self.fixture()
+            stack["components"][name]["required_secret_keys"].append(
+                "ADAM_BROWSER_GOOGLE_CLIENT_SECRET")
+            with self.subTest(component=name):
+                with self.assertRaisesRegex(system.InvalidConfiguration, "only in Adam Runs"):
+                    system.validate(stack, images)
+
+    def test_exact_origin_provider_audience_and_secret_boundary(self):
+        stack, _, envs = self.fixture()
+        system.check_browser_login_contract(stack, envs)
+        mutations = [
+            ("adam", "ADAM_BROWSER_PUBLIC_ORIGIN", "http://adam.example.test"),
+            ("adam-runs", "ADAM_BROWSER_PUBLIC_ORIGIN", "https://adam.example.test/"),
+            ("adam-runs", "ADAM_RUNS_OIDC_JWKS_URL", "https://other.example.test/jwks"),
+            ("adam-runs", "ADAM_RUNS_OIDC_ISSUER", "https://other.example.test"),
+            ("adam-runs", "ADAM_RUNS_OIDC_AUDIENCE", "other-client"),
+            ("adam-runs", "ADAM_BROWSER_GOOGLE_CLIENT_SECRET", ""),
+            ("adam", "ADAM_BROWSER_GOOGLE_CLIENT_SECRET", "never-print-this-secret"),
+            ("adam", "ADAM_BROWSER_GOOGLE_CLIENT_ID", "web-client"),
+        ]
+        for component, key, value in mutations:
+            with self.subTest(component=component, key=key):
+                invalid = copy.deepcopy(envs)
+                invalid[component][key] = value
+                with self.assertRaises(system.InvalidConfiguration) as error:
+                    system.check_browser_login_contract(stack, invalid)
+                self.assertNotIn("never-print-this-secret", str(error.exception))
+        invalid = copy.deepcopy(envs)
+        del invalid["adam-runs"]["ADAM_BROWSER_GOOGLE_CLIENT_SECRET"]
+        with self.assertRaises(system.InvalidConfiguration):
+            system.check_browser_login_contract(stack, invalid)
+
+    def test_disabled_login_rejects_partial_or_complete_environment(self):
+        stack, _, envs = self.fixture()
+        stack["public_adam"]["browser_login_enabled"] = False
+        with self.assertRaisesRegex(system.InvalidConfiguration, "disabled"):
+            system.check_browser_login_contract(stack, envs)
+        partial = {"adam": {"ADAM_BROWSER_PUBLIC_ORIGIN": ""}, "adam-runs": {}}
+        with self.assertRaisesRegex(system.InvalidConfiguration, "disabled"):
+            system.check_browser_login_contract(stack, partial)
+        system.check_browser_login_contract(stack, {"adam": {}, "adam-runs": {}})
+
+
 class ConfigurationTests(unittest.TestCase):
     def test_ax_tunnel_preflight_rejects_stale_pod_names(self):
         stack, _ = configured()
@@ -456,6 +542,10 @@ provider = "ax"
                                        "token_sha256": hashlib.sha256(token.encode()).hexdigest()}]}
         bridge = {"data": {"config.json": base64.b64encode(json.dumps(bridge_config).encode()).decode()}}
         system.check_secret_contract(stack, envs, bridge)
+        partial = copy.deepcopy(envs)
+        partial["adam-runs"]["ADAM_BROWSER_GOOGLE_CLIENT_ID"] = "web-client"
+        with self.assertRaisesRegex(system.InvalidConfiguration, "disabled"):
+            system.check_secret_contract(stack, partial, bridge)
         invalid = copy.deepcopy(envs)
         invalid["releases"]["RELEASES_ADAM_ACCEPTANCE_KEY"] = horde_key
         with self.assertRaisesRegex(system.InvalidConfiguration, "acceptance keys differ"):
