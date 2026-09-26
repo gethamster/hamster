@@ -25,6 +25,7 @@
     "walgit": {"mode": "bundled", "namespace": "hamster-system", "service": "walgit", "port": 8080, "bucket": "", "gcp_service_account": "", "config_secret": "", "env_secret": "", "cache_gib": 50},
     "clickhouse": {"mode": "external", "namespace": "hamster-observability", "service": "clickhouse", "port": 8123}
   },
+  "ax_management_tunnels": {"enabled": false, "api_pod": "", "router_pod": ""},
   "bridge": {"port": 8090, "config_secret": ""},
   "components": {
     "adam": {"port": 3000, "health_path": "/eve/v1/health", "storage_gib": 20, "existing_secret": "", "required_secret_keys": ["ADAM_APP_ROOT", "ADAM_DB", "ADAM_RUNS_API_URL", "ADAM_RUNS_AGENT_TOKEN", "ADAM_RUNS_OIDC_ISSUER", "ADAM_RUNS_OIDC_AUDIENCE", "ADAM_RUNS_OIDC_JWKS_URL", "ADAM_RUNS_GRANTS_JSON", "ANTHROPIC_API_KEY"], "config_secret": "", "config_mount": ""},

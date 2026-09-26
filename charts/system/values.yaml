@@ -13,6 +13,11 @@ global:
     oidcAudience: ""
     invitedSubjects: []
 components: {}
+axManagementTunnels:
+  enabled: false
+  apiPod: ""
+  routerPod: ""
+  image: registry.k8s.io/kubectl@sha256:b8d523e7b8cdc5e3caa0f8891ee9f504abf137dec786e6e0ddd33e4f272c2f13
 bridge:
   image: ""
   port: 8090

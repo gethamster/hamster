@@ -23,6 +23,10 @@ spec:
         app.kubernetes.io/name: {{ $name }}
     spec:
       terminationGracePeriodSeconds: 60
+      {{- if and (eq $name "horde") $.Values.axManagementTunnels.enabled }}
+      serviceAccountName: horde-ax-tunnels
+      automountServiceAccountToken: false
+      {{- end }}
       {{- if eq $name "releases" }}
       serviceAccountName: releases
       {{- end }}
@@ -163,6 +167,44 @@ spec:
               mountPath: /runs
         {{- end }}
         {{- if eq $name "horde" }}
+        {{- if $.Values.axManagementTunnels.enabled }}
+        {{- range $target := list (dict "name" "api" "namespace" $.Values.global.axNamespace "pod" $.Values.axManagementTunnels.apiPod "port" "9090:8080") (dict "name" "router" "namespace" $.Values.global.ateNamespace "pod" $.Values.axManagementTunnels.routerPod "port" "8001:8080") }}
+        - name: ax-{{ $target.name }}-tunnel
+          image: {{ $.Values.axManagementTunnels.image | quote }}
+          command: ["/bin/kubectl"]
+          env:
+            - name: HOME
+              value: /tmp
+          args:
+            - --kubeconfig=/etc/ax-tunnel/config
+            - --namespace={{ $target.namespace }}
+            - port-forward
+            - --address=127.0.0.1
+            - --pod-running-timeout=30s
+            - pod/{{ $target.pod }}
+            - {{ $target.port | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: ax-tunnel-cache
+              mountPath: /tmp
+            - name: ax-tunnel-config
+              mountPath: /etc/ax-tunnel
+              readOnly: true
+            - name: ax-tunnel-identity
+              mountPath: /var/run/ax-tunnel
+              readOnly: true
+        {{- end }}
+        {{- end }}
         - name: horde-bridge
           image: {{ $.Values.bridge.image | quote }}
           imagePullPolicy: IfNotPresent
@@ -190,6 +232,25 @@ spec:
         {{- end }}
       {{- if $component.configSecret }}
       volumes:
+        {{- if and (eq $name "horde") $.Values.axManagementTunnels.enabled }}
+        - name: ax-tunnel-cache
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: ax-tunnel-config
+          configMap:
+            name: horde-ax-tunnel-kubeconfig
+        - name: ax-tunnel-identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+        {{- end }}
         - name: config
           secret:
             secretName: {{ $component.configSecret }}

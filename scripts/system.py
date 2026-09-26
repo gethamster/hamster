@@ -163,6 +163,16 @@ def validate(stack: dict, images: dict) -> dict:
                       "gcpServiceAccount": walgit["gcp_service_account"]}
                      if walgit["mode"] == "bundled" else {}),
               }}}
+    tunnels = stack.get("ax_management_tunnels", {"enabled": False})
+    require(isinstance(tunnels, dict) and isinstance(tunnels.get("enabled"), bool),
+            "AX management tunnels need an explicit enabled flag")
+    values["axManagementTunnels"] = {"enabled": tunnels["enabled"]}
+    if tunnels["enabled"]:
+        require(all(isinstance(tunnels.get(key), str) and DNS.fullmatch(tunnels[key])
+                    for key in ("api_pod", "router_pod")),
+                "AX tunnels require exact API and router pod names")
+        values["axManagementTunnels"].update({
+            "apiPod": tunnels["api_pod"], "routerPod": tunnels["router_pod"]})
     for name in COMPONENTS:
         config, pin = configured[name], locked[name]
         require(bool(IMAGE.fullmatch(pin.get("image", ""))),
@@ -637,6 +647,28 @@ def check_ax(stack: dict, images: dict) -> None:
                                  "get", "service", service_name, "-o", "json", output=True))
         require(service.get("spec", {}).get("type") == "ClusterIP",
                 f"{service_name} must remain a private ClusterIP Service")
+    tunnels = stack.get("ax_management_tunnels", {})
+    if tunnels.get("enabled"):
+        check_ax_tunnel_targets(stack)
+
+
+def check_ax_tunnel_targets(stack: dict) -> None:
+    context = stack["cluster"]["kube_context"]
+    tunnels = stack["ax_management_tunnels"]
+    for namespace, service, pod_key in (
+            (stack["cluster"]["ax_namespace"], "ax-server", "api_pod"),
+            (stack["cluster"]["ate_namespace"], "atenet-router", "router_pod")):
+        slices = json.loads(run("kubectl", "--context", context, "-n", namespace,
+                                "get", "endpointslices", "-l",
+                                f"kubernetes.io/service-name={service}",
+                                "-o", "json", output=True))
+        require(any(endpoint.get("conditions", {}).get("ready") is True and
+                    endpoint.get("targetRef", {}).get("kind") == "Pod" and
+                    endpoint["targetRef"].get("name") == tunnels[pod_key] and
+                    any(port.get("port") == 8080 for port in item.get("ports", []))
+                    for item in slices.get("items", [])
+                    for endpoint in item.get("endpoints", [])),
+                f"AX tunnel target must be a ready {service} endpoint on port 8080")
 
 
 def check_dependencies(stack: dict, images: dict, before_install: bool = False) -> None:

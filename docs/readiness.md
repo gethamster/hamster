@@ -40,8 +40,11 @@ for public use until every gate below is demonstrated on the pinned images.
   keys in a volume mounted only by Horde. A temporary live Horde pod passed
   daemon and bridge readiness. AX worker creation then stopped because Horde
   requires HTTPS or loopback for the AX API and router, while this cluster's
-  private Services expose HTTP. Provide private HTTPS or pod-local loopback
-  tunnels before the worker enrollment canary. The readiness probe queries the
+  private Services expose HTTP. The chart now offers opt-in, authenticated
+  Kubernetes API tunnels bound to pod-local loopback, with grants for exactly
+  the two configured control-plane pods. Their live canary is pending CLI
+  reauthentication. Enable those tunnels or provide private HTTPS before the
+  worker enrollment canary. The readiness probe queries the
   private Unix control socket; that probe does not prove worker enrollment or
   network reachability.
 - Existing Secrets must provide both Adam containers' matching OIDC and project grant settings,
