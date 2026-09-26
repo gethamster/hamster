@@ -21,7 +21,8 @@ for public use until every gate below is demonstrated on the pinned images.
   upstream source. Both passed their Go tests, were published by Cloud Build,
   and rolled out on GKE. The controller and server report one available replica,
   and the private AX server health endpoint returns `ok`. Authenticated worker
-  enrollment and scheduled Docker/Compose canaries passed on 2026-09-26. Cache pressure and shared subscription canaries remain.
+  enrollment and scheduled Docker/Compose canaries passed on 2026-09-26. The 30 GiB cache admission/cleanup/recovery canary also passed. Critical
+  process suspension, worker loss, and shared subscriptions remain.
 - Bundled WALGIT has a pinned image, GCS bucket, and Workload Identity grant,
   but still needs OIDC config and Secrets and a policy canary.
 - The single-replica ClickHouse chart is installed on `horde-fleet`. A temporary
