@@ -1,0 +1,7 @@
+name = "storage-canary"
+version = "1.0.0"
+inputs = ["task"]
+[[steps]]
+id = "verify"
+kind = "command"
+command = ["python3", "verify.py"]

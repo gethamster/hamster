@@ -136,8 +136,32 @@ handshake against the controller identity. This proves local listener trust;
 worker enrollment still establishes the actual authenticated control path.
 
 This canary establishes one project's scheduled Docker execution. It does not
-pass the shared-subscription, two-tenant budget, 30 GiB cache, Run feedback,
+pass the shared-subscription, two-tenant budget, Run feedback,
 preview, or release-promotion gates.
+
+## Verified cache-pressure canary
+
+Scheduled task `c2a07e32-c414-40ee-a04d-d363515cccd5` passed on the same AX
+worker on 2026-09-26. The command started a separate disposable Horde daemon
+inside the sandbox, allocated 32,212,254,720 bytes of real disk blocks, and used
+thresholds relative to initial free space to exercise warning admission without
+filling the node. It advertised zero available capacity, queued a command task
+with a disk-space reason and zero attempts, then ran a bounded cleanup hook.
+After cache removal, the same queued task succeeded without a daemon restart.
+Result retrieval retained `storage-proof.json`; snapshot identity was
+`2db14e2a8cc2098628f7b98ee30128b6e8df9f4d4fc36e58a269f5c7b95f6f22`.
+
+The repeatable fixture is `tests/fixtures/ax-storage`. It requires Linux AX,
+`/workspace`, Python 3, and at least 64 GiB free. It consumes 30 GiB temporarily
+and removes only its own disposable cache and daemon directory. It makes no
+model-provider calls. This proves warning admission, cleanup, and resumption;
+it does not prove critical process suspension, worker-loss reservations, or
+cooperative agent mailbox cleanup.
+
+The canary controller has a 1 GiB metadata PVC, so its host policy uses a
+128 MiB minimum, 256 MiB warning, and 512 MiB recovery threshold. The default
+2 GiB minimum would keep that small controller paused. These thresholds apply
+only to the metadata canary; worker caches need their own larger reserves.
 
 Before accepting tenant work, complete these live checks without model-provider
 calls:
@@ -148,9 +172,9 @@ calls:
    Horde capability readiness.
 4. Run Docker build and Docker Compose in a gVisor actor; ensure it has no host
    Docker socket.
-5. Download a 30 GiB test cache, observe pressure, request cleanup, and confirm
-   scheduling pauses before a node fills. Confirm a lost worker retains an
-   uncertain reservation until reconciled.
+5. Recheck the cache-pressure receipt above, then prove critical suspension
+   of active owned processes and cooperative worker cleanup. Confirm a lost
+   worker retains an uncertain reservation until reconciled.
 
 These checks are release gates. `system` must not mark AX ready from a pod's
 `Running` phase alone.

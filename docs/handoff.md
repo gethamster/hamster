@@ -36,7 +36,7 @@ follow the standing tested PR, merge, and established release workflow.
 
 | Repository | Local checkout | `origin/main` at this snapshot |
 | --- | --- | --- |
-| system | `/Users/andrew/code/system` | `b0cf01646cde980930454c02bfa5b06be5be1c18` (before this canary follow-up) |
+| system | `/Users/andrew/code/system` | `7c47dc5a63f0220ae51cb7265a0dc438e7841b1a` (before storage follow-up) |
 | Adam | `/Users/andrew/code/adam` | `8a8e63fa1fd508d64ce605f39f7b1343bcb424d7` |
 | Horde | `/Users/andrew/code/horde` | `18718650381a2ed0de82d6ec2bc39ccd25ad9ba8` |
 | Releases | `/Users/andrew/code/releases` | `f16ca38b1d6aeeb393255d37ee72ed6a636593ce` |
@@ -88,6 +88,14 @@ resume. Switching Codex accounts does not supply GCP or GitHub authorization.
   principal `ate-system/atelet`; the node's reader grant alone was insufficient.
   The live grant now matches the OpenTofu definition. Horde listener readiness
   also checks TLS because a healthy Unix socket hid failed key loading.
+- Scheduled cache task `c2a07e32-c414-40ee-a04d-d363515cccd5` allocated 30 GiB
+  inside AX and proved zero-capacity admission, a queued task with no attempts,
+  a successful bounded cleanup hook, and automatic task completion afterward.
+  The disposable cache and daemon were removed. This used a separate daemon
+  inside AX; active-process suspension and the worker-loss path remain unproven.
+  The 1 GiB controller metadata volume now uses 128/256/512 MiB minimum,
+  warning, and recovery thresholds; its status is healthy. Keep larger worker
+  reserves for development caches.
 - Early attempts `ax-1` and `ax-2` failed key parsing without allocating AX
   resources. `ax-3` failed its image pull and remains uncertain while its AX
   actor deletion is pending. Keep the durable records and reconcile provider
@@ -115,8 +123,9 @@ send cross-service contract changes to the system integrator immediately.
    Docker build, Compose HTTP test, Git commit, and result retrieval passed.
    The command fixture is `tests/fixtures/ax-docker`; use simulated executors
    for infrastructure checks. Complete two-tenant subscription grants and
-   budgets, a 30 GiB cache with cleanup and scheduling pause, worker loss,
-   uncertain reservations, and durable Run branch reconciliation. Reconcile
+   budgets, critical process suspension, cooperative agent cleanup, worker loss,
+   uncertain reservations, and durable Run branch reconciliation. The 30 GiB
+   cache admission/cleanup/recovery canary passed; see its receipt in `ax.md`. Reconcile
    the failed `ax-3` actor deletion without deleting authoritative records.
    Exact tunnel pod names must be refreshed if AX or the router replaces its
    pod. See [AX gates](ax.md).
