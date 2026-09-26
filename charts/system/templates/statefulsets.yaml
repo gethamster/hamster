@@ -88,12 +88,17 @@ spec:
           readinessProbe:
             exec:
               command:
-                - horde
-                - --data-dir
-                - /data/horde
-                - call
-                - project_list
-                - "{}"
+                - /bin/sh
+                - -ec
+                - |
+                  horde --data-dir /data/horde call project_list '{}' > /dev/null
+                  timeout 3 openssl s_client -connect "$POD_IP:7443" \
+                    -servername horde.{{ $.Values.global.namespace }}.svc.cluster.local \
+                    -verify_hostname horde.{{ $.Values.global.namespace }}.svc.cluster.local \
+                    -cert /run/horde-network/tls/runtime.pem \
+                    -key /run/horde-network/tls/runtime.key \
+                    -CAfile /run/horde-network/tls/ca.pem \
+                    -verify_return_error -brief < /dev/null > /dev/null 2>&1
             periodSeconds: 10
             timeoutSeconds: 5
           {{- else if $component.healthPath }}

@@ -11,6 +11,10 @@ locals {
   bucket_suffix = replace(var.project_id, "_", "-")
 }
 
+data "google_project" "system" {
+  project_id = var.project_id
+}
+
 resource "google_project_service" "required" {
   for_each           = local.services
   project            = var.project_id
@@ -88,6 +92,13 @@ resource "google_artifact_registry_repository_iam_member" "node_pull" {
   repository = google_artifact_registry_repository.system.repository_id
   role       = "roles/artifactregistry.reader"
   member     = "serviceAccount:${google_service_account.nodes.email}"
+}
+
+resource "google_artifact_registry_repository_iam_member" "atelet_pull" {
+  location   = google_artifact_registry_repository.system.location
+  repository = google_artifact_registry_repository.system.repository_id
+  role       = "roles/artifactregistry.reader"
+  member     = "principal://iam.googleapis.com/projects/${data.google_project.system.number}/locations/global/workloadIdentityPools/${var.project_id}.svc.id.goog/subject/ns/${var.ate_namespace}/sa/${var.atelet_service_account}"
 }
 
 resource "google_service_account" "release_submit" {
