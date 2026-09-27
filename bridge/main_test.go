@@ -75,6 +75,20 @@ func TestRecoverStepRequiresProjectGrant(t *testing.T) {
 	}
 }
 
+func TestUnpinAccountRequiresProjectGrant(t *testing.T) {
+	b, called := testBridge(t)
+	path := "/v1/projects/team-a/operations/run_unpin_account"
+	w := request(b, path, token, `{"task":"run-1","expected_account":"old","idempotency_key":"once"}`)
+	if w.Code != http.StatusOK || len(*called) != 8 || (*called)[4] != "team-a" || (*called)[6] != "run_unpin_account" {
+		t.Fatalf("account unpin was not project bound: status=%d command=%q", w.Code, *called)
+	}
+	*called = nil
+	w = request(b, path, token, `{"project":"team-b","task":"run-1"}`)
+	if w.Code != http.StatusForbidden || len(*called) != 0 {
+		t.Fatal("cross-project account unpin reached the controller")
+	}
+}
+
 func TestAddRevisionStepRequiresProjectGrant(t *testing.T) {
 	b, called := testBridge(t)
 	path := "/v1/projects/team-a/operations/add_steps"

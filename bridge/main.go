@@ -48,6 +48,7 @@ var allowedOperations = map[string]bool{
 	"run_reconcile":      true,
 	"run_integrate_main": true,
 	"run_recover_step":   true,
+	"run_unpin_account":  true,
 	"run_checkpoint":     true,
 	"run_publish":        true,
 	"run_main_head":      true,
