@@ -186,8 +186,9 @@ routes. It published no image. Final Cloud Build
 `6f571780-32e4-40e8-a536-4ff005f9bbe6` then published both Adam images from the
 merged commit. The installer pins their exact digests; see the
 [image receipt](identity-and-transport.md#adam-container-publication-2026-09-27-utc).
-The established CLI 0.1.1 release workflow is still completing; recheck its state
-before treating the CLI release as published.
+[CLI 0.1.1](https://github.com/gethamster/adam/releases/tag/v0.1.1) is also
+published from that exact commit. All four platform archives and both checksum
+forms were downloaded and verified; the native Darwin CLI reports `0.1.1`.
 
 Signals 0.1.3 has been published from
 `8c79706c7d882a033bda7a8a45984c18ce8d8324` and verified by exact-digest Docker

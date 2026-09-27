@@ -156,6 +156,14 @@ denials. They do not establish a live Google login, invited user access,
 cross-tenant conversation isolation, or public deployment readiness. The public
 host and OAuth inputs remain required for that canary.
 
+The established [CLI 0.1.1 release](https://github.com/gethamster/adam/releases/tag/v0.1.1)
+also completed from the same commit. Release workflow `36290686402` passed all
+jobs. The four platform archives, four individual checksums, and `SHA256SUMS`
+were downloaded; every archive matched both checksum forms and contained the
+binary and README. The native Darwin binary returned version `0.1.1`. The remote
+`v0.1.1` tag points to the merged commit above. Other platform binaries were
+verified as packaged artifacts, not executed in this canary.
+
 ## Minimal ClickStack MCP integration
 
 Self-hosted ClickStack exposes Streamable HTTP at `/api/mcp` with a personal API
