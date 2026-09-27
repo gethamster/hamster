@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 def load():
@@ -87,6 +88,19 @@ class LocalBuildTest(unittest.TestCase):
             m.verify_identity(image, 'a'*40, 'b'*40, recipe, 'discover')
         with self.assertRaises(ValueError):
             m.recipe_identity('Dockerfile', 'local', {}, 'unknown')
+
+    def test_new_artifact_admission_is_scoped_and_rejects_unknown_registry(self):
+        m = load()
+        with self.assertRaises(ValueError):
+            m.admit_new_artifact('localhost:17550')
+        with patch('importlib.util.spec_from_file_location') as spec, patch('importlib.util.module_from_spec') as module:
+            instance = module.return_value
+            instance.artifact_admission.return_value = {'admitted': True}
+            m.admit_new_artifact('localhost:17350', Path('/tmp/foundry-state'))
+            instance.artifact_admission.assert_called_once_with('foundry', Path('/tmp/foundry-state'))
+            instance.artifact_admission.return_value = {'admitted': False}
+            with self.assertRaises(ValueError):
+                m.admit_new_artifact('localhost:17350', Path('/tmp/foundry-state'))
 
 
 if __name__ == '__main__':

@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -126,6 +127,21 @@ def save_receipt(path, receipt):
         stream.write('\n')
 
 
+def admit_new_artifact(registry, state_dir=None):
+    port = int(registry.rsplit(':', 1)[1])
+    scopes = {17350: 'foundry', 17450: 'local'}
+    if port not in scopes:
+        raise ValueError('native publisher requires a scoped installation registry')
+    scope = scopes[port]
+    state = Path(state_dir) if state_dir else Path.home() / '.local/share/hamster-system' / scope
+    spec = importlib.util.spec_from_file_location('local_stack', Path(__file__).with_name('local_stack.py'))
+    stack = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(stack)
+    decision = stack.artifact_admission(scope, state)
+    if not decision['admitted']:
+        raise ValueError('scoped registry publication paused at artifact admission threshold')
+
+
 def publish(args):
     registry = validate_registry(args.registry)
     if not re.fullmatch(r'[a-z][a-z0-9/_-]{0,100}', args.name):
@@ -156,6 +172,7 @@ def publish(args):
             else:
                 if shutil.disk_usage(tmp).free < args.min_free_gib * 2**30:
                     raise ValueError('disk pressure: build admission paused')
+                admit_new_artifact(registry, getattr(args, 'state_dir', None))
                 subprocess.run(build_command(registry+'/'+args.name+':'+tag, recipe, args.target,
                                              args.revision, tree, epoch, build_args, component), cwd=tmp, check=True)
                 subprocess.run(['docker', 'push', registry+'/'+args.name+':'+tag], check=True)
@@ -185,6 +202,8 @@ def main():
     parser.add_argument('--component', choices=COMPONENTS)
     parser.add_argument('--build-arg', action='append', default=[])
     parser.add_argument('--receipt', required=True)
+    parser.add_argument('--state-dir', type=Path,
+                        help='private installation state for registry artifact admission')
     parser.add_argument('--min-free-gib', type=float, default=4)
     args = parser.parse_args()
     if args.min_free_gib < 4:
