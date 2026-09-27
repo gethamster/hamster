@@ -5,18 +5,22 @@ for public use until every gate below is demonstrated on the pinned images.
 
 ## Current blockers
 
-- Adam 0.1.3 and its Runs sidecar are deployed at `https://adam.horde.sh`.
+- Adam 0.1.4 and its Runs sidecar are deployed at `https://adam.horde.sh`.
   The certificate, Google web-client Secret, explicit invitation, model Secret,
   and pinned images are configured. Private and public probes passed anonymous
   and malformed-session denial, invalid callback/logout denial, the exact
   Google PKCE redirect, and rejection of a real Google token for the CLI client.
   Invited Safari login, sign-out, and signed-out reload now pass. The provider
   request now succeeds, including owner metadata. A real
-  browser chat still shows an empty assistant bubble: the keyed message row
-  retains its initial empty data during streaming. The 0.1.4 repair adds
-  reactive message parts and a delayed-stream browser regression.
-  Visible browser replies, follow-up messages, conversation
-  isolation, and project-scope canaries remain required. The scoped
+  0.1.3 browser chat showed an empty assistant bubble. The deployed 0.1.4
+  repair makes message parts reactive; all 15 production-bundle browser
+  regressions and nine CI checks passed. The two native images passed source,
+  digest, platform, runtime, and access-denial checks before an image-only
+  rollout. Both live containers are ready with zero restarts, and the spec,
+  volumes, Service, and Secret references were verified. Controlled Safari
+  replies, remembered context after reload, signed-out reload, normal Google
+  sign-in, and a new reply after sign-in passed. Conversation isolation and
+  project-scope canaries remain required. The scoped
   [Adam deployment](adam.md) does not change whole-stack readiness.
   Set `full_conversation_host_ready` only after anonymous `/eve/v1/info` is
   denied, an invited browser session or correctly issued OIDC bearer gets 200,

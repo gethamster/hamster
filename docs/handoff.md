@@ -460,3 +460,56 @@ accepted-source image tags, and the failed Job, pods, and lock were removed.
 The exporter fix removes that optional timestamp rewrite while retaining
 commit-derived `SOURCE_DATE_EPOCH`, source labels, and provenance. Exact digests
 identify reviewed artifacts; byte-identical rebuilt layers are not claimed.
+
+## Adam 0.1.4 publication and digest-only rollout (2026-09-27)
+
+[Adam PR 201](https://github.com/gethamster/adam/pull/201) passed all nine checks
+on `550a2523fbca07a1509ddb8a22ba05ce1aa15895` and merged to
+`9ac1de8e26e7382b63f0b612677e109f3a3df5b0`. The accepted and tested Git trees
+match. [The 0.1.4 release](https://github.com/gethamster/adam/releases/tag/v0.1.4)
+passed workflow `36334131101`; all four platform archives, their checksums,
+and the combined checksum manifest were verified. The native Darwin ARM CLI
+reports version 0.1.4.
+
+The separate native artifact stage produced both OCI indexes from that accepted
+commit. After the exporter repair, cached production/export took 8 seconds and
+total Job time was 65 seconds. Independent manifest/config-only reuse confirmed
+the exact top digests, unique Linux AMD64 children, and source labels without
+another build or layer download. Runtime smoke checks passed health, root and
+session shells, JS/WASM MIME and WASM magic, missing assets, and anonymous
+access denial without provider calls. System PRs
+[29](https://github.com/gethamster/system/pull/29),
+[30](https://github.com/gethamster/system/pull/30), and
+[31](https://github.com/gethamster/system/pull/31) merged after checks and bounded
+independent reviews; tested tree equality was verified for each.
+
+The rollout consumed those existing digests with a resource-version and old-image
+comparison before changing only the two StatefulSet image references. It invoked
+no builder. The live spec differs only in those image fields; Service, PVCs,
+Secret references, account grants, and runtime settings were preserved. Both
+containers report ready with zero restarts at revision `adam-5d77d5c8cc`,
+generation 4. Public anonymous/malformed-session denial, invalid callback and
+logout, Google PKCE redirect, and wrong-audience Google token denial passed.
+
+Safari initially received gateway errors while CLI probes succeeded. Read-only
+load-balancer diagnostics later confirmed HTTP/3 backend 200 responses, with the
+NEG, ready Kubernetes endpoint, and health check agreeing. No routing, TLS, QUIC,
+or authorization change was made. Edge propagation is a plausible explanation,
+rather than a proven root cause.
+
+A fresh normal Safari sign-in returned to Adam and a controlled chat was submitted
+at `/s/wrun_01M3HX6RT0SV7ZTZNS9Z2YES6Y`, asking for `ADAM_014_OK` without tools.
+Foreground-window changes initially interrupted observation. Once the user
+held the test tab foreground, its `ADAM_014_OK` reply was visible. Reload
+preserved history; a new prompt recalled that token without including it.
+Normal sign-out and signed-out reload passed, Google sign-in returned to Adam,
+and a new message received `ADAM_SIGNIN_OK`. The user's other conversation was
+preserved. The separate Codex browser Google passkey attempt was abandoned at
+the user's request to use Safari. No credentials or cookies were copied
+between browsers.
+
+The complete publication receipt and metadata/runtime evidence are under
+`/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-014-release-1jdelx8g/`.
+The live identity receipt is `deployment-0.1.4-receipt.json` under the existing
+private deployment directory. This verifies a scoped Adam rollout, not the full
+Thread/Run/preview/promotion system. Whole-system readiness remains false.
