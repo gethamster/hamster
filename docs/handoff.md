@@ -169,8 +169,9 @@ optional Google browser-login Secret/preflight contract. Adam PR190 merged as
 `67378ddafc031a61319e2b33571e6ebd49edafc7`, implementing Google PKCE, server-side
 sessions, CSRF checks, and Eve conversation ownership. Adam main has no branch
 protection, so auto-merge merged immediately; publication is held pending CI.
-PR191 repairs the 0.1.1 release version in 15 expected TUI outputs and seven
-end-to-end goldens; the latter still expected `eveVersion: 0.1.0`.
+PR191 combines the browser chat UI with repairs to the 0.1.1 release version in
+15 expected TUI outputs and seven end-to-end goldens; the latter still expected
+`eveVersion: 0.1.0`.
 The full local lint gate passed. The local workspace test run failed only those
 snapshots; all 56 TUI scenarios and the weather compile test passed after repair.
 Wait for PR191's current CI before merging and releasing. Do not tag a stale
@@ -179,10 +180,14 @@ snapshot commit. Published Adam image pins still precede this login work.
 The public Adam hostname, Google OAuth web client ID, and secret reference await
 Andrew's input. Do not request a secret value in chat. No public login has been
 deployed. Browser chat UI and an authenticated Run preview gateway remain gates.
-The browser chat integration is being built separately against the existing
-`adam-web` UI. Its real WASM build, mocked browser checks, and independent review
-passed; native host integration and its current-head CI remain pending. Include
-that verified UI in the first 0.1.1 release before updating the Adam image pins.
+The browser chat integration reuses `adam-web`. Its real WASM build, 20 native
+checks, 11 mocked Chromium checks, native-host smoke, and independent review
+passed before integration. Combined PR191 head
+`1b04c661557302b377e52b56dc9a9b39a2fc6222` passed full workspace and PostgreSQL CI.
+Compile-only Cloud Build `32285328-46f2-4bcf-be0d-ba6e817f265b` also passed from
+that exact source, including the embedded browser bundle and compiled host
+routes. It published no image. Remaining CI, merge, 0.1.1 publication, and both
+Adam image pins are still pending; recheck remote state before continuing.
 
 Signals 0.1.3 has been published from
 `8c79706c7d882a033bda7a8a45984c18ce8d8324` and verified by exact-digest Docker
@@ -200,6 +205,14 @@ Finish second-team valid-source denial, enforced tool restrictions, private TLS,
 and actual Adam/Horde client checks before expanding access. The existing
 ClickHouse policy has an additional narrow `clickhouse-clickstack-canary`
 ingress rule; do not broaden or remove the original Signals rule.
+
+The official Go SDK v1.3.1 operator probe also passed on 2026-09-27 UTC, including
+protocol negotiation and POST/SSE consumption. See its
+[receipt](observability.md#go-mcp-client-probe-2026-09-27-utc). It does not prove
+Adam/Horde client access or server permissions. Source inspection supports a
+[curated Signals-owned adapter proposal](identity-and-transport.md#clickstack-worker-boundary-proposal),
+with a project-specific ClickStack configuration domain for the initial worker
+connection. No adapter or worker grant has been deployed.
 
 ## First actions on resume
 
