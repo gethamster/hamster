@@ -105,3 +105,25 @@ were removed.
 These checks verify the published artifact's finding-write boundary. No worker
 credential or permanent Signals deployment was installed, and no finding-to-Adam
 work request was exercised. ClickStack worker access retains its separate gates.
+
+## Go MCP client probe, 2026-09-27 UTC
+
+The official [Go MCP SDK v1.3.1](https://github.com/modelcontextprotocol/go-sdk/tree/v1.3.1)
+connected to the existing private operator canary at `/api/mcp`. ClickStack
+reported `2.39.1-beta` and negotiated protocol `2025-06-18`. Tool discovery
+returned 30 tools, including the expected source and search tools. The probe
+selected the configured canary source and completed one search with
+`maxResults: 1`; its row matched the expected tenant and project.
+
+The client made five POST requests and consumed four POST/SSE responses plus
+one lifecycle acknowledgment. Standalone SSE and retries were disabled. Benign
+request-ID and trace headers were attached; downstream propagation was not
+independently verified. The probe used existing operator authentication through
+a loopback Kubernetes port-forward. Its private temporary directory, credential
+input, and port-forward were removed. It printed verification metadata only.
+No mutation tool, grant, key rotation, or cloud-resource change was performed.
+
+This verifies the SDK's operator-path compatibility. It does not verify an Adam
+or Horde client, the proposed adapter, private HTTPS, or server-enforced tool
+restrictions. The [worker boundary proposal](identity-and-transport.md#clickstack-worker-boundary-proposal)
+describes the remaining enforcement work.

@@ -18,7 +18,7 @@ deployment gates.
 | Adam Runs to Releases | Private HTTP; Releases API bearer token and signed checkpoint/acceptance proofs | Reduce broad credential scope and prove tenant separation |
 | Signals to Adam | Private HTTP action intents; project-bound tokens and policy checks on both sides | Configure a permanent deployment and test replay and denial |
 | Clients to Signals | HTTP; tenant operator tokens, or dedicated project-bound finding-write credentials in Signals 0.1.3 | Provision scoped credentials and private transport before giving workers access |
-| Agents to ClickStack | Private operator MCP canary passed; no worker grants | Prove second-team source denial, enforced tool limits, TLS, and client compatibility |
+| Agents to ClickStack | Private operator MCP canary and Go SDK probe passed; no worker grants | Enforce source/tool grants and HTTPS, then verify actual Adam and Horde clients |
 
 The cluster has ClickHouse plus a private ClickStack operator canary.
 See the [operator receipt](observability.md#clickstack-operator-canary-2026-09-26).
@@ -162,6 +162,48 @@ query of a known observation, bounded results, denial for an unrelated tenant,
 and no credential exposure in the agent output. Horde CLI harnesses and native
 workers must be checked separately; an Adam MCP success does not prove every
 Horde executor has an external MCP client.
+
+## ClickStack worker boundary proposal
+
+The [Go SDK probe](observability.md#go-mcp-client-probe-2026-09-27-utc) shows that
+a small Signals-owned MCP adapter can reuse the existing ClickStack protocol.
+This adapter is proposed, not implemented. The system repository would install
+its pinned image, private endpoint, grants, and TLS Secret references. It would
+add no product database or telemetry store.
+
+The pinned upstream [tool registration](https://github.com/hyperdxio/hyperdx/blob/6db385cdeeddd91c947940b855fd0d4810737fe9/packages/api/src/mcp/mcpServer.ts)
+includes mutation tools for authenticated personal-key users. Builder query
+tools also accept SQL filters and expressions, so excluding `clickstack_sql`
+alone cannot enforce read-only inputs. Dashboard prompts expose team-wide
+source metadata. A transparent proxy or client allowlist would preserve those
+surfaces.
+
+Start with three locally registered tools: source listing synthesized from the
+caller grant, a curated description of a granted source, and a bounded search.
+The adapter would derive tenant/project from its credential grant and generate
+fixed columns and literal filters. Callers would receive no upstream key and
+could supply no SQL, connection override, or arbitrary column expression.
+Reject unknown tools, prompts, resources, and JSON-RPC batches before invoking
+upstream. Validate result identities and project only approved fields before
+returning data. Authenticate every request over private HTTPS and bound request
+size, output, concurrency, time windows, and deadlines.
+
+ClickStack resolves mutable source and connection configuration when it executes
+a query. A preceding description check cannot atomically bind that execution.
+For the first worker connection, use a project-specific application/configuration
+domain whose ClickHouse credentials can read only that project's filtered views.
+Treat source and connection settings as trusted operator configuration; revoke
+worker grants before changing them. Description checks detect drift but do not
+provide the data boundary. Sharing a mutable app across projects needs a stronger
+binding mechanism; another project-specific app is the unmodified-upstream
+fallback. Both may use the existing ClickHouse installation.
+
+Before granting workers access, prove direct-upstream denial, invalid/expired
+credential denial, cross-project source denial, zero upstream calls for forbidden
+operations, bounded malformed/SSE results, and TLS peer verification. Test source
+changes during a query and document the configuration trust boundary. Then test
+the exact Adam client and one Horde executor independently. Existing operator
+and finding-write checks do not satisfy these gates.
 
 ## Implementation order
 
