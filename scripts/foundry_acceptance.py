@@ -459,7 +459,7 @@ class Acceptance:
         response = self.bridge('run_checkpoint', {
             'expected_head': head, 'expected_main_head': identity['expected_main_head'],
             'artifact_digest': build['image'], 'build_id': f'{self.key}-system-{head}',
-            'validation': [['docker', 'build', '--target', 'checks', '.']],
+            'validation': ['docker', 'build', '--target', 'checks', '.'],
             'idempotency_key': f'{self.key}-checkpoint-{head}'})
         self.bridge('run_publish', {'expected_head': head})
         return self.record('checkpoint', started, {'commit_sha': head,

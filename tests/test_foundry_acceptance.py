@@ -87,7 +87,7 @@ class FoundryAcceptanceTest(unittest.TestCase):
                              ['run_checkpoint', 'run_publish'])
             signed = bridge.call_args_list[0].args[1]
             self.assertEqual(signed['artifact_digest'], IMAGE)
-            self.assertEqual(signed['validation'], [['docker', 'build', '--target', 'checks', '.']])
+            self.assertEqual(signed['validation'], ['docker', 'build', '--target', 'checks', '.'])
             self.assertNotIn('secret-', driver.receipt_path.read_text())
 
     def test_pinned_go_and_distroless_images_come_from_committed_recipe(self):
