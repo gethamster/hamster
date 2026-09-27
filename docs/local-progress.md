@@ -176,8 +176,22 @@ were corrected and tested; each saved key then replayed against its existing
 image digest. Read-only audit now finds `run.checkpoint_verified` in both
 Runs. Local Hello's checkpoint took 4.9 seconds, and its stable preview became
 healthy 6.6 seconds later with the exact built commit/digest and no rebuild.
-Foundry Signals preview status remains to be verified. Hello has one matching
-idle implement worker and has begun its first feedback-driven revision.
+Foundry Signals preview is now READY at `http://127.0.0.1:17330` with health
+200 and the exact signed commit/tree/digest above. A scoped Release
+configuration restart moved disposable preview SQLite to writable `/tmp` and
+omitted its unused root-owned volume; no image rebuild ran. Adam shows the
+same exact preview identity. Both Foundry and Local now have first healthy
+previews.
+
+Hello feedback targeted one eligible idle implement worker and Horde natively
+woke a new step on the same Run in 0.011 seconds. The agent changed `src/lib.rs`
+and passed six tests, but three attempts could not create Git's `index.lock`
+because its metadata path is read-only to the Codex workspace sandbox. The
+dirty agent-authored change remains in the worker worktree; the Run branch
+still points to the first recovered checkpoint. Wait for the unrelated
+planner attempt to settle, then use `run_recover_step` with exact heads and
+validation to integrate this revision. Fix the metadata allowance before
+Calculator and Notes to avoid repeating three failed model attempts.
 
 The next gates are healthy previews on both existing Runs, feedback-driven
 same-Run revisions, promotion of their already-built image digests, and the
