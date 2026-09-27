@@ -545,7 +545,7 @@ class Acceptance:
         feedback_id = self.key+'-system-feedback'
         item = next((item for item in run.get('feedback', [])
                      if item.get('feedback_id') == feedback_id), None)
-        require(item and item.get('commit_sha') == feedback['target_commit_sha']
+        require(item and item.get('target_commit_sha') == feedback['target_commit_sha']
                 and item.get('delivery_state') == 'delivered',
                 'feedback must be delivered against the reviewed commit')
         prior_steps = self.receipt.get('feedback_prior_steps')

@@ -145,7 +145,7 @@ class FoundryAcceptanceTest(unittest.TestCase):
             run = {'run_id': 'run-1', 'branch_ref': 'refs/heads/horde/run-1',
                    'head_commit_sha': COMMIT, 'feedback': [{
                      'feedback_id': 'signals-round-1-system-feedback',
-                     'commit_sha': COMMIT, 'delivery_state': 'delivered'}]}
+                     'target_commit_sha': COMMIT, 'delivery_state': 'delivered'}]}
             steps = []
             def bridge(operation, payload=None):
                 if operation == 'summary':
@@ -182,7 +182,7 @@ class FoundryAcceptanceTest(unittest.TestCase):
             run = {'run_id': 'run-1', 'branch_ref': 'refs/heads/horde/run-1',
                    'head_commit_sha': 'e'*40, 'feedback': [{
                      'feedback_id': 'signals-round-1-system-feedback',
-                     'commit_sha': COMMIT, 'delivery_state': 'pending'}]}
+                     'target_commit_sha': COMMIT, 'delivery_state': 'pending'}]}
             with patch.object(driver, 'run', return_value=run), \
                  patch.object(driver, 'bridge') as bridge:
                 with self.assertRaisesRegex(ValueError, 'feedback'):
@@ -198,7 +198,7 @@ class FoundryAcceptanceTest(unittest.TestCase):
             run = {'run_id': 'run-1', 'branch_ref': 'refs/heads/horde/run-1',
                    'head_commit_sha': COMMIT, 'feedback': [{
                        'feedback_id': 'signals-round-1-system-feedback',
-                       'commit_sha': COMMIT, 'delivery_state': 'delivered'}]}
+                       'target_commit_sha': COMMIT, 'delivery_state': 'delivered'}]}
             recorded = []
             def bridge(operation, payload=None):
                 if operation == 'inspect': return {'steps': recorded}
@@ -225,7 +225,7 @@ class FoundryAcceptanceTest(unittest.TestCase):
             run = {'run_id': 'run-1', 'branch_ref': 'refs/heads/horde/run-1',
                    'head_commit_sha': COMMIT, 'feedback': [{
                      'feedback_id': 'signals-round-1-system-feedback',
-                     'commit_sha': COMMIT, 'delivery_state': 'delivered'}]}
+                     'target_commit_sha': COMMIT, 'delivery_state': 'delivered'}]}
             native = 'implement.followup-deadbeef'
             with patch.object(driver, 'run', return_value=run), \
                  patch.object(driver, 'bridge', return_value={'steps': [
@@ -244,7 +244,7 @@ class FoundryAcceptanceTest(unittest.TestCase):
             run = {'run_id': 'run-1', 'branch_ref': 'refs/heads/horde/run-1',
                    'head_commit_sha': COMMIT, 'feedback': [{
                      'feedback_id': 'signals-round-1-system-feedback',
-                     'commit_sha': COMMIT, 'delivery_state': 'delivered'}]}
+                     'target_commit_sha': COMMIT, 'delivery_state': 'delivered'}]}
             with patch.object(driver, 'run', return_value=run), \
                  patch.object(driver, 'bridge', return_value={'steps': [],
                      'workers': [{'status': 'notified'}]}) as bridge:
@@ -261,7 +261,7 @@ class FoundryAcceptanceTest(unittest.TestCase):
             run = {'run_id': 'run-1', 'branch_ref': 'refs/heads/horde/run-1',
                    'head_commit_sha': COMMIT, 'feedback': [{
                      'feedback_id': 'signals-round-1-system-feedback',
-                     'commit_sha': COMMIT, 'delivery_state': 'delivered'}]}
+                     'target_commit_sha': COMMIT, 'delivery_state': 'delivered'}]}
             with patch.object(driver, 'run', return_value=run), \
                  patch.object(driver, 'bridge', return_value={'steps': [
                      {'name': 'plan.followup-deadbeef', 'state': 'running'}], 'workers': []}) as bridge:
