@@ -620,3 +620,55 @@ explicit `horde-fleet` project. In
 `hamster-system/horde` each had one ready replica out of one desired. These
 read-only checks prove current workload readiness, not the new integration.
 Discovery 0.1.4 and its prior browser receipts remain the deployed baseline.
+
+
+### Parallel checkpoint update
+
+The HTTP failure schema and running plan merged as
+[System PR 34](https://github.com/gethamster/system/pull/34), accepted source
+`199fdbb5a428c146e103b274d6317bd9c812963b`. All 18 schemas have representative
+messages; malformed and unknown-outcome retry cases are rejected. Required
+System checks passed and accepted/tested trees matched.
+
+[Signals PR 9](https://github.com/gethamster/signals/pull/9) passed CI
+`36337898340`, local vet/race/build/publisher mocks, and independent authorization
+review. It merged as `a6a852e57fb7ee9ded27e91ffa56432011a839d1`; accepted and tested
+trees matched. It prepares version 0.1.4 and supports scoped observation writers.
+**Publication and deployment have not happened.** The established publisher
+builds through Docker; use the native cluster before publication rather than
+pulling/building images on this disk-constrained machine. Registry inspection
+found 0.1.1, 0.1.2, and 0.1.3 only before merge; recheck before publication.
+
+[System PR 35](https://github.com/gethamster/system/pull/35) contains Delivery
+bridge errors, request IDs, validated trace context, and safe correlation logs.
+Tested head `8829e715b99d0a0f1bdd9c2c11bafc89468b33e8` passed bridge race/vet with
+81.9% coverage and full System checks. Independent review found no material
+issues. No bridge image publication or live rollout has happened. Trace context
+currently reaches the adapter execution context, not Horde's Unix protocol.
+
+The root is extending the scoped pair installer on
+`codex/discovery-delivery-config` to validate the complete optional Delivery
+settings, approved repository paths, and existing human project grants. It
+requires the owned private HTTPS origin. TLS listener/trust-chain provisioning
+and the new accepted Discovery image pins remain explicit pre-rollout gates.
+Root helper tests demonstrated RED before the change, then all 14 helper tests
+passed. Independent review found malformed token and repository validation
+issues; both were repaired and the reviewer reran all 14 tests successfully.
+An executable source capability allowlist is empty until a capable image is
+published and verified, so the current 0.1.4 image cannot enable submission. This is configuration validation, not a live integration receipt.
+
+
+Discovery submission is in
+[Adam PR 202](https://github.com/gethamster/adam/pull/202), checkout
+`/Users/andrew/code/adam-run-submission`, branch `codex/user-run-submission`.
+Initial tested head `983d85355109e55dbca40621587437ecf2c6ebc0` passed 37 Runs
+tests, focused clippy, formatting, and the 65-crate 0.1.5 version gate. Full CI
+`36338113521` was queued at inspection. Independent review found misleading
+retry guidance for Releases errors; the worker is repairing that issue. Fetch
+and inspect the latest PR head and its CI before merge. No 0.1.5 tag or image
+has been published and no live Discovery rollout has happened.
+
+The build cluster has running dedicated Adam x64 runner pods. Use those runners
+for validation/publication and preserve unrelated active jobs. Do not interpret
+queued GitHub jobs as proof of a runner outage or cancel other work. The native
+publisher cache is separate from ARC; acquire its lock before any image build.

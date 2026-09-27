@@ -58,6 +58,64 @@ class PairTests(unittest.TestCase):
         stack,images,envs=fixture();images["components"]["adam"]["image"]="image:latest"
         with self.assertRaises(pair.system.InvalidConfiguration):pair.render(stack,images,envs)
 
+    def delivery_fixture(self):
+        stack, images, envs = fixture()
+        stack["components"]["horde"]["registered_repositories"] = [{"path": "/repos/test", "remote": "https://git.example.test/test.git"}]
+        envs["adam-runs"].update({
+            "ADAM_RUNS_HORDE_BRIDGE_URL": "https://horde-bridge.hamster-system.svc.cluster.local:8090",
+            "ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON": json.dumps({"test-project": "mock-delivery-token-" * 3}),
+            "ADAM_RUNS_PROJECT_REPOSITORIES_JSON": json.dumps([{"tenant_id": "test-tenant", "project_id": "test-project", "repo": "/repos/test"}]),
+        })
+        return stack, images, envs
+
+    def test_delivery_config_is_optional_complete_and_secret_reference_only(self):
+        stack, images, envs = self.delivery_fixture()
+        with patch.object(pair, "RUN_SUBMISSION_SOURCES", frozenset({images["components"]["adam-runs"]["source_revision"]})):
+            docs = pair.render(stack, images, envs)
+        self.assertNotIn("mock-delivery-token", json.dumps(docs))
+        self.assertFalse(stack["public_adam"]["full_conversation_host_ready"])
+        for key in pair.DELIVERY:
+            changed = copy.deepcopy(envs)
+            del changed["adam-runs"][key]
+            with self.subTest(key=key), self.assertRaises(pair.system.InvalidConfiguration):
+                pair.validate(stack, images, changed)
+
+    def test_delivery_scope_transport_and_repository_fail_closed(self):
+        cases = [
+            ("ADAM_RUNS_HORDE_BRIDGE_URL", "http://horde-bridge.hamster-system.svc.cluster.local:8090"),
+            ("ADAM_RUNS_HORDE_BRIDGE_URL", "https://evil.example:8090"),
+            ("ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON", '{"test-project":"short"}'),
+            ("ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON", '{"other":"' + "x" * 32 + '"}'),
+            ("ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON", '{"test-project":"' + "x" * 32 + '","test-project":"' + "y" * 32 + '"}'),
+            ("ADAM_RUNS_PROJECT_REPOSITORIES_JSON", '[{"tenant_id":"other","project_id":"test-project","repo":"/repos/test"}]'),
+            ("ADAM_RUNS_PROJECT_REPOSITORIES_JSON", '[{"tenant_id":"test-tenant","project_id":"test-project","repo":"/repos/../secret"}]'),
+            ("ADAM_RUNS_PROJECT_REPOSITORIES_JSON", '[{"tenant_id":"test-tenant","project_id":"test-project","repo":"/unregistered"}]'),
+        ]
+        for key, value in cases:
+            stack, images, envs = self.delivery_fixture()
+            envs["adam-runs"][key] = value
+            with self.subTest(key=key, value=value), patch.object(pair, "RUN_SUBMISSION_SOURCES", frozenset({images["components"]["adam-runs"]["source_revision"]})), self.assertRaises(pair.system.InvalidConfiguration):
+                pair.validate(stack, images, envs)
+        stack, images, envs = self.delivery_fixture()
+        envs["adam"]["ADAM_RUNS_HORDE_BRIDGE_URL"] = envs["adam-runs"]["ADAM_RUNS_HORDE_BRIDGE_URL"]
+        with self.assertRaises(pair.system.InvalidConfiguration):
+            pair.validate(stack, images, envs)
+
+    def test_delivery_rejects_incapable_images_and_malformed_registered_entries(self):
+        stack, images, envs = self.delivery_fixture()
+        with self.assertRaisesRegex(pair.system.InvalidConfiguration, "capable Runs image"):
+            pair.validate(stack, images, envs)
+        for value in (None, {}, [{"path": []}], [{"path": None}], ["repo"]):
+            stack, images, envs = self.delivery_fixture()
+            stack["components"]["horde"]["registered_repositories"] = value
+            with self.subTest(value=value), patch.object(pair, "RUN_SUBMISSION_SOURCES", frozenset({images["components"]["adam-runs"]["source_revision"]})), self.assertRaises(pair.system.InvalidConfiguration):
+                pair.validate(stack, images, envs)
+        for token in ("x" * 16 + "\n" + "y" * 16, "x" * 16 + " " + "y" * 16, "x" * 32 + "\ud800", "é" * 32):
+            stack, images, envs = self.delivery_fixture()
+            envs["adam-runs"]["ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON"] = json.dumps({"test-project": token})
+            with self.subTest(token=repr(token)), patch.object(pair, "RUN_SUBMISSION_SOURCES", frozenset({images["components"]["adam-runs"]["source_revision"]})), self.assertRaises(pair.system.InvalidConfiguration):
+                pair.validate(stack, images, envs)
+
     def test_private_file_permissions_shape_and_redaction(self):
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory)/"env.json";path.write_text('{"KEY":"value"}');os.chmod(path,0o600)
