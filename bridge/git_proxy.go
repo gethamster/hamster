@@ -88,6 +88,7 @@ func (b *bridge) serveGit(w http.ResponseWriter, r *http.Request) {
 		authorization = "Bearer " + password
 	}
 	if selected == nil || !(&bridge{grants: []projectGrant{{ProjectID: projectID, TokenSHA256: selected.TokenSHA256}}}).authorized(projectID, authorization) {
+		w.Header().Set("WWW-Authenticate", `Basic realm="horde-git"`)
 		writeError(w, 401, "unauthorized", "Git project credential required", false)
 		return
 	}

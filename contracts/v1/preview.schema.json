@@ -13,7 +13,7 @@
     "branch_ref": {"type": "string", "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]*$"},
     "commit_sha": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"},
     "artifact_digest": {"type": "string", "pattern": "^[^@ ]+@sha256:[0-9a-f]{64}$"},
-    "url": {"type": "string", "format": "uri", "pattern": "^(?:https://|http://(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::[0-9]+)?/)"},
+    "url": {"type": "string", "format": "uri", "pattern": "^(?:https://|http://(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::[0-9]+)?(?:/|$))"},
     "state": {"enum": ["building", "deploying", "ready", "failed"]},
     "updated_at": {"type": "string", "format": "date-time"}
   }

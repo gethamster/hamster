@@ -23,5 +23,5 @@
     "reason": {"type": ["string", "null"]},
     "updated_at": {"type": "string", "format": "date-time"}
   },
-  "allOf": [{"if": {"properties": {"state": {"const": "ready"}}}, "then": {"properties": {"artifact_digest": {"type": "string"}, "url": {"type": "string", "pattern": "^(?:https://|http://(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::[0-9]+)?/)"}}}}]
+  "allOf": [{"if": {"properties": {"state": {"const": "ready"}}}, "then": {"properties": {"artifact_digest": {"type": "string"}, "url": {"type": "string", "pattern": "^(?:https://|http://(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::[0-9]+)?(?:/|$))"}}}}]
 }

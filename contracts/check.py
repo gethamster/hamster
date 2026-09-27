@@ -236,7 +236,7 @@ def main() -> None:
                 "expected_main_head": "c" * 40, "merge_commit_sha": "e" * 40}
     accepted(validator("release-record"), promoted)
     for name, message in (("preview", preview), ("preview-record", preview_record)):
-        for origin in ("http://127.0.0.1:17430/", "http://localhost:17430/", "http://[::1]:17430/"):
+        for origin in ("http://127.0.0.1:17430", "http://127.0.0.1:17430/", "http://localhost:17430/", "http://[::1]:17430/"):
             accepted(validator(name), {**message, "url": origin})
         for origin in ("http://public.example/", "http://localhost.attacker.example/", "http://127.0.0.1.attacker.example/"):
             rejected(validator(name), {**message, "url": origin})

@@ -41,7 +41,7 @@ func TestGitProxyScopesCredentialsAndRepository(t *testing.T) {
 	req := httptest.NewRequest("GET", "/git/hello/info/refs?service=git-upload-pack", nil)
 	w := httptest.NewRecorder()
 	b.ServeHTTP(w, req)
-	if w.Code != 401 || calls != 1 {
+	if w.Code != 401 || calls != 1 || w.Header().Get("WWW-Authenticate") != `Basic realm="horde-git"` {
 		t.Fatal("anonymous request reached WALGIT")
 	}
 }
