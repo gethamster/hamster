@@ -47,3 +47,71 @@ accepted digest, verify the health URL, and repeat after a simulated lost
 response. Check that the deployed revision reports the reviewed image digest
 and that a changed Run or `main` head holds promotion. Keep the tenant disabled
 until these observations pass.
+
+## Manual native Adam image builds
+
+`./scripts/build_adam_images.py` builds a reviewed full Git commit on the
+existing private `horde-build` x64 node pool. It has no GitHub trigger and uses
+no source bucket. The operator streams a `git archive` through the Kubernetes
+API; local build output, uncommitted changes, and `node_modules` are excluded.
+System owns this publisher, its configuration and receipts. The SRE repository
+continues to own the cluster, node pools and ARC registrations.
+
+Before installation, render and review the Namespace, ServiceAccount, cache PVC
+and Job using `--render --repo /path/to/adam --revision <full-sha>`. Apply only
+the Namespace/ServiceAccount/PVC as installation resources. Enable the optional
+`enable_native_adam_builder` IAM grant after review. It binds only the dedicated
+`adam-publisher/adam-image-builder` identity to this system GAR repository.
+The publisher has no Kubernetes RBAC and receives no provider credentials;
+ordinary ARC runners remain unchanged. The builder runs Docker with privilege
+inside this dedicated namespace, so only trusted, reviewed source belongs here.
+
+The 200 GiB PVC is disposable build acceleration, with no recovery or HA.
+Each Job uses a fresh source volume and the same persistent Docker/BuildKit
+state, including Cargo registry, Git and target cache mounts. The operator
+acquires an atomic lock before starting a Job; the CLI releases it only after
+that Job and all its pods are verified stopped. If stopping or its response is
+uncertain, reconcile the named Job before manually clearing the lock. Never
+mount the cache concurrently. Pruning before and after builds includes unused
+BuildKit/cache-mount records and targets 120 GB of retained cache. Admission
+holds below 40 GiB free; a failed build remains a failure, not a publication.
+
+For acceptance, run `--cache-only` on the reviewed commit twice as two separate
+Jobs and private receipt paths. Confirm the first pod is deleted before the
+second starts. Compare each receipt's `admissionSeconds` (scale-up and PVC
+attachment), `compileSeconds`, and total `wallSeconds`; inspect build logs for
+cache reuse. Both jobs build the shared native stage only once for the two
+final targets. Do not claim a speedup until the second Job is measured.
+No provider login or model request is necessary for image build verification.
+
+After checks and merge, run without `--cache-only` on the accepted commit.
+The images keep immutable `git-<sha>` tags, commit-derived `SOURCE_DATE_EPOCH`,
+source/revision labels and output digests. Existing tags or uncertain registry
+lookups hold publication rather than overwriting a digest. A partial publication
+must be reconciled from its registry digests and Job logs before retrying.
+Verify both source labels and anonymous health, UI/JS/WASM and access-denial
+checks before pinning digests or deploying. Commit timestamps improve build
+reproducibility; they are not a substitute for verifying actual image digests.
+
+Artifact production is a separate stage from promotion. Installation,
+preview update and deployment consume existing immutable image digests and
+never invoke this builder. Use `--reuse-receipt <build-receipt.json>` with the
+accepted `--revision` to read their manifests/configs and verify those existing images' exact digest
+and source labels, producing a handoff receipt without creating any Job or
+running any build or downloading image layers. A mismatched or uncertain artifact identity holds promotion;
+it does not trigger a rebuild. `artifactIdentityVerified` records identity
+only. Runtime validation and required checkpoint checks remain distinct gates.
+
+The narrow acceptance setup may add this GAR principal using `gcloud` before
+OpenTofu adoption. Record the before/after repository IAM policy. Before enabling
+this resource in an existing state, import its member at
+`google_artifact_registry_repository_iam_member.native_adam_builder[0]` using
+`enable_native_adam_builder=true` and the installation's existing reviewed
+variable inputs. The import ID is the repository resource name, role, and
+principal separated by spaces, for example:
+
+```text
+projects/horde-fleet/locations/us-central1/repositories/hamster-system roles/artifactregistry.writer principal://iam.googleapis.com/projects/697923010092/locations/global/workloadIdentityPools/horde-fleet.svc.id.goog/subject/ns/adam-publisher/sa/adam-image-builder
+```
+
+Do not run a broad infrastructure apply merely to adopt this one permission.
