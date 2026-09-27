@@ -301,7 +301,10 @@ def select_image(remote, ref):
                    x.get('platform', {}).get('architecture') == 'amd64']
         if len(matches) != 1:
             raise ValueError('index must have exactly one Linux amd64 manifest')
-        configs = [x for x in images.values() if isinstance(x, dict) and
+        # Imagetools may return the selected config directly for a one-platform
+        # provenance index, or a platform-keyed config map for multiple platforms.
+        candidates = [images] if 'os' in images else images.values()
+        configs = [x for x in candidates if isinstance(x, dict) and
                    x.get('os') == 'linux' and x.get('architecture') == 'amd64']
         if len(configs) != 1:
             raise ValueError('index has an ambiguous or missing Linux amd64 config')
@@ -317,7 +320,19 @@ def inspect_existing(ref):
     # Read manifest/config only; no layer download, image build or cluster Job.
     output = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', ref,
         '--format', '{"manifest":{{json .Manifest}},"image":{{json .Image}}}'])
-    return select_image(json.loads(output), ref)
+    remote = json.loads(output)
+    selected = select_image(remote, ref)
+    if 'manifests' in remote['manifest']:
+        child = next(x for x in remote['manifest']['manifests']
+                     if x.get('platform', {}).get('os') == 'linux' and
+                     x.get('platform', {}).get('architecture') == 'amd64')
+        child_ref = ref.split('@')[0] + '@' + child['digest']
+        child_output = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', child_ref,
+            '--format', '{"manifest":{{json .Manifest}},"image":{{json .Image}}}'])
+        child_image = select_image(json.loads(child_output), child_ref)
+        if selected['Config'] != child_image['Config']:
+            raise ValueError('selected config does not match the approved runtime child')
+    return selected
 
 
 def main():

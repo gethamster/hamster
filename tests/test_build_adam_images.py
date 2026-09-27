@@ -200,6 +200,35 @@ class BuilderTests(unittest.TestCase):
             revision = subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()
             with self.assertRaises(ValueError): builder.source_archive(repo,revision,Path(tmp)/'source.tar')
 
+    def test_index_config_is_bound_to_its_approved_child(self):
+        import json
+        from unittest.mock import patch
+        top, child = 'sha256:' + 'b'*64, 'sha256:' + 'c'*64
+        ref = builder.REGISTRY + '/adam-runs@' + top
+        image = {'os': 'linux', 'architecture': 'amd64', 'config': {'Labels': {'revision': 'accepted'}}}
+        remote = {'manifest': {'digest': top, 'manifests': [
+            {'digest': child, 'platform': {'os': 'linux', 'architecture': 'amd64'}}]}, 'image': image}
+        linked = {'manifest': {'digest': child}, 'image': image}
+        with patch.object(builder.subprocess, 'check_output', side_effect=[json.dumps(remote).encode(), json.dumps(linked).encode()]) as call:
+            self.assertEqual(builder.inspect_existing(ref)['Config'], image['config'])
+            self.assertEqual(call.call_args_list[1].args[0][4], ref.split('@')[0]+'@'+child)
+        linked['image'] = dict(image, config={'Labels': {'revision': 'different'}})
+        with patch.object(builder.subprocess, 'check_output', side_effect=[json.dumps(remote).encode(), json.dumps(linked).encode()]):
+            with self.assertRaises(ValueError): builder.inspect_existing(ref)
+
+    def test_provenance_index_can_return_selected_direct_config(self):
+        digest = 'sha256:' + 'b' * 64
+        ref = builder.REGISTRY + '/adam-runs@' + digest
+        remote = {'manifest': {'digest': digest, 'manifests': [
+            {'platform': {'os': 'linux', 'architecture': 'amd64'}},
+            {'platform': {'os': 'unknown', 'architecture': 'unknown'}}]},
+            'image': {'os': 'linux', 'architecture': 'amd64',
+                      'config': {'Labels': {'revision': 'accepted'}}}}
+        self.assertEqual(builder.select_image(remote, ref)['Config']['Labels'],
+                         {'revision': 'accepted'})
+        remote['image']['architecture'] = 'arm64'
+        with self.assertRaises(ValueError): builder.select_image(remote, ref)
+
     def test_provenance_index_preserves_top_digest_and_selects_amd64(self):
         digest = 'sha256:'+'b'*64
         ref = builder.REGISTRY+'/adam-runs@'+digest
