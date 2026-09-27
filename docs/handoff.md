@@ -711,3 +711,33 @@ then publish/verify Signals, bridge, and Discovery image identities. Provision
 private bridge TLS and explicit client trust before enabling the optional
 Discovery integration. The running installation remains Discovery 0.1.4 plus
 its earlier Delivery/AX canary and private ClickStack/ClickHouse.
+
+
+### Native publication in progress
+
+System native service publisher PR 38 merged as
+`fb675711f026f0ca12b6387bfe80e5961a42c060`. It integrated the latest handoff
+before final checks; reviewed code files were unchanged and accepted/tested
+trees matched. Final System checks passed 99 Python tests and the usual Go,
+Helm, OpenTofu, and 18-schema gates. Independent review reran all 12 publisher
+tests and found no material issue.
+
+The Signals publication uses accepted source
+`a6a852e57fb7ee9ded27e91ffa56432011a839d1` and immutable tag `signals:0.1.4`.
+The prospective Job was rendered and reviewed, and the existing registry's
+immutable-tag policy verified. Submitted Job is `adam-image-build-3cc8a648b231`
+in `adam-publisher`, context `gke_horde-fleet_us-central1-a_horde-build`.
+Private receipts, submission, rendered Job, and log are in
+`/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/native-service-release-nbp7e64c/`.
+At this checkpoint the log showed a pushed manifest; completion, source/digest
+verification, runtime validation, and cleanup were still being checked. This is
+not a rollout or a whole-system acceptance result.
+
+If interrupted, inspect `signals.json`, its submission and diagnostics, the
+exact Job and pods, `adam-image-builder-lock`, and GAR tag identity before any
+retry. Do not delete another owner's lock, reuse the cache with a live pod, or
+start a second publication because a response was lost. A retained lock means
+stop was not confirmed. Use the service publisher's metadata-only receipt reuse
+after artifact identity is established. The bridge publication is not yet
+submitted at this checkpoint. Discovery PR 202 exact-head CI is
+`36338325807`; the earlier run was superseded, not a current-head pass.
