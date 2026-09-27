@@ -672,3 +672,42 @@ The build cluster has running dedicated Adam x64 runner pods. Use those runners
 for validation/publication and preserve unrelated active jobs. Do not interpret
 queued GitHub jobs as proof of a runner outage or cancel other work. The native
 publisher cache is separate from ARC; acquire its lock before any image build.
+
+
+### Latest continuation checkpoint
+
+System PR 35 merged as `436e0bd38a84bfc2c6dc45c2480e58bab64a94eb`. System
+[PR 36](https://github.com/gethamster/system/pull/36) merged as
+`107851ed72cb906024970b84b2e41fba33b6ceee`, with accepted/tested tree equality.
+The scoped configuration gate now requires a source in
+`RUN_SUBMISSION_SOURCES`; that allowlist is intentionally empty. Do not add a
+source until its submission implementation and published image identity pass
+validation. All 87 Python tests and remaining System checks passed. No live
+configuration was enabled.
+
+Adam PR 202 advanced to `e847d07a0880fa372454950ef8607005123ecf41` after the
+review repair. Releases errors now return `retryable=false`. The new HTTP
+regression covers a held release, a committed promotion with a lost response,
+and subsequent same-key reconciliation without another write. All 39 Runs
+tests, focused clippy, formatting, and diff checks passed; independent fix review
+found no remaining material issue. **Wait for every required CI job on this
+exact head or a later reviewed head before merging.** Do not merge based on
+results for `983d853` or publish 0.1.5 before accepted-source verification.
+
+A fourth bounded track, `signals_system_scope`, is now preparing a native
+service artifact publisher in `/Users/andrew/code/system-service-publisher`,
+branch `codex/native-service-artifacts`. It owns a new service publisher script
+and tests plus its section in `docs/releases.md`; root owns this handoff.
+It must reuse the existing private native builder infrastructure and serialized
+cache/lock safeguards, with fixed Signals and bridge build profiles. It must
+not change IAM, build on Cloud Build, download local image layers, add a GitHub
+trigger, or deploy. Live publication waits for reviewed tests and accepted source.
+If safe lifecycle reuse requires a broad refactor, report that limitation and
+keep the work bounded instead of copying unreviewed orchestration.
+
+Next operator actions are to inspect Adam PR 202's exact-head CI, complete normal
+merge and established 0.1.5 CLI release, review the native service publisher,
+then publish/verify Signals, bridge, and Discovery image identities. Provision
+private bridge TLS and explicit client trust before enabling the optional
+Discovery integration. The running installation remains Discovery 0.1.4 plus
+its earlier Delivery/AX canary and private ClickStack/ClickHouse.
