@@ -320,7 +320,19 @@ def inspect_existing(ref):
     # Read manifest/config only; no layer download, image build or cluster Job.
     output = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', ref,
         '--format', '{"manifest":{{json .Manifest}},"image":{{json .Image}}}'])
-    return select_image(json.loads(output), ref)
+    remote = json.loads(output)
+    selected = select_image(remote, ref)
+    if 'manifests' in remote['manifest']:
+        child = next(x for x in remote['manifest']['manifests']
+                     if x.get('platform', {}).get('os') == 'linux' and
+                     x.get('platform', {}).get('architecture') == 'amd64')
+        child_ref = ref.split('@')[0] + '@' + child['digest']
+        child_output = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', child_ref,
+            '--format', '{"manifest":{{json .Manifest}},"image":{{json .Image}}}'])
+        child_image = select_image(json.loads(child_output), child_ref)
+        if selected['Config'] != child_image['Config']:
+            raise ValueError('selected config does not match the approved runtime child')
+    return selected
 
 
 def main():
