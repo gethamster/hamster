@@ -140,6 +140,64 @@ claim the same upstream account as independent capacity.
 
 ## 2026-09-27 live continuation
 
+### Current handoff at 23:20 UTC
+
+The scoped installations are still running. Foundry has two distinct Codex
+accounts granted to its system project, two scheduler slots, and no executor
+account pins; Local has one slot. Distribution of real work across both Foundry
+accounts remains unproven. Do not grant the same upstream account as independent
+capacity in Local.
+
+Deliver recovery source is Horde commit `4a3caceecaf4891b36775e5e5bf5344d6aa236e8`
+on draft PR98. The reviewed native ARM64 Deliver image is
+`localhost:17350/system/deliver@sha256:dd6a1bee9ffec4dc15827e9dc00793db91e683243f8b7068aada689e3893806c`.
+The matching bridge from System commit `254198d21209722e8d7fa941adf347c61dc8e5ce`
+is `localhost:17350/system/deliver-bridge@sha256:048947d93b2b2fd71af84d9ee586ee20b3786ca5663d8df0aa43dc60c11d5d4b`.
+Both images were installed in Foundry and Local with `compose up -d --no-build
+--pull never --no-deps deliver deliver-bridge`. Exact container image identities,
+bridge 2xx health, SQLite schema version 8, and the `run_step_recoveries` table
+were verified in each installation. The earlier immediate 502 came from the
+missing schema migration and is now eligible for an idempotent replay; it is not
+evidence of a recovered Run. A targeted Adam Runs image for feedback routing is
+healthy in both scopes at digest
+`sha256:b669788fbd7e0922fe3fb5e3678e8afb2badbb0a982472139ab34f7f50d3a8bd`.
+
+System commit `254198d` passed 206 Python tests, bridge Go checks, Helm lint,
+OpenTofu validation, and 18 schema contracts. Horde PR98's focused migration
+and management tests, Clippy, and formatting passed; the full local test suite
+hit a parallel provider-login PID parsing race that passed in isolation. PR98
+current-head CI is pending. Adam PR205 current-head CI is also pending.
+
+Foundry Signals recovery succeeded in 21.3 seconds on its original Run branch.
+The integrated branch head is `93f24289357c1681f370ea0620189d48a31d10ba`
+with tree `7bcc315c2d78f05ef7305c563fe65cc8d53fc019`; receipt replay and
+integrated-tree verification passed. The task still has review/planner steps,
+so its preview and acceptance checkpoint are pending. Local Hello replayed its
+*same persisted* recovery request on v8 but still returned bridge HTTP 502
+after about 5.2 seconds. Stop further replay until the upstream error and any
+partial write are identified. No new Run or operator commit was created.
+
+The next live gates are Local Hello recovery diagnosis and Foundry Signals
+first preview. Verify the new worker commit, integrated branch head, matching
+tree, complete checks, and first preview before posting feedback. Then test
+native same-Run feedback
+revision, warm build, exact-digest Release promotion, and health. Calculator
+and Notes still need their own agent Runs. Foundry must then promote one system
+component into Local and Local must repeat the three-app suite. No live Run has
+yet passed the full preview-to-release path.
+
+PRs: System https://github.com/gethamster/system/pull/46 (draft), Horde
+https://github.com/gethamster/horde/pull/98 (draft), Adam
+https://github.com/gethamster/adam/pull/205 (browser isolation, CI pending).
+The targeted Adam feedback fix is a local checked commit
+`10ccdac97569769d5cb643683955af645f6fd4c2`, awaiting a separate PR after
+PR205. The privately persisted Foundry/Local state, credentials, image locks,
+build receipts, and Run identities are under
+`/Users/andrew/.local/share/hamster-system/{foundry,local}`. Never print the
+credentials or replace the two failed Runs with new Runs to pass the gate.
+
+### Earlier checkpoint and blocker history
+
 The operator authenticated a distinct second Codex account in an isolated
 Foundry profile. It is enrolled and granted only to Foundry's system project.
 Foundry's project database and TOML now allow two slots; all five executor
