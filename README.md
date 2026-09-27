@@ -44,8 +44,8 @@ paths, environment variables, Kubernetes resources, image references, and the
 `adam.horde.sh` hostname retain their current identifiers. The `system`
 repository composes the five modules; WALGIT and ClickStack support them.
 The Run module executes sandboxes; a branch-based Run is a durable unit of
-work that may use several sandboxes. PostgreSQL is the target for durable module
-state, with SQLite retained where local execution benefits from it. See the
+work that may use several sandboxes. Choose storage per module to reduce
+operating complexity; natural SQLite use does not require a rewrite. See the
 [storage direction](docs/identity-and-transport.md#storage-direction).
 
 ## Install on GCP
