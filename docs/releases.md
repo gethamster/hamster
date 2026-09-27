@@ -119,3 +119,56 @@ projects/horde-fleet/locations/us-central1/repositories/hamster-system roles/art
 ```
 
 Do not run a broad infrastructure apply merely to adopt this one permission.
+
+## Manual native Signals and bridge publication
+
+`./scripts/build_service_images.py` adapts the native Adam publisher for two
+fixed, accepted source profiles. `signals` builds Signals 0.1.4 from
+`a6a852e57fb7ee9ded27e91ffa56432011a839d1`; `bridge` builds the System bridge
+from `436e0bd38a84bfc2c6dc45c2480e58bab64a94eb`, embedding the existing pinned
+Horde digest. New commits or base images require a reviewed profile change.
+
+The wrapper uses the existing publisher namespace, dedicated ServiceAccount,
+x64 pool, 200 GiB cache PVC, pruning and admission controls, and the same atomic
+lock. Adam and these services cannot attach that cache concurrently. It reuses
+Job submission, bounded diagnostics, and confirmed-stop cleanup rather than
+introducing a second lifecycle. Exact shell substitutions fail closed if the
+underlying Adam build template changes. It creates no IAM resources, Cloud
+Build jobs, GitHub triggers, or local images.
+
+After checks, review, and merge, render the prospective Job first:
+
+```sh
+./scripts/build_service_images.py --profile signals --repo /path/to/signals \
+  --receipt /private/signals-014.json --render
+./scripts/build_service_images.py --profile bridge --repo /path/to/system \
+  --receipt /private/bridge-build.json --render
+```
+
+The source repository must have its approved GitHub origin and contain the
+profile's accepted commit in `origin/main`. Tracked source is streamed using
+`git archive`; uncommitted files and local binaries are excluded. Remove
+`--render` to publish, or use `--cache-only` for a separate cache acceptance
+Job. Installation resources and the reviewed GAR writer grant must already
+exist. Keep the GAR repository's immutable-tag policy enabled.
+
+Signals uses the immutable `0.1.4` tag; the bridge uses its immutable
+`git-<accepted-sha>` tag. A preexisting tag is reconciled using registry
+manifest/config reads, including exact source identity and the bridge's Horde
+base label. Matching artifacts produce a receipt without a Job or layer
+download; mismatches and uncertain lookups hold publication. The in-cluster
+publisher also checks tag absence before writing, so a concurrent tag creation
+holds the build. Registry identity checks follow a successful publication;
+they do not imply runtime acceptance.
+
+Use `--reuse-receipt /private/existing.json` with the matching profile to verify
+an existing receipt without source upload, build, or Job creation. Receipts
+identify the profile, accepted source, immutable image digest, and verified
+source/version/base labels. Keep private submission and diagnostic receipts
+when reconciling interrupted publication. The shared lock remains held if Job
+termination cannot be established; reconcile it before another build.
+
+Publication is independent of rollout. Deployment consumes a separately
+reviewed digest, and never runs either builder. These service profiles require
+separate health, authorization, and integration canaries before their artifacts
+are admitted to a live installation.
