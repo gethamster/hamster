@@ -31,3 +31,32 @@ Use `attach` with the same arguments to open the prepared public Service explici
 The final public change is an atomic JSON patch that tests the captured Service resource version and closed selector before replacing only that selector. If attach loses its response, inspect `Service/adam` in the explicit kube context before retrying. A selector already pointing to Adam may mean the first patch succeeded; the helper rejects an already-open edge rather than silently reopening or rewriting it. Inspect deployment identity and public authentication before further action.
 
 Opening sign-in does not prove a real Google browser callback, invitation enforcement, or a complete conversation. Perform the invited-user browser canary after attachment, then validate remaining product dependencies before enabling whole-stack readiness. A scoped Adam deployment never flips that readiness flag. Mocked tests establish helper failure boundaries; live authentication and deployed-resource checks are separate evidence.
+
+## Verify the complete browser path
+
+Use an invited person's existing browser session, or the normal Google sign-in
+flow at the deployed Adam origin. Do not extract browser cookies, copy tokens
+into test commands, or bypass authentication. Google Cloud administration and
+credential changes still use CLI tools; testing Adam's own sign-in is a product
+check.
+
+1. In a fresh signed-out browser context, check that the sign-in link appears
+   and the chat composer is absent. An absent or expired session returns 401;
+   a backend outage must still display an unavailable state.
+2. Sign in as the invited person and create a chat. Send a harmless controlled
+   prompt such as `Reply with exactly ADAM_SMOKE_OK. Do not use tools.` Verify
+   the actual assistant reply, then send a follow-up message.
+3. Reload the conversation and check that its messages remain available. After
+   a repair, inspect the earlier failed conversation and verify that its history
+   survives. If its workflow is terminal, keep it read-only and use a new chat
+   for the repaired configuration; do not reopen or rewrite the failed run.
+4. Sign out, reload while signed out, and check that the composer disappears
+   and the Google sign-in link remains available. Complete sign-in again.
+   Send another controlled message to exercise the complete callback-to-reply
+   path.
+
+Record the deployed source revision and image digests with each result. HTTP
+health checks, a model metadata response, mocked browser tests, and a direct
+provider reply are useful checks but do not substitute for this browser path.
+If any step fails, preserve the conversation, fix the responsible component,
+deploy the tested correction, and repeat the affected steps.
