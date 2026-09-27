@@ -250,6 +250,7 @@ def run(args):
             if job_created:
                 save_diagnostics(name, args.receipt)
                 deleted = kube('delete', 'job', name, '--ignore-not-found=true', '--wait=true', '--timeout=120s', check=False)
+                kube('wait', '--for=delete', 'pod', '-l', 'job-name=' + name, '--timeout=120s', check=False)
                 remaining = kube('get', 'pods', '-l', 'job-name=' + name, '-o', 'json', check=False)
                 missing = kube('get', 'job', name, '--ignore-not-found=true', '-o', 'json', check=False)
                 stopped = (deleted.returncode == 0 and missing.returncode == 0 and not missing.stdout.strip()
