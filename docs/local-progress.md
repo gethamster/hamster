@@ -159,11 +159,25 @@ their project's HTTP bridge with a private saved idempotency key. Replaying
 the same request returned its receipt; read-only verification found the old
 account absent from saved settings and exactly one audit event per Run. Run
 status remained `running` immediately after unpin. Local Hello's pending
-review has since dispatched and succeeded on a fresh attempt. Its acceptance
-driver is checking integration, build, checkpoint, and first preview. Foundry's
-driver is checking pending review/planner dispatch and first preview. No new
-Run or branch was created. PR99 CI remains pending; do not call the path
+review dispatched and succeeded on a fresh attempt. Its original branch head
+and tree remained `5f041db9…` and `cf947cf3…`. Its first explicit ARM64 image
+build/test took 50.135 seconds and produced immutable digest
+`sha256:a5ac9536498e0fd7f23f2e6822d207a3b8e452b08a2e90cf4ce2dc46cbc085bf`.
+Foundry's pending review/planner followup also succeeded on the same Signals
+Run. Its first artifact build took 8.541 seconds and produced digest
+`sha256:3420afc8d4ad2205efd58455f0cb954ba0ba9acd5ce412196c0085bef570ada5`.
+No new Run or branch was created. PR99 CI remains pending; do not call the path
 accepted until it passes and the live acceptance reaches a healthy preview.
+
+Both first checkpoint calls returned bridge 502 before writing any checkpoint
+event. The acceptance drivers sent `validation` as a nested array of command
+argv; Horde's versioned protocol requires one flat string array. Both drivers
+were corrected and tested; each saved key then replayed against its existing
+image digest. Read-only audit now finds `run.checkpoint_verified` in both
+Runs. Local Hello's checkpoint took 4.9 seconds, and its stable preview became
+healthy 6.6 seconds later with the exact built commit/digest and no rebuild.
+Foundry Signals preview status remains to be verified. Hello has one matching
+idle implement worker and has begun its first feedback-driven revision.
 
 The next gates are healthy previews on both existing Runs, feedback-driven
 same-Run revisions, promotion of their already-built image digests, and the
