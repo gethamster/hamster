@@ -251,6 +251,12 @@ accepted Release records. Registry blob reclamation then needs an operator
 maintenance window with the registry stopped. Neither deployment nor a healthy
 Compose status implies artifacts have been reclaimed.
 
+Foundry's initial Signals component preview writes its small SQLite control
+file under `/tmp` inside the nonroot application container. Its preview target
+has no named `/data` volume, so a fresh root-owned Docker volume cannot block
+startup. Preview data is disposable; this stage does not promise persistence
+through container recreation.
+
 The local acceptance suite must prove real agent work, branch integration,
 checkpoint verification, promotion of the same digest after a merge commit,
 and health checks for all three applications. Cold and warm timings are

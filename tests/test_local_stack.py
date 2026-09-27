@@ -248,7 +248,8 @@ class LocalStackTests(unittest.TestCase):
             config = json.loads((root / 'config/release.json').read_text())
             project = config['projects'][0]
             self.assertEqual(project['required_checks'], [['docker', 'build', '--target', 'checks', '.']])
-            self.assertEqual(project['docker_compose']['volume_name'], 'foundry-system')
+            self.assertIsNone(project['docker_compose']['volume_name'])
+            self.assertEqual(local_stack.read_env_value(root / 'config/release.env', 'SIGNALS_PREVIEW_DATABASE_PATH'), '/tmp/signals.sqlite')
             self.assertEqual(project['docker_compose']['runtime_env']['DATABASE_PATH'], 'SIGNALS_PREVIEW_DATABASE_PATH')
             secret = json.loads((root / 'credentials.json').read_text())['signals_preview']
             self.assertNotIn(secret, json.dumps(config))

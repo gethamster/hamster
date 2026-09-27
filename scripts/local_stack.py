@@ -435,7 +435,9 @@ def configure_foundry_runtime(state: Path) -> None:
             continue
         project['required_checks'] = [['docker', 'build', '--target', 'checks', '.']]
         target = project['docker_compose']
-        target['volume_name'] = 'foundry-system'
+        # The first Signals checkpoint runs nonroot; a fresh Docker named volume
+        # is root-owned, so use disposable writable container storage here.
+        target['volume_name'] = None
         target['runtime_env'] = {
             'TENANT_TOKENS_JSON': 'SIGNALS_PREVIEW_TENANT_TOKENS_JSON',
             'DATABASE_PATH': 'SIGNALS_PREVIEW_DATABASE_PATH',
@@ -444,7 +446,7 @@ def configure_foundry_runtime(state: Path) -> None:
     (config / 'release.json').chmod(0o644)
     update_env(config / 'release.env', {
         'SIGNALS_PREVIEW_TENANT_TOKENS_JSON': json.dumps({'foundry': credentials['signals_preview']}),
-        'SIGNALS_PREVIEW_DATABASE_PATH': '/data/signals.sqlite',
+        'SIGNALS_PREVIEW_DATABASE_PATH': '/tmp/signals.sqlite',
         'SIGNALS_PREVIEW_LISTEN_ADDR': ':8080'})
 
 
