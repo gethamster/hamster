@@ -101,3 +101,17 @@ and source labels, producing a handoff receipt without creating any Job or
 running any build or downloading image layers. A mismatched or uncertain artifact identity holds promotion;
 it does not trigger a rebuild. `artifactIdentityVerified` records identity
 only. Runtime validation and required checkpoint checks remain distinct gates.
+
+The narrow acceptance setup may add this GAR principal using `gcloud` before
+OpenTofu adoption. Record the before/after repository IAM policy. Before enabling
+this resource in an existing state, import its member at
+`google_artifact_registry_repository_iam_member.native_adam_builder[0]` using
+`enable_native_adam_builder=true` and the installation's existing reviewed
+variable inputs. The import ID is the repository resource name, role, and
+principal separated by spaces, for example:
+
+```text
+projects/horde-fleet/locations/us-central1/repositories/hamster-system roles/artifactregistry.writer principal://iam.googleapis.com/projects/697923010092/locations/global/workloadIdentityPools/horde-fleet.svc.id.goog/subject/ns/adam-publisher/sa/adam-image-builder
+```
+
+Do not run a broad infrastructure apply merely to adopt this one permission.
