@@ -166,8 +166,9 @@ build/test took 50.135 seconds and produced immutable digest
 Foundry's pending review/planner followup also succeeded on the same Signals
 Run. Its first artifact build took 8.541 seconds and produced digest
 `sha256:3420afc8d4ad2205efd58455f0cb954ba0ba9acd5ce412196c0085bef570ada5`.
-No new Run or branch was created. PR99 CI remains pending; do not call the path
-accepted until it passes and the live acceptance reaches a healthy preview.
+No new Run or branch was created. PR99 has since passed and merged; both first
+healthy previews are verified, while full feedback and release acceptance
+remains open.
 
 Both first checkpoint calls returned bridge 502 before writing any checkpoint
 event. The acceptance drivers sent `validation` as a nested array of command
@@ -186,12 +187,25 @@ previews.
 Hello feedback targeted one eligible idle implement worker and Horde natively
 woke a new step on the same Run in 0.011 seconds. The agent changed `src/lib.rs`
 and passed six tests, but three attempts could not create Git's `index.lock`
-because its metadata path is read-only to the Codex workspace sandbox. The
-dirty agent-authored change remains in the worker worktree; the Run branch
-still points to the first recovered checkpoint. Wait for the unrelated
-planner attempt to settle, then use `run_recover_step` with exact heads and
-validation to integrate this revision. Fix the metadata allowance before
-Calculator and Notes to avoid repeating three failed model attempts.
+because Codex protects worktree metadata even though the parent path is in
+its workspace-write allowlist. After the unrelated planner attempt settled,
+Horde recovered that same dirty worker worktree, validated and committed its
+agent-authored change, and integrated a changed Run tree in 5.1 seconds. Its
+followup review succeeded after the Run branch advanced to `744540f8…`;
+additional native followups are still pending, so the second build/preview is
+pending. A separate
+opt-in trusted in-container Codex sandbox setting is being implemented to
+prevent this repeated three-attempt cost for later Runs. Default Horde
+workspace sandbox behavior is unchanged.
+
+Foundry feedback also delivered against its exact first preview commit and
+woke an implementation step, but readback found three new native followups
+including review and planner work. The driver held rather than accepting an
+ambiguous revision. The targeted Adam Runs image and Horde events are being
+checked for the source of these extra followups; no second feedback was sent.
+Horde PR99 has since merged at `72e4ae73` with the tested tree and pushed the
+0.6.16 tag; its release assets are still building. Adam PR206 CI is still
+running. The full three-app/release acceptance remains open.
 
 The next gates are healthy previews on both existing Runs, feedback-driven
 same-Run revisions, promotion of their already-built image digests, and the
