@@ -315,3 +315,73 @@ Safe local receipts are in
 `deployment-receipt.json`, `private-receipt.json`, and `public-receipt.json`.
 Private environment files in that directory are not handoff artifacts and must
 not be copied into Git. Follow [the deployment instructions](adam.md) to resume.
+
+## Browser verification and the chat repair
+
+The public installation currently runs Adam 0.1.2 from
+`2c8002d7286de7efd14abb977799d27c5314d3e3`. Its images were published by
+GCP build `948d5182-46f4-44e4-a060-b6e8302250b0`; source labels, image smoke
+tests, StatefulSet/pod identity, retained PVCs, and private/public HTTP probes
+passed. The two Adam pins in `images.lock.example.json` match those live
+digests. A transient rollout 502 cleared when the public backend became
+healthy. The safe deployment receipt is `deployment-0.1.2-receipt.json`
+in the private deployment directory listed above.
+
+Actual invited-user Safari testing exposed defects that HTTP probes missed:
+
+- Adam PR 196 repairs an anonymous 401 incorrectly showing a session-check
+  outage. Sign-out, signed-out reload showing Google sign-in, and normal Google
+  login returning to the composer now pass on the live 0.1.2 installation.
+  No cookies or tokens were extracted. `browser-auth-0.1.2-receipt.json`
+  records these results.
+- Adam PR 197 selects the direct Anthropic model helper instead of gateway
+  routing and sends Sonnet 5 adaptive thinking. Its previous request failed
+  on `gateway.exa_search`; a wire canary also reproduced the unsupported
+  manual-thinking format. The native-search and adaptive-thinking wire
+  canaries passed, but neither included owner metadata.
+- A fresh signed-in 0.1.2 chat fails with
+  `metadata.userId: Extra inputs are not permitted`. Adam PR 198 translates
+  this field to `metadata.user_id`, validates its supported schema without
+  echoing values, and preserves an authored native identifier. A bounded
+  live request with corrected metadata, adaptive thinking, medium effort,
+  and native search returned HTTP 200 and the exact controlled reply
+  `ADAM_METADATA_OK`. `provider-metadata-receipt.json` records that narrower
+  check; it does not substitute for a chat through Adam.
+- PR 198 also removes the example's one-hour absolute conversation lifetime.
+  New conversations use the framework's 30-day default. Failed/expired
+  conversations retain their history and terminal status; start a new chat
+  for the repaired configuration. No failed workflow is reopened.
+
+[PR 198](https://github.com/gethamster/adam/pull/198) merged normally after
+all nine checks passed in run `36303247817`. Accepted source
+`c4fe4c9102b0a7b07612aacf822534e9a5f90683` has exactly the tested
+`fa45de46bec15393922d521e94732f1654e4e2a7` tree. The 65-crate version
+gate passed for 0.1.3. [The CLI release](https://github.com/gethamster/adam/releases/tag/v0.1.3)
+published successfully in run `36308169147`. All four platform archives,
+their individual checksums, and aggregate `SHA256SUMS` were verified; the
+native Darwin ARM CLI reports `0.1.3`. GCP images have not been built for
+that commit.
+
+Google Cloud CLI credentials expired during the CI wait. Andrew was asked
+to run `gcloud auth login`; do not launch that authentication flow or use
+Cloud Console. GitHub publication can continue independently, but the image
+build and rollout require restored CLI access. Next: build both images
+from the exact accepted source, verify their
+labels/digests, update only the two Adam pins, roll out only their image fields,
+and verify pod identity. Then follow the real conversation checklist in
+[adam.md](adam.md): a new reply, follow-up history, reload, sign-out, signed-out
+reload, and normal sign-in. Preserve the earlier failed conversations.
+
+`full_conversation_host_ready` remains false. Chat replies, isolation and
+project scopes, and the complete Horde/preview/Releases path are not yet
+verified on this installation. Runtime environment files in the private
+receipt directory contain secrets and must never be copied into Git.
+
+The 0.1.3 publication receipt and staged build inputs are in
+`/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-013-release-idoteg31/`:
+`receipt.json`, `source/`, and `cloudbuild.json`. The source is an exact Git
+archive of the accepted commit. After reauthentication, submit that source
+with that config, project `horde-fleet`, region `us-central1`, and
+`_SOURCE_REV=c4fe4c9102b0a7b07612aacf822534e9a5f90683`. Do not rebuild a
+later main commit and label it as this release. Check the receipt before
+retrying any uncertain submission or publication.

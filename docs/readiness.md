@@ -5,12 +5,15 @@ for public use until every gate below is demonstrated on the pinned images.
 
 ## Current blockers
 
-- Adam 0.1.1 and its Runs sidecar are deployed at `https://adam.horde.sh`.
+- Adam 0.1.2 and its Runs sidecar are deployed at `https://adam.horde.sh`.
   The certificate, Google web-client Secret, explicit invitation, model Secret,
   and pinned images are configured. Private and public probes passed anonymous
   and malformed-session denial, invalid callback/logout denial, the exact
   Google PKCE redirect, and rejection of a real Google token for the CLI client.
-  A successful invited browser login and chat, CSRF/logout, conversation
+  Invited Safari login, sign-out, and signed-out reload now pass. An actual
+  new chat fails on Anthropic metadata serialization. Merged Adam PR 198 repairs
+  that request; its 0.1.3 image build and rollout await CLI reauthentication.
+  Live replies, follow-up messages, conversation
   isolation, and project-scope canaries remain required. The scoped
   [Adam deployment](adam.md) does not change whole-stack readiness.
   Set `full_conversation_host_ready` only after anonymous `/eve/v1/info` is
