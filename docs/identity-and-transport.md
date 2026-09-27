@@ -4,8 +4,9 @@ Andrew approved Google sign-in with explicit invited subjects and project grants
 private HTTP for durable operations, Streamable HTTP MCP for agent tools, and
 Horde's existing mTLS worker protocol. Adam's Google login, conversation ownership,
 and browser chat are merged, and both container images are published and pinned
-from `639c781d9a82bfe26f87add12a170f044a9e6fd7`. The public hostname, Google OAuth
-web client, and secret reference are still needed; no public login is deployed.
+from `639c781d9a82bfe26f87add12a170f044a9e6fd7`. Andrew selected `adam.horde.sh`
+as the initial public hostname. The Google OAuth web client and secret reference
+are still needed; no public login is deployed.
 Use [readiness](readiness.md) for
 deployment gates.
 
@@ -122,8 +123,12 @@ The flag does not attest readiness or change image pins. When enabled:
   redirect URI. Supply the client ID and a secret reference, never the secret
   value in a document or conversation.
 
-The hostname and OAuth client/secret reference still await Andrew's input. Once
-configured, prove anonymous denial, invited access, valid-but-uninvited denial,
+Use `adam.horde.sh` for this installation's `public_adam.host` and
+`https://adam.horde.sh` for both Secrets' `ADAM_BROWSER_PUBLIC_ORIGIN`. Register
+`https://adam.horde.sh/auth/callback` as the Google OAuth redirect URI. The OAuth
+client ID and secret reference still await Andrew's input. This hostname choice
+does not enable ingress or establish DNS/TLS readiness. Once configured, prove
+anonymous denial, invited access, valid-but-uninvited denial,
 cross-project and cross-conversation denial, CSRF rejection, expiry, and logout.
 Preview authorization remains a separate gate: a Run preview must honor project
 grants while isolating preview software's cookies and redirects. Existing

@@ -174,8 +174,10 @@ end-to-end shards. PR191 merged normally as
 `639c781d9a82bfe26f87add12a170f044a9e6fd7`; its tree exactly matches tested head
 `1b04c661557302b377e52b56dc9a9b39a2fc6222`.
 
-The public Adam hostname, Google OAuth web client ID, and secret reference await
-Andrew's input. Do not request a secret value in chat. No public login has been
+Andrew selected `adam.horde.sh` as the initial public Adam hostname, with origin
+`https://adam.horde.sh` and OAuth callback `https://adam.horde.sh/auth/callback`.
+The Google OAuth web client ID and secret reference still await Andrew's input.
+Do not request a secret value in chat. No public login has been
 deployed. Live browser login and an authenticated Run preview gateway remain gates.
 The browser chat integration reuses `adam-web`. Its real WASM build, 20 native
 checks, 11 mocked Chromium checks, native-host smoke, and independent review
