@@ -174,11 +174,19 @@ with tree `7bcc315c2d78f05ef7305c563fe65cc8d53fc019`; receipt replay and
 integrated-tree verification passed. The task still has review/planner steps,
 so its preview and acceptance checkpoint are pending. Local Hello replayed its
 *same persisted* recovery request on v8 but still returned bridge HTTP 502
-after about 5.2 seconds. Stop further replay until the upstream error and any
-partial write are identified. No new Run or operator commit was created.
+after about 5.2 seconds. Read-only inspection showed a receipt in `committed`
+phase with a worker commit and validated tree, an integration row still
+`running`, and the Run branch still at its seed head. The source cause is the
+integration Git worktree lacking `user.name` and `user.email`: recovery's
+service commit supplies an identity, but its `git merge --no-ff` did not. This
+failure is safely replayable after a scoped merge-identity fix and replacement
+native Deliver and bridge images. Do not replay against the currently deployed
+image. No new Run or operator commit was created.
 
-The next live gates are Local Hello recovery diagnosis and Foundry Signals
-first preview. Verify the new worker commit, integrated branch head, matching
+The next live gates are the Horde merge-identity fix, Local Hello recovery
+replay, and Foundry Signals first preview. Foundry has pending review/planner
+steps with idle workers after recovery; scheduler progress is being checked.
+Verify the new worker commit, integrated branch head, matching
 tree, complete checks, and first preview before posting feedback. Then test
 native same-Run feedback
 revision, warm build, exact-digest Release promotion, and health. Calculator
