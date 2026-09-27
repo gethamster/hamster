@@ -356,14 +356,17 @@ Actual invited-user Safari testing exposed defects that HTTP probes missed:
 all nine checks passed in run `36303247817`. Accepted source
 `c4fe4c9102b0a7b07612aacf822534e9a5f90683` has exactly the tested
 `fa45de46bec15393922d521e94732f1654e4e2a7` tree. The 65-crate version
-gate passed for 0.1.3. CLI release publication is in progress; GCP images
-have not been built for that commit.
+gate passed for 0.1.3. [The CLI release](https://github.com/gethamster/adam/releases/tag/v0.1.3)
+published successfully in run `36308169147`. All four platform archives,
+their individual checksums, and aggregate `SHA256SUMS` were verified; the
+native Darwin ARM CLI reports `0.1.3`. GCP images have not been built for
+that commit.
 
 Google Cloud CLI credentials expired during the CI wait. Andrew was asked
 to run `gcloud auth login`; do not launch that authentication flow or use
 Cloud Console. GitHub publication can continue independently, but the image
-build and rollout require restored CLI access. Next: finish and verify the
-CLI release, build both images from the exact accepted source, verify their
+build and rollout require restored CLI access. Next: build both images
+from the exact accepted source, verify their
 labels/digests, update only the two Adam pins, roll out only their image fields,
 and verify pod identity. Then follow the real conversation checklist in
 [adam.md](adam.md): a new reply, follow-up history, reload, sign-out, signed-out
@@ -373,3 +376,12 @@ reload, and normal sign-in. Preserve the earlier failed conversations.
 project scopes, and the complete Horde/preview/Releases path are not yet
 verified on this installation. Runtime environment files in the private
 receipt directory contain secrets and must never be copied into Git.
+
+The 0.1.3 publication receipt and staged build inputs are in
+`/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-013-release-idoteg31/`:
+`receipt.json`, `source/`, and `cloudbuild.json`. The source is an exact Git
+archive of the accepted commit. After reauthentication, submit that source
+with that config, project `horde-fleet`, region `us-central1`, and
+`_SOURCE_REV=c4fe4c9102b0a7b07612aacf822534e9a5f90683`. Do not rebuild a
+later main commit and label it as this release. Check the receipt before
+retrying any uncertain submission or publication.
