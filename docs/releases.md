@@ -92,6 +92,10 @@ must be reconciled from its registry digests and Job logs before retrying.
 Verify both source labels and anonymous health, UI/JS/WASM and access-denial
 checks before pinning digests or deploying. Commit timestamps improve build
 reproducibility; they are not a substitute for verifying actual image digests.
+The persistent Docker driver requires containerd unpack during publication, so
+the exporter does not rewrite layer timestamps. `SOURCE_DATE_EPOCH` stabilizes
+image creation metadata; this path does not promise byte-reproducible layers.
+Provenance remains enabled.
 
 Artifact production is a separate stage from promotion. Installation,
 preview update and deployment consume existing immutable image digests and

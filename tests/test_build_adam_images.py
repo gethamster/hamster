@@ -29,6 +29,15 @@ class BuilderTests(unittest.TestCase):
         self.assertNotIn('push=true', text)
         self.assertIn('type=cacheonly', text)
 
+    def test_publication_export_preserves_docker_driver_cache(self):
+        text = builder.build_script(False)
+        # Docker's containerd-backed driver requires unpack; layer timestamp
+        # rewriting conflicts even when unpack=false is supplied.
+        self.assertNotIn('rewrite-timestamp=', text)
+        self.assertIn('type=image,name=$ref,push=true', text)
+        self.assertIn('--build-arg SOURCE_DATE_EPOCH=', text)
+        self.assertNotIn('--provenance=false', text)
+
     def test_publication_holds_existing_and_uncertain_tags(self):
         text = builder.build_script(False)
         self.assertIn('refusing existing immutable tag', text)

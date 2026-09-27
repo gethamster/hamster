@@ -34,7 +34,7 @@ def build_script(cache_only):
         build += ' --output type=cacheonly .'
         preflight = ''
     else:
-        build += ' --metadata-file "/source/$target.metadata.json" --output "type=image,name=$ref,push=true,rewrite-timestamp=true" .'
+        build += ' --metadata-file "/source/$target.metadata.json" --output "type=image,name=$ref,push=true" .'
         preflight = '''
 for target in branch-agent adam-runs; do
  ref="$REGISTRY/adam-${target#adam-}:git-$SOURCE_REV"
