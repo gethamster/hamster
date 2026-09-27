@@ -1,20 +1,21 @@
 # Identity, transport, and the first ClickStack connection
 
-Andrew approved Google sign-in with explicit invited subjects and project grants,
-private HTTP for durable operations, Streamable HTTP MCP for agent tools, and
-Horde's existing mTLS worker protocol. Adam's Google login, conversation ownership,
-and browser chat are merged, and both container images are published and pinned
-from `639c781d9a82bfe26f87add12a170f044a9e6fd7`. Andrew selected `adam.horde.sh`
-as the initial public hostname. Its Google web-client credentials are stored in
-Secret Manager; no public login is deployed.
-Use [readiness](readiness.md) for
-deployment gates.
+The agreed architecture uses Google sign-in for people entering Discovery
+(Adam), with explicit invitations and project grants. Discovery, Delivery
+(Horde), Releases, and Signals use scoped service credentials for module APIs.
+Versioned HTTP carries durable operations; MCP provides agent-facing adapters,
+and Delivery retains its existing mTLS worker protocol. Discovery 0.1.4 is deployed at `adam.horde.sh`; invited browser
+sign-in, replies, remembered context after reload, sign-out, and sign-in again
+passed. Whole-system readiness remains false. See [readiness](readiness.md)
+for the remaining integration and isolation gates. Existing technical identifiers
+retain the Adam and Horde names; the [module map](../README.md#modules-and-the-work-cycle)
+defines product responsibilities.
 
 ## Current interfaces
 
 | Connection | Transport and authority today | Remaining work |
 | --- | --- | --- |
-| Person to Adam conversation and Runs | Conversation browser uses opaque sessions; public Runs routes require OIDC bearer tokens; both check explicit subject/tenant/project grants | Configure the application environment and invitations, then prove the live invite canary |
+| Person to Adam conversation and Runs | Conversation browser uses opaque sessions; public Runs routes require OIDC bearer tokens; both check explicit subject/tenant/project grants | Browser login and chat passed; prove cross-project and cross-conversation denial live |
 | Adam conversation to Runs | Local HTTP and dedicated sidecar token; Runs rechecks subject grants; the conversation host/session runtime enforces Eve ownership | Prove the configured browser path's identity and tenant isolation live |
 | Adam Runs to Horde | Private HTTP bridge; per-project bearer tokens; local Horde Unix socket | Align caller scopes and error/retry contracts |
 | Horde controller to AX worker | mTLS federation; authenticated project-bound worker identity | Keep the working protocol and complete fleet acceptance |
@@ -80,6 +81,70 @@ does not establish the external MCP client's policy. Verify the exact client
 and upstream server behavior before installing the connection. Choose private
 TLS or a colocated authenticated adapter for the selected endpoint before granting worker access.
 
+## Module independence and agent access
+
+The agreed module contract is versioned HTTP with JSON request and response
+bodies. Deployed module connections use authenticated HTTPS; loopback adapters
+inside one workload may use HTTP. MCP exposes the same owning API operations
+to agents. Discovery hosts most agent-facing connections and the conversation,
+but Delivery, Releases, and Signals remain independently configurable and
+operable through their own APIs. A service does not require a Discovery process
+to answer health checks, expose its state, or perform its authorized operations.
+
+Each module owns its database and authorization. Discovery passes a scoped
+service identity plus verified actor context when appropriate; it does not
+forward a browser session or Google bearer as another module's credential.
+Destinations independently check grants. Agent adapters do not duplicate durable
+Run, finding, or release logic, and do not broaden the caller's permissions.
+
+The shared contract must define structured errors with stable codes and
+retryability, request IDs and trace context, bounded calls, and operation status
+for long work. Existing durable operation identifiers remain valid during
+migration. A lost response is reconciled using the same operation identity;
+changed content conflicts rather than creating another Run or release.
+Cursor-based events remain the first replay mechanism.
+
+Current clients do not yet implement this full convention. The Delivery bridge
+has project-level credentials and plain-text errors; its caller and bridge use
+different timeout limits. The Releases caller uses a broad token and long
+synchronous calls. Align these boundaries with contract tests before claiming
+consistent transport. HTTPS between deployed modules remains a migration gate;
+the existing private HTTP canaries are evidence only for their current paths.
+
+## Observability of the system itself
+
+Signals owns both application telemetry and a separate operator-owned system
+scope. For the first installation, represent that logical namespace using a
+dedicated tenant and project grant, rather than adding a second authorization
+model. Its identity must come from provisioning; an application-supplied
+`namespace` label does not grant access. The existing Kubernetes namespace
+`hamster-observability` hosts storage and ClickStack; it is a deployment boundary,
+not the tenant authorization boundary.
+
+System telemetry covers Discovery, Delivery, Releases, Signals, AX, workers,
+and supporting infrastructure. Correlate service versions and deployment
+identity with request/trace IDs and, where applicable, Thread, Brief, Run,
+checkpoint, artifact, and release IDs. Track request failures and latency,
+queues, reservation/account pressure, sandbox failures, disk capacity,
+builds, previews, and release health. Credentials and raw conversations do not
+belong in these observations.
+
+Provision separate write credentials for each producer and explicit operator
+read grants. Tenant users and ordinary agents receive no implicit access to
+system telemetry. Operator agents in Discovery can investigate through a scoped
+Signals or ClickStack MCP adapter; server-side source and operation restrictions
+remain required. A system finding can start maintenance work only through an
+explicit policy and an authorized repository. It cannot itself authorize
+release or acquire deployment privileges.
+
+Services retain local structured logs and health endpoints when Signals is
+unavailable. Telemetry delivery must be bounded and must not prevent work from
+completing. Monitor Signals itself through infrastructure checks as well as its
+own observations. The permanent Signals deployment, system producer credentials,
+collection adapters, operator MCP grants, and failure behavior still need
+implementation and live acceptance; the existing synthetic telemetry canaries
+do not prove this system scope is operational.
+
 ## Google browser login
 
 Use Google sign-in with explicit invitations by stable Google subject (`sub`) and
@@ -127,9 +192,8 @@ Use `adam.horde.sh` for this installation's `public_adam.host` and
 `https://adam.horde.sh` for both Secrets' `ADAM_BROWSER_PUBLIC_ORIGIN`. Register
 `https://adam.horde.sh/auth/callback` as the Google OAuth redirect URI. The OAuth
 client ID and secret are available from the pinned Secret Manager version below.
-The application environment still needs to be configured. This hostname choice
-does not establish TLS or login readiness. Once configured, prove
-anonymous denial, invited access, valid-but-uninvited denial,
+TLS and the application environment are configured; anonymous denial and
+invited browser access passed. Complete valid-but-uninvited denial,
 cross-project and cross-conversation denial, CSRF rejection, expiry, and logout.
 Preview authorization remains a separate gate: a Run preview must honor project
 grants while isolating preview software's cookies and redirects. Existing

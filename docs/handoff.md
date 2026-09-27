@@ -8,8 +8,8 @@ heads, Kubernetes state, and the [readiness gates](readiness.md) before acting.
 ## Mission and decisions
 
 Build one GCP installation from five independently runnable repositories:
-[Adam](https://github.com/gethamster/adam) for Threads, Briefs, feedback, and
-human interaction; [Horde](https://github.com/gethamster/horde) for durable Runs
+[Discovery (Adam)](https://github.com/gethamster/adam) for Threads, Briefs, Goals,
+feedback, and human interaction; [Delivery (Horde)](https://github.com/gethamster/horde) for durable Runs
 and scheduled sandboxes; [Releases](https://github.com/gethamster/releases) for
 checkpoint verification and promotion;
 [Signals](https://github.com/gethamster/signals) for telemetry and policy-bound
@@ -513,3 +513,29 @@ The complete publication receipt and metadata/runtime evidence are under
 The live identity receipt is `deployment-0.1.4-receipt.json` under the existing
 private deployment directory. This verifies a scoped Adam rollout, not the full
 Thread/Run/preview/promotion system. Whole-system readiness remains false.
+
+
+## Module names and transport agreement (2026-09-27)
+
+Andrew approved Discovery (Adam), Delivery (Horde), Releases, and Signals.
+The module map in the README defines responsibility; existing repository names,
+API paths, image references, environment variables, Kubernetes identifiers, and
+`adam.horde.sh` remain unchanged. HTTP contracts come first, with MCP as the
+agent-facing adapter. Discovery hosts most agent interaction; each service
+remains independently operable and owns its data and authorization. See
+[identity and transport](identity-and-transport.md) for the agreed conventions
+and remaining HTTPS, grant, error, tracing, and operation-status work.
+
+Signals should include a separate operator-owned system telemetry scope for
+runtime diagnosis. Use an explicit tenant/project grant as the initial logical
+namespace, with separate producer and operator credentials. This is planned,
+not deployed; the ClickStack operator canary does not establish system-wide
+collection or agent access.
+
+A read-only source audit found that Discovery chat exposes Run lookup but no
+human submission tool. The public Run PUT registers existing Delivery work;
+the Signals action-intent endpoint is a separate authorized submission path.
+The next integration adds user-authorized submission with server-side repository
+selection and idempotency, rather than sharing Signals credentials. The scoped
+pair helper currently rejects downstream settings and also needs a reviewed
+extension. Preserve the running conversation deployment during this work.

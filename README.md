@@ -1,8 +1,9 @@
 # System
 
-This repository installs the Adam, Horde, Releases, and Signals control plane as
-one versioned stack. Each product remains independently built and operated in
-its own repository. `system` owns deployment composition, pinned image references,
+This repository installs Discovery, Delivery, Releases, and Signals as one
+versioned stack. Discovery is implemented in the Adam repository; Delivery is
+implemented in the Horde repository. Each product remains independently built
+and operated in its own repository. `system` owns deployment composition, pinned image references,
 cross-service contracts, and whole-stack readiness checks. It does not contain
 product source code or share product databases.
 
@@ -11,13 +12,35 @@ that may receive public ingress, and the installer refuses public ingress until
 the full conversational Adam host, OIDC verification, and an invite allowlist are
 configured. Releases, Signals, Horde, AX, ClickStack, and WALGIT remain private.
 The Adam conversation agent and Runs API run in one pod with separate retained
-volumes and an authenticated local API between them. The agent image is new and its authorization and
-end-to-end behavior still need a live canary. This installation therefore
+volumes and an authenticated local API between them. Discovery 0.1.4 has passed
+live browser sign-in, conversation, reload, and sign-out checks. Project isolation and the complete delivery loop still need
+live acceptance tests. This installation therefore
 **cannot be called production ready yet**. See [readiness](docs/readiness.md)
 for the exact remaining gates.
 For a new operator or agent continuing this installation, start with the
 [GCP handoff](docs/handoff.md). The next login and agent-observability integration
 is recorded in [identity and transport](docs/identity-and-transport.md).
+
+## Modules and the work cycle
+
+| Module | Responsibility | Repository and runtime identifier |
+| --- | --- | --- |
+| Discovery | Conversations, Threads, Briefs, Goals, and feedback throughout a Run | `adam` |
+| Delivery | Branch-based Runs, sandbox scheduling, workers, and shared subscription capacity | `horde` |
+| Releases | Accepted checkpoint verification and promotion of an existing immutable artifact | `releases` |
+| Signals | Telemetry, incidents, bugs, and maintenance findings that inform further work | `signals` |
+
+A Thread connects the cycle. Discovery turns an idea or finding into a Brief
+with a Goal. Delivery keeps one branch open through work, feedback, and previews.
+Releases promotes an accepted checkpoint and its reviewed image digest; a
+verified release closes the Run. Signals can feed another Brief into the same
+Thread under explicit policy. Discovery remains the conversational home during
+work and release.
+
+These module names describe responsibilities. Existing repository names, API
+paths, environment variables, Kubernetes resources, image references, and the
+`adam.horde.sh` hostname retain their current identifiers. The `system`
+repository composes the four modules; WALGIT, AX, and ClickStack support them.
 
 ## Install on GCP
 

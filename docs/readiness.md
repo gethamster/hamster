@@ -74,6 +74,28 @@ for public use until every gate below is demonstrated on the pinned images.
   Substrate egress pods. Other runtime peers need an explicit reviewed network
   policy change and private routing; they are not implicitly admitted.
 
+## Next integration gates
+
+Use the agreed Discovery, Delivery, Releases, and Signals boundaries in
+[identity and transport](identity-and-transport.md). Align their HTTP contracts
+before granting wider agent access. Discovery hosts most agent-facing MCP
+connections; each destination still owns state and checks authorization.
+
+Discovery chat currently looks up Runs but does not submit human-authorized
+work. Add a user-authorized submission operation and agent tool that resolve
+an approved repository server-side, preserve Thread/Brief and idempotency
+identity, and record Delivery's authoritative Run and branch. Do not reuse the
+Signals-only action-intent credential for human submission. The scoped pair
+installer rejects downstream credentials today and needs a reviewed extension.
+Prove project denial, repository-substitution denial, identical retry after a
+lost response, and changed-content conflict before live scheduling.
+
+Provision permanent Signals and its operator-owned system telemetry scope.
+Verify that module and worker observations correlate across a Run, operators
+can investigate, tenant users cannot read system observations, and a Signals
+outage does not block module operations. Any finding-triggered work must pass
+explicit policy; telemetry does not grant release authority.
+
 ## Whole-system acceptance
 
 Run the same contract suite against an external Git remote and WALGIT. A Run
