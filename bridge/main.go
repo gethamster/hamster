@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -21,6 +22,18 @@ import (
 )
 
 const maxBody = 1 << 20
+const defaultOperationTimeout = 30 * time.Minute
+const readOperationTimeout = 10 * time.Second
+
+type correlationKey uint8
+
+const (
+	requestIDKey correlationKey = iota
+	traceparentKey
+)
+
+var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+var traceparentPattern = regexp.MustCompile(`^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$`)
 
 var projectName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)
 
@@ -53,6 +66,7 @@ type bridge struct {
 	grants  []projectGrant
 	bin     string
 	dataDir string
+	timeout time.Duration
 	run     func(context.Context, string, ...string) ([]byte, error)
 }
 
@@ -117,15 +131,89 @@ func operationPath(path string) (project, operation string, ok bool) {
 	return parts[2], parts[4], true
 }
 
+type errorDetail struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Retryable bool   `json:"retryable"`
+}
+type errorEnvelope struct {
+	SchemaVersion int         `json:"schema_version"`
+	Error         errorDetail `json:"error"`
+}
+
+func operationBudget(configured time.Duration, operation string) time.Duration {
+	if configured > 0 {
+		return configured
+	}
+	switch operation {
+	case "inspect", "summary", "events", "list_workers", "run_main_head", "run_events":
+		return readOperationTimeout
+	default:
+		return defaultOperationTimeout
+	}
+}
+
+func configuredTimeout(value string) (time.Duration, error) {
+	if value == "" {
+		return 0, nil
+	}
+	duration, err := time.ParseDuration(value)
+	if err != nil || duration <= 0 || duration > defaultOperationTimeout {
+		return 0, errors.New("HORDE_BRIDGE_OPERATION_TIMEOUT must be positive and at most 30m")
+	}
+	return duration, nil
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string, retryable bool) {
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(errorEnvelope{SchemaVersion: 1, Error: errorDetail{code, message, retryable}})
+}
+
 func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	// Always generate a safe fallback, including for rejected caller correlation.
+	var randomID [16]byte
+	if _, err := rand.Read(randomID[:]); err != nil {
+		writeError(w, 500, "internal_error", "Unable to allocate request identity", true)
+		return
+	}
+	requestID := hex.EncodeToString(randomID[:])
+	w.Header().Set("X-Request-ID", requestID)
+	ids := r.Header.Values("X-Request-ID")
+	if len(ids) > 1 || (len(ids) == 1 && !requestIDPattern.MatchString(ids[0])) {
+		writeError(w, 400, "invalid_request", "Invalid request identity", false)
+		return
+	}
+	if len(ids) == 1 {
+		requestID = ids[0]
+		w.Header().Set("X-Request-ID", requestID)
+	}
+	traces := r.Header.Values("traceparent")
+	trace := ""
+	if len(traces) > 1 {
+		writeError(w, 400, "invalid_request", "Invalid trace context", false)
+		return
+	}
+	if len(traces) == 1 {
+		trace = traces[0]
+		if !traceparentPattern.MatchString(trace) || trace[3:35] == strings.Repeat("0", 32) || trace[36:52] == strings.Repeat("0", 16) {
+			writeError(w, 400, "invalid_request", "Invalid trace context", false)
+			return
+		}
+		w.Header().Set("traceparent", trace)
+	}
+	ctx := context.WithValue(r.Context(), requestIDKey, requestID)
+	ctx = context.WithValue(ctx, traceparentKey, trace)
+	r = r.WithContext(ctx)
 	if r.URL.Path == "/healthz" {
 		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			writeError(w, 405, "method_not_allowed", "Method not allowed", false)
 			return
 		}
 		connection, err := net.DialTimeout("unix", b.dataDir+"/daemon.sock", time.Second)
 		if err != nil {
-			http.Error(w, "Horde daemon unavailable", http.StatusServiceUnavailable)
+			writeError(w, 503, "service_unavailable", "Delivery daemon unavailable", true)
 			return
 		}
 		_ = connection.Close()
@@ -134,61 +222,66 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	project, operation, ok := operationPath(r.URL.Path)
 	if !ok {
-		http.NotFound(w, r)
+		writeError(w, 404, "not_found", "Operation not found", false)
 		return
 	}
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		writeError(w, 405, "method_not_allowed", "Method not allowed", false)
 		return
 	}
 	if !b.authorized(project, r.Header.Get("Authorization")) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		writeError(w, 401, "unauthorized", "Unauthorized", false)
 		return
 	}
 	if r.Header.Get("Content-Type") != "application/json" {
-		http.Error(w, "application/json required", http.StatusUnsupportedMediaType)
+		writeError(w, 415, "unsupported_media_type", "application/json required", false)
 		return
 	}
 	var args map[string]json.RawMessage
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
 	if err := decoder.Decode(&args); err != nil || args == nil {
-		http.Error(w, "invalid JSON object", http.StatusBadRequest)
+		writeError(w, 400, "invalid_request", "Invalid JSON object", false)
 		return
 	}
 	var trailing any
 	if decoder.Decode(&trailing) != io.EOF {
-		http.Error(w, "trailing JSON", http.StatusBadRequest)
+		writeError(w, 400, "invalid_request", "Trailing JSON", false)
 		return
 	}
 	for key := range args {
 		if strings.HasPrefix(key, "_") {
-			http.Error(w, "reserved argument", http.StatusBadRequest)
+			writeError(w, 400, "invalid_request", "Reserved argument", false)
 			return
 		}
 	}
 	if supplied, exists := args["project"]; exists {
 		var selected string
 		if json.Unmarshal(supplied, &selected) != nil || selected != project {
-			http.Error(w, "project scope violation", http.StatusForbidden)
+			writeError(w, 403, "project_scope_violation", "Project scope violation", false)
 			return
 		}
 	}
 	data, err := json.Marshal(args)
 	if err != nil {
-		http.Error(w, "invalid arguments", http.StatusBadRequest)
+		writeError(w, 400, "invalid_request", "Invalid arguments", false)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
+	timeout := operationBudget(b.timeout, operation)
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	output, err := b.run(ctx, b.bin, "--data-dir", b.dataDir, "--project", project, "call", operation, string(data))
 	if err != nil {
 		// CLI diagnostics may include repository content or credentials. Never return them.
-		log.Printf("Horde operation %s failed for project %s: %T", operation, project, err)
-		http.Error(w, "Horde operation failed", http.StatusBadGateway)
+		log.Printf("Delivery operation=%s project=%s request_id=%s traceparent=%s failed: %T", operation, project, requestID, trace, err)
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			writeError(w, 504, "outcome_unknown", "Operation interrupted; reconcile its outcome before retrying", false)
+		} else {
+			writeError(w, 502, "upstream_failure", "Delivery operation failed; reconcile its outcome before retrying", false)
+		}
 		return
 	}
 	if len(output) > 2*maxBody || !json.Valid(output) {
-		http.Error(w, "invalid Horde response", http.StatusBadGateway)
+		writeError(w, 502, "invalid_upstream_response", "Invalid Delivery response", false)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -222,9 +315,13 @@ func main() {
 	if binary == "" {
 		binary = "/usr/local/bin/horde"
 	}
+	timeout, err := configuredTimeout(os.Getenv("HORDE_BRIDGE_OPERATION_TIMEOUT"))
+	if err != nil {
+		log.Fatal(err)
+	}
 	server := &http.Server{
 		Addr:              listen,
-		Handler:           &bridge{grants: cfg.Projects, bin: binary, dataDir: dataDir, run: execute},
+		Handler:           &bridge{grants: cfg.Projects, bin: binary, dataDir: dataDir, timeout: timeout, run: execute},
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       30 * time.Second,
 	}
