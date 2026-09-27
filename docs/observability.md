@@ -131,3 +131,25 @@ This verifies the SDK's operator-path compatibility. It does not verify an Adam
 or Horde client, the proposed adapter, private HTTPS, or server-enforced tool
 restrictions. The [worker boundary proposal](identity-and-transport.md#clickstack-worker-boundary-proposal)
 describes the remaining enforcement work.
+
+## Adam MCP client probe, 2026-09-27 UTC
+
+Adam's `McpConnectionClient`, through its public `ConnectionClient` interface,
+connected to the same private ClickStack operator canary. The tested Adam source
+was `861299e589284ed5bc7ce620a8a3469833e42b47`. Its default Auto lifecycle worked;
+no protocol-discovery override was needed or tested. Client-side tool filtering
+returned exactly one search tool. One search with `maxResults: 1` returned an
+observation whose ID, tenant, and project matched the expected canary metadata.
+
+The probe supplied a static bearer header and configured no OAuth authorization. It used an
+existing operator login and access key over a loopback Kubernetes port-forward.
+Proxy environment variables were disabled for the subprocess. A 40-second
+operation deadline and 110-second outer deadline bounded the run. The temporary
+probe directory, credential input, and port-forward were removed. No provider
+call, browser launch, mutation tool, grant, or key rotation occurred.
+
+This verifies Adam's operator-path compatibility. Its tool filter does not
+enforce permissions at the server. The native client still uses default redirect
+behavior and configures no explicit response-size cap, so this trusted loopback test does not
+establish worker transport safety. HTTPS, the proposed adapter, and each Horde
+executor retain their separate acceptance gates.
