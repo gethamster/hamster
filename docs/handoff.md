@@ -826,3 +826,31 @@ Implement the backend changes in their own repositories and publish verified
 images before changing installer connection settings. Existing SQLite support
 may remain an explicit local option; a PostgreSQL startup failure must not
 silently fall back to an unrelated SQLite database.
+
+### Discovery 0.1.5 publication started
+
+System PR 40 merged at `4e71127dac37607c593eaa5eec320a0965985bfb`, with the
+same tree as reviewed head `b8a2b6e48de0cf2f87beea7e145d72b25c2083d2`.
+This records PostgreSQL migration intent and the Run module; live backends
+remain unchanged.
+
+Discovery's accepted `6137dabfa7b8807ee3c0c095353704c2dc75b8b7` was tagged
+`v0.1.5` through its established CLI release process. Workflow `36340237519`
+is the publication handle; assets, checksums, and binary version still need
+verification. Do not retag or restart publication after an uncertain response.
+
+The same exact accepted source was submitted to native build Job
+`adam-image-build-60487fbc857a` in `adam-publisher`, context
+`gke_horde-fleet_us-central1-a_horde-build`. The rendered Job was checked against
+the existing dedicated publisher identity, persistent cache, Docker sidecar,
+and resource bounds. No other publisher Job or lock existed at submission.
+Private receipt, submission, and log directory is
+`/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-0.1.5-native-h45g_orj/`.
+
+If interrupted, reconcile the exact Job, its pods, `adam-image-builder-lock`,
+the two immutable Git-SHA tags, and `build.json` before any retry. Retain an
+uncertain lock. Confirm source/digest/platform identity, runtime checks, and
+owned Job/pod cleanup before updating pins. These are publication stages;
+the live Discovery 0.1.4 deployment, current downstream capability gate, and
+whole-system readiness remain unchanged. Deployment must consume existing
+artifacts and must not build.
