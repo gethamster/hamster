@@ -1,11 +1,12 @@
 # System
 
-This repository installs Discovery, Delivery, Releases, and Signals as one
+This repository installs Discovery, Delivery, Run, Releases, and Signals as one
 versioned stack. Discovery is implemented in the Adam repository; Delivery is
 implemented in the Horde repository. Each product remains independently built
 and operated in its own repository. `system` owns deployment composition, pinned image references,
 cross-service contracts, and whole-stack readiness checks. It does not contain
-product source code or share product databases.
+product source code. It may provision shared datastore servers; each module
+owns a separate logical database and credentials.
 
 The first target is a private GKE Standard cluster. Adam is the only component
 that may receive public ingress, and the installer refuses public ingress until
@@ -26,7 +27,8 @@ is recorded in [identity and transport](docs/identity-and-transport.md).
 | Module | Responsibility | Repository and runtime identifier |
 | --- | --- | --- |
 | Discovery | Conversations, Threads, Briefs, Goals, and feedback throughout a Run | `adam` |
-| Delivery | Branch-based Runs, sandbox scheduling, workers, and shared subscription capacity | `horde` |
+| Delivery | Branch-based Runs, scheduling, coordination, and shared subscription capacity | `horde` |
+| Run | Isolated agent execution, Docker, workspaces, and sandbox lifecycle | AX and Agent Substrate |
 | Releases | Accepted checkpoint verification and promotion of an existing immutable artifact | `releases` |
 | Signals | Telemetry, incidents, bugs, and maintenance findings that inform further work | `signals` |
 
@@ -40,7 +42,11 @@ work and release.
 These module names describe responsibilities. Existing repository names, API
 paths, environment variables, Kubernetes resources, image references, and the
 `adam.horde.sh` hostname retain their current identifiers. The `system`
-repository composes the four modules; WALGIT, AX, and ClickStack support them.
+repository composes the five modules; WALGIT and ClickStack support them.
+The Run module executes sandboxes; a branch-based Run is a durable unit of
+work that may use several sandboxes. PostgreSQL is the target for durable module
+state, with SQLite retained where local execution benefits from it. See the
+[storage direction](docs/identity-and-transport.md#storage-direction).
 
 ## Install on GCP
 
