@@ -405,12 +405,14 @@ compiling or creating another image.
 
 [Adam PR 201](https://github.com/gethamster/adam/pull/201) contains the reactive
 chat repair, 0.1.4 version inputs, and Dockerfiles that reuse tooling and one
-native compilation for both runtime images. The exact head is
+native compilation for both runtime images. The tested head was
 `550a2523fbca07a1509ddb8a22ba05ce1aa15895`. All 15 production-WASM browser tests,
 13 native web tests, native/WASM scoped clippy, formatting, independent review,
-and the 65-crate version gate passed. Full CI run `36331945380` must pass all
-nine checks before normal merge. No automatic merge is enabled while checks
-are pending.
+and the 65-crate version gate passed. Full CI run `36331945380` passed all
+nine checks. PR 201 merged normally to
+`9ac1de8e26e7382b63f0b612677e109f3a3df5b0`; its Git tree matches the tested
+head exactly. Production artifact creation from this accepted source is a
+separate stage; deployment consumes the resulting existing digests.
 
 The optional [native builder](releases.md#manual-native-adam-image-builds) runs
 on the existing private `horde-build` cluster. It has a separate
@@ -437,6 +439,24 @@ were verified absent afterward; the cache PVC remains.
 Its private receipts are under
 `/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-native-acceptance-jrz7tfvl/`.
 A fully cold build was not measured: the failed first attempt had already
-cached tooling. A narrow source-edit timing and runtime image checks remain
-pending. Do not claim a working deployed browser chat until the production
-browser check passes.
+cached tooling. A private checkpoint with one UI text edit rebuilt the browser
+bundle in 32.77 seconds. Combined image solves took 314 seconds (378 seconds total).
+Tooling and third-party dependencies remained cached, but native workspace
+crates rebuilt. This is the measured edit time; the 3-second unchanged-source
+solve does not represent iteration speed. All three successful Jobs, pods, and
+locks were removed. Runtime image checks remain pending. Do not claim a working
+deployed browser chat until the production browser check passes.
+
+The standalone reuse check also passed against the existing 0.1.3 images.
+Registry manifest/config reads verified both digests and source labels in about
+5 seconds. Publisher Job counts stayed at zero and the local image set did not
+change. The input records that it derives from the earlier verified Cloud Build
+publication, rather than claiming a native build. The private result is
+`reuse-existing-verified.json` beside the acceptance receipts.
+
+The first 0.1.4 production export held on a Docker-driver BuildKit conflict
+between `rewrite-timestamp` and unpacking. Registry reconciliation found no
+accepted-source image tags, and the failed Job, pods, and lock were removed.
+The exporter fix removes that optional timestamp rewrite while retaining
+commit-derived `SOURCE_DATE_EPOCH`, source labels, and provenance. Exact digests
+identify reviewed artifacts; byte-identical rebuilt layers are not claimed.
