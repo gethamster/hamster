@@ -40,7 +40,9 @@ same durable operation.
 
 Each service keeps its own database, versioned API, health endpoint, and private
 Service address. Keep the existing cursor-based event polling for the first
-installation. Introduce no shared database, message broker, or service mesh.
+installation. Modules may share a datastore server, with separate logical
+databases and credentials. Introduce no shared tables, cross-module database
+queries, message broker, or service mesh.
 
 Apply the following conventions at every service boundary:
 
@@ -80,6 +82,53 @@ HTTPS. Adam's MCP server guard accepts cleartext only on loopback; this
 does not establish the external MCP client's policy. Verify the exact client
 and upstream server behavior before installing the connection. Choose private
 TLS or a colocated authenticated adapter for the selected endpoint before granting worker access.
+
+## Storage direction
+
+PostgreSQL is the target for durable Discovery, Delivery, Releases, and Signals
+state. The system installation may run one PostgreSQL server with separate
+databases and logins for each module. Discovery's conversation/workflow store
+and Runs store need separate databases because their table names overlap.
+Each module owns its migrations, transaction boundaries, and event cursors.
+Other modules access that state through the owning HTTP API.
+
+Run uses AX and Agent Substrate for execution. Their PostgreSQL and Redis may
+use the same installation-wide servers with dedicated credentials and logical
+isolation, subject to the upstream clients' configuration requirements. Keep
+SQLite for local execution state where a file-backed store is useful. A worker's
+local cache or process journal must not become the authoritative shared
+Delivery state. Existing filesystem workspaces and artifact caches remain
+filesystem data after a metadata migration.
+
+Signals continues to put observations in ClickHouse. Its findings, action
+intents, and dispatch history target PostgreSQL. ClickStack retains its MongoDB
+dependency with its own database and user. Redis consumers need dedicated
+key prefixes and restricted users, with a command allowlist verified against
+each client's behavior. Sharing a server does not grant cross-module access.
+
+This is an approved migration direction, not the current deployed backend.
+Discovery's Runs/browser-session stores, Delivery, Releases, and Signals still
+use SQLite. Discovery's workflow engine already has a PostgreSQL backend;
+the deployed conversation remains on SQLite until its image/configuration
+path is validated. The current installer still requires retained SQLite paths.
+Do not substitute a database URL into a file-path setting or remove the current
+volumes before the matching backend is implemented and verified.
+
+Deliver PostgreSQL support in service-owned changes. Verify independent
+credentials and migrations, transaction conflicts, concurrent idempotency-key
+replay, durable event cursors, and restart behavior against a real PostgreSQL
+instance. Delivery additionally needs claim/reservation and branch ownership
+tests; Discovery needs session expiry and one-time OAuth callback tests;
+Releases needs accepted-head holds and lost-response reconciliation. Signals
+must retain scoped grants and dispatch idempotency. Deployment consumes the
+resulting published image digests and never builds them.
+
+Use a single-instance installation initially. HA, backup/recovery systems,
+cross-cloud replication, and an installation-wide transaction coordinator are
+outside the current scope. Each module must still run independently when given
+its own datastore connection. Sharing PostgreSQL infrastructure does not make
+Delivery a multi-controller scheduler; that requires separate scheduling and
+lease semantics.
 
 ## Module independence and agent access
 

@@ -769,3 +769,60 @@ Final build, metadata reuse, runtime, and cleanup receipts are in the private
 supersede the publication-in-progress state. No permanent Signals credentials,
 module HTTPS, telemetry collectors, or live bridge rollout have been added.
 The lock update consumes existing digests and starts no build or deployment.
+
+### Run module and PostgreSQL direction
+
+Andrew named AX/Agent Substrate execution the Run module and prefers most
+durable SQLite state in PostgreSQL, with local execution exceptions where they
+make sense. The system now describes five modules: Discovery, Delivery, Run,
+Releases, and Signals. A branch-based Run remains a unit of work and may use
+several sandboxes; the Run module provides execution.
+
+One PostgreSQL server may host separately owned databases/logins. Discovery's
+conversation/workflow and Runs stores need separate databases because their
+table names overlap. Shared infrastructure does not permit cross-module SQL
+or change authorization. Redis needs consumer prefixes and restricted commands;
+ClickStack retains MongoDB and observations remain in ClickHouse. No datastore
+or live credentials were changed for this decision.
+
+The deployed services and installer remain SQLite-based. Discovery's workflow
+already supports PostgreSQL; Runs and browser sessions do not yet. Delivery's
+public `Store.conn` and SQLite transaction/migration calls couple persistence
+to scheduling and coordination, so it needs a service-owned storage change,
+not a connection-string replacement. Releases uses rusqlite; Signals uses
+database/sql with the SQLite driver. Follow the detailed
+[storage direction](identity-and-transport.md#storage-direction) and retain
+current functional deployments until each backend passes real PostgreSQL
+concurrency, idempotency, and ownership checks. HA and storage recovery remain
+outside scope. Repositories and sandbox/cache disks remain filesystem storage.
+
+System PR 39 merged at `9e9a1b2df204f3d976d613aa40919b5ce3208d94` and its tree
+matches tested head `caa2fa2970baad4829ac914803fc818783fd30ba`. Signals and bridge
+artifacts are published and pinned; no permanent rollout occurred. Discovery
+PR 202 passed all nine checks on `e847d07a0880fa372454950ef8607005123ecf41`
+in run `36338325807`, then merged normally at
+`6137dabfa7b8807ee3c0c095353704c2dc75b8b7`; the accepted and tested trees match.
+The accepted source declares 0.1.5. Its CLI release and native image publication
+are the next stages, not completed rollout evidence.
+
+Read-only migration assessments found the following implementation boundaries:
+
+- Discovery conversation/workflow can select its existing PostgreSQL backend
+  with `ADAM_POSTGRES_URL`; live SQLite history does not migrate automatically.
+  Runs and browser auth need PostgreSQL implementations, explicit ordering,
+  per-Run concurrency control, and atomic one-time OAuth state consumption.
+- Signals' database/sql store is a small first port. Replace implicit rowid
+  ordering and select-before-insert reservations with explicit sequences and
+  conflict-safe transactions. Keep one dispatcher until durable work claims
+  are implemented. ClickHouse observations remain separate.
+- Releases' store has inline SQLite migrations and immediate transactions.
+  Preserve release/event atomicity and serialize external promotion per release.
+  A process mutex does not protect promotion across multiple processes.
+- Delivery's direct rusqlite coupling spans scheduling and ownership. Define a
+  persistence boundary before porting transactions; preserve uncertain account
+  reservations, exclusive claims, and branch integration semantics.
+
+Implement the backend changes in their own repositories and publish verified
+images before changing installer connection settings. Existing SQLite support
+may remain an explicit local option; a PostgreSQL startup failure must not
+silently fall back to an unrelated SQLite database.
