@@ -13,7 +13,8 @@ Both files require these identity settings:
 - `ADAM_RUNS_AGENT_TOKEN`: the same durable random token, at least 32 bytes, in both files.
 - `ADAM_BROWSER_PUBLIC_ORIGIN`: the exact HTTPS origin for the configured Adam host.
 
-The conversation file also requires `ADAM_APP_ROOT=/app`, `ADAM_DB=/data/adam.db`, `ADAM_RUNS_API_URL=http://127.0.0.1:8080`, and the real `ANTHROPIC_API_KEY`. The Runs file also requires `ADAM_RUNS_DATABASE=/runs/runs.db`, `ADAM_RUNS_BIND=0.0.0.0:8080`, `ADAM_RUNS_ACCEPTANCE_HMAC_KEY` containing a base64-encoded 32-byte durable key, and `ADAM_BROWSER_GOOGLE_CLIENT_ID` plus `ADAM_BROWSER_GOOGLE_CLIENT_SECRET`. OAuth credentials belong only in Runs. Unsupported downstream credentials and settings are rejected.
+The conversation file also requires `ADAM_APP_ROOT=/app`, `ADAM_DB=/data/adam.db`, `ADAM_RUNS_API_URL=http://127.0.0.1:8080`, and the real `ANTHROPIC_API_KEY`. The Runs file also requires `ADAM_RUNS_DATABASE=/runs/runs.db`, `ADAM_RUNS_BIND=0.0.0.0:8080`, `ADAM_RUNS_ACCEPTANCE_HMAC_KEY` containing a base64-encoded 32-byte durable key, and `ADAM_BROWSER_GOOGLE_CLIENT_ID` plus `ADAM_BROWSER_GOOGLE_CLIENT_SECRET`. OAuth credentials belong only in Runs. Unsupported downstream credentials and settings are rejected. The reviewed
+Delivery integration below permits one complete optional group in Runs only.
 
 Review the local manifest first. Replace these example paths with your private files:
 
@@ -60,3 +61,34 @@ health checks, a model metadata response, mocked browser tests, and a direct
 provider reply are useful checks but do not substitute for this browser path.
 If any step fails, preserve the conversation, fix the responsible component,
 deploy the tested correction, and repeat the affected steps.
+
+
+## Configure Discovery to submit Delivery work
+
+The scoped pair helper accepts one optional complete group only in the Runs
+environment: `ADAM_RUNS_HORDE_BRIDGE_URL`,
+`ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON`, and
+`ADAM_RUNS_PROJECT_REPOSITORIES_JSON`. It rejects partial groups and continues to
+reject Releases/Signals credentials in this scoped install.
+
+Use the exact private HTTPS bridge origin for the configured namespace and
+port, such as `https://horde-bridge.hamster-system.svc.cluster.local:8090`.
+Tokens form a project-to-credential JSON map, with each credential at least 32
+bytes. Approved repositories form an array of objects containing `tenant_id`,
+`project_id`, and `repo`. Each path must be an absolute checkout registered with
+Delivery in `components.horde.registered_repositories`; it cannot contain parent
+traversal. Each project must have a contributor/operator grant and exactly one
+configured repository/credential. Duplicate JSON fields and ambiguous project
+identifiers are rejected. Repository paths and tokens never become model tool
+parameters or inline deployment values.
+
+The helper rejects Delivery settings unless the Runs image source revision is
+in its reviewed capability allowlist. That list is empty until the new source
+is published and verified; current 0.1.4 images cannot enable this integration.
+This helper validation does not prove credential equality with the bridge,
+repository access, or a trusted HTTPS connection. Configure the bridge's scoped
+grant and TLS listener, provide the client trust chain, and prove access and
+certificate denial before rollout. The existing bridge is still a private HTTP
+canary. Discovery's user-submission implementation and new images also require
+accepted source publication and updated reviewed pins; 0.1.4 remains the live
+baseline. Do not present successful rendering as working Run submission.

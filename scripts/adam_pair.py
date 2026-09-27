@@ -28,6 +28,8 @@ import system
 
 ROOT = Path(__file__).resolve().parents[1]
 PAIR = ("adam", "adam-runs")
+RUN_SUBMISSION_SOURCES: frozenset[str] = frozenset()  # Populate only with published, verified source revisions.
+DELIVERY = {"ADAM_RUNS_HORDE_BRIDGE_URL", "ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON", "ADAM_RUNS_PROJECT_REPOSITORIES_JSON"}
 IDENTITY = {"ADAM_RUNS_OIDC_ISSUER", "ADAM_RUNS_OIDC_AUDIENCE", "ADAM_RUNS_OIDC_JWKS_URL", "ADAM_RUNS_GRANTS_JSON", "ADAM_RUNS_AGENT_TOKEN", "ADAM_BROWSER_PUBLIC_ORIGIN"}
 REQUIRED = {"adam": IDENTITY | {"ADAM_APP_ROOT", "ADAM_DB", "ADAM_RUNS_API_URL", "ANTHROPIC_API_KEY"}, "adam-runs": IDENTITY | {"ADAM_RUNS_DATABASE", "ADAM_RUNS_BIND", "ADAM_RUNS_ACCEPTANCE_HMAC_KEY", "ADAM_BROWSER_GOOGLE_CLIENT_ID", "ADAM_BROWSER_GOOGLE_CLIENT_SECRET"}}
 
@@ -65,7 +67,7 @@ def validate(stack: dict, images: dict, envs: dict) -> None:
         system.require(isinstance(secret, str) and adam_edge.NAME.fullmatch(secret), "pair requires existing environment Secret names")
         names.append(secret)
         env = envs.get(name, {})
-        system.require(isinstance(env, dict) and set(env) == REQUIRED[name] and all(isinstance(v, str) and v.strip() for v in env.values()), "pair environment is incomplete or contains unsupported downstream settings")
+        system.require(isinstance(env, dict) and (set(env) == REQUIRED[name] or (name == "adam-runs" and set(env) == REQUIRED[name] | DELIVERY)) and all(isinstance(v, str) and v.strip() for v in env.values()), "pair environment is incomplete or contains unsupported downstream settings")
     system.require(names[0] != names[1], "conversation and Runs Secrets must be separate")
     conversation, runs = envs["adam"], envs["adam-runs"]
     for key in IDENTITY:
@@ -81,6 +83,42 @@ def validate(stack: dict, images: dict, envs: dict) -> None:
     system.require(isinstance(grants, list) and bool(grants) and all(isinstance(g, dict) and isinstance(g.get("subject"), str) and re.fullmatch(r"[0-9]{10,30}", g["subject"]) and all(isinstance(g.get(k), str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", g[k]) for k in ("tenant_id", "project_id")) and isinstance(g.get("roles"), list) and bool(g["roles"]) and all(isinstance(r, str) and r in {"reader", "contributor", "operator"} for r in g["roles"]) for g in grants), "pair needs explicit Google subject, tenant/project and investigation roles")
     system.require({g["subject"] for g in grants} == set(stack["public_adam"].get("invited_subjects", [])), "grants must match configured invitations")
     system.check_browser_login_contract(stack, envs)
+    if DELIVERY & set(runs):
+        system.require(images["components"]["adam-runs"]["source_revision"] in RUN_SUBMISSION_SOURCES, "Delivery submission requires a published verified capable Runs image")
+        validate_delivery(stack, runs, grants)
+
+
+def validate_delivery(stack: dict, runs: dict, grants: list) -> None:
+    def unique(pairs):
+        value = {}
+        for key, item in pairs:
+            system.require(key not in value, "Delivery configuration has duplicate fields")
+            value[key] = item
+        return value
+    namespace = stack["cluster"].get("namespace", "hamster-system")
+    port = stack.get("bridge", {}).get("port", 8090)
+    expected_url = f"https://horde-bridge.{namespace}.svc.cluster.local:{port}"
+    system.require(runs["ADAM_RUNS_HORDE_BRIDGE_URL"] == expected_url, "Delivery requires the configured private HTTPS bridge origin")
+    try:
+        tokens = json.loads(runs["ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON"], object_pairs_hook=unique)
+        repos = json.loads(runs["ADAM_RUNS_PROJECT_REPOSITORIES_JSON"], object_pairs_hook=unique)
+    except (ValueError, UnicodeError) as error:
+        raise system.InvalidConfiguration("Delivery configuration is not valid JSON") from error
+    system.require(isinstance(tokens, dict) and 0 < len(tokens) <= 1024 and all(isinstance(k, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", k) and isinstance(v, str) and re.fullmatch(r"[!-~]{32,4096}", v) is not None for k, v in tokens.items()), "Delivery project credentials are invalid")
+    system.require(isinstance(repos, list) and 0 < len(repos) <= 1024, "Delivery requires approved project repositories")
+    registered_entries = stack["components"]["horde"].get("registered_repositories", [])
+    system.require(isinstance(registered_entries, list) and all(isinstance(entry, dict) and isinstance(entry.get("path"), str) for entry in registered_entries), "Delivery registered repository entries are invalid")
+    registered = {entry["path"] for entry in registered_entries}
+    allowed = {(g["tenant_id"], g["project_id"]) for g in grants if set(g["roles"]) & {"contributor", "operator"}}
+    projects = set()
+    for repo in repos:
+        system.require(isinstance(repo, dict) and set(repo) == {"tenant_id", "project_id", "repo"} and all(isinstance(v, str) for v in repo.values()), "Delivery repository entry is invalid")
+        scope = (repo["tenant_id"], repo["project_id"])
+        path = repo["repo"]
+        system.require(scope in allowed and repo["project_id"] not in projects, "Delivery repository requires a unique authorized project")
+        system.require(0 < len(path) <= 1024 and path.startswith("/") and "\x00" not in path and ".." not in Path(path).parts and path in registered, "Delivery repository must be an approved registered absolute path")
+        projects.add(repo["project_id"])
+    system.require(set(tokens) == projects, "Delivery credentials must match approved repository projects")
 
 
 def render(stack: dict, images: dict, envs: dict) -> dict:
