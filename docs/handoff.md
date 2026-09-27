@@ -741,3 +741,31 @@ stop was not confirmed. Use the service publisher's metadata-only receipt reuse
 after artifact identity is established. The bridge publication is not yet
 submitted at this checkpoint. Discovery PR 202 exact-head CI is
 `36338325807`; the earlier run was superseded, not a current-head pass.
+
+
+### Native publication verified
+
+Signals and bridge publication completed successfully from their fixed accepted
+sources. Signals digest is
+`sha256:2ee32c00f62ab821ef7c8e10a190148d0d36875b12b8e2a33ac0ce309729a4af`;
+bridge digest is
+`sha256:6fae0c63bb856400ed19904cc6616b4d1979df0d01c0b191356f924e8be3956a`.
+Both source/platform/digest identities and Signals version/bridge Horde base
+labels passed. Each compile/export took 29 seconds; total Jobs took 46.43 and
+47.52 seconds respectively. The owned Jobs, pods, and lock were confirmed absent.
+Cache PVC remains. Separate metadata-only reuse passed for both with no build.
+
+The published Signals image passed a temporary GKE scope canary against the
+existing ClickHouse: scoped producer write, operator readback, stable replay,
+changed-body conflict, and tenant/project/operation denials. The new bridge image
+passed matching Horde CLI, shared daemon health, structured denial/correlation,
+project rejection, and a read-only known task summary. The bridge canary mounted
+Delivery's existing data PVC read-only on its node and used a label excluded from
+the live Horde Service selector. The original pod UID/readiness were preserved.
+Both canary pods and their temporary Secrets were confirmed removed.
+
+Final build, metadata reuse, runtime, and cleanup receipts are in the private
+`native-service-release-nbp7e64c` directory recorded above. These observations
+supersede the publication-in-progress state. No permanent Signals credentials,
+module HTTPS, telemetry collectors, or live bridge rollout have been added.
+The lock update consumes existing digests and starts no build or deployment.

@@ -153,3 +153,30 @@ enforce permissions at the server. The native client still uses default redirect
 behavior and configures no explicit response-size cap, so this trusted loopback test does not
 establish worker transport safety. HTTPS, the proposed adapter, and each Horde
 executor retain their separate acceptance gates.
+
+
+## Native Signals 0.1.4 publication and scope canary
+
+[Signals PR 9](https://github.com/gethamster/signals/pull/9) passed CI and merged
+as `a6a852e57fb7ee9ded27e91ffa56432011a839d1`. The native service publisher
+built that exact source on `horde-build`, using the existing private publisher
+identity and serialized cache. Compilation/export took 29 seconds; total Job
+time was 46.43 seconds. Signals 0.1.4 is published as
+`signals@sha256:2ee32c00f62ab821ef7c8e10a190148d0d36875b12b8e2a33ac0ce309729a4af`.
+Registry manifest/config checks verified source, version, platform, and immutable
+digest. A separate receipt reuse performed metadata reads only. The build Job,
+pods, and publisher lock were confirmed absent; the cache PVC was retained.
+
+A temporary pod running that exact image in `hamster-system` used the private
+ClickHouse Service. A dedicated `observations:create` credential wrote one
+synthetic observation within its configured operator system tenant/project.
+An identical retry returned the same observation; changed content conflicted.
+A separate operator credential read back its ID. Cross-project/tenant writes,
+producer reads, finding/action access, and invalid credentials were denied.
+Another tenant's operator credential could not read the system tenant.
+
+The pod and its temporary Secret were removed. This canary proves the published
+writer grant and storage path; it does not install permanent producer credentials,
+collect real runtime telemetry, grant ClickStack access, or prove inter-service
+HTTPS. ClickHouse outage independence was tested locally, not by interrupting
+the live database. Permanent Signals and collection remain readiness gates.
