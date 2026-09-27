@@ -21,3 +21,27 @@ Horde signs the exact UTF-8 JSON bytes of a checkpoint payload with a dedicated 
 Adam separately signs an accepted preview and checkpoint with `HMAC-SHA256(key, "adam-run-acceptance-v1\\0" || payload_bytes)`. Releases compares all signed identities and the preview's stored digest before changing Git. Keep the Horde and Adam keys separate, and do not give Releases a route that signs either proof.
 
 Releases stores the full immutable image reference (`<registry>/<image>@sha256:<digest>`) in preview and release records. Release idempotency is scoped by tenant and project. A retry first reads `GET /v1/releases/{idempotency_key}?tenant_id=<tenant>&project_id=<project>` and verifies the returned Run and accepted checkpoint identity before interpreting the state.
+
+
+## Module HTTP errors
+
+`http-error.schema.json` defines the shared failure body:
+
+```json
+{"schema_version":1,"error":{"code":"outcome_unknown","message":"Operation outcome is unknown; reconcile its identity.","retryable":false}}
+```
+
+HTTP status retains its meaning: 401 for missing or invalid credentials, 403
+for denied scope, 409 for conflicting operation identity, and 503 for a known
+unavailable dependency. Error codes are stable lowercase identifiers; messages
+are bounded safe explanations, not upstream diagnostics. Successful payloads
+retain their owning endpoint's versioned schema. Existing services migrate
+explicitly; this schema does not claim all deployed endpoints already conform.
+
+`retryable` describes transport retry guidance, not permission to repeat a
+mutation with a new identity. A mutation interrupted after dispatch may have
+committed. Return `outcome_unknown` with `retryable=false`; reconcile the same
+durable operation ID before proceeding. Idempotent resubmission is safe only
+where the owning API has verified replay semantics. Request IDs correlate HTTP
+attempts and do not replace durable idempotency keys. Producers must retain
+credentials, source diagnostics, and private user data outside error bodies.
