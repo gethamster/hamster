@@ -243,7 +243,8 @@ and response bounds, and Horde executor compatibility remain unverified.
    agents' work and use separate branches or worktrees for edits.
 2. Recheck the live cluster with the exact context and project above. Confirm
    ClickHouse 1/1, the private Horde canary 4/4, and fresh `ax-5` readiness.
-   Adam, Releases, Signals, and WALGIT still need their product deployments.
+   Adam and Runs are deployed as described below; Releases, Signals, and WALGIT
+   still need their product deployments.
 3. Continue the Horde subscription/cache canaries and WALGIT policy setup in
    parallel. Have Adam and Releases agents agree on the versioned checkpoint,
    acceptance, and preview identity contracts. Keep a list of missing OIDC and
@@ -264,3 +265,53 @@ with the Adam and Releases agents. Use only the Google Cloud CLI, keep secrets
 out of Git, skip AWS, HA, and recovery work, and ship tested changes through
 the repositories' PR, merge, and established release workflows. Report exact
 remaining external inputs rather than marking an unproven canary complete.
+
+## Adam deployment receipt, 2026-09-27 UTC
+
+Adam 0.1.1 and Runs are running as `adam-0` in `hamster-system`, on the
+`system-workloads` node pool. Both containers are ready with zero restarts at
+this snapshot. The resolved image digests match the published pins from
+Adam merge `639c781d9a82bfe26f87add12a170f044a9e6fd7`. The actual Pod owner,
+StatefulSet generation/revision, Secret references, UID 10001, disabled service
+account token, mounts, and two 20 GiB PVCs were checked before attachment.
+
+The initial invitation is the verified Google subject for
+`andrew@tryhamster.com`, scoped to tenant `tryhamster`, project `adam`, with
+reader, contributor, and operator roles. It grants no release, approval, or
+routine-fix authority. Google signature, issuer, expiry, verified email, and
+CLI audience were checked to establish the stable subject; that CLI token is
+not accepted by Adam's separate web-client audience.
+
+Credentials were loaded privately from pinned Secret Manager versions:
+`adam-google-oauth-client/versions/1`, `adam-runtime-auth/versions/1`, and
+`adam-anthropic-api-key/versions/1`, in project `horde-fleet`. Separate
+`adam-conversation-env` and `adam-runs-env` Kubernetes Secrets were created and
+readback-verified without displaying their values. Only the conversation
+container receives the model key; only Runs receives the Google client secret.
+The model metadata API returned 200 for `claude-sonnet-5` with this key; that
+check does not prove a completed conversation.
+
+Private probes and the public HTTPS probes at `https://adam.horde.sh` passed:
+sign-in shell 200, anonymous session and Eve info 401, malformed session 401,
+unauthenticated logout 401, invalid OAuth callback 401, exact Google PKCE/nonce
+redirect, and rejection of a real Google CLI-audience token with 401. Public
+TLS used normal trust and hostname verification. The public Service was
+attached using an expected resource version and closed-selector check. Adam's
+explicit `BackendConfig/adam-health` uses HTTP port 3000 and path `/`, with a
+3600-second backend timeout for chat streams; without
+it, the initially empty backend left the controller firewall permitting only
+8080 and the public edge returned 502. The controller reconciled its firewall
+after the health configuration, and the public root returned 200.
+
+A real invited browser login, model reply, CSRF/logout, conversation isolation,
+and project-scope checks are still pending. `full_conversation_host_ready`
+remains false. This independent deployment has no Horde/Releases downstream
+credentials and no Runs Service; it cannot yet execute or promote a complete
+branch-based Run. Existing AX-owned network policy still permits Signals pods
+to reach Runs port 8080, but this installation grants no Signals token.
+
+Safe local receipts are in
+`/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-deploy-47b51ab6/`:
+`deployment-receipt.json`, `private-receipt.json`, and `public-receipt.json`.
+Private environment files in that directory are not handoff artifacts and must
+not be copied into Git. Follow [the deployment instructions](adam.md) to resume.

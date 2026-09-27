@@ -1,0 +1,33 @@
+# Deploy Adam and Runs before the rest of the system
+
+`scripts/adam_pair.py` installs the reviewed Adam and Runs images as one private StatefulSet. It requires real model credentials, Google OAuth configuration, explicit tenant/project grants, and durable runtime keys. It does not require the other products to be ready or change `full_conversation_host_ready`.
+
+Run commands from the System checkout using CLI tools. The stack must specify the explicit GKE project, zone, cluster, matching kube context, `system-workloads` node pool, and two distinct existing environment Secret names. Images must match the repository's published digest lock. Prepare the closed edge with `scripts/adam_edge.py` first; it includes the managed certificate, reserved-address ingress, HTTP health BackendConfig, and closed public Service.
+
+Supply two regular, non-symlink JSON files with permissions `0600`, each at most 64 KiB. Each file maps environment names to nonempty strings. Keep them outside the repository. Create corresponding Kubernetes Secrets separately using your approved credential workflow. The helper verifies their complete contents against the supplied files and never includes those values in manifests or command diagnostics.
+
+Both files require these identity settings:
+
+- `ADAM_RUNS_OIDC_ISSUER`, `ADAM_RUNS_OIDC_AUDIENCE`, and `ADAM_RUNS_OIDC_JWKS_URL`: the Google issuer, web OAuth client audience, and Google JWKS URL.
+- `ADAM_RUNS_GRANTS_JSON`: a JSON array with each invited Google numeric `subject`, `tenant_id`, `project_id`, and nonempty `roles` drawn from `reader`, `contributor`, and `operator`.
+- `ADAM_RUNS_AGENT_TOKEN`: the same durable random token, at least 32 bytes, in both files.
+- `ADAM_BROWSER_PUBLIC_ORIGIN`: the exact HTTPS origin for the configured Adam host.
+
+The conversation file also requires `ADAM_APP_ROOT=/app`, `ADAM_DB=/data/adam.db`, `ADAM_RUNS_API_URL=http://127.0.0.1:8080`, and the real `ANTHROPIC_API_KEY`. The Runs file also requires `ADAM_RUNS_DATABASE=/runs/runs.db`, `ADAM_RUNS_BIND=0.0.0.0:8080`, `ADAM_RUNS_ACCEPTANCE_HMAC_KEY` containing a base64-encoded 32-byte durable key, and `ADAM_BROWSER_GOOGLE_CLIENT_ID` plus `ADAM_BROWSER_GOOGLE_CLIENT_SECRET`. OAuth credentials belong only in Runs. Unsupported downstream credentials and settings are rejected.
+
+Review the local manifest first. Replace these example paths with your private files:
+
+```sh
+uv run --with pyyaml python scripts/adam_pair.py render \
+  --stack /private/stack.json \
+  --conversation-env /private/conversation-env.json \
+  --runs-env /private/runs-env.json
+```
+
+Use the same arguments with `deploy` to install the private pair. This writes only StatefulSet `adam`, ClusterIP Service `adam-private`, and NetworkPolicy `adam-private-ingress` in `hamster-system`. Existing objects must belong to the intended Helm release. The pair runs as UID 10001 with two retained 20 GiB volumes and no mounted service-account token. There is no Runs Service. The helper preserves unrelated resources, including the AX-owned `adam-ingress` NetworkPolicy; Kubernetes policies are additive: the existing AX-owned policy allows Signals-selected pods to reach port 8080. This scoped deployment provisions no Signals grant or credentials; review existing policies and workload identities when evaluating effective access.
+
+Use `attach` with the same arguments to open the prepared public Service explicitly. Attach verifies the reserved address and DNS, active certificate, exact closed edge ownership/specification, actual Secret equality, reviewed StatefulSet and ready Pod images, resolved digests, current revision and owner UID, credential references, mounts, PVC names, placement, security, and private Service selector/port. It then uses a temporary localhost-only port-forward for anonymous session and Eve denial, malformed-cookie and invalid-callback denial, and the exact Google authorization redirect with PKCE. The port-forward is cleaned up on success or failure.
+
+The final public change is an atomic JSON patch that tests the captured Service resource version and closed selector before replacing only that selector. If attach loses its response, inspect `Service/adam` in the explicit kube context before retrying. A selector already pointing to Adam may mean the first patch succeeded; the helper rejects an already-open edge rather than silently reopening or rewriting it. Inspect deployment identity and public authentication before further action.
+
+Opening sign-in does not prove a real Google browser callback, invitation enforcement, or a complete conversation. Perform the invited-user browser canary after attachment, then validate remaining product dependencies before enabling whole-stack readiness. A scoped Adam deployment never flips that readiness flag. Mocked tests establish helper failure boundaries; live authentication and deployed-resource checks are separate evidence.
