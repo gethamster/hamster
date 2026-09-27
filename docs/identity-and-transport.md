@@ -17,7 +17,7 @@ deployment gates.
 | Horde controller to AX worker | mTLS federation; authenticated project-bound worker identity | Keep the working protocol and complete fleet acceptance |
 | Adam Runs to Releases | Private HTTP; Releases API bearer token and signed checkpoint/acceptance proofs | Reduce broad credential scope and prove tenant separation |
 | Signals to Adam | Private HTTP action intents; project-bound tokens and policy checks on both sides | Configure a permanent deployment and test replay and denial |
-| Clients to Signals | HTTP; tenant bearer token and tenant header | Add project-scoped credentials before giving workers access |
+| Clients to Signals | HTTP; tenant operator tokens, or dedicated project-bound finding-write credentials in Signals 0.1.3 | Provision scoped credentials and private transport before giving workers access |
 | Agents to ClickStack | Private operator MCP canary passed; no worker grants | Prove second-team source denial, enforced tool limits, TLS, and client compatibility |
 
 The cluster has ClickHouse plus a private ClickStack operator canary.
@@ -58,6 +58,16 @@ all tokens with one installation-wide secret or forward a person's Google token
 to every service. Product checkpoint and acceptance signatures remain separate
 from transport credentials. TLS authenticates the peer and protects transport;
 project grants still decide which operations that peer may perform.
+
+Signals 0.1.3 supports `SERVICE_GRANTS_JSON`, with one caller, tenant, project,
+SHA-256 credential hash, and `findings:create` permission per grant. A service
+credential may write findings only for its configured project; it cannot read
+tenant-wide data, ingest observations, or create actions. The existing tenant
+operator credentials remain separate. Configure the service grants in the Signals
+environment Secret; the standalone chart uses the optional `serviceGrantsJson`
+key. Keep the credential itself in the authorized caller's private configuration.
+Finding retries preserve the existing idempotency key, with 200 for replay and
+409 for changed content. See the [published-image checks](observability.md#signals-finding-credentials-2026-09-26).
 
 Private cluster APIs may retain their existing HTTP transport for the initial
 canaries with explicit service grants and network policy. Before exposing an
