@@ -201,6 +201,11 @@ def run(args):
         os.chmod(temp, 0o700)
         archive = Path(temp) / 'source.tar'
         epoch = source_archive(args.repo, args.revision, archive)
+        submission = {'job': name, 'sourceRevision': args.revision, 'sourceDateEpoch': epoch,
+                      'cacheOnly': args.cache_only, 'context': CONTEXT, 'namespace': NAMESPACE}
+        fd = os.open(str(args.receipt) + '.submission.json', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w') as out:
+            json.dump(submission, out, indent=2)
         try:
             kube('create', 'configmap', 'adam-image-builder-lock', '--from-literal=owner=' + owner)
             lock_owned = True
