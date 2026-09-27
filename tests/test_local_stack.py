@@ -90,6 +90,22 @@ class LocalStackTests(unittest.TestCase):
                 self.assertEqual(command[command.index('--pull') + 1], 'never')
             self.assertEqual(json.loads((root / 'images.json').read_text()), lock)
 
+    def test_foundry_pool_removes_only_eligible_role_pins_and_raises_project_slots(self):
+        account = 'c95bae07-769c-4e73-9945-6ccc17b27c40'
+        second = '0d7dcce7-2d5a-4a13-958e-56389a4e46f4'
+        config = 'concurrency = 1\n[providers.codex]\nkind = "codex"\n'
+        for role in ('planner', 'worker', 'reviewer', 'native', 'codex'):
+            config += f'[executors.{role}]\nprovider = "codex"\naccount = "{account}"\n'
+        with self.assertRaisesRegex(ValueError, 'two ready'):
+            local_stack.foundry_pool_config(config, [account])
+        changed = local_stack.foundry_pool_config(config, [account, second])
+        self.assertIn('concurrency = 2', changed)
+        self.assertNotIn('account = ', changed)
+        self.assertEqual(changed.count('provider = "codex"'), 5)
+        self.assertEqual(local_stack.foundry_pool_config(changed, [account, second]), changed)
+        with self.assertRaisesRegex(ValueError, 'eligible'):
+            local_stack.foundry_pool_config(config.replace(account, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'), [account, second])
+
     def test_registry_publication_admission_is_scoped_and_pauses_before_limit(self):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory) / 'local'
@@ -116,6 +132,7 @@ class LocalStackTests(unittest.TestCase):
             rustup.mkdir(); target.mkdir()
             identity = local_stack.project_map('local')['hello']
             account = str(local_stack.uuid.uuid4())
+            second = str(local_stack.uuid.uuid4())
             managed = data / 'projects' / identity / 'accounts' / account / 'home'
             managed.mkdir(parents=True)
             auth = managed / '.codex/auth.json'
@@ -125,12 +142,20 @@ class LocalStackTests(unittest.TestCase):
             payload = {'scope': 'local', 'projects': [{'id': identity, 'slug': 'hello', 'git_proxy_token': 'x' * 48}]}
             with patch.object(execution, 'DATA_ROOT', data), patch.object(execution, 'DEFAULT_HOME', home), patch.object(execution, 'RUSTUP_ROOT', rustup), patch.object(execution, 'TARGET_ROOT', target):
                 execution.configure(payload)
+                import sqlite3
+                database = sqlite3.connect(data / 'state.sqlite3')
+                database.execute('create table accounts(id text, owner_project text, state text, authenticated integer)')
+                database.execute('create table account_grants(project text, account text)')
+                database.execute('insert into accounts values (?,?,?,?)', (second, identity, 'active', 1))
+                database.execute('insert into account_grants values (?,?)', (identity, second))
+                database.commit(); database.close()
                 local_stack.subprocess.run(['git', 'config', '--file', str(data / 'private/git/config'),
                     '--add', 'credential.http://deliver-bridge:8090/git/hello.useHttpPath', 'true'], check=True)
                 execution.configure(payload)
                 self.assertEqual(auth.read_text(), 'operator-owned-placeholder')
                 self.assertTrue((home / '.gitconfig').is_symlink())
                 self.assertTrue((managed / '.rustup').is_symlink())
+                self.assertTrue((data / 'projects' / identity / 'accounts' / second / 'home/.rustup').is_symlink())
                 self.assertEqual((managed / '.cargo/registry').resolve(), (home / '.cargo/registry').resolve())
                 self.assertIn(str(target), (managed / '.cargo/config.toml').read_text())
                 codex_config = managed.parent / 'codex/config.toml'
@@ -235,6 +260,7 @@ class LocalStackTests(unittest.TestCase):
             local_stack.initialize('local', root)
             services = local_stack.render('local', root, self.lock())['services']
             self.assertEqual(services['deliver']['security_opt'], ['seccomp=unconfined'])
+            self.assertEqual(services['deliver-bridge']['environment']['HORDE_TRUSTED_LOCAL_RECOVERY'], '1')
             self.assertFalse(services['deliver'].get('privileged', False))
             for name, service in services.items():
                 if name != 'deliver':

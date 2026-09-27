@@ -226,12 +226,15 @@ class LocalAcceptanceTest(unittest.TestCase):
             driver.receipt['projects']['hello']['artifact_digest'] = run['preview']['artifact_digest']
             with patch.object(driver, 'run', return_value=run), \
                  patch.object(driver, 'verify_app') as verify, \
+                 patch.object(driver, 'bridge', return_value={'steps': [
+                     {'name': 'implement', 'kind': 'agent', 'state': 'succeeded'}]}), \
                  patch.object(driver, 'request', side_effect=[{'feedback_id': 'feedback-1'}, {'id': 'observation'}]) as request:
                 driver.feedback('hello', 0)
             verify.assert_called_once_with('hello', run['preview']['url'], reviewed,
                                            run['preview']['artifact_digest'])
             self.assertEqual(request.call_args_list[0].args[3]['target_commit_sha'], reviewed)
             self.assertEqual(driver.receipt['stages'][-1]['target_commit_sha'], reviewed)
+            self.assertEqual(driver.receipt['feedback_baselines']['hello']['agent_steps'], ['implement'])
 
     def test_stale_preview_cannot_receive_feedback(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -259,6 +262,135 @@ class LocalAcceptanceTest(unittest.TestCase):
                     'run': {'head_commit_sha': reviewed}}):
                 with self.assertRaisesRegex(acceptance.AwaitingProgress, 'feedback revision has not committed'):
                     driver.wait('hello', 0)
+
+    def test_feedback_revision_requires_a_new_completed_agent_step(self):
+        with tempfile.TemporaryDirectory() as temp:
+            driver = self.driver(Path(temp))
+            old = 'a'*40
+            driver.receipt['stages'].append({'stage': 'feedback', 'project_id': driver.project_id('hello'),
+                                            'target_commit_sha': old})
+            driver.receipt['feedback_baselines'] = {'hello': {'target_commit_sha': old,
+                'agent_steps': ['implement', 'review']}}
+            summary = {'status': 'succeeded', 'run': {'head_commit_sha': 'b'*40},
+                       'steps': [{'name': 'implement', 'kind': 'agent', 'state': 'succeeded',
+                                  'attempts': 1}]}
+            with patch.object(driver, 'bridge', return_value=summary), \
+                 patch.object(driver, 'request') as request:
+                with self.assertRaisesRegex(acceptance.AwaitingProgress, 'no completed agent revision'):
+                    driver.wait('hello', 0)
+            request.assert_not_called()
+            summary['steps'].append({'name': 'implement.followup-1', 'kind': 'agent',
+                                     'state': 'succeeded', 'attempts': 1})
+            with patch.object(driver, 'bridge', return_value=summary), \
+                 patch.object(driver, 'request', return_value={'id': 'observation'}):
+                driver.wait('hello', 0)
+            self.assertEqual(driver.receipt['stages'][-1]['stage'], 'worker_completed')
+
+    def test_native_feedback_wake_schedules_same_run_without_explicit_step(self):
+        with tempfile.TemporaryDirectory() as temp:
+            driver = self.driver(Path(temp))
+            target = 'a'*40
+            branch = 'refs/heads/horde/run-1'
+            driver.receipt['projects']['hello']['branch_ref'] = branch
+            driver.receipt['feedback_baselines'] = {'hello': {'target_commit_sha': target,
+                'agent_steps': ['implement', 'review']}}
+            run = {'run_id': 'run-1', 'branch_ref': branch, 'head_commit_sha': target,
+                   'feedback': [{'feedback_id': 'test-round-hello-feedback',
+                                 'commit_sha': target, 'delivery_state': 'delivered'}]}
+            native = 'implement.followup-deadbeef'
+            with patch.object(driver, 'run', return_value=run), \
+                 patch.object(driver, 'bridge', return_value={'steps': [
+                     {'name': native, 'state': 'pending'}], 'workers': []}) as bridge, \
+                 patch.object(driver, 'request', return_value={'id': 'observation'}):
+                driver.continue_feedback('hello', 0)
+            self.assertNotIn('add_steps', [call.args[1] for call in bridge.call_args_list])
+            self.assertEqual(driver.receipt['stages'][-1]['revision_step_id'], native)
+            self.assertEqual(driver.receipt['stages'][-1]['revision_source'], 'horde_wake')
+
+    def test_feedback_fallback_adds_one_exact_same_run_step_and_reconciles_replay(self):
+        with tempfile.TemporaryDirectory() as temp:
+            driver = self.driver(Path(temp))
+            target = 'a'*40
+            branch = 'refs/heads/horde/run-1'
+            driver.receipt['projects']['hello']['branch_ref'] = branch
+            driver.receipt['feedback_baselines'] = {'hello': {'target_commit_sha': target,
+                'agent_steps': ['implement', 'review']}}
+            run = {'run_id': 'run-1', 'branch_ref': branch, 'head_commit_sha': target,
+                   'feedback': [{'feedback_id': 'test-round-hello-feedback',
+                                 'commit_sha': target, 'delivery_state': 'delivered'}]}
+            source = {'id': 'implement', 'kind': 'agent', 'role': 'worker',
+                      'needs': ['plan'], 'scope': ['.'], 'tools': ['command'],
+                      'instructions': 'Initial change', 'attempts': 3}
+            steps = [{'name': 'implement', 'kind': 'agent', 'state': 'succeeded',
+                      'spec': json.dumps(source)}]
+            def bridge(project, operation, payload):
+                self.assertEqual(project, 'hello')
+                if operation == 'inspect': return {'steps': steps, 'workers': []}
+                if operation == 'summary': return {'status': 'succeeded',
+                    'run': {'branch_ref': branch, 'head_commit_sha': target},
+                    'steps': [{'name': 'review', 'state': 'succeeded'}]}
+                self.assertEqual(operation, 'add_steps')
+                spec = payload['steps'][0]
+                steps.append({'name': spec['id'], 'spec': json.dumps(spec),
+                              'kind': 'agent', 'state': 'pending'})
+                return {'revision': 2}
+            with patch.object(driver, 'run', return_value=run), \
+                 patch.object(driver, 'bridge', side_effect=bridge) as calls, \
+                 patch.object(driver, 'request', return_value={'id': 'observation'}):
+                driver.continue_feedback('hello', 0)
+                driver.continue_feedback('hello', 0)
+            added = [call.args[2]['steps'][0] for call in calls.call_args_list
+                     if call.args[1] == 'add_steps']
+            self.assertEqual(len(added), 1)
+            self.assertEqual(added[0]['needs'], ['review'])
+            self.assertEqual(added[0]['scope'], ['.'])
+            self.assertIn(target, added[0]['instructions'])
+            self.assertEqual(driver.receipt['projects']['hello']['run_id'], 'run-1')
+
+    def test_feedback_fallback_reconciles_lost_add_steps_response(self):
+        with tempfile.TemporaryDirectory() as temp:
+            driver = self.driver(Path(temp))
+            target = 'a'*40
+            branch = 'refs/heads/horde/run-1'
+            driver.receipt['projects']['hello']['branch_ref'] = branch
+            driver.receipt['feedback_baselines'] = {'hello': {'target_commit_sha': target,
+                'agent_steps': ['implement', 'review']}}
+            run = {'run_id': 'run-1', 'branch_ref': branch, 'head_commit_sha': target,
+                   'feedback': [{'feedback_id': 'test-round-hello-feedback',
+                                 'commit_sha': target, 'delivery_state': 'delivered'}]}
+            source = {'id': 'implement', 'kind': 'agent', 'role': 'worker',
+                      'scope': ['.'], 'tools': ['command'], 'instructions': 'Initial'}
+            steps = [{'name': 'implement', 'spec': source, 'kind': 'agent'}]
+            def bridge(project, operation, payload):
+                if operation == 'inspect': return {'steps': steps, 'workers': []}
+                if operation == 'summary': return {'status': 'succeeded',
+                    'run': {'branch_ref': branch, 'head_commit_sha': target},
+                    'steps': [{'name': 'review', 'state': 'succeeded'}]}
+                spec = payload['steps'][0]
+                steps.append({'name': spec['id'], 'spec': spec, 'kind': 'agent'})
+                raise OSError('lost response')
+            with patch.object(driver, 'run', return_value=run), \
+                 patch.object(driver, 'bridge', side_effect=bridge), \
+                 patch.object(driver, 'request', return_value={'id': 'observation'}):
+                driver.continue_feedback('hello', 0)
+            self.assertRegex(driver.receipt['stages'][-1]['revision_step_id'], r'^feedback_[0-9a-f]{32}$')
+
+    def test_notified_worker_holds_fallback_until_native_wake_resolves(self):
+        with tempfile.TemporaryDirectory() as temp:
+            driver = self.driver(Path(temp))
+            target = 'a'*40
+            driver.receipt['projects']['hello']['branch_ref'] = 'refs/heads/horde/run-1'
+            driver.receipt['feedback_baselines'] = {'hello': {'target_commit_sha': target,
+                'agent_steps': ['implement', 'review']}}
+            run = {'run_id': 'run-1', 'branch_ref': 'refs/heads/horde/run-1',
+                   'head_commit_sha': target, 'feedback': [{'feedback_id': 'test-round-hello-feedback',
+                       'commit_sha': target, 'delivery_state': 'delivered'}]}
+            with patch.object(driver, 'run', return_value=run), \
+                 patch.object(driver, 'bridge', return_value={'steps': [],
+                     'workers': [{'status': 'notified'}]}) as bridge:
+                with self.assertRaises(acceptance.AwaitingProgress):
+                    driver.continue_feedback('hello', 0)
+            self.assertNotIn('add_steps', [call.args[1] for call in bridge.call_args_list])
 
     def test_recovery_requires_failed_agent_step_and_exact_run_branch(self):
         with tempfile.TemporaryDirectory() as temp:

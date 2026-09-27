@@ -132,12 +132,43 @@ been invoked against the live failed Runs yet. The native 0.6.14 release
 workflow and Adam 0.1.6 CI are still running; their source trees are deployed
 but publication must be verified before shipping those revisions.
 
-Foundry currently has one authenticated Codex subscription with concurrency
-one and a grant to the system project. Horde's scheduler supports multiple
-granted accounts, per-account limits, and durable reservations, but that
-configuration alone does not create additional upstream capacity. A second
-isolated login profile is being prepared by the operator; only after it is
-authenticated, enrolled, granted, and exercised will Foundry be described as
-balancing across accounts. Foundry and Local also have separate reservation
-ledgers, so they must not both claim the same upstream account as independent
-capacity.
+At the initial pool audit Foundry had one authenticated Codex subscription,
+one slot, and five executor account pins. Horde's scheduler already supports
+multiple granted accounts, per-account limits, and durable reservations.
+Foundry and Local have separate reservation ledgers, so they must not both
+claim the same upstream account as independent capacity.
+
+## 2026-09-27 live continuation
+
+The operator authenticated a distinct second Codex account in an isolated
+Foundry profile. It is enrolled and granted only to Foundry's system project.
+Foundry's project database and TOML now allow two slots; all five executor
+account pins were removed and the controller environment permits two slots.
+The guarded activation drained and restarted Foundry Deliver only, then
+resumed it. Local remains one slot. Two accounts are eligible; actual dispatch
+distribution across both has not yet been observed.
+
+Horde recovery PR98 is draft at
+https://github.com/gethamster/horde/pull/98. The candidate Deliver image from
+its reviewed branch was built natively and installed in Foundry and Local with
+a matching bridge image, by targeted Compose recreation with no build. Both
+bridge containers now have the trusted local recovery flag; both health probes
+return 204. The two failed Runs and their agent-authored dirty worktrees remain
+unchanged. A Local Hello recovery request was persisted before invocation and
+replayed under the same key. Both calls failed immediately with bridge 502.
+The precise source defect is that PR98 added the recovery receipt table under
+`run::migrate` without incrementing Horde's SQLite schema version; existing
+schema-version-7 databases therefore skip it. The Horde owner is adding an
+upgrade migration and regression test. Hold both recoveries until the new
+native image and bridge are rebuilt and installed. No agent-authored commit,
+example artifact, preview, or release has been accepted yet.
+
+Adam browser-isolation PR205 is still waiting for queued CI shards. A separate
+Adam change is being prepared so feedback targets the exact implement worker
+through scoped Horde inspection instead of broadcasting to every worker.
+Foundry and Local acceptance drivers now observe native same-Run followups and
+have an idempotent `add_steps` fallback for a feedback revision. The System
+bridge source allows `add_steps`; the currently deployed bridge image predates
+that source change. System PR46 remains draft. System source tests passed 188
+Python tests before the latest pool, feedback, and bridge changes; rerun the
+full check on the final source before shipping.

@@ -223,6 +223,39 @@ def scoped_container(scope: str, service: str) -> str:
     return identifiers[0]
 
 
+FOUNDRY_EXECUTOR_ROLES = ('planner', 'worker', 'reviewer', 'native', 'codex')
+
+
+def foundry_pool_config(content: str, ready_accounts: list[str]) -> str:
+    """Prepare Foundry's existing project TOML for granted-account selection."""
+    require(len(set(ready_accounts)) >= 2, 'Foundry pool needs two ready distinct account IDs')
+    sections = list(re.finditer(r'^\[([^]\n]+)\][ \t]*$', content, re.MULTILINE))
+    require(sections, 'Foundry project configuration has no TOML sections')
+    head = content[:sections[0].start()]
+    concurrency = re.findall(r'^concurrency[ \t]*=[ \t]*([0-9]+)[ \t]*$', head, re.MULTILINE)
+    require(len(concurrency) == 1 and concurrency[0] in ('1', '2'),
+            'Foundry project concurrency needs explicit reconciliation')
+    head = re.sub(r'^concurrency[ \t]*=[ \t]*[12][ \t]*$', 'concurrency = 2', head,
+                  count=1, flags=re.MULTILINE)
+    seen = set()
+    parts = [head]
+    for index, section in enumerate(sections):
+        end = sections[index + 1].start() if index + 1 < len(sections) else len(content)
+        block = content[section.start():end]
+        if section.group(1).startswith('executors.'):
+            role = section.group(1).split('.', 1)[1]
+            if role in FOUNDRY_EXECUTOR_ROLES:
+                seen.add(role)
+                pins = re.findall(r'^account[ \t]*=[ \t]*"([0-9a-f-]+)"[ \t]*$', block, re.MULTILINE)
+                require(len(pins) <= 1 and (not pins or pins[0] in ready_accounts),
+                        f'Foundry {role} account pin is not eligible')
+                block = re.sub(r'^account[ \t]*=[ \t]*"[0-9a-f-]+"[ \t]*\n?', '', block,
+                               count=1, flags=re.MULTILINE)
+        parts.append(block)
+    require(seen == set(FOUNDRY_EXECUTOR_ROLES), 'Foundry executor roles need reconciliation')
+    return ''.join(parts)
+
+
 def artifact_admission(scope: str, state: Path) -> dict:
     """Pause a new publication before the scoped registry reaches its soft limit.
 

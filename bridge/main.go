@@ -43,6 +43,7 @@ var allowedOperations = map[string]bool{
 	"summary":            true,
 	"events":             true,
 	"steer":              true,
+	"add_steps":          true,
 	"list_workers":       true,
 	"run_reconcile":      true,
 	"run_integrate_main": true,

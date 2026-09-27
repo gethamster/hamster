@@ -130,10 +130,144 @@ class FoundryAcceptanceTest(unittest.TestCase):
             driver = self.driver(Path(temporary))
             driver.receipt['identity'].update(run_id='run-1', branch_ref='refs/heads/horde/run-1')
             driver.receipt['stages'].append({'stage': 'feedback', 'target_commit_sha': COMMIT})
+            driver.receipt['feedback_prior_steps'] = []
             with patch.object(driver, 'bridge', return_value={'status': 'succeeded',
                  'run': {'head_commit_sha': COMMIT, 'branch_ref': 'refs/heads/horde/run-1'}}):
                 with self.assertRaises(foundry.AwaitingProgress):
                     driver.wait(0)
+
+    def test_delivered_feedback_appends_one_same_run_agent_step_and_replays(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver = self.driver(Path(temporary))
+            driver.receipt['identity'].update(run_id='run-1', branch_ref='refs/heads/horde/run-1')
+            driver.receipt['stages'].append({'stage': 'feedback', 'target_commit_sha': COMMIT})
+            driver.receipt['feedback_prior_steps'] = []
+            run = {'run_id': 'run-1', 'branch_ref': 'refs/heads/horde/run-1',
+                   'head_commit_sha': COMMIT, 'feedback': [{
+                     'feedback_id': 'signals-round-1-system-feedback',
+                     'commit_sha': COMMIT, 'delivery_state': 'delivered'}]}
+            steps = []
+            def bridge(operation, payload=None):
+                if operation == 'summary':
+                    return {'status': 'succeeded', 'run': {'branch_ref': run['branch_ref'],
+                                                          'head_commit_sha': COMMIT},
+                            'steps': [{'name': 'review', 'state': 'succeeded'}]}
+                if operation == 'inspect':
+                    return {'steps': steps}
+                self.assertEqual(operation, 'add_steps')
+                steps.append({'name': payload['steps'][0]['id'],
+                              'spec': json.dumps(payload['steps'][0]), 'state': 'pending'})
+                return {'revision': 2}
+            with patch.object(driver, 'run', return_value=run), \
+                 patch.object(driver, 'bridge', side_effect=bridge) as call, \
+                 patch.object(driver, 'request', return_value={'id': 'observation'}):
+                driver.continue_feedback()
+                driver.continue_feedback()
+            added = [x.args[1] for x in call.call_args_list if x.args[0] == 'add_steps']
+            self.assertEqual(len(added), 1)
+            step = added[0]['steps'][0]
+            self.assertEqual(step['kind'], 'agent')
+            self.assertEqual(step['role'], 'worker')
+            self.assertEqual(step['scope'], ['internal/signals/server.go',
+                                              'internal/signals/server_test.go'])
+            self.assertIn('docker build --target checks .', step['instructions'])
+            self.assertEqual(driver.receipt['identity']['run_id'], 'run-1')
+
+    def test_feedback_revision_holds_if_feedback_is_stale_or_undelivered(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver = self.driver(Path(temporary))
+            driver.receipt['identity'].update(run_id='run-1', branch_ref='refs/heads/horde/run-1')
+            driver.receipt['stages'].append({'stage': 'feedback', 'target_commit_sha': COMMIT})
+            driver.receipt['feedback_prior_steps'] = []
+            run = {'run_id': 'run-1', 'branch_ref': 'refs/heads/horde/run-1',
+                   'head_commit_sha': 'e'*40, 'feedback': [{
+                     'feedback_id': 'signals-round-1-system-feedback',
+                     'commit_sha': COMMIT, 'delivery_state': 'pending'}]}
+            with patch.object(driver, 'run', return_value=run), \
+                 patch.object(driver, 'bridge') as bridge:
+                with self.assertRaisesRegex(ValueError, 'feedback'):
+                    driver.continue_feedback()
+            bridge.assert_not_called()
+
+    def test_feedback_revision_recovers_lost_add_steps_response_by_readback(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver = self.driver(Path(temporary))
+            driver.receipt['identity'].update(run_id='run-1', branch_ref='refs/heads/horde/run-1')
+            driver.receipt['stages'].append({'stage': 'feedback', 'target_commit_sha': COMMIT})
+            driver.receipt['feedback_prior_steps'] = []
+            run = {'run_id': 'run-1', 'branch_ref': 'refs/heads/horde/run-1',
+                   'head_commit_sha': COMMIT, 'feedback': [{
+                       'feedback_id': 'signals-round-1-system-feedback',
+                       'commit_sha': COMMIT, 'delivery_state': 'delivered'}]}
+            recorded = []
+            def bridge(operation, payload=None):
+                if operation == 'inspect': return {'steps': recorded}
+                if operation == 'summary': return {'status': 'succeeded',
+                    'run': {'branch_ref': run['branch_ref'], 'head_commit_sha': COMMIT},
+                    'steps': [{'name': 'review', 'state': 'succeeded'}]}
+                self.assertEqual(operation, 'add_steps')
+                spec = payload['steps'][0]
+                recorded.append({'name': spec['id'], 'spec': json.dumps(spec), 'state': 'pending'})
+                raise OSError('lost response')
+            with patch.object(driver, 'run', return_value=run), \
+                 patch.object(driver, 'bridge', side_effect=bridge), \
+                 patch.object(driver, 'request', return_value={'id': 'observation'}):
+                result = driver.continue_feedback()
+            self.assertRegex(result['revision_step_id'], r'^feedback-[0-9a-f]{20}$')
+            self.assertEqual(len(recorded), 1)
+
+    def test_notified_original_worker_uses_native_followup_without_extra_step(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver = self.driver(Path(temporary))
+            driver.receipt['identity'].update(run_id='run-1', branch_ref='refs/heads/horde/run-1')
+            driver.receipt['stages'].append({'stage': 'feedback', 'target_commit_sha': COMMIT})
+            driver.receipt['feedback_prior_steps'] = []
+            run = {'run_id': 'run-1', 'branch_ref': 'refs/heads/horde/run-1',
+                   'head_commit_sha': COMMIT, 'feedback': [{
+                     'feedback_id': 'signals-round-1-system-feedback',
+                     'commit_sha': COMMIT, 'delivery_state': 'delivered'}]}
+            native = 'implement.followup-deadbeef'
+            with patch.object(driver, 'run', return_value=run), \
+                 patch.object(driver, 'bridge', return_value={'steps': [
+                     {'name': native, 'state': 'running'}], 'workers': []}) as bridge, \
+                 patch.object(driver, 'request', return_value={'id': 'observation'}):
+                result = driver.continue_feedback(wait_seconds=0)
+            self.assertEqual(result['revision_step_id'], native)
+            self.assertNotIn('add_steps', [call.args[0] for call in bridge.call_args_list])
+
+    def test_notified_worker_holds_explicit_revision_until_native_wake_resolves(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver = self.driver(Path(temporary))
+            driver.receipt['identity'].update(run_id='run-1', branch_ref='refs/heads/horde/run-1')
+            driver.receipt['stages'].append({'stage': 'feedback', 'target_commit_sha': COMMIT})
+            driver.receipt['feedback_prior_steps'] = []
+            run = {'run_id': 'run-1', 'branch_ref': 'refs/heads/horde/run-1',
+                   'head_commit_sha': COMMIT, 'feedback': [{
+                     'feedback_id': 'signals-round-1-system-feedback',
+                     'commit_sha': COMMIT, 'delivery_state': 'delivered'}]}
+            with patch.object(driver, 'run', return_value=run), \
+                 patch.object(driver, 'bridge', return_value={'steps': [],
+                     'workers': [{'status': 'notified'}]}) as bridge:
+                with self.assertRaises(foundry.AwaitingProgress):
+                    driver.continue_feedback(wait_seconds=0)
+            self.assertNotIn('add_steps', [call.args[0] for call in bridge.call_args_list])
+
+    def test_planner_followup_from_broadcast_holds_revision(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver = self.driver(Path(temporary))
+            driver.receipt['identity'].update(run_id='run-1', branch_ref='refs/heads/horde/run-1')
+            driver.receipt['stages'].append({'stage': 'feedback', 'target_commit_sha': COMMIT})
+            driver.receipt['feedback_prior_steps'] = ['plan', 'implement', 'review']
+            run = {'run_id': 'run-1', 'branch_ref': 'refs/heads/horde/run-1',
+                   'head_commit_sha': COMMIT, 'feedback': [{
+                     'feedback_id': 'signals-round-1-system-feedback',
+                     'commit_sha': COMMIT, 'delivery_state': 'delivered'}]}
+            with patch.object(driver, 'run', return_value=run), \
+                 patch.object(driver, 'bridge', return_value={'steps': [
+                     {'name': 'plan.followup-deadbeef', 'state': 'running'}], 'workers': []}) as bridge:
+                with self.assertRaisesRegex(ValueError, 'unrelated native followup'):
+                    driver.continue_feedback(wait_seconds=0)
+            self.assertNotIn('add_steps', [call.args[0] for call in bridge.call_args_list])
 
     def test_recover_binds_failed_attempt_worker_and_run_heads_then_replays(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -193,9 +327,10 @@ class FoundryAcceptanceTest(unittest.TestCase):
                 index = round_number[0]
                 attempt = f'attempt-{index}'
                 worker = f'worker-{index}'
+                step_name = 'implement' if index == 0 else 'feedback-'+'a'*20
                 if operation == 'inspect':
                     return {'task': {'status': 'failed'},
-                            'steps': [{'id': 'step-1', 'name': 'implement', 'state': 'failed'}],
+                            'steps': [{'id': 'step-1', 'name': step_name, 'state': 'failed'}],
                             'attempts': [{'id': attempt, 'step': 'step-1', 'worker': worker,
                                           'state': 'failed', 'started': index}],
                             'workers': [{'id': worker, 'workspace':
@@ -205,7 +340,7 @@ class FoundryAcceptanceTest(unittest.TestCase):
                                                         'branch_ref': 'refs/heads/horde/run-1'}}
                 self.assertEqual(operation, 'run_recover_step')
                 seen.append(payload.copy())
-                return {'recovered': True, 'task': 'run-1', 'step': 'implement',
+                return {'recovered': True, 'task': 'run-1', 'step': step_name,
                         'worker_commit_sha': worker_after[index],
                         'run_head_sha': run_after[index], 'tree_sha': trees[index],
                         'branch_ref': 'refs/heads/horde/run-1',
@@ -218,11 +353,13 @@ class FoundryAcceptanceTest(unittest.TestCase):
                 driver.recover()
                 self.assertNotIn('recovery_request', driver.receipt)
                 round_number[0] = 1
+                driver.receipt['identity']['revision_step_id'] = 'feedback-'+'a'*20
                 driver.recover()
             self.assertEqual(len(seen), 4)
             self.assertEqual(seen[0], seen[1])
             self.assertEqual(seen[2], seen[3])
             self.assertNotEqual(seen[0]['idempotency_key'], seen[2]['idempotency_key'])
+            self.assertEqual(seen[2]['step'], 'feedback-'+'a'*20)
             self.assertEqual(seen[2]['expected_run_head'], run_after[0])
             self.assertEqual(driver.receipt['identity']['head_sha'], run_after[1])
 

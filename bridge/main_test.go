@@ -75,6 +75,20 @@ func TestRecoverStepRequiresProjectGrant(t *testing.T) {
 	}
 }
 
+func TestAddRevisionStepRequiresProjectGrant(t *testing.T) {
+	b, called := testBridge(t)
+	path := "/v1/projects/team-a/operations/add_steps"
+	w := request(b, path, token, `{"task":"run-1","steps":[{"id":"feedback-revision-1","kind":"agent"}]}`)
+	if w.Code != http.StatusOK || len(*called) != 8 || (*called)[4] != "team-a" || (*called)[6] != "add_steps" {
+		t.Fatalf("revision step was not project bound: status=%d command=%q", w.Code, *called)
+	}
+	*called = nil
+	w = request(b, path, token, `{"project":"team-b","task":"run-1"}`)
+	if w.Code != http.StatusForbidden || len(*called) != 0 {
+		t.Fatal("cross-project revision reached the controller")
+	}
+}
+
 func TestIntegrateMainRequiresProjectGrant(t *testing.T) {
 	b, called := testBridge(t)
 	path := "/v1/projects/team-a/operations/run_integrate_main"

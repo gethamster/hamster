@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 import uuid
@@ -109,13 +110,20 @@ def restore():
     homes = []
     for project in projects:
         accounts = DATA_ROOT / 'projects' / project['id'] / 'accounts'
-        if not accounts.exists():
-            continue
-        for account in accounts.iterdir():
+        known = {account.name for account in accounts.iterdir() if account.is_dir()} if accounts.exists() else set()
+        database = DATA_ROOT / 'state.sqlite3'
+        if database.exists():
+            with sqlite3.connect('file:' + str(database) + '?mode=ro', uri=True) as connection:
+                known.update(row[0] for row in connection.execute(
+                    'SELECT a.id FROM accounts a JOIN account_grants g ON g.account=a.id '
+                    'WHERE g.project=? AND a.state=? AND a.authenticated=1',
+                    (project['id'], 'active')))
+        for account_id in known:
             try:
-                uuid.UUID(account.name)
+                uuid.UUID(account_id)
             except ValueError:
                 continue
+            account = accounts / account_id
             home = account / 'home'
             development_home(home, [project])
             configure_codex_cache(account / 'codex', project)

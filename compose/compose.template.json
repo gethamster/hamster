@@ -193,7 +193,8 @@
         "HORDE_BRIDGE_DATA_DIR": "/data/horde",
         "HORDE_BRIDGE_CONFIG": "/config/bridge.json",
         "HORDE_BRIDGE_LISTEN": "0.0.0.0:8090",
-        "HORDE_BRIDGE_GIT_CONFIG": "/config/git-proxy.json"
+        "HORDE_BRIDGE_GIT_CONFIG": "/config/git-proxy.json",
+        "HORDE_TRUSTED_LOCAL_RECOVERY": "1"
       },
       "depends_on": {
         "deliver": {

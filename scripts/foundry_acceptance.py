@@ -31,7 +31,8 @@ SAFE_FIELDS = ('intent_id', 'run_id', 'thread_id', 'brief_id', 'branch_ref',
                'state', 'commit_sha', 'head_commit_sha', 'head_sha', 'tree_sha',
                'validation_id', 'expected_main_head', 'merge_commit_sha',
                'validated_tree_sha', 'artifact_digest', 'preview_id', 'url',
-               'idempotency_key', 'session_id', 'target_commit_sha')
+               'idempotency_key', 'session_id', 'target_commit_sha',
+               'revision_step_id', 'revision_source')
 OBJECTIVE = (
     'In the Foundry system project, update the Signals Go service health endpoint '
     'in internal/signals/server.go to include JSON service:"signals" alongside '
@@ -291,9 +292,21 @@ class Acceptance:
             require(inspected.get('task', {}).get('status') in ('failed', 'blocked')
                     and summary.get('status') in ('failed', 'blocked'),
                     'Foundry Run must be stopped before failed-step recovery')
-            step = next((item for item in inspected.get('steps', [])
-                         if item.get('name') == 'implement' and item.get('state') == 'failed'), None)
-            require(step and step.get('id'), 'Foundry implement step is not failed')
+            revision_step = self.receipt['identity'].get('revision_step_id')
+            allowed_steps = {'implement'}
+            if revision_step:
+                require(isinstance(revision_step, str)
+                        and bool(re.fullmatch(
+                            r'feedback-[0-9a-f]{20}|(?:implement|review)\.followup-[0-9a-f]{8}',
+                            revision_step)),
+                        'saved feedback revision step identity is invalid')
+                allowed_steps.add(revision_step)
+            failed_steps = [item for item in inspected.get('steps', [])
+                            if item.get('name') in allowed_steps
+                            and item.get('state') == 'failed' and item.get('id')]
+            require(len(failed_steps) == 1,
+                    'recovery requires one failed agent step in this Run')
+            step = failed_steps[0]
             attempts = [item for item in inspected.get('attempts', [])
                         if item.get('step') == step['id'] and item.get('state') == 'failed'
                         and item.get('worker')]
@@ -316,10 +329,10 @@ class Acceptance:
             require(branch.get('branch_ref') == branch_ref
                     and bool(SHA.fullmatch(worker_head)) and bool(SHA.fullmatch(run_head or '')),
                     'failed worker and Run branch identities are incomplete')
-            request = {'step': 'implement', 'expected_worker_head': worker_head,
+            request = {'step': step['name'], 'expected_worker_head': worker_head,
                        'expected_run_head': run_head,
                        'validation': ['docker', 'build', '--target', 'checks', '.'],
-                       'idempotency_key': f'{self.key}-system-recover-implement-{attempt["id"]}'}
+                       'idempotency_key': f'{self.key}-system-recover-{step["name"]}-{attempt["id"]}'}
             self.receipt['recovery_request'] = request
             local_stack.write_private(self.receipt_path, self.receipt)
         response = self.bridge('run_recover_step', request)
@@ -495,6 +508,14 @@ class Acceptance:
         require(not any(entry['stage'] == 'feedback' for entry in self.receipt['stages']),
                 'Foundry feedback has already been delivered for this Run')
         run, preview = self.ready_preview(wait_seconds)
+        if 'feedback_prior_steps' not in self.receipt:
+            inspected = self.bridge('inspect')
+            prior = [step.get('name') for step in inspected.get('steps', [])]
+            require(len(prior) <= 200 and all(isinstance(name, str)
+                    and bool(re.fullmatch(r'[A-Za-z0-9._-]{1,128}', name)) for name in prior),
+                    'prior workflow step identities are invalid')
+            self.receipt['feedback_prior_steps'] = prior
+            local_stack.write_private(self.receipt_path, self.receipt)
         payload = {'tenant_id': 'foundry', 'project_id': self.project_id,
                    'feedback_id': self.key+'-system-feedback',
                    'idempotency_key': self.key+'-system-feedback',
@@ -504,6 +525,107 @@ class Acceptance:
                                 payload, self.credentials['human'])
         return self.record('feedback', started,
                     {**safe_identity(response), 'target_commit_sha': preview['commit_sha']})
+
+    def continue_feedback(self, wait_seconds=30):
+        """Schedule exactly one revision agent in the existing Run after feedback.
+
+        The deterministic workflow step name is the retry identity. If the
+        bridge response is lost, reading back the exact step/spec reconciles it.
+        """
+        started = time.monotonic()
+        feedback = next((entry for entry in reversed(self.receipt['stages'])
+                         if entry['stage'] == 'feedback'), None)
+        require(feedback and bool(SHA.fullmatch(feedback.get('target_commit_sha') or '')),
+                'verified branch feedback required before scheduling revision')
+        run = self.run()
+        branch_ref = self.receipt['identity'].get('branch_ref')
+        require(run.get('run_id') == self.receipt['identity'].get('run_id')
+                and run.get('branch_ref') == branch_ref,
+                'feedback no longer belongs to this durable Run branch')
+        feedback_id = self.key+'-system-feedback'
+        item = next((item for item in run.get('feedback', [])
+                     if item.get('feedback_id') == feedback_id), None)
+        require(item and item.get('commit_sha') == feedback['target_commit_sha']
+                and item.get('delivery_state') == 'delivered',
+                'feedback must be delivered against the reviewed commit')
+        prior_steps = self.receipt.get('feedback_prior_steps')
+        require(isinstance(prior_steps, list),
+                'workflow baseline must be recorded before feedback delivery')
+        step_id = 'feedback-'+hashlib.sha256(
+            (feedback_id+'\0'+feedback['target_commit_sha']).encode()).hexdigest()[:20]
+        spec = {'id': step_id, 'kind': 'agent', 'role': 'worker', 'needs': ['review'],
+                'scope': ['internal/signals/server.go', 'internal/signals/server_test.go'],
+                'tools': ['read_file', 'search', 'write_file', 'apply_patch', 'command'],
+                'instructions': (FEEDBACK+' The feedback targets exact commit '+
+                                 feedback['target_commit_sha']+'. Continue this existing Run '+
+                                 'branch; do not submit another Run or create a PR.'),
+                'acceptance': ['Go regression test covers status, service, and contract',
+                               'Docker checks target passes',
+                               'revision committed on the same Run branch'],
+                'attempts': 1}
+
+        def readback():
+            inspected = self.bridge('inspect')
+            existing = next((step for step in inspected.get('steps', [])
+                             if step.get('name') == step_id), None)
+            if existing:
+                observed = existing.get('spec')
+                observed = json.loads(observed) if isinstance(observed, str) else observed
+                require(isinstance(observed, dict)
+                        and all(observed.get(key) == value for key, value in spec.items()),
+                        'feedback revision step ID is bound to another workflow spec')
+            native = [step for step in inspected.get('steps', [])
+                      if isinstance(step.get('name'), str)
+                      and re.fullmatch(r'[A-Za-z0-9._-]+\.followup-[0-9a-f]{8}',
+                                       step['name'])
+                      and step['name'] not in prior_steps]
+            require(len(native) <= 1, 'multiple native feedback workers require reconciliation')
+            require(not (existing and native),
+                    'both explicit and native feedback workers require reconciliation')
+            require(not native or bool(re.fullmatch(
+                    r'(?:implement|review)\.followup-[0-9a-f]{8}', native[0]['name'])),
+                    'unrelated native followup needs reconciliation before revision')
+            notified = any(worker.get('status') == 'notified'
+                           for worker in inspected.get('workers', []))
+            return existing, (native[0] if native else None), notified
+
+        deadline = time.monotonic()+wait_seconds
+        while True:
+            existing, native, notified = readback()
+            if native:
+                return self.record('feedback_revision_scheduled', started,
+                        {'run_id': run['run_id'], 'branch_ref': branch_ref,
+                         'target_commit_sha': feedback['target_commit_sha'],
+                         'revision_step_id': native['name'], 'revision_source': 'horde_wake'})
+            if existing:
+                break
+            if not notified:
+                break
+            if time.monotonic() >= deadline:
+                raise AwaitingProgress('notified Horde worker is scheduling feedback revision')
+            time.sleep(2)
+
+        if not existing:
+            summary = self.bridge('summary')
+            review = next((step for step in summary.get('steps', [])
+                           if step.get('name') == 'review'), None)
+            require(summary.get('status') == 'succeeded'
+                    and (summary.get('run') or {}).get('branch_ref') == branch_ref
+                    and (summary.get('run') or {}).get('head_commit_sha') == feedback['target_commit_sha']
+                    and run.get('head_commit_sha') == feedback['target_commit_sha']
+                    and review and review.get('state') == 'succeeded',
+                    'Run must complete review at the feedback commit before revision starts')
+            try:
+                self.bridge('add_steps', {'steps': [spec]})
+            except (ValueError, OSError, urllib.error.URLError):
+                # A lost response can follow a committed workflow revision.
+                if not readback()[0]:
+                    raise
+            require(readback()[0], 'feedback revision was not recorded on this Run')
+        return self.record('feedback_revision_scheduled', started,
+                           {'run_id': run['run_id'], 'branch_ref': branch_ref,
+                            'target_commit_sha': feedback['target_commit_sha'],
+                            'revision_step_id': step_id, 'revision_source': 'explicit_step'})
 
     def release(self, wait_seconds):
         started = time.monotonic()
@@ -588,7 +710,7 @@ class Acceptance:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', choices=('workspace', 'agent', 'wait', 'recover', 'integrate',
-                        'publish', 'checkpoint', 'preview', 'feedback', 'release',
+                        'publish', 'checkpoint', 'preview', 'feedback', 'continue-feedback', 'release',
                         'promote', 'status'))
     parser.add_argument('--state-dir', type=Path, required=True)
     parser.add_argument('--key', required=True)
@@ -608,6 +730,7 @@ def main():
             driver.checkpoint(args.build_receipt)
         elif args.operation == 'preview': driver.preview(args.wait_seconds)
         elif args.operation == 'feedback': driver.feedback(args.wait_seconds)
+        elif args.operation == 'continue-feedback': driver.continue_feedback(args.wait_seconds)
         elif args.operation == 'release': driver.release(args.wait_seconds)
         elif args.operation == 'promote':
             require(args.local_state, 'Local state is required for component promotion')

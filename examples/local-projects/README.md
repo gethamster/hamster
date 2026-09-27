@@ -85,9 +85,12 @@ Local state directory without printing them. Give it one stable `--key` and
 5. `checkpoint --build-receipt PATH` verifies the exact source/tree through
    Deliver and publishes the branch. Discover reconciles the signed checkpoint.
    `preview` waits for a healthy URL whose built commit and digest match it.
-6. `feedback` targets that exact reviewed preview commit and wakes a follow-up
-   worker on the same Run. Repeat `wait`, `integrate`, `publish`, `checkpoint`,
-   and `preview` for the feedback-driven revision.
+6. `feedback` targets that exact reviewed preview commit. `continue-feedback`
+   observes Horde's native worker wake-up first; if none is pending, it adds one
+   deterministic agent step to the same Run. A lost response is reconciled from
+   that exact step. Repeat `wait`, `integrate`, `publish`, `checkpoint`, and
+   `preview` for the feedback-driven revision. `wait` requires the new agent
+   step to complete with a real attempt and a changed branch head.
 7. `release` records acceptance of the final preview, promotes through Discover,
    checks the merge tree and deployment identity, then checks idempotent replay.
 

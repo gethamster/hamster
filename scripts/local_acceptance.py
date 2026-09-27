@@ -38,7 +38,8 @@ DIGEST = re.compile(r'[^@\s]+@sha256:[0-9a-f]{64}')
 SAFE_FIELDS = ('intent_id', 'run_id', 'thread_id', 'brief_id', 'branch_ref', 'state',
                'commit_sha', 'head_commit_sha', 'head_sha', 'tree_sha', 'validation_id',
                'expected_main_head', 'merge_commit_sha', 'validated_tree_sha', 'artifact_digest',
-               'preview_id', 'url', 'idempotency_key', 'session_id', 'target_commit_sha')
+               'preview_id', 'url', 'idempotency_key', 'session_id', 'target_commit_sha',
+               'revision_step_id', 'revision_source')
 RECOVERY_FIELDS = ('worker_commit_sha', 'run_head_sha')
 
 
@@ -276,6 +277,16 @@ class Acceptance:
     def feedback(self, project, wait_seconds=60):
         started = time.monotonic()
         run, preview = self.ready_preview(project, wait_seconds)
+        baseline = self.receipt.setdefault('feedback_baselines', {}).get(project)
+        if not baseline:
+            summary = self.bridge(project, 'summary', {})
+            baseline = {'target_commit_sha': preview['commit_sha'],
+                        'agent_steps': [step['name'] for step in summary.get('steps', [])
+                                        if step.get('kind') == 'agent' and isinstance(step.get('name'), str)]}
+            self.receipt['feedback_baselines'][project] = baseline
+            local_stack.write_private(self.receipt_path, self.receipt)
+        if baseline['target_commit_sha'] != preview['commit_sha']:
+            raise ValueError('feedback baseline differs from the reviewed preview')
         payload = {'tenant_id': 'local', 'project_id': self.project_id(project),
                    'feedback_id': f'{self.key}-{project}-feedback',
                    'idempotency_key': f'{self.key}-{project}-feedback',
@@ -284,6 +295,103 @@ class Acceptance:
         response = self.request('POST', 1, '/adam/v1/runs/'+run['run_id']+'/feedback',
                                 payload, self.credentials['human'])
         return self.record(project, 'feedback', started, {**safe_identity(response), 'target_commit_sha': preview['commit_sha']})
+
+    def continue_feedback(self, project, wait_seconds=30):
+        """Observe native wake first; append one same-Run agent step if needed."""
+        started = time.monotonic()
+        prior = self.receipt['projects'].get(project, {})
+        run_id, branch = prior.get('run_id'), prior.get('branch_ref')
+        baseline = self.receipt.get('feedback_baselines', {}).get(project)
+        target = baseline.get('target_commit_sha') if baseline else None
+        if not run_id or not branch or not target:
+            raise ValueError('verified branch feedback is required before revision')
+        feedback_id = f'{self.key}-{project}-feedback'
+        run = self.run(project)
+        item = next((item for item in run.get('feedback', [])
+                     if item.get('feedback_id') == feedback_id), None)
+        if (run.get('run_id') != run_id or run.get('branch_ref') != branch
+                or not item or item.get('commit_sha') != target
+                or item.get('delivery_state') != 'delivered'):
+            raise ValueError('feedback is not delivered on this Run branch and commit')
+        step_id = 'feedback_'+uuid.uuid5(uuid.NAMESPACE_URL,
+            f'https://horde.sh/installations/local/runs/{run_id}/feedback/{feedback_id}/{target}').hex
+
+        def readback():
+            inspected = self.bridge(project, 'inspect', {})
+            steps = inspected.get('steps', [])
+            existing = next((step for step in steps if step.get('name') == step_id), None)
+            native = [step for step in steps if isinstance(step.get('name'), str)
+                and step['name'] not in baseline['agent_steps']
+                and re.fullmatch(r'.+\.followup-[0-9a-f]{8}', step['name'])]
+            if len(native) > 1 or (native and existing):
+                raise ValueError('multiple feedback revision workers require reconciliation')
+            notified = any(worker.get('status') == 'notified'
+                           for worker in inspected.get('workers', []))
+            return inspected, existing, (native[0] if native else None), notified
+
+        deadline = time.monotonic()+wait_seconds
+        while True:
+            inspected, existing, native, notified = readback()
+            if native:
+                return self.record(project, 'feedback_revision_scheduled', started,
+                    {'run_id': run_id, 'branch_ref': branch, 'target_commit_sha': target,
+                     'revision_step_id': native['name'], 'revision_source': 'horde_wake'})
+            if existing or not notified:
+                break
+            if time.monotonic() >= deadline:
+                raise AwaitingProgress('notified worker is scheduling feedback revision')
+            time.sleep(2)
+
+        summary = self.bridge(project, 'summary', {})
+        review = next((step for step in summary.get('steps', [])
+                       if step.get('name') == 'review'), None)
+        if (summary.get('status') not in ('running', 'succeeded')
+                or (summary.get('run') or {}).get('branch_ref') != branch
+                or (summary.get('run') or {}).get('head_commit_sha') != target
+                or run.get('head_commit_sha') != target
+                or not review or review.get('state') != 'succeeded'):
+            raise ValueError('Run must finish review at the feedback commit before revision')
+        source = next((step for step in inspected.get('steps', [])
+                       if step.get('name') == 'implement'), None)
+        source_spec = source.get('spec') if source else None
+        source_spec = json.loads(source_spec) if isinstance(source_spec, str) else source_spec
+        if not isinstance(source_spec, dict) or source_spec.get('kind') != 'agent':
+            raise ValueError('original agent step specification is unavailable')
+        spec = {**source_spec, 'id': step_id, 'kind': 'agent',
+                'needs': ['review'], 'role': source_spec['role'],
+                'scope': source_spec['scope'], 'when': None, 'attempts': 1,
+                'instructions': (FEEDBACK[project]+' The feedback targets exact commit '+target+
+                    '. Continue this existing Run branch; do not submit another Run or create a PR.'),
+                'acceptance': ['cargo test --locked passes',
+                               'revision committed on this same Run branch'],
+                'output_types': {}, 'artifacts': []}
+        _, latest_existing, latest_native, latest_notified = readback()
+        if latest_native:
+            return self.record(project, 'feedback_revision_scheduled', started,
+                {'run_id': run_id, 'branch_ref': branch, 'target_commit_sha': target,
+                 'revision_step_id': latest_native['name'], 'revision_source': 'horde_wake'})
+        if latest_notified and not latest_existing:
+            raise AwaitingProgress('notified worker is scheduling feedback revision')
+        existing = latest_existing
+        if not existing and summary.get('status') != 'succeeded':
+            raise AwaitingProgress('Run is still scheduling feedback revision')
+        if existing:
+            observed = existing.get('spec')
+            observed = json.loads(observed) if isinstance(observed, str) else observed
+            if not isinstance(observed, dict) or any(observed.get(key) != spec.get(key)
+                for key in ('id', 'kind', 'needs', 'instructions', 'scope', 'role')):
+                raise ValueError('feedback revision step ID belongs to another workflow spec')
+        else:
+            try:
+                self.bridge(project, 'add_steps', {'steps': [spec]})
+            except (ValueError, OSError, urllib.error.URLError):
+                if not readback()[1]:
+                    raise
+            if not readback()[1]:
+                raise ValueError('feedback revision was not recorded on this Run')
+        return self.record(project, 'feedback_revision_scheduled', started,
+            {'run_id': run_id, 'branch_ref': branch, 'target_commit_sha': target,
+             'revision_step_id': step_id, 'revision_source': 'explicit_step'})
 
     def wait(self, project, wait_seconds):
         started = time.monotonic()
@@ -302,6 +410,17 @@ class Acceptance:
                         raise AwaitingProgress('feedback revision has not committed yet; repeat wait on this Run')
                     time.sleep(5)
                     continue
+                if previous:
+                    baseline = self.receipt.get('feedback_baselines', {}).get(project)
+                    new_agent_steps = [step for step in summary.get('steps', [])
+                        if baseline and step.get('kind') == 'agent'
+                        and step.get('name') not in baseline['agent_steps']
+                        and step.get('state') == 'succeeded' and step.get('attempts', 0) > 0]
+                    if not new_agent_steps:
+                        if time.monotonic() >= deadline:
+                            raise AwaitingProgress('feedback has no completed agent revision step')
+                        time.sleep(5)
+                        continue
                 if not head or head == seed:
                     raise ValueError('worker finished without a changed committed branch')
                 return self.record(project, 'worker_completed', started, branch)
@@ -571,7 +690,7 @@ class Acceptance:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('seed', 'workspace', 'submit', 'agent', 'status', 'wait', 'recover', 'feedback', 'integrate', 'publish', 'checkpoint', 'preview', 'release'))
+    parser.add_argument('operation', choices=('seed', 'workspace', 'submit', 'agent', 'status', 'wait', 'recover', 'feedback', 'continue-feedback', 'integrate', 'publish', 'checkpoint', 'preview', 'release'))
     parser.add_argument('--state-dir', type=Path, required=True)
     parser.add_argument('--key', required=True)
     parser.add_argument('--project', choices=PROJECTS, required=True)
@@ -602,6 +721,8 @@ def main():
             driver.preview(args.project, args.wait_seconds)
         elif args.operation == 'feedback':
             driver.feedback(args.project, args.wait_seconds)
+        elif args.operation == 'continue-feedback':
+            driver.continue_feedback(args.project, args.wait_seconds)
         elif args.operation == 'release':
             driver.release(args.project, args.wait_seconds)
         elif args.operation == 'status':

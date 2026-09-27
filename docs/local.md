@@ -159,6 +159,33 @@ existing locations holds the operation instead of overwriting either.
 The probe checks the worker UID, user namespaces, and a real read-only Docker
 bind mount using an already-cached image. It does not build or pull.
 
+Foundry starts with one execution slot. Horde can balance over multiple granted,
+authenticated accounts of the same provider when an executor has no `account`
+pin: it chooses by active allocations relative to account concurrency, then by
+last dispatch. Account enrollment is explicit and does not happen during install.
+Once two genuinely distinct provider subscriptions are enrolled and granted to
+the Foundry system project, the activation command checks live accounts and
+applies the pool change:
+
+```sh
+python3 scripts/local_foundry_pool.py --state-dir "$HOME/.local/share/hamster-system/foundry"
+```
+
+Run it only after the reviewed recovery Deliver image has been deployed into
+Foundry and its image pin matches the running container. It requires two
+active, authenticated, unexpired account profiles with the same Codex provider,
+auth mode, and endpoint. It drains Foundry, checks for no active attempts or
+uncertain allocations, removes per-role account pins, raises both the project
+and runtime execution limits to two, restarts only Foundry Deliver from its
+existing digest with no build or pull, verifies the new state, and resumes it.
+If an application step fails, it restores the previous project configuration,
+project limit, private environment, and Compose manifest; failed rollback
+leaves Foundry drained for operator repair. Local remains at one slot. The
+installed access-token credentials expire and must be renewed from each
+account’s own login; the installer does not copy a host login or refresh it.
+Shared Cargo and BuildKit caches still need the build publisher’s per-installation
+serialization lease for incompatible writers.
+
 Each installation is a trusted development boundary. Its single Deliver
 container and Docker daemon share all its project workspaces, so they do not
 provide filesystem secrecy between project agents. HTTP and Git proxy grants
