@@ -176,8 +176,14 @@ end-to-end shards. PR191 merged normally as
 
 Andrew selected `adam.horde.sh` as the initial public Adam hostname, with origin
 `https://adam.horde.sh` and OAuth callback `https://adam.horde.sh/auth/callback`.
-The Google OAuth web client ID and secret reference still await Andrew's input.
-Do not request a secret value in chat. No public login has been
+The corrected Google web-client credentials are now stored and readback-verified
+in `projects/697923010092/secrets/adam-google-oauth-client/versions/1`. The payload
+has `client_id` and `client_secret`; never print these values or commit them.
+The DNS A record resolves to reserved global IP `34.120.5.209` (`adam-public`,
+project `horde-fleet`). Use the
+[network-only certificate bootstrap](identity-and-transport.md#prepare-dns-and-https-before-application-installation)
+to provision the edge independently of product credentials. Certificate and
+application readiness still need live checks. No public login has been
 deployed. Live browser login and an authenticated Run preview gateway remain gates.
 The browser chat integration reuses `adam-web`. Its real WASM build, 20 native
 checks, 11 mocked Chromium checks, native-host smoke, and independent review

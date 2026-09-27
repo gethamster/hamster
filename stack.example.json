@@ -17,6 +17,8 @@
     "full_conversation_host_ready": false,
     "browser_login_enabled": false,
     "host": "",
+    "static_ip_name": "",
+    "managed_certificate_name": "",
     "tls_secret": "",
     "oidc_issuer": "",
     "oidc_audience": "",

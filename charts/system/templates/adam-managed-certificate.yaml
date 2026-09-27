@@ -1,0 +1,11 @@
+{{- if and .Values.global.publicAdam.enabled .Values.global.publicAdam.managedCertificateName }}
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: {{ .Values.global.publicAdam.managedCertificateName | quote }}
+  labels:
+    {{- include "system.labels" . | nindent 4 }}
+spec:
+  domains:
+    - {{ required "public Adam requires a hostname" .Values.global.publicAdam.host | quote }}
+{{- end }}

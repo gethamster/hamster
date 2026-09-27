@@ -5,8 +5,8 @@ private HTTP for durable operations, Streamable HTTP MCP for agent tools, and
 Horde's existing mTLS worker protocol. Adam's Google login, conversation ownership,
 and browser chat are merged, and both container images are published and pinned
 from `639c781d9a82bfe26f87add12a170f044a9e6fd7`. Andrew selected `adam.horde.sh`
-as the initial public hostname. The Google OAuth web client and secret reference
-are still needed; no public login is deployed.
+as the initial public hostname. Its Google web-client credentials are stored in
+Secret Manager; no public login is deployed.
 Use [readiness](readiness.md) for
 deployment gates.
 
@@ -126,13 +126,68 @@ The flag does not attest readiness or change image pins. When enabled:
 Use `adam.horde.sh` for this installation's `public_adam.host` and
 `https://adam.horde.sh` for both Secrets' `ADAM_BROWSER_PUBLIC_ORIGIN`. Register
 `https://adam.horde.sh/auth/callback` as the Google OAuth redirect URI. The OAuth
-client ID and secret reference still await Andrew's input. This hostname choice
-does not enable ingress or establish DNS/TLS readiness. Once configured, prove
+client ID and secret are available from the pinned Secret Manager version below.
+The application environment still needs to be configured. This hostname choice
+does not establish TLS or login readiness. Once configured, prove
 anonymous denial, invited access, valid-but-uninvited denial,
 cross-project and cross-conversation denial, CSRF rejection, expiry, and logout.
 Preview authorization remains a separate gate: a Run preview must honor project
 grants while isolating preview software's cookies and redirects. Existing
 bearer/JWKS tests do not constitute a browser login canary.
+
+## Prepare DNS and HTTPS before application installation
+
+The initial hostname resolves to `34.120.5.209`. This is the reserved global
+Premium IPv4 address `adam-public` in `horde-fleet`. Configure
+`public_adam.static_ip_name` as `adam-public` so GKE uses that address. Choose
+exactly one TLS mode: an existing `tls_secret`, or a
+`managed_certificate_name`. The latter creates a Google `ManagedCertificate`
+for the configured host; it needs no certificate Secret. Both modes include
+the `kubernetes.io/ingress.class: gce` annotation required by GKE.
+
+The network-only bootstrap lets Google provision HTTPS while OAuth and product
+configuration are prepared. Save this non-secret configuration locally:
+
+```json
+{
+  "cluster": {
+    "gcp_project": "horde-fleet",
+    "name": "horde-workers",
+    "zone": "us-central1-a",
+    "namespace": "hamster-system",
+    "kube_context": "gke_horde-fleet_us-central1-a_horde-workers"
+  },
+  "public_adam": {
+    "host": "adam.horde.sh",
+    "static_ip_name": "adam-public",
+    "managed_certificate_name": "adam-public",
+    "tls_secret": ""
+  }
+}
+```
+
+Run `uv run python scripts/adam_edge.py --stack /path/to/adam-edge.json` for
+local rendering, then use the explicit `prepare` action to create the edge.
+Preparation verifies the named global address and DNS before inspecting the
+three resources. It creates only a `ManagedCertificate`, Ingress, and Service
+in `hamster-system`. The Service selects no application workload. Existing
+unowned, changed, or live resources are refused; retries leave identical
+bootstrap resources intact. A partial create can be retried after inspecting
+its result. It creates no application, credential, or readiness flag.
+
+These resources carry ownership metadata for the later `hamster-system` Helm
+installation. The full installer may replace the Service selector only after
+its OAuth, invitation, Secret, and product checks pass. Certificate status must
+be `Active` and a real HTTPS request must validate the host and chain before
+calling HTTPS ready. A missing application backend during preparation is
+expected; TLS readiness does not prove Google login or tenant isolation.
+
+The Google OAuth client credentials are stored in
+`projects/697923010092/secrets/adam-google-oauth-client/versions/1`, with payload
+keys `client_id` and `client_secret`. The upload used the corrected downloaded
+web-client configuration and verified readback without printing credentials.
+Only the Runs environment may receive the client-secret value. The live login
+canary remains required; secret storage alone does not prove the callback.
 
 ## Adam container publication, 2026-09-27 UTC
 

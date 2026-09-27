@@ -9,6 +9,7 @@ import argparse
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 from pathlib import Path
 import re
@@ -27,6 +28,7 @@ MOUNTS = {"adam": "/data", "adam-runs": "/runs", "horde": "/data", "releases": "
 IMAGE = re.compile(r"[a-z0-9][a-z0-9./_:-]*@sha256:[a-f0-9]{64}\Z")
 REVISION = re.compile(r"[a-f0-9]{40}\Z")
 DNS = re.compile(r"[a-z][a-z0-9-]{0,61}[a-z0-9]\Z")
+GCP_NAME = re.compile(r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 ENV_KEY = re.compile(r"[A-Z_][A-Z0-9_]*\Z")
 SERVICE_ACCOUNT = re.compile(r"[a-z][a-z0-9-]*@[a-z][a-z0-9-]*\.iam\.gserviceaccount\.com\Z")
 REQUIRED_SECRET_KEYS = {
@@ -103,7 +105,16 @@ def validate(stack: dict, images: dict) -> dict:
             "the full conversational Adam host is not packaged or attested yet")
     require(bool(re.fullmatch(r"[a-z0-9.-]+", public.get("host", ""))) and
             "." in public["host"], "public Adam needs a DNS hostname")
-    require(bool(DNS.fullmatch(public.get("tls_secret", ""))), "public Adam needs a TLS Secret")
+    static_ip_name = public.get("static_ip_name", "")
+    managed_certificate_name = public.get("managed_certificate_name", "")
+    for key, value in (("static_ip_name", static_ip_name),
+                       ("managed_certificate_name", managed_certificate_name)):
+        require(isinstance(value, str) and (not value or bool(GCP_NAME.fullmatch(value))),
+                f"public_adam.{key} must be empty or a valid resource name")
+    tls_secret = public.get("tls_secret", "")
+    require(isinstance(tls_secret, str) and bool(tls_secret) != bool(managed_certificate_name),
+            "public Adam needs exactly one TLS Secret or managed certificate")
+    require(not tls_secret or bool(DNS.fullmatch(tls_secret)), "public Adam needs a TLS Secret")
     require(public.get("oidc_issuer", "").startswith("https://"), "OIDC issuer must use HTTPS")
     require(bool(public.get("oidc_audience")), "OIDC audience is required")
     browser_enabled = public.get("browser_login_enabled", False)
@@ -165,7 +176,9 @@ def validate(stack: dict, images: dict) -> dict:
                          "ateNamespace": cluster["ate_namespace"],
                          "axWorkerPool": cluster["ax_worker_pool"],
                          "publicAdam": {"enabled": True, "host": public["host"],
-                                        "tlsSecret": public["tls_secret"],
+                                        "tlsSecret": tls_secret,
+                                        "staticIpName": static_ip_name,
+                                        "managedCertificateName": managed_certificate_name,
                                         "oidcIssuer": public["oidc_issuer"],
                                         "oidcAudience": public["oidc_audience"],
                                         "invitedSubjects": invited_subjects}},
@@ -349,6 +362,46 @@ def check_cluster(stack: dict) -> None:
                 "WALGIT Kubernetes ServiceAccount lacks Workload Identity binding")
 
 
+def check_public_address(stack: dict) -> None:
+    public = stack.get("public_adam", {})
+    name = public.get("static_ip_name", "")
+    require(isinstance(name, str) and (not name or bool(GCP_NAME.fullmatch(name))),
+            "public_adam.static_ip_name must be empty or a valid resource name")
+    if not name:
+        return
+    project = stack["cluster"]["gcp_project"]
+    require(isinstance(project, str) and bool(DNS.fullmatch(project)), "invalid GCP project")
+    host = public.get("host", "")
+    require(isinstance(host, str) and bool(re.fullmatch(r"[a-z0-9.-]+", host)) and "." in host,
+            "public Adam needs a DNS hostname")
+    address = json.loads(run("gcloud", "compute", "addresses", "describe", name, "--global",
+                             f"--project={project}", "--format=json", output=True))
+    require(isinstance(address, dict) and address.get("name") == name and not address.get("region")
+            and address.get("addressType") == "EXTERNAL" and address.get("ipVersion") == "IPV4"
+            and address.get("networkTier") == "PREMIUM"
+            and address.get("status") in {"RESERVED", "IN_USE"},
+            "public Adam needs the named global external Premium IPv4 address")
+    try:
+        expected = str(ipaddress.IPv4Address(address.get("address", "")))
+    except ipaddress.AddressValueError as error:
+        raise InvalidConfiguration("public Adam static address is not IPv4") from error
+    try:
+        resolved = {entry[4][0] for entry in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
+    except socket.gaierror as error:
+        raise InvalidConfiguration("public Adam DNS cannot be resolved") from error
+    require(resolved == {expected}, "public Adam DNS must resolve only to its reserved address")
+
+
+def check_public_tls(stack: dict) -> None:
+    context = stack["cluster"]["kube_context"]
+    if stack["public_adam"].get("tls_secret"):
+        run("kubectl", "--context", context, "-n", stack["cluster"]["namespace"],
+            "get", "secret", stack["public_adam"]["tls_secret"], "-o", "name", output=True)
+    else:
+        run("kubectl", "--context", context, "get", "crd",
+            "managedcertificates.networking.gke.io", "-o", "name", output=True)
+
+
 def check_secrets(stack: dict) -> None:
     namespace = stack["cluster"]["namespace"]
     context = stack["cluster"]["kube_context"]
@@ -395,8 +448,7 @@ def check_secrets(stack: dict) -> None:
                 for target_project, account in targets:
                     run("gcloud", "iam", "service-accounts", "describe", account,
                         f"--project={target_project}", "--format=value(email)", output=True)
-    run("kubectl", "--context", context, "-n", namespace,
-        "get", "secret", stack["public_adam"]["tls_secret"], "-o", "name", output=True)
+    check_public_tls(stack)
     bridge = json.loads(run("kubectl", "--context", context, "-n", namespace,
                             "get", "secret", stack["bridge"]["config_secret"],
                             "-o", "json", output=True))
@@ -839,6 +891,7 @@ def main() -> int:
             print(json.dumps(values, indent=2))
             return 0
         check_cluster(stack)
+        check_public_address(stack)
         if args.action == "status":
             status(stack, images)
             print("Control-plane workloads and private AX endpoints are ready")
