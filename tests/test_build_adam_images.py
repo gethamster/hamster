@@ -200,6 +200,19 @@ class BuilderTests(unittest.TestCase):
             revision = subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()
             with self.assertRaises(ValueError): builder.source_archive(repo,revision,Path(tmp)/'source.tar')
 
+    def test_provenance_index_can_return_selected_direct_config(self):
+        digest = 'sha256:' + 'b' * 64
+        ref = builder.REGISTRY + '/adam-runs@' + digest
+        remote = {'manifest': {'digest': digest, 'manifests': [
+            {'platform': {'os': 'linux', 'architecture': 'amd64'}},
+            {'platform': {'os': 'unknown', 'architecture': 'unknown'}}]},
+            'image': {'os': 'linux', 'architecture': 'amd64',
+                      'config': {'Labels': {'revision': 'accepted'}}}}
+        self.assertEqual(builder.select_image(remote, ref)['Config']['Labels'],
+                         {'revision': 'accepted'})
+        remote['image']['architecture'] = 'arm64'
+        with self.assertRaises(ValueError): builder.select_image(remote, ref)
+
     def test_provenance_index_preserves_top_digest_and_selects_amd64(self):
         digest = 'sha256:'+'b'*64
         ref = builder.REGISTRY+'/adam-runs@'+digest

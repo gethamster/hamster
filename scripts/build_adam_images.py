@@ -301,7 +301,10 @@ def select_image(remote, ref):
                    x.get('platform', {}).get('architecture') == 'amd64']
         if len(matches) != 1:
             raise ValueError('index must have exactly one Linux amd64 manifest')
-        configs = [x for x in images.values() if isinstance(x, dict) and
+        # Imagetools may return the selected config directly for a one-platform
+        # provenance index, or a platform-keyed config map for multiple platforms.
+        candidates = [images] if 'os' in images else images.values()
+        configs = [x for x in candidates if isinstance(x, dict) and
                    x.get('os') == 'linux' and x.get('architecture') == 'amd64']
         if len(configs) != 1:
             raise ValueError('index has an ambiguous or missing Linux amd64 config')
