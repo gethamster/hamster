@@ -5,7 +5,8 @@ Usage: adam_edge.py [render|prepare] --stack STACK.json
 Render is local and makes no writes. Prepare validates the reserved address and
 DNS through the Google Cloud CLI, inspects existing resources, and creates only
 missing network resources. It never installs applications or reads credentials.
-The Service selector stays closed until the separately gated full Helm install.
+The Service selector stays closed until a separately checked Adam-pair attachment
+or the gated full Helm install. An explicit health check uses Adam's port3000.
 """
 from __future__ import annotations
 
@@ -60,11 +61,14 @@ def render(stack: dict) -> dict:
         "kubernetes.io/ingress.class": "gce",
         "networking.gke.io/managed-certificates": public["managed_certificate_name"],
         "kubernetes.io/ingress.global-static-ip-name": public["static_ip_name"]})
+    backend = resource("BackendConfig", "adam-health", "cloud.google.com/v1", {
+        "timeoutSec": 3600, "healthCheck": {"type": "HTTP", "requestPath": "/", "port": 3000}})
     service = resource("Service", "adam", "v1", {
         "type": "ClusterIP", "selector": {"hamster.system/adam-edge-bootstrap": "closed"},
         "ports": [{"name": "http", "port": 3000, "targetPort": "http", "protocol": "TCP"}]},
-        {"cloud.google.com/neg": '{"ingress": true}'})
-    return {"apiVersion": "v1", "kind": "List", "items": [certificate, ingress, service]}
+        {"cloud.google.com/neg": '{"ingress": true}',
+         "cloud.google.com/backend-config": '{"default": "adam-health"}'})
+    return {"apiVersion": "v1", "kind": "List", "items": [certificate, ingress, backend, service]}
 
 
 def identical_bootstrap(existing: dict, desired: dict) -> bool:

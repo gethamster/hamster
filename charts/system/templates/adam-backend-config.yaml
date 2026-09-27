@@ -6,6 +6,7 @@ metadata:
   labels:
     {{- include "system.labels" . | nindent 4 }}
 spec:
+  timeoutSec: 3600
   healthCheck:
     type: HTTP
     requestPath: {{ .Values.components.adam.healthPath | quote }}

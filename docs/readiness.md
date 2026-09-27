@@ -5,18 +5,18 @@ for public use until every gate below is demonstrated on the pinned images.
 
 ## Current blockers
 
-- Adam's conversation agent and Runs API have pinned image digests and fixed
-  ports, but require a live invite-only OIDC canary. The approved Google browser
-  login also needs a hostname and OAuth web client/secret reference, new pinned
-  images, and browser session, CSRF, logout, and conversation-isolation canaries.
-  See [identity and transport](identity-and-transport.md) for the optional
-  `browser_login_enabled` contract; enabling it does not satisfy readiness.
-  Set `full_conversation_host_ready` only after an anonymous GET to
-  `/eve/v1/info` returns 401, an invited OIDC bearer gets 200, and that identity
-  can access only its granted project-scoped Runs. The installer rejects the
-  gate by default. It checks that both containers use matching OIDC, explicit
-  subject/tenant/project grants, and SQLite settings, but a readiness probe
-  alone cannot prove the invite boundary.
+- Adam 0.1.1 and its Runs sidecar are deployed at `https://adam.horde.sh`.
+  The certificate, Google web-client Secret, explicit invitation, model Secret,
+  and pinned images are configured. Private and public probes passed anonymous
+  and malformed-session denial, invalid callback/logout denial, the exact
+  Google PKCE redirect, and rejection of a real Google token for the CLI client.
+  A successful invited browser login and chat, CSRF/logout, conversation
+  isolation, and project-scope canaries remain required. The scoped
+  [Adam deployment](adam.md) does not change whole-stack readiness.
+  Set `full_conversation_host_ready` only after anonymous `/eve/v1/info` is
+  denied, an invited browser session or correctly issued OIDC bearer gets 200,
+  and that identity can access only its granted project-scoped Runs. The
+  installer rejects the gate by default; pod readiness does not prove it.
 - The example lock now pins the private ClickHouse image as well as the
   published products, WALGIT, bridge, and AX images. Install ClickHouse and
   prove a Signals write/read canary before relying on observation ingestion.
@@ -56,8 +56,8 @@ for public use until every gate below is demonstrated on the pinned images.
   without recording them; Signals never receives this token.
 - The connected AX worker must pass the remaining [AX gates](ax.md),
   including shared grants, budgets, disk pressure, and worker-loss reconciliation.
-  GCP deploy credentials, public DNS/TLS, and
-  tenant-owned Cloud Run targets must be supplied by their owners. The
+  Public Adam DNS/TLS and GCP deployment access are configured.
+  Tenant-owned Cloud Run targets still need their owners' identifiers and grants. The
   [Releases target setup](releases.md) requires target-scoped build/deploy IAM
   and a live digest/health canary; preflight checks account existence and the
   Releases GKE Workload Identity binding, not effective cross-project rights.

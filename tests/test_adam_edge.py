@@ -32,14 +32,14 @@ def stack():
 class BootstrapTests(unittest.TestCase):
     def test_render_is_exact_network_only_and_closed(self):
         resources = edge.render(stack())["items"]
-        self.assertEqual([r["kind"] for r in resources], ["ManagedCertificate", "Ingress", "Service"])
+        self.assertEqual([r["kind"] for r in resources], ["ManagedCertificate", "Ingress", "BackendConfig", "Service"])
         for resource in resources:
             metadata = resource["metadata"]
             self.assertEqual(metadata["namespace"], "hamster-system")
             self.assertEqual(metadata["labels"]["app.kubernetes.io/managed-by"], "Helm")
             self.assertEqual(metadata["annotations"]["meta.helm.sh/release-name"], "hamster-system")
             self.assertEqual(metadata["annotations"]["meta.helm.sh/release-namespace"], "hamster-system")
-        certificate, ingress, service = resources
+        certificate, ingress, backend, service = resources
         self.assertEqual(certificate["spec"], {"domains": ["adam.example.test"]})
         self.assertEqual(ingress["metadata"]["name"], "adam")
         self.assertEqual(ingress["metadata"]["annotations"]["kubernetes.io/ingress.class"], "gce")
@@ -48,6 +48,8 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(service["spec"]["type"], "ClusterIP")
         self.assertEqual(service["spec"]["ports"], [{"name": "http", "port": 3000, "targetPort": "http", "protocol": "TCP"}])
         self.assertEqual(service["metadata"]["annotations"]["cloud.google.com/neg"], '{"ingress": true}')
+        self.assertEqual(service["metadata"]["annotations"]["cloud.google.com/backend-config"], '{"default": "adam-health"}')
+        self.assertEqual(backend["spec"], {"timeoutSec": 3600, "healthCheck": {"type": "HTTP", "requestPath": "/", "port": 3000}})
 
     def test_rejects_wrong_context_namespace_names_and_certificate_mode(self):
         for section, key, value in [("cluster", "kube_context", "default"), ("cluster", "namespace", "other"),
@@ -64,9 +66,9 @@ class BootstrapTests(unittest.TestCase):
             events.append((args, kwargs))
             return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
         with patch.object(edge.system, "check_public_address", side_effect=lambda _: events.append("address"), create=True), patch.object(edge.subprocess, "run", side_effect=command):
-            self.assertEqual(edge.prepare(stack()), 3)
+            self.assertEqual(edge.prepare(stack()), 4)
         self.assertEqual(events[0], "address")
-        self.assertEqual(len(events), 5)
+        self.assertEqual(len(events), 6)
         for args, _ in events[1:]:
             self.assertEqual(args[:5], ["kubectl", "--context", stack()["cluster"]["kube_context"], "-n", "hamster-system"])
         args, kwargs = events[-1]
@@ -80,15 +82,15 @@ class BootstrapTests(unittest.TestCase):
         responses = [subprocess.CompletedProcess([], 0, json.dumps(r), "") for r in resources]
         with patch.object(edge.system, "check_public_address", create=True), patch.object(edge.subprocess, "run", side_effect=responses) as run:
             self.assertEqual(edge.prepare(stack()), 0)
-        self.assertEqual(run.call_count, 3)
+        self.assertEqual(run.call_count, 4)
 
     def test_preexisting_unowned_changed_and_live_service_are_never_written(self):
         for kind in ("unowned", "host", "live-service", "affinity"):
             resources = copy.deepcopy(edge.render(stack())["items"])
             if kind == "unowned": resources[0]["metadata"]["annotations"].pop("meta.helm.sh/release-name")
             elif kind == "host": resources[1]["spec"]["rules"][0]["host"] = "other.example.test"
-            elif kind == "affinity": resources[2]["spec"]["sessionAffinity"] = "ClientIP"
-            else: resources[2]["spec"]["selector"] = {"app.kubernetes.io/name": "adam"}
+            elif kind == "affinity": resources[-1]["spec"]["sessionAffinity"] = "ClientIP"
+            else: resources[-1]["spec"]["selector"] = {"app.kubernetes.io/name": "adam"}
             responses = [subprocess.CompletedProcess([], 0, json.dumps(r), "") for r in resources]
             with self.subTest(kind=kind), patch.object(edge.system, "check_public_address", create=True), patch.object(edge.subprocess, "run", side_effect=responses) as run:
                 with self.assertRaises(edge.system.InvalidConfiguration): edge.prepare(stack())
@@ -109,7 +111,8 @@ class BootstrapTests(unittest.TestCase):
         resources = edge.render(stack())["items"]
         reads = [subprocess.CompletedProcess([], 0, json.dumps(resources[0]), ""),
                  subprocess.CompletedProcess([], 0, "", ""),
-                 subprocess.CompletedProcess([], 0, json.dumps(resources[2]), "")]
+                 subprocess.CompletedProcess([], 0, json.dumps(resources[2]), ""),
+                 subprocess.CompletedProcess([], 0, json.dumps(resources[3]), "")]
         with patch.object(edge.system, "check_public_address"), patch.object(edge.subprocess, "run", side_effect=[*reads, subprocess.CompletedProcess([], 0, "", "")]) as run:
             self.assertEqual(edge.prepare(stack()), 1)
         created = json.loads(run.call_args.kwargs["input"])
@@ -121,7 +124,7 @@ class BootstrapTests(unittest.TestCase):
         for section in ("cluster", "public_adam"):
             invalid = stack(); invalid[section] = []
             with self.assertRaises(edge.system.InvalidConfiguration): edge.render(invalid)
-        desired = edge.render(stack())["items"][2]
+        desired = edge.render(stack())["items"][-1]
         for key, value in (("metadata", None), ("spec", None), ("kind", "Secret")):
             existing = copy.deepcopy(desired); existing[key] = value
             self.assertFalse(edge.identical_bootstrap(existing, desired))
@@ -163,6 +166,16 @@ class CertificateChartTests(unittest.TestCase):
         self.assertEqual(ingress["metadata"]["annotations"]["kubernetes.io/ingress.class"], "gce")
         self.assertEqual(ingress["metadata"]["annotations"]["networking.gke.io/managed-certificates"], "adam-public")
         self.assertEqual(ingress["metadata"]["annotations"]["kubernetes.io/ingress.global-static-ip-name"], "adam-public")
+
+    def test_public_backend_health_port_and_chat_timeout(self):
+        result = subprocess.run(["helm", "template", "hamster-system", str(ROOT / "charts/system"),
+            "--set", "global.publicAdam.enabled=true", "--set", "global.publicAdam.host=adam.example.test",
+            "--set", "global.publicAdam.managedCertificateName=adam-public",
+            "--set", "components.adam.port=3000", "--set", "components.adam.healthPath=/"],
+            capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        backend = next(d for d in yaml.safe_load_all(result.stdout) if d and d["kind"] == "BackendConfig")
+        self.assertEqual(backend["spec"], {"timeoutSec": 3600, "healthCheck": {"type": "HTTP", "requestPath": "/", "port": 3000}})
 
     def test_tls_secret_and_disabled_gate(self):
         docs = self.render({"enabled": True, "host": "adam.example.test", "tlsSecret": "adam-tls"})

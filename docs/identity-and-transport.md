@@ -169,15 +169,17 @@ configuration are prepared. Save this non-secret configuration locally:
 Run `uv run python scripts/adam_edge.py --stack /path/to/adam-edge.json` for
 local rendering, then use the explicit `prepare` action to create the edge.
 Preparation verifies the named global address and DNS before inspecting the
-three resources. It creates only a `ManagedCertificate`, Ingress, and Service
+four resources. It creates only a `ManagedCertificate`, Ingress,
+`BackendConfig`, and Service
 in `hamster-system`. The Service selects no application workload. Existing
 unowned, changed, or live resources are refused; retries leave identical
 bootstrap resources intact. A partial create can be retried after inspecting
 its result. It creates no application, credential, or readiness flag.
 
 These resources carry ownership metadata for the later `hamster-system` Helm
-installation. The full installer may replace the Service selector only after
-its OAuth, invitation, Secret, and product checks pass. Certificate status must
+installation. The scoped [Adam deployment](adam.md) may attach the private pair
+after its identity and authentication checks; the full installer also requires
+its OAuth, invitation, Secret, and product checks. Certificate status must
 be `Active` and a real HTTPS request must validate the host and chain before
 calling HTTPS ready. A missing application backend during preparation is
 expected; TLS readiness does not prove Google login or tenant isolation.
