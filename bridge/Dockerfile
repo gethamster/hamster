@@ -2,7 +2,7 @@ ARG HORDE_IMAGE
 FROM ${HORDE_IMAGE} AS horde
 FROM golang:1.23-bookworm AS build
 WORKDIR /src
-COPY bridge/go.mod bridge/main.go ./
+COPY bridge/go.mod bridge/*.go ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/horde-bridge .
 FROM debian:bookworm-slim
 RUN useradd --create-home --uid 10001 horde && mkdir /data && chown horde:horde /data

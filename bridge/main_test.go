@@ -61,6 +61,20 @@ func TestRunMainHeadUsesProjectBoundOperation(t *testing.T) {
 	}
 }
 
+func TestIntegrateMainRequiresProjectGrant(t *testing.T) {
+	b, called := testBridge(t)
+	path := "/v1/projects/team-a/operations/run_integrate_main"
+	w := request(b, path, token, `{"task":"run-1","expected_head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expected_main_head":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}`)
+	if w.Code != http.StatusOK || len(*called) != 8 || (*called)[4] != "team-a" || (*called)[6] != "run_integrate_main" {
+		t.Fatalf("integration was not project bound: status=%d command=%q", w.Code, *called)
+	}
+	*called = nil
+	w = request(b, path, token, `{"project":"team-b","task":"run-1"}`)
+	if w.Code != http.StatusForbidden || len(*called) != 0 {
+		t.Fatal("cross-project integration reached the controller")
+	}
+}
+
 func TestRunEventsUsesProjectBoundOperation(t *testing.T) {
 	b, called := testBridge(t)
 	w := request(b, "/v1/projects/team-a/operations/run_events", token, `{"task":"run-1","after":0}`)
