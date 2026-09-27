@@ -93,14 +93,14 @@ collection remain gates. See [observability](observability.md) and the latest
 
 ## Next integration gates
 
-The target installation uses PostgreSQL for durable module state and retains
-SQLite only where local Run/AX execution benefits from it. This backend change
-is not deployed. The current products and installer still use SQLite paths.
-Follow the [storage direction](identity-and-transport.md#storage-direction):
-service-owned PostgreSQL implementations and real transaction/idempotency
-tests precede a published-image configuration change. Discovery workflow and
-Runs databases must remain separate, even on one server. Retained filesystem
-repositories and caches remain necessary after a metadata migration.
+Choose module storage using the
+[reasoned storage direction](identity-and-transport.md#storage-direction).
+There is no blanket SQLite migration requirement. The current products and
+installer still use SQLite paths; Discovery also has an existing PostgreSQL
+workflow backend to evaluate. Any chosen port needs service-owned changes and
+real transaction/idempotency tests before configuration changes. Discovery
+workflow and Runs databases must remain separate on a shared PostgreSQL server.
+Filesystem repositories and caches remain necessary after a metadata migration.
 
 Use the agreed Discovery, Delivery, Releases, and Signals boundaries in
 [identity and transport](identity-and-transport.md). Align their HTTP contracts

@@ -854,3 +854,25 @@ owned Job/pod cleanup before updating pins. These are publication stages;
 the live Discovery 0.1.4 deployment, current downstream capability gate, and
 whole-system readiness remain unchanged. Deployment must consume existing
 artifacts and must not build.
+
+### Storage choices require a reason
+
+Andrew clarified that natural SQLite use is acceptable. The goal is fewer
+moving parts, with a reason for each datastore choice. This supersedes the
+blanket PostgreSQL direction in PR 40 and the earlier migration checkpoint.
+No backend port, database import, live credential change, or datastore rollout
+has started. Read-only migration assessments remain useful if a port is chosen.
+
+SQLite is embedded in the service, so moving it to an already-required
+PostgreSQL server can reduce database-specific volumes but adds configuration,
+credentials, network dependence, and concurrency work. Preserve natural
+SQLite in the single-controller Delivery and small Releases/Signals stores
+initially. Evaluate Discovery's existing PostgreSQL workflow backend first,
+without assuming Runs/browser stores must follow. Run retains supported
+AX/Substrate dependencies and useful local state. Sharing infrastructure still
+requires separate owned databases/credentials and HTTP module boundaries.
+
+Record the operating benefit and remaining responsibilities before selecting
+each migration. No HA or recovery requirement should be invented to justify
+it. The [storage direction](identity-and-transport.md#storage-direction) now
+records these starting decisions and the conditions for reconsidering them.

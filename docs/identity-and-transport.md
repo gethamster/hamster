@@ -85,12 +85,33 @@ TLS or a colocated authenticated adapter for the selected endpoint before granti
 
 ## Storage direction
 
-PostgreSQL is the target for durable Discovery, Delivery, Releases, and Signals
-state. The system installation may run one PostgreSQL server with separate
-databases and logins for each module. Discovery's conversation/workflow store
-and Runs store need separate databases because their table names overlap.
-Each module owns its migrations, transaction boundaries, and event cursors.
-Other modules access that state through the owning HTTP API.
+Choose each module's backend to reduce operating complexity. Andrew accepts
+natural SQLite use and requires a reason for changing it. SQLite runs inside
+the application and does not add a database server. Moving its state to
+PostgreSQL can remove database-specific volumes, but adds connection settings,
+credentials, and a network dependency; repositories and caches still need disk.
+One server does not automatically mean fewer operating responsibilities.
+
+The installation may share PostgreSQL servers, with separate databases and
+logins for each consumer. Each module owns its migrations, transaction
+boundaries, and event cursors. Other modules access state through the owning
+HTTP API. Discovery's conversation/workflow store and Runs store need separate
+databases if moved to PostgreSQL because their table names overlap.
+
+Use the following starting decisions until a concrete requirement changes them:
+
+| Store | Initial direction and reason |
+| --- | --- |
+| Discovery conversation/workflow | Evaluate the existing PostgreSQL backend on the already-required server; this needs configuration and validation rather than a new backend implementation. Keep the working SQLite deployment until the state transition is deliberate. |
+| Discovery Runs and browser sessions | Keep the current embedded SQLite initially. A PostgreSQL port needs a demonstrated reduction in storage operations or a requirement for concurrent service instances. |
+| Delivery coordination | Keep SQLite for the current single-controller design. Its claims, scheduling, and reservations depend on transaction behavior; fleet workers alone do not require a shared controller database. Revisit when controller or storage requirements justify the work. |
+| Releases and Signals control state | Keep their small embedded stores initially. Share PostgreSQL only if it simplifies installation/storage management enough to justify the backend and concurrency changes. Signals observation volume is handled separately by ClickHouse. |
+| Run execution | Preserve the upstream AX/Substrate storage choices and local SQLite where useful. Share their existing PostgreSQL/Redis infrastructure only through supported configuration and isolated credentials. |
+
+These decisions supersede the earlier blanket PostgreSQL migration direction.
+Before choosing a port, record the specific benefit, its implementation cost,
+and the remaining server/volume/credential responsibilities. Multiple tenants
+or fleet workers alone do not establish a need for multiple database writers.
 
 Run uses AX and Agent Substrate for execution. Their PostgreSQL and Redis may
 use the same installation-wide servers with dedicated credentials and logical
@@ -101,12 +122,11 @@ Delivery state. Existing filesystem workspaces and artifact caches remain
 filesystem data after a metadata migration.
 
 Signals continues to put observations in ClickHouse. Its findings, action
-intents, and dispatch history target PostgreSQL. ClickStack retains its MongoDB
+intents, and dispatch history remain in its owned control store. ClickStack retains its MongoDB
 dependency with its own database and user. Redis consumers need dedicated
 key prefixes and restricted users, with a command allowlist verified against
 each client's behavior. Sharing a server does not grant cross-module access.
 
-This is an approved migration direction, not the current deployed backend.
 Discovery's Runs/browser-session stores, Delivery, Releases, and Signals still
 use SQLite. Discovery's workflow engine already has a PostgreSQL backend;
 the deployed conversation remains on SQLite until its image/configuration
@@ -114,7 +134,7 @@ path is validated. The current installer still requires retained SQLite paths.
 Do not substitute a database URL into a file-path setting or remove the current
 volumes before the matching backend is implemented and verified.
 
-Deliver PostgreSQL support in service-owned changes. Verify independent
+If a PostgreSQL port is chosen, deliver it in service-owned changes. Verify independent
 credentials and migrations, transaction conflicts, concurrent idempotency-key
 replay, durable event cursors, and restart behavior against a real PostgreSQL
 instance. Delivery additionally needs claim/reservation and branch ownership
