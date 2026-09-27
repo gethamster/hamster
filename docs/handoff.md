@@ -539,3 +539,84 @@ The next integration adds user-authorized submission with server-side repository
 selection and idempotency, rather than sharing Signals credentials. The scoped
 pair helper currently rejects downstream settings and also needs a reviewed
 extension. Preserve the running conversation deployment during this work.
+
+
+## Running end-to-end plan (2026-09-27)
+
+This section is the continuation record for the current implementation. Update
+it at each reviewed commit, merge, publication, and live acceptance result.
+Andrew requested concurrent work and expects to switch Codex accounts soon.
+Account changes do not change GCP or GitHub credentials. Do not restart builds
+or publish versions until their recorded remote state has been reconciled.
+
+### Current milestone
+
+Connect an invited Discovery conversation to one authorized Delivery Run, then
+verify branch iteration, preview, accepted-digest promotion, and a Signals
+finding linked back to its Thread. Deployment consumes an existing artifact;
+it must not trigger a build. GCP only; no AWS, HA, or recovery work.
+
+### Parallel implementation tracks
+
+| Track | Owner task | Isolated checkout and branch | Acceptance and status |
+| --- | --- | --- | --- |
+| Discovery submission | `discovery_run_submission` | `/Users/andrew/code/adam-run-submission`, `codex/user-run-submission` | In progress from Adam `9ac1de8e26e7382b63f0b612677e109f3a3df5b0`. Add contributor/operator submission, approved server-side repository, Thread/Brief identity, durable retry and conflict tests, and chat tool. No live grant or rollout yet. |
+| Delivery HTTP contract | `delivery_http_contract` | `/Users/andrew/code/system-delivery-http`, `codex/delivery-http-contract` | In progress from System `cee5faaf1a92411f03e8ae37ca8c72fdf7450fc4`. Add structured bridge errors and bounded request/trace identity; preserve success payloads and project binding. Mutations with unknown outcomes require reconciliation. No live rollout yet. |
+| Signals producers | `signals_system_scope` | `/Users/andrew/code/signals-system-scope`, `codex/system-observation-grants` | In progress from Signals `8c79706c7d882a033bda7a8a45984c18ce8d8324`. Add project-scoped observation-write grants and prove denial, retry, and ClickHouse outage behavior. No live producer credential or deployment yet. |
+| Composition and handoff | Root | `/Users/andrew/code/system-adam-session-401`, `codex/end-to-end-running-plan` | Own the running plan, helper integration, pinned image receipts, live installation, and final acceptance. Coordinate exact configuration and contracts before changing the existing Discovery pod. |
+
+Workers own their listed repositories/files and must preserve others' changes.
+Their first stopping point is a tested commit and attached PR for coordinated
+review; root continues normal merge, established publication, and verification.
+Do not treat a worker's final report as a deployment receipt. New agent task
+names may be unavailable after switching accounts; use the checkout, Git branch,
+PR, and test record as the durable continuation handles.
+
+### Ordered remaining gates
+
+1. Review the three changes together. Verify permission boundaries, durable
+   idempotency, structured errors, unknown-outcome handling, and no credentials
+   in model-visible arguments or logs. Run required repository checks and merge
+   only tested heads under normal protections.
+2. Publish new product versions from accepted commits through their established
+   release paths. Build and validate images on the existing native infrastructure,
+   pin their exact source/digests, and verify reuse without starting a build.
+   The local machine has about 15 GiB free; avoid local image pulls or full
+   workspace builds. Preserve existing remote build caches and publisher locks.
+3. Extend scoped Discovery installation to support validated downstream
+   configuration, approved project repositories, and independent grants. Align
+   deployed module HTTPS, scoped service identities, request correlation, and
+   structured errors. Keep Google browser identity distinct from service tokens.
+4. Register an isolated source repository with Delivery, provision explicit
+   Discovery-to-Delivery grants, and verify an invited user's Run submission,
+   project/repository denial, identical retry after lost response, changed-body
+   conflict, and the exact authoritative branch/head. Keep historical chats.
+5. Deploy permanent Signals with dedicated operator system scope, separate
+   producer grants, and ClickHouse configuration. Prove system observation
+   ingestion and operator query, tenant denial, bounded failure when Signals or
+   ClickHouse is unavailable, and local health/log access during an outage.
+   ClickStack agent access still needs server-side restrictions and HTTPS.
+6. Complete WALGIT identity/ref protection and external Git source acceptance.
+   Validate direct authorized fast-forwards, conflict and force-push denial,
+   stale feedback, repeated checkpoints, and preservation after preview failure.
+7. Wire verified checkpoint artifacts to stable project-authorized previews.
+   Deploy Releases with target-scoped IAM. Promote the reviewed digest only;
+   hold on changed Run or main heads, reconcile lost responses, check health,
+   and close the Run only after verified release.
+8. Complete shared subscription grants/budgets/reservations, worker loss,
+   uncertain outcomes, and critical disk-pressure suspension. Warning-pressure
+   admission, 30 GiB cache cleanup, and resumption already have live receipts;
+   they do not satisfy the remaining fleet gates.
+9. Prove a Signals finding linked to the same Thread can create authorized
+   routine maintenance work, with policy denial for unsupported work and no
+   release authority granted by telemetry. Record full-path receipts for both
+   WALGIT and external Git before marking whole-system readiness.
+
+### Last live check
+
+On 2026-09-27, CLI credentials were active for `andrew@tryhamster.com` in the
+explicit `horde-fleet` project. In
+`gke_horde-fleet_us-central1-a_horde-workers`, `hamster-system/adam` and
+`hamster-system/horde` each had one ready replica out of one desired. These
+read-only checks prove current workload readiness, not the new integration.
+Discovery 0.1.4 and its prior browser receipts remain the deployed baseline.
