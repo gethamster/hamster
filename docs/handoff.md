@@ -876,3 +876,38 @@ Record the operating benefit and remaining responsibilities before selecting
 each migration. No HA or recovery requirement should be invented to justify
 it. The [storage direction](identity-and-transport.md#storage-direction) now
 records these starting decisions and the conditions for reconsidering them.
+
+### Discovery native images verified
+
+The 0.1.5 native image publication completed with a 310-second compile/export
+and 412.49-second total Job time. Metadata-only reuse verified accepted source
+`6137dabfa7b8807ee3c0c095353704c2dc75b8b7`, exact digest, Linux amd64 platform,
+and source labels for both images. Agent digest is
+`sha256:c35658231ba79950b776002de0f5b1007e51062e4464f249a5334935673026b6`;
+Runs digest is
+`sha256:acc64321e07459045d36485b2b4a464f466c2eaf176bb613b7eaedce0e4a1f23`.
+The owned publisher Job, pods, and lock are absent; cache PVC remains.
+
+An isolated paired runtime canary used temporary emptyDir data directories and
+the existing approved environment Secret references. Both containers became
+ready, linked agent info reported 0.1.5 and the submission tool, agent page and
+Runs health passed, and anonymous info, valid submission, and internal submission
+requests were denied. Submission denial matched the structured error contract.
+The pod was excluded from the public Service selector. The temporary pod was
+removed and original Discovery pod UID/readiness preserved. No model request,
+authorized submission, or live Delivery write ran in this canary.
+
+Two earlier harness attempts failed: the agent entry point has `adam-info`
+rather than `--version`, and an empty submission body triggers validation before
+authorization. Both temporary pods were reconciled as absent before the final
+canary. The final check uses linked version/tool information and a well-formed
+unauthenticated payload. Receipts and script are in the private
+`adam-0.1.5-native-h45g_orj` directory above; no runtime secret values were read
+or copied. The example lock consumes the verified existing image digests.
+
+The live Discovery remains 0.1.4. Keep the submission capability allowlist empty
+until private bridge HTTPS and client trust are implemented and validated.
+The four-platform CLI workflow `36340237519` is still running at this checkpoint;
+native images and a CLI tag are not proof of published CLI release assets.
+Storage choices remain the reasoned per-module decisions above, with no
+PostgreSQL implementation or data transition started.
