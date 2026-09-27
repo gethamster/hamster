@@ -318,13 +318,14 @@ not be copied into Git. Follow [the deployment instructions](adam.md) to resume.
 
 ## Browser verification and the chat repair
 
-The public installation currently runs Adam 0.1.2 from
-`2c8002d7286de7efd14abb977799d27c5314d3e3`. Its images were published by
-GCP build `948d5182-46f4-44e4-a060-b6e8302250b0`; source labels, image smoke
-tests, StatefulSet/pod identity, retained PVCs, and private/public HTTP probes
-passed. The two Adam pins in `images.lock.example.json` match those live
-digests. A transient rollout 502 cleared when the public backend became
-healthy. The safe deployment receipt is `deployment-0.1.2-receipt.json`
+The public installation currently runs Adam 0.1.3 from
+`c4fe4c9102b0a7b07612aacf822534e9a5f90683`. GCP build
+`db56b9f7-030a-4a1f-bbc5-42c5929a7afb` succeeded; source labels, image smoke
+tests, StatefulSet/pod identity, retained PVCs, and public HTTP probes passed.
+The two Adam pins in `images.lock.example.json` match those live digests.
+StatefulSet revision `adam-8ff89fc5` has two ready containers with no restarts.
+An initial rollout timeout cleared after the retained RWO disks attached to
+its new node. The safe deployment receipt is `deployment-0.1.3-receipt.json`
 in the private deployment directory listed above.
 
 Actual invited-user Safari testing exposed defects that HTTP probes missed:
@@ -359,18 +360,25 @@ all nine checks passed in run `36303247817`. Accepted source
 gate passed for 0.1.3. [The CLI release](https://github.com/gethamster/adam/releases/tag/v0.1.3)
 published successfully in run `36308169147`. All four platform archives,
 their individual checksums, and aggregate `SHA256SUMS` were verified; the
-native Darwin ARM CLI reports `0.1.3`. GCP images have not been built for
-that commit.
+native Darwin ARM CLI reports `0.1.3`. Both GCP images were subsequently
+published and deployed from that same accepted source.
 
-Google Cloud CLI credentials expired during the CI wait. Andrew was asked
-to run `gcloud auth login`; do not launch that authentication flow or use
-Cloud Console. GitHub publication can continue independently, but the image
-build and rollout require restored CLI access. Next: build both images
-from the exact accepted source, verify their
-labels/digests, update only the two Adam pins, roll out only their image fields,
-and verify pod identity. Then follow the real conversation checklist in
-[adam.md](adam.md): a new reply, follow-up history, reload, sign-out, signed-out
-reload, and normal sign-in. Preserve the earlier failed conversations.
+Andrew restored Google Cloud CLI authentication. Never launch authentication
+or use Cloud Console. The 0.1.3 browser canary no longer reports the provider
+request errors, but the assistant bubble remains empty. A separate bounded
+CLI invocation inside the deployed Adam container, with a fresh temporary
+database, received the exact controlled response `ADAM_STREAM_OK` in its
+`message.completed` event. This proves the deployed backend/model path;
+it does not prove browser rendering.
+
+The browser keyed list creates a message row at `step.started` and captures
+plain message data. Later chunks with the same message ID do not refresh that
+row. A 0.1.4 repair is in progress with a regression that waits for the empty
+row before sending separate delayed text chunks. Keep message and input-form
+identity stable while making their content reactive. After testing, normal
+merge, and publication, deploy the reviewed digests and follow the complete
+conversation checklist in [adam.md](adam.md). Preserve earlier failed
+conversations and their history.
 
 `full_conversation_host_ready` remains false. Chat replies, isolation and
 project scopes, and the complete Horde/preview/Releases path are not yet
@@ -380,8 +388,47 @@ receipt directory contain secrets and must never be copied into Git.
 The 0.1.3 publication receipt and staged build inputs are in
 `/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-013-release-idoteg31/`:
 `receipt.json`, `source/`, and `cloudbuild.json`. The source is an exact Git
-archive of the accepted commit. After reauthentication, submit that source
-with that config, project `horde-fleet`, region `us-central1`, and
-`_SOURCE_REV=c4fe4c9102b0a7b07612aacf822534e9a5f90683`. Do not rebuild a
-later main commit and label it as this release. Check the receipt before
-retrying any uncertain submission or publication.
+archive of the accepted commit. Build
+`db56b9f7-030a-4a1f-bbc5-42c5929a7afb` has already completed. Do not resubmit it or overwrite the published version. Check the receipt before
+retrying any uncertain submission or publication. Use a new version and its
+exact accepted source for the browser repair.
+
+
+## Native artifact builds and promotion
+
+Deployment must consume an existing image digest. The installer already does
+so; it never invokes an image build. Adam CI currently produces test binaries
+and sandbox infrastructure, rather than deployable Adam and Runs images.
+Artifact production and validation therefore remain an explicit earlier
+stage. Preview, deployment, and release must reuse those outputs without
+compiling or creating another image.
+
+[Adam PR 201](https://github.com/gethamster/adam/pull/201) contains the reactive
+chat repair, 0.1.4 version inputs, and Dockerfiles that reuse tooling and one
+native compilation for both runtime images. The exact head is
+`550a2523fbca07a1509ddb8a22ba05ce1aa15895`. All 15 production-WASM browser tests,
+13 native web tests, native/WASM scoped clippy, formatting, independent review,
+and the 65-crate version gate passed. Full CI run `36331945380` must pass all
+nine checks before normal merge. No automatic merge is enabled while checks
+are pending.
+
+The optional [native builder](releases.md#manual-native-adam-image-builds) runs
+on the existing private `horde-build` cluster. It has a separate
+`adam-publisher/adam-image-builder` identity with only a repository-scoped GAR
+writer grant; ARC identities are unchanged. A disposable 200 GiB PVC preserves
+Docker/BuildKit and Cargo caches, with pruning to 120 GB and a 40 GiB admission
+reserve. Job submission, diagnostics, and stop uncertainty have private
+receipts; uncertain stops retain the publisher lock. Artifact reuse checks
+read manifest/config metadata without starting a Job or downloading layers.
+
+The first cache-only Job, `adam-image-build-e75b82825cb1`, caught a compiler
+mismatch: the image installed the WASM target for Rust 1.98.1, then the
+repository selected stable after copying source. It published no image.
+The Dockerfiles now pin the observed Rust image digest and compiler selection.
+Revised-source Job `adam-image-build-c4494edf264b` uses the current reviewed
+PR head. It publishes no image and makes no provider requests.
+Its private receipts are under
+`/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-native-acceptance-jrz7tfvl/`.
+Cold/warm timing, actual Buildx compatibility, and runtime image checks are
+still pending. Do not claim a build speedup or a working deployed browser chat
+until those checks are observed.
