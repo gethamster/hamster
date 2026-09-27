@@ -108,6 +108,10 @@ work request was exercised. ClickStack worker access retains its separate gates.
 
 ## Go MCP client probe, 2026-09-27 UTC
 
+The opt-in [operator SDK canary](../scripts/clickstack-sdk-canary/README.md)
+reproduces the bounded read with an operator-supplied private key file; its
+mocked tests are separate evidence from the live receipt below.
+
 The official [Go MCP SDK v1.3.1](https://github.com/modelcontextprotocol/go-sdk/tree/v1.3.1)
 connected to the existing private operator canary at `/api/mcp`. ClickStack
 reported `2.39.1-beta` and negotiated protocol `2025-06-18`. Tool discovery
