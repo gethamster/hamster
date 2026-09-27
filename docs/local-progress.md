@@ -177,8 +177,15 @@ pool activation nor `runtime resume` changes the saved task snapshot. A
 project-authorized, quiescent, compare-and-swap same-Run rebind is needed in a
 separate change. Do not edit Horde's database or start a replacement Run.
 
-Immediate next actions: enroll the distinct Local account now being signed in,
-ship a scoped same-Run account-unpin operation, then let Hello review finish,
+The operator signed into a third, distinct Codex account in the isolated Local
+profile. Its managed account is `5f0a0238-9bdb-471c-a890-1c53ebe73c0c`,
+owned by Hello and explicitly granted only to Calculator and Notes as well.
+The credential is stored only in Horde's private account store; the staging
+file was deleted. This account has not yet dispatched a worker. The existing
+Hello Run is still pinned to the older account.
+
+Immediate next actions: ship a scoped same-Run account-unpin operation, then
+let Hello review finish,
 complete its validation, checkpoint and preview; use the
 targeted Adam Runs feedback routing for a
 same-Run revision; complete PR98 current-head checks and publish its release;
