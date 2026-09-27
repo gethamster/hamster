@@ -1,6 +1,6 @@
 # System
 
-This repository installs Discovery, Delivery, Run, Releases, and Signals as one
+This repository installs Discovery, Delivery, Sandboxes, Releases, and Signals as one
 versioned stack. Discovery is implemented in the Adam repository; Delivery is
 implemented in the Horde repository. Each product remains independently built
 and operated in its own repository. `system` owns deployment composition, pinned image references,
@@ -28,7 +28,7 @@ is recorded in [identity and transport](docs/identity-and-transport.md).
 | --- | --- | --- |
 | Discovery | Conversations, Threads, Briefs, Goals, and feedback throughout a Run | `adam` |
 | Delivery | Branch-based Runs, scheduling, coordination, and shared subscription capacity | `horde` |
-| Run | Isolated agent execution, Docker, workspaces, and sandbox lifecycle | AX and Agent Substrate |
+| Sandboxes | Isolated agent execution, Docker, workspaces, and sandbox lifecycle | AX and Agent Substrate |
 | Releases | Accepted checkpoint verification and promotion of an existing immutable artifact | `releases` |
 | Signals | Telemetry, incidents, bugs, and maintenance findings that inform further work | `signals` |
 
@@ -42,11 +42,22 @@ work and release.
 These module names describe responsibilities. Existing repository names, API
 paths, environment variables, Kubernetes resources, image references, and the
 `adam.horde.sh` hostname retain their current identifiers. The `system`
-repository composes the five modules; WALGIT and ClickStack support them.
-The Run module executes sandboxes; a branch-based Run is a durable unit of
-work that may use several sandboxes. Choose storage per module to reduce
+repository composes these runtime groups. Foundations groups the backing
+datastores and source/object-storage services, including WALGIT; it is a
+deployment category, not another monolithic service or repository. ClickStack
+provides the observability UI alongside Signals.
+
+Sandboxes names the AX/Substrate execution layer. Reserve Run for the work
+being coordinated, rather than an in-cluster runtime name. A branch-based Run
+may use several sandboxes. This naming change does not relocate existing
+Discovery Runs or Delivery metadata. Choose storage per module to reduce
 operating complexity; natural SQLite use does not require a rewrite. See the
 [storage direction](docs/identity-and-transport.md#storage-direction).
+
+Releases is an independent Rust HTTP service and CLI in its own repository.
+It owns preview/release records and the authority to verify and promote an
+accepted checkpoint. Its image is pinned, but a permanent deployment and live
+promotion acceptance remain unfinished.
 
 ## Install on GCP
 

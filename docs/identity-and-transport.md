@@ -106,14 +106,14 @@ Use the following starting decisions until a concrete requirement changes them:
 | Discovery Runs and browser sessions | Keep the current embedded SQLite initially. A PostgreSQL port needs a demonstrated reduction in storage operations or a requirement for concurrent service instances. |
 | Delivery coordination | Keep SQLite for the current single-controller design. Its claims, scheduling, and reservations depend on transaction behavior; fleet workers alone do not require a shared controller database. Revisit when controller or storage requirements justify the work. |
 | Releases and Signals control state | Keep their small embedded stores initially. Share PostgreSQL only if it simplifies installation/storage management enough to justify the backend and concurrency changes. Signals observation volume is handled separately by ClickHouse. |
-| Run execution | Preserve the upstream AX/Substrate storage choices and local SQLite where useful. Share their existing PostgreSQL/Redis infrastructure only through supported configuration and isolated credentials. |
+| Sandboxes | Preserve the upstream AX/Substrate storage choices and local SQLite where useful. Share their existing PostgreSQL/Redis infrastructure only through supported configuration and isolated credentials. |
 
 These decisions supersede the earlier blanket PostgreSQL migration direction.
 Before choosing a port, record the specific benefit, its implementation cost,
 and the remaining server/volume/credential responsibilities. Multiple tenants
 or fleet workers alone do not establish a need for multiple database writers.
 
-Run uses AX and Agent Substrate for execution. Their PostgreSQL and Redis may
+Sandboxes uses AX and Agent Substrate for execution. Its PostgreSQL and Redis may
 use the same installation-wide servers with dedicated credentials and logical
 isolation, subject to the upstream clients' configuration requirements. Keep
 SQLite for local execution state where a file-backed store is useful. A worker's
@@ -126,6 +126,14 @@ intents, and dispatch history remain in its owned control store. ClickStack reta
 dependency with its own database and user. Redis consumers need dedicated
 key prefixes and restricted users, with a command allowlist verified against
 each client's behavior. Sharing a server does not grant cross-module access.
+
+Foundations names the deployment group for these backing stores and source/
+object-storage services. Storage alone is too narrow for WALGIT's Git API;
+Knowledge would imply a product that curates information, which these runtime
+dependencies do not provide. Foundations adds no process and owns no module's
+data or authorization. Sandboxes replaces the earlier AX/Substrate Run label;
+Run remains outside the list of in-cluster runtime groups. No existing Runs
+API, metadata store, repository, or network endpoint is relocated by this name.
 
 Discovery's Runs/browser-session stores, Delivery, Releases, and Signals still
 use SQLite. Discovery's workflow engine already has a PostgreSQL backend;

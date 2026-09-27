@@ -911,3 +911,33 @@ The four-platform CLI workflow `36340237519` is still running at this checkpoint
 native images and a CLI tag are not proof of published CLI release assets.
 Storage choices remain the reasoned per-module decisions above, with no
 PostgreSQL implementation or data transition started.
+
+### Sandboxes and Foundations naming
+
+Andrew corrected the AX/Substrate runtime name to Sandboxes, reserving Run
+for what sits outside the cluster rather than the local execution layer.
+This supersedes the earlier Run-module label. Existing `adam-runs` API/state
+and Delivery's branch-based Run records remain where they are; the naming
+decision does not implement an external Run service or move metadata.
+
+Foundations is the proposed deployment group for backing stores and Git/object
+storage, including PostgreSQL, Redis, MongoDB, ClickHouse, RustFS, and WALGIT
+where selected. It adds no monolithic process, shared database ownership, or
+new repository. Knowledge is reserved for a future information-curation
+capability, if needed. Releases is already a separate Rust HTTP service/CLI
+with its own repository and pinned 0.1.1 image. It is not permanently deployed;
+the live promotion path remains a readiness gate.
+
+Discovery 0.1.5 CLI publication is now verified. Workflow `36340237519` passed
+at accepted `6137dabfa7b8807ee3c0c095353704c2dc75b8b7`; the remote `v0.1.5` tag
+matches that commit. All nine expected assets exist; four platform archives
+match their individual and combined checksums, and the downloaded Darwin ARM
+CLI reports 0.1.5. Private verified receipt is
+`/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-015-cli-release-7bl2c77a/receipt.json`.
+System PR 43 merged at `305053c55b52e91d7240cecf6ce05f3c7f6e8838`, tree-equal
+to tested head `fea54bb3cc5e8a893af05bb3fea2b6f5ffa73498`. Images are published
+and pinned; the live Discovery remains 0.1.4 and module TLS/trust is unfinished.
+The duplicate main CI run `36340199715` for the exact accepted/tested tree was
+cancelled to free the release runner; no other team's CI or release run was
+cancelled. These completed publication checks supersede earlier pending CLI
+status in this handoff.
