@@ -310,7 +310,7 @@ class Acceptance:
         item = next((item for item in run.get('feedback', [])
                      if item.get('feedback_id') == feedback_id), None)
         if (run.get('run_id') != run_id or run.get('branch_ref') != branch
-                or not item or item.get('commit_sha') != target
+                or not item or item.get('target_commit_sha') != target
                 or item.get('delivery_state') != 'delivered'):
             raise ValueError('feedback is not delivered on this Run branch and commit')
         step_id = 'feedback_'+uuid.uuid5(uuid.NAMESPACE_URL,
@@ -606,7 +606,7 @@ class Acceptance:
         response = self.bridge(project, 'run_checkpoint', {
             'expected_head': head, 'expected_main_head': identity['expected_main_head'],
             'artifact_digest': artifact, 'build_id': f'{self.key}-{project}-{head}',
-            'validation': [['cargo', 'test', '--locked']],
+            'validation': ['cargo', 'test', '--locked'],
             'idempotency_key': f'{self.key}-{project}-checkpoint-{head}'})
         self.bridge(project, 'run_publish', {'expected_head': head})
         # The signed raw payload remains in the services; receipts contain identity only.

@@ -93,7 +93,7 @@ class LocalAcceptanceTest(unittest.TestCase):
             with patch.object(driver, 'bridge', return_value={'validation_id': 'validation-1'}) as bridge, patch.object(driver, 'request', return_value={'id': 'observation'}):
                 driver.checkpoint('hello', build)
             self.assertEqual([call.args[1] for call in bridge.call_args_list], ['run_checkpoint', 'run_publish'])
-            self.assertEqual(bridge.call_args_list[0].args[2]['validation'], [['cargo', 'test', '--locked']])
+            self.assertEqual(bridge.call_args_list[0].args[2]['validation'], ['cargo', 'test', '--locked'])
             self.assertNotIn('signature', driver.receipt_path.read_text())
 
     def test_agent_reads_stream_only_after_accepted_session_and_extracts_wrapped_run(self):
@@ -296,7 +296,7 @@ class LocalAcceptanceTest(unittest.TestCase):
                 'agent_steps': ['implement', 'review']}}
             run = {'run_id': 'run-1', 'branch_ref': branch, 'head_commit_sha': target,
                    'feedback': [{'feedback_id': 'test-round-hello-feedback',
-                                 'commit_sha': target, 'delivery_state': 'delivered'}]}
+                                 'target_commit_sha': target, 'delivery_state': 'delivered'}]}
             native = 'implement.followup-deadbeef'
             with patch.object(driver, 'run', return_value=run), \
                  patch.object(driver, 'bridge', return_value={'steps': [
@@ -317,7 +317,7 @@ class LocalAcceptanceTest(unittest.TestCase):
                 'agent_steps': ['implement', 'review']}}
             run = {'run_id': 'run-1', 'branch_ref': branch, 'head_commit_sha': target,
                    'feedback': [{'feedback_id': 'test-round-hello-feedback',
-                                 'commit_sha': target, 'delivery_state': 'delivered'}]}
+                                 'target_commit_sha': target, 'delivery_state': 'delivered'}]}
             source = {'id': 'implement', 'kind': 'agent', 'role': 'worker',
                       'needs': ['plan'], 'scope': ['.'], 'tools': ['command'],
                       'instructions': 'Initial change', 'attempts': 3}
@@ -357,7 +357,7 @@ class LocalAcceptanceTest(unittest.TestCase):
                 'agent_steps': ['implement', 'review']}}
             run = {'run_id': 'run-1', 'branch_ref': branch, 'head_commit_sha': target,
                    'feedback': [{'feedback_id': 'test-round-hello-feedback',
-                                 'commit_sha': target, 'delivery_state': 'delivered'}]}
+                                 'target_commit_sha': target, 'delivery_state': 'delivered'}]}
             source = {'id': 'implement', 'kind': 'agent', 'role': 'worker',
                       'scope': ['.'], 'tools': ['command'], 'instructions': 'Initial'}
             steps = [{'name': 'implement', 'spec': source, 'kind': 'agent'}]
@@ -384,7 +384,7 @@ class LocalAcceptanceTest(unittest.TestCase):
                 'agent_steps': ['implement', 'review']}}
             run = {'run_id': 'run-1', 'branch_ref': 'refs/heads/horde/run-1',
                    'head_commit_sha': target, 'feedback': [{'feedback_id': 'test-round-hello-feedback',
-                       'commit_sha': target, 'delivery_state': 'delivered'}]}
+                       'target_commit_sha': target, 'delivery_state': 'delivered'}]}
             with patch.object(driver, 'run', return_value=run), \
                  patch.object(driver, 'bridge', return_value={'steps': [],
                      'workers': [{'status': 'notified'}]}) as bridge:
