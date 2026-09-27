@@ -15,6 +15,7 @@ import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+COMPONENTS = ('discover', 'discover-runs', 'deliver', 'deliver-bridge', 'release', 'signals', 'walgit')
 
 def validate_registry(value):
     if not re.fullmatch(r'(?:localhost|127\.0\.0\.1):[1-9][0-9]{0,4}', value):
@@ -50,13 +51,17 @@ def archive_source(repo, revision, destination):
     return tree, epoch
 
 
-def recipe_identity(recipe, target, build_args):
+def recipe_identity(recipe, target, build_args, component=None):
     payload = {'recipe': recipe, 'target': target, 'build_args': build_args,
                'platform': 'linux/arm64'}
+    if component is not None:
+        if component not in COMPONENTS:
+            raise ValueError('component is not allowlisted')
+        payload['component'] = component
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def verify_identity(image, commit, tree, recipe_hash=None):
+def verify_identity(image, commit, tree, recipe_hash=None, component=None):
     labels = image.get('Config', {}).get('Labels') or {}
     # Registry config documents use lowercase keys; Docker inspect uses uppercase.
     if not labels:
@@ -65,17 +70,20 @@ def verify_identity(image, commit, tree, recipe_hash=None):
             or image.get('Os', image.get('os')) != 'linux'
             or labels.get('org.opencontainers.image.revision') != commit
             or labels.get('sh.horde.tree') != tree
-            or (recipe_hash is not None and labels.get('sh.horde.recipe') != recipe_hash)):
+            or (recipe_hash is not None and labels.get('sh.horde.recipe') != recipe_hash)
+            or (component is not None and labels.get('sh.horde.component') != component)):
         raise ValueError('existing artifact source, tree, or platform mismatch')
 
 
-def build_command(tag, recipe, target, commit, tree, epoch, build_args):
+def build_command(tag, recipe, target, commit, tree, epoch, build_args, component=None):
     result = ['docker', 'buildx', 'build', '--platform', 'linux/arm64', '--load',
               '--progress', 'plain', '--file', recipe, '--tag', tag,
               '--label', 'org.opencontainers.image.revision='+commit,
               '--label', 'sh.horde.tree='+tree,
-              '--label', 'sh.horde.recipe='+recipe_identity(recipe, target, build_args),
+              '--label', 'sh.horde.recipe='+recipe_identity(recipe, target, build_args, component),
               '--build-arg', 'SOURCE_DATE_EPOCH='+str(epoch)]
+    if component is not None:
+        result += ['--label', 'sh.horde.component='+component]
     if target:
         result += ['--target', target]
     for key, value in sorted(build_args.items()):
@@ -128,7 +136,8 @@ def publish(args):
         raise ValueError('receipt already exists; inspect it instead of overwriting')
     output.parent.mkdir(parents=True, exist_ok=True)
     build_args = dict(item.split('=', 1) for item in args.build_arg)
-    recipe_hash = recipe_identity(recipe, args.target, build_args)
+    component = getattr(args, 'component', None)
+    recipe_hash = recipe_identity(recipe, args.target, build_args, component)
     started = time.monotonic()
     # A private serialized cache lease prevents concurrent incompatible builds.
     lock = output.parent / '.native-build.lock'
@@ -143,21 +152,23 @@ def publish(args):
             identity = inspect_tag(registry, args.name, tag)
             reused = identity is not None
             if identity:
-                verify_identity(identity[0], args.revision, tree, recipe_hash)
+                verify_identity(identity[0], args.revision, tree, recipe_hash, component)
             else:
                 if shutil.disk_usage(tmp).free < args.min_free_gib * 2**30:
                     raise ValueError('disk pressure: build admission paused')
                 subprocess.run(build_command(registry+'/'+args.name+':'+tag, recipe, args.target,
-                                             args.revision, tree, epoch, build_args), cwd=tmp, check=True)
+                                             args.revision, tree, epoch, build_args, component), cwd=tmp, check=True)
                 subprocess.run(['docker', 'push', registry+'/'+args.name+':'+tag], check=True)
                 identity = inspect_tag(registry, args.name, tag)
                 if identity is None:
                     raise ValueError('publication did not produce an artifact')
-                verify_identity(identity[0], args.revision, tree, recipe_hash)
+                verify_identity(identity[0], args.revision, tree, recipe_hash, component)
             receipt = {'schema_version': 1, 'built_commit': args.revision, 'tree_sha': tree,
                        'image': registry+'/'+args.name+'@'+identity[1], 'artifact_digest': identity[1],
                        'platform': 'linux/arm64', 'recipe_hash': recipe_hash, 'reused': reused,
                        'wall_seconds': round(time.monotonic()-started, 3)}
+            if component is not None:
+                receipt['component'] = component
             save_receipt(output, receipt)
             print(json.dumps(receipt))
             return receipt
@@ -171,6 +182,7 @@ def main():
     parser.add_argument('--name', required=True)
     parser.add_argument('--dockerfile', default='Dockerfile')
     parser.add_argument('--target')
+    parser.add_argument('--component', choices=COMPONENTS)
     parser.add_argument('--build-arg', action='append', default=[])
     parser.add_argument('--receipt', required=True)
     parser.add_argument('--min-free-gib', type=float, default=4)

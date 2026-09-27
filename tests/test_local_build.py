@@ -71,6 +71,23 @@ class LocalBuildTest(unittest.TestCase):
         m.verify_identity(image, 'a'*40, 'b'*40, baseline)
         with self.assertRaises(ValueError): m.verify_identity(image, 'a'*40, 'b'*40, 'c'*64)
 
+    def test_component_binding_changes_recipe_and_cannot_be_relabelled(self):
+        m = load()
+        recipe = m.recipe_identity('Dockerfile', 'local', {}, 'signals')
+        self.assertNotEqual(recipe, m.recipe_identity('Dockerfile', 'local', {}, 'discover'))
+        self.assertNotEqual(recipe, m.recipe_identity('Dockerfile', 'local', {}))
+        command = m.build_command('localhost:17350/system/signals:test', 'Dockerfile',
+            'local', 'a'*40, 'b'*40, 123, {}, 'signals')
+        self.assertIn('sh.horde.component=signals', command)
+        image = {'architecture': 'arm64', 'os': 'linux', 'config': {'Labels': {
+            'org.opencontainers.image.revision': 'a'*40, 'sh.horde.tree': 'b'*40,
+            'sh.horde.recipe': recipe, 'sh.horde.component': 'signals'}}}
+        m.verify_identity(image, 'a'*40, 'b'*40, recipe, 'signals')
+        with self.assertRaises(ValueError):
+            m.verify_identity(image, 'a'*40, 'b'*40, recipe, 'discover')
+        with self.assertRaises(ValueError):
+            m.recipe_identity('Dockerfile', 'local', {}, 'unknown')
+
 
 if __name__ == '__main__':
     unittest.main()
