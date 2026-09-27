@@ -425,10 +425,18 @@ The first cache-only Job, `adam-image-build-e75b82825cb1`, caught a compiler
 mismatch: the image installed the WASM target for Rust 1.98.1, then the
 repository selected stable after copying source. It published no image.
 The Dockerfiles now pin the observed Rust image digest and compiler selection.
-Revised-source Job `adam-image-build-c4494edf264b` uses the current reviewed
-PR head. It publishes no image and makes no provider requests.
+Revised-source Job `adam-image-build-c4494edf264b` passed on the reviewed
+PR head. With tooling already cached and Rust targets warming, compilation
+took 527 seconds and total job time was 585 seconds. A separate second Job,
+`adam-image-build-32e62d5ef33f`, reused the persistent cache across pods:
+compilation took 3 seconds and total job time was 57 seconds. Both the WASM
+and native compilation layers were cached, and both final image targets shared
+the native output. These are cache-only measurements; neither Job published
+an image or made provider requests. Both Jobs, their pods, and their locks
+were verified absent afterward; the cache PVC remains.
 Its private receipts are under
 `/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-native-acceptance-jrz7tfvl/`.
-Cold/warm timing, actual Buildx compatibility, and runtime image checks are
-still pending. Do not claim a build speedup or a working deployed browser chat
-until those checks are observed.
+A fully cold build was not measured: the failed first attempt had already
+cached tooling. A narrow source-edit timing and runtime image checks remain
+pending. Do not claim a working deployed browser chat until the production
+browser check passes.
