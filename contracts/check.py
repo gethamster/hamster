@@ -167,7 +167,16 @@ def main() -> None:
         "reason": None,
         "updated_at": "2026-09-24T19:03:00Z",
     }
+    http_error = {
+        "schema_version": 1,
+        "error": {
+            "code": "outcome_unknown",
+            "message": "Operation outcome is unknown; reconcile its identity.",
+            "retryable": False,
+        },
+    }
     examples = {
+        "http-error": http_error,
         "run": run,
         "feedback": feedback,
         "preview": preview,
@@ -216,6 +225,21 @@ def main() -> None:
             wrong_version = copy.deepcopy(message)
             wrong_version["schema_version"] = 2
             rejected(checker, wrong_version)
+    error_checker = validator("http-error")
+    for change in (
+        {"retryable": "false"},
+        {"retryable": True},
+        {"code": ""},
+        {"code": "internal error"},
+        {"message": ""},
+        {"details": "untrusted upstream diagnostics"},
+    ):
+        invalid_error = copy.deepcopy(http_error)
+        invalid_error["error"].update(change)
+        rejected(error_checker, invalid_error)
+    transient_error = copy.deepcopy(http_error)
+    transient_error["error"].update(code="unavailable", retryable=True)
+    accepted(error_checker, transient_error)
     bad_feedback = copy.deepcopy(feedback)
     del bad_feedback["file_path"]
     rejected(validator("feedback"), bad_feedback)
@@ -235,7 +259,7 @@ def main() -> None:
         accepted(validator("event"), system_event)
     vector = hmac.new(b"B" * 32, b'horde-run-checkpoint-v1\0{"run_id":"run-1"}', hashlib.sha256).hexdigest()
     assert vector == "e15cecc20555668b8f23e261159e379e8a9c34b144e425826e528a1a77eda5c5"
-    print("17 schemas, representative messages, and checkpoint signature vector validated")
+    print(f"{len(examples)} schemas, representative messages, and checkpoint signature vector validated")
 
 
 if __name__ == "__main__":
