@@ -1,7 +1,7 @@
 # System
 
-This repository installs Discovery, Delivery, Sandboxes, Releases, and Signals as one
-versioned stack. Discovery is implemented in the Adam repository; Delivery is
+This repository installs Discover, Deliver, Sandboxes, Release, and Signals as one
+versioned stack. Discover is implemented in the Adam repository; Deliver is
 implemented in the Horde repository. Each product remains independently built
 and operated in its own repository. `system` owns deployment composition, pinned image references,
 cross-service contracts, and whole-stack readiness checks. It does not contain
@@ -11,9 +11,9 @@ owns a separate logical database and credentials.
 The first target is a private GKE Standard cluster. Adam is the only component
 that may receive public ingress, and the installer refuses public ingress until
 the full conversational Adam host, OIDC verification, and an invite allowlist are
-configured. Releases, Signals, Horde, AX, ClickStack, and WALGIT remain private.
+configured. Release, Signals, Horde, AX, ClickStack, and WALGIT remain private.
 The Adam conversation agent and Runs API run in one pod with separate retained
-volumes and an authenticated local API between them. Discovery 0.1.4 has passed
+volumes and an authenticated local API between them. Discover 0.1.4 has passed
 live browser sign-in, conversation, reload, and sign-out checks. Project isolation and the complete delivery loop still need
 live acceptance tests. This installation therefore
 **cannot be called production ready yet**. See [readiness](docs/readiness.md)
@@ -26,17 +26,17 @@ is recorded in [identity and transport](docs/identity-and-transport.md).
 
 | Module | Responsibility | Repository and runtime identifier |
 | --- | --- | --- |
-| Discovery | Conversations, Threads, Briefs, Goals, and feedback throughout a Run | `adam` |
-| Delivery | Branch-based Runs, scheduling, coordination, and shared subscription capacity | `horde` |
+| Discover | Conversations, Threads, Briefs, Goals, and feedback throughout a Run | `adam` |
+| Deliver | Branch-based Runs, scheduling, coordination, and shared subscription capacity | `horde` |
 | Sandboxes | Isolated agent execution, Docker, workspaces, and sandbox lifecycle | AX and Agent Substrate |
-| Releases | Accepted checkpoint verification and promotion of an existing immutable artifact | `releases` |
+| Release | Accepted checkpoint verification and promotion of an existing immutable artifact | `releases` |
 | Signals | Telemetry, incidents, bugs, and maintenance findings that inform further work | `signals` |
 
-A Thread connects the cycle. Discovery turns an idea or finding into a Brief
-with a Goal. Delivery keeps one branch open through work, feedback, and previews.
-Releases promotes an accepted checkpoint and its reviewed image digest; a
+A Thread connects the cycle. Discover turns an idea or finding into a Brief
+with a Goal. Deliver keeps one branch open through work, feedback, and previews.
+Release promotes an accepted checkpoint and its reviewed image digest; a
 verified release closes the Run. Signals can feed another Brief into the same
-Thread under explicit policy. Discovery remains the conversational home during
+Thread under explicit policy. Discover remains the conversational home during
 work and release.
 
 These module names describe responsibilities. Existing repository names, API
@@ -50,11 +50,11 @@ provides the observability UI alongside Signals.
 Sandboxes names the AX/Substrate execution layer. Reserve Run for the work
 being coordinated, rather than an in-cluster runtime name. A branch-based Run
 may use several sandboxes. This naming change does not relocate existing
-Discovery Runs or Delivery metadata. Choose storage per module to reduce
+Discover Runs or Deliver metadata. Choose storage per module to reduce
 operating complexity; natural SQLite use does not require a rewrite. See the
 [storage direction](docs/identity-and-transport.md#storage-direction).
 
-Releases is an independent Rust HTTP service and CLI in its own repository.
+Release is an independent Rust HTTP service and CLI in its own repository.
 It owns preview/release records and the authority to verify and promote an
 accepted checkpoint. Its image is pinned, but a permanent deployment and live
 promotion acceptance remain unfinished.
@@ -85,8 +85,8 @@ promotion acceptance remain unfinished.
    and the full Adam host contract. Set `image_pull_secret` if the pinned images
    are in a private registry.
    No credentials go in either JSON file.
-   Configure the Releases Workload Identity and each tenant's Cloud Run, GAR,
-   and build identities using [Releases target setup](docs/releases.md).
+   Configure the Release Workload Identity and each tenant's Cloud Run, GAR,
+   and build identities using [Release target setup](docs/releases.md).
 5. Configure `gcloud` and `kubectl` for the target private cluster. Then run:
 
    ```bash
@@ -100,7 +100,7 @@ promotion acceptance remain unfinished.
    A failing preflight makes no cluster changes. `status` checks Kubernetes
    readiness and the private AX control plane; it does not assert that a model
    subscription or tenant deployment works. Preflight also checks that Adam and
-   Releases share the acceptance key, Horde and Releases share the checkpoint
+   Release share the acceptance key, Horde and Release share the checkpoint
    key, and Adam's project tokens match the bridge's stored token hashes. It
    reports mismatches without printing secret values.
 
@@ -121,7 +121,7 @@ checks in [readiness](docs/readiness.md) is not a production-ready system.
 - `charts/system` places Adam conversation and Runs API containers in one
   StatefulSet, with separate retained PVCs and Services. The Runs API Service
   is private. Horde,
-  Releases, and Signals each have their own private StatefulSet, Service, and
+  Release, and Signals each have their own private StatefulSet, Service, and
   PVC. WALGIT has a private StatefulSet and disposable cache PVC.
   A private Horde bridge sidecar shares the Horde Unix socket and accepts only
   Adam requests with per-project tokens. The optional conversational Adam
@@ -132,7 +132,7 @@ checks in [readiness](docs/readiness.md) is not a production-ready system.
   workloads or read secrets.
 - `contracts` contains versioned cross-service schemas and conformance checks.
 
-The source repository can be WALGIT or an external Git remote. Releases selects
+The source repository can be WALGIT or an external Git remote. Release selects
 an immutable commit and artifact digest, verifies the expected `main` head,
 and promotes without depending on a GitHub event. The system installer does not
 change branch protection or bypass source policy.

@@ -1,10 +1,10 @@
 # Identity, transport, and the first ClickStack connection
 
-The agreed architecture uses Google sign-in for people entering Discovery
-(Adam), with explicit invitations and project grants. Discovery, Delivery
-(Horde), Releases, and Signals use scoped service credentials for module APIs.
+The agreed architecture uses Google sign-in for people entering Discover
+(Adam), with explicit invitations and project grants. Discover, Deliver
+(Horde), Release, and Signals use scoped service credentials for module APIs.
 Versioned HTTP carries durable operations; MCP provides agent-facing adapters,
-and Delivery retains its existing mTLS worker protocol. Discovery 0.1.4 is deployed at `adam.horde.sh`; invited browser
+and Deliver retains its existing mTLS worker protocol. Discover 0.1.4 is deployed at `adam.horde.sh`; invited browser
 sign-in, replies, remembered context after reload, sign-out, and sign-in again
 passed. Whole-system readiness remains false. See [readiness](readiness.md)
 for the remaining integration and isolation gates. Existing technical identifiers
@@ -19,7 +19,7 @@ defines product responsibilities.
 | Adam conversation to Runs | Local HTTP and dedicated sidecar token; Runs rechecks subject grants; the conversation host/session runtime enforces Eve ownership | Prove the configured browser path's identity and tenant isolation live |
 | Adam Runs to Horde | Private HTTP bridge; per-project bearer tokens; local Horde Unix socket | Align caller scopes and error/retry contracts |
 | Horde controller to AX worker | mTLS federation; authenticated project-bound worker identity | Keep the working protocol and complete fleet acceptance |
-| Adam Runs to Releases | Private HTTP; Releases API bearer token and signed checkpoint/acceptance proofs | Reduce broad credential scope and prove tenant separation |
+| Adam Runs to Release | Private HTTP; Release API bearer token and signed checkpoint/acceptance proofs | Reduce broad credential scope and prove tenant separation |
 | Signals to Adam | Private HTTP action intents; project-bound tokens and policy checks on both sides | Configure a permanent deployment and test replay and denial |
 | Clients to Signals | HTTP; tenant operator tokens, or dedicated project-bound finding-write credentials in Signals 0.1.3 | Provision scoped credentials and private transport before giving workers access |
 | Agents to ClickStack | Private operator MCP canary, Go SDK, and actual Adam client probes passed; no worker grants | Enforce source/tool grants and HTTPS, then verify the hardened Adam path and each Horde executor |
@@ -95,17 +95,17 @@ One server does not automatically mean fewer operating responsibilities.
 The installation may share PostgreSQL servers, with separate databases and
 logins for each consumer. Each module owns its migrations, transaction
 boundaries, and event cursors. Other modules access state through the owning
-HTTP API. Discovery's conversation/workflow store and Runs store need separate
+HTTP API. Discover's conversation/workflow store and Runs store need separate
 databases if moved to PostgreSQL because their table names overlap.
 
 Use the following starting decisions until a concrete requirement changes them:
 
 | Store | Initial direction and reason |
 | --- | --- |
-| Discovery conversation/workflow | Evaluate the existing PostgreSQL backend on the already-required server; this needs configuration and validation rather than a new backend implementation. Keep the working SQLite deployment until the state transition is deliberate. |
-| Discovery Runs and browser sessions | Keep the current embedded SQLite initially. A PostgreSQL port needs a demonstrated reduction in storage operations or a requirement for concurrent service instances. |
-| Delivery coordination | Keep SQLite for the current single-controller design. Its claims, scheduling, and reservations depend on transaction behavior; fleet workers alone do not require a shared controller database. Revisit when controller or storage requirements justify the work. |
-| Releases and Signals control state | Keep their small embedded stores initially. Share PostgreSQL only if it simplifies installation/storage management enough to justify the backend and concurrency changes. Signals observation volume is handled separately by ClickHouse. |
+| Discover conversation/workflow | Evaluate the existing PostgreSQL backend on the already-required server; this needs configuration and validation rather than a new backend implementation. Keep the working SQLite deployment until the state transition is deliberate. |
+| Discover Runs and browser sessions | Keep the current embedded SQLite initially. A PostgreSQL port needs a demonstrated reduction in storage operations or a requirement for concurrent service instances. |
+| Deliver coordination | Keep SQLite for the current single-controller design. Its claims, scheduling, and reservations depend on transaction behavior; fleet workers alone do not require a shared controller database. Revisit when controller or storage requirements justify the work. |
+| Release and Signals control state | Keep their small embedded stores initially. Share PostgreSQL only if it simplifies installation/storage management enough to justify the backend and concurrency changes. Signals observation volume is handled separately by ClickHouse. |
 | Sandboxes | Preserve the upstream AX/Substrate storage choices and local SQLite where useful. Share their existing PostgreSQL/Redis infrastructure only through supported configuration and isolated credentials. |
 
 These decisions supersede the earlier blanket PostgreSQL migration direction.
@@ -118,7 +118,7 @@ use the same installation-wide servers with dedicated credentials and logical
 isolation, subject to the upstream clients' configuration requirements. Keep
 SQLite for local execution state where a file-backed store is useful. A worker's
 local cache or process journal must not become the authoritative shared
-Delivery state. Existing filesystem workspaces and artifact caches remain
+Deliver state. Existing filesystem workspaces and artifact caches remain
 filesystem data after a metadata migration.
 
 Signals continues to put observations in ClickHouse. Its findings, action
@@ -135,8 +135,8 @@ data or authorization. Sandboxes replaces the earlier AX/Substrate Run label;
 Run remains outside the list of in-cluster runtime groups. No existing Runs
 API, metadata store, repository, or network endpoint is relocated by this name.
 
-Discovery's Runs/browser-session stores, Delivery, Releases, and Signals still
-use SQLite. Discovery's workflow engine already has a PostgreSQL backend;
+Discover's Runs/browser-session stores, Deliver, Release, and Signals still
+use SQLite. Discover's workflow engine already has a PostgreSQL backend;
 the deployed conversation remains on SQLite until its image/configuration
 path is validated. The current installer still requires retained SQLite paths.
 Do not substitute a database URL into a file-path setting or remove the current
@@ -145,9 +145,9 @@ volumes before the matching backend is implemented and verified.
 If a PostgreSQL port is chosen, deliver it in service-owned changes. Verify independent
 credentials and migrations, transaction conflicts, concurrent idempotency-key
 replay, durable event cursors, and restart behavior against a real PostgreSQL
-instance. Delivery additionally needs claim/reservation and branch ownership
-tests; Discovery needs session expiry and one-time OAuth callback tests;
-Releases needs accepted-head holds and lost-response reconciliation. Signals
+instance. Deliver additionally needs claim/reservation and branch ownership
+tests; Discover needs session expiry and one-time OAuth callback tests;
+Release needs accepted-head holds and lost-response reconciliation. Signals
 must retain scoped grants and dispatch idempotency. Deployment consumes the
 resulting published image digests and never builds them.
 
@@ -155,7 +155,7 @@ Use a single-instance installation initially. HA, backup/recovery systems,
 cross-cloud replication, and an installation-wide transaction coordinator are
 outside the current scope. Each module must still run independently when given
 its own datastore connection. Sharing PostgreSQL infrastructure does not make
-Delivery a multi-controller scheduler; that requires separate scheduling and
+Deliver a multi-controller scheduler; that requires separate scheduling and
 lease semantics.
 
 ## Module independence and agent access
@@ -163,12 +163,12 @@ lease semantics.
 The agreed module contract is versioned HTTP with JSON request and response
 bodies. Deployed module connections use authenticated HTTPS; loopback adapters
 inside one workload may use HTTP. MCP exposes the same owning API operations
-to agents. Discovery hosts most agent-facing connections and the conversation,
-but Delivery, Releases, and Signals remain independently configurable and
-operable through their own APIs. A service does not require a Discovery process
+to agents. Discover hosts most agent-facing connections and the conversation,
+but Deliver, Release, and Signals remain independently configurable and
+operable through their own APIs. A service does not require a Discover process
 to answer health checks, expose its state, or perform its authorized operations.
 
-Each module owns its database and authorization. Discovery passes a scoped
+Each module owns its database and authorization. Discover passes a scoped
 service identity plus verified actor context when appropriate; it does not
 forward a browser session or Google bearer as another module's credential.
 Destinations independently check grants. Agent adapters do not duplicate durable
@@ -181,9 +181,9 @@ migration. A lost response is reconciled using the same operation identity;
 changed content conflicts rather than creating another Run or release.
 Cursor-based events remain the first replay mechanism.
 
-Current clients do not yet implement this full convention. The Delivery bridge
+Current clients do not yet implement this full convention. The Deliver bridge
 has project-level credentials and plain-text errors; its caller and bridge use
-different timeout limits. The Releases caller uses a broad token and long
+different timeout limits. The Release caller uses a broad token and long
 synchronous calls. Align these boundaries with contract tests before claiming
 consistent transport. HTTPS between deployed modules remains a migration gate;
 the existing private HTTP canaries are evidence only for their current paths.
@@ -198,7 +198,7 @@ model. Its identity must come from provisioning; an application-supplied
 `hamster-observability` hosts storage and ClickStack; it is a deployment boundary,
 not the tenant authorization boundary.
 
-System telemetry covers Discovery, Delivery, Releases, Signals, AX, workers,
+System telemetry covers Discover, Deliver, Release, Signals, AX, workers,
 and supporting infrastructure. Correlate service versions and deployment
 identity with request/trace IDs and, where applicable, Thread, Brief, Run,
 checkpoint, artifact, and release IDs. Track request failures and latency,
@@ -208,7 +208,7 @@ belong in these observations.
 
 Provision separate write credentials for each producer and explicit operator
 read grants. Tenant users and ordinary agents receive no implicit access to
-system telemetry. Operator agents in Discovery can investigate through a scoped
+system telemetry. Operator agents in Discover can investigate through a scoped
 Signals or ClickStack MCP adapter; server-side source and operation restrictions
 remain required. A system finding can start maintenance work only through an
 explicit policy and an authorized repository. It cannot itself authorize
