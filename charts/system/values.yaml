@@ -9,6 +9,8 @@ global:
     enabled: false
     host: ""
     tlsSecret: ""
+    managedCertificateName: ""
+    staticIpName: ""
     oidcIssuer: ""
     oidcAudience: ""
     invitedSubjects: []

@@ -1,15 +1,29 @@
 {{- if .Values.global.publicAdam.enabled }}
+{{- $public := .Values.global.publicAdam }}
+{{- if or (and $public.tlsSecret $public.managedCertificateName) (and (not $public.tlsSecret) (not $public.managedCertificateName)) }}
+{{- fail "public Adam requires exactly one TLS Secret or managed certificate name" }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: adam
+  annotations:
+    kubernetes.io/ingress.class: gce
+    {{- if $public.managedCertificateName }}
+    networking.gke.io/managed-certificates: {{ $public.managedCertificateName | quote }}
+    {{- end }}
+    {{- if $public.staticIpName }}
+    kubernetes.io/ingress.global-static-ip-name: {{ $public.staticIpName | quote }}
+    {{- end }}
   labels:
     {{- include "system.labels" . | nindent 4 }}
 spec:
   ingressClassName: gce
+  {{- if not $public.managedCertificateName }}
   tls:
     - hosts: [{{ .Values.global.publicAdam.host | quote }}]
       secretName: {{ .Values.global.publicAdam.tlsSecret | quote }}
+  {{- end }}
   rules:
     - host: {{ .Values.global.publicAdam.host | quote }}
       http:

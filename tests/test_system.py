@@ -64,6 +64,94 @@ def configured():
     return stack, images
 
 
+class PublicAddressTests(unittest.TestCase):
+    def fixture(self):
+        stack, images = configured()
+        stack["public_adam"]["static_ip_name"] = "adam-public"
+        address = {"name": "adam-public", "address": "192.0.2.10",
+                   "addressType": "EXTERNAL", "ipVersion": "IPV4",
+                   "networkTier": "PREMIUM", "status": "RESERVED"}
+        dns = [(2, 1, 6, "", ("192.0.2.10", 443))]
+        return stack, images, address, dns
+
+    def test_optional_static_name_and_tls_choice_render(self):
+        stack, images, _, _ = self.fixture()
+        values = system.validate(stack, images)["global"]["publicAdam"]
+        self.assertEqual(values["staticIpName"], "adam-public")
+        self.assertEqual(values["managedCertificateName"], "")
+        stack["public_adam"].update(tls_secret="", managed_certificate_name="adam-public")
+        values = system.validate(stack, images)["global"]["publicAdam"]
+        self.assertEqual(values["managedCertificateName"], "adam-public")
+        stack["public_adam"]["tls_secret"] = "adam-tls"
+        with self.assertRaisesRegex(system.InvalidConfiguration, "exactly one"):
+            system.validate(stack, images)
+        stack["public_adam"].update(tls_secret="", managed_certificate_name="")
+        with self.assertRaisesRegex(system.InvalidConfiguration, "exactly one"):
+            system.validate(stack, images)
+        for value in (None, True, 1, [], "bad.name", "UPPER", "bad-", "a" * 64):
+            stack, images, _, _ = self.fixture()
+            stack["public_adam"]["static_ip_name"] = value
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(system.InvalidConfiguration, "static_ip_name"):
+                    system.validate(stack, images)
+        for value in (None, True, "bad.name", "a" * 64):
+            stack, images, _, _ = self.fixture()
+            stack["public_adam"].update(tls_secret="", managed_certificate_name=value)
+            with self.subTest(certificate=value):
+                with self.assertRaisesRegex(system.InvalidConfiguration, "managed_certificate_name"):
+                    system.validate(stack, images)
+        stack, images, _, _ = self.fixture()
+        stack["public_adam"]["static_ip_name"] = "a"
+        system.validate(stack, images)
+
+    def test_reserved_and_used_global_address_match_dns(self):
+        stack, _, address, dns = self.fixture()
+        for status in ("RESERVED", "IN_USE"):
+            with self.subTest(status=status), patch.object(system, "run", return_value=json.dumps(
+                    {**address, "status": status})) as command, patch.object(
+                    system.socket, "getaddrinfo", return_value=dns):
+                system.check_public_address(stack)
+                command.assert_called_once_with(
+                    "gcloud", "compute", "addresses", "describe", "adam-public", "--global",
+                    "--project=hamster-test", "--format=json", output=True)
+
+    def test_tls_preflight_uses_secret_or_managed_certificate_api(self):
+        stack, _, _, _ = self.fixture()
+        with patch.object(system, "run") as command:
+            system.check_public_tls(stack)
+            command.assert_called_once_with(
+                "kubectl", "--context", "gke_hamster-test_us-central1-a_system-test",
+                "-n", "hamster-system", "get", "secret", "adam-tls", "-o", "name", output=True)
+        stack["public_adam"].update(tls_secret="", managed_certificate_name="adam-public")
+        with patch.object(system, "run") as command:
+            system.check_public_tls(stack)
+            command.assert_called_once_with(
+                "kubectl", "--context", "gke_hamster-test_us-central1-a_system-test", "get", "crd",
+                "managedcertificates.networking.gke.io", "-o", "name", output=True)
+
+    def test_bad_address_or_dns_blocks_before_writes(self):
+        stack, _, address, dns = self.fixture()
+        changes = [{"name": "other"}, {"region": "regions/us-central1"},
+                   {"ipVersion": "IPV6"}, {"addressType": "INTERNAL"},
+                   {"networkTier": "STANDARD"}, {"address": "not-an-ip"},
+                   {"address": "2001:db8::1"}, {"status": "RESERVING"}]
+        for change in changes:
+            with self.subTest(change=change), patch.object(system, "run", return_value=json.dumps(
+                    {**address, **change})), patch.object(system.socket, "getaddrinfo", return_value=dns):
+                with self.assertRaises(system.InvalidConfiguration):
+                    system.check_public_address(stack)
+        for entries in ([], [(2, 1, 6, "", ("192.0.2.11", 443))],
+                        dns + [(10, 1, 6, "", ("2001:db8::1", 443, 0, 0))]):
+            with self.subTest(dns=entries), patch.object(system, "run", return_value=json.dumps(address)), \
+                    patch.object(system.socket, "getaddrinfo", return_value=entries):
+                with self.assertRaisesRegex(system.InvalidConfiguration, "DNS"):
+                    system.check_public_address(stack)
+        stack["public_adam"].pop("static_ip_name")
+        with patch.object(system, "run") as command:
+            system.check_public_address(stack)
+            command.assert_not_called()
+
+
 class BrowserLoginTests(unittest.TestCase):
     def fixture(self):
         stack, images = configured()
