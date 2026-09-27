@@ -140,14 +140,43 @@ claim the same upstream account as independent capacity.
 
 ## 2026-09-27 live continuation
 
-### Current handoff at 23:20 UTC
+### Current handoff (latest update after account unpin)
 
-#### Update after identity fix and same-Run replay
+Horde PR98 merged at `49dca781` with the tested recovery tree; its 0.6.15
+release workflow is queued. A separate guarded account-unpin change is PR99,
+rebased onto main at `2417533f62938377308a0189775e5997da04af9b`
+with the same tested tree `d91c004e057b3220123968ed2cccd33fe82014f2`
+as native image source `b360b02514d20d6ade7a3ccc76b2e98e21a5f41f`.
+Both installations run exact Deliver digest
+`sha256:9840b5283f801d7f4869bd26d5ac2bff462a3679fcb59deaef4e80700cf56e61`
+and matching project-scoped bridge digest
+`sha256:5f0bd167eeeef9e635aa2851a61bfa9207793c29113e9734282e46eec04076d0`.
+No deployment build ran; image identities, bridge health and schema were
+verified. The System bridge allowlist/test source is commit `b14575e`.
+
+The existing Foundry Signals and Local Hello Runs were each unpinned through
+their project's HTTP bridge with a private saved idempotency key. Replaying
+the same request returned its receipt; read-only verification found the old
+account absent from saved settings and exactly one audit event per Run. Run
+status remained `running` immediately after unpin. Local Hello's pending
+review has since dispatched and succeeded on a fresh attempt. Its acceptance
+driver is checking integration, build, checkpoint, and first preview. Foundry's
+driver is checking pending review/planner dispatch and first preview. No new
+Run or branch was created. PR99 CI remains pending; do not call the path
+accepted until it passes and the live acceptance reaches a healthy preview.
+
+The next gates are healthy previews on both existing Runs, feedback-driven
+same-Run revisions, promotion of their already-built image digests, and the
+three Local apps plus Foundry-to-Local component promotion. Adam PR205 merged;
+PR206 contains targeted feedback routing with the same source tree as the
+deployed native image and is waiting for CI. Its v0.1.6 tag is not yet pushed.
+
+#### Prior checkpoints and blocker history
 
 Horde PR98 source head `e96364bc835ae008c070c8ebb15fefbd5ac69394`
 fixes the Local merge identity failure with a scoped service identity and a
 regression test that failed before the fix and passed after. Foundry and Local
-now run exact native Deliver digest
+previously ran exact native Deliver digest
 `sha256:9e9aa7978b7c2f6731e16b76293a5865b35c8ac65e175803381af2c1f42c38aa`
 and matching bridge digest
 `sha256:498726ee06781daa2486d58e2fa70c0c7b0b8a3d7b02c11549cac1c0548218fa`.
@@ -183,15 +212,6 @@ owned by Hello and explicitly granted only to Calculator and Notes as well.
 The credential is stored only in Horde's private account store; the staging
 file was deleted. This account has not yet dispatched a worker. The existing
 Hello Run is still pinned to the older account.
-
-Immediate next actions: ship a scoped same-Run account-unpin operation, then
-let Hello review finish,
-complete its validation, checkpoint and preview; use the
-targeted Adam Runs feedback routing for a
-same-Run revision; complete PR98 current-head checks and publish its release;
-implement the guarded account rebind and resume Foundry Signals; then prove
-same-digest promotion and expand to Calculator and Notes. The full three-app
-loop and Foundry-to-Local component promotion remain open.
 
 The scoped installations are still running. Foundry has two distinct Codex
 accounts granted to its system project, two scheduler slots, and no executor
