@@ -182,8 +182,13 @@ has `client_id` and `client_secret`; never print these values or commit them.
 The DNS A record resolves to reserved global IP `34.120.5.209` (`adam-public`,
 project `horde-fleet`). Use the
 [network-only certificate bootstrap](identity-and-transport.md#prepare-dns-and-https-before-application-installation)
-to provision the edge independently of product credentials. Certificate and
-application readiness still need live checks. No public login has been
+to provision the edge independently of product credentials. The live edge was
+created from merged system PR25 and verified on 2026-09-27 UTC: ingress uses
+the reserved IP, the managed certificate is active, and normal hostname/chain
+validation passed. HTTPS returns 502 because the closed Service has zero
+application endpoints. A repeat preparation created zero resources. See the
+[live receipt](identity-and-transport.md#live-edge-receipt-2026-09-27-utc).
+Application readiness still needs live checks. No public login has been
 deployed. Live browser login and an authenticated Run preview gateway remain gates.
 The browser chat integration reuses `adam-web`. Its real WASM build, 20 native
 checks, 11 mocked Chromium checks, native-host smoke, and independent review

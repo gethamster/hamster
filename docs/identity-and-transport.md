@@ -14,7 +14,7 @@ deployment gates.
 
 | Connection | Transport and authority today | Remaining work |
 | --- | --- | --- |
-| Person to Adam conversation and Runs | Conversation browser uses opaque sessions; public Runs routes require OIDC bearer tokens; both check explicit subject/tenant/project grants | Configure the public host and OAuth client, then prove the live invite canary |
+| Person to Adam conversation and Runs | Conversation browser uses opaque sessions; public Runs routes require OIDC bearer tokens; both check explicit subject/tenant/project grants | Configure the application environment and invitations, then prove the live invite canary |
 | Adam conversation to Runs | Local HTTP and dedicated sidecar token; Runs rechecks subject grants; the conversation host/session runtime enforces Eve ownership | Prove the configured browser path's identity and tenant isolation live |
 | Adam Runs to Horde | Private HTTP bridge; per-project bearer tokens; local Horde Unix socket | Align caller scopes and error/retry contracts |
 | Horde controller to AX worker | mTLS federation; authenticated project-bound worker identity | Keep the working protocol and complete fleet acceptance |
@@ -99,11 +99,11 @@ Sessions use Secure, HttpOnly, SameSite=Lax host cookies. Cookie-authenticated
 writes require the exact application origin and a session-bound CSRF token.
 Expiry, logout, and invitation removal revoke access. Existing bearer clients
 keep their separate authentication path. This change protects the conversation
-API; public Runs product routes still require bearer authentication. A browser
-chat UI and its CSRF-token consumer are outside this patch. Eve must enforce
-conversation ownership
-for supplied session IDs before the public multi-user canary; a project grant
-alone does not authorize another person's conversation.
+API; public Runs product routes still require bearer authentication. The embedded
+browser chat obtains its session-bound CSRF token before unsafe requests, and
+the Eve ownership guard checks supplied session IDs. The public multi-user
+canary must verify those controls together; a project grant alone does not
+authorize another person's conversation.
 
 Enable `public_adam.browser_login_enabled` only with images that implement the
 browser flow. Its default is `false` so the existing bearer canary configuration
@@ -189,6 +189,27 @@ web-client configuration and verified readback without printing credentials.
 Only the Runs environment may receive the client-secret value. The live login
 canary remains required; secret storage alone does not prove the callback.
 
+### Live edge receipt, 2026-09-27 UTC
+
+System PR25 merged as `a658d6ec4bfdcc00f959257964bf2b77afd78899`. Its network-only
+preparation created the three resources at `04:17:27 UTC` in
+`gke_horde-fleet_us-central1-a_horde-workers`, namespace `hamster-system`.
+A repeat preparation created zero resources and left their specifications intact.
+The ingress received reserved IP `34.120.5.209`.
+
+At `04:29:31 UTC`, `ManagedCertificate/adam-public` and Google certificate
+`mcrt-d44179b7-cc6c-4a8d-a270-793ea6031f2b` both reported active for
+`adam.horde.sh`. Python's default trust store verified the hostname and chain
+over TLS 1.2. A separate normal `curl` request also validated HTTPS. Requests
+returned 502 because the closed Service had zero application endpoints.
+The certificate's observed expiry is `2026-12-26 04:17:31 UTC`. The controller's
+initial missing-Service warning was transient and did not repeat after creation.
+
+DNS, the reserved ingress address, managed certificate, and OAuth credential
+storage are now verified. No application was installed by this preparation.
+Configure the product environment and invitations, then run the live Google
+login and tenant-isolation canaries before changing application readiness.
+
 ## Adam container publication, 2026-09-27 UTC
 
 [Adam PR191](https://github.com/gethamster/adam/pull/191) merged after all nine
@@ -214,7 +235,7 @@ containers and credentials.
 These checks verify the published browser bundle and configured anonymous
 denials. They do not establish a live Google login, invited user access,
 cross-tenant conversation isolation, or public deployment readiness. The public
-host and OAuth inputs remain required for that canary.
+application environment and invitations remain required for that canary.
 
 The established [CLI 0.1.1 release](https://github.com/gethamster/adam/releases/tag/v0.1.1)
 also completed from the same commit. Release workflow `36290686402` passed all
@@ -310,9 +331,10 @@ and finding-write checks do not satisfy these gates.
 
 ## Implementation order
 
-1. Use the approved Google invitation and transport conventions above. Obtain
-   the hostname and OAuth client/secret reference before the live login canary.
-2. Implement browser sign-in and session handling in Adam; run the invite and
+1. Use the approved Google invitation and transport conventions above. The
+   hostname and OAuth credential reference are available; configure the
+   application environment and invitations before the live login canary.
+2. Configure the shipped browser sign-in and session handling; run the invite and
    project-isolation canaries with the public host still gated until they pass.
 3. Install private ClickStack against existing ClickHouse, configure one scoped
    investigation connection, and prove its MCP/auth/data-source canary.
