@@ -442,7 +442,7 @@ class Acceptance:
             del self.receipt['recovery_requests'][project]
             local_stack.write_private(self.receipt_path, self.receipt)
             pending = None
-            if self.bridge(project, 'summary', {}).get('status') != 'failed':
+            if self.bridge(project, 'summary', {}).get('status') not in ('failed', 'blocked'):
                 return safe_identity(completed)
         if pending:
             if pending['run_id'] != self.receipt['projects'][project].get('run_id'):
@@ -451,7 +451,7 @@ class Acceptance:
             summary = self.bridge(project, 'summary', {})
             failed = [step for step in summary.get('steps', [])
                       if step.get('kind') == 'agent' and step.get('state') == 'failed']
-            if summary.get('status') != 'failed' or len(failed) != 1:
+            if summary.get('status') not in ('failed', 'blocked') or len(failed) != 1:
                 raise ValueError('recovery requires this Run to have one failed agent step')
             step_name = failed[0].get('name')
             if not isinstance(step_name, str) or not re.fullmatch(r'[A-Za-z0-9._-]+', step_name):

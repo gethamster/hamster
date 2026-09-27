@@ -392,13 +392,13 @@ class LocalAcceptanceTest(unittest.TestCase):
                     driver.continue_feedback('hello', 0)
             self.assertNotIn('add_steps', [call.args[1] for call in bridge.call_args_list])
 
-    def test_recovery_requires_failed_agent_step_and_exact_run_branch(self):
+    def test_recovery_accepts_blocked_task_with_failed_agent_step_and_exact_run_branch(self):
         with tempfile.TemporaryDirectory() as temp:
             driver = self.driver(Path(temp))
             branch = 'refs/heads/horde/run-1'
             driver.receipt['projects']['hello']['branch_ref'] = branch
             old_head, worker_head, new_head = 'a'*40, 'b'*40, 'd'*40
-            failed = {'status': 'failed', 'run': {'run_id': 'run-1', 'branch_ref': branch,
+            failed = {'status': 'blocked', 'run': {'run_id': 'run-1', 'branch_ref': branch,
                      'head_sha': old_head}, 'steps': [{'name': 'implement', 'kind': 'agent', 'state': 'failed'}]}
             key = str(uuid.uuid5(uuid.NAMESPACE_URL,
                 f'https://horde.sh/installations/local/runs/run-1/recover/implement/{old_head}/{old_head}'))
