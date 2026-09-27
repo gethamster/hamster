@@ -2,12 +2,12 @@
   "schema_version": 1,
   "components": {
     "adam": {
-      "image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/adam-branch-agent@sha256:d0c3a8aece05c0fc4f2716279af74f2d0148b63e5b1e6739cf22e9487917f618",
-      "source_revision": "9ac1de8e26e7382b63f0b612677e109f3a3df5b0"
+      "image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/adam-branch-agent@sha256:c35658231ba79950b776002de0f5b1007e51062e4464f249a5334935673026b6",
+      "source_revision": "6137dabfa7b8807ee3c0c095353704c2dc75b8b7"
     },
     "adam-runs": {
-      "image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/adam-runs@sha256:c4a8cfda815fe65d8c51ded039103f01be0fb9ad2969b2c5424e71af1644dce8",
-      "source_revision": "9ac1de8e26e7382b63f0b612677e109f3a3df5b0"
+      "image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/adam-runs@sha256:acc64321e07459045d36485b2b4a464f466c2eaf176bb613b7eaedce0e4a1f23",
+      "source_revision": "6137dabfa7b8807ee3c0c095353704c2dc75b8b7"
     },
     "horde": {
       "image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/horde@sha256:348d9e8d5333f2943cb2eba995e5e900b0efdba5d23a9fcbe5470e4e2ca72d3c",
