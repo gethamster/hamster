@@ -8,19 +8,18 @@ cross-service contracts, and whole-stack readiness checks. It does not contain
 product source code. It may provision shared datastore servers; each module
 owns a separate logical database and credentials.
 
-The first target is a private GKE Standard cluster. Adam is the only component
-that may receive public ingress, and the installer refuses public ingress until
-the full conversational Adam host, OIDC verification, and an invite allowlist are
-configured. Release, Signals, Horde, AX, ClickStack, and WALGIT remain private.
-The Adam conversation agent and Runs API run in one pod with separate retained
-volumes and an authenticated local API between them. Discover 0.1.4 has passed
-live browser sign-in, conversation, reload, and sign-out checks. Project isolation and the complete delivery loop still need
-live acceptance tests. This installation therefore
-**cannot be called production ready yet**. See [readiness](docs/readiness.md)
-for the exact remaining gates.
-For a new operator or agent continuing this installation, start with the
-[GCP handoff](docs/handoff.md). The next login and agent-observability integration
-is recorded in [identity and transport](docs/identity-and-transport.md).
+The immediate target is two scoped Docker Compose installations on native ARM64:
+Foundry builds system components and promotes accepted artifacts into Local;
+Local builds Hello, Calculator, and Notes through branch-based agent iteration.
+Deployment uses pinned images and never builds. Cloud, including the existing
+GKE installation, follows after local acceptance. Start with the [local runbook](docs/local.md)
+and [running implementation plan](docs/local-progress.md).
+
+Both local installations are running. Authenticated conversation and service
+health checks passed; the complete agent, preview, and promotion acceptance is
+still in progress. The [GCP handoff](docs/handoff.md), [readiness gates](docs/readiness.md),
+and [identity and transport decisions](docs/identity-and-transport.md) preserve
+the hosted installation's separate status.
 
 ## Modules and the work cycle
 
@@ -28,7 +27,7 @@ is recorded in [identity and transport](docs/identity-and-transport.md).
 | --- | --- | --- |
 | Discover | Conversations, Threads, Briefs, Goals, and feedback throughout a Run | `adam` |
 | Deliver | Branch-based Runs, scheduling, coordination, and shared subscription capacity | `horde` |
-| Sandboxes | Isolated agent execution, Docker, workspaces, and sandbox lifecycle | AX and Agent Substrate |
+| Sandboxes | Agent execution, nested Docker, workspaces, and sandbox lifecycle | Docker locally; AX and Agent Substrate later |
 | Release | Accepted checkpoint verification and promotion of an existing immutable artifact | `releases` |
 | Signals | Telemetry, incidents, bugs, and maintenance findings that inform further work | `signals` |
 
@@ -47,7 +46,7 @@ datastores and source/object-storage services, including WALGIT; it is a
 deployment category, not another monolithic service or repository. ClickStack
 provides the observability UI alongside Signals.
 
-Sandboxes names the AX/Substrate execution layer. Reserve Run for the work
+Sandboxes names the execution layer. Reserve Run for the work
 being coordinated, rather than an in-cluster runtime name. A branch-based Run
 may use several sandboxes. This naming change does not relocate existing
 Discover Runs or Deliver metadata. Choose storage per module to reduce
@@ -56,8 +55,16 @@ operating complexity; natural SQLite use does not require a rewrite. See the
 
 Release is an independent Rust HTTP service and CLI in its own repository.
 It owns preview/release records and the authority to verify and promote an
-accepted checkpoint. Its image is pinned, but a permanent deployment and live
-promotion acceptance remain unfinished.
+accepted checkpoint. Release runs locally with a Docker Compose target; live
+promotion acceptance remains in progress.
+
+## Foundry and Local
+
+The immediate target is two scoped Docker Compose installations. Foundry builds
+and promotes the system into Local; Local builds three small Rust web projects.
+Cloud is deferred. Deployment consumes existing image digests and never builds.
+See the [local runbook](docs/local.md) and [running implementation plan](docs/local-progress.md).
+Product and agent acceptance is still in progress.
 
 ## Install on GCP
 
