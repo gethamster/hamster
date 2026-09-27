@@ -169,7 +169,8 @@ optional Google browser-login Secret/preflight contract. Adam PR190 merged as
 `67378ddafc031a61319e2b33571e6ebd49edafc7`, implementing Google PKCE, server-side
 sessions, CSRF checks, and Eve conversation ownership. Adam main has no branch
 protection, so auto-merge merged immediately; publication is held pending CI.
-Snapshot-only PR191 repairs the 0.1.1 release version in 15 expected outputs.
+PR191 repairs the 0.1.1 release version in 15 expected TUI outputs and seven
+end-to-end goldens; the latter still expected `eveVersion: 0.1.0`.
 The full local lint gate passed. The local workspace test run failed only those
 snapshots; all 56 TUI scenarios and the weather compile test passed after repair.
 Wait for PR191's current CI before merging and releasing. Do not tag a stale
@@ -178,6 +179,17 @@ snapshot commit. Published Adam image pins still precede this login work.
 The public Adam hostname, Google OAuth web client ID, and secret reference await
 Andrew's input. Do not request a secret value in chat. No public login has been
 deployed. Browser chat UI and an authenticated Run preview gateway remain gates.
+The browser chat integration is being built separately against the existing
+`adam-web` UI. Its real WASM build, mocked browser checks, and independent review
+passed; native host integration and its current-head CI remain pending. Include
+that verified UI in the first 0.1.1 release before updating the Adam image pins.
+
+Signals 0.1.3 has been published from
+`8c79706c7d882a033bda7a8a45984c18ce8d8324` and verified by exact-digest Docker
+health, project-scope denial, replay, and conflict checks. Its system image pin
+now includes dedicated finding-only service grants. Provision each caller's
+grant and private credential before integration; no worker credentials or
+permanent Signals deployment were installed. See [the receipt](observability.md#signals-finding-credentials-2026-09-26).
 
 A private `clickstack-canary` Helm release is running in
 `hamster-observability` with HyperDX 2.39.1 and MongoDB 8.0.32. The operator MCP

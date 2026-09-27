@@ -83,3 +83,25 @@ successful ClickStack investigation is not permission to release software.
 The full system deployment and a permanent Signals deployment still await their
 configuration. No public browser login or end-to-end feedback/preview/promotion
 canary is claimed by this receipt.
+
+## Signals finding credentials, 2026-09-26
+
+[Signals PR8](https://github.com/gethamster/signals/pull/8) passed CI and merged
+as `8c79706c7d882a033bda7a8a45984c18ce8d8324`. The native publisher released
+Signals 0.1.3 to the existing immutable-tag GAR repository. The system lock pins
+`signals@sha256:dd6895539db48a6f04f0885b4659d90d58982739cfa5eafd2d15ab2f0447dfae`;
+the published image's source label matches the merged commit.
+
+A disposable Docker container running that exact digest on a loopback port
+passed its health check and finding API checks with three dedicated credentials:
+two projects within one tenant and one project in another tenant. Each credential
+could write its own project's finding. Cross-project and cross-tenant requests
+returned 403, as did tenant-wide reads and action creation. An unknown credential
+returned 401. Repeating the same finding and idempotency key returned the same
+finding with 200; changing content returned 409. The existing operator credential
+could still read findings. The temporary container and generated credentials
+were removed.
+
+These checks verify the published artifact's finding-write boundary. No worker
+credential or permanent Signals deployment was installed, and no finding-to-Adam
+work request was exercised. ClickStack worker access retains its separate gates.
