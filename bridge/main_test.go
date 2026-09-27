@@ -61,6 +61,20 @@ func TestRunMainHeadUsesProjectBoundOperation(t *testing.T) {
 	}
 }
 
+func TestRecoverStepRequiresProjectGrant(t *testing.T) {
+	b, called := testBridge(t)
+	path := "/v1/projects/team-a/operations/run_recover_step"
+	w := request(b, path, token, `{"task":"run-1","step":"step-1","expected_run_head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expected_worker_head":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","idempotency_key":"recover-once"}`)
+	if w.Code != http.StatusOK || len(*called) != 8 || (*called)[4] != "team-a" || (*called)[6] != "run_recover_step" {
+		t.Fatalf("step recovery was not project bound: status=%d command=%q", w.Code, *called)
+	}
+	*called = nil
+	w = request(b, path, token, `{"project":"team-b","task":"run-1"}`)
+	if w.Code != http.StatusForbidden || len(*called) != 0 {
+		t.Fatal("cross-project recovery reached the controller")
+	}
+}
+
 func TestIntegrateMainRequiresProjectGrant(t *testing.T) {
 	b, called := testBridge(t)
 	path := "/v1/projects/team-a/operations/run_integrate_main"
