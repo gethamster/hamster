@@ -1,6 +1,8 @@
 # System repository
 
-This repository composes Adam, Horde, Releases, and Signals. Product code and
+This repository composes Discovery (Adam), Delivery (Horde), Releases, and
+Signals. Use the module names for product responsibilities; retain existing
+repository and runtime identifiers unless a migration explicitly changes them. Product code and
 authoritative product data stay in their own repositories. Keep installation
 configuration declarative and pin every deployable image by digest. Do not add a
 GitHub-triggered promotion path; Releases promotes verified commits and image
