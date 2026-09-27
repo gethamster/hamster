@@ -711,3 +711,61 @@ then publish/verify Signals, bridge, and Discovery image identities. Provision
 private bridge TLS and explicit client trust before enabling the optional
 Discovery integration. The running installation remains Discovery 0.1.4 plus
 its earlier Delivery/AX canary and private ClickStack/ClickHouse.
+
+
+### Native publication in progress
+
+System native service publisher PR 38 merged as
+`fb675711f026f0ca12b6387bfe80e5961a42c060`. It integrated the latest handoff
+before final checks; reviewed code files were unchanged and accepted/tested
+trees matched. Final System checks passed 99 Python tests and the usual Go,
+Helm, OpenTofu, and 18-schema gates. Independent review reran all 12 publisher
+tests and found no material issue.
+
+The Signals publication uses accepted source
+`a6a852e57fb7ee9ded27e91ffa56432011a839d1` and immutable tag `signals:0.1.4`.
+The prospective Job was rendered and reviewed, and the existing registry's
+immutable-tag policy verified. Submitted Job is `adam-image-build-3cc8a648b231`
+in `adam-publisher`, context `gke_horde-fleet_us-central1-a_horde-build`.
+Private receipts, submission, rendered Job, and log are in
+`/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/native-service-release-nbp7e64c/`.
+At this checkpoint the log showed a pushed manifest; completion, source/digest
+verification, runtime validation, and cleanup were still being checked. This is
+not a rollout or a whole-system acceptance result.
+
+If interrupted, inspect `signals.json`, its submission and diagnostics, the
+exact Job and pods, `adam-image-builder-lock`, and GAR tag identity before any
+retry. Do not delete another owner's lock, reuse the cache with a live pod, or
+start a second publication because a response was lost. A retained lock means
+stop was not confirmed. Use the service publisher's metadata-only receipt reuse
+after artifact identity is established. The bridge publication is not yet
+submitted at this checkpoint. Discovery PR 202 exact-head CI is
+`36338325807`; the earlier run was superseded, not a current-head pass.
+
+
+### Native publication verified
+
+Signals and bridge publication completed successfully from their fixed accepted
+sources. Signals digest is
+`sha256:2ee32c00f62ab821ef7c8e10a190148d0d36875b12b8e2a33ac0ce309729a4af`;
+bridge digest is
+`sha256:6fae0c63bb856400ed19904cc6616b4d1979df0d01c0b191356f924e8be3956a`.
+Both source/platform/digest identities and Signals version/bridge Horde base
+labels passed. Each compile/export took 29 seconds; total Jobs took 46.43 and
+47.52 seconds respectively. The owned Jobs, pods, and lock were confirmed absent.
+Cache PVC remains. Separate metadata-only reuse passed for both with no build.
+
+The published Signals image passed a temporary GKE scope canary against the
+existing ClickHouse: scoped producer write, operator readback, stable replay,
+changed-body conflict, and tenant/project/operation denials. The new bridge image
+passed matching Horde CLI, shared daemon health, structured denial/correlation,
+project rejection, and a read-only known task summary. The bridge canary mounted
+Delivery's existing data PVC read-only on its node and used a label excluded from
+the live Horde Service selector. The original pod UID/readiness were preserved.
+Both canary pods and their temporary Secrets were confirmed removed.
+
+Final build, metadata reuse, runtime, and cleanup receipts are in the private
+`native-service-release-nbp7e64c` directory recorded above. These observations
+supersede the publication-in-progress state. No permanent Signals credentials,
+module HTTPS, telemetry collectors, or live bridge rollout have been added.
+The lock update consumes existing digests and starts no build or deployment.

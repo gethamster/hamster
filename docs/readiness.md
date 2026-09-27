@@ -74,6 +74,23 @@ for public use until every gate below is demonstrated on the pinned images.
   Substrate egress pods. Other runtime peers need an explicit reviewed network
   policy change and private routing; they are not implicitly admitted.
 
+## Published integration artifacts
+
+Signals 0.1.4 and the structured-error Delivery bridge are published and pinned
+from accepted sources. Both native Jobs and locks were cleaned up, and separate
+manifest/config-only reuse checks passed. The exact Signals image passed a
+private GKE producer write/operator read canary with replay, conflict, and scope
+denials. The bridge image used a read-only mount of the existing Delivery data
+volume on the same node to verify health, matching CLI, structured denials,
+correlation, scope rejection, and an authenticated read-only task summary. Its
+pod was not selected by the live Horde Service. Both temporary pods/Secrets
+were removed; the original Horde pod identity and readiness were preserved.
+
+These are published-artifact canaries, not rollouts. The live bridge still uses
+its earlier digest, permanent Signals is absent, and module TLS and system
+collection remain gates. See [observability](observability.md) and the latest
+[handoff checkpoint](handoff.md).
+
 ## Next integration gates
 
 Use the agreed Discovery, Delivery, Releases, and Signals boundaries in
