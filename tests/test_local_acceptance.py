@@ -168,6 +168,13 @@ class LocalAcceptanceTest(unittest.TestCase):
         pushed_image = {'RepoDigests': ['registry:5000/local/hello@'+digest]}
         self.assertTrue(publisher.published_reuse(tag, pushed_image, digest))
         self.assertFalse(publisher.published_reuse(tag, pushed_image, 'sha256:'+'d'*64))
+        with patch.object(publisher, 'image_metadata', side_effect=[cached_image, pushed_image]) as inspect, \
+             patch.object(publisher, 'registry_digest', return_value=digest), \
+             patch.object(publisher, 'invoke', return_value='') as invoke:
+            metadata, registry_digest = publisher.publication_state(tag)
+        self.assertEqual((metadata, registry_digest), (pushed_image, digest))
+        self.assertEqual(inspect.call_count, 2)
+        invoke.assert_called_once_with(['docker', 'pull', tag])
 
     def test_host_pauses_new_artifact_before_dispatch_but_allows_reuse(self):
         from types import SimpleNamespace

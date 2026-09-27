@@ -91,11 +91,25 @@ def published_reuse(tag, metadata, digest):
     return f'{repository}@{digest}' in metadata.get('RepoDigests', [])
 
 
+def publication_state(tag):
+    metadata = image_metadata(tag)
+    digest = registry_digest(tag)
+    if digest and not published_reuse(tag, metadata, digest):
+        # A push may have succeeded before the response was lost. Pull the
+        # registry's exact tag and verify its digest/labels before reuse.
+        invoke(['docker', 'pull', tag])
+        metadata = image_metadata(tag)
+        if not published_reuse(tag, metadata, digest):
+            raise ValueError('scoped registry tag could not be reconciled')
+    return metadata, digest
+
+
 def inspect_reuse(request):
     if os.environ.get('DOCKER_HOST') != 'tcp://sandbox-docker:2375':
         raise ValueError('publication requires this installation sandbox build daemon')
     tag, _ = artifact_identity(request)
-    return published_reuse(tag, image_metadata(tag), registry_digest(tag))
+    metadata, digest = publication_state(tag)
+    return published_reuse(tag, metadata, digest)
 
 
 def require_new_build_admission(request, already_published):
@@ -140,9 +154,9 @@ def publish(request):
                         archive.extract(member, directory)
             if not (Path(directory)/dockerfile).is_file():
                 raise ValueError('checkpoint lacks committed build recipe')
-            existing = image_metadata(tag)
+            existing, remote_digest = publication_state(tag)
             reused = existing is not None
-            already_published = published_reuse(tag, existing, registry_digest(tag))
+            already_published = published_reuse(tag, existing, remote_digest)
             require_new_build_admission(request, already_published)
             if not reused:
                 invoke(['docker', 'buildx', 'build', '--load', '--platform', 'linux/arm64',
