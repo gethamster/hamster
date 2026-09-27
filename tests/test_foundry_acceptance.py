@@ -51,6 +51,8 @@ class FoundryAcceptanceTest(unittest.TestCase):
             self.assertEqual(payload['tenant_id'], 'foundry')
             self.assertEqual(payload['project_id'], 'cf138992-6bec-59f7-bbe8-8218a9ed3312')
             self.assertIn('health', payload['objective'])
+            self.assertIn('docker build --target checks .', payload['objective'])
+            self.assertNotIn('Run go test ./...', payload['objective'])
             self.assertNotIn('project_id', driver.receipt['identity'])
 
     def test_checkpoint_requires_integrated_tree_and_component_receipt(self):
@@ -132,6 +134,137 @@ class FoundryAcceptanceTest(unittest.TestCase):
                  'run': {'head_commit_sha': COMMIT, 'branch_ref': 'refs/heads/horde/run-1'}}):
                 with self.assertRaises(foundry.AwaitingProgress):
                     driver.wait(0)
+
+    def test_recover_binds_failed_attempt_worker_and_run_heads_then_replays(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver = self.driver(Path(temporary))
+            driver.receipt['identity'].update(run_id='run-1', branch_ref='refs/heads/horde/run-1')
+            worker_head = 'e'*40
+            expected_run = COMMIT
+            recovered = 'f'*40
+            tree = '9'*40
+            inspect = {'task': {'status': 'failed'},
+                       'steps': [{'id': 'step-1', 'name': 'implement', 'state': 'failed'}],
+                       'attempts': [{'id': 'attempt-z', 'step': 'step-1',
+                                     'worker': 'worker-z', 'state': 'failed', 'started': 100},
+                                    {'id': 'attempt-1', 'step': 'step-1',
+                                     'worker': 'worker-1', 'state': 'failed', 'started': 100}],
+                       'workers': [{'id': 'worker-z', 'workspace':
+                           '/workspace/.horde-workspaces/'+driver.project_id+'/run-1/worker-z'},
+                           {'id': 'worker-1', 'workspace':
+                           '/workspace/.horde-workspaces/'+driver.project_id+'/run-1/worker-1'}]}
+            summary = {'status': 'failed', 'run': {'head_commit_sha': expected_run,
+                                                  'branch_ref': 'refs/heads/horde/run-1'}}
+            response = {'recovered': True, 'task': 'run-1', 'step': 'implement',
+                        'worker_commit_sha': '8'*40, 'run_head_sha': recovered,
+                        'tree_sha': tree, 'branch_ref': 'refs/heads/horde/run-1',
+                        'validation': ['docker', 'build', '--target', 'checks', '.'],
+                        'idempotency_key': 'signals-round-1-system-recover-implement-attempt-1'}
+            def bridge(operation, payload=None):
+                return {'inspect': inspect, 'summary': summary}.get(operation, response)
+            with patch.object(driver, 'bridge', side_effect=bridge) as call, \
+                 patch.object(driver, 'worker_head', return_value=worker_head), \
+                 patch.object(driver, 'integrated_tree', return_value=tree) as tree_read, \
+                 patch.object(driver, 'request', return_value={'id': 'observation'}):
+                actual = driver.recover()
+            self.assertEqual(actual, response)
+            tree_read.assert_called_once_with('run-1', recovered)
+            requests = [x.args[1] for x in call.call_args_list if x.args[0] == 'run_recover_step']
+            self.assertEqual(len(requests), 2)
+            self.assertEqual(requests[0], requests[1])
+            self.assertEqual(requests[0]['expected_worker_head'], worker_head)
+            self.assertEqual(requests[0]['expected_run_head'], expected_run)
+            self.assertEqual(requests[0]['validation'], ['docker', 'build', '--target', 'checks', '.'])
+            self.assertEqual(driver.receipt['identity']['head_sha'], recovered)
+            self.assertNotIn('recovery_request', driver.receipt)
+
+    def test_second_failed_revision_uses_new_attempt_after_first_recovery(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver = self.driver(Path(temporary))
+            driver.receipt['identity'].update(run_id='run-1', branch_ref='refs/heads/horde/run-1')
+            round_number = [0]
+            head_before = [COMMIT, 'd'*40]
+            worker_before = ['a'*40, 'e'*40]
+            worker_after = ['c'*40, '6'*40]
+            run_after = ['d'*40, '7'*40]
+            trees = ['f'*40, '8'*40]
+            seen = []
+            def bridge(operation, payload=None):
+                index = round_number[0]
+                attempt = f'attempt-{index}'
+                worker = f'worker-{index}'
+                if operation == 'inspect':
+                    return {'task': {'status': 'failed'},
+                            'steps': [{'id': 'step-1', 'name': 'implement', 'state': 'failed'}],
+                            'attempts': [{'id': attempt, 'step': 'step-1', 'worker': worker,
+                                          'state': 'failed', 'started': index}],
+                            'workers': [{'id': worker, 'workspace':
+                                '/workspace/.horde-workspaces/'+driver.project_id+'/run-1/'+worker}]}
+                if operation == 'summary':
+                    return {'status': 'failed', 'run': {'head_commit_sha': head_before[index],
+                                                        'branch_ref': 'refs/heads/horde/run-1'}}
+                self.assertEqual(operation, 'run_recover_step')
+                seen.append(payload.copy())
+                return {'recovered': True, 'task': 'run-1', 'step': 'implement',
+                        'worker_commit_sha': worker_after[index],
+                        'run_head_sha': run_after[index], 'tree_sha': trees[index],
+                        'branch_ref': 'refs/heads/horde/run-1',
+                        'validation': payload['validation'],
+                        'idempotency_key': payload['idempotency_key']}
+            with patch.object(driver, 'bridge', side_effect=bridge), \
+                 patch.object(driver, 'worker_head', side_effect=worker_before), \
+                 patch.object(driver, 'integrated_tree', side_effect=trees), \
+                 patch.object(driver, 'request', return_value={'id': 'observation'}):
+                driver.recover()
+                self.assertNotIn('recovery_request', driver.receipt)
+                round_number[0] = 1
+                driver.recover()
+            self.assertEqual(len(seen), 4)
+            self.assertEqual(seen[0], seen[1])
+            self.assertEqual(seen[2], seen[3])
+            self.assertNotEqual(seen[0]['idempotency_key'], seen[2]['idempotency_key'])
+            self.assertEqual(seen[2]['expected_run_head'], run_after[0])
+            self.assertEqual(driver.receipt['identity']['head_sha'], run_after[1])
+
+    def test_recover_holds_when_integrated_tree_differs_from_receipt(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver = self.driver(Path(temporary))
+            driver.receipt['identity'].update(run_id='run-1', branch_ref='refs/heads/horde/run-1')
+            driver.receipt['recovery_request'] = {
+                'step': 'implement', 'expected_worker_head': COMMIT,
+                'expected_run_head': 'e'*40,
+                'validation': ['docker', 'build', '--target', 'checks', '.'],
+                'idempotency_key': 'signals-round-1-system-recover-implement-attempt-1'}
+            response = {'recovered': True, 'task': 'run-1', 'step': 'implement',
+                        'worker_commit_sha': 'f'*40, 'run_head_sha': '1'*40,
+                        'tree_sha': TREE, 'branch_ref': 'refs/heads/horde/run-1',
+                        'validation': ['docker', 'build', '--target', 'checks', '.'],
+                        'idempotency_key': driver.receipt['recovery_request']['idempotency_key']}
+            with patch.object(driver, 'bridge', return_value=response), \
+                 patch.object(driver, 'integrated_tree', return_value='9'*40):
+                with self.assertRaisesRegex(ValueError, 'merged Run tree'):
+                    driver.recover()
+            self.assertFalse(any(x['stage'] == 'agent_change_recovered'
+                                 for x in driver.receipt['stages']))
+
+    def test_recover_rejects_unscoped_worker_without_git_or_http(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver = self.driver(Path(temporary))
+            driver.receipt['identity'].update(run_id='run-1', branch_ref='refs/heads/horde/run-1')
+            inspect = {'task': {'status': 'failed'},
+                       'steps': [{'id': 'step-1', 'name': 'implement', 'state': 'failed'}],
+                       'attempts': [{'id': 'attempt-1', 'step': 'step-1',
+                                     'worker': 'worker-1', 'state': 'failed', 'started': 100}],
+                       'workers': [{'id': 'worker-1', 'workspace': '/workspace/notes'}]}
+            summary = {'status': 'failed', 'run': {'head_commit_sha': COMMIT,
+                                                  'branch_ref': 'refs/heads/horde/run-1'}}
+            with patch.object(driver, 'bridge', side_effect=lambda op, payload=None:
+                            {'inspect': inspect, 'summary': summary}[op]) as bridge, \
+                 patch.object(driver, 'worker_head') as git_head:
+                with self.assertRaisesRegex(ValueError, 'scoped'):
+                    driver.recover()
+            git_head.assert_not_called()
+            self.assertEqual([x.args[0] for x in bridge.call_args_list], ['inspect', 'summary'])
 
     def test_promoter_requires_reviewed_release_and_preserves_digest(self):
         with tempfile.TemporaryDirectory() as temporary:

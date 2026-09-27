@@ -29,11 +29,14 @@ and compatible Debian runtime. BuildKit retains registry, Git, and target caches
 with exclusive writer locks. Tests run before release compilation. Only the
 compiled executable enters the runtime image, under an unprivileged UID.
 
-For a new artifact, the host driver checks this installation's registry usage
-after a sandbox image reuse probe and before dispatching the build. A cache hit
-reuses the existing image without the new-artifact gate. The publisher verifies
-the fresh scoped admission before it starts a new build; neither path deletes
-images or caches.
+For a new registry artifact, the host driver checks this installation's registry
+usage after a sandbox image reuse probe and before dispatching publication. A
+local image cache hit skips the gate only when the registry tag has the same
+immutable manifest digest. If a prior build succeeded but its push failed, the
+retry still needs admission before the push. If the push succeeded but its
+response was lost, the publisher pulls the registry tag to reconcile the digest
+and verifies the source labels before reusing it. Neither path deletes images
+or caches.
 
 Use the system's explicit Local acceptance `publish` stage for project builds.
 It archives the committed Run checkpoint inside Deliver and publishes through

@@ -6,14 +6,17 @@ Cloud work is deferred. This file records observed progress, not inferred readin
 
 ## Current work
 
+Draft System PR: https://github.com/gethamster/system/pull/46. The source and
+installer are reviewable; live product acceptance remains open.
+
 | Work | Owner | Status |
 | --- | --- | --- |
 | Scoped Compose installation and generated private configuration | compose_foundry | Installer and scoped configuration tested; registries and build/deploy daemons running for both installations |
-| Branch integration, validated tree, Docker worker packaging | delivery_docker_branch | PR95 merged and 0.6.13 release verified; PR96 retry fix deployed; a concurrent-resume guard is being checked before 0.6.14 publication |
-| Tree-equivalent merge promotion and Docker target | release_branch_compose | PR7 and PR8 merged; Release 0.1.3 native image deployed; 42 tests passed; WALGIT live race proof pending |
-| Local Discover identity and artifact display | discover_local_identity | PR203 merged after all nine checks passed; PR205 isolates browser sessions by hostname and prepares 0.1.6; native build in progress |
-| Three small Rust projects | rust_example_apps | All three independent WALGIT seeds and workspaces registered; real Discover submission and Hello agent changes/tests observed; Git sandbox commit boundary under repair |
-| Native bootstrap, artifact receipts, full acceptance | Root | Publisher source/tree/platform/recipe identity verified; first Discover cold build 316s; both installations started; full acceptance pending |
+| Branch integration, validated tree, Docker worker packaging | delivery_docker_branch | PR95–97 merged; 0.6.14 tag pushed and release workflow running. Explicit failed-step recovery is under test before PR98 and a new native image |
+| Tree-equivalent merge promotion and Docker target | release_branch_compose | PR7 and PR8 merged; Release 0.1.3 native image deployed; 42 tests passed; live WALGIT atomic dual-ref and head-race proof passed |
+| Local Discover identity and artifact display | discover_local_identity | PR203 merged after all nine checks passed; PR205 local browser isolation is running in both installations and passed 11 live cookie checks per scope; CI remains queued/running before merge |
+| Three small Rust projects | rust_example_apps | All three independent WALGIT seeds and workspaces registered; real Hello agent edits and six tests observed. Guarded same-Run recovery driver is being tested; no accepted app artifact yet |
+| Native bootstrap, artifact receipts, full acceptance | Root | Publisher source/tree/platform/recipe identity and registry push reconciliation verified; 182 System tests, bridge checks, Helm lint, OpenTofu and schemas pass. Full live product acceptance pending |
 
 ## Acceptance sequence
 
@@ -86,16 +89,55 @@ before this point have been repaired and exercised by the same Run.
 
 Browser cookies ignore port numbers. Discover's new local browser origins are
 `foundry.localhost` and `local.localhost`, with host-only cookies; application
-previews remain on `127.0.0.1`. The source fix passed review and tests, but live
-cookie isolation awaits deployment. Bearer-token cross-installation and project
-Git authorization denial probes have passed.
+previews remain on `127.0.0.1`. Native images from the reviewed 0.1.6 source
+tree run in both installations. A live CookieJar gate passed eleven checks in
+each installation, including cross-host withholding, CSRF rejection, logout,
+and replay denial of the old cookie. Bearer-token cross-installation and project
+Git authorization denial probes also passed.
+
+A disposable WALGIT repository exercised Release's real atomic smart HTTP code.
+It advanced both references with a tree-equivalent merge, then rejected moved
+Run and `main` heads without a partial `main` update and rejected a
+non-fast-forward push. The fixture was removed. The separate signed-tree
+mismatch gate has a unit test but has not been repeated live against WALGIT.
+An OCI manifest and its blobs were also copied from Foundry's registry into
+Local's registry with exactly the same digest. That copy did not deploy the image.
 
 Docker execution is trusted within each installation. Projects have separate
 grants and application volumes, but agents share the controller's workspace
 filesystem. This is not an untrusted multi-tenant filesystem boundary.
 
 Outstanding acceptance: committed agent iteration and feedback revisions;
-signed previews and same-digest promotion; WALGIT atomic races and retry/health
-failures; live browser cookie isolation; cold/warm application timings; Foundry
+signed previews and same-digest promotion; retry/health failures; cold/warm
+application timings; Foundry
 component promotion and the subsequent Local suite. Signals already records
 observed stages and failures. No completion claim is made for the remaining gates.
+
+Foundry's Discover agent submitted a real Signals Run on its own branch. Its
+first bounded service and test edits, like Hello's edits, remain in a failed
+agent worktree without a commit. The agents did not execute `git add` or
+`git commit`; no current Git filesystem error appeared in their command output.
+The checked local Codex execution policy can write the exact Git metadata path.
+Deliver is adding an explicit, project-scoped recovery operation that will
+validate a failed agent's claimed changes, run required checks, create a
+provenance-bearing commit, integrate it into the same Run branch, and retain
+the failed attempts in its audit history. No further model retries are being
+issued while that operation is built and tested.
+
+The recovery operation has passed eight focused Horde fixture tests, including
+scope denial, failed validation, changed Run head, and retries after both the
+worker commit and a two-parent Run merge. Both acceptance drivers now have
+recovery stages and verify the resulting merged tree. No recovery operation has
+been invoked against the live failed Runs yet. The native 0.6.14 release
+workflow and Adam 0.1.6 CI are still running; their source trees are deployed
+but publication must be verified before shipping those revisions.
+
+Foundry currently has one authenticated Codex subscription with concurrency
+one and a grant to the system project. Horde's scheduler supports multiple
+granted accounts, per-account limits, and durable reservations, but that
+configuration alone does not create additional upstream capacity. A second
+isolated login profile is being prepared by the operator; only after it is
+authenticated, enrolled, granted, and exercised will Foundry be described as
+balancing across accounts. Foundry and Local also have separate reservation
+ledgers, so they must not both claim the same upstream account as independent
+capacity.

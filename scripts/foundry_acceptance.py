@@ -248,6 +248,108 @@ class Acceptance:
                 f'/v1/projects/{self.project_id}/operations/{operation}',
                 {'task': run_id, **(payload or {})}, self.credentials['bridge'][PROJECT], timeout=600)
 
+    def worker_head(self, workspace):
+        command = local_stack.compose_command('foundry', self.state) + [
+            'exec', '-T', 'deliver', 'git', '-C', workspace, 'rev-parse', 'HEAD^{commit}']
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True)
+        head = result.stdout.strip()
+        require(result.returncode == 0 and bool(SHA.fullmatch(head)),
+                'failed worker Git head could not be verified')
+        return head
+
+    def integrated_tree(self, run_id, commit):
+        """Read the exact tree of Horde's integrated Run commit, without writes."""
+        require(isinstance(run_id, str)
+                and bool(re.fullmatch(r'[A-Za-z0-9._-]{1,128}', run_id))
+                and bool(SHA.fullmatch(commit)), 'invalid integrated Run identity')
+        directory = (f'/data/horde/projects/{self.project_id}/workspaces/'
+                     f'{run_id}/integrated')
+        command = local_stack.compose_command('foundry', self.state) + [
+            'exec', '-T', 'deliver', 'git', '-C', directory,
+            'rev-parse', commit+'^{tree}']
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True)
+        tree = result.stdout.strip()
+        require(result.returncode == 0 and bool(SHA.fullmatch(tree)),
+                'could not verify merged Run tree')
+        return tree
+
+    def recover(self):
+        """Operator-requested recovery of actual edits from this stopped failed Run.
+
+        Horde validates and commits the worker's scoped tree, runs the pinned
+        Docker check, and integrates it. This driver never writes that tree.
+        """
+        started = time.monotonic()
+        request = self.receipt.get('recovery_request')
+        if request is None:
+            inspected = self.bridge('inspect')
+            summary = self.bridge('summary')
+            run_id = self.receipt['identity'].get('run_id')
+            branch_ref = self.receipt['identity'].get('branch_ref')
+            require(inspected.get('task', {}).get('status') in ('failed', 'blocked')
+                    and summary.get('status') in ('failed', 'blocked'),
+                    'Foundry Run must be stopped before failed-step recovery')
+            step = next((item for item in inspected.get('steps', [])
+                         if item.get('name') == 'implement' and item.get('state') == 'failed'), None)
+            require(step and step.get('id'), 'Foundry implement step is not failed')
+            attempts = [item for item in inspected.get('attempts', [])
+                        if item.get('step') == step['id'] and item.get('state') == 'failed'
+                        and item.get('worker')]
+            require(attempts, 'failed implementation has no stopped worker attempt')
+            # Horde's inspect contract orders attempts by (started, rowid).
+            # Recovery selects the latest by the exact reverse order; UUID
+            # lexical order is unrelated when attempts share one timestamp.
+            attempt = attempts[-1]
+            worker = next((item for item in inspected.get('workers', [])
+                           if item.get('id') == attempt['worker']), None)
+            require(worker and isinstance(worker.get('workspace'), str),
+                    'failed worker workspace is unavailable')
+            require(bool(re.fullmatch(r'[A-Za-z0-9-]{1,128}', attempt['worker']))
+                    and worker['workspace'] == (
+                        f'/workspace/.horde-workspaces/{self.project_id}/{run_id}/{attempt["worker"]}'),
+                    'failed worker is outside the scoped Foundry workspace')
+            worker_head = self.worker_head(worker['workspace'])
+            branch = summary.get('run') or {}
+            run_head = branch.get('head_commit_sha')
+            require(branch.get('branch_ref') == branch_ref
+                    and bool(SHA.fullmatch(worker_head)) and bool(SHA.fullmatch(run_head or '')),
+                    'failed worker and Run branch identities are incomplete')
+            request = {'step': 'implement', 'expected_worker_head': worker_head,
+                       'expected_run_head': run_head,
+                       'validation': ['docker', 'build', '--target', 'checks', '.'],
+                       'idempotency_key': f'{self.key}-system-recover-implement-{attempt["id"]}'}
+            self.receipt['recovery_request'] = request
+            local_stack.write_private(self.receipt_path, self.receipt)
+        response = self.bridge('run_recover_step', request)
+        require(response.get('recovered') is True
+                and response.get('task') == self.receipt['identity'].get('run_id')
+                and response.get('step') == request['step']
+                and response.get('idempotency_key') == request['idempotency_key']
+                and response.get('validation') == request['validation']
+                and response.get('branch_ref') == self.receipt['identity'].get('branch_ref')
+                and bool(SHA.fullmatch(response.get('worker_commit_sha') or ''))
+                and bool(SHA.fullmatch(response.get('run_head_sha') or ''))
+                and bool(SHA.fullmatch(response.get('tree_sha') or ''))
+                and response['worker_commit_sha'] != request['expected_worker_head']
+                and response['worker_commit_sha'] != response['run_head_sha']
+                and response['run_head_sha'] != request['expected_run_head'],
+                'recovery did not advance the same verified Run branch')
+        require(self.integrated_tree(response['task'], response['run_head_sha']) == response['tree_sha'],
+                'recovered Run tree differs from the merged Run tree')
+        repeated = self.bridge('run_recover_step', request)
+        require(repeated == response, 'recovery replay changed its committed identity')
+        self.record('agent_change_recovered', started,
+                    {'head_sha': response['run_head_sha'], 'tree_sha': response['tree_sha'],
+                     'branch_ref': response['branch_ref'],
+                     'run_id': response['task']})
+        # Keep the pinned request through a lost response and replay. Once its
+        # result is durable, a later failed revision must select a new attempt.
+        self.receipt.pop('recovery_request', None)
+        local_stack.write_private(self.receipt_path, self.receipt)
+        return response
+
     def wait(self, wait_seconds):
         started = time.monotonic(); deadline = started+wait_seconds
         first = self.receipt['identity'].get('commit_sha')
@@ -485,7 +587,7 @@ class Acceptance:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('workspace', 'agent', 'wait', 'integrate',
+    parser.add_argument('operation', choices=('workspace', 'agent', 'wait', 'recover', 'integrate',
                         'publish', 'checkpoint', 'preview', 'feedback', 'release',
                         'promote', 'status'))
     parser.add_argument('--state-dir', type=Path, required=True)

@@ -314,34 +314,110 @@ class Acceptance:
     def recover(self, project):
         """Recover validated agent-authored work in a failed step through Horde."""
         started = time.monotonic()
-        summary = self.bridge(project, 'summary', {})
-        failed = [step for step in summary.get('steps', [])
-                  if step.get('name') == 'implement' and step.get('state') == 'failed']
-        if summary.get('status') != 'failed' or len(failed) != 1:
-            raise ValueError('recovery requires this Run to have one failed implement step')
-        run = summary.get('run') or {}
-        head = run.get('head_sha') or run.get('head_commit_sha')
-        if not isinstance(head, str) or not SHA.fullmatch(head):
-            raise ValueError('failed Run lacks an exact branch head')
-        if run.get('run_id') != self.receipt['projects'][project].get('run_id'):
-            raise ValueError('failed Run identity changed')
-        expected_branch = self.receipt['projects'][project].get('branch_ref')
-        if expected_branch and run.get('branch_ref') != expected_branch:
-            raise ValueError('failed Run branch changed')
-        key = str(uuid.uuid5(uuid.NAMESPACE_URL,
-            f'https://horde.sh/installations/local/runs/{run["run_id"]}/recover/implement/{head}'))
-        response = self.bridge(project, 'run_recover_step', {
-            'step': 'implement', 'expected_worker_head': head, 'expected_run_head': head,
-            'validation': ['cargo', 'test', '--locked'], 'idempotency_key': key})
+        pending = self.receipt.setdefault('recovery_requests', {}).get(project)
+        completed = next((stage for stage in reversed(self.receipt['stages'])
+            if pending and stage.get('stage') == 'agent_work_recovered'
+            and stage.get('idempotency_key') == pending['request']['idempotency_key']
+            and stage.get('signals_observation_id')), None)
+        if completed:
+            del self.receipt['recovery_requests'][project]
+            local_stack.write_private(self.receipt_path, self.receipt)
+            pending = None
+            if self.bridge(project, 'summary', {}).get('status') != 'failed':
+                return safe_identity(completed)
+        if pending:
+            if pending['run_id'] != self.receipt['projects'][project].get('run_id'):
+                raise ValueError('saved recovery belongs to another Run')
+        else:
+            summary = self.bridge(project, 'summary', {})
+            failed = [step for step in summary.get('steps', [])
+                      if step.get('kind') == 'agent' and step.get('state') == 'failed']
+            if summary.get('status') != 'failed' or len(failed) != 1:
+                raise ValueError('recovery requires this Run to have one failed agent step')
+            step_name = failed[0].get('name')
+            if not isinstance(step_name, str) or not re.fullmatch(r'[A-Za-z0-9._-]+', step_name):
+                raise ValueError('failed agent step has an invalid name')
+            run = summary.get('run') or {}
+            head = run.get('head_sha') or run.get('head_commit_sha')
+            if not isinstance(head, str) or not SHA.fullmatch(head):
+                raise ValueError('failed Run lacks an exact branch head')
+            if run.get('run_id') != self.receipt['projects'][project].get('run_id'):
+                raise ValueError('failed Run identity changed')
+            expected_branch = self.receipt['projects'][project].get('branch_ref')
+            if expected_branch and run.get('branch_ref') != expected_branch:
+                raise ValueError('failed Run branch changed')
+            worker_head = self.failed_worker_head(project, run['run_id'], step_name)
+            key = str(uuid.uuid5(uuid.NAMESPACE_URL,
+                f'https://horde.sh/installations/local/runs/{run["run_id"]}/recover/{step_name}/{worker_head}/{head}'))
+            pending = {'run_id': run['run_id'], 'branch_ref': run['branch_ref'],
+                'request': {'step': step_name, 'expected_worker_head': worker_head,
+                            'expected_run_head': head, 'validation': ['cargo', 'test', '--locked'],
+                            'idempotency_key': key}}
+            self.receipt['recovery_requests'][project] = pending
+            local_stack.write_private(self.receipt_path, self.receipt)
+        request = pending['request']
+        response = self.bridge(project, 'run_recover_step', request)
         new_head = response.get('run_head_sha')
+        worker_head = response.get('worker_commit_sha')
+        tree = response.get('tree_sha')
         if (response.get('recovered') is not True or not isinstance(new_head, str)
-                or not SHA.fullmatch(new_head) or new_head == head
-                or response.get('worker_commit_sha') != new_head
-                or not SHA.fullmatch(response.get('tree_sha') or '')
-                or response.get('idempotency_key') != key
-                or response.get('branch_ref') != run.get('branch_ref')):
+                or not SHA.fullmatch(new_head) or new_head == request['expected_run_head']
+                or not isinstance(worker_head, str) or not SHA.fullmatch(worker_head)
+                or worker_head in (request['expected_worker_head'], new_head)
+                or not SHA.fullmatch(tree or '')
+                or response.get('idempotency_key') != request['idempotency_key']
+                or response.get('branch_ref') != pending['branch_ref']):
             raise ValueError('Horde did not recover a changed commit on this Run branch')
-        return self.record(project, 'agent_work_recovered', started, response)
+        if self.integrated_tree(project, pending['run_id'], new_head) != tree:
+            raise ValueError('recovered Run tree differs from the merged branch tree')
+        recorded = self.record(project, 'agent_work_recovered', started, response)
+        del self.receipt['recovery_requests'][project]
+        local_stack.write_private(self.receipt_path, self.receipt)
+        return recorded
+
+    def failed_worker_head(self, project, run_id, step_name):
+        """Pin the latest failed agent worker from Horde's scoped inspection."""
+        inspection = self.bridge(project, 'inspect', {})
+        steps = [step for step in inspection.get('steps', []) if step.get('name') == step_name]
+        if len(steps) != 1 or steps[0].get('state') != 'failed':
+            raise ValueError('failed agent worker could not be identified')
+        attempts = [attempt for attempt in inspection.get('attempts', [])
+                    if attempt.get('step') == steps[0].get('id')]
+        if not attempts or attempts[-1].get('state') != 'failed':
+            raise ValueError('latest agent attempt is not failed')
+        worker_id = attempts[-1].get('worker')
+        try:
+            if str(uuid.UUID(worker_id)) != worker_id:
+                raise ValueError('invalid worker identity')
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError('invalid worker identity') from None
+        workers = [worker for worker in inspection.get('workers', [])
+                   if worker.get('id') == worker_id and worker.get('step') == steps[0].get('id')]
+        if len(workers) != 1 or workers[0].get('status') not in ('failed', 'stopped'):
+            raise ValueError('latest failed worker could not be identified')
+        expected = f'/workspace/.horde-workspaces/{self.project_id(project)}/{run_id}/{worker_id}'
+        if workers[0].get('workspace') != expected:
+            raise ValueError('failed worker workspace is outside this Run')
+        command = local_stack.compose_command('local', self.state) + [
+            'exec', '-T', 'deliver', 'git', '-C', expected, 'rev-parse', 'HEAD']
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        head = result.stdout.strip()
+        if result.returncode or not SHA.fullmatch(head):
+            raise ValueError('failed worker head could not be verified')
+        return head
+
+    def integrated_tree(self, project, run_id, commit):
+        """Read the merged Run tree without changing or committing source."""
+        if not re.fullmatch(r'[A-Za-z0-9._-]+', run_id) or not SHA.fullmatch(commit):
+            raise ValueError('invalid Run source identity')
+        repo = f'/data/horde/projects/{self.project_id(project)}/workspaces/{run_id}/integrated'
+        command = local_stack.compose_command('local', self.state) + [
+            'exec', '-T', 'deliver', 'git', '-C', repo, 'rev-parse', commit+'^{tree}']
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        tree = result.stdout.strip()
+        if result.returncode or not SHA.fullmatch(tree):
+            raise ValueError('could not verify merged Run tree')
+        return tree
 
     def integrate(self, project):
         started = time.monotonic()
