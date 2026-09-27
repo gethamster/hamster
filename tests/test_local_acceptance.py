@@ -141,17 +141,33 @@ class LocalAcceptanceTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('publisher_inside_admission', path)
         publisher = importlib.util.module_from_spec(spec); spec.loader.exec_module(publisher)
         request = {'scope': 'local'}
-        publisher.require_new_build_admission(request, reused=True)
+        publisher.require_new_build_admission(request, already_published=True)
         with self.assertRaisesRegex(ValueError, 'fresh scoped registry admission'):
-            publisher.require_new_build_admission(request, reused=False)
+            publisher.require_new_build_admission(request, already_published=False)
         request['registry_admission'] = {'scope': 'foundry', 'admitted': True, 'checked_at': time.time()}
         with self.assertRaises(ValueError):
-            publisher.require_new_build_admission(request, reused=False)
+            publisher.require_new_build_admission(request, already_published=False)
         request['registry_admission'] = {'scope': 'local', 'admitted': True, 'checked_at': time.time()-61}
         with self.assertRaises(ValueError):
-            publisher.require_new_build_admission(request, reused=False)
+            publisher.require_new_build_admission(request, already_published=False)
         request['registry_admission']['checked_at'] = time.time()
-        publisher.require_new_build_admission(request, reused=False)
+        publisher.require_new_build_admission(request, already_published=False)
+
+    def test_failed_push_cached_image_cannot_skip_registry_admission(self):
+        path = Path(__file__).parents[1] / 'examples/local-projects/publish_inside.py'
+        spec = importlib.util.spec_from_file_location('publisher_inside_push_retry', path)
+        publisher = importlib.util.module_from_spec(spec); spec.loader.exec_module(publisher)
+        tag = 'registry:5000/local/hello:git-'+'a'*40+'-b'*16
+        digest = 'sha256:'+'c'*64
+        cached_image = {'RepoDigests': []}  # local build exists, prior push failed
+        self.assertFalse(publisher.published_reuse(tag, cached_image, None))
+        self.assertFalse(publisher.published_reuse(tag, cached_image, digest))
+        with self.assertRaisesRegex(ValueError, 'fresh scoped registry admission'):
+            publisher.require_new_build_admission({'scope': 'local'},
+                                                   publisher.published_reuse(tag, cached_image, None))
+        pushed_image = {'RepoDigests': ['registry:5000/local/hello@'+digest]}
+        self.assertTrue(publisher.published_reuse(tag, pushed_image, digest))
+        self.assertFalse(publisher.published_reuse(tag, pushed_image, 'sha256:'+'d'*64))
 
     def test_host_pauses_new_artifact_before_dispatch_but_allows_reuse(self):
         from types import SimpleNamespace

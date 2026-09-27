@@ -12,6 +12,8 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
+import urllib.request
 import uuid
 
 
@@ -53,17 +55,51 @@ def artifact_identity(request):
     return f'registry:5000/{scope}/{project}:git-{commit}-{recipe[:16]}', recipe
 
 
+def image_metadata(tag):
+    result = subprocess.run(['docker', 'image', 'inspect', tag], stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True)
+    return json.loads(result.stdout)[0] if result.returncode == 0 else None
+
+
+def registry_digest(tag):
+    repository, version = tag.removeprefix('registry:5000/').rsplit(':', 1)
+    request = urllib.request.Request(
+        f'http://registry:5000/v2/{repository}/manifests/{version}', method='HEAD',
+        headers={'Accept': ', '.join((
+            'application/vnd.oci.image.manifest.v1+json',
+            'application/vnd.docker.distribution.manifest.v2+json',
+            'application/vnd.oci.image.index.v1+json',
+            'application/vnd.docker.distribution.manifest.list.v2+json'))})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            digest = response.headers.get('Docker-Content-Digest')
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return None
+        raise ValueError('scoped registry manifest probe failed') from None
+    except urllib.error.URLError:
+        raise ValueError('scoped registry manifest probe failed') from None
+    if not digest or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
+        raise ValueError('scoped registry did not return an immutable manifest digest')
+    return digest
+
+
+def published_reuse(tag, metadata, digest):
+    if not metadata or not digest:
+        return False
+    repository = tag.rsplit(':', 1)[0]
+    return f'{repository}@{digest}' in metadata.get('RepoDigests', [])
+
+
 def inspect_reuse(request):
     if os.environ.get('DOCKER_HOST') != 'tcp://sandbox-docker:2375':
         raise ValueError('publication requires this installation sandbox build daemon')
     tag, _ = artifact_identity(request)
-    existing = subprocess.run(['docker', 'image', 'inspect', tag], stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL)
-    return existing.returncode == 0
+    return published_reuse(tag, image_metadata(tag), registry_digest(tag))
 
 
-def require_new_build_admission(request, reused):
-    if reused:
+def require_new_build_admission(request, already_published):
+    if already_published:
         return
     decision = request.get('registry_admission') or {}
     if (decision.get('scope') != request['scope'] or decision.get('admitted') is not True
@@ -104,9 +140,10 @@ def publish(request):
                         archive.extract(member, directory)
             if not (Path(directory)/dockerfile).is_file():
                 raise ValueError('checkpoint lacks committed build recipe')
-            existing = subprocess.run(['docker', 'image', 'inspect', tag], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-            reused = existing.returncode == 0
-            require_new_build_admission(request, reused)
+            existing = image_metadata(tag)
+            reused = existing is not None
+            already_published = published_reuse(tag, existing, registry_digest(tag))
+            require_new_build_admission(request, already_published)
             if not reused:
                 invoke(['docker', 'buildx', 'build', '--load', '--platform', 'linux/arm64',
                         '--label', 'org.opencontainers.image.revision='+commit,
@@ -121,7 +158,8 @@ def publish(request):
             labels = metadata['Config'].get('Labels') or {}
             if metadata['Architecture'] != 'arm64' or metadata['Os'] != 'linux' or labels.get('org.opencontainers.image.revision') != commit or labels.get('sh.horde.tree') != tree or labels.get('sh.horde.recipe') != recipe or (component and labels.get('sh.horde.component') != component):
                 raise ValueError('cached artifact provenance mismatch')
-            invoke(['docker', 'push', tag])
+            if not already_published:
+                invoke(['docker', 'push', tag])
             metadata = json.loads(invoke(['docker', 'image', 'inspect', tag], capture=True))[0]
             images = [value for value in metadata.get('RepoDigests', []) if value.startswith(f'registry:5000/{scope}/{project}@sha256:')]
             if len(images) != 1:
@@ -130,6 +168,7 @@ def publish(request):
                     'built_commit': commit, 'tree_sha': tree, 'image': images[0],
                     'artifact_digest': images[0].split('@', 1)[1], 'platform': 'linux/arm64',
                     'recipe_hash': recipe, 'reused': reused,
+                    'publication_reused': already_published,
                     'wall_seconds': round(time.monotonic()-started, 3)}
 
 
