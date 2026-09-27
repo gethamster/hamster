@@ -142,6 +142,42 @@ claim the same upstream account as independent capacity.
 
 ### Current handoff at 23:20 UTC
 
+#### Update after identity fix and same-Run replay
+
+Horde PR98 source head `e96364bc835ae008c070c8ebb15fefbd5ac69394`
+fixes the Local merge identity failure with a scoped service identity and a
+regression test that failed before the fix and passed after. Foundry and Local
+now run exact native Deliver digest
+`sha256:9e9aa7978b7c2f6731e16b76293a5865b35c8ac65e175803381af2c1f42c38aa`
+and matching bridge digest
+`sha256:498726ee06781daa2486d58e2fa70c0c7b0b8a3d7b02c11549cac1c0548218fa`.
+Targeted `compose up --no-build` installed them; image identities, bridge 2xx
+health, and schema version 8/table were verified in both scopes. Foundry still
+has two eligible accounts/two slots and is not drained.
+
+Local Hello replayed the *same saved recovery key* successfully in 0.733
+seconds. The agent worker commit is `04512d69…`; the original durable Run
+branch advanced by a no-fast-forward integration merge `5f041db9…` with
+verified tree `cf947cf3…`. The failed step is now succeeded and review is
+pending. There is still no accepted checkpoint, preview, or release. Never
+replace this Run or manually commit its work to pass the remaining gates.
+
+Foundry Signals recovery still has a stable branch at `93f2428`, but its
+pending review and planner followup cannot dispatch: the Run persisted
+submit-time executor pins to the original Codex account, whose observed usage
+is 90%. The newer account is eligible at project level but not for this older
+Run. Horde has no supported task-settings rebind operation; neither project
+pool activation nor `runtime resume` changes the saved task snapshot. A
+project-authorized, quiescent, compare-and-swap same-Run rebind is needed in a
+separate change. Do not edit Horde's database or start a replacement Run.
+
+Immediate next actions: let Hello review finish, complete its validation,
+checkpoint and preview; use the targeted Adam Runs feedback routing for a
+same-Run revision; complete PR98 current-head checks and publish its release;
+implement the guarded account rebind and resume Foundry Signals; then prove
+same-digest promotion and expand to Calculator and Notes. The full three-app
+loop and Foundry-to-Local component promotion remain open.
+
 The scoped installations are still running. Foundry has two distinct Codex
 accounts granted to its system project, two scheduler slots, and no executor
 account pins; Local has one slot. Distribution of real work across both Foundry
