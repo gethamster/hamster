@@ -2,17 +2,19 @@
 
 Andrew approved Google sign-in with explicit invited subjects and project grants,
 private HTTP for durable operations, Streamable HTTP MCP for agent tools, and
-Horde's existing mTLS worker protocol. Browser login and conversation ownership merged in Adam PR190; its 0.1.1
-release and image publication are still pending CI. The public hostname, Google OAuth web client, and secret reference are
-still needed; no public login is deployed. Use [readiness](readiness.md) for
+Horde's existing mTLS worker protocol. Adam's Google login, conversation ownership,
+and browser chat are merged, and both container images are published and pinned
+from `639c781d9a82bfe26f87add12a170f044a9e6fd7`. The public hostname, Google OAuth
+web client, and secret reference are still needed; no public login is deployed.
+Use [readiness](readiness.md) for
 deployment gates.
 
 ## Current interfaces
 
 | Connection | Transport and authority today | Remaining work |
 | --- | --- | --- |
-| Person to Adam conversation and Runs | HTTP; OIDC bearer verification plus explicit subject/tenant/project grants | Browser sign-in, session handling, and a live invite canary |
-| Adam conversation to Runs | Local HTTP; dedicated sidecar token; Runs rechecks subject grants | Preserve verified caller identity through the browser session path |
+| Person to Adam conversation and Runs | Conversation browser uses opaque sessions; public Runs routes require OIDC bearer tokens; both check explicit subject/tenant/project grants | Configure the public host and OAuth client, then prove the live invite canary |
+| Adam conversation to Runs | Local HTTP and dedicated sidecar token; Runs rechecks subject grants; the conversation host/session runtime enforces Eve ownership | Prove the configured browser path's identity and tenant isolation live |
 | Adam Runs to Horde | Private HTTP bridge; per-project bearer tokens; local Horde Unix socket | Align caller scopes and error/retry contracts |
 | Horde controller to AX worker | mTLS federation; authenticated project-bound worker identity | Keep the working protocol and complete fleet acceptance |
 | Adam Runs to Releases | Private HTTP; Releases API bearer token and signed checkpoint/acceptance proofs | Reduce broad credential scope and prove tenant separation |
@@ -126,6 +128,33 @@ cross-project and cross-conversation denial, CSRF rejection, expiry, and logout.
 Preview authorization remains a separate gate: a Run preview must honor project
 grants while isolating preview software's cookies and redirects. Existing
 bearer/JWKS tests do not constitute a browser login canary.
+
+## Adam container publication, 2026-09-27 UTC
+
+[Adam PR191](https://github.com/gethamster/adam/pull/191) merged after all nine
+CI jobs passed. The merged commit `639c781d9a82bfe26f87add12a170f044a9e6fd7`
+exactly matches the tested source tree. Cloud Build
+`6f571780-32e4-40e8-a536-4ff005f9bbe6` in `horde-fleet/us-central1` published
+the following images from a private archive of that commit:
+
+| Image | Immutable digest |
+| --- | --- |
+| `adam-branch-agent` | `sha256:0b765503bcceef9d4dc34b1abb065d67013d8e462ec556e2533867759fc9dd90` |
+| `adam-runs` | `sha256:24f2e99171f13b90d9c96efc0283c0ce0264f5be459b30320978ddf4903a0bf4` |
+
+Both published images were pulled by digest and their source/revision labels
+verified. Together they passed a localhost smoke: Runs health returned 204 and
+anonymous API access returned 401; Adam served the sign-in browser shell
+at `/` and `/s` with `no-store`, served real JS/WASM with correct MIME types and
+WASM magic, and returned 404 for an unknown asset. Anonymous `/auth/session` and
+Eve info requests returned 401. The smoke used configured test OIDC values and
+empty grants. It made no Google login or model call and removed its temporary
+containers and credentials.
+
+These checks verify the published browser bundle and configured anonymous
+denials. They do not establish a live Google login, invited user access,
+cross-tenant conversation isolation, or public deployment readiness. The public
+host and OAuth inputs remain required for that canary.
 
 ## Minimal ClickStack MCP integration
 
