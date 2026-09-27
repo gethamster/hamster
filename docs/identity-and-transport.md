@@ -18,7 +18,7 @@ deployment gates.
 | Adam Runs to Releases | Private HTTP; Releases API bearer token and signed checkpoint/acceptance proofs | Reduce broad credential scope and prove tenant separation |
 | Signals to Adam | Private HTTP action intents; project-bound tokens and policy checks on both sides | Configure a permanent deployment and test replay and denial |
 | Clients to Signals | HTTP; tenant operator tokens, or dedicated project-bound finding-write credentials in Signals 0.1.3 | Provision scoped credentials and private transport before giving workers access |
-| Agents to ClickStack | Private operator MCP canary and Go SDK probe passed; no worker grants | Enforce source/tool grants and HTTPS, then verify actual Adam and Horde clients |
+| Agents to ClickStack | Private operator MCP canary, Go SDK, and actual Adam client probes passed; no worker grants | Enforce source/tool grants and HTTPS, then verify the hardened Adam path and each Horde executor |
 
 The cluster has ClickHouse plus a private ClickStack operator canary.
 See the [operator receipt](observability.md#clickstack-operator-canary-2026-09-26).
@@ -162,6 +162,12 @@ query of a known observation, bounded results, denial for an unrelated tenant,
 and no credential exposure in the agent output. Horde CLI harnesses and native
 workers must be checked separately; an Adam MCP success does not prove every
 Horde executor has an external MCP client.
+
+The [actual Adam client probe](observability.md#adam-mcp-client-probe-2026-09-27-utc)
+passed over trusted operator loopback with the default protocol lifecycle. It
+does not replace the worker checks above: the client-side tool filter is not a
+server permission boundary, and redirect and response-size controls still need
+verification on the eventual worker path.
 
 ## ClickStack worker boundary proposal
 

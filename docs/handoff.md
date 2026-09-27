@@ -202,7 +202,7 @@ canary passed authentication, scoped query, second-tenant row exclusion, unknown
 source denial, and key rotation. See the [receipt](observability.md) and
 [chart instructions](../charts/clickstack/README.md). No worker grants exist.
 Finish second-team valid-source denial, enforced tool restrictions, private TLS,
-and actual Adam/Horde client checks before expanding access. The existing
+and hardened Adam/Horde worker client checks before expanding access. The existing
 ClickHouse policy has an additional narrow `clickhouse-clickstack-canary`
 ingress rule; do not broaden or remove the original Signals rule.
 
@@ -213,6 +213,14 @@ Adam/Horde client access or server permissions. Source inspection supports a
 [curated Signals-owned adapter proposal](identity-and-transport.md#clickstack-worker-boundary-proposal),
 with a project-specific ClickStack configuration domain for the initial worker
 connection. No adapter or worker grant has been deployed.
+
+Adam's actual `McpConnectionClient` also passed a trusted loopback operator probe
+at source `861299e589284ed5bc7ce620a8a3469833e42b47`, using its default Auto
+lifecycle. It discovered one filtered search tool and verified one observation's
+ID, tenant, and project. See the
+[receipt](observability.md#adam-mcp-client-probe-2026-09-27-utc). Temporary credentials
+and the port-forward were removed. Server permissions, HTTPS, client redirect
+and response bounds, and Horde executor compatibility remain unverified.
 
 ## First actions on resume
 
