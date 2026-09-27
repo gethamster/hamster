@@ -159,7 +159,13 @@ Local Hello replayed the *same saved recovery key* successfully in 0.733
 seconds. The agent worker commit is `04512d69…`; the original durable Run
 branch advanced by a no-fast-forward integration merge `5f041db9…` with
 verified tree `cf947cf3…`. The failed step is now succeeded and review is
-pending. There is still no accepted checkpoint, preview, or release. Never
+pending. Local's sole authenticated and granted Codex account is at the
+scheduler's 90% usage hold, with no active reservation; the review queue says
+`no eligible authorized account capacity`. Read-only task inspection also found
+that Hello's saved Run settings pin all five Codex executor roles to this
+exhausted account, so a new Local account grant alone will not resume review.
+The same guarded account-unpin operation needed for Foundry must apply to
+Hello's existing Run. There is still no accepted checkpoint, preview, or release. Never
 replace this Run or manually commit its work to pass the remaining gates.
 
 Foundry Signals recovery still has a stable branch at `93f2428`, but its
@@ -171,8 +177,10 @@ pool activation nor `runtime resume` changes the saved task snapshot. A
 project-authorized, quiescent, compare-and-swap same-Run rebind is needed in a
 separate change. Do not edit Horde's database or start a replacement Run.
 
-Immediate next actions: let Hello review finish, complete its validation,
-checkpoint and preview; use the targeted Adam Runs feedback routing for a
+Immediate next actions: enroll the distinct Local account now being signed in,
+ship a scoped same-Run account-unpin operation, then let Hello review finish,
+complete its validation, checkpoint and preview; use the
+targeted Adam Runs feedback routing for a
 same-Run revision; complete PR98 current-head checks and publish its release;
 implement the guarded account rebind and resume Foundry Signals; then prove
 same-digest promotion and expand to Calculator and Notes. The full three-app
