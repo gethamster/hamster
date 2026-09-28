@@ -292,6 +292,9 @@ class Acceptance:
             require(inspected.get('task', {}).get('status') in ('failed', 'blocked')
                     and summary.get('status') in ('failed', 'blocked'),
                     'Foundry Run must be stopped before failed-step recovery')
+            require(not any(attempt.get('state') in ('running', 'uncertain')
+                            for attempt in inspected.get('attempts', [])),
+                    'active or uncertain attempt prevents failed-step recovery')
             revision_step = self.receipt['identity'].get('revision_step_id')
             allowed_steps = {'implement'}
             if revision_step:
@@ -300,6 +303,26 @@ class Acceptance:
                             r'feedback-[0-9a-f]{20}|(?:implement|review)\.followup-[0-9a-f]{8}',
                             revision_step)),
                         'saved feedback revision step identity is invalid')
+                allowed_steps.add(revision_step)
+            elif any(entry['stage'] == 'feedback' for entry in self.receipt['stages']):
+                feedback = next(entry for entry in reversed(self.receipt['stages'])
+                                if entry['stage'] == 'feedback')
+                prior = self.receipt.get('feedback_prior_steps')
+                run = self.run()
+                item = next((item for item in run.get('feedback', [])
+                             if item.get('feedback_id') == self.key+'-system-feedback'), None)
+                require(isinstance(prior, list) and run.get('run_id') == run_id
+                        and run.get('branch_ref') == branch_ref
+                        and item and item.get('target_commit_sha') == feedback['target_commit_sha']
+                        and item.get('delivery_state') == 'delivered',
+                        'delivered feedback on this Run branch is required for revision recovery')
+                native = [item for item in inspected.get('steps', [])
+                          if re.fullmatch(r'implement\.followup-[0-9a-f]{8}',
+                                          item.get('name') or '')
+                          and item.get('name') not in prior]
+                require(len(native) == 1 and native[0].get('state') == 'failed',
+                        'recovery requires exactly one newly failed implementation followup')
+                revision_step = native[0]['name']
                 allowed_steps.add(revision_step)
             failed_steps = [item for item in inspected.get('steps', [])
                             if item.get('name') in allowed_steps
@@ -356,7 +379,9 @@ class Acceptance:
         self.record('agent_change_recovered', started,
                     {'head_sha': response['run_head_sha'], 'tree_sha': response['tree_sha'],
                      'branch_ref': response['branch_ref'],
-                     'run_id': response['task']})
+                     'run_id': response['task'],
+                     **({'revision_step_id': response['step']}
+                        if response['step'] != 'implement' else {})})
         # Keep the pinned request through a lost response and replay. Once its
         # result is durable, a later failed revision must select a new attempt.
         self.receipt.pop('recovery_request', None)

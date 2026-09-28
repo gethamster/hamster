@@ -312,6 +312,58 @@ class FoundryAcceptanceTest(unittest.TestCase):
             self.assertEqual(driver.receipt['identity']['head_sha'], recovered)
             self.assertNotIn('recovery_request', driver.receipt)
 
+    def test_recover_failed_native_revision_amid_unrelated_followups(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver = self.driver(Path(temporary))
+            driver.receipt['identity'].update(run_id='run-1', branch_ref='refs/heads/horde/run-1')
+            driver.receipt['stages'].append({'stage': 'feedback', 'target_commit_sha': COMMIT})
+            driver.receipt['feedback_prior_steps'] = ['plan', 'implement', 'review']
+            revision = 'implement.followup-deadbeef'
+            inspect = {'task': {'status': 'blocked'},
+                       'steps': [{'id': 'original', 'name': 'implement', 'state': 'succeeded'},
+                                 {'id': 'revision', 'name': revision, 'state': 'failed'},
+                                 {'id': 'planner', 'name': 'plan.followup-cafebabe', 'state': 'succeeded'},
+                                 {'id': 'reviewer', 'name': 'review.followup-cafebabe', 'state': 'pending'}],
+                       'attempts': [{'id': 'attempt-1', 'step': 'revision',
+                                     'worker': 'worker-1', 'state': 'failed'}],
+                       'workers': [{'id': 'worker-1', 'workspace':
+                           '/workspace/.horde-workspaces/'+driver.project_id+'/run-1/worker-1'}]}
+            summary = {'status': 'blocked', 'run': {'head_commit_sha': COMMIT,
+                                                  'branch_ref': 'refs/heads/horde/run-1'}}
+            run = {'run_id': 'run-1', 'branch_ref': 'refs/heads/horde/run-1',
+                   'feedback': [{'feedback_id': 'signals-round-1-system-feedback',
+                                 'target_commit_sha': COMMIT, 'delivery_state': 'delivered'}]}
+            response = {'recovered': True, 'task': 'run-1', 'step': revision,
+                        'worker_commit_sha': '8'*40, 'run_head_sha': 'f'*40,
+                        'tree_sha': '9'*40, 'branch_ref': 'refs/heads/horde/run-1',
+                        'validation': ['docker', 'build', '--target', 'checks', '.'],
+                        'idempotency_key': 'signals-round-1-system-recover-'+revision+'-attempt-1'}
+            def bridge(operation, payload=None):
+                return {'inspect': inspect, 'summary': summary}.get(operation, response)
+            with patch.object(driver, 'bridge', side_effect=bridge) as call, \
+                 patch.object(driver, 'run', return_value=run), \
+                 patch.object(driver, 'worker_head', return_value='e'*40), \
+                 patch.object(driver, 'integrated_tree', return_value='9'*40), \
+                 patch.object(driver, 'request', return_value={'id': 'observation'}):
+                driver.recover()
+            requests = [x.args[1] for x in call.call_args_list if x.args[0] == 'run_recover_step']
+            self.assertEqual(len(requests), 2)
+            self.assertEqual(requests[0]['step'], revision)
+            self.assertEqual(driver.receipt['identity']['revision_step_id'], revision)
+
+    def test_recover_native_revision_holds_with_active_attempt(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver = self.driver(Path(temporary))
+            driver.receipt['identity'].update(run_id='run-1', branch_ref='refs/heads/horde/run-1')
+            inspect = {'task': {'status': 'blocked'},
+                       'steps': [{'id': 'step-1', 'name': 'implement', 'state': 'failed'}],
+                       'attempts': [{'id': 'other', 'step': 'step-2', 'state': 'running'}]}
+            with patch.object(driver, 'bridge', side_effect=lambda operation, payload=None:
+                              inspect if operation == 'inspect' else {'status': 'blocked'}) as bridge:
+                with self.assertRaisesRegex(ValueError, 'active or uncertain'):
+                    driver.recover()
+            self.assertEqual([x.args[0] for x in bridge.call_args_list], ['inspect', 'summary'])
+
     def test_second_failed_revision_uses_new_attempt_after_first_recovery(self):
         with tempfile.TemporaryDirectory() as temporary:
             driver = self.driver(Path(temporary))
