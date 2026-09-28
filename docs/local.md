@@ -186,6 +186,26 @@ account’s own login; the installer does not copy a host login or refresh it.
 Shared Cargo and BuildKit caches still need the build publisher’s per-installation
 serialization lease for incompatible writers.
 
+Local also uses granted account capacity without increasing its one-slot
+project limits. After a second account has been explicitly enrolled and granted
+to Hello, Calculator, and Notes, reconcile future Run settings with:
+
+```sh
+python3 scripts/local_account_pool.py --state-dir "$HOME/.local/share/hamster-system/local"
+```
+
+The command requires two active, authenticated, unexpired matching provider
+profiles for each project, validates the pinned Deliver image, and removes only
+the five executor account pins using Horde’s atomic project configuration API.
+It leaves account grants, project budgets, existing task settings, and the
+running Deliver container unchanged. A new Run can then choose any eligible
+account; a previously submitted task keeps its captured settings.
+
+The trusted Docker Codex mode is explicitly enabled only on the Foundry and
+Local Deliver services. Horde checks that it runs in the owned Docker sandbox
+with the sandbox daemon before selecting its full-access Codex profile. The
+host Docker socket is never mounted into the worker or bridge.
+
 Each installation is a trusted development boundary. Its single Deliver
 container and Docker daemon share all its project workspaces, so they do not
 provide filesystem secrecy between project agents. HTTP and Git proxy grants

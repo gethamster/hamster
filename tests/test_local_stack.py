@@ -216,7 +216,8 @@ class LocalStackTests(unittest.TestCase):
             local_stack.initialize('local', root)
             service = local_stack.render('local', root, self.lock())['services']['deliver']
             self.assertEqual(service['entrypoint'], ['/bin/sh', '/opt/horde-system/entrypoint.sh'])
-            self.assertEqual(service['environment'], ['HORDE_TRUSTED_LOCAL_RECOVERY=1'])
+            self.assertEqual(service['environment'], [
+                'HORDE_TRUSTED_LOCAL_RECOVERY=1', 'HORDE_TRUSTED_DOCKER_CODEX=1'])
             targets = {mount['target'] for mount in service['volumes']}
             self.assertIn('/opt/horde-system/execution.py', targets)
             self.assertIn('/opt/horde-system/entrypoint.sh', targets)
@@ -261,6 +262,8 @@ class LocalStackTests(unittest.TestCase):
             local_stack.initialize('local', root)
             services = local_stack.render('local', root, self.lock())['services']
             self.assertEqual(services['deliver']['security_opt'], ['seccomp=unconfined'])
+            self.assertIn('HORDE_TRUSTED_DOCKER_CODEX=1', services['deliver']['environment'])
+            self.assertNotIn('HORDE_TRUSTED_DOCKER_CODEX', services['deliver-bridge']['environment'])
             self.assertEqual(services['deliver-bridge']['environment']['HORDE_TRUSTED_LOCAL_RECOVERY'], '1')
             self.assertFalse(services['deliver'].get('privileged', False))
             for name, service in services.items():

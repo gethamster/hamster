@@ -77,8 +77,11 @@
         }
       }
     },
-  "deliver": {
-    "environment": ["HORDE_TRUSTED_LOCAL_RECOVERY=1"],
+    "deliver": {
+      "environment": [
+        "HORDE_TRUSTED_LOCAL_RECOVERY=1",
+        "HORDE_TRUSTED_DOCKER_CODEX=1"
+      ],
       "image": "$IMAGE:deliver",
       "platform": "linux/arm64",
       "pull_policy": "never",
