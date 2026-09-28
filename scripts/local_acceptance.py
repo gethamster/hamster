@@ -690,16 +690,126 @@ class Acceptance:
                 if (identity.get('project'), identity.get('built_commit'), identity.get('image_digest')) != (project, commit, digest):
                     raise ValueError('example runtime differs from the reviewed artifact')
 
+    def verify_aggregate_evidence(self, foundry, pins):
+        if not foundry.get('component_promotion_verified'):
+            raise ValueError('Foundry component promotion is not verified')
+        promoted = [stage for stage in foundry.get('stages', [])
+                    if stage.get('stage') == 'local_component_promoted']
+        if not promoted or pins.get('images', {}).get('signals') != promoted[-1].get('artifact_digest'):
+            raise ValueError('Local Signals pin differs from Foundry promotion')
+        identities = []
+        for project in PROJECTS:
+            identity = self.receipt.get('projects', {}).get(project, {})
+            run_id = identity.get('run_id')
+            stages = [stage.get('stage') for stage in self.receipt.get('stages', [])
+                      if stage.get('run_id') == run_id] if run_id else []
+            if 'released' not in stages:
+                raise ValueError(project+' missing released stage')
+            if (stages.count('worker_completed') < 2 or stages.count('preview_verified') < 2
+                    or 'feedback' not in stages or 'feedback_revision_scheduled' not in stages):
+                raise ValueError(project+' lacks agent feedback and preview evidence')
+            builds = self.receipt.get('build_measurements', {}).get(project, [])
+            if len(builds) < 2 or builds[-1].get('built_commit') != identity.get('commit_sha'):
+                raise ValueError(project+' lacks reviewed incremental build')
+            if not SHA.fullmatch(identity.get('tree_sha') or ''):
+                raise ValueError(project+' lacks validated tree')
+            if (not SHA.fullmatch(identity.get('merge_commit_sha') or '')
+                    or identity['merge_commit_sha'] == identity.get('commit_sha')):
+                raise ValueError(project+' lacks distinct merge commit')
+            if not DIGEST.fullmatch(identity.get('artifact_digest') or ''):
+                raise ValueError(project+' lacks immutable artifact')
+            identities.append((run_id, identity.get('branch_ref'), identity['artifact_digest']))
+        if len(set(identities)) != len(PROJECTS) or len({item[0] for item in identities}) != len(PROJECTS):
+            raise ValueError('Local projects share Run identity')
+
+    def verify_cross_project_denial(self, destination, caller):
+        try:
+            self.request('POST', 2,
+                f'/v1/projects/{self.project_id(destination)}/operations/summary',
+                {'task': self.receipt['projects'][destination]['run_id']},
+                self.credentials['bridge'][caller])
+        except ValueError as error:
+            if str(error) in ('HTTP stage held: status 401', 'HTTP stage held: status 403'):
+                return
+            raise
+        raise ValueError('cross-project Bridge grant unexpectedly allowed')
+
+    def verify_suite(self, foundry_state):
+        foundry = json.loads((Path(foundry_state) / 'acceptance' / 'signals-accept-001.json').read_text())
+        pins = json.loads((self.state / 'images.json').read_text())
+        self.verify_aggregate_evidence(foundry, pins)
+        report = {'schema_version': 1, 'scope': 'local', 'foundry_signals_digest': pins['images']['signals'],
+                  'projects': {}}
+        for project in PROJECTS:
+            identity = self.receipt['projects'][project]
+            run = self.run(project)
+            association = run.get('release_association') or {}
+            expected = (identity['commit_sha'], identity['tree_sha'], identity['merge_commit_sha'],
+                        identity['artifact_digest'])
+            actual = (association.get('built_commit_sha'), association.get('validated_tree_sha'),
+                      association.get('merge_commit_sha'), association.get('artifact_digest'))
+            if run.get('state') != 'released' or expected != actual or run.get('released_digest') != expected[3]:
+                raise ValueError(project+' live Release association differs from reviewed checkpoint')
+            endpoint = f'http://127.0.0.1:{self.base+20+PROJECTS.index(project)}'
+            self.verify_app(project, endpoint, expected[0], expected[3])
+            repository = self.state / 'repositories' / project
+            remote = f'http://127.0.0.1:{self.base+5}/local/{project}.git'
+            if git(repository, 'remote', 'get-url', 'origin') != remote:
+                raise ValueError(project+' WALGIT remote changed')
+            git(repository, 'fetch', 'origin', 'main', token=self.credentials['git_operator'])
+            if (git(repository, 'rev-parse', 'FETCH_HEAD') != expected[2]
+                    or git(repository, 'rev-parse', 'FETCH_HEAD^{tree}') != expected[1]):
+                raise ValueError(project+' WALGIT main differs from reviewed tree')
+            observations = self.request('GET', 4, '/v1/observations?'+urllib.parse.urlencode({
+                'project_id': self.project_id(project)}), token=self.credentials['signals'],
+                extra_headers={'X-Tenant-ID': 'local'}).get('items', [])
+            if any(item.get('project_id') != self.project_id(project) for item in observations):
+                raise ValueError(project+' Signals project isolation failed')
+            if not any(item.get('run_id') == run['run_id'] and
+                       item.get('kind') == 'local.acceptance.released' for item in observations):
+                raise ValueError(project+' Signals release observation missing')
+            built = [stage for stage in self.receipt['stages'] if stage.get('run_id') == run['run_id']
+                     and stage.get('stage') == 'built' and stage.get('commit_sha') == expected[0]]
+            checkpoint = [stage for stage in self.receipt['stages']
+                          if stage.get('project_id') == self.project_id(project)
+                          and stage.get('stage') == 'checkpoint'
+                          and stage.get('commit_sha') == expected[0]]
+            preview = [stage for stage in self.receipt['stages'] if stage.get('run_id') == run['run_id']
+                       and stage.get('stage') == 'preview_verified' and stage.get('commit_sha') == expected[0]]
+            release = [stage for stage in self.receipt['stages'] if stage.get('run_id') == run['run_id']
+                       and stage.get('stage') == 'released']
+            if not built or not checkpoint or not preview or not release:
+                raise ValueError(project+' timing evidence is incomplete')
+            warm_to_preview = (built[-1]['wall_seconds']+checkpoint[-1]['wall_seconds']
+                               +preview[-1]['wall_seconds'])
+            deployment = release[-1]['wall_seconds']
+            if warm_to_preview >= 60 or deployment >= 15:
+                raise ValueError(project+' missed warm-preview or digest-deployment target')
+            report['projects'][project] = {'run_id': run['run_id'], 'built_commit': expected[0],
+                                          'reviewed_tree': expected[1], 'merge_commit': expected[2],
+                                          'deployed_digest': expected[3], 'health_verified': True,
+                                          'signals_release_observed': True,
+                                          'warm_build_and_preview_seconds': round(warm_to_preview, 3),
+                                          'deployment_seconds': deployment}
+        for index, project in enumerate(PROJECTS):
+            self.verify_cross_project_denial(project, PROJECTS[(index+1) % len(PROJECTS)])
+        report['cross_project_bridge_denial_verified'] = True
+        self.receipt['end_to_end_verified'] = True
+        local_stack.write_private(self.receipt_path, self.receipt)
+        local_stack.write_private(self.state / 'acceptance' / (self.key+'-post-promotion.json'), report)
+        return report
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('seed', 'workspace', 'submit', 'agent', 'status', 'wait', 'recover', 'feedback', 'continue-feedback', 'integrate', 'publish', 'checkpoint', 'preview', 'release'))
+    parser.add_argument('operation', choices=('seed', 'workspace', 'submit', 'agent', 'status', 'wait', 'recover', 'feedback', 'continue-feedback', 'integrate', 'publish', 'checkpoint', 'preview', 'release', 'verify-suite'))
     parser.add_argument('--state-dir', type=Path, required=True)
     parser.add_argument('--key', required=True)
     parser.add_argument('--project', choices=PROJECTS, required=True)
     parser.add_argument('--build-receipt', type=Path)
     parser.add_argument('--builder-image')
     parser.add_argument('--runtime-image')
+    parser.add_argument('--foundry-state-dir', type=Path)
     parser.add_argument('--wait-seconds', type=int, default=60)
     args = parser.parse_args()
     driver = Acceptance(args.state_dir, args.key)
@@ -728,6 +838,10 @@ def main():
             driver.continue_feedback(args.project, args.wait_seconds)
         elif args.operation == 'release':
             driver.release(args.project, args.wait_seconds)
+        elif args.operation == 'verify-suite':
+            if not args.foundry_state_dir:
+                parser.error('verify-suite requires --foundry-state-dir')
+            driver.verify_suite(args.foundry_state_dir)
         elif args.operation == 'status':
             driver.record(args.project, 'observed', time.monotonic(), driver.run(args.project))
         else:
@@ -741,7 +855,8 @@ def main():
         driver.record(args.project, args.operation+'_failed', operation_started,
                       {'run_id': driver.receipt['projects'].get(args.project, {}).get('run_id')})
         raise
-    print(json.dumps({'receipt': str(driver.receipt_path), 'end_to_end_verified': False}))
+    print(json.dumps({'receipt': str(driver.receipt_path),
+                      'end_to_end_verified': driver.receipt['end_to_end_verified']}))
 
 
 if __name__ == '__main__':

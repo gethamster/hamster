@@ -23,6 +23,50 @@ class LocalAcceptanceTest(unittest.TestCase):
         driver.receipt['projects']['hello'] = {'run_id': 'run-1'}
         return driver
 
+    def test_aggregate_verification_requires_foundry_promotion_and_every_project_release(self):
+        with tempfile.TemporaryDirectory() as temp:
+            driver = self.driver(Path(temp))
+            foundry = {'component_promotion_verified': True,
+                       'stages': [{'stage': 'local_component_promoted',
+                                   'artifact_digest': 'signals@sha256:'+'f'*64}]}
+            pins = {'images': {'signals': 'signals@sha256:'+'f'*64}}
+            with self.assertRaisesRegex(ValueError, 'missing released stage'):
+                driver.verify_aggregate_evidence(foundry, pins)
+            for project in acceptance.PROJECTS:
+                driver.receipt['projects'][project] = {'run_id': project+'-run',
+                    'commit_sha': 'a'*40, 'tree_sha': 'b'*40,
+                    'artifact_digest': f'registry:5000/local/{project}@sha256:'+'c'*64,
+                    'merge_commit_sha': 'd'*40}
+                driver.receipt['stages'].extend([
+                    {'stage': stage, 'run_id': project+'-run'} for stage in
+                    ('worker_completed', 'preview_verified', 'feedback',
+                     'feedback_revision_scheduled', 'worker_completed',
+                     'preview_verified', 'released')])
+                driver.receipt.setdefault('build_measurements', {})[project] = [
+                    {'measurement': 'first_checkpoint', 'wall_seconds': 5,
+                     'built_commit': 'e'*40},
+                    {'measurement': 'subsequent_checkpoint', 'wall_seconds': 2,
+                     'built_commit': 'a'*40}]
+            driver.verify_aggregate_evidence(foundry, pins)
+            driver.receipt['projects']['notes']['merge_commit_sha'] = 'a'*40
+            with self.assertRaisesRegex(ValueError, 'merge commit'):
+                driver.verify_aggregate_evidence(foundry, pins)
+            driver.receipt['projects']['notes']['merge_commit_sha'] = 'd'*40
+            pins['images']['signals'] = 'other@sha256:'+'e'*64
+            with self.assertRaisesRegex(ValueError, 'Signals pin'):
+                driver.verify_aggregate_evidence(foundry, pins)
+
+    def test_cross_project_bridge_grant_must_be_denied(self):
+        with tempfile.TemporaryDirectory() as temp:
+            driver = self.driver(Path(temp))
+            driver.credentials['bridge']['calculator'] = 'other-project-token'
+            driver.project_id = lambda project: {'hello': 'hello-id', 'calculator': 'calculator-id'}[project]
+            with patch.object(driver, 'request', side_effect=ValueError('HTTP stage held: status 401')):
+                driver.verify_cross_project_denial('hello', 'calculator')
+            with patch.object(driver, 'request', return_value={'status': 'succeeded'}):
+                with self.assertRaisesRegex(ValueError, 'cross-project Bridge grant'):
+                    driver.verify_cross_project_denial('hello', 'calculator')
+
     def test_seeds_are_independent_and_never_replace_dirty_work(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
