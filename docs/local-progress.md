@@ -332,6 +332,24 @@ file was also updated after rotation; all three project tokens now pass actual
 scoped Bridge authentication, while old and cross-project credentials remain
 denied.
 
+The next scheduler hold was explained by submit-time executor pins to the
+original Local account, whose provider usage was 94% above Horde's 90% switch
+threshold. The second account was authenticated, granted to both projects,
+observed at 0%, and had no reservations. Guarded, project-scoped
+`run_unpin_account` removed all five pins on each preserved task; each replay
+returned the same response and the audit contains one unpin event per task.
+Notes' plan attempt succeeded and Calculator's plan attempt began afterward.
+The submission default that pinned new Runs is still being corrected.
+
+Adam's pending-head reconciliation fix is committed as `2869b1e` on a stacked
+branch over targeted-feedback PR206. Its regression reproduced the old 409,
+then passed with a 202 `initializing` response that binds the durable task ID
+and branch ref. Same-key retry can finish the Adam Run once the head exists
+without another Horde submission. The 48-test Runs suite, clippy, formatting,
+and diff checks passed. A native `adam-runs` image and targeted digest-only
+Local rollout are pending. Horde PR100 meanwhile merged at `25ba3f46` with the
+tested tree and pushed v0.6.17; its release workflow is pending publication.
+
 #### Prior checkpoints and blocker history
 
 Horde PR98 source head `e96364bc835ae008c070c8ebb15fefbd5ac69394`
