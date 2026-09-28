@@ -404,6 +404,24 @@ index-lock/read-only/EROFS marker. The first followup attempt conflicted at
 integration; the second committed successfully without recovery. Notes
 recovery has been cleared on its preserved Run.
 
+Notes then recovered its original agent work, passed review and six tests,
+and reached a healthy first preview on the same Run. One exact-commit feedback
+round produced a second agent revision without recovery. Its final built
+commit is `c0706b0810a00f3f60ec63a773403fc0d1861fbf` and immutable digest is
+`sha256:e1ec33df28de7f547f40b5689e2eb65f9dc4849b5fe1dc08b1a2e1b381d875cb`.
+Warm Docker build/test/push took 3.1 seconds, checkpoint 4.7 seconds, stable
+preview update/identity verification 20.7 seconds, and existing-digest Release
+0.647 seconds. WALGIT `main` merge commit `f1fd9625` differs from the built
+commit and has the exact reviewed tree. Deployed health/identity passed; a
+live Notes POST returned 201 and GET showed the persisted escaped content.
+All three examples now have one initial agent change, one feedback-driven
+revision, a verified preview, and a no-PR release of the reviewed digest.
+
+Horde releases v0.6.17 and v0.6.18 are both published with 11 assets and
+successful release workflows. Full three-app digest/tree/health/isolation and
+Signals audit is still running before the aggregate System acceptance marker
+is set. Adam PR206/PR207 current-head CI and their release remain open.
+
 #### Prior checkpoints and blocker history
 
 Horde PR98 source head `e96364bc835ae008c070c8ebb15fefbd5ac69394`
