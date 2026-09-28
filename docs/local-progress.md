@@ -319,6 +319,18 @@ fresh key repeated the outcome. The two existing Calculator task IDs are
 Further Calculator/Notes submissions are held while Discover and Deliver
 repair pending-head reconciliation and select one existing Calculator task.
 No third key or task should be created to work around this.
+Source inspection found Horde already returns a durable task ID and a
+deterministic branch ref immediately; its head is allocated lazily when the
+first workspace starts. Discover must bind that durable ID before requiring a
+head and reconcile with the same Horde `request_id` after a lost response.
+The Calculator task for the original key (`99572e33-...`) had no attempts,
+workers, or branch head and was safely canceled. The matching `direct-v1`
+task (`96a58858-...`) is canonical and remains pending. Notes already has
+task `42704d07-...`, also preserved for reconciliation. No new task keys
+should be sent for either project. A missed private acceptance-client token
+file was also updated after rotation; all three project tokens now pass actual
+scoped Bridge authentication, while old and cross-project credentials remain
+denied.
 
 #### Prior checkpoints and blocker history
 
