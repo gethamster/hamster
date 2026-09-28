@@ -86,8 +86,11 @@ ports bind to loopback. Local identity mode is explicit and requires the
 installation's human token; it is intended for trusted local development.
 
 The controller executes trusted development work inside the Deliver sandbox
-with its own Docker daemon. Deliver permits unprivileged user namespaces
-through `seccomp=unconfined`, so Codex can keep its workspace-write sandbox.
+with its own Docker daemon. Codex normally uses its workspace-write sandbox.
+Local enables Horde's trusted Docker Codex mode for these explicitly trusted
+workers, allowing Git metadata writes inside the container. That mode requires
+the opt-in flag, a network-enabled executor, and the sandbox Docker endpoint;
+it does not expose the host Docker socket.
 Deliver itself is not privileged. A named volume shares that daemon's Unix socket with Deliver; the
 host's Docker socket is never mounted. Both containers mount the same
 `/workspace` volume so Docker can bind application source at its actual path.
