@@ -207,6 +207,53 @@ Horde PR99 has since merged at `72e4ae73` with the tested tree and pushed the
 0.6.16 tag; its release assets are still building. Adam PR206 CI is still
 running. The full three-app/release acceptance remains open.
 
+#### Bounded feedback wake continuation
+
+Read-only message audit showed Adam sent exactly one targeted feedback message
+to the intended implement worker. That worker broadcast actionable task mail;
+idle planner/reviewer workers then broadcast more, causing recursive native
+followups. Horde PR100 adds a send-time `wakeable` message bit (schema 9):
+agent-generated followup task broadcasts remain in mailboxes but cannot wake
+another followup. This preserves separate child-question notifications. The
+first candidate was rejected during review because it interpreted historical
+mail using the sender's mutable current step; the final reviewed source is
+`8835a3b50233dc43aa74d17429b94ca391630a46`, tree
+`3bc710f0b9bab2c631665a5d3215227cdc3cd4ae`.
+
+Foundry and Local now run its native ARM64 Deliver digest
+`sha256:58e4edf435210978a4961b52d3e9e934f9cd8580c115fe85fab08a59ad61975b`
+with matching bridge digest
+`sha256:3c951be1fa68ec4ba663ca0bbd5eeead1db71f2c451e2bc64e4f4a02d1a1c5ad`.
+Both were installed with targeted `compose up --no-build`; exact image IDs,
+bridge health, SQLite schema 9 and the `wakeable` column were verified. Both
+installations were drained before replacement with zero active attempts.
+
+Local Hello resumed on the same Run after its original feedback revision was
+integrated at `744540f81d027235bac58b69d5e7948135499df7`. The old queued
+steps finished under the corrected runtime; task status is `succeeded`, all
+14 steps are terminal, and there are zero active attempts or unanswered
+questions. No further recursive step appeared. Foundry is resumed and its
+quiescence is being checked. Local built and tested the revised Hello head
+`744540f81d027235bac58b69d5e7948135499df7` (tree
+`e34abc2003444a7d4bdd2d83b78a7f4a277aab11`) in 2.867 seconds with its
+warm cache. The immutable second image digest is
+`sha256:72c6d33db45549c3257839298f088aeed4f72b471d896bf648778f54ba6dcedf`.
+The existing stable preview was updated and verified against that exact commit
+and digest in 26.8 seconds, without rebuilding. The first Release-driver call
+returned HTTP 403 before a release receipt or `main` advance; its authorization
+path is under investigation. Foundry's second artifact and preview are pending.
+PR100 current-head CI and its v0.6.17 release remain open.
+
+Foundry's revised Run also quiesced: all 10 steps succeeded without another
+recursive followup. Its existing branch head
+`5a0df23f5c9a5b8b0fff9e526d1a9cfbc57643e7` (tree
+`86b9ce940c49fab8668b8ffd7edcd36da7de7dbc`) built in 9.373 seconds with
+warm caches and published the immutable digest
+`sha256:67c66747b5cd1d170f6e0149bfdb6519c1569ee0670dd948519f7c9272dcf9d9`.
+Checkpoint verification and publication succeeded. The stable Foundry preview
+at `http://127.0.0.1:17330` reports health 200 and shows that exact commit and
+digest. Its Release call is held while the shared HTTP 403 path is diagnosed.
+
 The next gates are healthy previews on both existing Runs, feedback-driven
 same-Run revisions, promotion of their already-built image digests, and the
 three Local apps plus Foundry-to-Local component promotion. Adam PR205 merged;
