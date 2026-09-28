@@ -418,9 +418,24 @@ All three examples now have one initial agent change, one feedback-driven
 revision, a verified preview, and a no-PR release of the reviewed digest.
 
 Horde releases v0.6.17 and v0.6.18 are both published with 11 assets and
-successful release workflows. Full three-app digest/tree/health/isolation and
-Signals audit is still running before the aggregate System acceptance marker
-is set. Adam PR206/PR207 current-head CI and their release remain open.
+successful release workflows.
+
+System commit `7e6baec` adds a supported read-only `verify-suite` gate. It
+passed after the Foundry-to-Local Signals promotion and set Local
+`end_to_end_verified=true` only after checking the pinned Signals digest, all
+three live Adam release associations, WALGIT `main` commits and reviewed trees,
+deployed `/healthz` and `/identity`, project-filtered Signals release events,
+and 401 denial for foreign-project Bridge tokens. Evidence is in private
+`local-first-post-promotion.json`. Corrected warm build through healthy preview
+times are Hello 33.587 seconds, Calculator 27.782 seconds, and Notes 26.361
+seconds; existing-digest deployments are 0.490, 0.413, and 0.647 seconds.
+The 217-test System Python suite passed with Git signing disabled only for
+temporary test fixtures because the host's 1Password signing agent failed.
+The full System check at this exact head remains to run. Calculator and Notes
+entered through Discover's HTTP API because the configured conversational
+Anthropic account reported insufficient credit; actual Horde agents still
+completed each initial change and feedback revision. Adam PR206/PR207 current-
+head CI and their release remain open.
 
 #### Prior checkpoints and blocker history
 
