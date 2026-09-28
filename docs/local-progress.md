@@ -283,11 +283,31 @@ post-promotion three-app suite remains open. No build ran. The promoter's
 whole-stack Compose update also recreated WALGIT at the same digest due config
 drift; it recovered healthy, and a targeted-service promoter fix is pending.
 
-The next gates are Calculator and Notes agent-driven revisions/releases,
-Foundry-to-Local component promotion, and the full three-app acceptance suite.
+The next gates are Calculator and Notes agent-driven revisions/releases and
+the full post-promotion three-app acceptance suite.
 Adam PR205 merged;
 PR206 contains targeted feedback routing with the same source tree as the
 deployed native image and is waiting for CI. Its v0.1.6 tag is not yet pushed.
+
+After component promotion, System commit `bf71c66` narrowed the promoter to
+the changed Compose service under the Local lease. Full checks passed with 210
+Python tests. A live no-build Signals invocation took 0.6 seconds and left
+Signals and WALGIT container IDs unchanged, with both health endpoints healthy.
+System commit `45c4325` makes Calculator/Notes direct Run submission save a
+fresh idempotency key before the first POST and reuse it after a lost response;
+the full relevant Python suite passed 211 tests. Those projects were seeded,
+but their Discover model attempt failed before Run creation because the
+configured Anthropic account reported insufficient credit. Their real Codex
+agent Runs are therefore submitted through Discover's idempotent HTTP API;
+new chat-driven submission for these two remains unverified. Hello previously
+proved chat-driven submission.
+
+A private tool output exposed truncated Local Bridge development tokens during
+project lookup. All three Local project tokens were immediately rotated in
+private Runs/Bridge configuration, with only those two services recreated
+without a build. Nine probes confirmed each replacement works only for its
+own project; old and cross-project tokens return 401. Foundry credentials
+were not changed. Calculator and Notes submissions resumed after rotation.
 
 #### Prior checkpoints and blocker history
 
