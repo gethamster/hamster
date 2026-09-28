@@ -377,6 +377,33 @@ restart occurred. Existing Calculator/Notes released reservations prove Horde
 can dispatch the alternate account after explicit unpin, while a new Run with
 these updated defaults is not yet tested.
 
+Horde PR101 then passed all 23 checks and merged at `acebcd14` with the tested
+tree `2d08160c396b21120ae21c279fbcb0bbf529665a`; v0.6.18 was tagged
+and its release workflow is running. Its exact native ARM64 candidate digest
+`sha256:caca5fe9f35456deb28e649bd661acc98a13da09c38fa47ee4076d87ed416887`
+was installed into drained Local Deliver with `--no-deps --no-build --pull never`.
+The image revision matches the private build receipt, trusted Docker Codex
+mode and nested Docker endpoint are active, no host socket is mounted, Horde
+health/schema passed, and every other Local container ID stayed unchanged.
+
+Calculator's preserved agent edit was recovered on its original Run in 5.2
+seconds using supported `run_recover_step`, then reviewed, built, checked,
+checkpointed, and previewed. Feedback against that exact commit produced a
+*new agent-authored worker commit* `241be0ee6d0bef26fe62ba660b59efefcbf70980`
+and integrated Run head `0e70f638075ca21f98c188eab7deea96ce97178e`;
+the followup used no recovery. Eight tests passed, warm build/test/push took
+2.5 seconds, checkpoint 4.7 seconds, and stable preview update/identity
+verification 22.6 seconds. Release deployed the existing digest
+`sha256:a5d2b5b97f15c71edc5f8225571221394b19134f252f7fc759a33bcc9d2dfaac`
+in 0.413 seconds. WALGIT main merge commit `70720518` differs from the
+built commit but has the exact reviewed tree; deployment health/identity and
+idempotent replay passed. The worker trace confirms a completed command
+containing both `git add` and
+`git commit` with exit code 0, a clean worker worktree at `241be0ee`, and no
+index-lock/read-only/EROFS marker. The first followup attempt conflicted at
+integration; the second committed successfully without recovery. Notes
+recovery has been cleared on its preserved Run.
+
 #### Prior checkpoints and blocker history
 
 Horde PR98 source head `e96364bc835ae008c070c8ebb15fefbd5ac69394`
