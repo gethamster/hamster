@@ -240,9 +240,24 @@ warm cache. The immutable second image digest is
 `sha256:72c6d33db45549c3257839298f088aeed4f72b471d896bf648778f54ba6dcedf`.
 The existing stable preview was updated and verified against that exact commit
 and digest in 26.8 seconds, without rebuilding. The first Release-driver call
-returned HTTP 403 before a release receipt or `main` advance; its authorization
-path is under investigation. Foundry's second artifact and preview are pending.
-PR100 current-head CI and its v0.6.17 release remain open.
+returned HTTP 403 before a release receipt or `main` advance. The installer had
+given the local operator only `operator`; Adam requires `approver` for acceptance
+and `release` for promotion. System commit `249d497` corrected generated and
+existing local grants in both scopes without changing other principals or
+credentials. Only Discover and Runs were recreated with `--no-build`; their
+health and locked images were verified. Full System checks passed with 209
+Python tests, Go race/coverage/vet, Helm lint, OpenTofu validation, and 18
+contract schemas.
+
+The same Hello acceptance/promotion idempotency keys then succeeded. From
+expected `main` `8fe7dfd6`, Release created merge commit
+`de870a22668c973c52822ddf45e21de490020901`, distinct from the built
+commit. A read-only WALGIT fetch verified that `main` points there and its tree
+exactly matches the reviewed `e34abc2003444a7d4bdd2d83b78a7f4a277aab11`.
+Local deployed the existing digest above, verified `/healthz` and `/identity`,
+and returned the same identity on replay. The artifact promotion stage took
+0.49 seconds and executed no build. PR100 current-head CI and its v0.6.17
+release remain open.
 
 Foundry's revised Run also quiesced: all 10 steps succeeded without another
 recursive followup. Its existing branch head
@@ -252,11 +267,25 @@ warm caches and published the immutable digest
 `sha256:67c66747b5cd1d170f6e0149bfdb6519c1569ee0670dd948519f7c9272dcf9d9`.
 Checkpoint verification and publication succeeded. The stable Foundry preview
 at `http://127.0.0.1:17330` reports health 200 and shows that exact commit and
-digest. Its Release call is held while the shared HTTP 403 path is diagnosed.
+digest. After the grant fix, Release accepted the frozen checkpoint from
+expected `main` `a0c27cf`, created merge commit
+`01af85b771971b4b6a027c809ae8d5f47132bb75` with the same reviewed tree,
+and deployed the reviewed digest above. Production Signals health reports
+`contract:foundry-v1`; replay returned the same release identity. Acceptance,
+promotion, health, and replay took 0.688 seconds without a build. Foundry is
+now applying the verified component association to Local. That component
+promotion succeeded in 4.35 seconds using the existing digest. Local's pinned
+Signals image and live labels match Foundry's original built commit and tree;
+`http://127.0.0.1:17404/healthz` reports `status:ok`, `service:signals`, and
+`contract:foundry-v1`. The receipt records
+`component_promotion_verified=true` and `end_to_end_verified=false` because the
+post-promotion three-app suite remains open. No build ran. The promoter's
+whole-stack Compose update also recreated WALGIT at the same digest due config
+drift; it recovered healthy, and a targeted-service promoter fix is pending.
 
-The next gates are healthy previews on both existing Runs, feedback-driven
-same-Run revisions, promotion of their already-built image digests, and the
-three Local apps plus Foundry-to-Local component promotion. Adam PR205 merged;
+The next gates are Calculator and Notes agent-driven revisions/releases,
+Foundry-to-Local component promotion, and the full three-app acceptance suite.
+Adam PR205 merged;
 PR206 contains targeted feedback routing with the same source tree as the
 deployed native image and is waiting for CI. Its v0.1.6 tag is not yet pushed.
 
