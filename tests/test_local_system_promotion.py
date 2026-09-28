@@ -32,6 +32,22 @@ class SystemPromotionTests(unittest.TestCase):
         self.assertEqual([name for name in lock['images'] if lock['images'][name]!=updated['images'][name]],['signals'])
         self.assertEqual(updated['platform'],lock['platform'])
 
+    def test_component_deploy_uses_existing_digest_without_starting_other_services(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _,local,_,build,lock=self.setup_state(directory)
+            image=build['image'].replace('17350','17450')
+            promotion.local_stack.write_private(local/'images.json',promotion.candidate_lock(lock,'signals',image))
+            with patch.object(promotion.local_stack,'check_disk'), \
+                 patch.object(promotion.local_stack,'check_docker_disk'), \
+                 patch.object(promotion.local_stack,'run') as run:
+                promotion.deploy_component(local,'signals')
+            compose=json.loads((local/'compose.json').read_text())
+            self.assertEqual(compose['services']['signals']['image'],image)
+            command=run.call_args.args[0]
+            self.assertEqual(command[-7:],['up','-d','--no-deps','--no-build','--pull','never','signals'])
+            self.assertNotIn('walgit',command)
+            self.assertEqual(run.call_count,1)
+
     def setup_state(self,directory):
         foundry=Path(directory)/'foundry';local=Path(directory)/'local'
         promotion.local_stack.initialize('foundry',foundry);promotion.local_stack.initialize('local',local)
@@ -41,10 +57,10 @@ class SystemPromotionTests(unittest.TestCase):
     def test_promotion_deploys_existing_artifact_and_preserves_original_provenance(self):
         with tempfile.TemporaryDirectory() as directory:
             foundry,local,release,build,lock=self.setup_state(directory)
-            with patch.object(promotion,'fetch_release',return_value=release),patch.object(promotion,'copy_artifact',return_value=build['image'].replace('17350','17450')) as copy,patch.object(promotion.local_stack,'run') as run,patch.object(promotion.local_stack,'deploy') as deploy,patch.object(promotion,'verify_running_component'),patch.object(promotion.local_stack,'status',return_value={'all_endpoints_healthy':True}) as status:
+            with patch.object(promotion,'fetch_release',return_value=release),patch.object(promotion,'copy_artifact',return_value=build['image'].replace('17350','17450')) as copy,patch.object(promotion.local_stack,'run') as run,patch.object(promotion,'deploy_component') as deploy,patch.object(promotion,'verify_running_component'),patch.object(promotion.local_stack,'status',return_value={'all_endpoints_healthy':True}) as status:
                 result=promotion.promote(foundry,local,'signals','release-system-1',build,promotion.manifest_hash(lock),'promotion-1')
                 self.assertEqual(result['state'],'succeeded');self.assertEqual(result['association']['built_commit'],build['built_commit']);self.assertEqual(result['association']['merge_commit_sha'],release['merge_commit_sha'])
-                copy.assert_called_once();deploy.assert_called_once_with('local',local.resolve(),lease_held=True)
+                copy.assert_called_once();deploy.assert_called_once_with(local.resolve(),'signals')
                 commands=[call.args[0] for call in run.call_args_list];self.assertTrue(all('build' not in command and 'cargo' not in command for command in commands));self.assertIn('pull',commands[0])
                 again=promotion.promote(foundry,local,'signals','release-system-1',build,promotion.manifest_hash(lock),'promotion-1')
                 self.assertEqual(again,result);self.assertEqual(deploy.call_count,1)
@@ -52,14 +68,14 @@ class SystemPromotionTests(unittest.TestCase):
     def test_changed_manifest_holds_before_artifact_copy_or_deploy(self):
         with tempfile.TemporaryDirectory() as directory:
             foundry,local,release,build,lock=self.setup_state(directory)
-            with patch.object(promotion,'fetch_release',return_value=release),patch.object(promotion,'copy_artifact') as copy,patch.object(promotion.local_stack,'deploy') as deploy:
+            with patch.object(promotion,'fetch_release',return_value=release),patch.object(promotion,'copy_artifact') as copy,patch.object(promotion,'deploy_component') as deploy:
                 with self.assertRaisesRegex(ValueError,'manifest changed'):promotion.promote(foundry,local,'signals','release-system-1',build,'0'*64,'promotion-1')
                 copy.assert_not_called();deploy.assert_not_called()
 
     def test_lost_deployment_response_retries_same_manifest_without_rebuild(self):
         with tempfile.TemporaryDirectory() as directory:
             foundry,local,release,build,lock=self.setup_state(directory)
-            with patch.object(promotion,'fetch_release',return_value=release),patch.object(promotion,'copy_artifact',return_value=build['image'].replace('17350','17450')),patch.object(promotion.local_stack,'run'),patch.object(promotion.local_stack,'deploy',side_effect=[OSError('lost response'),None]) as deploy,patch.object(promotion,'verify_running_component'),patch.object(promotion.local_stack,'status',return_value={'all_endpoints_healthy':True}):
+            with patch.object(promotion,'fetch_release',return_value=release),patch.object(promotion,'copy_artifact',return_value=build['image'].replace('17350','17450')),patch.object(promotion.local_stack,'run'),patch.object(promotion,'deploy_component',side_effect=[OSError('lost response'),None]) as deploy,patch.object(promotion,'verify_running_component'),patch.object(promotion.local_stack,'status',return_value={'all_endpoints_healthy':True}):
                 failed=promotion.promote(foundry,local,'signals','release-system-1',build,promotion.manifest_hash(lock),'promotion-1');self.assertEqual(failed['state'],'retryable_failure')
                 result=promotion.promote(foundry,local,'signals','release-system-1',build,promotion.manifest_hash(lock),'promotion-1');self.assertEqual(result['state'],'succeeded');self.assertEqual(deploy.call_count,2)
 
@@ -96,7 +112,7 @@ class SystemPromotionTests(unittest.TestCase):
     def test_idempotency_key_cannot_change_component(self):
         with tempfile.TemporaryDirectory() as directory:
             foundry,local,release,build,lock=self.setup_state(directory)
-            with patch.object(promotion,'fetch_release',return_value=release),patch.object(promotion,'copy_artifact',return_value=build['image'].replace('17350','17450')),patch.object(promotion.local_stack,'run'),patch.object(promotion.local_stack,'deploy'),patch.object(promotion,'verify_running_component'),patch.object(promotion.local_stack,'status',return_value={'all_endpoints_healthy':True}):
+            with patch.object(promotion,'fetch_release',return_value=release),patch.object(promotion,'copy_artifact',return_value=build['image'].replace('17350','17450')),patch.object(promotion.local_stack,'run'),patch.object(promotion,'deploy_component'),patch.object(promotion,'verify_running_component'),patch.object(promotion.local_stack,'status',return_value={'all_endpoints_healthy':True}):
                 promotion.promote(foundry,local,'signals','release-system-1',build,promotion.manifest_hash(lock),'promotion-1')
                 with self.assertRaisesRegex(ValueError,'different component'):
                     promotion.promote(foundry,local,'deliver','release-system-1',build,promotion.manifest_hash(lock),'promotion-1')
@@ -104,7 +120,7 @@ class SystemPromotionTests(unittest.TestCase):
     def test_unhealthy_local_is_recoverable_and_never_reported_as_success(self):
         with tempfile.TemporaryDirectory() as directory:
             foundry,local,release,build,lock=self.setup_state(directory)
-            with patch.object(promotion,'fetch_release',return_value=release),patch.object(promotion,'copy_artifact',return_value=build['image'].replace('17350','17450')),patch.object(promotion.local_stack,'run'),patch.object(promotion.local_stack,'deploy'),patch.object(promotion,'verify_running_component'),patch.object(promotion.local_stack,'status',side_effect=[{'all_endpoints_healthy':False},{'all_endpoints_healthy':True}]):
+            with patch.object(promotion,'fetch_release',return_value=release),patch.object(promotion,'copy_artifact',return_value=build['image'].replace('17350','17450')),patch.object(promotion.local_stack,'run'),patch.object(promotion,'deploy_component'),patch.object(promotion,'verify_running_component'),patch.object(promotion.local_stack,'status',side_effect=[{'all_endpoints_healthy':False},{'all_endpoints_healthy':True}]):
                 first=promotion.promote(foundry,local,'signals','release-system-1',build,promotion.manifest_hash(lock),'promotion-1')
                 self.assertEqual(first['state'],'retryable_failure')
                 second=promotion.promote(foundry,local,'signals','release-system-1',build,promotion.manifest_hash(lock),'promotion-1')

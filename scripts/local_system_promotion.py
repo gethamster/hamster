@@ -170,6 +170,21 @@ def verify_running_component(component, image):
     require(info.get('configured') == image and info.get('image_id') == actual and info.get('running') is True, 'Local running component differs from promoted artifact')
 
 
+def deploy_component(local_state, component):
+    """Replace only the pinned service; the caller holds Local's state lease."""
+    require(component in COMPONENTS, 'component is not allowlisted')
+    lock = json.loads((local_state / 'images.json').read_text())
+    stack = local_stack.render('local', local_state, lock)
+    require(component in stack['services']
+            and stack['services'][component].get('image') == lock['images'][component],
+            'rendered service differs from the pinned component')
+    local_stack.check_disk(local_state)
+    local_stack.check_docker_disk('local', 4)
+    local_stack.write_private(local_state / 'compose.json', stack)
+    local_stack.run(local_stack.compose_command('local', local_state) +
+                    ['up', '-d', '--no-deps', '--no-build', '--pull', 'never', component])
+
+
 def promote(foundry_state, local_state, component, release_key, build, expected_manifest_hash, promotion_key):
     foundry_state, local_state = Path(foundry_state).resolve(), Path(local_state).resolve()
     require(bool(KEY.fullmatch(promotion_key)), 'invalid promotion idempotency key')
@@ -204,7 +219,7 @@ def promote(foundry_state, local_state, component, release_key, build, expected_
             observed = json.loads((local_state / 'images.json').read_text())
             require(manifest_hash(observed) == manifest_hash(current), 'Local manifest changed during artifact preparation')
             atomic_private(local_state / 'images.json', candidate)
-            local_stack.deploy('local', local_state, lease_held=True)
+            deploy_component(local_state, component)
             verify_running_component(component, image)
             health = local_stack.status('local', local_state)
             require(health.get('all_endpoints_healthy') is True, 'Local health verification failed')
