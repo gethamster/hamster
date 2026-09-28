@@ -308,6 +308,17 @@ private Runs/Bridge configuration, with only those two services recreated
 without a build. Nine probes confirmed each replacement works only for its
 own project; old and cross-project tokens return 401. Foundry credentials
 were not changed. Calculator and Notes submissions resumed after rotation.
+The first Calculator direct submission then exposed a separate cross-service
+race: Horde accepted a task before allocating its integrated workspace/branch,
+so an immediate summary returned `run.head_commit_sha=null`. Discover treated
+that temporary state as a permanent mismatch (HTTP 409) and left its
+`action_intent.run_id` null even though Horde had created the task. A second
+fresh key repeated the outcome. The two existing Calculator task IDs are
+`99572e33-a1e1-47b1-bd0a-d8ed9b29212a` and
+`96a58858-8655-4204-8f93-4d6bdba3cc62`; neither has an Adam Run row yet.
+Further Calculator/Notes submissions are held while Discover and Deliver
+repair pending-head reconciliation and select one existing Calculator task.
+No third key or task should be created to work around this.
 
 #### Prior checkpoints and blocker history
 
