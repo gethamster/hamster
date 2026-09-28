@@ -59,7 +59,23 @@ class LocalAcceptanceTest(unittest.TestCase):
                     {'run_id': 'two', 'branch_ref': 'refs/heads/horde/two'}]):
                 with self.assertRaisesRegex(ValueError, 'replay'):
                     driver.submit('hello')
-            self.assertFalse(driver.receipt_path.exists())
+            self.assertEqual(driver.receipt['submission_keys']['hello'],
+                             'test-round-hello-direct-v1')
+            self.assertTrue(driver.receipt_path.exists())
+
+    def test_direct_submission_key_persists_before_first_request(self):
+        with tempfile.TemporaryDirectory() as temp:
+            driver = self.driver(Path(temp))
+            with patch.object(driver, 'request', side_effect=OSError('lost response')) as request:
+                with self.assertRaises(OSError):
+                    driver.submit('hello')
+            path = request.call_args.args[2]
+            self.assertTrue(path.endswith('/test-round-hello-direct-v1'))
+            replay = self.driver(Path(temp))
+            with patch.object(replay, 'request', side_effect=OSError('still lost')) as request:
+                with self.assertRaises(OSError):
+                    replay.submit('hello')
+            self.assertEqual(request.call_args.args[2], path)
 
     def test_checkpoint_holds_wrong_source_and_cross_project_artifacts(self):
         with tempfile.TemporaryDirectory() as temp:

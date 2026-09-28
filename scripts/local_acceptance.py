@@ -197,7 +197,10 @@ class Acceptance:
     def submit(self, project):
         started = time.monotonic()
         payload = self.submission(project)
-        path = '/adam/v1/run-submissions/'+self.key+'-'+project
+        keys = self.receipt.setdefault('submission_keys', {})
+        key = keys.setdefault(project, f'{self.key}-{project}-direct-v1')
+        local_stack.write_private(self.receipt_path, self.receipt)
+        path = '/adam/v1/run-submissions/'+key
         response = self.request('POST', 1, path, payload, self.credentials['human'])
         repeated = self.request('POST', 1, path, payload, self.credentials['human'])
         response = response.get('run', response)
