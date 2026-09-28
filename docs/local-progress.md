@@ -350,6 +350,33 @@ and diff checks passed. A native `adam-runs` image and targeted digest-only
 Local rollout are pending. Horde PR100 meanwhile merged at `25ba3f46` with the
 tested tree and pushed v0.6.17; its release workflow is pending publication.
 
+Adam's integrated PR207 checkpoint `a95c72e` (tree `5dbc945`) was published
+as `adam-runs` digest
+`sha256:cd626b2ac3f6bbac643a0a28922657c9d5e4d4650d6cb09b00437afb5af71e9c`
+and installed in Local with a targeted `--no-build --pull never --no-deps`
+update. Exact image labels and Runs health 204 were verified. Replaying only
+the canonical keys then bound Calculator to existing Horde task
+`96a58858-8655-4204-8f93-4d6bdba3cc62` and Notes to its original task
+`42704d07-...`; Adam GET confirms matching IDs and non-null branch heads.
+Horde task counts did not increase. PR206/PR207 CI reruns after integrating
+new main remain pending, and this built image remains a checkpoint until their
+final accepted trees are verified.
+
+Calculator and Notes agent work reached tests but each exhausted three
+implement attempts at read-only `.git/index.lock`. Local Deliver was drained
+using its supported command; readback shows `draining=true`, both tasks
+terminal failed, and zero active or uncertain attempts. Agent worktrees and
+branches are preserved for supported recovery after Horde PR101's trusted
+Docker Codex opt-in is validated. PR101's exact-head full Cargo suite, fmt,
+clippy, and diff check passed; CI and release remain open. System commit
+`0bfc267` adds the Local-only guarded account-pool reconciler and source-only
+trusted-Docker Compose flag. Its full System checks passed. Live project
+configuration for all three apps has no executor account pins, retains one
+slot per project, and has two granted authenticated accounts; no Deliver
+restart occurred. Existing Calculator/Notes released reservations prove Horde
+can dispatch the alternate account after explicit unpin, while a new Run with
+these updated defaults is not yet tested.
+
 #### Prior checkpoints and blocker history
 
 Horde PR98 source head `e96364bc835ae008c070c8ebb15fefbd5ac69394`
