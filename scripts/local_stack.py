@@ -100,7 +100,7 @@ def initialize(scope: str, state: Path) -> None:
     base = SCOPES[scope]
     subject = f'{scope}-operator'
     grants = [{'subject': subject, 'tenant_id': scope, 'project_id': project,
-               'roles': ['operator']} for project in projects]
+               'roles': ['operator', 'approver', 'release']} for project in projects]
     identity = {'ADAM_LOCAL_MODE': 'loopback-compose', 'ADAM_LOCAL_SUBJECT': subject,
                 'ADAM_LOCAL_TOKEN': tokens['human'], 'ADAM_RUNS_AGENT_TOKEN': tokens['agent'],
                 'ADAM_RUNS_GRANTS_JSON': json.dumps(grants, separators=(',', ':')),
@@ -495,6 +495,10 @@ def configure_projects(scope: str, state: Path) -> None:
         grants = json.loads(read_env_value(path, 'ADAM_RUNS_GRANTS_JSON'))
         for grant in grants:
             grant['project_id'] = identities[project_slug(scope, grant['project_id'])]
+            if grant.get('subject') == scope + '-operator':
+                require(isinstance(grant.get('roles'), list), 'local operator roles must be a list')
+                grant['roles'] = list(dict.fromkeys(
+                    ['operator', 'approver', 'release'] + grant['roles']))
         values = {'ADAM_RUNS_GRANTS_JSON': json.dumps(grants, separators=(',', ':'))}
         if name == 'discover-runs.env':
             values['ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON'] = json.dumps(

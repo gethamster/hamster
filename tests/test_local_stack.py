@@ -300,6 +300,9 @@ class LocalStackTests(unittest.TestCase):
             for name in ('discover.env', 'discover-runs.env'):
                 grants = json.loads(local_stack.read_env_value(root / 'config' / name, 'ADAM_RUNS_GRANTS_JSON'))
                 self.assertEqual({grant['project_id'] for grant in grants}, set(identities.values()))
+                self.assertTrue(all(grant['subject'] == 'local-operator' and
+                                    grant['roles'] == ['operator', 'approver', 'release']
+                                    for grant in grants))
             repositories = json.loads(local_stack.read_env_value(root / 'config/discover-runs.env', 'ADAM_RUNS_PROJECT_REPOSITORIES_JSON'))
             for repository in repositories:
                 slug = local_stack.project_slug('local', repository['project_id'])
@@ -310,6 +313,23 @@ class LocalStackTests(unittest.TestCase):
                 self.assertTrue(project['git_remote'].endswith('/local/' + slug + '.git'))
                 self.assertEqual(project['allowed_image_prefix'], 'registry:5000/local/' + slug)
             self.assertNotEqual(local_stack.project_map('foundry')['system'], identities['hello'])
+
+    def test_existing_operator_grants_gain_acceptance_and_release_roles_without_token_rotation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'foundry'
+            local_stack.initialize('foundry', root)
+            credentials_before = (root / 'credentials.json').read_bytes()
+            for name in ('discover.env', 'discover-runs.env'):
+                path = root / 'config' / name
+                grants = json.loads(local_stack.read_env_value(path, 'ADAM_RUNS_GRANTS_JSON'))
+                for grant in grants:
+                    grant['roles'] = ['operator']
+                local_stack.update_env(path, {'ADAM_RUNS_GRANTS_JSON': json.dumps(grants)})
+            local_stack.initialize('foundry', root)
+            self.assertEqual((root / 'credentials.json').read_bytes(), credentials_before)
+            for name in ('discover.env', 'discover-runs.env'):
+                grants = json.loads(local_stack.read_env_value(root / 'config' / name, 'ADAM_RUNS_GRANTS_JSON'))
+                self.assertEqual(grants[0]['roles'], ['operator', 'approver', 'release'])
 
     def test_project_git_credentials_are_separate_and_release_is_nonadmin(self):
         with tempfile.TemporaryDirectory() as directory:
