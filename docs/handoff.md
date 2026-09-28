@@ -949,3 +949,13 @@ module names, with Foundations grouping the supporting services. These names
 supersede Discovery, Delivery, and Releases in earlier handoff entries.
 Repository names, API paths, image names, and deployment identifiers are
 unchanged by this documentation update.
+
+### Foundry and Local priority
+
+Andrew approved branch-first delivery through two scoped local Compose
+installations. This supersedes Cloud deployment as the immediate milestone.
+Foundry builds the system into Local; Local must build Hello, Calculator, and
+Notes through real agents, feedback, previews, and digest-only promotion.
+The current implementation and actual validation are recorded in
+[the local running plan](local-progress.md). Cloud, AWS, AX parity, HA, recovery,
+and datastore migrations remain deferred.

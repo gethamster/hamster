@@ -1,0 +1,286 @@
+# Foundry and Local
+
+Foundry builds system checkpoints and promotes their existing images into Local.
+Local builds Hello, Calculator, and Notes on durable Git branches. Cloud remains
+a later target.
+
+Both installations use `compose/compose.template.json`. `scripts/local_stack.py` generates
+private configuration outside this checkout and renders a digest-pinned Compose
+manifest. Configuration changes take effect on the next deployment; deployment
+never builds or pulls an image. Bind-mounted settings are fingerprinted so
+Compose recreates the affected service when their contents change.
+
+## Prepare and start
+
+Use the native-image bootstrap/publisher to create `images.json` in each private
+state directory. Before full startup, bootstrap can provide `foundation-images.json` with only
+the `registry` and `sandbox-docker` digest pins, then run the `foundations`
+operation. It starts the registry and two scoped Docker daemons without
+placeholder application images. The publisher supplies the full image lock
+afterward.
+
+The installer expects this format:
+
+```json
+{
+  "schema_version": 1,
+  "platform": "linux/arm64",
+  "images": {
+    "discover": "localhost:17350/system/discover@sha256:<64 hex characters>"
+  }
+}
+```
+
+Every runtime and dependency needs a digest. The required keys are `discover`,
+`discover-runs`, `deliver`, `deliver-bridge`, `release`, `signals`, `walgit`,
+`rustfs`, `aws-cli`, `registry`, `sandbox-docker`, and `clickhouse`. Supply
+`clickstack` and `mongo` together to make the optional UI profile available.
+The example above shows the shape, not a complete usable lock.
+
+Initialize each installation once:
+
+```sh
+python3 scripts/local_stack.py init --scope foundry --state-dir "$HOME/.local/share/hamster-system/foundry"
+python3 scripts/local_stack.py init --scope local --state-dir "$HOME/.local/share/hamster-system/local"
+```
+
+The initializer generates independent tokens and attestation keys, project
+allowlists, and settings for local identities, Release, WALGIT, and Signals.
+Repeating it preserves credentials. Git initialization also creates separate
+operator, per-project release, and per-project proxy credentials. Supply
+authorized model-provider settings in the private
+`config/discover-provider.env` file and register the scoped Deliver accounts before testing agent work. The
+installer never reads cloud secrets or copies login sessions.
+
+After the publisher has supplied and made the locked images available to the
+host Docker daemon, start and inspect an installation:
+
+```sh
+python3 scripts/local_stack.py up --scope local --state-dir "$HOME/.local/share/hamster-system/local"
+python3 scripts/local_stack.py status --scope local --state-dir "$HOME/.local/share/hamster-system/local"
+```
+
+`up` uses `--no-build --pull never`. A missing image fails deployment instead of
+starting a build. `status` checks real HTTP endpoints and reports container
+state; healthy endpoints do not establish that the agent delivery loop passed.
+`down` stops the selected installation and preserves its volumes.
+
+## Runtime boundaries
+
+| Runtime | Local address | Foundry address |
+|---|---|---|
+| Discover | `http://local.localhost:17400` | `http://foundry.localhost:17300` |
+| Discover Run API | `http://127.0.0.1:17401` | `http://127.0.0.1:17301` |
+| Deliver bridge | `http://127.0.0.1:17402` | `http://127.0.0.1:17302` |
+| Release | `http://127.0.0.1:17403` | `http://127.0.0.1:17303` |
+| Signals | `http://127.0.0.1:17404` | `http://127.0.0.1:17304` |
+| WALGIT | `http://127.0.0.1:17405` | `http://127.0.0.1:17305` |
+| ClickHouse | `http://127.0.0.1:17406` | `http://127.0.0.1:17306` |
+| Optional ClickStack | `http://127.0.0.1:17408` | `http://127.0.0.1:17308` |
+| Artifact registry | `http://127.0.0.1:17450` | `http://127.0.0.1:17350` |
+| Builder Docker API | `tcp://127.0.0.1:17451` | `tcp://127.0.0.1:17351` |
+
+Local production endpoints use ports 17420 through 17422; previews use 17430
+through 17432. Foundry reserves the corresponding 173xx ports. All published
+ports bind to loopback. Local identity mode is explicit and requires the
+installation's human token; it is intended for trusted local development.
+
+The controller executes trusted development work inside the Deliver sandbox
+with its own Docker daemon. Codex normally uses its workspace-write sandbox.
+Local enables Horde's trusted Docker Codex mode for these explicitly trusted
+workers, allowing Git metadata writes inside the container. That mode requires
+the opt-in flag, a network-enabled executor, and the sandbox Docker endpoint;
+it does not expose the host Docker socket.
+Deliver itself is not privileged. A named volume shares that daemon's Unix socket with Deliver; the
+host's Docker socket is never mounted. Both containers mount the same
+`/workspace` volume so Docker can bind application source at its actual path.
+Cargo caches and workspaces survive attempts. Release uses a separate deployment daemon, whose application ports
+are forwarded through its outer container. Agents cannot reach that daemon
+through the sandbox execution network.
+
+Discover and its Run API share a network namespace so the agent tools reach the
+sidecar on loopback. They remain separate processes and own separate SQLite
+volumes. Release and Signals keep their embedded control stores. ClickHouse
+owns telemetry; WALGIT uses the installation's RustFS bucket and materialized
+repository cache. Mongo is started only with the optional ClickStack profile.
+
+Foundry and Local use separate Compose project names, networks, credentials,
+and authoritative volumes. Registries use installation prefixes for trusted
+local work; those prefixes are not registry authorization boundaries. Project
+workers use the Deliver bridge's `/git/{project}` proxy with distinct Git
+credentials. The bridge alone holds each upstream worker token; Release holds
+a separate per-project source token. WALGIT's global token mode does not provide
+repository read ACLs, so the proxy enforces the worker's repository path.
+
+After WALGIT starts, initialize and verify its repository policies:
+
+```sh
+python3 scripts/local_stack.py register-git --scope local --state-dir "$HOME/.local/share/hamster-system/local"
+```
+
+This creates only the configured repositories, grants writes to the matching
+worker and Release principal, reserves `main` for Release and the bootstrap
+operator, and prohibits force pushes for everyone. Repository auto-creation
+on push is disabled. The helper reads its operator token from private state
+and never prints it. Runtime denial tests still need to verify these controls
+against the live WALGIT and proxy implementations.
+
+
+
+Configure project worktrees before starting agent work, then verify the sandbox:
+
+```sh
+python3 scripts/local_stack.py configure-workspaces --scope local --state-dir "$HOME/.local/share/hamster-system/local"
+python3 scripts/local_stack.py probe-sandbox --scope local --state-dir "$HOME/.local/share/hamster-system/local"
+```
+
+After project accounts have been explicitly registered with Deliver, install their
+execution profiles. This command reads the installation’s private Git proxy
+credentials and sends them to only its Deliver container over stdin. It does
+not import provider accounts or print tokens:
+
+```sh
+python3 scripts/local_stack.py configure-execution --scope local --state-dir "$HOME/.local/share/hamster-system/local"
+```
+
+The profiles keep Git helper tokens on the controller data volume, put the
+installed Rust toolchain and Cargo target cache in managed account homes, and
+add the project repository’s Git metadata plus shared compiler caches to the
+Codex workspace-write roots. Provider authentication stays in each account’s
+existing `CODEX_HOME`; the installer neither reads nor replaces it. On every
+Deliver container start, the entrypoint restores controller and managed profile
+links from persistent data before the daemon schedules work. The explicit
+command checks Cargo and project Git from an environment with provider and
+interactive shell variables removed. A cache-root smoke test should use
+`codex sandbox` without a model call; a successful write does not yet establish
+a warm agent build timing.
+
+The workspace helper places worktrees under `/workspace/.horde-workspaces/{UUID}`
+and retains a link at the existing controller path. Moving existing worktrees
+requires explicit `--quiesced`; stop work first. An unexpected link or two
+existing locations holds the operation instead of overwriting either.
+The probe checks the worker UID, user namespaces, and a real read-only Docker
+bind mount using an already-cached image. It does not build or pull.
+
+Foundry starts with one execution slot. Horde can balance over multiple granted,
+authenticated accounts of the same provider when an executor has no `account`
+pin: it chooses by active allocations relative to account concurrency, then by
+last dispatch. Account enrollment is explicit and does not happen during install.
+Once two genuinely distinct provider subscriptions are enrolled and granted to
+the Foundry system project, the activation command checks live accounts and
+applies the pool change:
+
+```sh
+python3 scripts/local_foundry_pool.py --state-dir "$HOME/.local/share/hamster-system/foundry"
+```
+
+Run it only after the reviewed recovery Deliver image has been deployed into
+Foundry and its image pin matches the running container. It requires two
+active, authenticated, unexpired account profiles with the same Codex provider,
+auth mode, and endpoint. It drains Foundry, checks for no active attempts or
+uncertain allocations, removes per-role account pins, raises both the project
+and runtime execution limits to two, restarts only Foundry Deliver from its
+existing digest with no build or pull, verifies the new state, and resumes it.
+If an application step fails, it restores the previous project configuration,
+project limit, private environment, and Compose manifest; failed rollback
+leaves Foundry drained for operator repair. Local remains at one slot. The
+installed access-token credentials expire and must be renewed from each
+account’s own login; the installer does not copy a host login or refresh it.
+Shared Cargo and BuildKit caches still need the build publisher’s per-installation
+serialization lease for incompatible writers.
+
+Local also uses granted account capacity without increasing its one-slot
+project limits. After a second account has been explicitly enrolled and granted
+to Hello, Calculator, and Notes, reconcile future Run settings with:
+
+```sh
+python3 scripts/local_account_pool.py --state-dir "$HOME/.local/share/hamster-system/local"
+```
+
+The command requires two active, authenticated, unexpired matching provider
+profiles for each project, validates the pinned Deliver image, and removes only
+the five executor account pins using Horde’s atomic project configuration API.
+It leaves account grants, project budgets, existing task settings, and the
+running Deliver container unchanged. A new Run can then choose any eligible
+account; a previously submitted task keeps its captured settings.
+
+The trusted Docker Codex mode is explicitly enabled only on the Foundry and
+Local Deliver services. Horde checks that it runs in the owned Docker sandbox
+with the sandbox daemon before selecting its full-access Codex profile. The
+host Docker socket is never mounted into the worker or bridge.
+
+Each installation is a trusted development boundary. Its single Deliver
+container and Docker daemon share all its project workspaces, so they do not
+provide filesystem secrecy between project agents. HTTP and Git proxy grants
+still enforce project operations. Untrusted multi-tenant execution requires
+separate project workers and daemons before it can claim that isolation.
+Discover uses its own localhost hostname so preview pages on `127.0.0.1` do not
+receive its host-only session cookie.
+
+Signed module contracts use Horde's immutable project UUIDs. The installer
+computes UUID5 from `https://horde.sh/installations/{scope}/projects/{slug}` and
+saves the mapping in private `project-map.json`. Discover grants, approved
+repositories, bridge operations, and Release settings use those UUIDs. Git
+repository names, workspace directories, image prefixes, and Git proxy routes
+retain the readable slugs. Checkpoint identities are never rewritten to bridge
+these two representations.
+
+## Disk admission and acceptance
+
+Full deployment checks host free space and runs `df` inside both scoped Docker
+daemons before replacing its manifest. The default minimum is 4 GiB. Start
+Foundations first; missing or ambiguous daemon identities hold deployment.
+These checks inspect only the installation's Docker containers and never prune
+unrelated resources.
+
+BuildKit garbage collection retains approximately 16 GB in Foundry and 4 GB in
+Local. These are GC targets, not filesystem quotas. Persistent Cargo registry
+and target caches remain available across attempts. After Deliver starts,
+configure its runtime disk control:
+
+```sh
+python3 scripts/local_stack.py configure-storage --scope local --state-dir "$HOME/.local/share/hamster-system/local"
+```
+
+Deliver warns below 6 GiB, pauses below 4 GiB, and resumes above 8 GiB. It watches
+the workspace and Cargo cache filesystems. Its pressure cleanup hook prunes
+only unused BuildKit cache on the sandbox-owned Docker daemon while preserving
+the installation's cache target. It never removes application images, source
+branches, or another installation's resources. Cargo caches have no hard quota;
+free-space admission and runtime suspension bound further work under pressure.
+Existing manually adjusted cache settings survive configuration refresh.
+
+Before publishing a new artifact, the publisher must run the scoped gate:
+
+```sh
+python3 scripts/local_stack.py artifact-admission --scope foundry --state-dir "$HOME/.local/share/hamster-system/foundry"
+python3 scripts/local_stack.py artifact-admission --scope local --state-dir "$HOME/.local/share/hamster-system/local"
+```
+
+Run only the scope being published. The command measures that registry’s actual
+volume, then reserves 2 GiB for the incoming artifact. New publication pauses
+above 12 GiB in Foundry or 6 GiB in Local. The operator may adjust these
+positive numbers in private `config/artifact-policy.json` after measuring
+artifact sizes. Reusing an existing digest and deploying a locked image do not
+pass through this gate. A single push larger than the allowance can exceed the
+threshold; it is publication admission, not a filesystem quota.
+
+The registries retain immutable manifests and blobs after a release. BuildKit’s
+GC setting does not cap that storage, and the current installation has no
+safe automatic registry deletion policy. Keep the free-space admission and
+runtime pause enabled. Before adding retention, a scoped inventory must protect
+all digests in current image locks, running deployments, open Run previews, and
+accepted Release records. Registry blob reclamation then needs an operator
+maintenance window with the registry stopped. Neither deployment nor a healthy
+Compose status implies artifacts have been reclaimed.
+
+Foundry's initial Signals component preview writes its small SQLite control
+file under `/tmp` inside the nonroot application container. Its preview target
+has no named `/data` volume, so a fresh root-owned Docker volume cannot block
+startup. Preview data is disposable; this stage does not promise persistence
+through container recreation.
+
+The local acceptance suite must prove real agent work, branch integration,
+checkpoint verification, promotion of the same digest after a merge commit,
+and health checks for all three applications. Cold and warm timings are
+recorded separately. A green Compose process list is only a startup check.

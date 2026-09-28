@@ -225,6 +225,21 @@ def main() -> None:
             wrong_version = copy.deepcopy(message)
             wrong_version["schema_version"] = 2
             rejected(checker, wrong_version)
+    branch_checkpoint = {**checkpoint, "tree_sha": "d" * 40,
+                         "expected_main_head": "c" * 40,
+                         "artifact_digest": DIGEST, "build_id": "build-1"}
+    accepted(validator("checkpoint-payload"), branch_checkpoint)
+    for field in ("tree_sha", "expected_main_head", "artifact_digest"):
+        invalid = {**branch_checkpoint, field: "mutable-or-invalid"}
+        rejected(validator("checkpoint-payload"), invalid)
+    promoted = {**release_record, "validated_tree_sha": "d" * 40,
+                "expected_main_head": "c" * 40, "merge_commit_sha": "e" * 40}
+    accepted(validator("release-record"), promoted)
+    for name, message in (("preview", preview), ("preview-record", preview_record)):
+        for origin in ("http://127.0.0.1:17430", "http://127.0.0.1:17430/", "http://localhost:17430/", "http://[::1]:17430/"):
+            accepted(validator(name), {**message, "url": origin})
+        for origin in ("http://public.example/", "http://localhost.attacker.example/", "http://127.0.0.1.attacker.example/"):
+            rejected(validator(name), {**message, "url": origin})
     error_checker = validator("http-error")
     for change in (
         {"retryable": "false"},

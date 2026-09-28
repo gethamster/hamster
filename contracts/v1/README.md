@@ -45,3 +45,18 @@ durable operation ID before proceeding. Idempotent resubmission is safe only
 where the owning API has verified replay semantics. Request IDs correlate HTTP
 attempts and do not replace durable idempotency keys. Producers must retain
 credentials, source diagnostics, and private user data outside error bodies.
+
+## Branch-first artifact promotion
+
+A branch-first checkpoint signs `tree_sha`, `expected_main_head`, the full
+`artifact_digest`, and `build_id` alongside the original built `commit_sha`.
+Integrate current main into the Run branch before validating that checkpoint.
+Release creates a merge commit whose tree must equal the signed tree, and
+records `merge_commit_sha` separately from the original built commit. The
+artifact and its provenance remain unchanged.
+
+The source must atomically compare both the expected main head and accepted Run
+head while advancing main. Smart HTTP supports this through an atomic receive-pack
+transaction containing the main update and an unchanged Run-ref assertion.
+Unsupported sources hold branch-first promotion rather than weakening this check.
+A successful merge does not authorize a rebuild during deployment.

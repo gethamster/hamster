@@ -1,0 +1,577 @@
+# Foundry and Local implementation
+
+Foundry builds the system into Local. Local builds Hello, Calculator, and Notes
+through durable branches, verified checkpoints, and digest-only promotion.
+Cloud work is deferred. This file records observed progress, not inferred readiness.
+
+## Current work
+
+Draft System PR: https://github.com/gethamster/system/pull/46. The source and
+installer are reviewable; live product acceptance remains open.
+
+| Work | Owner | Status |
+| --- | --- | --- |
+| Scoped Compose installation and generated private configuration | compose_foundry | Installer and scoped configuration tested; registries and build/deploy daemons running for both installations |
+| Branch integration, validated tree, Docker worker packaging | delivery_docker_branch | PR95–97 merged; 0.6.14 tag pushed and release workflow running. Explicit failed-step recovery is under test before PR98 and a new native image |
+| Tree-equivalent merge promotion and Docker target | release_branch_compose | PR7 and PR8 merged; Release 0.1.3 native image deployed; 42 tests passed; live WALGIT atomic dual-ref and head-race proof passed |
+| Local Discover identity and artifact display | discover_local_identity | PR203 merged after all nine checks passed; PR205 local browser isolation is running in both installations and passed 11 live cookie checks per scope; CI remains queued/running before merge |
+| Three small Rust projects | rust_example_apps | All three independent WALGIT seeds and workspaces registered; real Hello agent edits and six tests observed. Guarded same-Run recovery driver is being tested; no accepted app artifact yet |
+| Native bootstrap, artifact receipts, full acceptance | Root | Publisher source/tree/platform/recipe identity and registry push reconciliation verified; 182 System tests, bridge checks, Helm lint, OpenTofu and schemas pass. Full live product acceptance pending |
+
+## Acceptance sequence
+
+1. Run focused product tests and contract checks.
+2. Bootstrap native ARM64 artifacts once, with bounded caches and source receipts.
+3. Start Foundry and Local with separate state, tokens, and scoped Docker daemons.
+4. Prove deterministic branch validation, preview, merge, and promotion for each app.
+5. Repeat with real agents and feedback in Discover for all three apps.
+6. Have Foundry change and promote one system component into Local; rerun app acceptance.
+
+Promotion never builds. The merge commit must contain the validated tree and refer
+to the original artifact digest. Changed heads hold promotion. Deployment health,
+lost-response reconciliation, project isolation, disk-pressure admission, and warm
+build timing require observed receipts before this installation is called complete.
+
+## Operational boundaries
+
+Only owned Foundry/Local resources may be changed or cleaned. Existing Studio
+containers remain untouched. Provider credentials remain outside tracked files and
+are available only to authorized execution identities. No broad Docker pruning,
+Cloud changes, AWS work, datastore migrations, HA, or recovery projects are included.
+
+## Current artifacts and checks
+
+Private state is under `/Users/andrew/.local/share/hamster-system/{foundry,local}`.
+Credentials and source/model keys are not committed or printed. Existing Discover
+model credentials were copied privately from its existing Kubernetes Secret using
+CLI only; no cloud resources changed.
+
+Foundry and Local each have a healthy build Docker daemon, deployment Docker daemon,
+and responding registry. This is foundational readiness, not product readiness.
+Discover and Runs native image receipts are in Foundry state. Source is Adam
+`d8dc08394634cf2d879fe1f4c127f214943d9743`; the original cold build took 316.427s.
+The publisher now binds recipe, target, and build arguments by hash to prevent
+incorrect reuse at the same source commit.
+
+System full checks passed, including Python, SDK race/vet, three Helm charts,
+OpenTofu validation, and 18 contract schemas. Bridge race tests and vet passed.
+Cross-service review corrected full-image digest signatures, preview public/internal
+URLs, optional checkpoint retry identity, and Foundry/Local cookie separation.
+Atomic smart HTTP promotion addresses the source-branch race; actual WALGIT parity
+remains an acceptance gate.
+
+Disk pressure was observed during native test compilation. Only disposable Horde
+incremental caches and 130 old Adam Darwin incremental entries were removed;
+compiled dependencies, binaries, runtime data, Studio containers, and Linux build
+caches were preserved. No broad Docker prune occurred.
+
+## Live startup checkpoint
+
+Both installations now answer Discover, Runs, Deliver bridge, Release, Signals,
+WALGIT, ClickHouse, and registry health checks. Local token login and cookie-based
+session checks passed for both scopes. This does not establish application delivery.
+WALGIT startup exposed entrypoint and image environment cache-path overrides;
+both are corrected in the installation template. Foundry repository creation and
+saved branch-policy verification passed after the fix.
+
+Native receipts include WALGIT (190.553s), Signals (12.088s), bridge (21.693s),
+accepted Release (5.516s with warmed compilation), and Deliver 0.6.13 (35.601s).
+The scheduler's canonical project IDs are UUIDs. Generated cross-module grants
+are being aligned with an explicit UUID5 map; Git paths and project display names
+remain Hello, Calculator, and Notes. Signed checkpoint identity is never rewritten.
+
+Account enrollment, project seeding, and a real Discover model conversation are
+verified. Hello's agent changed the greeting and passed six tests, but its commit
+was blocked because Git worktree metadata lies outside the writable checkout.
+The Run remains on its original branch; it has not produced an accepted artifact.
+Namespace, scoped Git authentication, and dependency resumption failures discovered
+before this point have been repaired and exercised by the same Run.
+
+Browser cookies ignore port numbers. Discover's new local browser origins are
+`foundry.localhost` and `local.localhost`, with host-only cookies; application
+previews remain on `127.0.0.1`. Native images from the reviewed 0.1.6 source
+tree run in both installations. A live CookieJar gate passed eleven checks in
+each installation, including cross-host withholding, CSRF rejection, logout,
+and replay denial of the old cookie. Bearer-token cross-installation and project
+Git authorization denial probes also passed.
+
+A disposable WALGIT repository exercised Release's real atomic smart HTTP code.
+It advanced both references with a tree-equivalent merge, then rejected moved
+Run and `main` heads without a partial `main` update and rejected a
+non-fast-forward push. The fixture was removed. The separate signed-tree
+mismatch gate has a unit test but has not been repeated live against WALGIT.
+An OCI manifest and its blobs were also copied from Foundry's registry into
+Local's registry with exactly the same digest. That copy did not deploy the image.
+
+Docker execution is trusted within each installation. Projects have separate
+grants and application volumes, but agents share the controller's workspace
+filesystem. This is not an untrusted multi-tenant filesystem boundary.
+
+Outstanding acceptance: committed agent iteration and feedback revisions;
+signed previews and same-digest promotion; retry/health failures; cold/warm
+application timings; Foundry
+component promotion and the subsequent Local suite. Signals already records
+observed stages and failures. No completion claim is made for the remaining gates.
+
+Foundry's Discover agent submitted a real Signals Run on its own branch. Its
+first bounded service and test edits, like Hello's edits, remain in a failed
+agent worktree without a commit. The agents did not execute `git add` or
+`git commit`; no current Git filesystem error appeared in their command output.
+The checked local Codex execution policy can write the exact Git metadata path.
+Deliver is adding an explicit, project-scoped recovery operation that will
+validate a failed agent's claimed changes, run required checks, create a
+provenance-bearing commit, integrate it into the same Run branch, and retain
+the failed attempts in its audit history. No further model retries are being
+issued while that operation is built and tested.
+
+The recovery operation has passed eight focused Horde fixture tests, including
+scope denial, failed validation, changed Run head, and retries after both the
+worker commit and a two-parent Run merge. Both acceptance drivers now have
+recovery stages and verify the resulting merged tree. No recovery operation has
+been invoked against the live failed Runs yet. The native 0.6.14 release
+workflow and Adam 0.1.6 CI are still running; their source trees are deployed
+but publication must be verified before shipping those revisions.
+
+At the initial pool audit Foundry had one authenticated Codex subscription,
+one slot, and five executor account pins. Horde's scheduler already supports
+multiple granted accounts, per-account limits, and durable reservations.
+Foundry and Local have separate reservation ledgers, so they must not both
+claim the same upstream account as independent capacity.
+
+## 2026-09-27 live continuation
+
+### Current handoff (latest update after account unpin)
+
+Horde PR98 merged at `49dca781` with the tested recovery tree; its 0.6.15
+release workflow is queued. A separate guarded account-unpin change is PR99,
+rebased onto main at `2417533f62938377308a0189775e5997da04af9b`
+with the same tested tree `d91c004e057b3220123968ed2cccd33fe82014f2`
+as native image source `b360b02514d20d6ade7a3ccc76b2e98e21a5f41f`.
+Both installations run exact Deliver digest
+`sha256:9840b5283f801d7f4869bd26d5ac2bff462a3679fcb59deaef4e80700cf56e61`
+and matching project-scoped bridge digest
+`sha256:5f0bd167eeeef9e635aa2851a61bfa9207793c29113e9734282e46eec04076d0`.
+No deployment build ran; image identities, bridge health and schema were
+verified. The System bridge allowlist/test source is commit `b14575e`.
+
+The existing Foundry Signals and Local Hello Runs were each unpinned through
+their project's HTTP bridge with a private saved idempotency key. Replaying
+the same request returned its receipt; read-only verification found the old
+account absent from saved settings and exactly one audit event per Run. Run
+status remained `running` immediately after unpin. Local Hello's pending
+review dispatched and succeeded on a fresh attempt. Its original branch head
+and tree remained `5f041db9…` and `cf947cf3…`. Its first explicit ARM64 image
+build/test took 50.135 seconds and produced immutable digest
+`sha256:a5ac9536498e0fd7f23f2e6822d207a3b8e452b08a2e90cf4ce2dc46cbc085bf`.
+Foundry's pending review/planner followup also succeeded on the same Signals
+Run. Its first artifact build took 8.541 seconds and produced digest
+`sha256:3420afc8d4ad2205efd58455f0cb954ba0ba9acd5ce412196c0085bef570ada5`.
+No new Run or branch was created. PR99 has since passed and merged; both first
+healthy previews are verified, while full feedback and release acceptance
+remains open.
+
+Both first checkpoint calls returned bridge 502 before writing any checkpoint
+event. The acceptance drivers sent `validation` as a nested array of command
+argv; Horde's versioned protocol requires one flat string array. Both drivers
+were corrected and tested; each saved key then replayed against its existing
+image digest. Read-only audit now finds `run.checkpoint_verified` in both
+Runs. Local Hello's checkpoint took 4.9 seconds, and its stable preview became
+healthy 6.6 seconds later with the exact built commit/digest and no rebuild.
+Foundry Signals preview is now READY at `http://127.0.0.1:17330` with health
+200 and the exact signed commit/tree/digest above. A scoped Release
+configuration restart moved disposable preview SQLite to writable `/tmp` and
+omitted its unused root-owned volume; no image rebuild ran. Adam shows the
+same exact preview identity. Both Foundry and Local now have first healthy
+previews.
+
+Hello feedback targeted one eligible idle implement worker and Horde natively
+woke a new step on the same Run in 0.011 seconds. The agent changed `src/lib.rs`
+and passed six tests, but three attempts could not create Git's `index.lock`
+because Codex protects worktree metadata even though the parent path is in
+its workspace-write allowlist. After the unrelated planner attempt settled,
+Horde recovered that same dirty worker worktree, validated and committed its
+agent-authored change, and integrated a changed Run tree in 5.1 seconds. Its
+followup review succeeded after the Run branch advanced to `744540f8…`;
+additional native followups are still pending, so the second build/preview is
+pending. A separate
+opt-in trusted in-container Codex sandbox setting is being implemented to
+prevent this repeated three-attempt cost for later Runs. Default Horde
+workspace sandbox behavior is unchanged.
+
+Foundry feedback also delivered against its exact first preview commit and
+woke an implementation step, but readback found three new native followups
+including review and planner work. The driver held rather than accepting an
+ambiguous revision. The targeted Adam Runs image and Horde events are being
+checked for the source of these extra followups; no second feedback was sent.
+Horde PR99 has since merged at `72e4ae73` with the tested tree and pushed the
+0.6.16 tag; its release assets are still building. Adam PR206 CI is still
+running. The full three-app/release acceptance remains open.
+
+#### Bounded feedback wake continuation
+
+Read-only message audit showed Adam sent exactly one targeted feedback message
+to the intended implement worker. That worker broadcast actionable task mail;
+idle planner/reviewer workers then broadcast more, causing recursive native
+followups. Horde PR100 adds a send-time `wakeable` message bit (schema 9):
+agent-generated followup task broadcasts remain in mailboxes but cannot wake
+another followup. This preserves separate child-question notifications. The
+first candidate was rejected during review because it interpreted historical
+mail using the sender's mutable current step; the final reviewed source is
+`8835a3b50233dc43aa74d17429b94ca391630a46`, tree
+`3bc710f0b9bab2c631665a5d3215227cdc3cd4ae`.
+
+Foundry and Local now run its native ARM64 Deliver digest
+`sha256:58e4edf435210978a4961b52d3e9e934f9cd8580c115fe85fab08a59ad61975b`
+with matching bridge digest
+`sha256:3c951be1fa68ec4ba663ca0bbd5eeead1db71f2c451e2bc64e4f4a02d1a1c5ad`.
+Both were installed with targeted `compose up --no-build`; exact image IDs,
+bridge health, SQLite schema 9 and the `wakeable` column were verified. Both
+installations were drained before replacement with zero active attempts.
+
+Local Hello resumed on the same Run after its original feedback revision was
+integrated at `744540f81d027235bac58b69d5e7948135499df7`. The old queued
+steps finished under the corrected runtime; task status is `succeeded`, all
+14 steps are terminal, and there are zero active attempts or unanswered
+questions. No further recursive step appeared. Foundry is resumed and its
+quiescence is being checked. Local built and tested the revised Hello head
+`744540f81d027235bac58b69d5e7948135499df7` (tree
+`e34abc2003444a7d4bdd2d83b78a7f4a277aab11`) in 2.867 seconds with its
+warm cache. The immutable second image digest is
+`sha256:72c6d33db45549c3257839298f088aeed4f72b471d896bf648778f54ba6dcedf`.
+The existing stable preview was updated and verified against that exact commit
+and digest in 26.8 seconds, without rebuilding. The first Release-driver call
+returned HTTP 403 before a release receipt or `main` advance. The installer had
+given the local operator only `operator`; Adam requires `approver` for acceptance
+and `release` for promotion. System commit `249d497` corrected generated and
+existing local grants in both scopes without changing other principals or
+credentials. Only Discover and Runs were recreated with `--no-build`; their
+health and locked images were verified. Full System checks passed with 209
+Python tests, Go race/coverage/vet, Helm lint, OpenTofu validation, and 18
+contract schemas.
+
+The same Hello acceptance/promotion idempotency keys then succeeded. From
+expected `main` `8fe7dfd6`, Release created merge commit
+`de870a22668c973c52822ddf45e21de490020901`, distinct from the built
+commit. A read-only WALGIT fetch verified that `main` points there and its tree
+exactly matches the reviewed `e34abc2003444a7d4bdd2d83b78a7f4a277aab11`.
+Local deployed the existing digest above, verified `/healthz` and `/identity`,
+and returned the same identity on replay. The artifact promotion stage took
+0.49 seconds and executed no build. PR100 current-head CI and its v0.6.17
+release remain open.
+
+Foundry's revised Run also quiesced: all 10 steps succeeded without another
+recursive followup. Its existing branch head
+`5a0df23f5c9a5b8b0fff9e526d1a9cfbc57643e7` (tree
+`86b9ce940c49fab8668b8ffd7edcd36da7de7dbc`) built in 9.373 seconds with
+warm caches and published the immutable digest
+`sha256:67c66747b5cd1d170f6e0149bfdb6519c1569ee0670dd948519f7c9272dcf9d9`.
+Checkpoint verification and publication succeeded. The stable Foundry preview
+at `http://127.0.0.1:17330` reports health 200 and shows that exact commit and
+digest. After the grant fix, Release accepted the frozen checkpoint from
+expected `main` `a0c27cf`, created merge commit
+`01af85b771971b4b6a027c809ae8d5f47132bb75` with the same reviewed tree,
+and deployed the reviewed digest above. Production Signals health reports
+`contract:foundry-v1`; replay returned the same release identity. Acceptance,
+promotion, health, and replay took 0.688 seconds without a build. Foundry is
+now applying the verified component association to Local. That component
+promotion succeeded in 4.35 seconds using the existing digest. Local's pinned
+Signals image and live labels match Foundry's original built commit and tree;
+`http://127.0.0.1:17404/healthz` reports `status:ok`, `service:signals`, and
+`contract:foundry-v1`. The receipt records
+`component_promotion_verified=true` and `end_to_end_verified=false` because the
+post-promotion three-app suite remains open. No build ran. The promoter's
+whole-stack Compose update also recreated WALGIT at the same digest due config
+drift; it recovered healthy, and a targeted-service promoter fix is pending.
+
+The next gates are Calculator and Notes agent-driven revisions/releases and
+the full post-promotion three-app acceptance suite.
+Adam PR205 merged;
+PR206 contains targeted feedback routing with the same source tree as the
+deployed native image and is waiting for CI. Its v0.1.6 tag is not yet pushed.
+
+After component promotion, System commit `bf71c66` narrowed the promoter to
+the changed Compose service under the Local lease. Full checks passed with 210
+Python tests. A live no-build Signals invocation took 0.6 seconds and left
+Signals and WALGIT container IDs unchanged, with both health endpoints healthy.
+System commit `45c4325` makes Calculator/Notes direct Run submission save a
+fresh idempotency key before the first POST and reuse it after a lost response;
+the full relevant Python suite passed 211 tests. Those projects were seeded,
+but their Discover model attempt failed before Run creation because the
+configured Anthropic account reported insufficient credit. Their real Codex
+agent Runs are therefore submitted through Discover's idempotent HTTP API;
+new chat-driven submission for these two remains unverified. Hello previously
+proved chat-driven submission.
+
+A private tool output exposed truncated Local Bridge development tokens during
+project lookup. All three Local project tokens were immediately rotated in
+private Runs/Bridge configuration, with only those two services recreated
+without a build. Nine probes confirmed each replacement works only for its
+own project; old and cross-project tokens return 401. Foundry credentials
+were not changed. Calculator and Notes submissions resumed after rotation.
+The first Calculator direct submission then exposed a separate cross-service
+race: Horde accepted a task before allocating its integrated workspace/branch,
+so an immediate summary returned `run.head_commit_sha=null`. Discover treated
+that temporary state as a permanent mismatch (HTTP 409) and left its
+`action_intent.run_id` null even though Horde had created the task. A second
+fresh key repeated the outcome. The two existing Calculator task IDs are
+`99572e33-a1e1-47b1-bd0a-d8ed9b29212a` and
+`96a58858-8655-4204-8f93-4d6bdba3cc62`; neither has an Adam Run row yet.
+Further Calculator/Notes submissions are held while Discover and Deliver
+repair pending-head reconciliation and select one existing Calculator task.
+No third key or task should be created to work around this.
+Source inspection found Horde already returns a durable task ID and a
+deterministic branch ref immediately; its head is allocated lazily when the
+first workspace starts. Discover must bind that durable ID before requiring a
+head and reconcile with the same Horde `request_id` after a lost response.
+The Calculator task for the original key (`99572e33-...`) had no attempts,
+workers, or branch head and was safely canceled. The matching `direct-v1`
+task (`96a58858-...`) is canonical and remains pending. Notes already has
+task `42704d07-...`, also preserved for reconciliation. No new task keys
+should be sent for either project. A missed private acceptance-client token
+file was also updated after rotation; all three project tokens now pass actual
+scoped Bridge authentication, while old and cross-project credentials remain
+denied.
+
+The next scheduler hold was explained by submit-time executor pins to the
+original Local account, whose provider usage was 94% above Horde's 90% switch
+threshold. The second account was authenticated, granted to both projects,
+observed at 0%, and had no reservations. Guarded, project-scoped
+`run_unpin_account` removed all five pins on each preserved task; each replay
+returned the same response and the audit contains one unpin event per task.
+Notes' plan attempt succeeded and Calculator's plan attempt began afterward.
+The submission default that pinned new Runs is still being corrected.
+
+Adam's pending-head reconciliation fix is committed as `2869b1e` on a stacked
+branch over targeted-feedback PR206. Its regression reproduced the old 409,
+then passed with a 202 `initializing` response that binds the durable task ID
+and branch ref. Same-key retry can finish the Adam Run once the head exists
+without another Horde submission. The 48-test Runs suite, clippy, formatting,
+and diff checks passed. A native `adam-runs` image and targeted digest-only
+Local rollout are pending. Horde PR100 meanwhile merged at `25ba3f46` with the
+tested tree and pushed v0.6.17; its release workflow is pending publication.
+
+Adam's integrated PR207 checkpoint `a95c72e` (tree `5dbc945`) was published
+as `adam-runs` digest
+`sha256:cd626b2ac3f6bbac643a0a28922657c9d5e4d4650d6cb09b00437afb5af71e9c`
+and installed in Local with a targeted `--no-build --pull never --no-deps`
+update. Exact image labels and Runs health 204 were verified. Replaying only
+the canonical keys then bound Calculator to existing Horde task
+`96a58858-8655-4204-8f93-4d6bdba3cc62` and Notes to its original task
+`42704d07-...`; Adam GET confirms matching IDs and non-null branch heads.
+Horde task counts did not increase. PR206/PR207 CI reruns after integrating
+new main remain pending, and this built image remains a checkpoint until their
+final accepted trees are verified.
+
+Calculator and Notes agent work reached tests but each exhausted three
+implement attempts at read-only `.git/index.lock`. Local Deliver was drained
+using its supported command; readback shows `draining=true`, both tasks
+terminal failed, and zero active or uncertain attempts. Agent worktrees and
+branches are preserved for supported recovery after Horde PR101's trusted
+Docker Codex opt-in is validated. PR101's exact-head full Cargo suite, fmt,
+clippy, and diff check passed; CI and release remain open. System commit
+`0bfc267` adds the Local-only guarded account-pool reconciler and source-only
+trusted-Docker Compose flag. Its full System checks passed. Live project
+configuration for all three apps has no executor account pins, retains one
+slot per project, and has two granted authenticated accounts; no Deliver
+restart occurred. Existing Calculator/Notes released reservations prove Horde
+can dispatch the alternate account after explicit unpin, while a new Run with
+these updated defaults is not yet tested.
+
+Horde PR101 then passed all 23 checks and merged at `acebcd14` with the tested
+tree `2d08160c396b21120ae21c279fbcb0bbf529665a`; v0.6.18 was tagged
+and its release workflow is running. Its exact native ARM64 candidate digest
+`sha256:caca5fe9f35456deb28e649bd661acc98a13da09c38fa47ee4076d87ed416887`
+was installed into drained Local Deliver with `--no-deps --no-build --pull never`.
+The image revision matches the private build receipt, trusted Docker Codex
+mode and nested Docker endpoint are active, no host socket is mounted, Horde
+health/schema passed, and every other Local container ID stayed unchanged.
+
+Calculator's preserved agent edit was recovered on its original Run in 5.2
+seconds using supported `run_recover_step`, then reviewed, built, checked,
+checkpointed, and previewed. Feedback against that exact commit produced a
+*new agent-authored worker commit* `241be0ee6d0bef26fe62ba660b59efefcbf70980`
+and integrated Run head `0e70f638075ca21f98c188eab7deea96ce97178e`;
+the followup used no recovery. Eight tests passed, warm build/test/push took
+2.5 seconds, checkpoint 4.7 seconds, and stable preview update/identity
+verification 22.6 seconds. Release deployed the existing digest
+`sha256:a5d2b5b97f15c71edc5f8225571221394b19134f252f7fc759a33bcc9d2dfaac`
+in 0.413 seconds. WALGIT main merge commit `70720518` differs from the
+built commit but has the exact reviewed tree; deployment health/identity and
+idempotent replay passed. The worker trace confirms a completed command
+containing both `git add` and
+`git commit` with exit code 0, a clean worker worktree at `241be0ee`, and no
+index-lock/read-only/EROFS marker. The first followup attempt conflicted at
+integration; the second committed successfully without recovery. Notes
+recovery has been cleared on its preserved Run.
+
+Notes then recovered its original agent work, passed review and six tests,
+and reached a healthy first preview on the same Run. One exact-commit feedback
+round produced a second agent revision without recovery. Its final built
+commit is `c0706b0810a00f3f60ec63a773403fc0d1861fbf` and immutable digest is
+`sha256:e1ec33df28de7f547f40b5689e2eb65f9dc4849b5fe1dc08b1a2e1b381d875cb`.
+Warm Docker build/test/push took 3.1 seconds, checkpoint 4.7 seconds, stable
+preview update/identity verification 20.7 seconds, and existing-digest Release
+0.647 seconds. WALGIT `main` merge commit `f1fd9625` differs from the built
+commit and has the exact reviewed tree. Deployed health/identity passed; a
+live Notes POST returned 201 and GET showed the persisted escaped content.
+All three examples now have one initial agent change, one feedback-driven
+revision, a verified preview, and a no-PR release of the reviewed digest.
+
+Horde releases v0.6.17 and v0.6.18 are both published with 11 assets and
+successful release workflows.
+
+System commit `7e6baec` adds a supported read-only `verify-suite` gate. It
+passed after the Foundry-to-Local Signals promotion and set Local
+`end_to_end_verified=true` only after checking the pinned Signals digest, all
+three live Adam release associations, WALGIT `main` commits and reviewed trees,
+deployed `/healthz` and `/identity`, project-filtered Signals release events,
+and 401 denial for foreign-project Bridge tokens. Evidence is in private
+`local-first-post-promotion.json`. Corrected warm build through healthy preview
+times are Hello 33.587 seconds, Calculator 27.782 seconds, and Notes 26.361
+seconds; existing-digest deployments are 0.490, 0.413, and 0.647 seconds.
+The 217-test System Python suite passed with Git signing disabled only for
+temporary test fixtures because the host's 1Password signing agent failed.
+The full System check at this exact head remains to run. Calculator and Notes
+entered through Discover's HTTP API because the configured conversational
+Anthropic account reported insufficient credit; actual Horde agents still
+completed each initial change and feedback revision. Adam PR206/PR207 current-
+head CI and their release remain open.
+
+#### Prior checkpoints and blocker history
+
+Horde PR98 source head `e96364bc835ae008c070c8ebb15fefbd5ac69394`
+fixes the Local merge identity failure with a scoped service identity and a
+regression test that failed before the fix and passed after. Foundry and Local
+previously ran exact native Deliver digest
+`sha256:9e9aa7978b7c2f6731e16b76293a5865b35c8ac65e175803381af2c1f42c38aa`
+and matching bridge digest
+`sha256:498726ee06781daa2486d58e2fa70c0c7b0b8a3d7b02c11549cac1c0548218fa`.
+Targeted `compose up --no-build` installed them; image identities, bridge 2xx
+health, and schema version 8/table were verified in both scopes. Foundry still
+has two eligible accounts/two slots and is not drained.
+
+Local Hello replayed the *same saved recovery key* successfully in 0.733
+seconds. The agent worker commit is `04512d69…`; the original durable Run
+branch advanced by a no-fast-forward integration merge `5f041db9…` with
+verified tree `cf947cf3…`. The failed step is now succeeded and review is
+pending. Local's sole authenticated and granted Codex account is at the
+scheduler's 90% usage hold, with no active reservation; the review queue says
+`no eligible authorized account capacity`. Read-only task inspection also found
+that Hello's saved Run settings pin all five Codex executor roles to this
+exhausted account, so a new Local account grant alone will not resume review.
+The same guarded account-unpin operation needed for Foundry must apply to
+Hello's existing Run. There is still no accepted checkpoint, preview, or release. Never
+replace this Run or manually commit its work to pass the remaining gates.
+
+Foundry Signals recovery still has a stable branch at `93f2428`, but its
+pending review and planner followup cannot dispatch: the Run persisted
+submit-time executor pins to the original Codex account, whose observed usage
+is 90%. The newer account is eligible at project level but not for this older
+Run. Horde has no supported task-settings rebind operation; neither project
+pool activation nor `runtime resume` changes the saved task snapshot. A
+project-authorized, quiescent, compare-and-swap same-Run rebind is needed in a
+separate change. Do not edit Horde's database or start a replacement Run.
+
+The operator signed into a third, distinct Codex account in the isolated Local
+profile. Its managed account is `5f0a0238-9bdb-471c-a890-1c53ebe73c0c`,
+owned by Hello and explicitly granted only to Calculator and Notes as well.
+The credential is stored only in Horde's private account store; the staging
+file was deleted. This account has not yet dispatched a worker. The existing
+Hello Run is still pinned to the older account.
+
+The scoped installations are still running. Foundry has two distinct Codex
+accounts granted to its system project, two scheduler slots, and no executor
+account pins; Local has one slot. Distribution of real work across both Foundry
+accounts remains unproven. Do not grant the same upstream account as independent
+capacity in Local.
+
+Deliver recovery source is Horde commit `4a3caceecaf4891b36775e5e5bf5344d6aa236e8`
+on draft PR98. The reviewed native ARM64 Deliver image is
+`localhost:17350/system/deliver@sha256:dd6a1bee9ffec4dc15827e9dc00793db91e683243f8b7068aada689e3893806c`.
+The matching bridge from System commit `254198d21209722e8d7fa941adf347c61dc8e5ce`
+is `localhost:17350/system/deliver-bridge@sha256:048947d93b2b2fd71af84d9ee586ee20b3786ca5663d8df0aa43dc60c11d5d4b`.
+Both images were installed in Foundry and Local with `compose up -d --no-build
+--pull never --no-deps deliver deliver-bridge`. Exact container image identities,
+bridge 2xx health, SQLite schema version 8, and the `run_step_recoveries` table
+were verified in each installation. The earlier immediate 502 came from the
+missing schema migration and is now eligible for an idempotent replay; it is not
+evidence of a recovered Run. A targeted Adam Runs image for feedback routing is
+healthy in both scopes at digest
+`sha256:b669788fbd7e0922fe3fb5e3678e8afb2badbb0a982472139ab34f7f50d3a8bd`.
+
+System commit `254198d` passed 206 Python tests, bridge Go checks, Helm lint,
+OpenTofu validation, and 18 schema contracts. Horde PR98's focused migration
+and management tests, Clippy, and formatting passed; the full local test suite
+hit a parallel provider-login PID parsing race that passed in isolation. PR98
+current-head CI is pending. Adam PR205 current-head CI is also pending.
+
+Foundry Signals recovery succeeded in 21.3 seconds on its original Run branch.
+The integrated branch head is `93f24289357c1681f370ea0620189d48a31d10ba`
+with tree `7bcc315c2d78f05ef7305c563fe65cc8d53fc019`; receipt replay and
+integrated-tree verification passed. The task still has review/planner steps,
+so its preview and acceptance checkpoint are pending. Local Hello replayed its
+*same persisted* recovery request on v8 but still returned bridge HTTP 502
+after about 5.2 seconds. Read-only inspection showed a receipt in `committed`
+phase with a worker commit and validated tree, an integration row still
+`running`, and the Run branch still at its seed head. The source cause is the
+integration Git worktree lacking `user.name` and `user.email`: recovery's
+service commit supplies an identity, but its `git merge --no-ff` did not. This
+failure is safely replayable after a scoped merge-identity fix and replacement
+native Deliver and bridge images. Do not replay against the currently deployed
+image. No new Run or operator commit was created.
+
+The next live gates are the Horde merge-identity fix, Local Hello recovery
+replay, and Foundry Signals first preview. Foundry has pending review/planner
+steps with idle workers after recovery; scheduler progress is being checked.
+Verify the new worker commit, integrated branch head, matching
+tree, complete checks, and first preview before posting feedback. Then test
+native same-Run feedback
+revision, warm build, exact-digest Release promotion, and health. Calculator
+and Notes still need their own agent Runs. Foundry must then promote one system
+component into Local and Local must repeat the three-app suite. No live Run has
+yet passed the full preview-to-release path.
+
+PRs: System https://github.com/gethamster/system/pull/46 (draft), Horde
+https://github.com/gethamster/horde/pull/98 (draft), Adam
+https://github.com/gethamster/adam/pull/205 (browser isolation, CI pending).
+The targeted Adam feedback fix is a local checked commit
+`10ccdac97569769d5cb643683955af645f6fd4c2`, awaiting a separate PR after
+PR205. The privately persisted Foundry/Local state, credentials, image locks,
+build receipts, and Run identities are under
+`/Users/andrew/.local/share/hamster-system/{foundry,local}`. Never print the
+credentials or replace the two failed Runs with new Runs to pass the gate.
+
+### Earlier checkpoint and blocker history
+
+The operator authenticated a distinct second Codex account in an isolated
+Foundry profile. It is enrolled and granted only to Foundry's system project.
+Foundry's project database and TOML now allow two slots; all five executor
+account pins were removed and the controller environment permits two slots.
+The guarded activation drained and restarted Foundry Deliver only, then
+resumed it. Local remains one slot. Two accounts are eligible; actual dispatch
+distribution across both has not yet been observed.
+
+Horde recovery PR98 is draft at
+https://github.com/gethamster/horde/pull/98. The candidate Deliver image from
+its reviewed branch was built natively and installed in Foundry and Local with
+a matching bridge image, by targeted Compose recreation with no build. Both
+bridge containers now have the trusted local recovery flag; both health probes
+return 204. The two failed Runs and their agent-authored dirty worktrees remain
+unchanged. A Local Hello recovery request was persisted before invocation and
+replayed under the same key. Both calls failed immediately with bridge 502.
+The precise source defect is that PR98 added the recovery receipt table under
+`run::migrate` without incrementing Horde's SQLite schema version; existing
+schema-version-7 databases therefore skip it. The Horde owner is adding an
+upgrade migration and regression test. Hold both recoveries until the new
+native image and bridge are rebuilt and installed. No agent-authored commit,
+example artifact, preview, or release has been accepted yet.
+
+Adam browser-isolation PR205 is still waiting for queued CI shards. A separate
+Adam change is being prepared so feedback targets the exact implement worker
+through scoped Horde inspection instead of broadcasting to every worker.
+Foundry and Local acceptance drivers now observe native same-Run followups and
+have an idempotent `add_steps` fallback for a feedback revision. The System
+bridge source allows `add_steps`; the currently deployed bridge image predates
+that source change. System PR46 remains draft. System source tests passed 188
+Python tests before the latest pool, feedback, and bridge changes; rerun the
+full check on the final source before shipping.

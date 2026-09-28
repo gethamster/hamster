@@ -38,19 +38,23 @@ var traceparentPattern = regexp.MustCompile(`^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a
 var projectName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)
 
 var allowedOperations = map[string]bool{
-	"submit_task":    true,
-	"inspect":        true,
-	"summary":        true,
-	"events":         true,
-	"steer":          true,
-	"list_workers":   true,
-	"run_reconcile":  true,
-	"run_checkpoint": true,
-	"run_publish":    true,
-	"run_main_head":  true,
-	"run_events":     true,
-	"resume":         true,
-	"cancel":         true,
+	"submit_task":        true,
+	"inspect":            true,
+	"summary":            true,
+	"events":             true,
+	"steer":              true,
+	"add_steps":          true,
+	"list_workers":       true,
+	"run_reconcile":      true,
+	"run_integrate_main": true,
+	"run_recover_step":   true,
+	"run_unpin_account":  true,
+	"run_checkpoint":     true,
+	"run_publish":        true,
+	"run_main_head":      true,
+	"run_events":         true,
+	"resume":             true,
+	"cancel":             true,
 }
 
 type projectGrant struct {
@@ -64,6 +68,7 @@ type config struct {
 
 type bridge struct {
 	grants  []projectGrant
+	git     []gitProject
 	bin     string
 	dataDir string
 	timeout time.Duration
@@ -172,6 +177,10 @@ func writeError(w http.ResponseWriter, status int, code, message string, retryab
 func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	if strings.HasPrefix(r.URL.Path, "/git/") {
+		b.serveGit(w, r)
+		return
+	}
 	// Always generate a safe fallback, including for rejected caller correlation.
 	var randomID [16]byte
 	if _, err := rand.Read(randomID[:]); err != nil {
@@ -319,9 +328,13 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	gitProjects, err := loadGitConfig(os.Getenv("HORDE_BRIDGE_GIT_CONFIG"))
+	if err != nil {
+		log.Fatal("invalid Git proxy configuration")
+	}
 	server := &http.Server{
 		Addr:              listen,
-		Handler:           &bridge{grants: cfg.Projects, bin: binary, dataDir: dataDir, timeout: timeout, run: execute},
+		Handler:           &bridge{grants: cfg.Projects, git: gitProjects, bin: binary, dataDir: dataDir, timeout: timeout, run: execute},
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       30 * time.Second,
 	}

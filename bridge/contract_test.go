@@ -155,7 +155,7 @@ func TestHealthErrorsUseContract(t *testing.T) {
 }
 
 func TestOperationTimeoutCompatibility(t *testing.T) {
-	if operationBudget(0, "run_publish") != 30*time.Minute || operationBudget(0, "run_checkpoint") != 30*time.Minute || operationBudget(0, "inspect") != 10*time.Second {
+	if operationBudget(0, "run_publish") != 30*time.Minute || operationBudget(0, "run_checkpoint") != 30*time.Minute || operationBudget(0, "run_recover_step") != 30*time.Minute || operationBudget(0, "inspect") != 10*time.Second {
 		t.Fatal("incorrect per-operation budget")
 	}
 	if operationBudget(3*time.Second, "run_publish") != 3*time.Second {
