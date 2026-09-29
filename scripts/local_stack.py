@@ -72,6 +72,15 @@ def env_text(values: dict) -> str:
     return ''.join(f"{name}='{value}'\n" for name, value in values.items())
 
 
+def initialize_admin_token(state: Path) -> None:
+    """Bootstrap an operator-only credential, readable by the mounted service UID."""
+    path = state / 'config/delivery-admin-token'
+    if not path.exists():
+        write_private(path, secrets.token_urlsafe(48) + '\n')
+    # The containing state/config directories remain private to the host operator.
+    path.chmod(0o644)
+
+
 def initialize(scope: str, state: Path) -> None:
     require(scope in SCOPES, 'scope must be foundry or local')
     state = state.resolve()
@@ -84,6 +93,7 @@ def initialize(scope: str, state: Path) -> None:
         require(existing.get('scope') == scope, 'state directory belongs to another scope')
         require(all((state / 'config' / name).is_file() for name in CONFIG_FILES if name not in ('git-proxy.json', 'builder-daemon.json', 'storage-policy.json')),
                 'existing configuration is incomplete; restore it rather than rotating credentials')
+        initialize_admin_token(state)
         configure_projects(scope, state)
         configure_git(scope, state)
         configure_cache_settings(state)
@@ -95,6 +105,7 @@ def initialize(scope: str, state: Path) -> None:
     tokens['acceptance'] = base64.b64encode(secrets.token_bytes(32)).decode()
     tokens['scope'] = scope
     write_private(credentials, tokens)
+    initialize_admin_token(state)
     config = state / 'config'
     projects = ('hello', 'calculator', 'notes') if scope == 'local' else ('system',)
     base = SCOPES[scope]
@@ -223,39 +234,6 @@ def scoped_container(scope: str, service: str) -> str:
     return identifiers[0]
 
 
-FOUNDRY_EXECUTOR_ROLES = ('planner', 'worker', 'reviewer', 'native', 'codex')
-
-
-def foundry_pool_config(content: str, ready_accounts: list[str]) -> str:
-    """Prepare Foundry's existing project TOML for granted-account selection."""
-    require(len(set(ready_accounts)) >= 2, 'Foundry pool needs two ready distinct account IDs')
-    sections = list(re.finditer(r'^\[([^]\n]+)\][ \t]*$', content, re.MULTILINE))
-    require(sections, 'Foundry project configuration has no TOML sections')
-    head = content[:sections[0].start()]
-    concurrency = re.findall(r'^concurrency[ \t]*=[ \t]*([0-9]+)[ \t]*$', head, re.MULTILINE)
-    require(len(concurrency) == 1 and concurrency[0] in ('1', '2'),
-            'Foundry project concurrency needs explicit reconciliation')
-    head = re.sub(r'^concurrency[ \t]*=[ \t]*[12][ \t]*$', 'concurrency = 2', head,
-                  count=1, flags=re.MULTILINE)
-    seen = set()
-    parts = [head]
-    for index, section in enumerate(sections):
-        end = sections[index + 1].start() if index + 1 < len(sections) else len(content)
-        block = content[section.start():end]
-        if section.group(1).startswith('executors.'):
-            role = section.group(1).split('.', 1)[1]
-            if role in FOUNDRY_EXECUTOR_ROLES:
-                seen.add(role)
-                pins = re.findall(r'^account[ \t]*=[ \t]*"([0-9a-f-]+)"[ \t]*$', block, re.MULTILINE)
-                require(len(pins) <= 1 and (not pins or pins[0] in ready_accounts),
-                        f'Foundry {role} account pin is not eligible')
-                block = re.sub(r'^account[ \t]*=[ \t]*"[0-9a-f-]+"[ \t]*\n?', '', block,
-                               count=1, flags=re.MULTILINE)
-        parts.append(block)
-    require(seen == set(FOUNDRY_EXECUTOR_ROLES), 'Foundry executor roles need reconciliation')
-    return ''.join(parts)
-
-
 def artifact_admission(scope: str, state: Path) -> dict:
     """Pause a new publication before the scoped registry reaches its soft limit.
 
@@ -352,69 +330,28 @@ def probe_sandbox(scope: str, state: Path) -> dict:
 
 
 
-def configure_execution(scope: str, state: Path) -> dict:
-    credentials = json.loads((state / 'credentials.json').read_text())
-    require(credentials.get('scope') == scope, 'state directory belongs to another scope')
-    payload = {'scope': scope, 'projects': [
-        {'id': identity, 'slug': slug, 'git_proxy_token': credentials['git_proxy'][slug]}
-        for slug, identity in project_map(scope).items()]}
-    container = scoped_container(scope, 'deliver')
-    # The short interpreter wrapper keeps code and credentials out of argv and
-    # therefore out of process listings and CalledProcessError diagnostics.
-    wrapper = ('import io,json,sys; data=json.load(sys.stdin); '
-               'sys.stdin=io.StringIO(json.dumps(data["payload"])); '
-               'sys.argv=["execution.py","configure"]; '
-               'exec(compile(data["code"],"execution.py","exec"))')
-    response = subprocess.run(['docker', 'exec', '-i', container, 'python3', '-c', wrapper],
-                              input=json.dumps({'code': (ROOT / 'compose/execution.py').read_text(),
-                                                'payload': payload}),
+def native_setup(scope: str, state: Path, operation: str) -> dict:
+    """Compatibility entry point; component setup belongs to the native API client."""
+    require(scope in SCOPES, 'scope must be foundry or local')
+    response = subprocess.run(['system', 'setup', 'local-apply', scope,
+                               str(state.resolve()), operation],
                               text=True, capture_output=True)
-    require(response.returncode == 0, f'{scope} execution profile configuration failed')
-    return {'scope': scope, **json.loads(response.stdout)}
+    require(response.returncode == 0,
+            f'{scope} {operation} setup failed; run system setup local-apply for diagnostics')
+    return json.loads(response.stdout)
+
+
+def configure_execution(scope: str, state: Path) -> dict:
+    return native_setup(scope, state, 'execution')
 
 
 def configure_workspaces(scope: str, state: Path, *, quiesced: bool = False) -> dict:
-    """Place project worktrees on the volume shared with its Docker daemon.
-
-    Existing worktrees may move only after the operator confirms execution is
-    quiesced. Existing correct links are safe to verify during later startups.
-    The database and account credentials remain on the controller-only volume.
-    """
-    credentials = json.loads((state / 'credentials.json').read_text())
-    require(credentials.get('scope') == scope, 'state directory belongs to another scope')
-    container = scoped_container(scope, 'deliver')
-    script = """import os,sys,shutil
-project,quiesced=sys.argv[1],sys.argv[2]=='true'
-source='/data/horde/projects/'+project+'/workspaces'
-target='/workspace/.horde-workspaces/'+project
-os.makedirs(os.path.dirname(source),exist_ok=True)
-os.makedirs(os.path.dirname(target),mode=0o700,exist_ok=True)
-if os.path.islink(source):
-    assert os.path.realpath(source)==target, 'Workspace link points elsewhere; reconcile manually'
-elif os.path.exists(source):
-    assert quiesced, 'Existing worktrees require quiesced execution before moving'
-    assert not os.path.exists(target), 'Both workspace paths exist; reconcile rather than overwrite'
-    shutil.move(source,target)
-    os.symlink(target,source)
-else:
-    os.makedirs(target,mode=0o700,exist_ok=True)
-    os.symlink(target,source)
-"""
-    for project in project_map(scope).values():
-        run(['docker', 'exec', container, 'python3', '-c', script, project,
-             'true' if quiesced else 'false'])
-    return {'scope': scope, 'workspaces_configured': True, 'projects': project_map(scope)}
+    # Delivery determines actual runtime quiescence; a caller assertion cannot authorize moves.
+    return native_setup(scope, state, 'workspaces')
 
 
 def configure_storage(scope: str, state: Path) -> dict:
-    credentials = json.loads((state / 'credentials.json').read_text())
-    require(credentials.get('scope') == scope, 'state directory belongs to another scope')
-    policy = json.loads((state / 'config/storage-policy.json').read_text())
-    container = scoped_container(scope, 'deliver')
-    response = run(['docker', 'exec', container, '/usr/local/bin/horde', '--data-dir', '/data/horde',
-                    'call', 'runtime_storage_configure', json.dumps(policy)], capture=True)
-    return {'scope': scope, 'storage_policy_configured': True, 'result': json.loads(response)}
-
+    return native_setup(scope, state, 'storage')
 
 
 def configure_foundry_runtime(state: Path) -> None:
@@ -721,6 +658,12 @@ def deploy(scope: str, state: Path, minimum_gib: int = 4, *, lease_held: bool = 
     stack = render(scope, state, lock)
     check_disk(state, minimum_gib)
     check_docker_disk(scope, minimum_gib)
+    try:
+        run(['docker', 'run', '--rm', '--pull=never', '--network=none',
+             '--entrypoint', '/usr/local/bin/horde', lock['images']['deliver'],
+             'setup-serve', '--help'], capture=True)
+    except subprocess.CalledProcessError:
+        raise ValueError('Delivery image lacks the native setup API or cannot start; publish and select a compatible digest') from None
     write_private(state / 'compose.json', stack)
     run(compose_command(scope, state) + ['up', '-d', '--no-build', '--pull', 'never'])
 

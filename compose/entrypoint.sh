@@ -1,4 +1,4 @@
 #!/bin/sh
 set -eu
-python3 /opt/horde-system/execution.py restore
+# Delivery restores its own persisted execution profiles before scheduling.
 exec /usr/local/bin/horde-local "$@"

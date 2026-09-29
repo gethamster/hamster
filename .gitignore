@@ -8,3 +8,5 @@ images.lock.json
 __pycache__/
 *.pyc
 .DS_Store
+
+/target/

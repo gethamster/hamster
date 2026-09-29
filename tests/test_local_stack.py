@@ -90,21 +90,68 @@ class LocalStackTests(unittest.TestCase):
                 self.assertEqual(command[command.index('--pull') + 1], 'never')
             self.assertEqual(json.loads((root / 'images.json').read_text()), lock)
 
-    def test_foundry_pool_removes_only_eligible_role_pins_and_raises_project_slots(self):
-        account = 'c95bae07-769c-4e73-9945-6ccc17b27c40'
-        second = '0d7dcce7-2d5a-4a13-958e-56389a4e46f4'
-        config = 'concurrency = 1\n[providers.codex]\nkind = "codex"\n'
-        for role in ('planner', 'worker', 'reviewer', 'native', 'codex'):
-            config += f'[executors.{role}]\nprovider = "codex"\naccount = "{account}"\n'
-        with self.assertRaisesRegex(ValueError, 'two ready'):
-            local_stack.foundry_pool_config(config, [account])
-        changed = local_stack.foundry_pool_config(config, [account, second])
-        self.assertIn('concurrency = 2', changed)
-        self.assertNotIn('account = ', changed)
-        self.assertEqual(changed.count('provider = "codex"'), 5)
-        self.assertEqual(local_stack.foundry_pool_config(changed, [account, second]), changed)
-        with self.assertRaisesRegex(ValueError, 'eligible'):
-            local_stack.foundry_pool_config(config.replace(account, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'), [account, second])
+
+    def test_unsupported_delivery_image_cannot_replace_running_stack(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            local_stack.initialize('local', state)
+            lock = self.lock()
+            local_stack.write_private(state / 'images.json', lock)
+            original = 'existing rendered installation'
+            (state / 'compose.json').write_text(original)
+            def execute(command, **kwargs):
+                if command[:2] == ['docker', 'run']:
+                    self.assertIn('--pull=never', command)
+                    self.assertIn('--network=none', command)
+                    self.assertEqual(command[-3:], [lock['images']['deliver'], 'setup-serve', '--help'])
+                    raise local_stack.subprocess.CalledProcessError(2, command)
+                self.fail('deployment changed the stack before capability validation')
+            with patch.object(local_stack, 'run', side_effect=execute), patch.object(local_stack, 'check_disk'), patch.object(local_stack, 'check_docker_disk'):
+                with self.assertRaisesRegex(ValueError, 'Delivery image lacks'):
+                    local_stack.deploy('local', state)
+            self.assertEqual((state / 'compose.json').read_text(), original)
+
+    def test_setup_delegates_to_native_cli_without_reading_credentials(self):
+        with patch.object(local_stack.subprocess, 'run') as execute:
+            execute.return_value.returncode = 0
+            execute.return_value.stdout = '{"applied": true}'
+            for operation, function in [('execution', local_stack.configure_execution),
+                                        ('workspaces', local_stack.configure_workspaces),
+                                        ('storage', local_stack.configure_storage)]:
+                self.assertEqual(function('local', Path('/nonexistent/private-state')), {'applied': True})
+                self.assertEqual(execute.call_args.args[0], ['system', 'setup', 'local-apply',
+                    'local', '/nonexistent/private-state', operation])
+                self.assertNotIn('input', execute.call_args.kwargs)
+
+    def test_native_setup_failure_does_not_echo_sensitive_diagnostics(self):
+        with patch.object(local_stack.subprocess, 'run') as execute:
+            execute.return_value.returncode = 1
+            execute.return_value.stderr = 'secret-from-component'
+            with self.assertRaisesRegex(ValueError, 'setup failed') as failure:
+                local_stack.configure_execution('local', Path('/private/state'))
+            self.assertNotIn('secret-from-component', str(failure.exception))
+
+    def test_setup_service_is_isolated_and_token_is_not_given_to_workers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            local_stack.initialize('local', state)
+            token = (state / 'config/delivery-admin-token').read_text()
+            local_stack.initialize('local', state)
+            self.assertEqual((state / 'config/delivery-admin-token').read_text(), token)
+            services = local_stack.render('local', state, self.lock())['services']
+            setup = services['deliver-setup']
+            self.assertEqual(setup['ports'], ['127.0.0.1:17407:8091'])
+            self.assertEqual(setup['networks'], ['setup'])
+            self.assertNotIn('setup', services['deliver']['networks'])
+            self.assertIn('HORDE_EXECUTION_HOME=/home/horde', services['deliver']['environment'])
+            self.assertNotIn(token.strip(), json.dumps(services))
+            targets = {m['target'] for m in setup['volumes']}
+            self.assertIn('/run/secrets/delivery-admin-token', targets)
+            self.assertNotIn('/var/run', targets)
+            worker_targets = {m['target'] for m in services['deliver']['volumes']}
+            self.assertNotIn('/run/secrets/delivery-admin-token', worker_targets)
+            self.assertNotIn('/opt/horde-system/execution.py', worker_targets)
+            self.assertNotIn('python', (local_stack.ROOT / 'compose/entrypoint.sh').read_text())
 
     def test_registry_publication_admission_is_scoped_and_pauses_before_limit(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -122,76 +169,7 @@ class LocalStackTests(unittest.TestCase):
                 self.assertFalse(local_stack.artifact_admission('local', state)['admitted'])
             self.assertTrue((state / 'config/artifact-policy.json').stat().st_mode & 0o777 == 0o600)
 
-    def test_execution_profiles_restore_without_provider_account_import(self):
-        specification = importlib.util.spec_from_file_location('execution_bootstrap', local_stack.ROOT / 'compose/execution.py')
-        execution = importlib.util.module_from_spec(specification)
-        specification.loader.exec_module(execution)
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            data, home, rustup, target = (root / name for name in ('data', 'home', 'rustup', 'target'))
-            rustup.mkdir(); target.mkdir()
-            identity = local_stack.project_map('local')['hello']
-            account = str(local_stack.uuid.uuid4())
-            second = str(local_stack.uuid.uuid4())
-            managed = data / 'projects' / identity / 'accounts' / account / 'home'
-            managed.mkdir(parents=True)
-            auth = managed / '.codex/auth.json'
-            auth.parent.mkdir(); auth.write_text('operator-owned-placeholder')
-            home.mkdir()
-            (home / '.gitconfig').write_text('[user]\n name = Local Operator\n email = operator@example.invalid\n')
-            payload = {'scope': 'local', 'projects': [{'id': identity, 'slug': 'hello', 'git_proxy_token': 'x' * 48}]}
-            with patch.object(execution, 'DATA_ROOT', data), patch.object(execution, 'DEFAULT_HOME', home), patch.object(execution, 'RUSTUP_ROOT', rustup), patch.object(execution, 'TARGET_ROOT', target):
-                execution.configure(payload)
-                import sqlite3
-                database = sqlite3.connect(data / 'state.sqlite3')
-                database.execute('create table accounts(id text, owner_project text, state text, authenticated integer)')
-                database.execute('create table account_grants(project text, account text)')
-                database.execute('insert into accounts values (?,?,?,?)', (second, identity, 'active', 1))
-                database.execute('insert into account_grants values (?,?)', (identity, second))
-                database.commit(); database.close()
-                local_stack.subprocess.run(['git', 'config', '--file', str(data / 'private/git/config'),
-                    '--add', 'credential.http://deliver-bridge:8090/git/hello.useHttpPath', 'true'], check=True)
-                execution.configure(payload)
-                self.assertEqual(auth.read_text(), 'operator-owned-placeholder')
-                self.assertTrue((home / '.gitconfig').is_symlink())
-                self.assertTrue((managed / '.rustup').is_symlink())
-                self.assertTrue((data / 'projects' / identity / 'accounts' / second / 'home/.rustup').is_symlink())
-                self.assertEqual((managed / '.cargo/registry').resolve(), (home / '.cargo/registry').resolve())
-                self.assertIn(str(target), (managed / '.cargo/config.toml').read_text())
-                codex_config = managed.parent / 'codex/config.toml'
-                self.assertIn('writable_roots', codex_config.read_text())
-                self.assertIn('/workspace/hello/.git', codex_config.read_text())
-                self.assertNotIn('x' * 48, (home / '.gitconfig').read_text())
-                self.assertIn('Local Operator', (home / '.gitconfig').read_text())
-                (home / '.gitconfig').unlink(); (home / '.rustup').unlink()
-                execution.restore()
-                self.assertTrue((home / '.gitconfig').is_symlink())
-                self.assertTrue((home / '.rustup').is_symlink())
-                self.assertEqual(auth.read_text(), 'operator-owned-placeholder')
 
-    def test_git_helper_answers_only_its_project_path(self):
-        specification = importlib.util.spec_from_file_location('execution_bootstrap', local_stack.ROOT / 'compose/execution.py')
-        execution = importlib.util.module_from_spec(specification)
-        specification.loader.exec_module(execution)
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            data, home, rustup, target = (root / name for name in ('data', 'home', 'rustup', 'target'))
-            rustup.mkdir(); target.mkdir()
-            identity = local_stack.project_map('local')['hello']
-            with patch.object(execution, 'DATA_ROOT', data), patch.object(execution, 'DEFAULT_HOME', home), patch.object(execution, 'RUSTUP_ROOT', rustup), patch.object(execution, 'TARGET_ROOT', target):
-                execution.configure({'scope': 'local', 'projects': [
-                    {'id': identity, 'slug': 'hello', 'git_proxy_token': 'x' * 48}]})
-            helper = data / 'private/git' / identity / 'helper.py'
-            denied = local_stack.subprocess.run(['python3', str(helper), 'get'],
-                input='protocol=http\nhost=deliver-bridge:8090\npath=git/notes\n',
-                text=True, capture_output=True, check=True)
-            allowed = local_stack.subprocess.run(['python3', str(helper), 'get'],
-                input='protocol=http\nhost=deliver-bridge:8090\npath=git/hello\n',
-                text=True, capture_output=True, check=True)
-            self.assertEqual(denied.stdout, '')
-            self.assertIn('username=horde', allowed.stdout)
-            self.assertIn('password=' + 'x' * 48, allowed.stdout)
-            self.assertEqual((helper.parent / 'token').stat().st_mode & 0o777, 0o600)
 
     def test_host_only_discover_cookie_cannot_reach_local_or_preview(self):
         jar = http.cookiejar.CookieJar(policy=http.cookiejar.DefaultCookiePolicy(
@@ -210,17 +188,6 @@ class LocalStackTests(unittest.TestCase):
             jar.add_cookie_header(request)
             self.assertEqual(request.has_header('Cookie'), expected)
 
-    def test_deliver_startup_restores_execution_profiles_before_scheduling(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            local_stack.initialize('local', root)
-            service = local_stack.render('local', root, self.lock())['services']['deliver']
-            self.assertEqual(service['entrypoint'], ['/bin/sh', '/opt/horde-system/entrypoint.sh'])
-            self.assertEqual(service['environment'], [
-                'HORDE_TRUSTED_LOCAL_RECOVERY=1', 'HORDE_TRUSTED_DOCKER_CODEX=1'])
-            targets = {mount['target'] for mount in service['volumes']}
-            self.assertIn('/opt/horde-system/execution.py', targets)
-            self.assertIn('/opt/horde-system/entrypoint.sh', targets)
 
     def test_browser_dns_gate_requires_only_loopback_addresses(self):
         response = [(None, None, None, None, ('127.0.0.1', 17300)),

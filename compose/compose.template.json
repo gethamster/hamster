@@ -80,7 +80,9 @@
     "deliver": {
       "environment": [
         "HORDE_TRUSTED_LOCAL_RECOVERY=1",
-        "HORDE_TRUSTED_DOCKER_CODEX=1"
+        "HORDE_TRUSTED_DOCKER_CODEX=1",
+        "HORDE_EXECUTION_WORKSPACE_ROOT=/workspace",
+        "HORDE_EXECUTION_HOME=/home/horde"
       ],
       "image": "$IMAGE:deliver",
       "platform": "linux/arm64",
@@ -123,12 +125,6 @@
           "type": "volume",
           "source": "build-socket",
           "target": "/var/run"
-        },
-        {
-          "type": "bind",
-          "source": "$ROOT/compose/execution.py",
-          "target": "/opt/horde-system/execution.py",
-          "read_only": true
         },
         {
           "type": "bind",
@@ -692,12 +688,81 @@
       "labels": {
         "sh.horde.installation": "$SCOPE"
       }
+    },
+    "deliver-setup": {
+      "image": "$IMAGE:deliver",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "user": "10001:10001",
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "networks": [
+        "setup"
+      ],
+      "ports": [
+        "127.0.0.1:$PORT:7:8091"
+      ],
+      "entrypoint": [
+        "/usr/local/bin/horde-local"
+      ],
+      "command": [
+        "--data-dir",
+        "/data/horde",
+        "setup-serve",
+        "--listen",
+        "0.0.0.0:8091"
+      ],
+      "environment": {
+        "HORDE_SETUP_ADMIN_TOKEN_FILE": "/run/secrets/delivery-admin-token",
+        "HORDE_EXECUTION_WORKSPACE_ROOT": "/workspace",
+        "HOME": "/home/horde",
+        "CARGO_HOME": "/home/horde/.cargo",
+        "CARGO_TARGET_DIR": "/cache/target"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "deliver-data",
+          "target": "/data"
+        },
+        {
+          "type": "volume",
+          "source": "workspaces",
+          "target": "/workspace"
+        },
+        {
+          "type": "volume",
+          "source": "cargo-cache",
+          "target": "/home/horde/.cargo"
+        },
+        {
+          "type": "volume",
+          "source": "target-cache",
+          "target": "/cache/target"
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/delivery-admin-token",
+          "target": "/run/secrets/delivery-admin-token",
+          "read_only": true
+        }
+      ],
+      "depends_on": {
+        "init-data": {
+          "condition": "service_completed_successfully"
+        }
+      }
     }
   },
   "networks": {
     "control": {},
     "execution": {},
-    "deployment": {}
+    "deployment": {},
+    "setup": {
+      "internal": true
+    }
   },
   "volumes": {
     "discover-data": {},
