@@ -125,12 +125,6 @@
           "type": "volume",
           "source": "build-socket",
           "target": "/var/run"
-        },
-        {
-          "type": "bind",
-          "source": "$ROOT/compose/entrypoint.sh",
-          "target": "/opt/horde-system/entrypoint.sh",
-          "read_only": true
         }
       ],
       "command": [
@@ -151,8 +145,7 @@
         "seccomp=unconfined"
       ],
       "entrypoint": [
-        "/bin/sh",
-        "/opt/horde-system/entrypoint.sh"
+        "/usr/local/bin/horde-local"
       ]
     },
     "deliver-bridge": {

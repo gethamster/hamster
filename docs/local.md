@@ -4,8 +4,9 @@ Foundry builds system checkpoints and promotes their existing images into Local.
 Local builds Hello, Calculator, and Notes on durable Git branches. Cloud remains
 a later target.
 
-Both installations use `compose/compose.template.json`. `scripts/local_stack.py` generates
-private configuration outside this checkout and renders a digest-pinned Compose
+Both installations use `compose/compose.template.json`, embedded in the Rust
+`system` CLI. `scripts/local_stack.py init` still generates private configuration
+outside this checkout; `system local render` renders the digest-pinned Compose
 manifest. Configuration changes take effect on the next deployment; deployment
 never builds or pulls an image. Bind-mounted settings are fingerprinted so
 Compose recreates the affected service when their contents change.
@@ -56,14 +57,26 @@ After the publisher has supplied and made the locked images available to the
 host Docker daemon, start and inspect an installation:
 
 ```sh
-python3 scripts/local_stack.py up --scope local --state-dir "$HOME/.local/share/hamster-system/local"
-python3 scripts/local_stack.py status --scope local --state-dir "$HOME/.local/share/hamster-system/local"
+cargo install --locked --path .
+system local up local "$HOME/.local/share/hamster-system/local"
+system local status local "$HOME/.local/share/hamster-system/local"
 ```
 
 `up` uses `--no-build --pull never`. A missing image fails deployment instead of
 starting a build. `status` checks real HTTP endpoints and reports container
 state; healthy endpoints do not establish that the agent delivery loop passed.
 `down` stops the selected installation and preserves its volumes.
+Use `system local foundations` with the same scope and state arguments to start
+the foundation services. Mutating local commands acquire the installation lease.
+Startup checks host and Docker free space and verifies Delivery setup support
+before replacing the manifest. The optional final argument sets the minimum free
+GiB, defaulting to four. Runtime containers do not bind scripts from this checkout.
+
+Register repository policies through WALGIT's API after startup:
+
+```sh
+system setup git local "$HOME/.local/share/hamster-system/local"
+```
 
 ## Apply Delivery setup through its API
 
@@ -91,8 +104,9 @@ homes, credential helpers, and workspace layout. The setup token is mounted
 only into the setup service, never into the agent execution container.
 
 The existing `configure-execution`, `configure-workspaces`, and
-`configure-storage` Python entry points delegate to this CLI. Declarative
-bootstrap rendering and other component setup have not yet migrated to Rust.
+`configure-storage` Python entry points delegate to this CLI, as do the local
+lifecycle and Git setup commands. Initialization, image publication, promotion
+internals, and other component setup still have Python implementations.
 See [setup boundaries](setup.md) for the protocol and remaining migration.
 
 ## Runtime boundaries

@@ -330,15 +330,18 @@ def probe_sandbox(scope: str, state: Path) -> dict:
 
 
 
+def native_command(arguments: list[str]) -> dict:
+    """Invoke native orchestration without propagating sensitive process output."""
+    response = subprocess.run(['system', *arguments], text=True, capture_output=True)
+    require(response.returncode == 0,
+            'native setup failed; run the corresponding system command for diagnostics')
+    return json.loads(response.stdout)
+
+
 def native_setup(scope: str, state: Path, operation: str) -> dict:
     """Compatibility entry point; component setup belongs to the native API client."""
     require(scope in SCOPES, 'scope must be foundry or local')
-    response = subprocess.run(['system', 'setup', 'local-apply', scope,
-                               str(state.resolve()), operation],
-                              text=True, capture_output=True)
-    require(response.returncode == 0,
-            f'{scope} {operation} setup failed; run system setup local-apply for diagnostics')
-    return json.loads(response.stdout)
+    return native_command(['setup', 'local-apply', scope, str(state.resolve()), operation])
 
 
 def configure_execution(scope: str, state: Path) -> dict:
@@ -534,32 +537,9 @@ def normalize_policy(value):
 
 
 def register_git(scope: str, state: Path) -> dict:
-    """Create allowlisted repositories and verify their saved push policies."""
-    credentials = json.loads((state / 'credentials.json').read_text())
-    require(credentials.get('scope') == scope, 'state directory belongs to another scope')
-    token = credentials['git_operator']
-    base = f'http://127.0.0.1:{SCOPES[scope] + 5}'
-    result = []
-    for project in project_ids(scope):
-        remote = base + f'/{scope}/{project}/api'
-        def request(method: str, url: str, payload=None):
-            body = None if payload is None else json.dumps(payload).encode()
-            message = urllib.request.Request(url, data=body, method=method,
-                headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
-            try:
-                with urllib.request.urlopen(message, timeout=30) as response:
-                    return response.status, response.read()
-            except urllib.error.HTTPError as error:
-                if method == 'PUT' and url == remote and error.code == 409:
-                    return error.code, b''
-                raise ValueError(f'Git initialization failed for {project}: HTTP {error.code}') from None
-        request('PUT', remote)
-        policy = git_policy(project)
-        request('PUT', remote + '/policy', policy)
-        _, saved = request('GET', remote + '/policy')
-        require(normalize_policy(json.loads(saved)) == normalize_policy(policy), f'Git policy verification failed for {project}')
-        result.append({'project_id': project, 'registered': True, 'policy_verified': True})
-    return {'scope': scope, 'projects': result}
+    """Register repositories and verify policies through the native WALGIT client."""
+    require(scope in SCOPES, 'scope must be foundry or local')
+    return native_command(['setup', 'git', scope, str(state.resolve())])
 
 
 def render(scope: str, state: Path, lock: dict, *, foundations_only: bool = False) -> dict:
@@ -652,8 +632,10 @@ def state_lease(state: Path, timeout_seconds: float = 30):
 
 def deploy(scope: str, state: Path, minimum_gib: int = 4, *, lease_held: bool = False) -> None:
     if not lease_held:
-        with state_lease(state):
-            return deploy(scope, state, minimum_gib, lease_held=True)
+        native_command(['local', 'up', scope, str(state.resolve()), str(minimum_gib)])
+        return
+    # Legacy promotion compatibility: the caller already owns the installation
+    # lease. Do not invoke native orchestration, which acquires that same lease.
     lock = json.loads((state / 'images.json').read_text())
     stack = render(scope, state, lock)
     check_disk(state, minimum_gib)
@@ -679,21 +661,7 @@ def browser_origin_resolves_loopback(scope: str) -> bool:
 
 
 def status(scope: str, state: Path) -> dict:
-    containers = run(compose_command(scope, state) + ['ps', '--all', '--format', 'json'], capture=True)
-    endpoints = {}
-    for name, offset, path in (('discover', 0, '/'), ('discover-runs', 1, '/healthz'),
-                               ('deliver-bridge', 2, '/healthz'), ('release', 3, '/healthz'),
-                               ('signals', 4, '/healthz'), ('walgit', 5, '/readyz'),
-                               ('clickhouse', 6, '/ping'), ('registry', 50, '/v2/')):
-        try:
-            with urllib.request.urlopen(f'http://127.0.0.1:{SCOPES[scope] + offset}{path}', timeout=3) as response:
-                endpoints[name] = {'status': response.status, 'healthy': 200 <= response.status < 300}
-        except (urllib.error.URLError, OSError):
-            endpoints[name] = {'healthy': False}
-    return {'scope': scope, 'endpoints': endpoints, 'containers': containers,
-            'browser_origin_resolves_loopback': browser_origin_resolves_loopback(scope),
-            'all_endpoints_healthy': all(item['healthy'] for item in endpoints.values()),
-            'end_to_end_verified': False}
+    return native_command(['local', 'status', scope, str(state.resolve())])
 
 
 def main() -> None:
@@ -708,20 +676,11 @@ def main() -> None:
     if args.operation == 'init':
         initialize(args.scope, args.state_dir)
         print(json.dumps({'scope': args.scope, 'initialized': True, 'state_dir': str(args.state_dir.resolve())}))
-    elif args.operation == 'render':
-        with state_lease(args.state_dir):
-            lock = json.loads((args.state_dir / 'images.json').read_text())
-            write_private(args.state_dir / 'compose.json', render(args.scope, args.state_dir, lock))
-        print(json.dumps({'manifest': str(args.state_dir.resolve() / 'compose.json')}))
-    elif args.operation == 'foundations':
-        with state_lease(args.state_dir):
-            lock = json.loads((args.state_dir / 'foundation-images.json').read_text())
-            stack = render(args.scope, args.state_dir, lock, foundations_only=True)
-            check_disk(args.state_dir, args.minimum_free_gib)
-            write_private(args.state_dir / 'compose.json', stack)
-            run(compose_command(args.scope, args.state_dir) + ['up', '-d', '--no-build', '--pull', 'never'])
-    elif args.operation == 'up':
-        deploy(args.scope, args.state_dir, args.minimum_free_gib)
+    elif args.operation in ('render', 'up', 'foundations', 'status', 'down'):
+        arguments = ['local', args.operation, args.scope, str(args.state_dir.resolve())]
+        if args.operation in ('up', 'foundations'):
+            arguments.append(str(args.minimum_free_gib))
+        print(json.dumps(native_command(arguments)))
     elif args.operation == 'artifact-admission':
         decision = artifact_admission(args.scope, args.state_dir)
         print(json.dumps(decision))
@@ -736,13 +695,6 @@ def main() -> None:
         print(json.dumps(configure_storage(args.scope, args.state_dir)))
     elif args.operation == 'register-git':
         print(json.dumps(register_git(args.scope, args.state_dir)))
-    elif args.operation == 'status':
-        print(json.dumps(status(args.scope, args.state_dir), indent=2))
-    else:
-        require(json.loads((args.state_dir / 'credentials.json').read_text()).get('scope') == args.scope,
-                'state directory belongs to another scope')
-        with state_lease(args.state_dir):
-            run(compose_command(args.scope, args.state_dir) + ['down'])
 
 
 if __name__ == '__main__':
