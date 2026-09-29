@@ -400,11 +400,17 @@ fn cli_help_and_invalid_inputs_do_not_echo_secrets() {
         .output()
         .unwrap();
     assert!(output.status.success());
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(help.contains("system local"));
+    assert!(help.contains("system setup git"));
     for args in [
         vec!["private-secret"],
         vec!["setup", "apply", "/missing"],
         vec!["setup", "local-plan"],
         vec!["setup", "plan", "path", "extra"],
+        vec!["local", "up"],
+        vec!["local", "up", "local", "/missing", "private-secret"],
+        vec!["setup", "git", "local"],
     ] {
         let output = std::process::Command::new(binary)
             .args(args)

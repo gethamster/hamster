@@ -9,6 +9,9 @@ name = "system"
 path = "src/main.rs"
 
 [dependencies]
+fs2 = "0.4"
+libc = "0.2"
+tempfile = "3"
 uuid = { version = "1", features = ["v4", "v5"] }
 
 anyhow = "1"

@@ -83,7 +83,7 @@ class LocalStackTests(unittest.TestCase):
             lock = self.lock()
             local_stack.write_private(root / 'images.json', lock)
             with patch.object(local_stack, 'run') as execute, patch.object(local_stack, 'check_disk'), patch.object(local_stack, 'check_docker_disk'):
-                local_stack.deploy('local', root)
+                local_stack.deploy('local', root, lease_held=True)
                 command = execute.call_args.args[0]
                 self.assertIn('--no-build', command)
                 self.assertIn('--pull', command)
@@ -108,7 +108,7 @@ class LocalStackTests(unittest.TestCase):
                 self.fail('deployment changed the stack before capability validation')
             with patch.object(local_stack, 'run', side_effect=execute), patch.object(local_stack, 'check_disk'), patch.object(local_stack, 'check_docker_disk'):
                 with self.assertRaisesRegex(ValueError, 'Delivery image lacks'):
-                    local_stack.deploy('local', state)
+                    local_stack.deploy('local', state, lease_held=True)
             self.assertEqual((state / 'compose.json').read_text(), original)
 
     def test_setup_delegates_to_native_cli_without_reading_credentials(self):
@@ -151,7 +151,7 @@ class LocalStackTests(unittest.TestCase):
             worker_targets = {m['target'] for m in services['deliver']['volumes']}
             self.assertNotIn('/run/secrets/delivery-admin-token', worker_targets)
             self.assertNotIn('/opt/horde-system/execution.py', worker_targets)
-            self.assertNotIn('python', (local_stack.ROOT / 'compose/entrypoint.sh').read_text())
+            self.assertEqual(services['deliver']['entrypoint'], ['/usr/local/bin/horde-local'])
 
     def test_registry_publication_admission_is_scoped_and_pauses_before_limit(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -346,7 +346,7 @@ class LocalStackTests(unittest.TestCase):
             local_stack.write_private(root / 'images.json', self.lock())
             with patch.object(local_stack, 'run') as execute, patch.object(local_stack, 'check_disk', side_effect=ValueError('disk admission held')):
                 with self.assertRaises(ValueError):
-                    local_stack.deploy('local', root)
+                    local_stack.deploy('local', root, lease_held=True)
                 execute.assert_not_called()
             self.assertFalse((root / 'compose.json').exists())
 
@@ -366,13 +366,30 @@ class LocalStackTests(unittest.TestCase):
                 self.assertTrue(target['preview_url'].startswith('http://127.0.0.1:1743'))
                 self.assertEqual(target['health_path'], '/healthz')
 
-    def test_unhealthy_endpoints_are_not_reported_as_full_acceptance(self):
-        with tempfile.TemporaryDirectory() as directory:
-            with patch.object(local_stack, 'run', return_value='[]'), patch.object(local_stack.urllib.request, 'urlopen', side_effect=OSError('connection refused')):
-                result = local_stack.status('local', Path(directory))
-            self.assertFalse(result['all_endpoints_healthy'])
-            self.assertFalse(result['end_to_end_verified'])
-            self.assertEqual(len(result['endpoints']), 8)
+    def test_native_health_and_git_compatibility_do_not_touch_component_state(self):
+        with patch.object(local_stack.subprocess, 'run') as execute:
+            execute.return_value.returncode = 0
+            execute.return_value.stdout = '{"end_to_end_verified": false}'
+            for function, command in [(local_stack.status, ['local', 'status']),
+                                      (local_stack.register_git, ['setup', 'git'])]:
+                self.assertFalse(function('local', Path('/private/state'))['end_to_end_verified'])
+                self.assertEqual(execute.call_args.args[0],
+                                 ['system', *command, 'local', '/private/state'])
+
+    def test_native_lifecycle_cli_does_not_hold_python_lease(self):
+        with patch.object(local_stack, 'native_command', return_value={}) as native, \
+             patch.object(local_stack, 'state_lease', side_effect=AssertionError('nested lease')), \
+             patch('builtins.print'):
+            for action in ('render', 'up', 'foundations', 'status', 'down'):
+                with patch('sys.argv', ['local_stack.py', action, '--scope', 'foundry',
+                                       '--state-dir', '/private/state', '--minimum-free-gib', '8']):
+                    local_stack.main()
+                expected = ['local', action, 'foundry', '/private/state']
+                if action in ('up', 'foundations'):
+                    expected.append('8')
+                native.assert_called_with(expected)
+            local_stack.deploy('foundry', Path('/private/state'), 8)
+            native.assert_called_with(['local', 'up', 'foundry', '/private/state', '8'])
 
     def test_docker_capacity_uses_available_blocks_and_both_scoped_daemons(self):
         self.assertEqual(local_stack.parse_filesystem_free('Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vdb1 100 90 10 90% /data'), 10240)

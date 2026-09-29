@@ -1,4 +1,6 @@
 //! Installation reconciliation exclusively through component-owned APIs.
+pub mod bootstrap;
+pub mod git_setup;
 use anyhow::{Context, Result, bail};
 use reqwest::{StatusCode, blocking::Client as Http, redirect::Policy};
 use serde::{Deserialize, Serialize};

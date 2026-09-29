@@ -66,8 +66,15 @@ settings use this boundary. The old Python entry points delegate to the Rust
 CLI. The Python execution-profile implementation and startup injection have
 been removed; Delivery restores its own persisted profiles on startup.
 
-Bootstrap rendering and setup for Discovery, Releases, and Signals still have
-Python entry points. They need a separate migration to declarative bootstrap
-and component-owned APIs. Kubernetes deployment and acceptance probes are
+The native CLI now renders Compose and manages local startup, status, and shutdown.
+It embeds the template and runs the Delivery image directly, without mounting
+checkout scripts. WALGIT repository registration and policy verification use its
+HTTP API through `system setup git`. Local lifecycle and Git compatibility commands
+delegate to Rust; promotion retains its existing lease-held implementation.
+
+Private configuration initialization, image publication, promotion internals, and
+setup for Discovery, Releases, and Signals still have Python implementations.
+They need further migration to declarative bootstrap and component-owned APIs.
+Kubernetes deployment and acceptance probes are
 also unchanged. This change does not establish production readiness or prove
 an agent's full build, preview, and release cycle.
