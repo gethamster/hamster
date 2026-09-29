@@ -658,6 +658,12 @@ def deploy(scope: str, state: Path, minimum_gib: int = 4, *, lease_held: bool = 
     stack = render(scope, state, lock)
     check_disk(state, minimum_gib)
     check_docker_disk(scope, minimum_gib)
+    try:
+        run(['docker', 'run', '--rm', '--pull=never', '--network=none',
+             '--entrypoint', '/usr/local/bin/horde', lock['images']['deliver'],
+             'setup-serve', '--help'], capture=True)
+    except subprocess.CalledProcessError:
+        raise ValueError('Delivery image lacks the native setup API or cannot start; publish and select a compatible digest') from None
     write_private(state / 'compose.json', stack)
     run(compose_command(scope, state) + ['up', '-d', '--no-build', '--pull', 'never'])
 

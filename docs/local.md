@@ -71,7 +71,8 @@ Install the Rust CLI from this checkout with `cargo install --locked --path .`.
 The pinned Delivery image must be built from Horde 0.6.19 or later and include
 `horde setup-serve`; older images cannot
 serve these operations. Publish and select that image before starting the
-updated Compose installation. The setup listener binds to host loopback on
+updated Compose installation. Deployment probes the pinned binary without
+network access or mounted data before replacing the Compose manifest. The setup listener binds to host loopback on
 17407 for Local and 17307 for Foundry, on a dedicated container network.
 
 After initialization and startup, apply the component settings:

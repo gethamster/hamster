@@ -91,6 +91,26 @@ class LocalStackTests(unittest.TestCase):
             self.assertEqual(json.loads((root / 'images.json').read_text()), lock)
 
 
+    def test_unsupported_delivery_image_cannot_replace_running_stack(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            local_stack.initialize('local', state)
+            lock = self.lock()
+            local_stack.write_private(state / 'images.json', lock)
+            original = 'existing rendered installation'
+            (state / 'compose.json').write_text(original)
+            def execute(command, **kwargs):
+                if command[:2] == ['docker', 'run']:
+                    self.assertIn('--pull=never', command)
+                    self.assertIn('--network=none', command)
+                    self.assertEqual(command[-3:], [lock['images']['deliver'], 'setup-serve', '--help'])
+                    raise local_stack.subprocess.CalledProcessError(2, command)
+                self.fail('deployment changed the stack before capability validation')
+            with patch.object(local_stack, 'run', side_effect=execute), patch.object(local_stack, 'check_disk'), patch.object(local_stack, 'check_docker_disk'):
+                with self.assertRaisesRegex(ValueError, 'Delivery image lacks'):
+                    local_stack.deploy('local', state)
+            self.assertEqual((state / 'compose.json').read_text(), original)
+
     def test_setup_delegates_to_native_cli_without_reading_credentials(self):
         with patch.object(local_stack.subprocess, 'run') as execute:
             execute.return_value.returncode = 0
