@@ -65,6 +65,35 @@ starting a build. `status` checks real HTTP endpoints and reports container
 state; healthy endpoints do not establish that the agent delivery loop passed.
 `down` stops the selected installation and preserves its volumes.
 
+## Apply Delivery setup through its API
+
+Install the Rust CLI from this checkout with `cargo install --locked --path .`.
+The pinned Delivery image must be built from Horde 0.6.19 or later and include
+`horde setup-serve`; older images cannot
+serve these operations. Publish and select that image before starting the
+updated Compose installation. The setup listener binds to host loopback on
+17407 for Local and 17307 for Foundry, on a dedicated container network.
+
+After initialization and startup, apply the component settings:
+
+```sh
+system setup local-plan local "$HOME/.local/share/hamster-system/local"
+system setup local-apply local "$HOME/.local/share/hamster-system/local"
+system setup local-status local "$HOME/.local/share/hamster-system/local"
+```
+
+The default operation set configures workspaces, execution profiles, and
+storage. Account pooling is separate and opt-in: append `account-pool` to the
+command. The CLI reads the installation's private configuration and sends
+settings to Delivery's authenticated API. Delivery owns its database, account
+homes, credential helpers, and workspace layout. The setup token is mounted
+only into the setup service, never into the agent execution container.
+
+The existing `configure-execution`, `configure-workspaces`, and
+`configure-storage` Python entry points delegate to this CLI. Declarative
+bootstrap rendering and other component setup have not yet migrated to Rust.
+See [setup boundaries](setup.md) for the protocol and remaining migration.
+
 ## Runtime boundaries
 
 | Runtime | Local address | Foundry address |
@@ -76,6 +105,7 @@ state; healthy endpoints do not establish that the agent delivery loop passed.
 | Signals | `http://127.0.0.1:17404` | `http://127.0.0.1:17304` |
 | WALGIT | `http://127.0.0.1:17405` | `http://127.0.0.1:17305` |
 | ClickHouse | `http://127.0.0.1:17406` | `http://127.0.0.1:17306` |
+| Delivery setup API | `http://127.0.0.1:17407` | `http://127.0.0.1:17307` |
 | Optional ClickStack | `http://127.0.0.1:17408` | `http://127.0.0.1:17308` |
 | Artifact registry | `http://127.0.0.1:17450` | `http://127.0.0.1:17350` |
 | Builder Docker API | `tcp://127.0.0.1:17451` | `tcp://127.0.0.1:17351` |

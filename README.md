@@ -66,6 +66,11 @@ Cloud is deferred. Deployment consumes existing image digests and never builds.
 See the [local runbook](docs/local.md) and [running implementation plan](docs/local-progress.md).
 Product and agent acceptance is still in progress.
 
+Delivery runtime setup is owned by Delivery's authenticated API. Install the
+Rust client with `cargo install --locked --path .`, then use `system setup`
+for plans, application, and receipt status. See [setup boundaries](docs/setup.md)
+for supported operations and the remaining bootstrap migration.
+
 ## Install on GCP
 
 1. The first integration uses the existing private
