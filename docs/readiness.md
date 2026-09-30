@@ -152,6 +152,8 @@ quiescent upgrade. The 0.1.8 release passed all six jobs, and its Mac ARM archiv
 checksum and executable version were verified. Authenticated live UI
 verification remains pending. The current browser tab is signed out; sign-in is
 required to reconcile its pending creation receipt and give browser feedback.
+Foundry's current form expects the installation token despite its Google
+sign-in label; authentication remains a handoff gate.
 
 The definitive isolated fault suite passed all four groups on the final
 digest-pinned images, with runtime identity verification and 92.57% fault-module
@@ -186,29 +188,46 @@ Horde PR106 supplies structural failure capture and scoped diagnostics, with
 transport credentials isolated from model workers in a separate exporter. Its
 merge is `9d1c51152ae032345e1cabe9c383b2ebb14c98fd`; all 12 current-head CI
 checks, Website checks, and CodeQL passed. Tag `v0.6.23` binds that merge, and
-release workflow `36763994440` is running with public artifact verification
-pending. The native ARM64 base image is published from the merge but remains
-uninstalled; final overlay verification is still required. The final local
-suite passed 967 tests across 83 suites with zero failures and three existing
-ignores; new drain code has 82.92–95.32% line
+release workflow `36763994440` passed all 17 jobs and published 11 assets. Its
+signature, trusted key, Mac ARM checksum and binary version, and public website
+and MCP version were verified. Installation remains blocked because the signed
+manifest declares `schema_max=10` while the binary uses Store schema 11.
+0.6.23 is not qualified for upgrade; a 0.6.24 compatibility metadata and native
+publication gate fix is in progress. The published tag and artifacts remain
+immutable. The final local suite passed 967 tests across 83 suites with zero
+failures and three existing ignores; new drain code has 82.92–95.32% line
 coverage. Admission requests are frozen before POST dispatch, and drain holds
 until uncertain reservations are reconciled in the source implementation;
 live Foundry verification remains pending.
 
-System PR56/57 merged as `c2d900e` and `c025558`, and the native System CLI is
-published to the host. System's full check and security review passed. The current
-publisher source validates automatic image inputs before a fresh pre-admission
+System PR56/57 merged as `c2d900e` and `c025558`; PR58 merged the final helpers
+as `f50eec3`, and that native System CLI is published to the host. System's full
+check and security review passed. The current publisher source validates
+automatic image inputs before a fresh pre-admission
 probe returns and before publication; cached artifacts that were never published
-require a rebuild. Publisher and
-recipe line coverage is 84.77% and 99.31%, respectively. Foundry's desired
-configuration backup, producer grant, and detection rules are prepared with the
-observation pipeline disabled. Live exporter API enablement and a Foundry runtime
-upgrade for these changes remain pending. Verify the published Horde release,
-back up the stopped schema-10
-controller before migration, upgrade Foundry while quiescent, and prove its
-original failed Run is correlated in Signals. Google Cloud CLI authentication
-is working. Service liveness and
-host/control-plane recovery still need their own evidence. Browser sign-in,
+require a rebuild. Publisher and recipe line coverage is 84.77% and 99.31%,
+respectively. The published native
+0.6.23 overlay and Signals image passed an isolated transport fixture with an
+explicitly SQL-seeded outbox, lost acknowledgment replay, exporter and Signals
+restarts, 409 holds until explicit API retry, and one finding per synthetic
+identity. Source association and exporter-only token isolation passed without
+starting a daemon or model worker. All owned fixture resources and tokens were
+removed. This does not establish live controller failure capture or qualify the
+0.6.23 release for upgrade.
+
+Foundry's stopped writers allowed a consistent private schema-10 backup with
+passing integrity. The backup retained one legacy admission intent, with no
+running or uncertain attempts, allocations, active publications, or pointer
+reservations; Signals WAL and SHM files were preserved. Because installation was
+blocked, the same old containers and immutable environment were restarted.
+Horde 0.6.22 resumed with zero active work, two slots, and drain disabled; all
+eight health endpoints and the existing preview were healthy. No migration,
+new pins, or telemetry API enablement occurred. The desired producer grant and
+detection rules remain prepared with the observation pipeline disabled; Local
+is untouched. Verify a qualified release before any migration or upgrade, then
+prove the original Run's failures correlate in Signals. Google Cloud CLI
+authentication is working. Automated service liveness, dead-controller detection,
+and host/control-plane recovery still need their own evidence. Browser sign-in,
 receipt recovery, feedback, acceptance, release, and all three Local browser
 cycles remain open; these changes permit no automatic acceptance or release.
 
