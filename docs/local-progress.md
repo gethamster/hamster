@@ -96,7 +96,9 @@ Discover pin changed; configuration hashes and the other image pins were
 unchanged. Runs rejoined Discover's recreated network namespace, and Delivery
 resumed with two slots and zero active work. The current browser tab is signed out,
 so authenticated layout verification and browser recovery of the original
-pending creation receipt still require sign-in.
+pending creation receipt still require sign-in. Foundry's current sign-in form
+expects the installation token despite its Google sign-in label; browser
+authentication remains a handoff gate.
 
 The earlier 0.1.7 Foundry upgrade was drained with zero active work.
 All eight exposed loopback health endpoints passed afterward. Delivery's setup
@@ -181,10 +183,13 @@ project-scoped diagnostics. It merged as
 `9d1c51152ae032345e1cabe9c383b2ebb14c98fd` after all 12 current-head CI checks,
 Website checks, and CodeQL passed. Tag `v0.6.23` points to that exact merge;
 the [release workflow](https://github.com/gethamster/horde/actions/runs/36763994440)
-is running, and public artifact verification remains pending. A native ARM64
-base image was published from the merge but has not been installed; the final
-overlay still requires verification.
-The final local suite passed 967 tests across 83 suites, with zero failures and
+passed all 17 jobs and published 11 assets. The release signature, trusted key,
+Mac ARM archive checksum and binary version, and public website and MCP version
+were verified. The signed manifest declares `schema_max=10`, while the binary
+uses Store schema 11, so 0.6.23 is not qualified for installation. Compatibility
+metadata and the native publication gate are being corrected for 0.6.24;
+the published 0.6.23 tag and artifacts remain immutable. The final local suite
+passed 967 tests across 83 suites, with zero failures and
 three existing ignores. The new drain code has 82.92–95.32% line coverage.
 Source fixes freeze admission requests before POST dispatch and hold drain
 until uncertain reservations are reconciled; they are not yet installed or
@@ -193,20 +198,40 @@ verified on Foundry.
 System [PR56](https://github.com/gethamster/system/pull/56) and
 [PR57](https://github.com/gethamster/system/pull/57) merged as `c2d900e` and
 `c025558`, packaging the isolated exporter and explicit Delivery setup
-operation. The native System CLI is published to the host. System's full check
-passed, and independent security review was clear. The current publisher source
+operation. [PR58](https://github.com/gethamster/system/pull/58) merged the final
+helpers as `f50eec3`; the native System CLI from that source is published to the
+host. System's full check passed, and independent security review was clear.
+The current publisher source
 validates automatic image inputs before a fresh pre-admission probe returns and
 before publication, and rebuilds cached artifacts that were never published.
-Publisher line coverage is 84.77%, and recipe validation is 99.31%.
-Foundry's desired configuration backup, new
-producer grant, and detection rules are prepared with the observation pipeline
-disabled. Live exporter API enablement, a Foundry runtime upgrade for these
-changes, and a finding for the original Run remain pending.
-Quiescent schema migration, live incident correlation, and published Horde
-release verification remain rollout gates. Google Cloud CLI authentication is
-working. General service probes, dead-controller detection, capacity queue
-visibility, and safe control-plane recovery remain open. Browser sign-in,
-receipt recovery, feedback, acceptance, release, and the three Local browser
+Publisher line coverage is 84.77%, and recipe validation is 99.31%. The native
+ARM64 0.6.23 base, Delivery overlay, and bridge were built but not installed.
+The overlay digest is
+`sha256:ce5126118bd3aa562bc61558cf6073bccf81d32cc749c46b428da0b64f284221`,
+and the bridge digest is
+`sha256:8114d055a635d92bd84537a240bd34dcc0d123c3cddd76d96c312d1ac9d45c60`.
+An isolated fixture using the published overlay and Signals image passed lost
+successful acknowledgment replay (202 to 200), exporter and Signals restarts,
+409 holds until explicit API retry, one finding per synthetic identity, exact
+source association, and exporter-only token isolation. Its outbox was explicitly
+SQL-seeded; no daemon or model worker ran, and it does not establish live
+controller failure capture. All six owned containers, five volumes, the network,
+and fixture token files were removed.
+
+Foundry was drained and its writers stopped for a consistent private schema-10
+backup. Integrity passed with zero running or uncertain attempts, allocations,
+active publications, and pointer reservations; one legacy admission intent was
+retained. Signals WAL and SHM files were preserved. After the compatibility
+defect blocked installation, the same old containers and immutable environment
+were restarted. Horde 0.6.22 resumed with zero active work, two slots, and drain
+disabled; all eight health endpoints and the existing preview returned healthy
+responses. No schema migration, new pins, or telemetry API enablement occurred.
+The desired producer grant and detection rules remain prepared with the
+observation pipeline disabled. Local is untouched. A qualified release, live
+incident correlation, and safe migration remain rollout gates. Google Cloud CLI
+authentication is working. Automated service probes, dead-controller detection,
+capacity queue visibility, and safe control-plane recovery remain open.
+Browser sign-in, receipt recovery, feedback, acceptance, release, and the three Local browser
 cycles remain required.
 
 The disposable rehearsal passed all four fault groups: interrupted workers and
