@@ -131,6 +131,14 @@ browser acceptance and release of the revised checkpoint. Deliver must build
 and sign checkpoints automatically. Manual build/checkpoint commands or API
 submission in place of chat do not satisfy this gate.
 
+The source implementation is merged in System PR51, Adam PR208, and Horde
+PR103/104. Adam 0.1.7 is published. Foundry's upgraded endpoints and API-applied
+preview policy are healthy, but its actual browser canary remains pending.
+Horde's public release is held on the drain-test validation fix in
+[PR105](https://github.com/gethamster/horde/pull/105). Local has not been upgraded,
+the three fresh browser cycles have not passed, and the definitive fault suite
+is still open. See [current evidence](local-progress.md#current-work).
+
 Use the `browser-local-v2` acceptance observer to attach to an existing browser
 session/Run and verify the source tree, Release merge, immutable digest,
 runtime identity, feature behavior, and Signals correlation. Legacy scenarios
