@@ -29,7 +29,10 @@ fi
             String::new()
         };
         let extra = match profile.name {
-            "signals" => " --label org.opencontainers.image.version=0.1.4".into(),
+            "signals" | "signals-0.1.5" => format!(
+                " --build-arg GO_IMAGE=golang@sha256:8ac98ca534ac3f51e1f420a1dd2c15e74c75cfa0f23f3ad27eb5d7236c349a0c --build-arg RUNTIME_IMAGE=gcr.io/distroless/static-debian12@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab --label org.opencontainers.image.version={}",
+                profile.version().expect("versioned service profile")
+            ),
             "bridge" => format!(
                 " --build-arg HORDE_IMAGE={HORDE_IMAGE} --label org.opencontainers.image.base.name={HORDE_IMAGE}"
             ),

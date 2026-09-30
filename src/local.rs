@@ -53,6 +53,7 @@ pub fn manifest_for(scope: &str, state: &Path, selected: &str) -> Result<Manifes
         "storage",
         "account-pool",
         "preview-pipeline",
+        "operational-observations",
     ]
     .contains(&selected)
     {
@@ -113,6 +114,37 @@ pub fn manifest_for(scope: &str, state: &Path, selected: &str) -> Result<Manifes
         }
         operations.push(operation("preview-pipeline", "preview-pipeline", policy));
     }
+    if selected == "operational-observations" {
+        let policy = read_json(&state.join("config/operational-observations.json"))?;
+        if policy["scope"].as_str() != Some(scope) || policy["schema_version"] != 1 {
+            bail!("operational observation policy belongs to another scope/version");
+        }
+        let sources = policy["projects"]
+            .as_array()
+            .filter(|items| !items.is_empty() && items.len() <= projects.len())
+            .ok_or_else(|| anyhow::anyhow!("invalid operational observation projects"))?;
+        let mut configured = std::collections::HashSet::new();
+        for source in sources {
+            let id = source["project_id"]
+                .as_str()
+                .filter(|id| projects.iter().any(|(_, owned)| owned == id))
+                .filter(|id| configured.insert((*id).to_owned()))
+                .ok_or_else(|| anyhow::anyhow!("invalid operational observation project scope"))?;
+            if source["tenant_id"].as_str() != Some(scope)
+                || source["telemetry_project_id"] != "system-operations"
+                || source["diagnostic_thread_id"] != format!("{scope}-operations")
+                || source["endpoint"] != "http://signals:8080/v1/observations"
+                || source["token_file"] != "/run/system/telemetry/token"
+            {
+                bail!("invalid installation operational observation boundary");
+            }
+            operations.push(operation(
+                &format!("operational-observations:{id}"),
+                "operational-observations",
+                source.clone(),
+            ));
+        }
+    }
     let manifest = Manifest {
         installation_id: format!("hamster-{scope}"),
         endpoint: format!(
@@ -164,6 +196,33 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn operational_observations_are_explicit_and_scope_bound() {
+        let state = State::new("foundry");
+        fs::write(
+            state.0.join("config/operational-observations.json"),
+            r#"{"schema_version":1,"scope":"foundry","projects":[{"schema_version":1,"project_id":"cf138992-6bec-59f7-bbe8-8218a9ed3312","enabled":false,"tenant_id":"foundry","telemetry_project_id":"system-operations","diagnostic_thread_id":"foundry-operations","endpoint":"http://signals:8080/v1/observations","token_file":"/run/system/telemetry/token","start_cursor":0}]}"#,
+        ).unwrap();
+        let manifest = manifest_for("foundry", &state.0, "operational-observations").unwrap();
+        assert_eq!(manifest.operations.len(), 1);
+        assert_eq!(manifest.operations[0].kind, "operational-observations");
+        assert_eq!(manifest.operations[0].payload["tenant_id"], "foundry");
+        assert!(
+            manifest_for("foundry", &state.0, "all")
+                .unwrap()
+                .operations
+                .iter()
+                .all(|op| op.kind != "operational-observations")
+        );
+        assert!(manifest_for("local", &state.0, "operational-observations").is_err());
+        fs::write(
+            state.0.join("config/operational-observations.json"),
+            r#"{"tenant_id":"local"}"#,
+        )
+        .unwrap();
+        assert!(manifest_for("foundry", &state.0, "operational-observations").is_err());
     }
 
     #[test]

@@ -33,6 +33,8 @@ impl Fixture {
             "delivery-admin-token",
             "registry-admission-token",
             "registry-admission.json",
+            "signals-deliver-token",
+            "operational-exporter.json",
         ] {
             fs::write(state.join("config").join(name), format!("private-{name}")).unwrap();
         }
@@ -41,6 +43,57 @@ impl Fixture {
     fn render(&self, scope: &str, lock: &Value, foundations: bool) -> anyhow::Result<Value> {
         render(scope, &self.state, lock, foundations)
     }
+}
+
+#[test]
+fn telemetry_credential_volume_is_separate_from_controller_and_workers() {
+    let fixture = Fixture::new("foundry");
+    let stack = fixture.render("foundry", &lock(), false).unwrap();
+    let services = stack["services"].as_object().unwrap();
+    let mounts = services["deliver-observations"]["volumes"]
+        .as_array()
+        .unwrap();
+    assert!(
+        mounts
+            .iter()
+            .any(|mount| mount["source"] == "deliver-telemetry"
+                && mount["target"] == "/run/system/telemetry"
+                && mount["read_only"] == true)
+    );
+    let init = &services["init-data"];
+    assert_eq!(init["network_mode"], "none");
+    assert!(
+        init["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|mount| mount["target"] == "/private/signals-deliver-token"
+                && mount["read_only"] == true)
+    );
+    let command = init["command"][0].as_str().unwrap();
+    assert!(command.contains("chmod 600 /bootstrap/deliver-telemetry/token.next"));
+    assert!(command.contains("chown 10001:10001 /bootstrap/deliver-telemetry/token.next"));
+    for (name, service) in services {
+        if !["init-data", "deliver-observations"].contains(&name.as_str()) {
+            assert!(
+                !service["volumes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|mount| mount["source"] == "deliver-telemetry"
+                        || mount["target"] == "/private/signals-deliver-token"),
+                "telemetry credentials must not reach {name}"
+            );
+        }
+    }
+    assert_eq!(
+        services["deliver-observations"]["networks"],
+        json!(["telemetry"])
+    );
+    assert_eq!(stack["networks"]["telemetry"]["internal"], true);
+    assert!(services["deliver-observations"].get("ports").is_none());
+    assert!(services["deliver-observations"].get("env_file").is_none());
+    assert!(!stack.to_string().contains("private-signals-deliver-token"));
 }
 
 #[test]

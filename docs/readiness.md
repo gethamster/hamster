@@ -170,6 +170,18 @@ or feedback. No acceptance or release has occurred. Preserve the original
 account pool and complete the same Run's browser feedback and distinct revised
 preview before upgrading Local. See [current evidence](local-progress.md#current-work).
 
+Operational visibility is a separate open gate. Signals' trusted incident
+detection and pinned packaging are merged in PR10/11; the native 0.1.5 artifact
+is published but not installed. Horde PR106 supplies structural failure capture
+and scoped diagnostics, with transport credentials isolated from model workers
+in a separate exporter. System's explicit API setup and private packaging pass
+local checks. Complete the reviewed Horde release, back up the stopped schema-10
+controller before migration, upgrade Foundry while quiescent, and prove its
+original failed Run is correlated in Signals. Google Cloud CLI access was
+restored; cloud publication is pending. Service liveness and host/control-plane
+recovery still need their own evidence. These changes do not satisfy the three
+browser cycles or permit automatic acceptance and release.
+
 Use the `browser-local-v2` acceptance observer to attach to an existing browser
 session/Run and verify the source tree, Release merge, immutable digest,
 runtime identity, feature behavior, and Signals correlation. Legacy scenarios

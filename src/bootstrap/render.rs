@@ -36,6 +36,8 @@ const CONFIG_FILES: &[&str] = &[
     "storage-policy.json",
     "registry-admission-token",
     "registry-admission.json",
+    "signals-deliver-token",
+    "operational-exporter.json",
 ];
 const TEMPLATE: &str = include_str!("../../compose/compose.template.json");
 

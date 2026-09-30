@@ -126,9 +126,9 @@ pub(super) fn verify_receipt(
                 && labels["org.opencontainers.image.source"] == profile.source,
             "artifact digest or source identity mismatch; promotion held"
         );
-        if profile.name == "signals" {
+        if let Some(version) = profile.version() {
             ensure!(
-                labels["org.opencontainers.image.version"] == "0.1.4",
+                labels["org.opencontainers.image.version"] == version,
                 "service version label mismatch"
             );
         }

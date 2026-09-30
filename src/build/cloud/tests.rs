@@ -9,6 +9,20 @@ fn reviewed_profiles_and_revisions_are_fixed() {
     assert!(Profile::get("unknown", None).is_err());
 }
 #[test]
+fn incident_release_has_its_own_approved_profile_without_changing_legacy_receipts() {
+    let profile = Profile::get("signals-0.1.5", None).unwrap();
+    assert_eq!(
+        profile.revision,
+        Some("746992c822b6f252ae51866de89ad66f0e6eb709")
+    );
+    assert_eq!(profile.images[0].1, "signals:0.1.5");
+    assert!(Profile::get("signals-0.1.5", Some(&"a".repeat(40))).is_err());
+    assert_eq!(
+        Profile::get("signals", None).unwrap().images[0].1,
+        "signals:0.1.4"
+    );
+}
+#[test]
 fn rendered_job_preserves_private_cache_and_has_no_python() {
     let profile = Profile::get("adam", Some(&"a".repeat(40))).unwrap();
     let job = render::job(&profile, &"a".repeat(40), 123, false, "test-job");
@@ -38,6 +52,78 @@ fn cloud_receipt_requires_approved_source_digest_and_labels() {
         ))
         .is_err()
     );
+}
+#[test]
+fn incident_receipts_cannot_reuse_a_legacy_version_or_another_producers_identity() {
+    let profile = Profile::get("signals-0.1.5", None).unwrap();
+    let revision = profile.revision.unwrap();
+    let receipt = json!({"profile":profile.name,"sourceRevision":revision,"cacheOnly":false,"images":{"signals":format!("sha256:{}", "c".repeat(64))}});
+    let valid = |reference: &str| json!({"RepoDigests":[reference],"Config":{"Labels":{"org.opencontainers.image.revision":revision,"org.opencontainers.image.source":profile.source,"org.opencontainers.image.version":"0.1.5"}}});
+    assert!(registry::verify_receipt(&profile, &receipt, revision, |r| Ok(valid(r))).is_ok());
+    for (label, wrong) in [
+        ("org.opencontainers.image.version", "0.1.4"),
+        ("org.opencontainers.image.revision", "unreviewed"),
+        (
+            "org.opencontainers.image.source",
+            "https://example.test/signals",
+        ),
+    ] {
+        assert!(
+            registry::verify_receipt(&profile, &receipt, revision, |r| {
+                let mut image = valid(r);
+                image["Config"]["Labels"][label] = json!(wrong);
+                Ok(image)
+            })
+            .is_err(),
+            "accepted mismatched {label}"
+        );
+    }
+    let wrong = json!({"profile":"signals","sourceRevision":revision,"cacheOnly":false,"images":receipt["images"]});
+    assert!(
+        registry::verify_receipt(&profile, &wrong, revision, |_| panic!(
+            "reject before lookup"
+        ))
+        .is_err()
+    );
+    assert!(
+        registry::verify_receipt(&profile, &receipt, revision, |r| {
+            let mut image = valid(r);
+            image["RepoDigests"] = json!([]);
+            Ok(image)
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn incident_cloud_recipe_passes_the_admitted_pins_and_current_version() {
+    let profile = Profile::get("signals-0.1.5", None).unwrap();
+    let job = render::job(&profile, profile.revision.unwrap(), 123, false, "test");
+    let script = job["spec"]["template"]["spec"]["containers"][0]["command"][2]
+        .as_str()
+        .unwrap();
+    assert!(script.contains("--build-arg GO_IMAGE=golang@sha256:8ac98ca534ac3f51e1f420a1dd2c15e74c75cfa0f23f3ad27eb5d7236c349a0c"));
+    assert!(script.contains("--build-arg RUNTIME_IMAGE=gcr.io/distroless/static-debian12@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab"));
+    assert!(script.contains("--label org.opencontainers.image.version=0.1.5"));
+    assert!(script.contains("name=$REGISTRY/signals:0.1.5,push=true"));
+}
+
+#[test]
+fn registry_inspection_rejects_missing_or_ambiguous_runtime_configuration() {
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let reference = format!("{REGISTRY}/signals@{digest}");
+    let child = json!({"digest":format!("sha256:{}", "b".repeat(64)),"platform":{"os":"linux","architecture":"amd64"}});
+    let image = json!({"os":"linux","architecture":"amd64","config":{"Labels":{}}});
+    let mut remote = json!({"manifest":{"digest":digest,"manifests":[child]},"image":{"runtime":image,"attestation":{"os":"unknown","architecture":"unknown"}}});
+    assert!(registry::select(&remote, &reference).is_ok());
+    remote["image"] = json!({"attestation":{"os":"unknown","architecture":"unknown"}});
+    assert!(registry::select(&remote, &reference).is_err());
+    remote["image"] = json!([]);
+    assert!(registry::select(&remote, &reference).is_err());
+    remote["image"] = json!({"os":"linux","architecture":"arm64"});
+    assert!(registry::select(&remote, &reference).is_err());
+    assert!(registry::select(&remote, "mutable:latest").is_err());
+    assert!(registry::select(&remote, "image@sha256:bad").is_err());
 }
 #[test]
 fn multiarch_selection_requires_unique_amd64_child() {
@@ -189,7 +275,7 @@ fn lost_log_stream_does_not_change_success_or_delete_another_lock() {
 }
 #[test]
 fn all_cloud_shells_parse_and_cache_mode_cannot_publish() {
-    for name in ["adam", "signals", "bridge"] {
+    for name in ["adam", "signals", "signals-0.1.5", "bridge"] {
         let profile = Profile::get(
             name,
             if name == "adam" {
@@ -289,6 +375,23 @@ fn index_config_must_match_its_digest_pinned_child() {
         }))
         .is_err()
     );
+}
+
+#[test]
+fn registry_never_looks_up_an_unpinned_runtime_child() {
+    let top = format!("sha256:{}", "b".repeat(64));
+    let reference = format!("{REGISTRY}/signals@{top}");
+    let parent = json!({"manifest":{"digest":top,"manifests":[{"digest":"mutable:latest","platform":{"os":"linux","architecture":"amd64"}}]},"image":{"os":"linux","architecture":"amd64","config":{"Labels":{}}}});
+    let calls = std::cell::Cell::new(0);
+    assert!(
+        registry::inspect_with(&reference, |r| {
+            calls.set(calls.get() + 1);
+            assert_eq!(r, reference, "must not follow the untrusted child");
+            Ok(parent.clone())
+        })
+        .is_err()
+    );
+    assert_eq!(calls.get(), 1);
 }
 
 struct Dispatch {

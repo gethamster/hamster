@@ -53,6 +53,7 @@ var allowedOperations = map[string]bool{
 	"run_publish":        true,
 	"run_main_head":      true,
 	"run_events":         true,
+	"run_diagnostics":    true,
 	"resume":             true,
 	"cancel":             true,
 }
@@ -151,7 +152,7 @@ func operationBudget(configured time.Duration, operation string) time.Duration {
 		return configured
 	}
 	switch operation {
-	case "inspect", "summary", "events", "list_workers", "run_main_head", "run_events":
+	case "inspect", "summary", "events", "list_workers", "run_main_head", "run_events", "run_diagnostics":
 		return readOperationTimeout
 	default:
 		return defaultOperationTimeout

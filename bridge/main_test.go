@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const token = "0123456789abcdef0123456789abcdef"
@@ -58,6 +59,30 @@ func TestRunMainHeadUsesProjectBoundOperation(t *testing.T) {
 	w := request(b, "/v1/projects/team-a/operations/run_main_head", token, `{"run_id":"run-1"}`)
 	if w.Code != http.StatusOK || len(*called) != 8 || (*called)[4] != "team-a" || (*called)[6] != "run_main_head" {
 		t.Fatalf("run main head was not project bound: status=%d command=%q", w.Code, *called)
+	}
+}
+
+func TestRunDiagnosticsIsProjectBoundAndUsesReadDeadline(t *testing.T) {
+	b, called := testBridge(t)
+	w := request(b, "/v1/projects/team-a/operations/run_diagnostics", token, `{"task":"run-1","limit":20}`)
+	if w.Code != http.StatusOK || len(*called) != 8 || (*called)[4] != "team-a" || (*called)[6] != "run_diagnostics" {
+		t.Fatalf("diagnostics must use the authorized project: status=%d command=%q", w.Code, *called)
+	}
+	if operationBudget(0, "run_diagnostics") != 10*time.Second {
+		t.Fatal("diagnostics must use the bounded read deadline")
+	}
+	for _, test := range []struct {
+		path, body string
+		status     int
+	}{
+		{"/v1/projects/team-b/operations/run_diagnostics", `{"task":"run-1"}`, http.StatusUnauthorized},
+		{"/v1/projects/team-a/operations/run_diagnostics", `{"task":"run-1","project":"team-b"}`, http.StatusForbidden},
+		{"/v1/projects/team-a/operations/run_diagnostics", `{"task":"run-1","_admin":true}`, http.StatusBadRequest},
+	} {
+		other, rejected := testBridge(t)
+		if response := request(other, test.path, token, test.body); response.Code != test.status || len(*rejected) != 0 {
+			t.Fatalf("diagnostics must reject unauthorized context before dispatch: %d %q", response.Code, *rejected)
+		}
 	}
 }
 
