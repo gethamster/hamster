@@ -14,6 +14,7 @@ struct Mock {
     calls: RefCell<Vec<Vec<String>>>,
     endpoint: String,
     fault: &'static str,
+    recipe_override: Option<String>,
 }
 impl Backend for Mock {
     fn execute(
@@ -55,9 +56,17 @@ impl Backend for Mock {
     }
     fn archive(&self, _: &Path, _: &str, destination: &Path) -> Result<(String, u64)> {
         if self.fault != "recipe" {
-            std::fs::write(destination.join(&self.request.dockerfile), "FROM scratch\n")?;
+            let recipe = self.recipe_override.clone().unwrap_or_else(|| format!("FROM {} AS build\nCOPY . .\nRUN echo checked\nFROM {}\nCOPY --from=build /app /app\n",self.request.builder_image,self.request.runtime_image));
+            std::fs::write(destination.join(&self.request.dockerfile), recipe)?;
         }
-        Ok((self.request.tree_sha.clone(), 0))
+        Ok((
+            if self.fault == "archive-tree" {
+                "wrong".into()
+            } else {
+                self.request.tree_sha.clone()
+            },
+            0,
+        ))
     }
     fn lock_path(&self) -> PathBuf {
         self.root.path().join("publish.lock")
@@ -82,6 +91,9 @@ impl Backend for Mock {
         Ok(100.0)
     }
     fn reservation(&self, _: &Value) -> Result<Value> {
+        self.calls
+            .borrow_mut()
+            .push(vec!["admission".into(), "check".into()]);
         let (_, recipe) = self.request.identity()?;
         let built = self
             .calls
@@ -168,6 +180,7 @@ fn fixture(
             calls: RefCell::new(vec![]),
             endpoint,
             fault: "",
+            recipe_override: None,
         },
         server,
     )
@@ -210,6 +223,7 @@ fn fresh_publication_builds_checks_pushes_and_verifies_registry_receipt() {
     let build = calls.iter().find(|a| a[1] == "buildx").unwrap();
     assert!(build.contains(&"sh.horde.component=signals".into()));
     assert!(build.contains(&format!("BUILDER_IMAGE={}", request.builder_image)));
+    assert!(build.contains(&format!("GO_IMAGE={}", request.builder_image)));
     assert!(calls.iter().any(|a| a[1] == "push"));
     assert!(
         server
@@ -394,6 +408,126 @@ fn automated_publication_rechecks_authority_and_actual_size_before_push() {
         let calls = mock.calls.borrow();
         assert!(calls.iter().any(|call| call[1] == "buildx"));
         assert_eq!(calls.iter().any(|call| call[1] == "push"), fault == "live");
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn ignored_image_arguments_and_foreign_recipe_never_reach_admission_or_publication() {
+    for recipe in [
+        "ARG BUILDER_IMAGE\nARG RUNTIME_IMAGE\nFROM golang:latest AS build\nFROM debian:latest\n",
+        "FROM attacker@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee AS build\nFROM debian@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n",
+        "FROM rust@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc AS build\nFROM debian@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\nCOPY --from=attacker:latest /payload /payload\n",
+    ] {
+        let mut request = admitted();
+        request.mode = Some("automated".into());
+        request.registry_admission = Some(json!({"reservation_id":"e".repeat(64)}));
+        let (mut mock, server) = fixture(
+            request.clone(),
+            vec![
+                None,
+                Some(image(&request, false)),
+                Some(image(&request, true)),
+            ],
+            vec![(404, None)],
+        );
+        mock.recipe_override = Some(recipe.into());
+        let result = run_with(serde_json::to_value(request).unwrap(), &mock);
+        assert!(
+            result.is_err(),
+            "recipe with ignored or foreign images was accepted"
+        );
+        assert!(
+            !mock.calls.borrow().iter().any(
+                |call| call[0] == "admission" || ["buildx", "push"].contains(&call[1].as_str())
+            )
+        );
+        // A rejected recipe probes the existing registry once, then has no effects.
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn unpublished_local_cache_is_rebuilt_after_recipe_validation_before_push() {
+    let request = admitted();
+    let (mock, server) = fixture(
+        request.clone(),
+        vec![
+            Some(image(&request, false)),
+            Some(image(&request, false)),
+            Some(image(&request, true)),
+        ],
+        vec![(404, None), (200, digest())],
+    );
+    let result = run_with(serde_json::to_value(request).unwrap(), &mock).unwrap();
+    assert_eq!(result["reused"], false);
+    assert_eq!(result["publication_reused"], false);
+    let calls = mock.calls.borrow();
+    let build = calls.iter().position(|call| call[1] == "buildx").unwrap();
+    let push = calls.iter().position(|call| call[1] == "push").unwrap();
+    assert!(build < push);
+    server.join().unwrap();
+}
+#[test]
+fn invalid_archived_recipe_is_rejected_even_when_unpublished_local_cache_exists() {
+    let mut request = admitted();
+    request.mode = Some("automated".into());
+    request.registry_admission = Some(json!({"reservation_id":"e".repeat(64)}));
+    let (mut mock, server) = fixture(
+        request.clone(),
+        vec![Some(image(&request, false))],
+        vec![(404, None)],
+    );
+    mock.recipe_override = Some("FROM scratch\n".into());
+    assert!(run_with(serde_json::to_value(request).unwrap(), &mock).is_err());
+    assert!(
+        !mock
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| call[0] == "admission" || ["buildx", "push"].contains(&call[1].as_str()))
+    );
+    server.join().unwrap();
+}
+#[test]
+fn unpublished_probe_rejects_invalid_committed_recipe_before_controller_admission() {
+    let mut request = super::tests::request();
+    request.mode = Some("probe".into());
+    let (mut mock, server) = fixture(request.clone(), vec![None], vec![(404, None)]);
+    mock.recipe_override = Some("FROM scratch\n".into());
+    let result = run_with(serde_json::to_value(request).unwrap(), &mock);
+    assert!(
+        result.is_err(),
+        "probe allowed controller admission of an invalid recipe"
+    );
+    assert!(
+        !mock
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| call[0] == "admission" || ["buildx", "push"].contains(&call[1].as_str()))
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn unpublished_probe_binds_archived_tree_and_preserves_valid_probe_contract() {
+    for fault in ["", "archive-tree", "recipe"] {
+        let mut request = super::tests::request();
+        request.mode = Some("probe".into());
+        let (mut mock, server) = fixture(request.clone(), vec![None], vec![(404, None)]);
+        mock.fault = fault;
+        let result = run_with(serde_json::to_value(request).unwrap(), &mock);
+        if fault.is_empty() {
+            assert_eq!(result.unwrap(), json!({"reused":false}))
+        } else {
+            assert!(result.is_err())
+        }
+        assert!(
+            !mock.calls.borrow().iter().any(
+                |call| call[0] == "admission" || ["buildx", "push"].contains(&call[1].as_str())
+            )
+        );
         server.join().unwrap();
     }
 }

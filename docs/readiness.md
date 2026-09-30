@@ -112,10 +112,12 @@ It resolves the approved repository server-side, preserves Thread/Brief and
 idempotency identity, and records Delivery's authoritative Run and branch.
 Component checks and disposable fixtures cover scope denial and lost-response
 replay. A real Foundry browser chat has produced a server-side Run, but its
-browser creation receipt remains unconfirmed and its planner is blocked on
-renewal of an access-only account credential. Fresh model submission in each
-Local application conversation remains required. Keep the Signals-only
-action-intent credential separate from human submission. The cloud scoped-pair
+browser creation receipt remains unconfirmed. Its initial planner failed on an
+access-only credential; a normal resume through the existing account pool
+completed planning, implementation, review, and the initial preview. Fresh
+model submission in each Local application conversation remains required.
+Keep the Signals-only action-intent credential separate from human submission.
+The cloud scoped-pair
 installer's downstream-credential extension remains a separate reviewed gate.
 Prove project denial,
 repository-substitution denial, identical retry after a lost response, and
@@ -157,9 +159,11 @@ line coverage. Local has not been upgraded, and the three fresh browser cycles
 have not passed. Foundry's original planner failed because its selected
 access-only account required owner renewal. The same existing secondary
 account now has a versioned controller-owned refresh credential; its grants,
-provider configuration, capacity, and quotas are unchanged. The original
-primary account still needs owner renewal. The Run has no account pin; a normal
-resume through the existing pool preserved its branch and attempt history.
+provider configuration, capacity, and quotas are unchanged. The latest owner
+login export matches that secondary provider identity; neither
+credential changed during the audit. Optional primary maintenance awaits
+clarification and does not block the recovered Run. The Run has no account pin;
+a normal resume through the existing pool preserved its branch and attempt history.
 Planning, implementation, and review passed. The controller automatically
 validated, published, and checkpointed commit `cf1536c` / tree `9c7bc75`.
 The resulting current preview's digest, runtime identity, and requested
@@ -171,16 +175,42 @@ account pool and complete the same Run's browser feedback and distinct revised
 preview before upgrading Local. See [current evidence](local-progress.md#current-work).
 
 Operational visibility is a separate open gate. Signals' trusted incident
-detection and pinned packaging are merged in PR10/11; the native 0.1.5 artifact
-is published but not installed. Horde PR106 supplies structural failure capture
-and scoped diagnostics, with transport credentials isolated from model workers
-in a separate exporter. System's explicit API setup and private packaging pass
-local checks. Complete the reviewed Horde release, back up the stopped schema-10
+detection and pinned packaging are merged in PR10/11. Signals 0.1.5 from source
+`746992c822b6f252ae51866de89ad66f0e6eb709` is published for native ARM64 and
+GAR AMD64. Isolated incident fixtures passed on both actual published images
+and were fully cleaned up; the ARM64 fixture separately proved acknowledgment
+replay and ClickHouse recovery, which the AMD64 fixture omitted. Neither
+fixture establishes ingestion of the original live Foundry Run.
+
+Horde PR106 supplies structural failure capture and scoped diagnostics, with
+transport credentials isolated from model workers in a separate exporter. Its
+merge is `9d1c51152ae032345e1cabe9c383b2ebb14c98fd`; all 12 current-head CI
+checks, Website checks, and CodeQL passed. Tag `v0.6.23` binds that merge, and
+release workflow `36763994440` is running with public artifact verification
+pending. The native ARM64 base image is published from the merge but remains
+uninstalled; final overlay verification is still required. The final local
+suite passed 967 tests across 83 suites with zero failures and three existing
+ignores; new drain code has 82.92–95.32% line
+coverage. Admission requests are frozen before POST dispatch, and drain holds
+until uncertain reservations are reconciled in the source implementation;
+live Foundry verification remains pending.
+
+System PR56/57 merged as `c2d900e` and `c025558`, and the native System CLI is
+published to the host. System's full check and security review passed. The current
+publisher source validates automatic image inputs before a fresh pre-admission
+probe returns and before publication; cached artifacts that were never published
+require a rebuild. Publisher and
+recipe line coverage is 84.77% and 99.31%, respectively. Foundry's desired
+configuration backup, producer grant, and detection rules are prepared with the
+observation pipeline disabled. Live exporter API enablement and a Foundry runtime
+upgrade for these changes remain pending. Verify the published Horde release,
+back up the stopped schema-10
 controller before migration, upgrade Foundry while quiescent, and prove its
-original failed Run is correlated in Signals. Google Cloud CLI access was
-restored; cloud publication is pending. Service liveness and host/control-plane
-recovery still need their own evidence. These changes do not satisfy the three
-browser cycles or permit automatic acceptance and release.
+original failed Run is correlated in Signals. Google Cloud CLI authentication
+is working. Service liveness and
+host/control-plane recovery still need their own evidence. Browser sign-in,
+receipt recovery, feedback, acceptance, release, and all three Local browser
+cycles remain open; these changes permit no automatic acceptance or release.
 
 Use the `browser-local-v2` acceptance observer to attach to an existing browser
 session/Run and verify the source tree, Release merge, immutable digest,

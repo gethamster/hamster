@@ -113,8 +113,10 @@ its response validator rejected the successful creation receipt; PR209 corrects
 that contract. The planner attempt then failed with
 `access token renewal requires the controller refresh owner`. Its selected
 primary account has an access-only credential, which cannot renew itself.
-No matching retained primary owner export is available; that account still
-needs owner renewal. The retained secondary owner credential was imported
+The latest owner login export matches the existing secondary provider
+identity, so it was not installed for the primary account. That audit changed
+neither credential; optional primary maintenance awaits clarification.
+The retained secondary owner credential was previously imported
 through the normal account credential API into the same existing account as
 credential version 2 with controller-owned refresh capability. Account IDs,
 grants, provider configuration, concurrency, and quota limits remain unchanged.
@@ -162,20 +164,50 @@ The operational gap is now being closed through reviewed component changes.
 Signals [PR10](https://github.com/gethamster/signals/pull/10) and
 [PR11](https://github.com/gethamster/signals/pull/11) merged trusted, opt-in incident
 detection and pinned packaging. Its 0.1.5 native Foundry artifact was published
-from merge `746992c` with digest
+from merge `746992c822b6f252ae51866de89ad66f0e6eb709` with ARM64 digest
 `sha256:df1ace8418bbb1d09f4cccdd1f98f3122a7aee195d9a5326e39a4a2a14103c3f`;
-the running control service has not yet been upgraded. Horde
-[PR106](https://github.com/gethamster/horde/pull/106) adds durable structural
+the same source was published to GAR for AMD64 with digest
+`sha256:8580f11742564d8625667aec7ac9f0e17adf89c08f7db9d7a43ade17550438e0`.
+Isolated incident fixtures passed on both actual published images, and all
+owned containers, networks, volumes, pods, Secrets, port-forwards, and private
+fixture credentials were removed. The ARM64 fixture proved acknowledgment
+replay and ClickHouse recovery; the AMD64 fixture omitted ClickHouse and
+verified outage handling and retained incident identity after restart.
+Neither fixture ingested the original live Foundry Run.
+
+Horde [PR106](https://github.com/gethamster/horde/pull/106) adds durable structural
 failure capture, a separate credential-bearing exporter, and bounded
-project-scoped diagnostics. Its final local suite passed 961 tests, with
-92.86–98.48% changed-module line coverage and independent security review.
-System packages the isolated exporter and explicit Delivery setup operation;
-its check script passed, Bridge coverage is 84.1%, and changed Rust components
-exceed 80% line coverage. Live incident correlation, quiescent schema migration,
-and published Horde release verification remain rollout gates. Google Cloud
-CLI access was restored; cloud publication remains pending. General
-service probes, dead-controller detection, capacity queue visibility, and safe
-control-plane recovery remain open; this does not establish full autonomy.
+project-scoped diagnostics. It merged as
+`9d1c51152ae032345e1cabe9c383b2ebb14c98fd` after all 12 current-head CI checks,
+Website checks, and CodeQL passed. Tag `v0.6.23` points to that exact merge;
+the [release workflow](https://github.com/gethamster/horde/actions/runs/36763994440)
+is running, and public artifact verification remains pending. A native ARM64
+base image was published from the merge but has not been installed; the final
+overlay still requires verification.
+The final local suite passed 967 tests across 83 suites, with zero failures and
+three existing ignores. The new drain code has 82.92–95.32% line coverage.
+Source fixes freeze admission requests before POST dispatch and hold drain
+until uncertain reservations are reconciled; they are not yet installed or
+verified on Foundry.
+
+System [PR56](https://github.com/gethamster/system/pull/56) and
+[PR57](https://github.com/gethamster/system/pull/57) merged as `c2d900e` and
+`c025558`, packaging the isolated exporter and explicit Delivery setup
+operation. The native System CLI is published to the host. System's full check
+passed, and independent security review was clear. The current publisher source
+validates automatic image inputs before a fresh pre-admission probe returns and
+before publication, and rebuilds cached artifacts that were never published.
+Publisher line coverage is 84.77%, and recipe validation is 99.31%.
+Foundry's desired configuration backup, new
+producer grant, and detection rules are prepared with the observation pipeline
+disabled. Live exporter API enablement, a Foundry runtime upgrade for these
+changes, and a finding for the original Run remain pending.
+Quiescent schema migration, live incident correlation, and published Horde
+release verification remain rollout gates. Google Cloud CLI authentication is
+working. General service probes, dead-controller detection, capacity queue
+visibility, and safe control-plane recovery remain open. Browser sign-in,
+receipt recovery, feedback, acceptance, release, and the three Local browser
+cycles remain required.
 
 The disposable rehearsal passed all four fault groups: interrupted workers and
 account release; Release replay, stale heads and health recovery; admission

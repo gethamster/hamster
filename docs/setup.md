@@ -117,6 +117,26 @@ existing guarded Run operations. Discovery's reconciliation prepares the preview
 Feedback triggers another revision on the same branch. Acceptance and release
 remain explicit browser decisions.
 
+Before fresh worker publication, the native publisher validates the committed
+Dockerfile against the policy's builder and runtime digests. External `FROM`
+images must be those exact pins or globally declared `BUILDER_IMAGE`,
+`GO_IMAGE` (builder alias), and `RUNTIME_IMAGE` inputs. The first stage must use
+the builder, and the final runtime stage must consume a builder-stage artifact.
+Ordinary named stages, numeric `COPY --from` indexes, and Local's cache mounts
+are supported. External or dynamic stage sources, numeric `FROM`/mount sources,
+frontend directives, nondefault escapes, heredocs, and ambiguous mount syntax
+hold publication with an actionable recipe error. The pre-admission probe
+validates this committed recipe before Delivery reserves publication capacity;
+the publisher checks it again before admission verification, build, or push.
+Unsupported recipes must be simplified to this bounded Dockerfile grammar.
+
+An unpublished local image is rebuilt after validation; old cache labels do not
+prove that image inputs were consumed. Already published digests retain their
+existing provenance checks and remain reusable during publication pressure;
+this validation does not retroactively attest their historical recipes. Receipt
+identities remain compatible. This gate validates Docker image inputs, not shell
+commands, dependency downloads, or general agent operating-system isolation.
+
 Registry admission has a read-only registry volume and its own reservation
 ledger. Its authenticated listener is reachable only from Delivery's private
 admission network. It has neither a host Docker socket nor deployment access.
