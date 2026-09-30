@@ -1,5 +1,6 @@
 //! Worker-side artifact publication; JSON request and receipt, no control-plane secrets.
 use crate::build::source;
+mod recipe;
 use anyhow::{Result, anyhow, ensure};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -422,17 +423,40 @@ fn run_with(value: Value, backend: &impl Backend) -> Result<Value> {
         let reused = published_reuse(&tag, image.as_ref(), digest.as_deref());
         if reused {
             verify(&request, image.as_ref().unwrap(), &recipe)?
+        } else {
+            let directory = tempfile::Builder::new().prefix("recipe-probe-").tempdir()?;
+            validate_committed_recipe(backend, &request, directory.path())?;
         }
         return Ok(json!({"reused":reused}));
     }
     publish(backend, &request, &tag, &recipe)
 }
-fn publish(backend: &impl Backend, request: &Request, tag: &str, recipe: &str) -> Result<Value> {
-    let repo = PathBuf::from("/data/horde/projects")
+fn integrated_repo(request: &Request) -> PathBuf {
+    PathBuf::from("/data/horde/projects")
         .join(&request.project_id)
         .join("workspaces")
         .join(&request.run_id)
-        .join("integrated");
+        .join("integrated")
+}
+fn validate_committed_recipe(
+    backend: &impl Backend,
+    request: &Request,
+    directory: &Path,
+) -> Result<()> {
+    let (tree, _) = backend.archive(&integrated_repo(request), &request.built_commit, directory)?;
+    ensure!(
+        tree == request.tree_sha && directory.join(&request.dockerfile).is_file(),
+        "checkpoint lacks expected tree or committed recipe"
+    );
+    recipe::validate(
+        directory,
+        &request.dockerfile,
+        &request.builder_image,
+        &request.runtime_image,
+    )
+}
+fn publish(backend: &impl Backend, request: &Request, tag: &str, recipe: &str) -> Result<Value> {
+    let repo = integrated_repo(request);
     ensure!(
         backend.invoke("git", &["rev-parse", "HEAD"], Some(&repo), false)? == request.built_commit,
         "integrated head changed before publication"
@@ -457,8 +481,8 @@ fn publish(backend: &impl Backend, request: &Request, tag: &str, recipe: &str) -
     lock.try_lock_exclusive()
         .map_err(|_| anyhow!("artifact publication lease is held"))?;
     let (existing, digest) = publication_state(backend, tag)?;
-    let reused = existing.is_some();
     let published = published_reuse(tag, existing.as_ref(), digest.as_deref());
+    let reused = published;
     let directory = tempfile::Builder::new()
         .prefix("local-artifact-")
         .tempdir()?;
@@ -467,11 +491,7 @@ fn publish(backend: &impl Backend, request: &Request, tag: &str, recipe: &str) -
             backend.available(directory.path())? >= 4u64 * 1024 * 1024 * 1024,
             "disk pressure: publication admission paused"
         );
-        let (tree, _) = backend.archive(&repo, &request.built_commit, directory.path())?;
-        ensure!(
-            tree == request.tree_sha && directory.path().join(&request.dockerfile).is_file(),
-            "checkpoint lacks expected tree or committed recipe"
-        );
+        validate_committed_recipe(backend, request, directory.path())?;
     }
     check_admission(backend, request, recipe, published)?;
     if !reused {
@@ -498,6 +518,7 @@ fn publish(backend: &impl Backend, request: &Request, tag: &str, recipe: &str) -
         }
         for (key, value) in [
             ("BUILDER_IMAGE", &request.builder_image),
+            ("GO_IMAGE", &request.builder_image),
             ("RUNTIME_IMAGE", &request.runtime_image),
             ("BUILT_COMMIT", &request.built_commit),
             ("SOURCE_TREE", &request.tree_sha),

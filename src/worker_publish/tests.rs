@@ -186,3 +186,171 @@ fn reservation_bounds_actual_image_before_push() {
         .is_err()
     );
 }
+
+#[test]
+fn known_local_and_foundry_recipes_use_the_configured_image_inputs() {
+    let request = request();
+    recipe::validate_text(
+        include_str!("../../examples/local-projects/build.Dockerfile"),
+        &request.builder_image,
+        &request.runtime_image,
+    )
+    .unwrap();
+    for builder in ["BUILDER_IMAGE", "GO_IMAGE"] {
+        let dockerfile = format!(
+            "# ordinary recipe\n# escape=\\\nARG {builder}\nARG RUNTIME_IMAGE\nFROM ${{{builder}}} AS build\nRUN echo checked\nFROM BUILD AS checks\nRUN echo checked\nFROM $RUNTIME_IMAGE AS runtime\nCOPY --from=0 /app /app\nFROM runtime AS final\nUSER nonroot:nonroot\n"
+        );
+        recipe::validate_text(&dockerfile, &request.builder_image, &request.runtime_image).unwrap();
+    }
+    let foundry = format!(
+        "FROM {} AS build\nWORKDIR /src\nCOPY . .\nRUN go test ./... && go build ./cmd/signals\nFROM build AS checks\nRUN go vet ./...\nFROM {}\nCOPY --from=BUILD /signals /signals\nUSER nonroot:nonroot\n",
+        request.builder_image, request.runtime_image
+    );
+    recipe::validate_text(&foundry, &request.builder_image, &request.runtime_image).unwrap();
+    let mounting = format!(
+        "FROM {} AS build\nFROM {}\nRUN --mount=type=bind,from=build,target=/build cp /build/app /app\n",
+        request.builder_image, request.runtime_image
+    );
+    recipe::validate_text(&mounting, &request.builder_image, &request.runtime_image).unwrap();
+}
+#[test]
+fn recipe_rejects_unresolved_foreign_and_ambiguous_image_sources() {
+    let request = request();
+    let b = &request.builder_image;
+    let r = &request.runtime_image;
+    let normal = format!("FROM {b} AS build\nFROM {r}\nCOPY --from=build /app /app\n");
+    for invalid in [
+        String::new(),
+        format!("FROM {b} AS build\nFROM {r}\n"),
+        format!("FROM {r} AS build\nFROM {b}\nCOPY --from=build /app /app\n"),
+        format!("# syntax=docker/dockerfile:1\n{normal}"),
+        format!("# escape=`\n{normal}"),
+        format!(
+            "FROM --platform=linux/arm64 {b} AS build\nFROM {r}\nCOPY --from=build /app /app\n"
+        ),
+        format!("FROM scratch AS build\nFROM {r}\nCOPY --from=build /app /app\n"),
+        format!("ARG BASE={b}\nFROM ${{BASE}} AS build\nFROM {r}\nCOPY --from=build /app /app\n"),
+        format!("FROM ${{BUILDER_IMAGE}} AS build\nFROM {r}\nCOPY --from=build /app /app\n"),
+        format!(
+            "ARG BUILDER_IMAGE\nFROM ${{BUILDER_IMAGE:-rust:latest}} AS build\nFROM {r}\nCOPY --from=build /app /app\n"
+        ),
+        format!("FROM {b} AS build\nFROM 0\n"),
+        format!("FROM {b} AS build\nFROM {r}\nCOPY --from=attacker:latest /app /app\n"),
+        format!("FROM {b} AS build\nFROM {r}\nCOPY --from=9 /app /app\n"),
+        format!("FROM {b} AS build\nFROM {r} AS runtime\nCOPY --from=runtime /app /app\n"),
+        format!(
+            "FROM {b} AS build\nFROM {r}\nRUN --mount=type=bind,from=attacker:latest,target=/app true\n"
+        ),
+        format!("FROM {b} AS build\nFROM {r}\nRUN --mount=from=build,from=attacker:latest true\n"),
+        format!("FROM {b} AS build\nFROM {r}\nRUN --mount=type=image,from=build true\n"),
+        format!("{normal}ONBUILD COPY --from=attacker:latest /app /app\n"),
+        format!("{normal}RUN <<EOF\nFROM attacker:latest\nEOF\n"),
+        format!("FROM {b} AS build\nFROM {r} AS BUILD\nCOPY --from=build /app /app\n"),
+        format!("FROM {b} AS 0\nFROM {r}\nCOPY --from=0 /app /app\n"),
+        format!("{normal}COPY --from build /app /app\n"),
+        format!("{normal}ADD --from=build /app /app\n"),
+        format!("{normal}RUN --network=host true\n"),
+        format!("{normal}RUN --mount= true\n"),
+        format!("{normal}ARG BAD ARG\n"),
+        format!("{normal}RUN\n"),
+        format!("{normal}UNKNOWN x\n"),
+        format!("RUN true\n{normal}"),
+        format!("ARG\n{normal}"),
+        format!("{normal}RUN true \\"),
+        format!("{normal}RUN true {}\n", "\\\\"),
+        format!("{normal}RUN true\rcomment\n"),
+        format!("{normal}RUN null\0\n"),
+    ] {
+        assert!(
+            recipe::validate_text(&invalid, b, r).is_err(),
+            "accepted unsupported recipe {invalid:?}"
+        );
+    }
+}
+#[test]
+fn archived_recipe_is_bounded_regular_utf8_and_cannot_escape_checkout() {
+    use std::os::unix::fs::symlink;
+    let request = request();
+    let root = tempfile::tempdir().unwrap();
+    let external = tempfile::NamedTempFile::new().unwrap();
+    let recipe = format!(
+        "FROM {} AS build\nFROM {}\nCOPY --from=build /app /app\n",
+        request.builder_image, request.runtime_image
+    );
+    std::fs::write(root.path().join("Dockerfile"), &recipe).unwrap();
+    recipe::validate(
+        root.path(),
+        "Dockerfile",
+        &request.builder_image,
+        &request.runtime_image,
+    )
+    .unwrap();
+    symlink(external.path(), root.path().join("escape")).unwrap();
+    symlink(root.path().join("Dockerfile"), root.path().join("indirect")).unwrap();
+    for path in ["escape", "indirect", "missing", "."] {
+        assert!(
+            recipe::validate(
+                root.path(),
+                path,
+                &request.builder_image,
+                &request.runtime_image
+            )
+            .is_err()
+        );
+    }
+    std::fs::write(root.path().join("Dockerfile"), [0xff]).unwrap();
+    assert!(
+        recipe::validate(
+            root.path(),
+            "Dockerfile",
+            &request.builder_image,
+            &request.runtime_image
+        )
+        .is_err()
+    );
+    std::fs::write(root.path().join("Dockerfile"), " ".repeat(65537)).unwrap();
+    assert!(
+        recipe::validate(
+            root.path(),
+            "Dockerfile",
+            &request.builder_image,
+            &request.runtime_image
+        )
+        .is_err()
+    );
+    assert!(
+        recipe::validate_text(
+            &" ".repeat(65537),
+            &request.builder_image,
+            &request.runtime_image
+        )
+        .is_err()
+    );
+    assert!(
+        recipe::validate_text(
+            &format!("{recipe}{}", "RUN true\n".repeat(1025)),
+            &request.builder_image,
+            &request.runtime_image
+        )
+        .is_err()
+    );
+}
+#[test]
+fn buildkit_mount_key_casing_and_csv_quoting_cannot_hide_foreign_image_sources() {
+    let request = request();
+    for mount in [
+        "type=bind,FROM=foreign:latest,target=/x",
+        "type=bind,\"from=foreign:latest\",target=/x",
+        "type=bind,from=build,FROM=foreign:latest,target=/x",
+        "type=bind,from=0,target=/x",
+    ] {
+        let recipe = format!(
+            "FROM {} AS build\nFROM {}\nCOPY --from=build /app /app\nRUN --mount={mount} true\n",
+            request.builder_image, request.runtime_image
+        );
+        assert!(
+            recipe::validate_text(&recipe, &request.builder_image, &request.runtime_image).is_err(),
+            "BuildKit mount source bypass accepted"
+        );
+    }
+}
