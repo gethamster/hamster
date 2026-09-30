@@ -25,11 +25,11 @@
   },
   "config/discover-runs.env": {
     "mode": 384,
-    "content": "ADAM_LOCAL_MODE='loopback-compose'\nADAM_LOCAL_SUBJECT='foundry-operator'\nADAM_LOCAL_TOKEN='@{human}'\nADAM_RUNS_AGENT_TOKEN='@{agent}'\nADAM_BROWSER_PUBLIC_ORIGIN='http://foundry.localhost:17300'\nADAM_RUNS_DATABASE='/runs/runs.sqlite'\nADAM_RUNS_BIND='0.0.0.0:8080'\nADAM_RUNS_ACCEPTANCE_HMAC_KEY='@{acceptance}'\nADAM_RUNS_HORDE_BRIDGE_URL='http://deliver-bridge:8090'\nADAM_RUNS_RELEASES_API_URL='http://release:8082'\nADAM_RUNS_RELEASES_API_TOKEN='@{release}'\nADAM_RUNS_GRANTS_JSON='[{\"subject\":\"foundry-operator\",\"tenant_id\":\"foundry\",\"project_id\":\"cf138992-6bec-59f7-bbe8-8218a9ed3312\",\"roles\":[\"operator\",\"approver\",\"release\"]}]'\nADAM_RUNS_HORDE_PROJECT_TOKENS_JSON='{\"cf138992-6bec-59f7-bbe8-8218a9ed3312\":\"@{bridge.system}\"}'\nADAM_RUNS_PROJECT_REPOSITORIES_JSON='[{\"tenant_id\":\"foundry\",\"project_id\":\"cf138992-6bec-59f7-bbe8-8218a9ed3312\",\"repo\":\"/workspace/system\"}]'\n"
+    "content": "ADAM_LOCAL_MODE='loopback-compose'\nADAM_LOCAL_SUBJECT='foundry-operator'\nADAM_LOCAL_TOKEN='@{human}'\nADAM_RUNS_AGENT_TOKEN='@{agent}'\nADAM_BROWSER_PUBLIC_ORIGIN='http://foundry.localhost:17300'\nADAM_RUNS_DATABASE='/runs/runs.sqlite'\nADAM_RUNS_BIND='0.0.0.0:8080'\nADAM_RUNS_ACCEPTANCE_HMAC_KEY='@{acceptance}'\nADAM_RUNS_HORDE_BRIDGE_URL='http://deliver-bridge:8090'\nADAM_RUNS_RELEASES_API_URL='http://release:8082'\nADAM_RUNS_RELEASES_API_TOKEN='@{release}'\nADAM_RUNS_GRANTS_JSON='[{\"subject\":\"foundry-operator\",\"tenant_id\":\"foundry\",\"project_id\":\"cf138992-6bec-59f7-bbe8-8218a9ed3312\",\"roles\":[\"operator\",\"approver\",\"release\"]}]'\nADAM_RUNS_HORDE_PROJECT_TOKENS_JSON='{\"cf138992-6bec-59f7-bbe8-8218a9ed3312\":\"@{bridge.system}\"}'\nADAM_RUNS_PROJECT_REPOSITORIES_JSON='[{\"tenant_id\":\"foundry\",\"project_id\":\"cf138992-6bec-59f7-bbe8-8218a9ed3312\",\"repo\":\"/workspace/system\"}]'\nADAM_BROWSER_PREVIEW_ORIGINS_JSON='[\"http://127.0.0.1:17330\",\"http://127.0.0.1:17331\",\"http://127.0.0.1:17332\"]'\nADAM_RUNS_OBSERVATIONS_URL='http://signals:8080'\nADAM_RUNS_OBSERVATIONS_TENANT_TOKENS_JSON='{\"foundry\":\"@{signals}\"}'\n"
   },
   "config/discover.env": {
     "mode": 384,
-    "content": "ADAM_LOCAL_MODE='loopback-compose'\nADAM_LOCAL_SUBJECT='foundry-operator'\nADAM_LOCAL_TOKEN='@{human}'\nADAM_RUNS_AGENT_TOKEN='@{agent}'\nADAM_BROWSER_PUBLIC_ORIGIN='http://foundry.localhost:17300'\nADAM_DB='/data/discover.sqlite'\nADAM_APP_ROOT='/app'\nADAM_RUNS_API_URL='http://127.0.0.1:8080'\nADAM_RUNS_GRANTS_JSON='[{\"subject\":\"foundry-operator\",\"tenant_id\":\"foundry\",\"project_id\":\"cf138992-6bec-59f7-bbe8-8218a9ed3312\",\"roles\":[\"operator\",\"approver\",\"release\"]}]'\n"
+    "content": "ADAM_LOCAL_MODE='loopback-compose'\nADAM_LOCAL_SUBJECT='foundry-operator'\nADAM_LOCAL_TOKEN='@{human}'\nADAM_RUNS_AGENT_TOKEN='@{agent}'\nADAM_BROWSER_PUBLIC_ORIGIN='http://foundry.localhost:17300'\nADAM_DB='/data/discover.sqlite'\nADAM_APP_ROOT='/app'\nADAM_RUNS_API_URL='http://127.0.0.1:8080'\nADAM_RUNS_GRANTS_JSON='[{\"subject\":\"foundry-operator\",\"tenant_id\":\"foundry\",\"project_id\":\"cf138992-6bec-59f7-bbe8-8218a9ed3312\",\"roles\":[\"operator\",\"approver\",\"release\"]}]'\nADAM_BROWSER_PREVIEW_ORIGINS_JSON='[\"http://127.0.0.1:17330\",\"http://127.0.0.1:17331\",\"http://127.0.0.1:17332\"]'\n"
   },
   "config/git-proxy.json": {
     "mode": 420,
@@ -38,6 +38,18 @@
   "config/policies/system.json": {
     "mode": 384,
     "content": "{\n  \"version\": 1,\n  \"groups\": [],\n  \"rules\": [\n    {\n      \"name\": \"project-writers\",\n      \"match\": {\n        \"refs\": [\n          \"refs/**\"\n        ]\n      },\n      \"effect\": {\n        \"protect\": {\n          \"restricts\": [\n            \"create\",\n            \"update\",\n            \"delete\"\n          ],\n          \"bypass\": [\n            \"operator\",\n            \"release:system\",\n            \"worker:system\"\n          ]\n        }\n      }\n    },\n    {\n      \"name\": \"main-promotion\",\n      \"match\": {\n        \"refs\": [\n          \"refs/heads/main\"\n        ]\n      },\n      \"effect\": {\n        \"protect\": {\n          \"restricts\": [\n            \"create\",\n            \"update\",\n            \"delete\"\n          ],\n          \"bypass\": [\n            \"operator\",\n            \"release:system\"\n          ]\n        }\n      }\n    },\n    {\n      \"name\": \"no-force-push\",\n      \"match\": {\n        \"refs\": [\n          \"refs/**\"\n        ]\n      },\n      \"effect\": {\n        \"protect\": {\n          \"restricts\": [\n            \"force-push\"\n          ],\n          \"bypass\": []\n        }\n      }\n    }\n  ]\n}\n"
+  },
+  "config/preview-pipeline.json": {
+    "mode": 384,
+    "content": "{\n  \"schema_version\": 1,\n  \"scope\": \"foundry\",\n  \"projects\": [\n\n  ]\n}\n"
+  },
+  "config/registry-admission-token": {
+    "mode": 420,
+    "content": "@{registry-admission-token}\n"
+  },
+  "config/registry-admission.json": {
+    "mode": 420,
+    "content": "{\n  \"schema_version\": 1,\n  \"listen\": \"0.0.0.0:8092\",\n  \"scope\": \"foundry\",\n  \"token_file\": \"/run/system/admission-token\",\n  \"registry_root\": \"/registry\",\n  \"ledger_dir\": \"/data/admission\",\n  \"max_registry_bytes\": 12884901888,\n  \"min_free_bytes\": 4294967296,\n  \"lease_seconds\": 900\n}\n"
   },
   "config/release.env": {
     "mode": 384,

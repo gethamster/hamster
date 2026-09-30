@@ -120,6 +120,19 @@ fn run() -> Result<()> {
         return Ok(());
     }
     if args.first().map(String::as_str) == Some("acceptance") {
+        if args.get(1).map(String::as_str) == Some("local")
+            && args.get(2).map(String::as_str) == Some("faults")
+        {
+            if args.len() != 7 || args[3] != "--state-dir" || args[5] != "--key" {
+                bail!("faults requires --state-dir <path> --key <id>");
+            }
+            let report = system_setup::faults::run(Path::new(&args[4]), &args[6])?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if report["verified"] != true {
+                bail!("fault suite has unresolved checks; inspect its receipt");
+            }
+            return Ok(());
+        }
         let report = match args.get(1).map(String::as_str) {
             Some("browser") if args.len() == 4 => {
                 system_setup::acceptance::browser::run(&args[2], Path::new(&args[3]))?

@@ -1,5 +1,6 @@
 //! Explicit, resumable acceptance. Receipts are evidence, never authorizations.
 pub mod browser;
+mod browser_v2;
 mod core;
 pub mod examples;
 mod flow;

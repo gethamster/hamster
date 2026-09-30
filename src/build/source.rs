@@ -36,7 +36,44 @@ pub(crate) fn command(
     cwd: Option<&Path>,
     quiet: bool,
 ) -> Result<String> {
+    command_inner(program, args, cwd, quiet, false)
+}
+fn sanitized_environment(values: impl Iterator<Item = (String, String)>) -> Vec<(String, String)> {
+    values
+        .filter(|(key, _)| {
+            [
+                "PATH",
+                "HOME",
+                "TMPDIR",
+                "DOCKER_HOST",
+                "DOCKER_CONFIG",
+                "DOCKER_BUILDKIT",
+            ]
+            .contains(&key.as_str())
+        })
+        .collect()
+}
+pub(crate) fn command_sanitized(
+    program: &str,
+    args: &[String],
+    cwd: Option<&Path>,
+    quiet: bool,
+) -> Result<String> {
+    command_inner(program, args, cwd, quiet, true)
+}
+fn command_inner(
+    program: &str,
+    args: &[String],
+    cwd: Option<&Path>,
+    quiet: bool,
+    sanitized: bool,
+) -> Result<String> {
     let mut command = Command::new(program);
+    if sanitized {
+        command
+            .env_clear()
+            .envs(sanitized_environment(std::env::vars()));
+    }
     command
         .args(args)
         .process_group(0)
@@ -107,7 +144,7 @@ fn stop(child: &mut std::process::Child) {
     let _ = child.kill();
     let _ = child.wait();
 }
-fn git(repo: &Path, args: &[String]) -> Result<String> {
+fn git(repo: &Path, args: &[String], sanitized: bool) -> Result<String> {
     let mut all = vec![
         "-C".into(),
         repo.to_str()
@@ -115,9 +152,24 @@ fn git(repo: &Path, args: &[String]) -> Result<String> {
             .into(),
     ];
     all.extend_from_slice(args);
-    command("git", &all, None, false)
+    command_inner("git", &all, None, false, sanitized)
 }
 pub(crate) fn archive(repo: &Path, commit: &str, destination: &Path) -> Result<(String, u64)> {
+    archive_inner(repo, commit, destination, false)
+}
+pub(crate) fn archive_sanitized(
+    repo: &Path,
+    commit: &str,
+    destination: &Path,
+) -> Result<(String, u64)> {
+    archive_inner(repo, commit, destination, true)
+}
+fn archive_inner(
+    repo: &Path,
+    commit: &str,
+    destination: &Path,
+    sanitized: bool,
+) -> Result<(String, u64)> {
     revision(commit)?;
     git(
         repo,
@@ -126,8 +178,13 @@ pub(crate) fn archive(repo: &Path, commit: &str, destination: &Path) -> Result<(
             "-e".into(),
             format!("{commit}^{{commit}}"),
         ],
+        sanitized,
     )?;
-    let tree = git(repo, &["rev-parse".into(), format!("{commit}^{{tree}}")])?;
+    let tree = git(
+        repo,
+        &["rev-parse".into(), format!("{commit}^{{tree}}")],
+        sanitized,
+    )?;
     revision(&tree)?;
     let epoch = git(
         repo,
@@ -137,6 +194,7 @@ pub(crate) fn archive(repo: &Path, commit: &str, destination: &Path) -> Result<(
             "--format=%ct".into(),
             commit.into(),
         ],
+        sanitized,
     )?
     .parse::<u64>()
     .map_err(|_| anyhow!("invalid source epoch"))?;
@@ -153,6 +211,7 @@ pub(crate) fn archive(repo: &Path, commit: &str, destination: &Path) -> Result<(
             ),
             commit.into(),
         ],
+        sanitized,
     )?;
     ensure!(
         tar.as_file().metadata()?.len() <= 2 * 1024 * 1024 * 1024,
@@ -188,4 +247,87 @@ pub(crate) fn archive(repo: &Path, commit: &str, destination: &Path) -> Result<(
         );
     }
     Ok((tree, epoch))
+}
+
+#[cfg(test)]
+mod environment_tests {
+    use super::*;
+    #[test]
+    fn publisher_child_environment_excludes_controller_credentials() {
+        let input = [
+            ("PATH", "/bin"),
+            ("DOCKER_HOST", "tcp://sandbox-docker:2375"),
+            ("ADMISSION_TOKEN", "secret"),
+            ("HORDE_CHECKPOINT_SIGNING_KEY", "secret"),
+            ("RELEASES_TOKEN", "secret"),
+            ("HOME", "/worker"),
+        ];
+        let output = sanitized_environment(
+            input
+                .into_iter()
+                .map(|(key, value)| (key.into(), value.into())),
+        );
+        assert_eq!(output.len(), 3);
+        assert!(
+            output
+                .iter()
+                .all(|(key, _)| ["PATH", "DOCKER_HOST", "HOME"].contains(&key.as_str()))
+        );
+    }
+    #[test]
+    fn sanitized_commands_and_archive_use_only_committed_sources() {
+        let directory = tempfile::tempdir().unwrap();
+        let repo = directory.path().join("repo");
+        let extracted = directory.path().join("archive");
+        fs::create_dir(&repo).unwrap();
+        fs::create_dir(&extracted).unwrap();
+        fs::write(repo.join("Dockerfile"), "FROM scratch\n").unwrap();
+        let invoke = |values: &[&str]| {
+            command_sanitized(
+                "git",
+                &values.iter().map(|v| (*v).into()).collect::<Vec<_>>(),
+                Some(&repo),
+                false,
+            )
+            .unwrap()
+        };
+        invoke(&["init", "--quiet"]);
+        invoke(&["add", "Dockerfile"]);
+        invoke(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--quiet",
+            "-m",
+            "initial",
+        ]);
+        let commit = invoke(&["rev-parse", "HEAD"]);
+        fs::write(repo.join("Dockerfile"), "uncommitted content").unwrap();
+        let (tree, _) = archive_sanitized(&repo, &commit, &extracted).unwrap();
+        assert_eq!(tree, invoke(&["rev-parse", "HEAD^{tree}"]));
+        assert_eq!(
+            fs::read_to_string(extracted.join("Dockerfile")).unwrap(),
+            "FROM scratch\n"
+        );
+        let output = command_sanitized("env", &[], None, false).unwrap();
+        assert!(
+            output
+                .lines()
+                .all(|line| line.split_once('=').is_some_and(|(key, _)| [
+                    "PATH",
+                    "HOME",
+                    "TMPDIR",
+                    "DOCKER_HOST",
+                    "DOCKER_CONFIG",
+                    "DOCKER_BUILDKIT"
+                ]
+                .contains(&key)))
+        );
+        assert!(
+            command_sanitized("definitely-missing-artifact-executable", &[], None, false).is_err()
+        );
+        assert_eq!(command_sanitized("true", &[], None, true).unwrap(), "");
+    }
 }

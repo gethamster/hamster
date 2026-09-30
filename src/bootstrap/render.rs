@@ -34,6 +34,8 @@ const CONFIG_FILES: &[&str] = &[
     "git-proxy.json",
     "builder-daemon.json",
     "storage-policy.json",
+    "registry-admission-token",
+    "registry-admission.json",
 ];
 const TEMPLATE: &str = include_str!("../../compose/compose.template.json");
 

@@ -56,6 +56,23 @@ pub struct Acceptance {
 }
 impl Acceptance {
     pub fn new(scope: &str, project: &str, state: &Path, key: &str) -> Result<Self> {
+        Self::new_with_scenario(scope, project, state, key, "legacy-v1")
+    }
+    pub fn new_with_scenario(
+        scope: &str,
+        project: &str,
+        state: &Path,
+        key: &str,
+        scenario: &str,
+    ) -> Result<Self> {
+        ensure!(
+            matches!(scenario, "legacy-v1" | "browser-local-v2"),
+            "unknown acceptance scenario"
+        );
+        ensure!(
+            scenario != "browser-local-v2" || scope == "local",
+            "browser-local-v2 belongs to Local"
+        );
         ensure!(
             (scope == "local" && ["hello", "calculator", "notes"].contains(&project))
                 || (scope == "foundry" && project == "system"),
@@ -79,13 +96,20 @@ impl Acceptance {
         );
         let receipt_path = state.join("acceptance").join(format!("{key}.json"));
         let id = project_id(scope, project);
-        let receipt = if receipt_path.exists() {
+        let mut receipt = if receipt_path.exists() {
             read_json(&receipt_path)?
         } else if scope == "local" {
             json!({"schema_version":1,"scope":scope,"key":key,"projects":{},"stages":[],"end_to_end_verified":false})
         } else {
             json!({"schema_version":1,"scope":scope,"key":key,"project_id":id,"component":"signals","identity":{},"stages":[],"end_to_end_verified":false})
         };
+        if !receipt_path.exists() && scenario == "browser-local-v2" {
+            receipt["scenario"] = json!(scenario);
+        }
+        ensure!(
+            receipt["scenario"].as_str().unwrap_or("legacy-v1") == scenario,
+            "receipt scenario changed; use a fresh acceptance key"
+        );
         ensure!(
             receipt["schema_version"] == 1
                 && receipt["key"] == key
@@ -162,7 +186,7 @@ impl Acceptance {
     ) -> Result<Vec<u8>> {
         #[cfg(test)]
         if let Some(script) = &self.test_requests {
-            let (expected_method, expected_path, response) = script
+            let (expected_method, expected_path, mut response) = script
                 .borrow_mut()
                 .pop_front()
                 .expect("unexpected acceptance request");
@@ -171,6 +195,19 @@ impl Acceptance {
                 url.contains(&expected_path),
                 "unexpected acceptance URL: {url}"
             );
+            if let Some(expected) = response["__expected_headers"].as_object() {
+                for (name, value) in expected {
+                    assert_eq!(
+                        headers
+                            .iter()
+                            .find(|(header, _)| *header == name)
+                            .map(|(_, value)| *value),
+                        value.as_str(),
+                        "missing scoped header {name}"
+                    );
+                }
+                response = response["response"].clone();
+            }
             return match response.as_str() {
                 Some(raw) => Ok(raw.as_bytes().to_vec()),
                 None => Ok(serde_json::to_vec(&response)?),
@@ -230,6 +267,18 @@ impl Acceptance {
             );
             if response["__transport_error"] == true {
                 anyhow::bail!("test transport interrupted");
+            }
+            if let Some(expected) = response["__expected_headers"].as_object() {
+                for (name, value) in expected {
+                    assert_eq!(
+                        headers
+                            .iter()
+                            .find(|(header, _)| *header == name)
+                            .map(|(_, value)| *value),
+                        value.as_str(),
+                        "missing scoped header {name}"
+                    );
+                }
             }
             if let Some(status) = response["__http_status"].as_u64() {
                 anyhow::bail!("HTTP stage held: status {status}");

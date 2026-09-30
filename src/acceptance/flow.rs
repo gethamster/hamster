@@ -40,7 +40,11 @@ fn options(args: &[String]) -> Result<BTreeMap<String, String>> {
                 "--foundry-state-dir",
                 "--builder-image",
                 "--runtime-image",
-                "--local-state"
+                "--local-state",
+                "--scenario",
+                "--foundry-key",
+                "--session-id",
+                "--run-id"
             ]
             .contains(&key.as_str()),
             "unknown acceptance option"
@@ -63,6 +67,12 @@ fn options(args: &[String]) -> Result<BTreeMap<String, String>> {
     Ok(options)
 }
 pub fn run(args: &[String]) -> Result<Value> {
+    run_with(args, Acceptance::new_with_scenario)
+}
+fn run_with(
+    args: &[String],
+    factory: impl FnOnce(&str, &str, &Path, &str, &str) -> Result<Acceptance>,
+) -> Result<Value> {
     ensure!(
         args.len() >= 2,
         "usage: system acceptance <local|foundry> <stage> --state-dir PATH --key ID"
@@ -76,11 +86,19 @@ pub fn run(args: &[String]) -> Result<Value> {
         .get("--project")
         .map(String::as_str)
         .unwrap_or("system");
-    let mut acceptance = Acceptance::new(
+    let scenario = opts
+        .get("--scenario")
+        .map(String::as_str)
+        .unwrap_or("legacy-v1");
+    if scenario == super::browser_v2::SCENARIO {
+        super::browser_v2::allowed_stage(&args[1])?;
+    }
+    let mut acceptance = factory(
         &args[0],
         project,
         Path::new(get("--state-dir")?),
         get("--key")?,
+        scenario,
     )?;
     let wait = opts
         .get("--wait-seconds")
@@ -92,30 +110,39 @@ pub fn run(args: &[String]) -> Result<Value> {
         "acceptance observation is bounded to one hour"
     );
     let started = Instant::now();
-    let result = match args[1].as_str() {
-        "status" => {
-            let state = acceptance.run_state()?;
-            acceptance.record("observed", started, state)
+    let result = if acceptance.browser_v2() {
+        acceptance.observe_browser(&args[1], &opts, wait)
+    } else {
+        match args[1].as_str() {
+            "status" => {
+                let state = acceptance.run_state()?;
+                acceptance.record("observed", started, state)
+            }
+            "submit" => acceptance.submit(),
+            "seed" => acceptance.seed(),
+            "workspace" => acceptance.workspace(),
+            "recover" => acceptance.recover(),
+            "agent" => acceptance.agent(wait, opts.contains_key("--allow-model")),
+            "wait" => acceptance.wait_worker(wait),
+            "integrate" => acceptance.integrate(),
+            "checkpoint" => acceptance.checkpoint(&read_json(Path::new(get("--build-receipt")?))?),
+            "preview" => acceptance.preview(wait),
+            "feedback" => acceptance.feedback(wait),
+            "continue-feedback" => acceptance.continue_feedback(wait),
+            "release" => acceptance.release(wait),
+            "verify-suite" => acceptance.verify_suite_with_key(
+                Path::new(get("--foundry-state-dir")?),
+                opts.get("--foundry-key")
+                    .map(String::as_str)
+                    .unwrap_or("signals-accept-001"),
+            ),
+            "publish" => acceptance.publish(
+                opts.get("--builder-image").map(String::as_str),
+                opts.get("--runtime-image").map(String::as_str),
+            ),
+            "promote" => acceptance.promote(Path::new(get("--local-state")?)),
+            stage => bail!("unknown acceptance stage {stage}; no stage ran"),
         }
-        "submit" => acceptance.submit(),
-        "seed" => acceptance.seed(),
-        "workspace" => acceptance.workspace(),
-        "recover" => acceptance.recover(),
-        "agent" => acceptance.agent(wait, opts.contains_key("--allow-model")),
-        "wait" => acceptance.wait_worker(wait),
-        "integrate" => acceptance.integrate(),
-        "checkpoint" => acceptance.checkpoint(&read_json(Path::new(get("--build-receipt")?))?),
-        "preview" => acceptance.preview(wait),
-        "feedback" => acceptance.feedback(wait),
-        "continue-feedback" => acceptance.continue_feedback(wait),
-        "release" => acceptance.release(wait),
-        "verify-suite" => acceptance.verify_suite(Path::new(get("--foundry-state-dir")?)),
-        "publish" => acceptance.publish(
-            opts.get("--builder-image").map(String::as_str),
-            opts.get("--runtime-image").map(String::as_str),
-        ),
-        "promote" => acceptance.promote(Path::new(get("--local-state")?)),
-        stage => bail!("unknown acceptance stage {stage}; no stage ran"),
     };
     match result {
         Ok(_) => Ok(
@@ -223,10 +250,8 @@ impl Acceptance {
                 );
             }
             let message = format!(
-                "Invoke submit_run exactly once for the following project Brief. Keep the existing source repository and durable Run branch. Use idempotency_key {}-{}. {}",
-                self.key,
-                self.project,
-                self.submission()
+                "Invoke submit_run exactly once with {}. Use this selected project and its existing source repository. Reuse this same idempotency_key to reconcile an uncertain response; keep the durable Run branch.",
+                json!({"objective":self.submission()["objective"],"idempotency_key":format!("{}-{}",self.key,self.project)})
             );
             let created = self.request(
                 "POST",
@@ -234,7 +259,10 @@ impl Acceptance {
                 "/eve/v1/session",
                 Some(&json!({"message":message})),
                 "human",
-                &[],
+                &[
+                    ("X-Adam-Tenant", &self.scope),
+                    ("X-Adam-Project", &self.project_id),
+                ],
             )?;
             let session = text(&created, "sessionId")?;
             ensure!(
@@ -255,7 +283,17 @@ impl Acceptance {
                 "http://127.0.0.1:{}/eve/v1/session/{session}/stream?startIndex=0&includeTailIndex=1",
                 self.base
             );
-            let bytes = self.bytes("GET", &url, None, Some(&self.token("human")?), &[], 15)?;
+            let bytes = self.bytes(
+                "GET",
+                &url,
+                None,
+                Some(&self.token("human")?),
+                &[
+                    ("X-Adam-Tenant", &self.scope),
+                    ("X-Adam-Project", &self.project_id),
+                ],
+                15,
+            )?;
             let events = bytes
                 .split(|b| *b == b'\n')
                 .filter(|line| line.iter().any(|b| !b.is_ascii_whitespace()))

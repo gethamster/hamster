@@ -7,7 +7,7 @@ Local installations:
 
 Component setup:
   system setup git <foundry|local> <state-dir>
-  system setup <local-plan|local-apply|local-status> <foundry|local> <state-dir> [execution|workspaces|storage|account-pool|all]
+  system setup <local-plan|local-apply|local-status> <foundry|local> <state-dir> [execution|workspaces|storage|account-pool|preview-pipeline|all]
   system setup <plan|apply|status> <manifest.json>
 
 Artifacts:
@@ -17,6 +17,8 @@ Artifacts:
 
 Acceptance:
   system acceptance <local|foundry> <operation> --state-dir <path> --key <id> [options]
+  system acceptance local <attach|preview|feedback|release|status|verify-suite> --scenario browser-local-v2 --state-dir <path> --key <id> --project <slug> [options]
+  system acceptance local faults --state-dir <path> --key <id>
   system acceptance browser <foundry|local> <state-dir>
   system acceptance git <foundry|local> <state-dir> <releases-repo> <receipt-path>
   system acceptance examples <binary-directory>
@@ -30,5 +32,6 @@ Cluster maintenance:
   system cluster discovery <render|deploy|attach> [options]
 
 Setup uses component APIs and private token files. Plan prints operation IDs and kinds.
-Uncertain operations require status reconciliation. Deployment consumes pinned images;
-only explicit build commands produce artifacts. See docs/local.md and docs/setup.md.
+Uncertain operations require status reconciliation. Deployment consumes pinned images.
+The opt-in preview pipeline builds reviewed revisions; acceptance and release remain
+explicit browser decisions. See docs/local.md and docs/setup.md.

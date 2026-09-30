@@ -120,7 +120,7 @@ fn git(repo: &Path, args: &[&str], token: Option<&str>) -> Result<String> {
         .map_err(|_| anyhow::anyhow!("invalid Git output"))
 }
 impl Acceptance {
-    fn suite_git(&self, repo: &Path, args: &[&str], authorized: bool) -> Result<String> {
+    pub(super) fn suite_git(&self, repo: &Path, args: &[&str], authorized: bool) -> Result<String> {
         #[cfg(test)]
         if self.test_requests.is_some() {
             return self
@@ -136,9 +136,22 @@ impl Acceptance {
         };
         git(repo, args, token.as_deref())
     }
+    #[cfg(test)]
     pub(super) fn verify_suite(&mut self, foundry_state: &Path) -> Result<Value> {
+        self.verify_suite_with_key(foundry_state, "signals-accept-001")
+    }
+    pub(super) fn verify_suite_with_key(
+        &mut self,
+        foundry_state: &Path,
+        foundry_key: &str,
+    ) -> Result<Value> {
         ensure!(self.scope == "local", "suite verification belongs to Local");
-        let foundry = read_json(&foundry_state.join("acceptance/signals-accept-001.json"))?;
+        ensure!(valid_key(foundry_key), "invalid Foundry acceptance key");
+        let foundry = read_json(
+            &foundry_state
+                .join("acceptance")
+                .join(format!("{foundry_key}.json")),
+        )?;
         let pins = read_json(&self.state.join("images.json"))?;
         aggregate(&self.receipt, &foundry, &pins)?;
         let mut report = json!({"schema_version":1,"scope":"local","foundry_signals_digest":pins["images"]["signals"],"projects":{}});

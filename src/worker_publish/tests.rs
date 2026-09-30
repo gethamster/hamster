@@ -114,3 +114,75 @@ fn unicode_recipe_uses_legacy_ascii_escaping() {
         "7dd9349e817260a9f433e9bd1f65c05765ad6d9c6d5e633778480b1cdb995211"
     );
 }
+#[test]
+fn live_reservation_binds_all_publication_fields_and_revocation() {
+    let request = request();
+    let (_, recipe) = request.identity().unwrap();
+    let id = json!("e".repeat(64));
+    let receipt = json!({"schema_version":1,"id":id,"state":"admitted","lease_expiry":1000,"identity":{"schema_version":1,"scope":request.scope,"project_id":request.project_id,"run_id":request.run_id,"built_commit":request.built_commit,"recipe_hash":recipe}});
+    verify_reservation(&request, &recipe, &id, &receipt, 100.0).unwrap();
+    for (field, value) in [
+        ("state", json!("released")),
+        ("state", json!("expired")),
+        ("lease_expiry", json!(100)),
+        ("lease_expiry", json!(4000)),
+        ("id", json!("f".repeat(64))),
+        ("schema_version", json!(2)),
+    ] {
+        let mut changed = receipt.clone();
+        changed[field] = value;
+        assert!(verify_reservation(&request, &recipe, &id, &changed, 100.0).is_err());
+    }
+    for field in [
+        "scope",
+        "project_id",
+        "run_id",
+        "built_commit",
+        "recipe_hash",
+    ] {
+        let mut changed = receipt.clone();
+        changed["identity"][field] = json!("wrong");
+        assert!(verify_reservation(&request, &recipe, &id, &changed, 100.0).is_err());
+    }
+    for decision in [
+        json!({"endpoint":"http://evil.example","token_file":"/run/system/admission-token","reservation_id":"e".repeat(64)}),
+        json!({"endpoint":"http://registry-admission:8092","token_file":"/controller/secret","reservation_id":"e".repeat(64)}),
+        json!({"endpoint":"http://registry-admission:8092","token_file":"/run/system/admission-token","reservation_id":"../evil"}),
+    ] {
+        assert!(live_reservation(&decision).is_err());
+    }
+}
+#[test]
+fn automated_mode_cannot_use_legacy_boolean_and_published_reuse_needs_no_lease() {
+    struct Live;
+    impl Backend for Live {
+        fn live_admission_required(&self) -> bool {
+            true
+        }
+    }
+    let mut request = request();
+    let (_, recipe) = request.identity().unwrap();
+    request.registry_admission = Some(json!({"scope":"local","admitted":true,"checked_at":100}));
+    assert!(check_admission(&Live, &request, &recipe, false).is_err());
+    assert!(check_admission(&Live, &request, &recipe, true).is_ok());
+    request.registry_admission = None;
+    assert!(check_admission(&Live, &request, &recipe, false).is_err());
+    request.mode = Some("automated".into());
+    request.validate().unwrap();
+    assert!(check_admission(&Live, &request, &recipe, false).is_err());
+}
+#[test]
+fn reservation_bounds_actual_image_before_push() {
+    let receipt = json!({"identity":{"estimated_publish_bytes":100}});
+    assert!(verify_reserved_size(&receipt, &json!({"Size":100})).is_ok());
+    for image in [json!({"Size":101}), json!({}), json!({"Size":-1})] {
+        assert!(verify_reserved_size(&receipt, &image).is_err());
+    }
+    assert!(
+        verify_reserved_size(
+            &json!({"identity":{"estimated_publish_bytes":0}}),
+            &json!({"Size":0})
+        )
+        .is_err()
+    );
+}

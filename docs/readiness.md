@@ -124,6 +124,33 @@ explicit policy; telemetry does not grant release authority.
 
 ## Whole-system acceptance
 
+The Foundry/Local browser milestone requires three fresh conversations for
+Hello, Calculator, and Notes, each with a confirmed model `submit_run`, two
+distinct agent revisions on one Run branch, healthy previews, and explicit
+browser acceptance and release of the revised checkpoint. Deliver must build
+and sign checkpoints automatically. Manual build/checkpoint commands or API
+submission in place of chat do not satisfy this gate.
+
+Use the `browser-local-v2` acceptance observer to attach to an existing browser
+session/Run and verify the source tree, Release merge, immutable digest,
+runtime identity, feature behavior, and Signals correlation. Legacy scenarios
+remain available. A selectable `--foundry-key` identifies the actual Foundry
+evidence; its compatibility default is `signals-accept-001`.
+
+Run fault tests only against disposable repositories, Runs, service instances,
+data volumes, and deployment targets using the pinned product images. Required
+evidence covers interrupted workers and account reservation release, repeated
+original keys after lost responses, changed-content conflicts, stale Run/main
+heads, failed health with same-artifact recovery, admission contention/expiry/
+restart/pressure/reuse, and browser authorization/uncertain reloads. Passing
+component tests alone does not close these live gates. Unavailable model
+capacity remains a blocker and must not be replaced by direct submission.
+
+This milestone is limited to Foundry and Local. Loopback preview links are
+validated against an exact installation allowlist and receive no Discover
+session cookies. Public preview ingress remains subject to the separate gate
+below. Production installation remains blocked until all applicable gates pass.
+
 Run the same contract suite against an external Git remote and WALGIT. A Run
 must keep one branch through multiple feedback rounds and authorized fast-forward
 pushes. Preview must show the exact verified commit and OCI digest. A preview

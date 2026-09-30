@@ -6,10 +6,52 @@ Cloud work is deferred. This file records observed progress, not inferred readin
 
 ## Current work
 
-Draft System PR: https://github.com/gethamster/system/pull/46. The source and
-installer are reviewable; live product acceptance remains open.
+The native setup migration shipped in System PR49 and PR50 and Horde 0.6.19.
+Foundry and Local are running the native publisher overlay with digest
+`sha256:1123d2f9433f5444d1cca050eded5e0ea659bf0fffeb680eeed7298064db5ba5`.
+Foundry retains two worker slots and Local one. Both installations were healthy
+and resumed after the migration. Earlier entries below preserve the acceptance
+and blocker history; they do not describe the current source or installation.
 
-| Work | Owner | Status |
+The browser delivery milestone is now in implementation. Its completion gate
+is three fresh browser-created conversations with model `submit_run` evidence,
+initial and feedback previews, explicit browser acceptance and release, and
+the bounded disposable fault suite. Previous app releases and direct API
+submissions do not satisfy this new gate. The browser controls, automatic
+preview pipeline, registry reservations, and `browser-local-v2` observer have
+not yet been validated together on the running installations.
+
+A host restart cleared the temporary component worktrees. Their source edits
+were recovered into persistent worktrees, and validation is being rerun.
+Installation state and existing application data survived. The four private
+Docker engines initially held stale PID files; restoring the pinned image's
+standard Docker entrypoint cleanup recovered them without replacing data
+volumes. Both controllers resumed with zero active workers, retaining Local's
+one slot and Foundry's two. All three released Local apps passed health probes
+after recovery. This recovery does not satisfy the fresh browser milestone.
+
+Recovered source validation passed `./scripts/check.sh`: 362 Rust tests across
+the example apps, library, binaries, and integrations; strict Clippy; SDK race
+tests and vet; three Helm charts; and OpenTofu validation. Real TCP regressions
+cover delayed admission headers and Mac accepted-socket behavior. The latter
+also passed 50 isolated repetitions and the library suite with 32 test threads.
+Independent source review found no remaining high-severity issues. Horde's
+automatic preview implementation is in [PR103](https://github.com/gethamster/horde/pull/103),
+with 935 local tests and 92.57% line coverage across its new preview modules.
+Horde PR103 merged; its 0.6.20 release workflow found a fixture privacy assertion
+that mistook a valid cooldown timestamp for a card suffix. A deterministic
+regression and reviewed fix are being prepared for 0.6.21. Adam's browser flow
+is merged in [PR208](https://github.com/gethamster/adam/pull/208); its full workspace
+CI remains pending, and publication and deployment are held until it passes.
+New Discovery images have source-bound build receipts but are not deployed.
+
+Final production line coverage is 92.79% for admission, 89.85% for the publisher
+and source handling, 95.54% for initialization, 99.08% for rendering, 82.80% for
+runtime operations, and 98.13% for local setup. Shared acceptance is 84.59%; the
+new browser observer is 93.34%. Fault harness coverage still requires the actual
+suite against the final pinned images and is not included in these figures.
+
+| Earlier work | Owner | Historical checkpoint |
 | --- | --- | --- |
 | Scoped Compose installation and generated private configuration | compose_foundry | Installer and scoped configuration tested; registries and build/deploy daemons running for both installations |
 | Branch integration, validated tree, Docker worker packaging | delivery_docker_branch | PR95–97 merged; 0.6.14 tag pushed and release workflow running. Explicit failed-step recovery is under test before PR98 and a new native image |

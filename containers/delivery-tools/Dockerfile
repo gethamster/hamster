@@ -11,9 +11,10 @@ COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY compose/compose.template.json ./compose/compose.template.json
 COPY images.lock.example.json ./images.lock.example.json
-RUN cargo build --locked --release --bin system-worker
+RUN cargo build --locked --release --bin system-worker --bin system-admission
 
 # This overlay is assembled by System; Delivery has no dependency on System.
 # Publication supplies DELIVERY_IMAGE as an immutable repository@sha256 reference.
 FROM ${DELIVERY_IMAGE}
 COPY --from=build /build/target/release/system-worker /usr/local/bin/system-worker
+COPY --from=build /build/target/release/system-admission /usr/local/bin/system-admission

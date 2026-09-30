@@ -47,6 +47,8 @@ fn fixture() -> tempfile::TempDir {
         "builder-daemon.json",
         "storage-policy.json",
         "delivery-admin-token",
+        "registry-admission-token",
+        "registry-admission.json",
     ] {
         fs::write(root.path().join("config").join(name), "private-content").unwrap();
     }
@@ -272,10 +274,28 @@ fn image_probe_failure_preserves_previous_manifest() {
     assert!(calls.last().unwrap().contains(&"--network=none".into()));
 }
 #[test]
+fn admission_binary_probe_failure_preserves_previous_manifest() {
+    let state = fixture();
+    let mut replies = admitted();
+    replies.push(Ok("native setup available".into()));
+    replies.push(Err(anyhow!("missing system-admission")));
+    let runner = Mock::new(replies);
+    assert!(run_with("up", "local", state.path(), 4, 8 * GIB, &runner).is_err());
+    assert_eq!(
+        fs::read_to_string(state.path().join("compose.json")).unwrap(),
+        "previous-manifest"
+    );
+    assert!(runner.calls().iter().all(|c| !c.iter().any(|v| v == "up")));
+}
+#[test]
 fn admitted_up_uses_no_build_or_pull_and_reports_no_canary() {
     let state = fixture();
     let mut replies = admitted();
-    replies.extend([Ok("help".into()), Ok(String::new())]);
+    replies.extend([
+        Ok("help".into()),
+        Ok("system-admission 0.1.0".into()),
+        Ok(String::new()),
+    ]);
     let runner = Mock::new(replies);
     let result = run_with("up", "local", state.path(), 4, 8 * GIB, &runner).unwrap();
     assert_eq!(result["started"], true);

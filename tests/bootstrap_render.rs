@@ -31,6 +31,8 @@ impl Fixture {
             "builder-daemon.json",
             "storage-policy.json",
             "delivery-admin-token",
+            "registry-admission-token",
+            "registry-admission.json",
         ] {
             fs::write(state.join("config").join(name), format!("private-{name}")).unwrap();
         }
@@ -38,6 +40,37 @@ impl Fixture {
     }
     fn render(&self, scope: &str, lock: &Value, foundations: bool) -> anyhow::Result<Value> {
         render(scope, &self.state, lock, foundations)
+    }
+}
+
+#[test]
+fn admission_is_private_and_cannot_modify_registry_or_reach_deployment_daemon() {
+    let fixture = Fixture::new("local");
+    let stack = fixture.render("local", &lock(), false).unwrap();
+    let service = &stack["services"]["registry-admission"];
+    assert!(service.is_object(), "admission service must be installed");
+    assert_eq!(service["networks"], json!(["admission"]));
+    assert!(service.get("ports").is_none());
+    assert_eq!(stack["networks"]["admission"]["internal"], true);
+    assert_eq!(service["read_only"], true);
+    let mounts = service["volumes"].as_array().unwrap();
+    assert!(mounts.iter().any(|m| m["source"] == "registry-data"
+        && m["target"] == "/registry"
+        && m["read_only"] == true));
+    assert!(mounts.iter().all(|m| m["target"] != "/var/run/docker.sock"
+        && m["source"] != "build-socket"
+        && m["source"] != "deploy-docker-data"));
+    for (name, other) in stack["services"].as_object().unwrap() {
+        if !["registry-admission", "deliver"].contains(&name.as_str()) {
+            assert!(
+                !other["volumes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|m| m["target"] == "/run/system/admission-token"),
+                "admission credentials must not reach {name}"
+            );
+        }
     }
 }
 impl Drop for Fixture {
@@ -61,6 +94,21 @@ fn lock() -> Value {
         "clickhouse",
     ];
     json!({"schema_version":1,"platform":"linux/arm64","images":images.into_iter().map(|name|(name.to_string(),json!(format!("example.com/{name}@sha256:{}","a".repeat(64))))).collect::<serde_json::Map<_,_>>()})
+}
+
+#[test]
+fn nested_docker_uses_the_vendor_restart_cleanup_before_starting() {
+    let fixture = Fixture::new("local");
+    let stack = fixture.render("local", &lock(), false).unwrap();
+    for name in ["sandbox-docker", "deploy-docker"] {
+        let command = stack["services"][name]["command"][0].as_str().unwrap();
+        assert!(
+            command.contains("exec dockerd-entrypoint.sh dockerd "),
+            "{name} must clean stale daemon PID files after a host restart"
+        );
+        assert!(command.contains("--host=unix:///var/run/docker.sock"));
+        assert!(command.contains("--host=tcp://0.0.0.0:2375"));
+    }
 }
 
 #[test]
@@ -115,7 +163,9 @@ fn full_stack_retains_digest_isolation_and_private_mounts() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|mount| mount["type"] != "bind")
+            .all(|mount| mount["type"] != "bind"
+                || (mount["target"] == "/run/system/admission-token"
+                    && mount["read_only"] == true))
     );
     for service in stack["services"].as_object().unwrap().values() {
         assert!(service["image"].as_str().unwrap().contains("@sha256:"));
