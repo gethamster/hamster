@@ -5,7 +5,7 @@ Local builds Hello, Calculator, and Notes on durable Git branches. Cloud remains
 a later target.
 
 Both installations use `compose/compose.template.json`, embedded in the Rust
-`system` CLI. `scripts/local_stack.py init` still generates private configuration
+`system` CLI. `system local init` generates private configuration
 outside this checkout; `system local render` renders the digest-pinned Compose
 manifest. Configuration changes take effect on the next deployment; deployment
 never builds or pulls an image. Bind-mounted settings are fingerprinted so
@@ -38,11 +38,11 @@ Every runtime and dependency needs a digest. The required keys are `discover`,
 `clickstack` and `mongo` together to make the optional UI profile available.
 The example above shows the shape, not a complete usable lock.
 
-Initialize each installation once:
+Install the CLI with `cargo install --locked --path .`, then initialize each installation once:
 
 ```sh
-python3 scripts/local_stack.py init --scope foundry --state-dir "$HOME/.local/share/hamster-system/foundry"
-python3 scripts/local_stack.py init --scope local --state-dir "$HOME/.local/share/hamster-system/local"
+system local init foundry "$HOME/.local/share/hamster-system/foundry"
+system local init local "$HOME/.local/share/hamster-system/local"
 ```
 
 The initializer generates independent tokens and attestation keys, project
@@ -52,6 +52,13 @@ operator, per-project release, and per-project proxy credentials. Supply
 authorized model-provider settings in the private
 `config/discover-provider.env` file and register the scoped Deliver accounts before testing agent work. The
 installer never reads cloud secrets or copies login sessions.
+
+Package the native worker helper with Delivery using the System-owned
+`containers/delivery-tools/Dockerfile`. The explicit publisher request supplies
+`DELIVERY_IMAGE` as a previously verified digest; the overlay preserves Delivery's
+runtime user and entrypoint. Acceptance publication invokes `system-worker`
+inside this image. A plain Delivery image supplies the setup API but does not
+include this System helper.
 
 After the publisher has supplied and made the locked images available to the
 host Docker daemon, start and inspect an installation:
@@ -92,7 +99,7 @@ After initialization and startup, apply the component settings:
 
 ```sh
 system setup local-plan local "$HOME/.local/share/hamster-system/local"
-system setup local-apply local "$HOME/.local/share/hamster-system/local"
+system setup local-apply local "$HOME/.local/share/hamster-system/local" account-pool
 system setup local-status local "$HOME/.local/share/hamster-system/local"
 ```
 
@@ -103,11 +110,8 @@ settings to Delivery's authenticated API. Delivery owns its database, account
 homes, credential helpers, and workspace layout. The setup token is mounted
 only into the setup service, never into the agent execution container.
 
-The existing `configure-execution`, `configure-workspaces`, and
-`configure-storage` Python entry points delegate to this CLI, as do the local
-lifecycle and Git setup commands. Initialization, image publication, promotion
-internals, and other component setup still have Python implementations.
-See [setup boundaries](setup.md) for the protocol and remaining migration.
+Setup, lifecycle operations, artifact publication, promotion, and acceptance use
+the native CLI. See [setup boundaries](setup.md) for the protocol and ownership.
 
 ## Runtime boundaries
 
@@ -160,7 +164,7 @@ repository read ACLs, so the proxy enforces the worker's repository path.
 After WALGIT starts, initialize and verify its repository policies:
 
 ```sh
-python3 scripts/local_stack.py register-git --scope local --state-dir "$HOME/.local/share/hamster-system/local"
+system setup git local "$HOME/.local/share/hamster-system/local"
 ```
 
 This creates only the configured repositories, grants writes to the matching
@@ -175,8 +179,8 @@ against the live WALGIT and proxy implementations.
 Configure project worktrees before starting agent work, then verify the sandbox:
 
 ```sh
-python3 scripts/local_stack.py configure-workspaces --scope local --state-dir "$HOME/.local/share/hamster-system/local"
-python3 scripts/local_stack.py probe-sandbox --scope local --state-dir "$HOME/.local/share/hamster-system/local"
+system setup local-apply local "$HOME/.local/share/hamster-system/local" workspaces
+system local probe-sandbox local "$HOME/.local/share/hamster-system/local"
 ```
 
 After project accounts have been explicitly registered with Deliver, install their
@@ -185,7 +189,7 @@ credentials and sends them to only its Deliver container over stdin. It does
 not import provider accounts or print tokens:
 
 ```sh
-python3 scripts/local_stack.py configure-execution --scope local --state-dir "$HOME/.local/share/hamster-system/local"
+system setup local-apply local "$HOME/.local/share/hamster-system/local" execution
 ```
 
 The profiles keep Git helper tokens on the controller data volume, put the
@@ -216,7 +220,7 @@ the Foundry system project, the activation command checks live accounts and
 applies the pool change:
 
 ```sh
-python3 scripts/local_foundry_pool.py --state-dir "$HOME/.local/share/hamster-system/foundry"
+system setup local-apply foundry "$HOME/.local/share/hamster-system/foundry" account-pool
 ```
 
 Run it only after the reviewed recovery Deliver image has been deployed into
@@ -239,7 +243,7 @@ project limits. After a second account has been explicitly enrolled and granted
 to Hello, Calculator, and Notes, reconcile future Run settings with:
 
 ```sh
-python3 scripts/local_account_pool.py --state-dir "$HOME/.local/share/hamster-system/local"
+system setup local-apply local "$HOME/.local/share/hamster-system/local" account-pool
 ```
 
 The command requires two active, authenticated, unexpired matching provider
@@ -284,7 +288,7 @@ and target caches remain available across attempts. After Deliver starts,
 configure its runtime disk control:
 
 ```sh
-python3 scripts/local_stack.py configure-storage --scope local --state-dir "$HOME/.local/share/hamster-system/local"
+system setup local-apply local "$HOME/.local/share/hamster-system/local" storage
 ```
 
 Deliver warns below 6 GiB, pauses below 4 GiB, and resumes above 8 GiB. It watches
@@ -298,8 +302,8 @@ Existing manually adjusted cache settings survive configuration refresh.
 Before publishing a new artifact, the publisher must run the scoped gate:
 
 ```sh
-python3 scripts/local_stack.py artifact-admission --scope foundry --state-dir "$HOME/.local/share/hamster-system/foundry"
-python3 scripts/local_stack.py artifact-admission --scope local --state-dir "$HOME/.local/share/hamster-system/local"
+system local artifact-admission foundry "$HOME/.local/share/hamster-system/foundry"
+system local artifact-admission local "$HOME/.local/share/hamster-system/local"
 ```
 
 Run only the scope being published. The command measures that registry’s actual

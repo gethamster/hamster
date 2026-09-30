@@ -50,7 +50,7 @@ until these observations pass.
 
 ## Manual native Adam image builds
 
-`./scripts/build_adam_images.py` builds a reviewed full Git commit on the
+`system build cloud request.json` with profile `adam` builds a reviewed full Git commit on the
 existing private `horde-build` x64 node pool. It has no GitHub trigger and uses
 no source bucket. The operator streams a `git archive` through the Kubernetes
 API; local build output, uncommitted changes, and `node_modules` are excluded.
@@ -58,7 +58,7 @@ System owns this publisher, its configuration and receipts. The SRE repository
 continues to own the cluster, node pools and ARC registrations.
 
 Before installation, render and review the Namespace, ServiceAccount, cache PVC
-and Job using `--render --repo /path/to/adam --revision <full-sha>`. Apply only
+and Job using a request with `"mode":"render"`, `"repo":"/path/to/adam"`, and a full `revision`. Apply only
 the Namespace/ServiceAccount/PVC as installation resources. Enable the optional
 `enable_native_adam_builder` IAM grant after review. It binds only the dedicated
 `adam-publisher/adam-image-builder` identity to this system GAR repository.
@@ -76,7 +76,7 @@ mount the cache concurrently. Pruning before and after builds includes unused
 BuildKit/cache-mount records and targets 120 GB of retained cache. Admission
 holds below 40 GiB free; a failed build remains a failure, not a publication.
 
-For acceptance, run `--cache-only` on the reviewed commit twice as two separate
+For acceptance, run `"cache_only":true` on the reviewed commit twice as two separate
 Jobs and private receipt paths. Confirm the first pod is deleted before the
 second starts. Compare each receipt's `admissionSeconds` (scale-up and PVC
 attachment), `compileSeconds`, and total `wallSeconds`; inspect build logs for
@@ -84,7 +84,7 @@ cache reuse. Both jobs build the shared native stage only once for the two
 final targets. Do not claim a speedup until the second Job is measured.
 No provider login or model request is necessary for image build verification.
 
-After checks and merge, run without `--cache-only` on the accepted commit.
+After checks and merge, run without `"cache_only":true` on the accepted commit.
 The images keep immutable `git-<sha>` tags, commit-derived `SOURCE_DATE_EPOCH`,
 source/revision labels and output digests. Existing tags or uncertain registry
 lookups hold publication rather than overwriting a digest. A partial publication
@@ -99,8 +99,8 @@ Provenance remains enabled.
 
 Artifact production is a separate stage from promotion. Installation,
 preview update and deployment consume existing immutable image digests and
-never invoke this builder. Use `--reuse-receipt <build-receipt.json>` with the
-accepted `--revision` to read their manifests/configs and verify those existing images' exact digest
+never invoke this builder. Use `"mode":"reuse"` and `"reuse_receipt":"/private/build-receipt.json"` with the
+accepted `revision` to read their manifests/configs and verify those existing images' exact digest
 and source labels, producing a handoff receipt without creating any Job or
 running any build or downloading image layers. A mismatched or uncertain artifact identity holds promotion;
 it does not trigger a rebuild. `artifactIdentityVerified` records identity
@@ -122,7 +122,7 @@ Do not run a broad infrastructure apply merely to adopt this one permission.
 
 ## Manual native Signals and bridge publication
 
-`./scripts/build_service_images.py` adapts the native Adam publisher for two
+`system build cloud request.json` uses the native publisher for two
 fixed, accepted source profiles. `signals` builds Signals 0.1.4 from
 `a6a852e57fb7ee9ded27e91ffa56432011a839d1`; `bridge` builds the System bridge
 from `436e0bd38a84bfc2c6dc45c2480e58bab64a94eb`, embedding the existing pinned
@@ -138,17 +138,23 @@ Build jobs, GitHub triggers, or local images.
 
 After checks, review, and merge, render the prospective Job first:
 
-```sh
-./scripts/build_service_images.py --profile signals --repo /path/to/signals \
-  --receipt /private/signals-014.json --render
-./scripts/build_service_images.py --profile bridge --repo /path/to/system \
-  --receipt /private/bridge-build.json --render
+```json
+{
+  "mode": "render",
+  "profile": "signals",
+  "repo": "/path/to/signals",
+  "receipt": "/private/signals-build.json",
+  "cache_only": false
+}
 ```
+
+Save the request privately and run `system build cloud /private/request.json`.
+Use profile `bridge` with its corresponding source repository for bridge builds.
 
 The source repository must have its approved GitHub origin and contain the
 profile's accepted commit in `origin/main`. Tracked source is streamed using
-`git archive`; uncommitted files and local binaries are excluded. Remove
-`--render` to publish, or use `--cache-only` for a separate cache acceptance
+`git archive`; uncommitted files and local binaries are excluded. Set
+`"mode":"publish"` to publish, or use `"cache_only":true` for a separate cache acceptance
 Job. Installation resources and the reviewed GAR writer grant must already
 exist. Keep the GAR repository's immutable-tag policy enabled.
 
@@ -161,7 +167,7 @@ publisher also checks tag absence before writing, so a concurrent tag creation
 holds the build. Registry identity checks follow a successful publication;
 they do not imply runtime acceptance.
 
-Use `--reuse-receipt /private/existing.json` with the matching profile to verify
+Use `"mode":"reuse"` and `"reuse_receipt":"/private/existing.json"` with the matching profile to verify
 an existing receipt without source upload, build, or Job creation. Receipts
 identify the profile, accepted source, immutable image digest, and verified
 source/version/base labels. Keep private submission and diagnostic receipts

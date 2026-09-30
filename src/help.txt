@@ -1,0 +1,34 @@
+system — installation and component API CLI
+
+Local installations:
+  system local init <foundry|local> <state-dir>
+  system local <render|up|foundations|status|down> <foundry|local> <state-dir> [minimum-free-gib]
+  system local <artifact-admission|probe-sandbox> <foundry|local> <state-dir>
+
+Component setup:
+  system setup git <foundry|local> <state-dir>
+  system setup <local-plan|local-apply|local-status> <foundry|local> <state-dir> [execution|workspaces|storage|account-pool|all]
+  system setup <plan|apply|status> <manifest.json>
+
+Artifacts:
+  system build <request.json>
+  system build cloud <request.json>
+  system promote <request.json>
+
+Acceptance:
+  system acceptance <local|foundry> <operation> --state-dir <path> --key <id> [options]
+  system acceptance browser <foundry|local> <state-dir>
+  system acceptance git <foundry|local> <state-dir> <releases-repo> <receipt-path>
+  system acceptance examples <binary-directory>
+  system storage-canary <workspace> <output-path>  # requires 64 GiB free; allocates 30 GiB
+  system clickstack-canary <loopback-origin> <private-config.json> [--bootstrap]
+
+Cluster maintenance:
+  system cluster <render|preflight|install|status> --stack <path> --images <path> [options]
+  system cluster edge <render|prepare> --stack <path> [options]
+  system cluster snapshot --stack <path> [--apply --confirm-context <context>]
+  system cluster discovery <render|deploy|attach> [options]
+
+Setup uses component APIs and private token files. Plan prints operation IDs and kinds.
+Uncertain operations require status reconciliation. Deployment consumes pinned images;
+only explicit build commands produce artifacts. See docs/local.md and docs/setup.md.

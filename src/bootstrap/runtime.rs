@@ -35,11 +35,23 @@ fn stop_process(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
 }
-fn process(program: &str, args: &[String], timeout: Duration) -> Result<String> {
-    let mut child = Command::new(program)
-        .args(args)
+pub(crate) fn process(program: &str, args: &[String], timeout: Duration) -> Result<String> {
+    process_stdin(program, args, timeout, Stdio::null(), LIMIT)
+}
+pub(crate) fn process_stdin(
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+    stdin: Stdio,
+    limit: u64,
+) -> Result<String> {
+    let mut command = Command::new(program);
+    command.args(args).stdin(stdin);
+    run_command(&mut command, timeout, limit)
+}
+pub(crate) fn run_command(command: &mut Command, timeout: Duration, limit: u64) -> Result<String> {
+    let mut child = command
         .process_group(0)
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -49,7 +61,7 @@ fn process(program: &str, args: &[String], timeout: Duration) -> Result<String> 
     thread::spawn(move || {
         let mut bytes = Vec::new();
         let result = stdout
-            .take(LIMIT + 1)
+            .take(limit + 1)
             .read_to_end(&mut bytes)
             .map(|_| bytes);
         let _ = sender.send(result);
@@ -59,7 +71,7 @@ fn process(program: &str, args: &[String], timeout: Duration) -> Result<String> 
     loop {
         if let Ok(result) = receiver.try_recv() {
             match result {
-                Ok(bytes) if bytes.len() as u64 <= LIMIT => output = Some(bytes),
+                Ok(bytes) if bytes.len() as u64 <= limit => output = Some(bytes),
                 result => {
                     stop_process(&mut child);
                     if result.is_ok() {
@@ -91,6 +103,52 @@ fn process(program: &str, args: &[String], timeout: Duration) -> Result<String> 
         .map(|value| value.trim().to_owned())
         .map_err(|_| anyhow!("invalid runtime response"))
 }
+/// Transfer a verified Docker image directly between engines without unbounded capture.
+pub(crate) fn transfer_image(image: &str, host: &str) -> Result<()> {
+    let mut save = Command::new("docker")
+        .args(["image", "save", image])
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| anyhow!("cannot start image export"))?;
+    let pipe = save.stdout.take().expect("piped image output");
+    let mut load = match Command::new("docker")
+        .args(["--host", host, "image", "load"])
+        .process_group(0)
+        .stdin(Stdio::from(pipe))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => {
+            stop_process(&mut save);
+            bail!("cannot start image import");
+        }
+    };
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        let statuses = (save.try_wait(), load.try_wait());
+        match statuses {
+            (Ok(Some(a)), Ok(Some(b))) if a.success() && b.success() => return Ok(()),
+            (Ok(a), Ok(b))
+                if a.is_none_or(|s| s.success())
+                    && b.is_none_or(|s| s.success())
+                    && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(10))
+            }
+            _ => {
+                stop_process(&mut save);
+                stop_process(&mut load);
+                bail!("image transfer failed or timed out; inspect engines before retrying");
+            }
+        }
+    }
+}
+
 fn args(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).into()).collect()
 }
@@ -126,7 +184,13 @@ fn state_dir(scope: &str, state: &Path) -> Result<PathBuf> {
     );
     Ok(state)
 }
-fn lease(state: &Path, timeout: Duration) -> Result<File> {
+struct Lease(File);
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+fn lease(state: &Path, timeout: Duration) -> Result<Lease> {
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -138,7 +202,7 @@ fn lease(state: &Path, timeout: Duration) -> Result<File> {
     let deadline = Instant::now() + timeout;
     loop {
         match file.try_lock_exclusive() {
-            Ok(()) => return Ok(file),
+            Ok(()) => return Ok(Lease(file)),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 ensure!(
                     Instant::now() < deadline,
@@ -336,6 +400,82 @@ fn status_with(
         json!({"scope":scope,"endpoints":endpoints,"containers":containers,
         "browser_origin_resolves_loopback":browser,"all_endpoints_healthy":healthy,"end_to_end_verified":false}),
     )
+}
+
+/// Execute a transaction while retaining the same installer lease used by lifecycle commands.
+pub(crate) fn with_state_lease<T>(
+    scope: &str,
+    state: &Path,
+    operation: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
+    let state = state_dir(scope, state)?;
+    let lock = lease(&state, Duration::from_secs(30))?;
+    let result = operation(&state);
+    FileExt::unlock(&lock.0)?;
+    result
+}
+pub(crate) fn docker(arguments: &[String]) -> Result<String> {
+    Docker.run(arguments)
+}
+pub(crate) fn scoped_container(scope: &str, service: &str) -> Result<String> {
+    container(&Docker, scope, service)
+}
+pub(crate) fn status_locked(scope: &str, state: &Path) -> Result<Value> {
+    status(scope, state, &Docker)
+}
+pub(crate) fn check_host_disk(state: &Path) -> Result<()> {
+    ensure!(
+        fs2::available_space(state)? >= 4 * 1024 * 1024 * 1024,
+        "disk admission held; no resources deleted"
+    );
+    Ok(())
+}
+pub(crate) fn deploy_component_locked(state: &Path, component: &str, image: &str) -> Result<()> {
+    deploy_component_with(state, component, image, &Docker)
+}
+fn deploy_component_with(
+    state: &Path,
+    component: &str,
+    image: &str,
+    runner: &impl Runner,
+) -> Result<()> {
+    ensure!(
+        [
+            "discover",
+            "discover-runs",
+            "deliver",
+            "deliver-bridge",
+            "release",
+            "signals"
+        ]
+        .contains(&component),
+        "component is not allowlisted"
+    );
+    let lock = read_json(&state.join("images.json"))?;
+    ensure!(
+        lock["images"][component] == image,
+        "image lock differs from promoted component"
+    );
+    let manifest = super::render::render("local", state, &lock, false)?;
+    ensure!(
+        manifest["services"][component]["image"] == image,
+        "rendered component differs from promoted image"
+    );
+    check_host_disk(state)?;
+    docker_disk(runner, "local", 4 * 1024 * 1024 * 1024)?;
+    write_manifest(state, &manifest)?;
+    let mut command = compose("local", state)?;
+    command.extend(args(&[
+        "up",
+        "-d",
+        "--no-deps",
+        "--no-build",
+        "--pull",
+        "never",
+        component,
+    ]));
+    runner.run(&command)?;
+    Ok(())
 }
 
 #[cfg(test)]

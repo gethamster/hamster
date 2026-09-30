@@ -1,0 +1,210 @@
+{
+  "http-error": {
+    "schema_version": 1,
+    "error": {
+      "code": "outcome_unknown",
+      "message": "Operation outcome is unknown; reconcile its identity.",
+      "retryable": false
+    }
+  },
+  "run": {
+    "schema_version": 1,
+    "tenant_id": "tenant-1",
+    "project_id": "project-1",
+    "thread_id": "thread-1",
+    "brief_id": "brief-1",
+    "run_id": "run-1",
+    "branch_ref": "refs/heads/horde/run-1",
+    "head_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "state": "active"
+  },
+  "feedback": {
+    "schema_version": 1,
+    "tenant_id": "tenant-1",
+    "project_id": "project-1",
+    "thread_id": "thread-1",
+    "brief_id": "brief-1",
+    "run_id": "run-1",
+    "feedback_id": "feedback-1",
+    "target_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "author_id": "person-1",
+    "body": "Please check the empty state.",
+    "created_at": "2026-09-24T19:00:00Z",
+    "file_path": "src/main.rs",
+    "line": 12,
+    "stale": false
+  },
+  "preview": {
+    "schema_version": 1,
+    "tenant_id": "tenant-1",
+    "project_id": "project-1",
+    "run_id": "run-1",
+    "branch_ref": "refs/heads/horde/run-1",
+    "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "artifact_digest": "registry.example/app@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "url": "https://run-1.example.com",
+    "state": "ready",
+    "updated_at": "2026-09-24T19:01:00Z"
+  },
+  "event": {
+    "schema_version": 1,
+    "tenant_id": "tenant-1",
+    "project_id": "project-1",
+    "thread_id": "thread-1",
+    "brief_id": "brief-1",
+    "run_id": "run-1",
+    "event_id": "event-1",
+    "event_type": "run.checkpoint_verified",
+    "occurred_at": "2026-09-24T19:00:00Z",
+    "idempotency_key": "checkpoint-1",
+    "payload": {
+      "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "branch_ref": "refs/heads/horde/run-1",
+    "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "checkpoint-payload": {
+    "tenant_id": "tenant-1",
+    "project_id": "project-1",
+    "thread_id": "thread-1",
+    "brief_id": "brief-1",
+    "run_id": "run-1",
+    "branch_ref": "refs/heads/horde/run-1",
+    "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "validation_id": "validation-1",
+    "passed_checks": [
+      [
+        "cargo",
+        "test",
+        "--locked"
+      ]
+    ]
+  },
+  "checkpoint-attestation": {
+    "algorithm": "hmac-sha256",
+    "payload_b64": "eyJ0ZW5hbnRfaWQiOiJ0ZW5hbnQtMSIsInByb2plY3RfaWQiOiJwcm9qZWN0LTEiLCJ0aHJlYWRfaWQiOiJ0aHJlYWQtMSIsImJyaWVmX2lkIjoiYnJpZWYtMSIsInJ1bl9pZCI6InJ1bi0xIiwiYnJhbmNoX3JlZiI6InJlZnMvaGVhZHMvaG9yZGUvcnVuLTEiLCJjb21taXRfc2hhIjoiYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsInZhbGlkYXRpb25faWQiOiJ2YWxpZGF0aW9uLTEiLCJwYXNzZWRfY2hlY2tzIjpbWyJjYXJnbyIsInRlc3QiLCItLWxvY2tlZCJdXX0=",
+    "signature_hex": "f4d885523d4aeb82bfec2c977d5b2980edeba66e1aa8a362b8dc1d747e066934"
+  },
+  "preview-request": {
+    "checkpoint_payload_b64": "eyJ0ZW5hbnRfaWQiOiJ0ZW5hbnQtMSIsInByb2plY3RfaWQiOiJwcm9qZWN0LTEiLCJ0aHJlYWRfaWQiOiJ0aHJlYWQtMSIsImJyaWVmX2lkIjoiYnJpZWYtMSIsInJ1bl9pZCI6InJ1bi0xIiwiYnJhbmNoX3JlZiI6InJlZnMvaGVhZHMvaG9yZGUvcnVuLTEiLCJjb21taXRfc2hhIjoiYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsInZhbGlkYXRpb25faWQiOiJ2YWxpZGF0aW9uLTEiLCJwYXNzZWRfY2hlY2tzIjpbWyJjYXJnbyIsInRlc3QiLCItLWxvY2tlZCJdXX0=",
+    "checkpoint_signature_hex": "f4d885523d4aeb82bfec2c977d5b2980edeba66e1aa8a362b8dc1d747e066934"
+  },
+  "release-request": {
+    "checkpoint_payload_b64": "eyJ0ZW5hbnRfaWQiOiJ0ZW5hbnQtMSIsInByb2plY3RfaWQiOiJwcm9qZWN0LTEiLCJ0aHJlYWRfaWQiOiJ0aHJlYWQtMSIsImJyaWVmX2lkIjoiYnJpZWYtMSIsInJ1bl9pZCI6InJ1bi0xIiwiYnJhbmNoX3JlZiI6InJlZnMvaGVhZHMvaG9yZGUvcnVuLTEiLCJjb21taXRfc2hhIjoiYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsInZhbGlkYXRpb25faWQiOiJ2YWxpZGF0aW9uLTEiLCJwYXNzZWRfY2hlY2tzIjpbWyJjYXJnbyIsInRlc3QiLCItLWxvY2tlZCJdXX0=",
+    "checkpoint_signature_hex": "f4d885523d4aeb82bfec2c977d5b2980edeba66e1aa8a362b8dc1d747e066934",
+    "idempotency_key": "release-1",
+    "expected_main_head": "cccccccccccccccccccccccccccccccccccccccc",
+    "preview_id": "preview-1",
+    "artifact_digest": "registry.example/app@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "acceptance_payload_b64": "eyJ0ZW5hbnRfaWQiOiJ0ZW5hbnQtMSIsInByb2plY3RfaWQiOiJwcm9qZWN0LTEiLCJ0aHJlYWRfaWQiOiJ0aHJlYWQtMSIsImJyaWVmX2lkIjoiYnJpZWYtMSIsInJ1bl9pZCI6InJ1bi0xIiwiYnJhbmNoX3JlZiI6InJlZnMvaGVhZHMvaG9yZGUvcnVuLTEiLCJjb21taXRfc2hhIjoiYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsInZhbGlkYXRpb25faWQiOiJ2YWxpZGF0aW9uLTEiLCJwcmV2aWV3X2lkIjoicHJldmlldy0xIiwiYXJ0aWZhY3RfZGlnZXN0IjoicmVnaXN0cnkuZXhhbXBsZS9hcHBAc2hhMjU2OmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmIiLCJkZWNpc2lvbiI6ImFjY2VwdCIsImFjdG9yX2lkIjoicGVyc29uLTEiLCJhY2NlcHRlZF9hdCI6IjIwMjYtMDktMjRUMTk6MDI6MDBaIn0=",
+    "acceptance_signature_hex": "5e85c7d8791d0746139f444d13904aed021c066452da542e5edd578b967c1344"
+  },
+  "preview-record": {
+    "schema_version": 1,
+    "preview_id": "preview-1",
+    "tenant_id": "tenant-1",
+    "project_id": "project-1",
+    "thread_id": "thread-1",
+    "brief_id": "brief-1",
+    "run_id": "run-1",
+    "branch_ref": "refs/heads/horde/run-1",
+    "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "validation_id": "validation-1",
+    "artifact_digest": "registry.example/app@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "build_id": "build-1",
+    "url": "https://run-1.example.com",
+    "state": "ready",
+    "reason": null,
+    "updated_at": "2026-09-24T19:01:00Z"
+  },
+  "release-record": {
+    "schema_version": 1,
+    "idempotency_key": "release-1",
+    "tenant_id": "tenant-1",
+    "project_id": "project-1",
+    "thread_id": "thread-1",
+    "brief_id": "brief-1",
+    "run_id": "run-1",
+    "branch_ref": "refs/heads/horde/run-1",
+    "validation_id": "validation-1",
+    "preview_id": "preview-1",
+    "actor_id": "person-1",
+    "state": "succeeded",
+    "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "artifact_digest": "registry.example/app@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "reason": null,
+    "updated_at": "2026-09-24T19:03:00Z"
+  },
+  "acceptance-payload": {
+    "tenant_id": "tenant-1",
+    "project_id": "project-1",
+    "thread_id": "thread-1",
+    "brief_id": "brief-1",
+    "run_id": "run-1",
+    "branch_ref": "refs/heads/horde/run-1",
+    "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "validation_id": "validation-1",
+    "preview_id": "preview-1",
+    "artifact_digest": "registry.example/app@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "decision": "accept",
+    "actor_id": "person-1",
+    "accepted_at": "2026-09-24T19:02:00Z"
+  },
+  "run-main-head-request": {
+    "task": "run-1"
+  },
+  "run-main-head-response": {
+    "run_id": "run-1",
+    "project_id": "project-1",
+    "branch_ref": "refs/heads/main",
+    "commit_sha": "cccccccccccccccccccccccccccccccccccccccc",
+    "expected_main_head": "cccccccccccccccccccccccccccccccccccccccc"
+  },
+  "run-events-request": {
+    "task": "run-1",
+    "after": 0,
+    "limit": 100
+  },
+  "run-events-response": {
+    "events": [
+      {
+        "schema_version": 1,
+        "tenant_id": "tenant-1",
+        "project_id": "project-1",
+        "thread_id": "thread-1",
+        "brief_id": "brief-1",
+        "run_id": "run-1",
+        "event_id": "event-1",
+        "event_type": "run.checkpoint_verified",
+        "occurred_at": "2026-09-24T19:00:00Z",
+        "idempotency_key": "checkpoint-1",
+        "payload": {
+          "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "branch_ref": "refs/heads/horde/run-1",
+        "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    ],
+    "next_cursor": 1,
+    "has_more": false
+  },
+  "action-intent-request": {
+    "tenant_id": "tenant-1",
+    "project_id": "project-1",
+    "thread_id": "thread-1",
+    "brief_id": "brief-1",
+    "kind": "run",
+    "source_finding_id": "finding-1",
+    "policy_id": "routine-repair",
+    "objective": "Repair the failing service test.",
+    "repo": "/registered/repo"
+  },
+  "action-intent-response": {
+    "intent_id": "intent-1",
+    "run_id": "run-1",
+    "thread_id": "thread-1",
+    "brief_id": "brief-1",
+    "branch_ref": "refs/heads/horde/run-1",
+    "state": "submitted"
+  }
+}

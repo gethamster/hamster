@@ -82,7 +82,7 @@ fn valid_image(image: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
-fn validate_lock(lock: &Value, foundations_only: bool) -> Result<&Map<String, Value>> {
+pub(crate) fn validate_lock(lock: &Value, foundations_only: bool) -> Result<&Map<String, Value>> {
     if lock.get("schema_version") != Some(&json!(1)) {
         bail!("unsupported local image lock schema");
     }

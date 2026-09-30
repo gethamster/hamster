@@ -1,6 +1,11 @@
 //! Installation reconciliation exclusively through component-owned APIs.
+pub mod acceptance;
 pub mod bootstrap;
+pub mod build;
+pub mod cluster;
 pub mod git_setup;
+pub mod promotion;
+pub mod worker_publish;
 use anyhow::{Context, Result, bail};
 use reqwest::{StatusCode, blocking::Client as Http, redirect::Policy};
 use serde::{Deserialize, Serialize};
@@ -274,3 +279,7 @@ impl Client {
         }
     }
 }
+
+pub mod clickstack;
+
+pub mod storage_canary;

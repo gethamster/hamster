@@ -3,17 +3,71 @@ use anyhow::{Result, bail};
 use std::{env, fs, path::Path};
 use system_setup::{Client, Manifest};
 
+fn require_promotion_success(report: &serde_json::Value) -> Result<()> {
+    anyhow::ensure!(
+        report["state"] == "succeeded",
+        "promotion did not succeed; inspect its receipt before retrying"
+    );
+    Ok(())
+}
+
+fn require_admission(report: &serde_json::Value) -> Result<()> {
+    anyhow::ensure!(
+        report["admitted"] == true,
+        "artifact admission held; no resources deleted"
+    );
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args == ["--version"] {
+        println!("system {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     if args.is_empty() || args.iter().any(|s| s == "--help" || s == "-h") {
-        println!(
-            "system local <render|up|foundations|status|down> <foundry|local> <state-dir> [minimum-free-gib]\nsystem setup git <foundry|local> <state-dir>\nsystem setup <plan|apply|status> <manifest.json>\nsystem setup <local-plan|local-apply|local-status> <foundry|local> <state-dir> [execution|workspaces|storage|account-pool|all]\n\nSetup uses versioned Delivery APIs and a token file. Plan prints only operation IDs and kinds. Apply stops on uncertain operations; use status to reconcile."
-        );
+        print!("{}", include_str!("help.txt"));
         return Ok(());
     }
     if args.first().map(String::as_str) == Some("local") {
         if !(4..=5).contains(&args.len()) {
             bail!("local operation requires scope and state directory; use --help");
+        }
+        if args[1] == "init" {
+            if args.len() != 4 {
+                bail!("init requires scope and state directory");
+            }
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&system_setup::bootstrap::init::initialize(
+                    &args[2],
+                    Path::new(&args[3])
+                )?)?
+            );
+            return Ok(());
+        }
+        if args[1] == "artifact-admission" {
+            if args.len() != 4 {
+                bail!("artifact admission requires scope and state directory");
+            }
+            let report =
+                system_setup::promotion::artifact_admission(&args[2], Path::new(&args[3]))?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            require_admission(&report)?;
+            return Ok(());
+        }
+        if args[1] == "probe-sandbox" {
+            if args.len() != 4 {
+                bail!("sandbox probe requires scope and state directory");
+            }
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&system_setup::bootstrap::probe::probe(
+                    &args[2],
+                    Path::new(&args[3])
+                )?)?
+            );
+            return Ok(());
         }
         let minimum = args
             .get(4)
@@ -28,6 +82,94 @@ fn run() -> Result<()> {
             minimum,
         )?;
         println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("build") {
+        if args.len() == 3 && args[1] == "cloud" {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&system_setup::build::cloud::run(Path::new(
+                    &args[2]
+                ))?)?
+            );
+            return Ok(());
+        }
+        if args.len() != 2 {
+            bail!("build requires a request JSON path; use --help");
+        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&system_setup::build::run(Path::new(&args[1]))?)?
+        );
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("promote") {
+        if args.len() != 2 {
+            bail!("promote requires a request JSON path; use --help");
+        }
+        let report = system_setup::promotion::run(Path::new(&args[1]))?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        require_promotion_success(&report)?;
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("cluster") {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&system_setup::cluster::run(&args[1..])?)?
+        );
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("acceptance") {
+        let report = match args.get(1).map(String::as_str) {
+            Some("browser") if args.len() == 4 => {
+                system_setup::acceptance::browser::run(&args[2], Path::new(&args[3]))?
+            }
+            Some("git") if args.len() == 6 => system_setup::acceptance::git::run(
+                &args[2],
+                Path::new(&args[3]),
+                Path::new(&args[4]),
+                Path::new(&args[5]),
+            )?,
+            Some("examples") if args.len() == 3 => {
+                system_setup::acceptance::examples::run(Path::new(&args[2]))?
+            }
+            _ => system_setup::acceptance::run(&args[1..])?,
+        };
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        if report.get("verified") == Some(&serde_json::Value::Bool(false)) {
+            bail!("acceptance checks failed");
+        }
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("clickstack-canary") {
+        if !(3..=4).contains(&args.len()) || (args.len() == 4 && args[3] != "--bootstrap") {
+            bail!(
+                "clickstack-canary requires origin, private config path, and optional --bootstrap"
+            );
+        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&system_setup::clickstack::run(
+                &args[1],
+                Path::new(&args[2]),
+                args.len() == 4
+            )?)?
+        );
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("storage-canary") {
+        if args.len() != 3 {
+            bail!(
+                "storage-canary requires workspace and output path; allocates 30 GiB in disposable storage"
+            );
+        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&system_setup::storage_canary::run(
+                Path::new(&args[1]),
+                Path::new(&args[2])
+            )?)?
+        );
         return Ok(());
     }
     if args.first().map(String::as_str) == Some("setup")
@@ -84,5 +226,24 @@ fn main() {
     if let Err(error) = run() {
         eprintln!("system: {error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn denied_admission_cannot_exit_successfully() {
+        assert!(super::require_admission(&serde_json::json!({"admitted":false})).is_err());
+        assert!(super::require_admission(&serde_json::json!({})).is_err());
+        assert!(super::require_admission(&serde_json::json!({"admitted":true})).is_ok());
+    }
+    #[test]
+    fn promotion_failure_cannot_exit_successfully() {
+        for state in ["pending", "retryable_failure", "failed", "unknown"] {
+            assert!(super::require_promotion_success(&serde_json::json!({"state":state})).is_err());
+        }
+        assert!(
+            super::require_promotion_success(&serde_json::json!({"state":"succeeded"})).is_ok()
+        );
     }
 }

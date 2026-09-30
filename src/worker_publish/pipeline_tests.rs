@@ -1,0 +1,336 @@
+use super::*;
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
+    thread,
+};
+
+struct Mock {
+    root: tempfile::TempDir,
+    request: Request,
+    images: RefCell<VecDeque<Option<Value>>>,
+    calls: RefCell<Vec<Vec<String>>>,
+    endpoint: String,
+    fault: &'static str,
+}
+impl Backend for Mock {
+    fn execute(
+        &self,
+        program: &str,
+        values: &[String],
+        _: Option<&Path>,
+        _: bool,
+    ) -> Result<String> {
+        let mut call = vec![program.into()];
+        call.extend_from_slice(values);
+        self.calls.borrow_mut().push(call);
+        if program == "git" {
+            return Ok(if values[1] == "HEAD" {
+                if self.fault == "head" {
+                    "wrong".into()
+                } else {
+                    self.request.built_commit.clone()
+                }
+            } else if self.fault == "tree" {
+                "wrong".into()
+            } else {
+                self.request.tree_sha.clone()
+            });
+        }
+        match values[0].as_str() {
+            "image" => self
+                .images
+                .borrow_mut()
+                .pop_front()
+                .expect("unexpected image inspect")
+                .map(|image| json!([image]).to_string())
+                .ok_or_else(|| anyhow!("missing image")),
+            "buildx" if self.fault == "build" => Err(anyhow!("failed build")),
+            "push" if self.fault == "push" => Err(anyhow!("failed push")),
+            "pull" if self.fault == "pull" => Err(anyhow!("failed pull")),
+            _ => Ok(String::new()),
+        }
+    }
+    fn archive(&self, _: &Path, _: &str, destination: &Path) -> Result<(String, u64)> {
+        if self.fault != "recipe" {
+            std::fs::write(destination.join(&self.request.dockerfile), "FROM scratch\n")?;
+        }
+        Ok((self.request.tree_sha.clone(), 0))
+    }
+    fn lock_path(&self) -> PathBuf {
+        self.root.path().join("publish.lock")
+    }
+    fn available(&self, _: &Path) -> Result<u64> {
+        Ok(if self.fault == "disk" { 0 } else { 8u64 << 30 })
+    }
+    fn origin(&self) -> String {
+        self.endpoint.clone()
+    }
+    fn docker_host(&self) -> Option<String> {
+        Some(
+            if self.fault == "daemon" {
+                "wrong"
+            } else {
+                "tcp://sandbox-docker:2375"
+            }
+            .into(),
+        )
+    }
+    fn now(&self) -> Result<f64> {
+        Ok(100.0)
+    }
+}
+fn registry(responses: Vec<(u16, Option<String>)>) -> (String, thread::JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let handle = thread::spawn(move || {
+        let mut requests = vec![];
+        for (status, digest) in responses {
+            let started = Instant::now();
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            started.elapsed() < Duration::from_secs(5),
+                            "expected registry request never arrived"
+                        );
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                request.push_str(&line);
+            }
+            requests.push(request);
+            let header = digest
+                .map(|digest| format!("Docker-Content-Digest: {digest}\r\n"))
+                .unwrap_or_default();
+            write!(stream,"HTTP/1.1 {status} Response\r\n{header}Content-Length: 0\r\nLocation: /must-not-follow\r\nConnection: close\r\n\r\n").unwrap();
+        }
+        requests
+    });
+    (origin, handle)
+}
+fn image(request: &Request, published: bool) -> Value {
+    let (_, recipe) = request.identity().unwrap();
+    let mut image = json!({"Architecture":"arm64","Os":"linux","Config":{"Labels":{"org.opencontainers.image.revision":request.built_commit,"sh.horde.tree":request.tree_sha,"sh.horde.recipe":recipe}},"RepoDigests":[]});
+    if let Some(component) = &request.component {
+        image["Config"]["Labels"]["sh.horde.component"] = json!(component);
+    }
+    if published {
+        image["RepoDigests"] = json!([format!(
+            "registry:5000/{}/{}@sha256:{}",
+            request.scope,
+            request.project_slug,
+            "f".repeat(64)
+        )]);
+    }
+    image
+}
+fn fixture(
+    request: Request,
+    images: Vec<Option<Value>>,
+    responses: Vec<(u16, Option<String>)>,
+) -> (Mock, thread::JoinHandle<Vec<String>>) {
+    let (endpoint, server) = registry(responses);
+    (
+        Mock {
+            root: tempfile::tempdir().unwrap(),
+            request,
+            images: RefCell::new(images.into()),
+            calls: RefCell::new(vec![]),
+            endpoint,
+            fault: "",
+        },
+        server,
+    )
+}
+fn admitted() -> Request {
+    Request {
+        registry_admission: Some(json!({"scope":"local","admitted":true,"checked_at":100})),
+        ..super::tests::request()
+    }
+}
+fn digest() -> Option<String> {
+    Some(format!("sha256:{}", "f".repeat(64)))
+}
+#[test]
+fn fresh_publication_builds_checks_pushes_and_verifies_registry_receipt() {
+    let mut request = admitted();
+    request.scope = "foundry".into();
+    request.project_slug = "system".into();
+    request.component = Some("signals".into());
+    request.project_id = uuid::Uuid::new_v5(
+        &uuid::Uuid::NAMESPACE_URL,
+        b"https://horde.sh/installations/foundry/projects/system",
+    )
+    .to_string();
+    request.registry_admission.as_mut().unwrap()["scope"] = json!("foundry");
+    let (mock, server) = fixture(
+        request.clone(),
+        vec![
+            None,
+            Some(image(&request, false)),
+            Some(image(&request, true)),
+        ],
+        vec![(404, None), (200, digest())],
+    );
+    let receipt = run_with(serde_json::to_value(request.clone()).unwrap(), &mock).unwrap();
+    assert_eq!(receipt["reused"], false);
+    assert_eq!(receipt["publication_reused"], false);
+    assert_eq!(receipt["component"], "signals");
+    let calls = mock.calls.borrow();
+    let build = calls.iter().find(|a| a[1] == "buildx").unwrap();
+    assert!(build.contains(&"sh.horde.component=signals".into()));
+    assert!(build.contains(&format!("BUILDER_IMAGE={}", request.builder_image)));
+    assert!(calls.iter().any(|a| a[1] == "push"));
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .iter()
+            .all(|request| request.starts_with("HEAD /v2/foundry/system/manifests/"))
+    );
+}
+#[test]
+fn lost_push_response_reuses_verified_artifact_without_admission_or_rebuild() {
+    let request = super::tests::request();
+    let (mock, server) = fixture(
+        request.clone(),
+        vec![
+            Some(image(&request, false)),
+            Some(image(&request, true)),
+            Some(image(&request, true)),
+            Some(image(&request, true)),
+        ],
+        vec![(200, digest()), (200, digest())],
+    );
+    let receipt = run_with(serde_json::to_value(request).unwrap(), &mock).unwrap();
+    assert_eq!(receipt["publication_reused"], true);
+    let calls = mock.calls.borrow();
+    assert!(calls.iter().any(|a| a[1] == "pull"));
+    assert!(
+        !calls
+            .iter()
+            .any(|a| ["buildx", "push"].contains(&a[1].as_str()))
+    );
+    server.join().unwrap();
+}
+#[test]
+fn probe_rejects_wrong_provenance_even_with_matching_remote_digest() {
+    for bad in [false, true] {
+        let mut request = super::tests::request();
+        request.mode = Some("probe".into());
+        let mut metadata = image(&request, true);
+        if bad {
+            metadata["Config"]["Labels"]["sh.horde.tree"] = json!("wrong");
+        }
+        let (mock, server) = fixture(request.clone(), vec![Some(metadata)], vec![(200, digest())]);
+        let result = run_with(serde_json::to_value(request).unwrap(), &mock);
+        if bad {
+            assert!(result.is_err())
+        } else {
+            assert_eq!(result.unwrap(), json!({"reused":true}))
+        }
+        server.join().unwrap();
+    }
+}
+#[test]
+fn early_admission_and_source_failures_never_build_or_push() {
+    for fault in ["daemon", "head", "tree", "disk", "recipe"] {
+        let request = admitted();
+        let (mut mock, server) = fixture(request.clone(), vec![], vec![]);
+        mock.fault = fault;
+        assert!(
+            run_with(serde_json::to_value(request).unwrap(), &mock).is_err(),
+            "{fault}"
+        );
+        assert!(!mock.calls.borrow().iter().any(|a| a[0] == "docker"));
+        server.join().unwrap();
+    }
+}
+#[test]
+fn failed_build_push_and_final_digest_cannot_produce_receipts() {
+    for fault in [
+        "build",
+        "push",
+        "digest",
+        "labels",
+        "ambiguous",
+        "admission",
+    ] {
+        let mut request = admitted();
+        if fault == "admission" {
+            request.registry_admission = None;
+        }
+        let mut metadata = image(&request, false);
+        if fault == "labels" {
+            metadata["Architecture"] = json!("amd64");
+        }
+        let mut final_image = image(&request, true);
+        if fault == "ambiguous" {
+            final_image["RepoDigests"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(format!(
+                    "registry:5000/local/hello@sha256:{}",
+                    "e".repeat(64)
+                )));
+        }
+        let mut images = vec![None];
+        if !["build", "admission"].contains(&fault) {
+            images.push(Some(metadata));
+        }
+        if ["digest", "ambiguous"].contains(&fault) {
+            images.push(Some(final_image));
+        }
+        let mut responses = vec![(404, None)];
+        if ["digest", "ambiguous"].contains(&fault) {
+            responses.push((
+                200,
+                if fault == "digest" {
+                    Some(format!("sha256:{}", "e".repeat(64)))
+                } else {
+                    digest()
+                },
+            ));
+        }
+        let (mut mock, server) = fixture(request.clone(), images, responses);
+        mock.fault = fault;
+        assert!(
+            run_with(serde_json::to_value(request).unwrap(), &mock).is_err(),
+            "{fault}"
+        );
+        server.join().unwrap();
+    }
+}
+#[test]
+fn registry_redirect_failure_and_bad_digest_are_rejected() {
+    for (status, digest) in [
+        (302, None),
+        (500, None),
+        (200, None),
+        (200, Some("bad".into())),
+    ] {
+        let request = super::tests::request();
+        let (mock, server) = fixture(request, vec![], vec![(status, digest)]);
+        assert!(registry_digest(&mock, "registry:5000/local/hello:tag").is_err());
+        server.join().unwrap();
+    }
+}

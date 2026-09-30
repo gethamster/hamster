@@ -1,0 +1,288 @@
+use super::*;
+use std::os::unix::fs::{PermissionsExt, symlink};
+
+#[test]
+fn new_installation_has_stable_identities_and_private_credentials() {
+    for scope in ["foundry", "local"] {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("state");
+        initialize(scope, &state).unwrap();
+        let original = fs::read(state.join("credentials.json")).unwrap();
+        let credentials: Value = serde_json::from_slice(&original).unwrap();
+        assert_eq!(credentials["scope"], scope);
+        assert_eq!(credentials["git"], credentials["git_operator"]);
+        assert_eq!(
+            fs::metadata(state.join("credentials.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(state.join("config"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        let release_before = fs::read(state.join("config/release.json")).unwrap();
+        let env_before = fs::read(state.join("config/release.env")).unwrap();
+        initialize(scope, &state).unwrap();
+        assert_eq!(
+            release_before,
+            fs::read(state.join("config/release.json")).unwrap()
+        );
+        assert_eq!(
+            env_before,
+            fs::read(state.join("config/release.env")).unwrap()
+        );
+        assert_eq!(original, fs::read(state.join("credentials.json")).unwrap());
+        let projects: Value =
+            serde_json::from_slice(&fs::read(state.join("project-map.json")).unwrap()).unwrap();
+        assert_eq!(
+            projects.as_object().unwrap().len(),
+            if scope == "local" { 3 } else { 1 }
+        );
+        let release = fs::read_to_string(state.join("config/release.json")).unwrap();
+        assert!(!release.contains("@{"));
+    }
+}
+
+#[test]
+fn existing_operator_settings_and_secrets_are_not_reset() {
+    let state = tempfile::tempdir().unwrap();
+    initialize("foundry", state.path()).unwrap();
+    let file = state.path().join("config/deliver.env");
+    fs::write(&file, "HORDE_CONCURRENCY='2'\nCUSTOM='preserved'\n").unwrap();
+    let storage = state.path().join("config/storage-policy.json");
+    fs::write(&storage, "{\"custom\":true}").unwrap();
+    initialize("foundry", state.path()).unwrap();
+    assert_eq!(
+        fs::read_to_string(file).unwrap(),
+        "HORDE_CONCURRENCY='2'\nCUSTOM='preserved'\n"
+    );
+    assert_eq!(fs::read_to_string(storage).unwrap(), "{\"custom\":true}");
+}
+
+#[test]
+fn incomplete_or_wrong_scope_installation_is_not_reinitialized() {
+    let state = tempfile::tempdir().unwrap();
+    initialize("local", state.path()).unwrap();
+    assert!(initialize("foundry", state.path()).is_err());
+    let original = fs::read(state.path().join("credentials.json")).unwrap();
+    fs::remove_file(state.path().join("config/release.env")).unwrap();
+    assert!(initialize("local", state.path()).is_err());
+    assert_eq!(
+        original,
+        fs::read(state.path().join("credentials.json")).unwrap()
+    );
+}
+
+#[test]
+fn symlinked_configuration_is_rejected_without_touching_target() {
+    let parent = tempfile::tempdir().unwrap();
+    let target = parent.path().join("target");
+    fs::create_dir(&target).unwrap();
+    let state = parent.path().join("state");
+    fs::create_dir(&state).unwrap();
+    symlink(&target, state.join("config")).unwrap();
+    assert!(initialize("local", &state).is_err());
+    assert_eq!(fs::read_dir(target).unwrap().count(), 0);
+}
+#[test]
+fn bootstrap_contracts_keep_uuids_and_source_slugs_separate() {
+    let state = tempfile::tempdir().unwrap();
+    initialize("local", state.path()).unwrap();
+    let map = read_json(&state.path().join("project-map.json")).unwrap();
+    let runs = read_text(&state.path().join("config/discover-runs.env")).unwrap();
+    let grants: Value =
+        serde_json::from_str(&env_value(&runs, "ADAM_RUNS_GRANTS_JSON").unwrap()).unwrap();
+    let repos: Value =
+        serde_json::from_str(&env_value(&runs, "ADAM_RUNS_PROJECT_REPOSITORIES_JSON").unwrap())
+            .unwrap();
+    for (slug, id) in map.as_object().unwrap() {
+        let expected = uuid::Uuid::new_v5(
+            &uuid::Uuid::NAMESPACE_URL,
+            format!("https://horde.sh/installations/local/projects/{slug}").as_bytes(),
+        );
+        assert_eq!(id, &json!(expected.to_string()));
+        assert!(
+            grants
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["project_id"] == *id
+                    && g["roles"] == json!(["operator", "approver", "release"]))
+        );
+        assert!(
+            repos
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["project_id"] == *id && r["repo"] == format!("/workspace/{slug}"))
+        );
+    }
+    let credentials = read_json(&state.path().join("credentials.json")).unwrap();
+    let mut tokens =
+        std::collections::HashSet::from([credentials["git_operator"].as_str().unwrap()]);
+    for group in ["git_release", "git_upstream", "git_proxy"] {
+        for value in credentials[group].as_object().unwrap().values() {
+            assert!(tokens.insert(value.as_str().unwrap()));
+        }
+    }
+    let walgit = read_text(&state.path().join("config/walgit.toml")).unwrap();
+    assert_eq!(walgit.matches("admin = true").count(), 1);
+    assert!(walgit.contains("auto_create_on_push = false"));
+}
+
+#[test]
+fn browser_origins_and_foundry_preview_secrets_remain_separate() {
+    for (scope, port) in [("local", 17400), ("foundry", 17300)] {
+        let state = tempfile::tempdir().unwrap();
+        initialize(scope, state.path()).unwrap();
+        for name in ["discover.env", "discover-runs.env"] {
+            let env = read_text(&state.path().join("config").join(name)).unwrap();
+            assert_eq!(
+                env_value(&env, "ADAM_BROWSER_PUBLIC_ORIGIN").unwrap(),
+                format!("http://{scope}.localhost:{port}")
+            );
+            assert!(!env.contains("ANTHROPIC_API_KEY"));
+        }
+        let release = read_json(&state.path().join("config/release.json")).unwrap();
+        assert!(
+            release["projects"][0]["docker_compose"]["preview_url"]
+                .as_str()
+                .unwrap()
+                .starts_with("http://127.0.0.1:")
+        );
+        if scope == "foundry" {
+            let credentials = read_json(&state.path().join("credentials.json")).unwrap();
+            assert!(
+                !release
+                    .to_string()
+                    .contains(credentials["signals_preview"].as_str().unwrap())
+            );
+            assert_eq!(
+                release["projects"][0]["docker_compose"]["runtime_env"]["DATABASE_PATH"],
+                "SIGNALS_PREVIEW_DATABASE_PATH"
+            );
+            assert_eq!(
+                release["projects"][0]["required_checks"],
+                json!([["docker", "build", "--target", "checks", "."]])
+            );
+        }
+    }
+}
+
+#[test]
+fn grants_upgrade_and_cache_defaults_preserve_operator_state() {
+    let state = tempfile::tempdir().unwrap();
+    initialize("foundry", state.path()).unwrap();
+    let credentials = fs::read(state.path().join("credentials.json")).unwrap();
+    for name in ["discover.env", "discover-runs.env"] {
+        let path = state.path().join("config").join(name);
+        let original = read_text(&path).unwrap();
+        let mut grants: Value =
+            serde_json::from_str(&env_value(&original, "ADAM_RUNS_GRANTS_JSON").unwrap()).unwrap();
+        grants[0]["roles"] = json!(["operator", "custom"]);
+        let updated = merge_env(
+            &original,
+            &BTreeMap::from([("ADAM_RUNS_GRANTS_JSON".into(), grants.to_string())]),
+            &[],
+        )
+        .unwrap();
+        fs::write(path, updated).unwrap();
+    }
+    let provider = state.path().join("config/discover-provider.env");
+    fs::write(&provider, "ANTHROPIC_API_KEY=operator-value\n").unwrap();
+    let builder = read_json(&state.path().join("config/builder-daemon.json")).unwrap();
+    assert_eq!(builder["builder"]["gc"]["defaultKeepStorage"], "16GB");
+    initialize("foundry", state.path()).unwrap();
+    assert_eq!(
+        credentials,
+        fs::read(state.path().join("credentials.json")).unwrap()
+    );
+    assert_eq!(
+        read_text(&provider).unwrap(),
+        "ANTHROPIC_API_KEY=operator-value\n"
+    );
+    let grants: Value = serde_json::from_str(
+        &env_value(
+            &read_text(&state.path().join("config/discover.env")).unwrap(),
+            "ADAM_RUNS_GRANTS_JSON",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        grants[0]["roles"],
+        json!(["operator", "approver", "release", "custom"])
+    );
+    let storage = read_json(&state.path().join("config/storage-policy.json")).unwrap();
+    assert_eq!(storage["min_free_bytes"], 4u64 * 1024 * 1024 * 1024);
+    assert_eq!(storage["resume_free_bytes"], 8u64 * 1024 * 1024 * 1024);
+}
+
+#[test]
+fn checkout_is_rejected_before_creating_files() {
+    assert!(
+        initialize(
+            "local",
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-test")
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn removed_build_checkout_does_not_block_installed_binary() {
+    let directory = tempfile::tempdir().unwrap();
+    let missing = directory.path().join("deleted-build-checkout");
+    check_outside_checkout(&directory.path().join("state"), &missing).unwrap();
+}
+
+#[test]
+fn nonexistent_parent_traversal_cannot_bypass_checkout_boundary() {
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = checkout
+        .parent()
+        .unwrap()
+        .join("missing-init-parent")
+        .join("..")
+        .join(checkout.file_name().unwrap())
+        .join(".local-test");
+    assert!(initialize("local", &path).is_err());
+    assert!(!checkout.join(".local-test").exists());
+}
+#[test]
+fn existing_separately_rotated_operator_token_is_preserved() {
+    let state = tempfile::tempdir().unwrap();
+    initialize("local", state.path()).unwrap();
+    let path = state.path().join("credentials.json");
+    let mut credentials = read_json(&path).unwrap();
+    credentials["git_operator"] = json!("separately-rotated-operator");
+    write_json(&path, &credentials, 0o600).unwrap();
+    initialize("local", state.path()).unwrap();
+    let store = read_text(&state.path().join("config/store.env")).unwrap();
+    assert_eq!(
+        env_value(&store, "WALGIT_TOKEN_OPERATOR").unwrap(),
+        "separately-rotated-operator"
+    );
+    assert_eq!(read_json(&path).unwrap(), credentials);
+}
+
+#[test]
+fn semantic_json_environment_equality_preserves_existing_bytes() {
+    let state = tempfile::tempdir().unwrap();
+    initialize("local", state.path()).unwrap();
+    let path = state.path().join("config/discover-runs.env");
+    let original = read_text(&path).unwrap();
+    let grants = env_value(&original, "ADAM_RUNS_GRANTS_JSON").unwrap();
+    let spaced = grants.replace(':', ": ").replace(',', ", ");
+    let edited = original.replace(&grants, &spaced);
+    fs::write(&path, &edited).unwrap();
+    initialize("local", state.path()).unwrap();
+    assert_eq!(read_text(&path).unwrap(), edited);
+}

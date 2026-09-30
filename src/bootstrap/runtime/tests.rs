@@ -361,3 +361,61 @@ fn status_reports_endpoint_failures_without_claiming_end_to_end_success() {
     assert_eq!(all["all_endpoints_healthy"], true);
     assert_eq!(all["end_to_end_verified"], false);
 }
+
+#[test]
+fn component_promotion_only_replaces_pinned_service_under_existing_lease() {
+    let state = fixture();
+    let image = format!("example.com/signals@sha256:{}", "a".repeat(64));
+    let mut replies = admitted();
+    replies.push(Ok(String::new()));
+    let mock = Mock::new(replies);
+    with_state_lease("local", state.path(), |directory| {
+        deploy_component_with(directory, "signals", &image, &mock)
+    })
+    .unwrap();
+    let calls = mock.calls();
+    assert_eq!(
+        &calls.last().unwrap()[5..],
+        &[
+            "up",
+            "-d",
+            "--no-deps",
+            "--no-build",
+            "--pull",
+            "never",
+            "signals"
+        ]
+    );
+    assert!(!calls.iter().flatten().any(|argument| argument == "build"));
+    let manifest = read_json(&state.path().join("compose.json")).unwrap();
+    assert_eq!(manifest["services"]["signals"]["image"], image);
+}
+
+#[test]
+fn process_stdin_retains_output_bound_and_input() {
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(b"test input").unwrap();
+    use std::io::{Seek, SeekFrom};
+    file.seek(SeekFrom::Start(0)).unwrap();
+    assert_eq!(
+        process_stdin(
+            "/bin/cat",
+            &[],
+            Duration::from_secs(2),
+            Stdio::from(file),
+            64
+        )
+        .unwrap(),
+        "test input"
+    );
+    assert!(
+        process_stdin(
+            "/bin/echo",
+            &["too long".into()],
+            Duration::from_secs(2),
+            Stdio::null(),
+            2
+        )
+        .is_err()
+    );
+}

@@ -59,22 +59,22 @@ old settings as current: inspect the current configuration and use a new
 operation key to express the new intent. CLI reports contain operation IDs,
 kinds, and states, without settings or credentials.
 
-## Migration status
+## Native CLI and bootstrap
 
-Delivery execution profiles, workspace placement, account pools, and storage
-settings use this boundary. The old Python entry points delegate to the Rust
-CLI. The Python execution-profile implementation and startup injection have
-been removed; Delivery restores its own persisted profiles on startup.
+`system` is the Rust installation CLI. It initializes private declarative
+configuration, renders Compose, manages local lifecycle operations, publishes
+explicitly requested artifacts, promotes verified release receipts, and runs
+acceptance checks. Cluster maintenance and contract validation are native too.
+The `system-worker` helper is packaged by System as an overlay on the pinned
+Delivery image; Horde does not depend on this repository.
 
-The native CLI now renders Compose and manages local startup, status, and shutdown.
-It embeds the template and runs the Delivery image directly, without mounting
-checkout scripts. WALGIT repository registration and policy verification use its
-HTTP API through `system setup git`. Local lifecycle and Git compatibility commands
-delegate to Rust; promotion retains its existing lease-held implementation.
+Delivery execution profiles, workspaces, storage settings, and account pools
+use its setup API. WALGIT repositories and policies use its operator API.
+Delivery restores persisted profiles itself when it starts.
 
-Private configuration initialization, image publication, promotion internals, and
-setup for Discovery, Releases, and Signals still have Python implementations.
-They need further migration to declarative bootstrap and component-owned APIs.
-Kubernetes deployment and acceptance probes are
-also unchanged. This change does not establish production readiness or prove
-an agent's full build, preview, and release cycle.
+Bootstrap still supplies listener settings, initial credentials, and the startup
+configuration required by Discover, Release, and Signals. These services do not
+yet expose general administration APIs for replacing that startup configuration.
+System does not open their databases or represent generated configuration as an
+API operation. Production readiness and the complete agent-to-release cycle
+remain separate acceptance gates.

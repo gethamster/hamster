@@ -40,7 +40,7 @@ or caches.
 
 Use the system's explicit Local acceptance `publish` stage for project builds.
 It archives the committed Run checkpoint inside Deliver and publishes through
-Local's sandbox Docker daemon. The general `scripts/local_build.py` publisher
+Local's sandbox Docker daemon. The general `system build request.json` publisher
 is reserved for the external bootstrap stage. Neither is a deployment hook.
 
 ## Native verification
@@ -55,7 +55,7 @@ CARGO_TARGET_DIR=/tmp/local-examples cargo build --locked --manifest-path hello/
 Repeat for Calculator and Notes, then run:
 
 ```sh
-python3 test_http.py --bin-dir /tmp/local-examples/debug
+system acceptance examples /tmp/local-examples/debug
 ```
 
 The HTTP checks start local processes, verify all three endpoints and identity,
@@ -64,7 +64,7 @@ provider or Docker build runs during these checks.
 
 ## Run the staged Local acceptance
 
-The system driver `scripts/local_acceptance.py` uses credentials from the private
+The system driver `system acceptance local` uses credentials from the private
 Local state directory without printing them. Give it one stable `--key` and
 `--project hello`, `calculator`, or `notes`. Its operations are explicit:
 

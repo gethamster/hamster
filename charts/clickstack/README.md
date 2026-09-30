@@ -156,7 +156,7 @@ A green rollout or these local chart tests prove none of those live properties.
 helm lint charts/clickstack
 helm template clickstack charts/clickstack --namespace hamster-observability \
   -f charts/clickstack/values.example.yaml
-uv run --with pyyaml python -m unittest discover -s tests -p test_clickstack.py -v
+cargo test --locked --test clickstack_chart
 ```
 
 For installation, use the example with pre-provisioned scoped Secret names,
@@ -166,7 +166,7 @@ readiness claim.
 
 ## Operator CLI
 
-Use `scripts/clickstack_mcp_canary.py` through an existing loopback API
+Use `system clickstack-canary` through an existing loopback API
 port-forward. Supply a mode-0600 JSON file with `email`, `password`,
 `observation_id`, `other_tenant_marker` (another tenant's observation ID),
 `source_name`, `start_time`, and `end_time`. Use timezone-aware fixed timestamps.
@@ -174,8 +174,7 @@ Never include credentials in command arguments. The file must be regular and
 must not be a symlink. Its content and response sizes are bounded.
 
 ```sh
-python3 scripts/clickstack_mcp_canary.py \
-  --api-origin http://127.0.0.1:18000 --config /private/operator.json --bootstrap
+system clickstack-canary http://127.0.0.1:18000 /private/operator.json --bootstrap
 ```
 
 `--bootstrap` permits initial registration and key rotation. Without it, an

@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "components": {
+    "adam": {
+      "image": "registry.example.test/adam@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "source_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "adam-runs": {
+      "image": "registry.example.test/adam-runs@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "source_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "horde": {
+      "image": "registry.example.test/horde@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "source_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "releases": {
+      "image": "registry.example.test/releases@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "source_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "signals": {
+      "image": "registry.example.test/signals@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "source_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  },
+  "ax": {
+    "revision": "d8ed0fe38bceb7842d3c47817d53d16ccdfcb601",
+    "substrate_revision": "672533541dbfcd29084e4de2475267088bda3651",
+    "controller_patch_sha256": "e4a120d80c9a9927e37d147528ec4cf95bbc9ae2c34cf1a3b0eda88903aad844",
+    "runner_image": "registry.example.test/runner_image@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "controller_image": "registry.example.test/controller_image@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "server_image": "registry.example.test/server_image@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "worker_image": "registry.example.test/worker_image@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  },
+  "dependencies": {
+    "walgit": {
+      "image": "registry.example.test/walgit@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "source_revision": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    "clickhouse": {
+      "image": "registry.example.test/clickhouse@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "source_revision": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    }
+  },
+  "bridge": {
+    "image": "registry.example.test/bridge@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "source_revision": "ffffffffffffffffffffffffffffffffffffffff",
+    "horde_image": "registry.example.test/horde@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}
