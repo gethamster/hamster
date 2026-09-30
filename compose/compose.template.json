@@ -90,7 +90,8 @@
       "restart": "unless-stopped",
       "networks": [
         "control",
-        "execution"
+        "execution",
+        "admission"
       ],
       "labels": {
         "sh.horde.installation": "$SCOPE"
@@ -125,6 +126,12 @@
           "type": "volume",
           "source": "build-socket",
           "target": "/var/run"
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/registry-admission-token",
+          "target": "/run/system/admission-token",
+          "read_only": true
         }
       ],
       "command": [
@@ -498,7 +505,7 @@
         "DOCKER_TLS_CERTDIR": ""
       },
       "command": [
-        "grep -q '^sandbox:' /etc/group || addgroup -g 10001 sandbox; exec dockerd --group=sandbox --host=unix:///var/run/docker.sock --host=tcp://0.0.0.0:2375 --insecure-registry=registry:5000"
+        "grep -q '^sandbox:' /etc/group || addgroup -g 10001 sandbox; exec dockerd-entrypoint.sh dockerd --group=sandbox --host=unix:///var/run/docker.sock --host=tcp://0.0.0.0:2375 --insecure-registry=registry:5000"
       ],
       "healthcheck": {
         "test": [
@@ -546,7 +553,7 @@
         "DOCKER_TLS_CERTDIR": ""
       },
       "command": [
-        "grep -q '^sandbox:' /etc/group || addgroup -g 10001 sandbox; exec dockerd --group=sandbox --host=unix:///var/run/docker.sock --host=tcp://0.0.0.0:2375 --insecure-registry=registry:5000"
+        "grep -q '^sandbox:' /etc/group || addgroup -g 10001 sandbox; exec dockerd-entrypoint.sh dockerd --group=sandbox --host=unix:///var/run/docker.sock --host=tcp://0.0.0.0:2375 --insecure-registry=registry:5000"
       ],
       "healthcheck": {
         "test": [
@@ -669,6 +676,11 @@
           "type": "volume",
           "source": "walgit-cache",
           "target": "/bootstrap/walgit-cache"
+        },
+        {
+          "type": "volume",
+          "source": "admission-data",
+          "target": "/bootstrap/admission-data"
         }
       ],
       "entrypoint": [
@@ -676,7 +688,7 @@
         "-ec"
       ],
       "command": [
-        "chown 10001:10001 /bootstrap/discover-data; chown 10001:10001 /bootstrap/runs-data; chown 10001:10001 /bootstrap/deliver-data; chown 10001:10001 /bootstrap/workspaces; chown 10001:10001 /bootstrap/cargo-cache; chown 10001:10001 /bootstrap/target-cache; chown 10001:10001 /bootstrap/release-data; chown 65532:65532 /bootstrap/signals-data; chown 10001:10001 /bootstrap/walgit-cache"
+        "chown 10001:10001 /bootstrap/discover-data; chown 10001:10001 /bootstrap/runs-data; chown 10001:10001 /bootstrap/deliver-data; chown 10001:10001 /bootstrap/workspaces; chown 10001:10001 /bootstrap/cargo-cache; chown 10001:10001 /bootstrap/target-cache; chown 10001:10001 /bootstrap/release-data; chown 65532:65532 /bootstrap/signals-data; chown 10001:10001 /bootstrap/walgit-cache; chown 10001:10001 /bootstrap/admission-data"
       ],
       "labels": {
         "sh.horde.installation": "$SCOPE"
@@ -747,33 +759,121 @@
           "condition": "service_completed_successfully"
         }
       }
+    },
+    "registry-admission": {
+      "image": "$IMAGE:deliver",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "user": "10001:10001",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp:size=16m,mode=1777"
+      ],
+      "networks": [
+        "admission"
+      ],
+      "entrypoint": [
+        "/usr/local/bin/system-admission"
+      ],
+      "command": [
+        "serve",
+        "--config",
+        "/run/system/admission.json"
+      ],
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "registry-data",
+          "target": "/registry",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "admission-data",
+          "target": "/data/admission"
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/registry-admission-token",
+          "target": "/run/system/admission-token",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/registry-admission.json",
+          "target": "/run/system/admission.json",
+          "read_only": true
+        }
+      ],
+      "depends_on": {
+        "init-data": {
+          "condition": "service_completed_successfully"
+        },
+        "registry": {
+          "condition": "service_started"
+        }
+      }
     }
   },
   "networks": {
-    "control": {},
-    "execution": {},
-    "deployment": {},
+    "control": {
+    },
+    "execution": {
+    },
+    "deployment": {
+    },
     "setup": {
       "name": "hamster-$SCOPE-setup-api",
       "driver": "bridge"
+    },
+    "admission": {
+      "internal": true
     }
   },
   "volumes": {
-    "discover-data": {},
-    "runs-data": {},
-    "deliver-data": {},
-    "workspaces": {},
-    "cargo-cache": {},
-    "target-cache": {},
-    "build-socket": {},
-    "release-data": {},
-    "signals-data": {},
-    "walgit-cache": {},
-    "clickhouse-data": {},
-    "registry-data": {},
-    "object-data": {},
-    "build-docker-data": {},
-    "deploy-docker-data": {},
-    "mongo-data": {}
+    "discover-data": {
+    },
+    "runs-data": {
+    },
+    "deliver-data": {
+    },
+    "workspaces": {
+    },
+    "cargo-cache": {
+    },
+    "target-cache": {
+    },
+    "build-socket": {
+    },
+    "release-data": {
+    },
+    "signals-data": {
+    },
+    "walgit-cache": {
+    },
+    "clickhouse-data": {
+    },
+    "registry-data": {
+    },
+    "object-data": {
+    },
+    "build-docker-data": {
+    },
+    "deploy-docker-data": {
+    },
+    "mongo-data": {
+    },
+    "admission-data": {
+    }
   }
 }

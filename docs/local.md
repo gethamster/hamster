@@ -134,6 +134,42 @@ through 17432. Foundry reserves the corresponding 173xx ports. All published
 ports bind to loopback. Local identity mode is explicit and requires the
 installation's human token; it is intended for trusted local development.
 
+Discover's browser delivery flow uses an authorized project selector and a Run
+panel alongside chat. A conversation retains its Thread, Brief, and Run across
+reloads. Review controls bind to the displayed checkpoint. Pending feedback,
+stale revisions, or failed validation hold acceptance and release. Browser
+writes use the existing session, origin checks, CSRF protection, and a persisted
+operation identity. A lost response reconciles the original request.
+
+Automatic previews require the explicit `preview-pipeline` setup operation
+described in [component setup](setup.md). Deliver reviews and validates the
+integrated revision, publishes its immutable artifact, and signs its checkpoint.
+Discover prepares the preview through Release. The user decides when to accept
+and release it.
+
+The `browser-local-v2` observer records evidence for work performed in the
+browser. It cannot submit, build, sign, or promote work. After a model has
+submitted the Run in chat, attach the browser session and Run identities:
+
+```sh
+system acceptance local attach --scenario browser-local-v2 \
+  --state-dir /private/local --key browser-cycle-001 --project hello \
+  --session-id SESSION --run-id RUN
+```
+
+Use the same key and project for the observer's `preview`, `feedback`, and
+`release` stages after the corresponding browser actions. Repeat sequentially
+for Calculator and Notes, then run `verify-suite` with `--foundry-state-dir`
+and the appropriate `--foundry-key`. The compatibility Foundry key remains
+`signals-accept-001`. All three projects require fresh conversations, distinct
+initial and revised previews, and browser acceptance and release.
+
+`system acceptance local faults --state-dir /private/local --key FAULT_KEY`
+runs bounded exercises against disposable service instances using the
+installation's pinned images. The exercises preserve released apps, provider
+credentials, and account limits. Their private receipts must pass before the
+browser milestone is complete.
+
 The controller executes trusted development work inside the Deliver sandbox
 with its own Docker daemon. Codex normally uses its workspace-write sandbox.
 Local enables Horde's trusted Docker Codex mode for these explicitly trusted

@@ -81,6 +81,17 @@ impl Backend for Mock {
     fn now(&self) -> Result<f64> {
         Ok(100.0)
     }
+    fn reservation(&self, _: &Value) -> Result<Value> {
+        let (_, recipe) = self.request.identity()?;
+        let built = self
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| call.get(1).is_some_and(|value| value == "buildx"));
+        Ok(
+            json!({"schema_version":1,"id":"e".repeat(64),"state":if self.fault == "revoked" && built {"released"} else {"admitted"},"lease_expiry":1000,"identity":{"schema_version":1,"scope":self.request.scope,"project_id":self.request.project_id,"run_id":self.request.run_id,"built_commit":self.request.built_commit,"recipe_hash":recipe,"estimated_publish_bytes":if self.fault == "oversized" {90} else {100}}}),
+        )
+    }
 }
 fn registry(responses: Vec<(u16, Option<String>)>) -> (String, thread::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -129,7 +140,7 @@ fn registry(responses: Vec<(u16, Option<String>)>) -> (String, thread::JoinHandl
 }
 fn image(request: &Request, published: bool) -> Value {
     let (_, recipe) = request.identity().unwrap();
-    let mut image = json!({"Architecture":"arm64","Os":"linux","Config":{"Labels":{"org.opencontainers.image.revision":request.built_commit,"sh.horde.tree":request.tree_sha,"sh.horde.recipe":recipe}},"RepoDigests":[]});
+    let mut image = json!({"Size":100,"Architecture":"arm64","Os":"linux","Config":{"Labels":{"org.opencontainers.image.revision":request.built_commit,"sh.horde.tree":request.tree_sha,"sh.horde.recipe":recipe}},"RepoDigests":[]});
     if let Some(component) = &request.component {
         image["Config"]["Labels"]["sh.horde.component"] = json!(component);
     }
@@ -255,13 +266,24 @@ fn probe_rejects_wrong_provenance_even_with_matching_remote_digest() {
 fn early_admission_and_source_failures_never_build_or_push() {
     for fault in ["daemon", "head", "tree", "disk", "recipe"] {
         let request = admitted();
-        let (mut mock, server) = fixture(request.clone(), vec![], vec![]);
+        let inspect = ["disk", "recipe"].contains(&fault);
+        let (mut mock, server) = fixture(
+            request.clone(),
+            if inspect { vec![None] } else { vec![] },
+            if inspect { vec![(404, None)] } else { vec![] },
+        );
         mock.fault = fault;
         assert!(
             run_with(serde_json::to_value(request).unwrap(), &mock).is_err(),
             "{fault}"
         );
-        assert!(!mock.calls.borrow().iter().any(|a| a[0] == "docker"));
+        assert!(
+            !mock
+                .calls
+                .borrow()
+                .iter()
+                .any(|a| a[0] == "docker" && ["buildx", "push", "pull"].contains(&a[1].as_str()))
+        );
         server.join().unwrap();
     }
 }
@@ -331,6 +353,47 @@ fn registry_redirect_failure_and_bad_digest_are_rejected() {
         let request = super::tests::request();
         let (mock, server) = fixture(request, vec![], vec![(status, digest)]);
         assert!(registry_digest(&mock, "registry:5000/local/hello:tag").is_err());
+        server.join().unwrap();
+    }
+}
+#[test]
+fn published_digest_reuse_remains_available_during_disk_pressure() {
+    let request = super::tests::request();
+    let (mut mock, server) = fixture(
+        request.clone(),
+        vec![
+            Some(image(&request, true)),
+            Some(image(&request, true)),
+            Some(image(&request, true)),
+        ],
+        vec![(200, digest()), (200, digest())],
+    );
+    mock.fault = "disk";
+    let result = run_with(serde_json::to_value(request).unwrap(), &mock).unwrap();
+    assert_eq!(result["publication_reused"], true);
+    server.join().unwrap();
+}
+#[test]
+fn automated_publication_rechecks_authority_and_actual_size_before_push() {
+    for fault in ["live", "revoked", "oversized"] {
+        let mut request = super::tests::request();
+        request.mode = Some("automated".into());
+        request.registry_admission = Some(
+            json!({"reservation_id":"e".repeat(64),"endpoint":"http://registry-admission:8092","token_file":"/run/system/admission-token"}),
+        );
+        let mut images = vec![None, Some(image(&request, false))];
+        let mut responses = vec![(404, None)];
+        if fault == "live" {
+            images.push(Some(image(&request, true)));
+            responses.push((200, digest()));
+        }
+        let (mut mock, server) = fixture(request.clone(), images, responses);
+        mock.fault = fault;
+        let result = run_with(serde_json::to_value(request).unwrap(), &mock);
+        assert_eq!(result.is_ok(), fault == "live");
+        let calls = mock.calls.borrow();
+        assert!(calls.iter().any(|call| call[1] == "buildx"));
+        assert_eq!(calls.iter().any(|call| call[1] == "push"), fault == "live");
         server.join().unwrap();
     }
 }

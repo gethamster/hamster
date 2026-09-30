@@ -235,7 +235,7 @@ fn expand(source: &str, credentials: &Value) -> Result<String> {
         let (key, tail) = after
             .split_once('}')
             .ok_or_else(|| anyhow::anyhow!("invalid template placeholder"))?;
-        let replacement = if key == "delivery-admin-token" {
+        let replacement = if ["delivery-admin-token", "registry-admission-token"].contains(&key) {
             token()?
         } else {
             let (hash, path) = key
@@ -369,7 +369,17 @@ fn reconcile_existing(
                     "ADAM_RUNS_GRANTS_JSON".into(),
                     serde_json::to_string(&grants)?,
                 )]);
+                values.insert(
+                    "ADAM_BROWSER_PREVIEW_ORIGINS_JSON".into(),
+                    env_value(&expected, "ADAM_BROWSER_PREVIEW_ORIGINS_JSON")?,
+                );
                 if name == "config/discover-runs.env" {
+                    for key in [
+                        "ADAM_RUNS_OBSERVATIONS_URL",
+                        "ADAM_RUNS_OBSERVATIONS_TENANT_TOKENS_JSON",
+                    ] {
+                        values.insert(key.into(), env_value(&expected, key)?);
+                    }
                     for key in [
                         "ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON",
                         "ADAM_RUNS_PROJECT_REPOSITORIES_JSON",

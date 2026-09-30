@@ -2,6 +2,9 @@ use super::super::core::write_private;
 use super::*;
 use std::{cell::RefCell, collections::VecDeque};
 
+#[path = "flow_http_tests.rs"]
+mod http;
+
 fn setup(scope: &str) -> (tempfile::TempDir, Acceptance) {
     let directory = tempfile::tempdir().unwrap();
     write_private(&directory.path().join("credentials.json"),&json!({"scope":scope,"human":"private-token-never-in-output-123456","signals":"signals-token-private-123456789"})).unwrap();
@@ -161,6 +164,39 @@ fn discovery_resumes_saved_session_without_second_submission() {
     driver.agent(0, false).unwrap();
     drained(&driver);
     assert!(driver.has_stage("discover_agent_submitted"));
+}
+#[test]
+fn legacy_model_agent_sets_authorized_project_headers_and_current_tool_input() {
+    let (_dir, mut driver) = setup("local");
+    let message = format!(
+        "Invoke submit_run exactly once with {}. Use this selected project and its existing source repository. Reuse this same idempotency_key to reconcile an uncertain response; keep the durable Run branch.",
+        json!({"objective":OBJECTIVES[0],"idempotency_key":"test-hello"})
+    );
+    let headers = json!({"X-Adam-Tenant":"local","X-Adam-Project":driver.project_id});
+    let events = format!(
+        "{}\n{}\n",
+        json!({"type":"action.result","data":{"status":"completed","result":{"toolName":"submit_run","output":{"run_id":"run-1","branch_ref":"refs/heads/run-1"}}}}),
+        json!({"type":"turn.completed"})
+    );
+    script(
+        &mut driver,
+        vec![
+            (
+                "POST",
+                "/eve/v1/session",
+                json!({"__expected_headers":headers,"__expected_payload":{"message":message},"response":{"sessionId":"session-1"}}),
+            ),
+            ("POST", "observations", json!({"id":"requested"})),
+            (
+                "GET",
+                "session-1/stream",
+                json!({"__expected_headers":headers,"response":events}),
+            ),
+            ("POST", "observations", json!({"id":"submitted"})),
+        ],
+    );
+    driver.agent(0, false).unwrap();
+    drained(&driver);
 }
 #[test]
 fn initial_foundry_agent_requires_explicit_model_permission_and_workspace() {

@@ -3,8 +3,11 @@ pub mod acceptance;
 pub mod bootstrap;
 pub mod build;
 pub mod cluster;
+pub mod faults;
 pub mod git_setup;
 pub mod promotion;
+pub mod registry_admission;
+
 pub mod worker_publish;
 use anyhow::{Context, Result, bail};
 use reqwest::{StatusCode, blocking::Client as Http, redirect::Policy};
@@ -14,7 +17,13 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashSet, fs, net::IpAddr, path::PathBuf, time::Duration};
 use url::Url;
 
-const KINDS: &[&str] = &["execution-profile", "workspace", "account-pool", "storage"];
+const KINDS: &[&str] = &[
+    "execution-profile",
+    "workspace",
+    "account-pool",
+    "storage",
+    "preview-pipeline",
+];
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

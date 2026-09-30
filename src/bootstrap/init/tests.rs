@@ -2,6 +2,55 @@ use super::*;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 #[test]
+fn browser_release_observation_credentials_stay_in_the_runs_service() {
+    for scope in ["local", "foundry"] {
+        let state = tempfile::tempdir().unwrap();
+        initialize(scope, state.path()).unwrap();
+        let path = state.path().join("config/discover-runs.env");
+        let source = read_text(&path).unwrap();
+        let old = source
+            .lines()
+            .filter(|line| !line.starts_with("ADAM_RUNS_OBSERVATIONS_"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(&path, format!("{old}\nCUSTOM='preserved'\n")).unwrap();
+        initialize(scope, state.path()).unwrap();
+        let runs = read_text(&path).unwrap();
+        assert_eq!(
+            env_value(&runs, "ADAM_RUNS_OBSERVATIONS_URL").unwrap(),
+            "http://signals:8080"
+        );
+        let tokens: Value = serde_json::from_str(
+            &env_value(&runs, "ADAM_RUNS_OBSERVATIONS_TENANT_TOKENS_JSON").unwrap(),
+        )
+        .unwrap();
+        let credentials = read_json(&state.path().join("credentials.json")).unwrap();
+        assert_eq!(tokens, json!({(scope): credentials["signals"]}));
+        assert!(runs.contains("CUSTOM='preserved'"));
+        for name in ["discover.env", "deliver.env"] {
+            let env = read_text(&state.path().join("config").join(name)).unwrap();
+            assert!(!env.contains("ADAM_RUNS_OBSERVATIONS_"));
+            assert!(!env.contains(credentials["signals"].as_str().unwrap()));
+        }
+    }
+}
+
+#[test]
+fn admission_bootstrap_adds_a_scoped_token_and_preserves_it_on_repeat() {
+    let state = tempfile::tempdir().unwrap();
+    initialize("local", state.path()).unwrap();
+    let path = state.path().join("config/registry-admission-token");
+    let before = fs::read_to_string(&path).expect("admission credential generated");
+    assert!(before.trim().len() >= 32);
+    let config = read_json(&state.path().join("config/registry-admission.json")).unwrap();
+    assert_eq!(config["scope"], "local");
+    assert_eq!(config["registry_root"], "/registry");
+    assert_eq!(config["max_registry_bytes"], 6 * 1024 * 1024 * 1024_u64);
+    initialize("local", state.path()).unwrap();
+    assert_eq!(before, fs::read_to_string(path).unwrap());
+}
+
+#[test]
 fn new_installation_has_stable_identities_and_private_credentials() {
     for scope in ["foundry", "local"] {
         let directory = tempfile::tempdir().unwrap();

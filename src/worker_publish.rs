@@ -89,7 +89,7 @@ impl Request {
             "builder and runtime require immutable digests"
         );
         ensure!(
-            self.mode.is_none() || self.mode.as_deref() == Some("probe"),
+            self.mode.is_none() || matches!(self.mode.as_deref(), Some("probe" | "automated")),
             "unsupported worker publication mode"
         );
         Ok(())
@@ -135,7 +135,7 @@ trait Backend {
         cwd: Option<&Path>,
         quiet: bool,
     ) -> Result<String> {
-        source::command(program, values, cwd, quiet)
+        source::command_sanitized(program, values, cwd, quiet)
     }
     fn invoke(
         &self,
@@ -147,7 +147,7 @@ trait Backend {
         self.execute(program, &args(values), cwd, quiet)
     }
     fn archive(&self, repo: &Path, commit: &str, destination: &Path) -> Result<(String, u64)> {
-        source::archive(repo, commit, destination)
+        source::archive_sanitized(repo, commit, destination)
     }
     fn lock_path(&self) -> PathBuf {
         PathBuf::from("/cache/target/.artifact-publish.lock")
@@ -163,6 +163,12 @@ trait Backend {
     }
     fn now(&self) -> Result<f64> {
         Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs_f64())
+    }
+    fn live_admission_required(&self) -> bool {
+        std::env::var("SYSTEM_REGISTRY_ADMISSION_REQUIRED").as_deref() == Ok("1")
+    }
+    fn reservation(&self, decision: &Value) -> Result<Value> {
+        live_reservation(decision)
     }
 }
 struct Native;
@@ -270,6 +276,117 @@ fn admission(request: &Request, published: bool, now: f64) -> Result<()> {
     );
     Ok(())
 }
+fn live_reservation(decision: &Value) -> Result<Value> {
+    ensure!(
+        decision["endpoint"] == "http://registry-admission:8092"
+            && decision["token_file"] == "/run/system/admission-token",
+        "invalid registry admission authority"
+    );
+    let id = decision["reservation_id"]
+        .as_str()
+        .ok_or_else(|| anyhow!("invalid registry reservation"))?;
+    ensure!(
+        id.len() == 64
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+        "invalid registry reservation"
+    );
+    let token = crate::registry_admission::read_token(Path::new("/run/system/admission-token"))?;
+    let response = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()?
+        .get(format!(
+            "http://registry-admission:8092/v1/reservations/{id}"
+        ))
+        .bearer_auth(token)
+        .send()
+        .map_err(|_| anyhow!("registry admission unavailable"))?;
+    ensure!(
+        response.status().is_success(),
+        "registry reservation unavailable"
+    );
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    response
+        .take(16385)
+        .read_to_end(&mut bytes)
+        .map_err(|_| anyhow!("invalid registry reservation response"))?;
+    ensure!(
+        bytes.len() <= 16384,
+        "invalid registry reservation response"
+    );
+    serde_json::from_slice(&bytes).map_err(|_| anyhow!("invalid registry reservation response"))
+}
+fn verify_reservation(
+    request: &Request,
+    recipe: &str,
+    id: &Value,
+    receipt: &Value,
+    now: f64,
+) -> Result<()> {
+    let identity = &receipt["identity"];
+    let expiry = receipt["lease_expiry"].as_f64().unwrap_or(0.0);
+    ensure!(
+        receipt["schema_version"] == 1
+            && receipt["id"] == *id
+            && receipt["state"] == "admitted"
+            && expiry > now
+            && expiry <= now + 3601.0
+            && identity["schema_version"] == 1
+            && identity["scope"] == request.scope
+            && identity["project_id"] == request.project_id
+            && identity["run_id"] == request.run_id
+            && identity["built_commit"] == request.built_commit
+            && identity["recipe_hash"] == recipe,
+        "registry reservation is inactive or does not match publication"
+    );
+    Ok(())
+}
+fn check_admission(
+    backend: &impl Backend,
+    request: &Request,
+    recipe: &str,
+    published: bool,
+) -> Result<Option<Value>> {
+    if published {
+        return Ok(None);
+    }
+    let automated =
+        backend.live_admission_required() || request.mode.as_deref() == Some("automated");
+    let decision = request.registry_admission.as_ref();
+    if automated || decision.is_some_and(|value| value.get("reservation_id").is_some()) {
+        let decision =
+            decision.ok_or_else(|| anyhow!("new artifact requires a live registry reservation"))?;
+        let receipt = backend.reservation(decision)?;
+        verify_reservation(
+            request,
+            recipe,
+            &decision["reservation_id"],
+            &receipt,
+            backend.now()?,
+        )?;
+        Ok(Some(receipt))
+    } else {
+        admission(request, false, backend.now()?)?;
+        Ok(None)
+    }
+}
+fn verify_reserved_size(receipt: &Value, image: &Value) -> Result<()> {
+    let reserved = receipt["identity"]["estimated_publish_bytes"]
+        .as_u64()
+        .ok_or_else(|| anyhow!("invalid publication byte reservation"))?;
+    let size = image["Size"]
+        .as_u64()
+        .ok_or_else(|| anyhow!("artifact byte size is unavailable"))?;
+    ensure!(
+        reserved > 0 && size <= reserved,
+        "artifact exceeds reserved publication bytes"
+    );
+    Ok(())
+}
 fn verify(request: &Request, image: &Value, recipe: &str) -> Result<()> {
     let labels = &image["Config"]["Labels"];
     ensure!(
@@ -339,22 +456,24 @@ fn publish(backend: &impl Backend, request: &Request, tag: &str, recipe: &str) -
         .open(backend.lock_path())?;
     lock.try_lock_exclusive()
         .map_err(|_| anyhow!("artifact publication lease is held"))?;
-    let directory = tempfile::Builder::new()
-        .prefix("local-artifact-")
-        .tempdir()?;
-    ensure!(
-        backend.available(directory.path())? >= 4u64 * 1024 * 1024 * 1024,
-        "disk pressure: publication admission paused"
-    );
-    let (tree, _) = backend.archive(&repo, &request.built_commit, directory.path())?;
-    ensure!(
-        tree == request.tree_sha && directory.path().join(&request.dockerfile).is_file(),
-        "checkpoint lacks expected tree or committed recipe"
-    );
     let (existing, digest) = publication_state(backend, tag)?;
     let reused = existing.is_some();
     let published = published_reuse(tag, existing.as_ref(), digest.as_deref());
-    admission(request, published, backend.now()?)?;
+    let directory = tempfile::Builder::new()
+        .prefix("local-artifact-")
+        .tempdir()?;
+    if !published {
+        ensure!(
+            backend.available(directory.path())? >= 4u64 * 1024 * 1024 * 1024,
+            "disk pressure: publication admission paused"
+        );
+        let (tree, _) = backend.archive(&repo, &request.built_commit, directory.path())?;
+        ensure!(
+            tree == request.tree_sha && directory.path().join(&request.dockerfile).is_file(),
+            "checkpoint lacks expected tree or committed recipe"
+        );
+    }
+    check_admission(backend, request, recipe, published)?;
     if !reused {
         let mut build = args(&[
             "buildx",
@@ -391,6 +510,9 @@ fn publish(backend: &impl Backend, request: &Request, tag: &str, recipe: &str) -
     let image = metadata(backend, tag)?.ok_or_else(|| anyhow!("built artifact is missing"))?;
     verify(request, &image, recipe)?;
     if !published {
+        if let Some(reservation) = check_admission(backend, request, recipe, false)? {
+            verify_reserved_size(&reservation, &image)?;
+        }
         backend.invoke("docker", &["push", tag], None, true)?;
     }
     let image = metadata(backend, tag)?.ok_or_else(|| anyhow!("published artifact is missing"))?;

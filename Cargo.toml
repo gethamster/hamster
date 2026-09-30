@@ -35,3 +35,7 @@ jsonschema = "0.33"
 [[bin]]
 name = "system-worker"
 path = "src/bin/system-worker.rs"
+
+[[bin]]
+name = "system-admission"
+path = "src/bin/system-admission.rs"

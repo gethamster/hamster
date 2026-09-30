@@ -27,8 +27,8 @@ The versioned protocol provides:
 - `PUT /v1/setup/operations/{id}` for a typed operation.
 - `GET /v1/setup/operations/{id}` for its durable receipt.
 
-The supported operations are `workspace`, `execution-profile`, `storage`, and
-`account-pool`. Delivery validates their inputs and performs its own changes.
+The supported operations are `workspace`, `execution-profile`, `storage`,
+`account-pool`, and `preview-pipeline`. Delivery validates their inputs and performs its own changes.
 Account pooling is explicit; default local setup does not opt accounts in.
 
 A generic manifest has this shape. Keep manifests containing credentials in the
@@ -74,15 +74,52 @@ configuration, renders Compose, manages local lifecycle operations, publishes
 explicitly requested artifacts, promotes verified release receipts, and runs
 acceptance checks. Cluster maintenance and contract validation are native too.
 The `system-worker` helper is packaged by System as an overlay on the pinned
-Delivery image; Horde does not depend on this repository.
+Delivery image; Horde does not depend on this repository. The overlay also includes
+`system-admission`, which runs as a separate private service.
 
 Delivery execution profiles, workspaces, storage settings, and account pools
 use its setup API. WALGIT repositories and policies use its operator API.
 Delivery restores persisted profiles itself when it starts.
 
 Bootstrap still supplies listener settings, initial credentials, and the startup
-configuration required by Discover, Release, and Signals. These services do not
+configuration required by Discovery, Releases, and Signals. These services do not
 yet expose general administration APIs for replacing that startup configuration.
 System does not open their databases or represent generated configuration as an
 API operation. Production readiness and the complete agent-to-release cycle
 remain separate acceptance gates.
+
+Discovery's Runs service receives the private Signals producer endpoint and
+tenant credential through `ADAM_RUNS_OBSERVATIONS_URL` and
+`ADAM_RUNS_OBSERVATIONS_TENANT_TOKENS_JSON`. Bootstrap reconciles those settings
+on upgrade without exposing them to the browser or agent process. The service
+owns its durable release observation outbox; a Signals outage does not change
+the result of a release.
+
+## Automatic previews
+
+Preview automation is an explicit project policy. Bootstrap creates
+`config/preview-pipeline.json` with an empty project list. Fill it with the
+project IDs, pinned builder and runtime images, Dockerfile, validation argv,
+trusted publisher path, review step, and admission endpoint before applying it:
+
+```sh
+system setup local-plan local /private/installation preview-pipeline
+system setup local-apply local /private/installation preview-pipeline
+system setup local-status local /private/installation preview-pipeline
+```
+
+The default `all` setup selection does not enable preview automation. Delivery
+owns the durable jobs, integrates current `main` before agent review, and binds
+publication to that reviewed commit and tree. It verifies the native publisher
+receipt, signs the checkpoint inside its controller, and publishes through its
+existing guarded Run operations. Discovery's reconciliation prepares the preview.
+Feedback triggers another revision on the same branch. Acceptance and release
+remain explicit browser decisions.
+
+Registry admission has a read-only registry volume and its own reservation
+ledger. Its authenticated listener is reachable only from Delivery's private
+admission network. It has neither a host Docker socket nor deployment access.
+Reservations bind the Run, source commit, and recipe; expiry and reconciliation
+release publication capacity. Pressure holds new publication while deployment
+of an already published digest remains available. Local and Foundry retain
+their existing registry limits and account capacity.

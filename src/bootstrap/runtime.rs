@@ -338,6 +338,20 @@ fn run_with(
                 .map_err(|_| {
                     anyhow!("Delivery image lacks native setup support or cannot start")
                 })?;
+            runner
+                .run(&args(&[
+                    "run",
+                    "--rm",
+                    "--pull=never",
+                    "--network=none",
+                    "--entrypoint",
+                    "/usr/local/bin/system-admission",
+                    image,
+                    "--version",
+                ]))
+                .map_err(|_| {
+                    anyhow!("Delivery overlay lacks registry admission support or cannot start")
+                })?;
         }
     }
     write_manifest(state, &manifest)?;
