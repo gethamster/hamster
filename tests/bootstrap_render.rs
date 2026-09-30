@@ -64,6 +64,36 @@ fn lock() -> Value {
 }
 
 #[test]
+fn setup_bridge_publishes_loopback_without_worker_network_membership() {
+    for (scope, port) in [("foundry", 17307), ("local", 17407)] {
+        let fixture = Fixture::new(scope);
+        let stack = fixture.render(scope, &lock(), false).unwrap();
+        let network = &stack["networks"]["setup"];
+        assert_eq!(network["driver"], "bridge");
+        assert_eq!(network["name"], format!("hamster-{scope}-setup-api"));
+        assert_ne!(network["internal"], true);
+        let services = stack["services"].as_object().unwrap();
+        assert_eq!(services["deliver-setup"]["networks"], json!(["setup"]));
+        assert_eq!(
+            services["deliver-setup"]["ports"],
+            json!([format!("127.0.0.1:{port}:8091")])
+        );
+        for (name, service) in services {
+            if name != "deliver-setup" {
+                assert_ne!(service["network_mode"], "service:deliver-setup");
+                assert!(
+                    !service["networks"]
+                        .as_array()
+                        .is_some_and(|networks| networks.contains(&json!("setup")))
+                        && service["networks"].get("setup").is_none(),
+                    "{name} must not join the administration network"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn full_stack_retains_digest_isolation_and_private_mounts() {
     let fixture = Fixture::new("local");
     let stack = fixture.render("local", &lock(), false).unwrap();

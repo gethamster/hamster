@@ -9,7 +9,15 @@ They do not implement component setup by editing another service's database.
 
 The Rust `system` CLI uses Delivery's dedicated authenticated administration
 listener. This listener is separate from the project-scoped agent bridge.
-Compose puts it on an isolated network and publishes it only on host loopback.
+Compose puts it on a dedicated bridge network with no other service attached
+and publishes port 8091 only on host loopback (Foundry 17307, Local 17407).
+The bridge is not marked `internal`: Docker Desktop can suppress published
+ports on internal networks. Separation from worker networks, the explicit
+loopback binding, and administrator authentication protect this listener;
+the bridge does not enforce an outbound traffic restriction.
+Its explicit name, `hamster-<scope>-setup-api`, creates a new network when
+upgrading an installation that used the old internal setup network, so Compose
+can move the administration container without replacing other service networks.
 The administrator token is read from a private installation file and mounted
 only into the administration container.
 

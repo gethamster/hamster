@@ -754,7 +754,8 @@
     "execution": {},
     "deployment": {},
     "setup": {
-      "internal": true
+      "name": "hamster-$SCOPE-setup-api",
+      "driver": "bridge"
     }
   },
   "volumes": {
