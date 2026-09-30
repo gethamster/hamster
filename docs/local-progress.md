@@ -7,11 +7,15 @@ Cloud work is deferred. This file records observed progress, not inferred readin
 ## Current work
 
 The native setup migration shipped in System PR49 and PR50 and Horde 0.6.19.
-Foundry and Local are running the native publisher overlay with digest
-`sha256:1123d2f9433f5444d1cca050eded5e0ea659bf0fffeb680eeed7298064db5ba5`.
-Foundry retains two worker slots and Local one. Both installations were healthy
-and resumed after the migration. Earlier entries below preserve the acceptance
-and blocker history; they do not describe the current source or installation.
+System's browser pipeline packaging is merged in
+[PR51](https://github.com/gethamster/system/pull/51). Foundry now runs the
+reviewed native overlay with digest
+`sha256:93f992e6d3c3de90da80d9b44b56c666fc587a03393d7bedd53d11b1d7561941`
+and Horde 0.6.21. Local retains its previous 0.6.19 overlay,
+`sha256:1123d2f9433f5444d1cca050eded5e0ea659bf0fffeb680eeed7298064db5ba5`,
+pending release validation and the Foundry browser canary. Foundry retains two
+worker slots and Local one. Earlier entries below preserve the acceptance and
+blocker history; they do not describe the current source or installation.
 
 The browser delivery milestone is now in implementation. Its completion gate
 is three fresh browser-created conversations with model `submit_run` evidence,
@@ -39,11 +43,49 @@ Independent source review found no remaining high-severity issues. Horde's
 automatic preview implementation is in [PR103](https://github.com/gethamster/horde/pull/103),
 with 935 local tests and 92.57% line coverage across its new preview modules.
 Horde PR103 merged; its 0.6.20 release workflow found a fixture privacy assertion
-that mistook a valid cooldown timestamp for a card suffix. A deterministic
-regression and reviewed fix are being prepared for 0.6.21. Adam's browser flow
-is merged in [PR208](https://github.com/gethamster/adam/pull/208); its full workspace
-CI remains pending, and publication and deployment are held until it passes.
-New Discovery images have source-bound build receipts but are not deployed.
+that mistook a valid cooldown timestamp for a card suffix. The deterministic
+regression and reviewed fix merged in
+[PR104](https://github.com/gethamster/horde/pull/104). The 0.6.21 release then
+failed the Mac Intel drain regression's 500 ms response wait after validation
+had started; its other release jobs passed. Test-only scheduling and wall-clock
+regressions are in [PR105](https://github.com/gethamster/horde/pull/105), preparing
+0.6.22. Concurrent load passed 24 responsive scenarios and 12 intentional
+event-loop stalls rejected by the elapsed-time guard. Changed test-region line
+coverage is 98.10%. The final local Horde suite passed 939 tests across 82
+suites, with three existing opt-in scenarios ignored. Current-head CI and
+publication remain required; CI also exposed an early polling cutoff in the
+main-advancing-during-push fixture, which is being corrected in the same PR.
+
+Adam's browser flow is merged in
+[PR208](https://github.com/gethamster/adam/pull/208). All nine PR and merged-main
+CI checks passed, and [0.1.7](https://github.com/gethamster/adam/releases/tag/v0.1.7)
+is published. The Mac ARM archive checksum and executable version were verified.
+Foundry now runs source-bound Discovery digest
+`sha256:344b0ba1b9e4ac043e338be674ab6e38c3c63f391a1f38e51872e91dfe773973`
+and Runs digest
+`sha256:190037f9d24bed2a81dd29bfdd416ee56d589054985122cb1a9fc01b66000c7f`.
+
+Foundry was drained with zero active work before the image-only native upgrade.
+All eight exposed loopback health endpoints passed afterward. Delivery's setup
+API applied the project-owned preview policy successfully, and the controller
+resumed with two slots and zero active work. The private admission service
+responded from Delivery, mounted the registry read-only, and had neither a host
+port nor a Docker socket. Browser sign-in and the actual model canary remain
+pending; healthy services do not establish that the delivery flow passed.
+
+The disposable rehearsal passed all four fault groups: interrupted workers and
+account release; Release replay, stale heads and health recovery; admission
+pressure with deployment of an existing digest; and browser authorization and
+uncertain-response reconciliation. Its private version-two receipt records
+`verified=true`. Browser fixture mismatches in the public head field, simulated
+Git allocation, and artifact/main identity were corrected within the isolated
+fixtures. Reservations were released and owned containers cleaned up. This
+rehearsal uses candidate pins; the definitive suite against the final published
+0.6.22 images remains required. The fresh current-source rehearsal also verified
+the authenticated Release preview's Run, commit, and digest. Instrumented line
+coverage is 93.70% across the fault modules and 93.58% in the changed browser
+fixture file. System's final check passed 365 Rust tests and all required SDK,
+template, and infrastructure checks; independent fixture review was clear.
 
 Final production line coverage is 92.79% for admission, 89.85% for the publisher
 and source handling, 95.54% for initialization, 99.08% for rendering, 82.80% for
