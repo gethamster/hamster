@@ -223,3 +223,31 @@ and identical GitHub commit/tag canary. Repeat with a concurrent GitHub merge,
 a lost push response, a process restart, and partial branch/tag publication.
 Retain the release identity and source/destination SHAs when reconciling each
 attempt. GitHub events never authorize deployment.
+
+### Published synchronization artifact
+
+Releases v0.1.4 was published on September 30, 2026 from
+`e60e7684b37be1a77e32e06e7055f4251428edb0`. The verified native artifact is
+`us-central1-docker.pkg.dev/horde-fleet/hamster-system/releases@sha256:7d460de5ef12e2c13fda55e0605c42d8c6961770198ed6e13e836ae9421c9766`,
+produced by Cloud Build `ba4a2e6b-e0a5-4116-b23e-50004454d856`. The public
+example image lock records that digest and source commit. Private publication
+receipts remain outside the repository.
+
+An isolated native canary on September 30 completed three signed releases.
+The first exported the identical merge commit to GitHub. A real GitHub pull
+request merged after the second promotion and before its export, which held
+base-branch publication.
+The third validated release incorporated both the WALGIT release and updated
+GitHub main, exported successfully, and let the next scheduled synchronization
+complete the earlier held publication. All three immutable tags retained their
+original release commits. Preview and deployed health checks returned 200,
+each promotion reused its checkpoint's prebuilt image digest, and fresh-process replay preserved the
+container identities without rebuilding or redeploying. The temporary daemon
+was stopped; production readiness and production synchronization remain off.
+
+The source compatibility minimums for the full interoperability flow are
+Releases 0.1.4, Horde 0.6.24, and Adam 0.1.9. Those minimums do not assert that
+all components have been published or deployed. Existing single-remote
+projects remain supported, and GitHub synchronization defaults to disabled.
+The example lock remains bootstrap configuration; enabling a tenant still
+requires the GitHub interoperability and existing production readiness gates.
