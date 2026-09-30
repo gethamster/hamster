@@ -95,8 +95,8 @@ After a quiescent native upgrade, all eight health endpoints passed. Only the
 Discover pin changed; configuration hashes and the other image pins were
 unchanged. Runs rejoined Discover's recreated network namespace, and Delivery
 resumed with two slots and zero active work. The current browser tab is signed out,
-so authenticated layout verification and recovery of the original pending
-message still require sign-in.
+so authenticated layout verification and browser recovery of the original
+pending creation receipt still require sign-in.
 
 The earlier 0.1.7 Foundry upgrade was drained with zero active work.
 All eight exposed loopback health endpoints passed afterward. Delivery's setup
@@ -121,10 +121,32 @@ grants, provider configuration, concurrency, and quota limits remain unchanged.
 Account reservations returned to zero after the failed attempt. Read-only
 inspection then confirmed that the Run's roles have no account pin; each new
 attempt selects from the existing pool. A normal resume preserved the same Run,
-branch, and failed attempt history. The planner succeeded on its second attempt,
-and implementation is running through the unchanged pool. Primary renewal is
-not a prerequisite to try this recovery. No completed review, checkpoint, or
-healthy canary preview has yet been verified.
+branch, and failed attempt history. Planning, implementation, and review each
+succeeded on the second attempt through the unchanged pool. Primary renewal
+was not a prerequisite for this recovery.
+
+The original conversation's recorded model stream confirms a completed
+`submit_run` tool call with the original mutation key and that exact Run,
+Thread, Brief, and branch. Its session is
+`wrun_01M3RQW9T4CV8QJ9NWRSRAEQAC`. A normal authorized conversation-snapshot
+read reconciled the stored submission after the branch became available;
+it reused the recorded Run without submitting another task. This verifies
+server-side association recovery, not the still-pending browser receipt.
+
+The automatic pipeline completed review, validation, native publication,
+signed checkpoint creation, and guarded branch publication for agent commit
+`cf1536cc9d066a3b7241ce1e2550d286df608986`, reviewed tree
+`9c7bc757f5cdb853b077a76ed025f42f60961ecb`, and recipe
+`7c4e614b0004b9a3e42fc9291297c7288aff8df1a76a00431dd9d65a4957c163`.
+The fresh preview uses digest
+`sha256:196e94f48bcfb9921eabe9f537b06d5099ef7d412bcce1ea989412b013346224`.
+Independent inspection matched the publisher receipt, checkpoint, preview
+record, and running container's source, tree, recipe, and image identity.
+GET `/healthz` returned HTTP 200, `application/json`, `Cache-Control: no-store`,
+and the preserved `status`, `service`, and `contract` values. No manual app
+build or checkpoint command was used. The Run remains open, its preview is
+current, and no acceptance or release has occurred. Browser feedback and a
+distinct revised preview remain required before upgrading Local.
 
 A read-only operational audit found 30 observations in Foundry Signals, all
 acceptance history, with none for this Run at the time of the audit. Runs' installed publisher
