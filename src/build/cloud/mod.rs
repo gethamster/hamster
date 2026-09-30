@@ -59,6 +59,13 @@ impl Profile {
                 dockerfile: "Dockerfile",
                 images: vec![("signals", "signals:0.1.4".into())],
             },
+            "signals-0.1.5" => Self {
+                name: "signals-0.1.5",
+                source: "https://github.com/gethamster/signals",
+                revision: Some("746992c822b6f252ae51866de89ad66f0e6eb709"),
+                dockerfile: "Dockerfile",
+                images: vec![("signals", "signals:0.1.5".into())],
+            },
             "bridge" => Self {
                 name: "bridge",
                 source: "https://github.com/gethamster/system",
@@ -93,6 +100,13 @@ impl Profile {
             .as_deref()
             .or(self.revision)
             .expect("validated revision")
+    }
+    fn version(&self) -> Option<&'static str> {
+        match self.name {
+            "signals" => Some("0.1.4"),
+            "signals-0.1.5" => Some("0.1.5"),
+            _ => None,
+        }
     }
 }
 pub fn run(path: &Path) -> Result<Value> {

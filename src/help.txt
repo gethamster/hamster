@@ -7,7 +7,7 @@ Local installations:
 
 Component setup:
   system setup git <foundry|local> <state-dir>
-  system setup <local-plan|local-apply|local-status> <foundry|local> <state-dir> [execution|workspaces|storage|account-pool|preview-pipeline|all]
+  system setup <local-plan|local-apply|local-status> <foundry|local> <state-dir> [execution|workspaces|storage|account-pool|preview-pipeline|operational-observations|all]
   system setup <plan|apply|status> <manifest.json>
 
 Artifacts:

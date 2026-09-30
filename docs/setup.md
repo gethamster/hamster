@@ -28,7 +28,8 @@ The versioned protocol provides:
 - `GET /v1/setup/operations/{id}` for its durable receipt.
 
 The supported operations are `workspace`, `execution-profile`, `storage`,
-`account-pool`, and `preview-pipeline`. Delivery validates their inputs and performs its own changes.
+`account-pool`, `preview-pipeline`, and `operational-observations`. Delivery
+validates their inputs and performs its own changes.
 Account pooling is explicit; default local setup does not opt accounts in.
 
 A generic manifest has this shape. Keep manifests containing credentials in the
@@ -123,3 +124,42 @@ Reservations bind the Run, source commit, and recipe; expiry and reconciliation
 release publication capacity. Pressure holds new publication while deployment
 of an already published digest remains available. Local and Foundry retain
 their existing registry limits and account capacity.
+
+## Operational observations
+
+Bootstrap creates a disabled `config/operational-observations.json` policy
+with one source entry per installation project. Set `enabled` and an explicit
+`start_cursor` for the desired source entries, then apply through Delivery:
+
+```sh
+system setup local-plan foundry /private/installation operational-observations
+system setup local-apply foundry /private/installation operational-observations
+system setup local-status foundry /private/installation operational-observations
+```
+
+The default `all` selection leaves this policy untouched. System binds the
+destination to the installation's private Signals service, operator telemetry
+project `system-operations`, and diagnostic Thread `<scope>-operations`.
+Original application identity is diagnostic correlation, not a grant to act
+on that application. Delivery owns the journal cursor and durable outbox;
+repeated configuration must retain the original observation identities.
+
+A separate producer credential grants only `observations:create` within that
+operator scope. The bootstrap helper copies it and an immutable destination
+configuration into a private volume with mode 0600. Only Delivery's separate
+observation service mounts that volume, read-only. The controller, model workers,
+builders, browser, and deployment services do not mount it. The observation
+service validates persisted requests against its private configuration before
+reading the credential or sending a request. It runs without model or scheduler
+startup, a Docker socket, public ports, or Release credentials. Existing
+credentials, other producer grants, and operator policy survive bootstrap
+reconciliation. This transport isolation does not establish general filesystem
+isolation between the existing controller and model processes.
+
+Signals incident detection requires explicit startup policy rules matching
+the authenticated producer, operator tenant/project, diagnostic Thread, and
+one supported failure kind. Findings remain available from SQLite during a
+ClickHouse outage. Detection does not create a release decision or authorize
+unrestricted repair work. Worker failures and held previews are the initial
+coverage; service probes, controller heartbeat monitoring, and recovery of a
+failed host require separate evidence.

@@ -49,6 +49,8 @@ fn fixture() -> tempfile::TempDir {
         "delivery-admin-token",
         "registry-admission-token",
         "registry-admission.json",
+        "signals-deliver-token",
+        "operational-exporter.json",
     ] {
         fs::write(root.path().join("config").join(name), "private-content").unwrap();
     }

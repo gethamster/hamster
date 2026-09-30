@@ -15,6 +15,7 @@ use std::{
 };
 
 const MAX_FILE: u64 = 1024 * 1024;
+mod telemetry;
 const REQUIRED: &[&str] = &[
     "discover.env",
     "discover-runs.env",
@@ -200,6 +201,9 @@ fn complete_credentials(value: &mut Value, scope: &str, existing: bool) -> Resul
     }
     let git = object["git"].clone();
     object.entry("git_operator").or_insert(git);
+    if !object.contains_key("signals_delivery") {
+        object.insert("signals_delivery".into(), json!(token()?));
+    }
     if scope == "foundry" && !object.contains_key("signals_preview") {
         object.insert("signals_preview".into(), json!(token()?));
     }
@@ -438,6 +442,7 @@ fn reconcile_existing(
                 }
                 merge_env(&original, &values, prefixes)?
             }
+            "config/signals.env" => telemetry::reconcile_env(&original, &expected)?,
             "config/walgit.toml" => {
                 let tokens = expected
                     .lines()

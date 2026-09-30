@@ -23,6 +23,7 @@ const KINDS: &[&str] = &[
     "account-pool",
     "storage",
     "preview-pipeline",
+    "operational-observations",
 ];
 
 #[derive(Clone, Deserialize, Serialize)]

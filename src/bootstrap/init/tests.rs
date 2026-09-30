@@ -2,6 +2,110 @@ use super::*;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 #[test]
+fn delivery_observation_credential_is_private_scoped_and_stable() {
+    for scope in ["local", "foundry"] {
+        let state = tempfile::tempdir().unwrap();
+        initialize(scope, state.path()).unwrap();
+        let credentials = read_json(&state.path().join("credentials.json")).unwrap();
+        let token = credentials["signals_delivery"]
+            .as_str()
+            .expect("dedicated producer credential");
+        assert!(token.len() >= 32);
+        assert_ne!(credentials["signals"], credentials["signals_delivery"]);
+        let path = state.path().join("config/signals-deliver-token");
+        assert_eq!(fs::read_to_string(&path).unwrap().trim(), token);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let signals = read_text(&state.path().join("config/signals.env")).unwrap();
+        let grants: Value =
+            serde_json::from_str(&env_value(&signals, "SERVICE_GRANTS_JSON").unwrap()).unwrap();
+        assert_eq!(grants.as_array().unwrap().len(), 1);
+        assert_eq!(grants[0]["tenant_id"], scope);
+        assert_eq!(grants[0]["project_id"], "system-operations");
+        assert_eq!(
+            grants[0]["allowed_operations"],
+            json!(["observations:create"])
+        );
+        let policy = read_json(&state.path().join("config/operational-observations.json")).unwrap();
+        assert_eq!(policy["scope"], scope);
+        for source in policy["projects"].as_array().unwrap() {
+            assert_eq!(source["enabled"], false);
+            assert_eq!(source["tenant_id"], scope);
+            assert_eq!(source["token_file"], "/run/system/telemetry/token");
+        }
+        for name in [
+            "discover.env",
+            "discover-runs.env",
+            "deliver.env",
+            "release.env",
+        ] {
+            assert!(
+                !read_text(&state.path().join("config").join(name))
+                    .unwrap()
+                    .contains(token)
+            );
+        }
+        initialize(scope, state.path()).unwrap();
+        assert_eq!(
+            credentials,
+            read_json(&state.path().join("credentials.json")).unwrap()
+        );
+        assert_eq!(token, fs::read_to_string(path).unwrap().trim());
+    }
+}
+
+#[test]
+fn telemetry_upgrade_preserves_existing_credentials_grants_and_operator_policy() {
+    let state = tempfile::tempdir().unwrap();
+    initialize("foundry", state.path()).unwrap();
+    let credentials_path = state.path().join("credentials.json");
+    let current = read_json(&credentials_path).unwrap();
+    let original = Value::Object(
+        current
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(key, _)| key.as_str() != "signals_delivery")
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    );
+    write_json(&credentials_path, &original, 0o600).unwrap();
+    fs::remove_file(state.path().join("config/signals-deliver-token")).unwrap();
+    fs::remove_file(state.path().join("config/operational-observations.json")).unwrap();
+    let env_path = state.path().join("config/signals.env");
+    let old = read_text(&env_path)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("SERVICE_GRANTS_JSON="))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let other_grant = json!({"caller_id":"existing-producer","tenant_id":"foundry",
+        "project_id":"other-system-project","token_sha256":"b".repeat(64),
+        "allowed_operations":["observations:create"]});
+    fs::write(&env_path, format!("{old}\nSERVICE_GRANTS_JSON='{}'\nPOLICY_JSON='{{\"allowed_actions\":{{}}}}'\nCUSTOM='preserved'\n",json!([other_grant]))).unwrap();
+    initialize("foundry", state.path()).unwrap();
+    let upgraded = read_json(&credentials_path).unwrap();
+    for (key, value) in original.as_object().unwrap() {
+        assert_eq!(&upgraded[key], value, "existing credential must not rotate");
+    }
+    let env = read_text(&env_path).unwrap();
+    let grants: Vec<Value> =
+        serde_json::from_str(&env_value(&env, "SERVICE_GRANTS_JSON").unwrap()).unwrap();
+    assert_eq!(grants.len(), 2);
+    assert_eq!(grants[0], other_grant);
+    assert_eq!(
+        env_value(&env, "POLICY_JSON").unwrap(),
+        r#"{"allowed_actions":{}}"#
+    );
+    assert!(env.contains("CUSTOM='preserved'"));
+    initialize("foundry", state.path()).unwrap();
+    assert_eq!(upgraded, read_json(&credentials_path).unwrap());
+    assert_eq!(env, read_text(&env_path).unwrap());
+}
+
+#[test]
 fn browser_release_observation_credentials_stay_in_the_runs_service() {
     for scope in ["local", "foundry"] {
         let state = tempfile::tempdir().unwrap();

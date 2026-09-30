@@ -158,6 +158,25 @@ deployment runtimes are present, but automatic Foundry publication currently
 permits only the Signals component. Complete control-plane self-update and
 recovery remain separate gates.
 
+The operational gap is now being closed through reviewed component changes.
+Signals [PR10](https://github.com/gethamster/signals/pull/10) and
+[PR11](https://github.com/gethamster/signals/pull/11) merged trusted, opt-in incident
+detection and pinned packaging. Its 0.1.5 native Foundry artifact was published
+from merge `746992c` with digest
+`sha256:df1ace8418bbb1d09f4cccdd1f98f3122a7aee195d9a5326e39a4a2a14103c3f`;
+the running control service has not yet been upgraded. Horde
+[PR106](https://github.com/gethamster/horde/pull/106) adds durable structural
+failure capture, a separate credential-bearing exporter, and bounded
+project-scoped diagnostics. Its final local suite passed 961 tests, with
+92.86–98.48% changed-module line coverage and independent security review.
+System packages the isolated exporter and explicit Delivery setup operation;
+its check script passed, Bridge coverage is 84.1%, and changed Rust components
+exceed 80% line coverage. Live incident correlation, quiescent schema migration,
+and published Horde release verification remain rollout gates. Google Cloud
+CLI access was restored; cloud publication remains pending. General
+service probes, dead-controller detection, capacity queue visibility, and safe
+control-plane recovery remain open; this does not establish full autonomy.
+
 The disposable rehearsal passed all four fault groups: interrupted workers and
 account release; Release replay, stale heads and health recovery; admission
 pressure with deployment of an existing digest; and browser authorization and
