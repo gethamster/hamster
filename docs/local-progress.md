@@ -7,17 +7,18 @@ Cloud work is deferred. This file records observed progress, not inferred readin
 ## Current work
 
 The native setup migration shipped in System PR49 and PR50 and Horde 0.6.19.
-System's browser pipeline packaging is merged in
-[PR51](https://github.com/gethamster/system/pull/51). Foundry now runs the
+System's browser pipeline packaging and fault fixtures are merged in
+[PR51](https://github.com/gethamster/system/pull/51) and
+[PR52](https://github.com/gethamster/system/pull/52). Foundry now runs the
 reviewed native overlay with digest
-`sha256:93f992e6d3c3de90da80d9b44b56c666fc587a03393d7bedd53d11b1d7561941`
-and Horde 0.6.21. Local retains its previous 0.6.19 overlay,
+`sha256:09c5041994bd25e1dc50c47a260432296cc1e70050f3b398b2ff9eb94bfab3ed`
+and Horde 0.6.22. Local retains its previous 0.6.19 overlay,
 `sha256:1123d2f9433f5444d1cca050eded5e0ea659bf0fffeb680eeed7298064db5ba5`,
-pending release validation and the Foundry browser canary. Foundry retains two
+pending the Foundry browser canary. Foundry retains two
 worker slots and Local one. Earlier entries below preserve the acceptance and
 blocker history; they do not describe the current source or installation.
 
-The browser delivery milestone is now in implementation. Its completion gate
+The browser delivery implementation is published. Its completion gate
 is three fresh browser-created conversations with model `submit_run` evidence,
 initial and feedback previews, explicit browser acceptance and release, and
 the bounded disposable fault suite. Previous app releases and direct API
@@ -26,7 +27,7 @@ preview pipeline, registry reservations, and `browser-local-v2` observer have
 not yet been validated together on the running installations.
 
 A host restart cleared the temporary component worktrees. Their source edits
-were recovered into persistent worktrees, and validation is being rerun.
+were recovered into persistent worktrees, and validation passed again.
 Installation state and existing application data survived. The four private
 Docker engines initially held stale PID files; restoring the pinned image's
 standard Docker entrypoint cleanup recovered them without replacing data
@@ -48,13 +49,20 @@ regression and reviewed fix merged in
 [PR104](https://github.com/gethamster/horde/pull/104). The 0.6.21 release then
 failed the Mac Intel drain regression's 500 ms response wait after validation
 had started; its other release jobs passed. Test-only scheduling and wall-clock
-regressions are in [PR105](https://github.com/gethamster/horde/pull/105), preparing
-0.6.22. Concurrent load passed 24 responsive scenarios and 12 intentional
+regressions merged in [PR105](https://github.com/gethamster/horde/pull/105).
+Concurrent load passed 24 responsive scenarios and 12 intentional
 event-loop stalls rejected by the elapsed-time guard. Changed test-region line
-coverage is 98.10%. The final local Horde suite passed 939 tests across 82
-suites, with three existing opt-in scenarios ignored. Current-head CI and
-publication remain required; CI also exposed an early polling cutoff in the
-main-advancing-during-push fixture, which is being corrected in the same PR.
+coverage is 98.10%. CI also exposed an early polling cutoff in the
+main-advancing-during-push fixture. An eight-second push-hook regression and
+terminal-state observation corrected that fixture; 24 concurrent cases passed,
+with 97.72% changed-region coverage. The final local Horde suite passed 940 tests
+across 82 suites, with three existing opt-in scenarios ignored. All current-head
+CI checks and the [0.6.22 release workflow](https://github.com/gethamster/horde/actions/runs/36681427332)
+passed, including Linux ARM/AMD64 and Mac ARM/Intel checks, publication,
+installation from the public release, and website release health.
+[Horde 0.6.22](https://github.com/gethamster/horde/releases/tag/v0.6.22) is published;
+the signed manifest, trusted release key, Mac ARM archive checksum, and native
+executable version were independently verified.
 
 Adam's browser flow is merged in
 [PR208](https://github.com/gethamster/adam/pull/208). All nine PR and merged-main
@@ -80,18 +88,31 @@ uncertain-response reconciliation. Its private version-two receipt records
 `verified=true`. Browser fixture mismatches in the public head field, simulated
 Git allocation, and artifact/main identity were corrected within the isolated
 fixtures. Reservations were released and owned containers cleaned up. This
-rehearsal uses candidate pins; the definitive suite against the final published
-0.6.22 images remains required. The fresh current-source rehearsal also verified
+rehearsal used candidate pins. The fresh current-source rehearsal also verified
 the authenticated Release preview's Run, commit, and digest. Instrumented line
 coverage is 93.70% across the fault modules and 93.58% in the changed browser
 fixture file. System's final check passed 365 Rust tests and all required SDK,
 template, and infrastructure checks; independent fixture review was clear.
 
+The definitive `browser-local-v2-faults-001` suite then passed on the final
+0.6.22 overlay above and the published Adam source pins. Its fresh receipt
+`system-fault-1c5af6a5b094be980747d91eb70a1a0c` records `succeeded` and
+`verified=true` for all four fault groups. Nine owned container identities
+matched the exact pinned images. Account reservations returned to zero, and
+all owned containers and networks were removed. Fresh instrumented coverage
+is 92.57% across the fault modules and 92.66% in the changed browser fixture
+file; 257 library and six fault integration tests also passed. The native
+artifacts bind Horde merge `e59712c9c0bcfe9e0599588d3e6ae5658843cdad` and System
+merge `b248a0313ee8c31e383d525e6986cddef82d4df0` to the reviewed source trees.
+This closes the isolated fault gate, but does not establish a real browser
+model conversation or any of the three fresh application cycles. Foundry
+browser sign-in remains the next required input.
+
 Final production line coverage is 92.79% for admission, 89.85% for the publisher
 and source handling, 95.54% for initialization, 99.08% for rendering, 82.80% for
 runtime operations, and 98.13% for local setup. Shared acceptance is 84.59%; the
-new browser observer is 93.34%. Fault harness coverage still requires the actual
-suite against the final pinned images and is not included in these figures.
+new browser observer is 93.34%. The definitive fault harness coverage is
+recorded separately above.
 
 | Earlier work | Owner | Historical checkpoint |
 | --- | --- | --- |

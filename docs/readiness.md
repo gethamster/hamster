@@ -107,14 +107,16 @@ Use the agreed Discovery, Delivery, Releases, and Signals boundaries in
 before granting wider agent access. Discovery hosts most agent-facing MCP
 connections; each destination still owns state and checks authorization.
 
-Discovery chat currently looks up Runs but does not submit human-authorized
-work. Add a user-authorized submission operation and agent tool that resolve
-an approved repository server-side, preserve Thread/Brief and idempotency
-identity, and record Delivery's authoritative Run and branch. Do not reuse the
-Signals-only action-intent credential for human submission. The scoped pair
-installer rejects downstream credentials today and needs a reviewed extension.
-Prove project denial, repository-substitution denial, identical retry after a
-lost response, and changed-content conflict before live scheduling.
+Discovery now implements human-authorized chat submission through `submit_run`.
+It resolves the approved repository server-side, preserves Thread/Brief and
+idempotency identity, and records Delivery's authoritative Run and branch.
+Component checks and disposable fixtures cover scope denial and lost-response
+replay; actual model submission in the running Foundry/Local browser flow
+remains required. Keep the Signals-only action-intent credential separate from
+human submission. The cloud scoped-pair installer's downstream-credential
+extension remains a separate reviewed gate. Prove project denial,
+repository-substitution denial, identical retry after a lost response, and
+changed-content conflict for that installation before live scheduling.
 
 Provision permanent Signals and its operator-owned system telemetry scope.
 Verify that module and worker observations correlate across a Run, operators
@@ -131,13 +133,15 @@ browser acceptance and release of the revised checkpoint. Deliver must build
 and sign checkpoints automatically. Manual build/checkpoint commands or API
 submission in place of chat do not satisfy this gate.
 
-The source implementation is merged in System PR51, Adam PR208, and Horde
-PR103/104. Adam 0.1.7 is published. Foundry's upgraded endpoints and API-applied
+The source implementation is merged in System PR51/52, Adam PR208, and Horde
+PR103/104/105. Adam 0.1.7 and Horde 0.6.22 are published with verified release
+artifacts and successful release checks. Foundry's upgraded endpoints and API-applied
 preview policy are healthy, but its actual browser canary remains pending.
-Horde's public release is held on the drain-test validation fix in
-[PR105](https://github.com/gethamster/horde/pull/105). Local has not been upgraded,
-the three fresh browser cycles have not passed, and the definitive fault suite
-is still open. See [current evidence](local-progress.md#current-work).
+The definitive isolated fault suite passed all four groups on the final
+digest-pinned images, with runtime identity verification and 92.57% fault-module
+line coverage. Local has not been upgraded, and the three fresh browser cycles
+have not passed. Browser sign-in and the actual Foundry model canary remain
+required before that upgrade. See [current evidence](local-progress.md#current-work).
 
 Use the `browser-local-v2` acceptance observer to attach to an existing browser
 session/Run and verify the source tree, Release merge, immutable digest,
