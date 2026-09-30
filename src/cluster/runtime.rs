@@ -192,6 +192,7 @@ pub fn secret_checks(stack: &Value) -> Result<()> {
                 let e = secrets::environment(&config)?;
                 let value: Value = serde_json::from_str(text(&e, "config.json")?)
                     .map_err(|_| anyhow::anyhow!("invalid Releases config"))?;
+                secrets::github_credentials(&value, &envs["releases"])?;
                 for (project, account) in secrets::releases(&value)? {
                     command(
                         "gcloud",

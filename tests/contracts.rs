@@ -181,3 +181,28 @@ fn signing_vectors_and_encoded_fixture_signatures_match() {
         a["acceptance_signature_hex"].as_str().unwrap()
     );
 }
+
+#[test]
+fn sync_contract_preserves_sha_identity_and_separate_publication_state() {
+    let examples = examples();
+    assert!(valid("sync-status", &examples["sync-status"]));
+    for patch in [
+        json!({"state":"succeeded"}),
+        json!({"commit_sha":"main"}),
+        json!({"attempts":-1}),
+        json!({"reason":"unsafe\nupstream diagnostics"}),
+    ] {
+        let mut bad = examples["sync-status"].clone();
+        bad["publications"][0]
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        assert!(!valid("sync-status", &bad));
+    }
+    let mut bad = examples["sync-status"].clone();
+    bad["observations"][0]["source_ref"] = json!("refs/heads/main\nother");
+    assert!(!valid("sync-status", &bad));
+    let mut bad = examples["sync-status"].clone();
+    bad["observations"][0]["archived_ref"] = json!("refs/heads/main");
+    assert!(!valid("sync-status", &bad));
+}

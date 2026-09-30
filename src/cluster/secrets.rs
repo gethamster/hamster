@@ -363,6 +363,84 @@ fn signals(stack: &Value, envs: &Value) -> Result<()> {
     }
     Ok(())
 }
+fn github_connection(value: &Value) -> Result<()> {
+    let Some(github) = value.get("github") else {
+        return Ok(());
+    };
+    let object = github
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("GitHub connection must be an object"))?;
+    if object.keys().any(|key| {
+        !["repository", "base_branch", "credential_env", "enabled"].contains(&key.as_str())
+    }) {
+        bail!("GitHub connection contains unsupported fields");
+    }
+    let repository = text(github, "repository")?;
+    let parts: Vec<_> = repository.split('/').collect();
+    if parts.len() != 2
+        || parts.iter().any(|part| {
+            part.is_empty()
+                || *part == "."
+                || *part == ".."
+                || !part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+    {
+        bail!("GitHub repository must be owner/name");
+    }
+    let branch = text(github, "base_branch")?;
+    if branch.is_empty()
+        || branch.starts_with("refs/")
+        || branch.starts_with('-')
+        || branch.contains("..")
+        || branch.contains("@{")
+        || branch.ends_with('.')
+        || branch
+            .split('/')
+            .any(|p| p.is_empty() || p.starts_with('.') || p.ends_with(".lock"))
+        || branch
+            .bytes()
+            .any(|b| b <= 32 || b == 127 || b"~^:?*[\\".contains(&b))
+    {
+        bail!("GitHub base branch must be a valid short branch name");
+    }
+    let credential = text(github, "credential_env")?;
+    if credential.is_empty()
+        || credential.as_bytes()[0].is_ascii_digit()
+        || !credential
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    {
+        bail!("GitHub credentials require an environment variable name");
+    }
+    if github
+        .get("enabled")
+        .is_some_and(|enabled| !enabled.is_boolean())
+    {
+        bail!("GitHub synchronization enabled must be boolean");
+    }
+    Ok(())
+}
+pub fn github_credentials(config: &Value, environment: &Value) -> Result<()> {
+    for project in config["projects"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("Releases projects required"))?
+    {
+        github_connection(project)?;
+        if project["github"]["enabled"] == true {
+            let key = text(&project["github"], "credential_env")?;
+            if environment
+                .get(key)
+                .and_then(Value::as_str)
+                .is_none_or(|token| token.is_empty() || token.contains(['\n', '\r']))
+            {
+                bail!("enabled GitHub synchronization credential is missing");
+            }
+        }
+    }
+    Ok(())
+}
 pub fn releases(config: &Value) -> Result<BTreeSet<(String, String)>> {
     let entries = config["projects"]
         .as_array()
@@ -383,6 +461,7 @@ pub fn releases(config: &Value) -> Result<BTreeSet<(String, String)>> {
                 bail!("Releases source policy missing");
             }
         }
+        github_connection(p)?;
         let checks = p["required_checks"]
             .as_array()
             .ok_or_else(|| anyhow::anyhow!("Releases checks required"))?;
