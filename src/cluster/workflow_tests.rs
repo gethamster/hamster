@@ -561,3 +561,54 @@ fn command_dispatch_preserves_render_and_private_input_validation() {
     std::fs::write(dir.path().join("stack"), "not JSON").unwrap();
     assert!(invoke(&["render"]).is_err());
 }
+
+#[test]
+fn github_sync_config_is_optional_and_validates_repository_refs_and_credentials() {
+    assert!(secrets::releases(&releases()).is_ok());
+    let github = json!({"repository":"owner/repo", "base_branch":"main", "credential_env":"RELEASES_GITHUB_TOKEN", "enabled":false});
+    let mut configured = releases();
+    configured["projects"][0]["github"] = github.clone();
+    assert!(secrets::releases(&configured).is_ok());
+    for invalid in [
+        json!({"repository":"https://token@github.com/owner/repo"}),
+        json!({"repository":"owner/../repo"}),
+        json!({"base_branch":"main..other"}),
+        json!({"base_branch":"refs/heads/main"}),
+        json!({"credential_env":"token-value-with-dashes"}),
+        json!({"enabled":"false"}),
+        json!({"token":"private-secret"}),
+    ] {
+        let mut bad = configured.clone();
+        bad["projects"][0]["github"]
+            .as_object_mut()
+            .unwrap()
+            .extend(invalid.as_object().unwrap().clone());
+        assert!(secrets::releases(&bad).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn enabled_github_sync_requires_its_declared_secret_without_exposing_values() {
+    let mut configured = releases();
+    configured["projects"][0]["github"] = json!({"repository":"owner/repo", "base_branch":"main", "credential_env":"RELEASES_GITHUB_TOKEN", "enabled":true});
+    assert!(secrets::github_credentials(&configured, &json!({})).is_err());
+    assert!(
+        secrets::github_credentials(&configured, &json!({"RELEASES_GITHUB_TOKEN":""})).is_err()
+    );
+    assert!(
+        secrets::github_credentials(
+            &configured,
+            &json!({"RELEASES_GITHUB_TOKEN":"private-token"})
+        )
+        .is_ok()
+    );
+    assert!(
+        secrets::github_credentials(
+            &configured,
+            &json!({"RELEASES_GITHUB_TOKEN":"token\nheader"})
+        )
+        .is_err()
+    );
+    configured["projects"][0]["github"]["enabled"] = json!(false);
+    assert!(secrets::github_credentials(&configured, &json!({})).is_ok());
+}

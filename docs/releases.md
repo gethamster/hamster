@@ -178,3 +178,48 @@ Publication is independent of rollout. Deployment consumes a separately
 reviewed digest, and never runs either builder. These service profiles require
 separate health, authorization, and integration canaries before their artifacts
 are admitted to a live installation.
+
+## GitHub and WALGIT synchronization
+
+Keep each project's `git_remote` pointed at its registered WALGIT repository.
+An optional `github` connection names `repository` as `owner/name`, a short
+`base_branch`, an environment variable name in `credential_env`, and
+`enabled`, which defaults to false. For example:
+
+```json
+"github": {
+  "repository": "example/private-app",
+  "base_branch": "main",
+  "credential_env": "RELEASES_GITHUB_TOKEN_APP",
+  "enabled": false
+}
+```
+
+Mount the credential through the existing Releases environment Secret and add
+its variable name to the Releases `required_secret_keys`. Keep token values out
+of repository configuration, Git URLs, logs, and contract payloads. Give the
+credential access only to the declared repository. Preflight validates the
+connection shape; it does not prove GitHub permissions or branch policy.
+
+Releases imports GitHub branch and open pull-request heads every 60 seconds
+without starting Runs or promoting WALGIT main. Horde integrates the latest
+imported GitHub base head when preparing a Run or release checkpoint, then
+validates and builds the combined tree. Configure `walgit` and `github` as
+separate remotes; Run branches track and publish to WALGIT.
+
+After deployment health succeeds, Releases records a durable publication job
+for the release merge commit and immutable `releases/<release-id>` tag. Only
+fast-forward base-branch updates are permitted. If GitHub advances beyond the
+release's ancestry, publication becomes held until a later validated release
+includes those commits. A publication retry inspects remote refs and never
+rebuilds or redeploys the artifact. Matching refs complete the corresponding
+step; conflicting tags or protected-branch rejection require intervention.
+Deployment success remains separate from publication status.
+
+Enable one private repository only after proving its credential scope, GitHub
+branch protection compatibility, WALGIT namespace policy, and authenticated
+human access to WALGIT. Run the import, combined checkpoint, native release,
+and identical GitHub commit/tag canary. Repeat with a concurrent GitHub merge,
+a lost push response, a process restart, and partial branch/tag publication.
+Retain the release identity and source/destination SHAs when reconciling each
+attempt. GitHub events never authorize deployment.

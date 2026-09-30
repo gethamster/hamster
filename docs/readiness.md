@@ -253,3 +253,19 @@ create a finding linked to a Thread and trigger routine work only under policy.
 AWS is gated on a separate EKS proof for AX, nested Docker, object storage,
 cache pressure, and isolation. No VM fallback or cross-cloud live replication is
 part of this version.
+
+## GitHub interoperability gate
+
+GitHub synchronization stays disabled until a private tenant canary proves
+branch and pull-request imports preserve Git object IDs without changing Run
+branches or WALGIT main. Verify Horde integrates the imported base head before
+checkpoint validation and that a healthy native release publishes its exact
+merge commit and immutable release tag to GitHub.
+
+Verify tenant-scoped status reads and authenticated retries, credential scope,
+protected-branch holds, concurrent GitHub changes, conflicting tags, restart
+recovery, lost responses, and partial publication. Retries must not rebuild or
+redeploy. Prove authenticated human WALGIT access and reserve the imported
+namespace for the synchronizer while keeping main updates exclusive to
+Releases. A successful Helm rollout does not satisfy these gates; follow the
+[Releases synchronization runbook](releases.md#github-and-walgit-synchronization).

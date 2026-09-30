@@ -60,3 +60,33 @@ head while advancing main. Smart HTTP supports this through an atomic receive-pa
 transaction containing the main update and an unchanged Run-ref assertion.
 Unsupported sources hold branch-first promotion rather than weakening this check.
 A successful merge does not authorize a rebuild during deployment.
+
+## GitHub synchronization
+
+Releases owns `GET /v1/sync?tenant_id=<tenant>&project_id=<project>`, whose
+response satisfies `sync-status.schema.json`. Authorization must establish
+the requested tenant/project before reading observations or publication jobs.
+The existing scoped Releases client token authenticates these routes. The
+response identifies schema version 1, tenant, project, and connection enablement.
+
+Each observation binds a GitHub branch or pull-request source ref to its exact
+commit SHA and retained WALGIT ref under
+`refs/heads/imports/github/<source-ref-sha256>/<commit-sha>`. A false
+`present` records a removed or rewritten source observation while retaining its
+Git objects. Horde consumes the current base-head ref under
+`refs/heads/upstreams/github/base/<base-branch>` before validating checkpoints.
+Only Releases synchronization may write these imported namespaces.
+
+Publication records identify the release's merge commit, separate branch and
+tag completion flags, attempt count, and a safe bounded reason. Their states
+are `pending`, `published`, `retryable_failure`, and `held`; deployment state
+remains in the existing release record. The 64-character release ID derives
+from the tenant, project, and durable release idempotency identity, so clients
+must use the returned ID rather than constructing one.
+
+`POST /v1/sync/<release_id>/retry?tenant_id=<tenant>&project_id=<project>` has
+an empty body and returns 202 with the same status schema after scheduling the
+existing scoped job. The
+worker inspects remote refs before retrying a publication. This operation never
+builds an artifact, starts a Run, or authorizes deployment. A matching immutable
+`refs/tags/releases/<release_id>` points to the recorded merge commit.

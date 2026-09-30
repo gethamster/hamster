@@ -206,5 +206,30 @@
     "brief_id": "brief-1",
     "branch_ref": "refs/heads/horde/run-1",
     "state": "submitted"
+  },
+  "sync-status": {
+    "observations": [
+      {
+        "source_ref": "refs/heads/main",
+        "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "archived_ref": "refs/heads/imports/github/726566732f68656164732f6d61696e/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "present": true
+      }
+    ],
+    "publications": [
+      {
+        "release_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "commit_sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "state": "held",
+        "branch_published": false,
+        "tag_published": true,
+        "attempts": 1,
+        "reason": "GitHub ancestry or tag conflict"
+      }
+    ],
+    "schema_version": 1,
+    "tenant_id": "tenant-1",
+    "project_id": "project-1",
+    "enabled": true
   }
 }

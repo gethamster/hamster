@@ -1,0 +1,112 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "observations",
+    "publications",
+    "schema_version",
+    "tenant_id",
+    "project_id",
+    "enabled"
+  ],
+  "properties": {
+    "observations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_ref",
+          "commit_sha",
+          "archived_ref",
+          "present"
+        ],
+        "properties": {
+          "source_ref": {
+            "type": "string",
+            "pattern": "^refs/(heads/(?!.*\\.\\.)(?!.*@\\{)(?!.*(?:^|/)\\.)(?!.*\\.lock(?:/|$))(?!.*\\.$)[^\\u0000-\\u0020\\u007f~^:?*\\[\\\\]+|pull/[1-9][0-9]*/head)$"
+          },
+          "commit_sha": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$"
+          },
+          "archived_ref": {
+            "type": "string",
+            "pattern": "^refs/heads/imports/github/[0-9a-f]+/[0-9a-f]{40}$"
+          },
+          "present": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "publications": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "release_id",
+          "commit_sha",
+          "state",
+          "branch_published",
+          "tag_published",
+          "attempts",
+          "reason"
+        ],
+        "properties": {
+          "release_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "commit_sha": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "published",
+              "retryable_failure",
+              "held"
+            ]
+          },
+          "branch_published": {
+            "type": "boolean"
+          },
+          "tag_published": {
+            "type": "boolean"
+          },
+          "attempts": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 256,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+          }
+        }
+      }
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "tenant_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "project_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "enabled": {
+      "type": "boolean"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gethamster.com/contracts/v1/sync-status.schema.json"
+}
