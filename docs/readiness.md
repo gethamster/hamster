@@ -145,20 +145,23 @@ preview remain pending. Adam PR209 merged the live usability and creation
 response repairs after all nine current-head checks passed. One unchanged
 sandbox bootstrap required a bounded successful retry. Foundry runs the verified
 Discover image from that merge; all eight health endpoints passed after a
-quiescent upgrade. The 0.1.8 CLI release verification and authenticated live UI
-verification remain pending. The current browser tab is signed out; sign-in is required to
+quiescent upgrade. The 0.1.8 release passed all six jobs, and its Mac ARM archive
+checksum and executable version were verified. Authenticated live UI
+verification remains pending. The current browser tab is signed out; sign-in is required to
 recover the original pending message.
 
 The definitive isolated fault suite passed all four groups on the final
 digest-pinned images, with runtime identity verification and 92.57% fault-module
 line coverage. Local has not been upgraded, and the three fresh browser cycles
-have not passed. Foundry's original Run has no fresh agent commit, completed
-review, checkpoint, or healthy preview because its planner's selected
-access-only account requires owner renewal. The same existing secondary
+have not passed. Foundry's original planner failed because its selected
+access-only account required owner renewal. The same existing secondary
 account now has a versioned controller-owned refresh credential; its grants,
 provider configuration, capacity, and quotas are unchanged. The original
-primary account still requires CLI login, and the Run has not been resumed.
-Preserve the original account pool and complete the same Run before upgrading
+primary account still needs owner renewal. The Run has no account pin; a normal
+resume through the existing pool preserved its branch and attempt history. Its
+planner succeeded and implementation is running. No completed review,
+checkpoint, or healthy preview has yet been verified. Preserve the original
+account pool and complete the same Run before upgrading
 Local. See [current evidence](local-progress.md#current-work).
 
 Use the `browser-local-v2` acceptance observer to attach to an existing browser

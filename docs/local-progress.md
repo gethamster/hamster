@@ -84,7 +84,11 @@ tests with no failures and 21 existing ignores. Focused checks passed 30 native
 tests and 43 production-WASM browser tests, including a native-host creation/reload
 regression. Browser transport line coverage is 88.04%, and the native client
 component has 91.84% coverage. Independent security review found no remaining
-findings. The 0.1.8 tag binds the merge; its CLI release verification is pending.
+findings. [Adam 0.1.8](https://github.com/gethamster/adam/releases/tag/v0.1.8)
+is published from that merge. All six release jobs passed, covering the four
+platform builds and publication of nine assets. The Mac ARM archive checksum,
+combined checksum entry, and native executable version were independently
+verified.
 The final native Discover image binds that merge and reviewed tree to digest
 `sha256:a304330ba24b0149d3c43b24a709e18eb33d5ec3e78223156d9d40b92e4cabf1`.
 After a quiescent native upgrade, all eight health endpoints passed. Only the
@@ -109,17 +113,21 @@ its response validator rejected the successful creation receipt; PR209 corrects
 that contract. The planner attempt then failed with
 `access token renewal requires the controller refresh owner`. Its selected
 primary account has an access-only credential, which cannot renew itself.
-No matching retained primary owner export is available, so that account's CLI
-login remains required. The retained secondary owner credential was imported
+No matching retained primary owner export is available; that account still
+needs owner renewal. The retained secondary owner credential was imported
 through the normal account credential API into the same existing account as
 credential version 2 with controller-owned refresh capability. Account IDs,
 grants, provider configuration, concurrency, and quota limits remain unchanged.
-The original Run has not been resumed and retains its failed attempt; account
-reservations returned to zero. No fresh application commit, completed review,
-checkpoint, or healthy canary preview has been produced.
+Account reservations returned to zero after the failed attempt. Read-only
+inspection then confirmed that the Run's roles have no account pin; each new
+attempt selects from the existing pool. A normal resume preserved the same Run,
+branch, and failed attempt history. The planner succeeded on its second attempt,
+and implementation is running through the unchanged pool. Primary renewal is
+not a prerequisite to try this recovery. No completed review, checkpoint, or
+healthy canary preview has yet been verified.
 
 A read-only operational audit found 30 observations in Foundry Signals, all
-acceptance history, with none for this failed Run. Runs' installed publisher
+acceptance history, with none for this Run at the time of the audit. Runs' installed publisher
 forwards verified release observations; the running components retain their
 other diagnostics in component journals and Docker logs. Collection of worker,
 credential, build, admission, and service failures into Signals, incident
@@ -153,8 +161,8 @@ artifacts bind Horde merge `e59712c9c0bcfe9e0599588d3e6ae5658843cdad` and System
 merge `b248a0313ee8c31e383d525e6986cddef82d4df0` to the reviewed source trees.
 This closes the isolated fault gate, but does not establish a real browser
 delivery cycle or any of the three fresh application cycles. Browser session
-recovery and renewal of the original primary account remain required
-before resuming the same Foundry Run. Local remains on its previous images.
+recovery and completion of the resumed Foundry Run remain required before
+upgrading Local, which retains its previous images.
 
 Final production line coverage is 92.79% for admission, 89.85% for the publisher
 and source handling, 95.54% for initialization, 99.08% for rendering, 82.80% for
