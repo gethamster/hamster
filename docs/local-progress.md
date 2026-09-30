@@ -18,7 +18,9 @@ pending the Foundry browser canary. Foundry retains two
 worker slots and Local one. Earlier entries below preserve the acceptance and
 blocker history; they do not describe the current source or installation.
 
-The browser delivery implementation is published. Its completion gate
+The initial browser delivery implementation is published. Live Foundry use
+identified usability and creation-response corrections that merged in Adam
+PR209 and now run in Foundry. The completion gate
 is three fresh browser-created conversations with model `submit_run` evidence,
 initial and feedback previews, explicit browser acceptance and release, and
 the bounded disposable fault suite. Previous app releases and direct API
@@ -68,18 +70,71 @@ Adam's browser flow is merged in
 [PR208](https://github.com/gethamster/adam/pull/208). All nine PR and merged-main
 CI checks passed, and [0.1.7](https://github.com/gethamster/adam/releases/tag/v0.1.7)
 is published. The Mac ARM archive checksum and executable version were verified.
-Foundry now runs source-bound Discovery digest
-`sha256:344b0ba1b9e4ac043e338be674ab6e38c3c63f391a1f38e51872e91dfe773973`
-and Runs digest
+Foundry retains the source-bound Runs digest
 `sha256:190037f9d24bed2a81dd29bfdd416ee56d589054985122cb1a9fc01b66000c7f`.
 
-Foundry was drained with zero active work before the image-only native upgrade.
+Adam [PR209](https://github.com/gethamster/adam/pull/209) adds the usable browser
+layout and corrects validation of the real conversation-creation response.
+It merged as `aef8819105ce404c20e7b032a59fc1697f056a0e`, preserving reviewed
+tree `be76be1eb194c84def811dba5e94cba6712a6cd6`. All nine
+[current-head checks](https://github.com/gethamster/adam/actions/runs/36733290349)
+passed. Shard 4 first failed during an unchanged sandbox bootstrap and passed
+one bounded retry without weakening the check. Workspace tests passed 11,552
+tests with no failures and 21 existing ignores. Focused checks passed 30 native
+tests and 43 production-WASM browser tests, including a native-host creation/reload
+regression. Browser transport line coverage is 88.04%, and the native client
+component has 91.84% coverage. Independent security review found no remaining
+findings. [Adam 0.1.8](https://github.com/gethamster/adam/releases/tag/v0.1.8)
+is published from that merge. All six release jobs passed, covering the four
+platform builds and publication of nine assets. The Mac ARM archive checksum,
+combined checksum entry, and native executable version were independently
+verified.
+The final native Discover image binds that merge and reviewed tree to digest
+`sha256:a304330ba24b0149d3c43b24a709e18eb33d5ec3e78223156d9d40b92e4cabf1`.
+After a quiescent native upgrade, all eight health endpoints passed. Only the
+Discover pin changed; configuration hashes and the other image pins were
+unchanged. Runs rejoined Discover's recreated network namespace, and Delivery
+resumed with two slots and zero active work. The current browser tab is signed out,
+so authenticated layout verification and recovery of the original pending
+message still require sign-in.
+
+The earlier 0.1.7 Foundry upgrade was drained with zero active work.
 All eight exposed loopback health endpoints passed afterward. Delivery's setup
 API applied the project-owned preview policy successfully, and the controller
 resumed with two slots and zero active work. The private admission service
 responded from Delivery, mounted the registry read-only, and had neither a host
-port nor a Docker socket. Browser sign-in and the actual model canary remain
-pending; healthy services do not establish that the delivery flow passed.
+port nor a Docker socket.
+
+Before the 0.1.8 repair, browser sign-in passed and a real Foundry chat requested the
+Signals GET `/healthz` change to add `Cache-Control: no-store`. Server-side
+submission created Run `f4ffa6a3-8351-467a-a170-7c7576cf12fc` on its durable
+branch. The browser's original creation operation remains unconfirmed because
+its response validator rejected the successful creation receipt; PR209 corrects
+that contract. The planner attempt then failed with
+`access token renewal requires the controller refresh owner`. Its selected
+primary account has an access-only credential, which cannot renew itself.
+No matching retained primary owner export is available; that account still
+needs owner renewal. The retained secondary owner credential was imported
+through the normal account credential API into the same existing account as
+credential version 2 with controller-owned refresh capability. Account IDs,
+grants, provider configuration, concurrency, and quota limits remain unchanged.
+Account reservations returned to zero after the failed attempt. Read-only
+inspection then confirmed that the Run's roles have no account pin; each new
+attempt selects from the existing pool. A normal resume preserved the same Run,
+branch, and failed attempt history. The planner succeeded on its second attempt,
+and implementation is running through the unchanged pool. Primary renewal is
+not a prerequisite to try this recovery. No completed review, checkpoint, or
+healthy canary preview has yet been verified.
+
+A read-only operational audit found 30 observations in Foundry Signals, all
+acceptance history, with none for this Run at the time of the audit. Runs' installed publisher
+forwards verified release observations; the running components retain their
+other diagnostics in component journals and Docker logs. Collection of worker,
+credential, build, admission, and service failures into Signals, incident
+detection, and scoped agent investigation are not established. The build and
+deployment runtimes are present, but automatic Foundry publication currently
+permits only the Signals component. Complete control-plane self-update and
+recovery remain separate gates.
 
 The disposable rehearsal passed all four fault groups: interrupted workers and
 account release; Release replay, stale heads and health recovery; admission
@@ -105,8 +160,9 @@ file; 257 library and six fault integration tests also passed. The native
 artifacts bind Horde merge `e59712c9c0bcfe9e0599588d3e6ae5658843cdad` and System
 merge `b248a0313ee8c31e383d525e6986cddef82d4df0` to the reviewed source trees.
 This closes the isolated fault gate, but does not establish a real browser
-model conversation or any of the three fresh application cycles. Foundry
-browser sign-in remains the next required input.
+delivery cycle or any of the three fresh application cycles. Browser session
+recovery and completion of the resumed Foundry Run remain required before
+upgrading Local, which retains its previous images.
 
 Final production line coverage is 92.79% for admission, 89.85% for the publisher
 and source handling, 95.54% for initialization, 99.08% for rendering, 82.80% for
