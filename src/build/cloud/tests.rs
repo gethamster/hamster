@@ -318,6 +318,92 @@ fn all_cloud_shells_parse_and_cache_mode_cannot_publish() {
 }
 
 #[test]
+fn cloud_docker_auth_directory_is_private_before_docker_can_create_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    let cache = temp.path().join("cache");
+    let bin = temp.path().join("bin");
+    for path in [&source, &cache, &bin] {
+        std::fs::create_dir(path).unwrap();
+    }
+    std::fs::write(source.join("ready"), "").unwrap();
+    let archive = std::process::Command::new("tar")
+        .args([
+            "cf",
+            source.join("source.tar").to_str().unwrap(),
+            "--files-from",
+            "/dev/null",
+        ])
+        .status()
+        .unwrap();
+    assert!(archive.success());
+    for (name, script) in [
+        (
+            "docker",
+            "#!/bin/sh\nif test -n \"${DOCKER_CONFIG:-}\"; then mkdir -p \"$DOCKER_CONFIG\"; ls -ld \"$DOCKER_CONFIG\" > \"$DOCKER_CONFIG.permissions\"; fi\ncase \"$1\" in login) cat >/dev/null;; esac\n",
+        ),
+        (
+            "curl",
+            "#!/bin/sh\nprintf '%s\\n' '{\"access_token\":\"disposable-fixture\"}'\n",
+        ),
+        (
+            "df",
+            "#!/bin/sh\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nfixture 99999999 1 99999998 1%% /cache\\n'\n",
+        ),
+    ] {
+        let path = bin.join(name);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let runner = include_str!("runner.sh")
+        .replace("/source/source.tar", "__FIXTURE_ARCHIVE__")
+        .replace("/source", source.to_str().unwrap())
+        .replace(
+            "__FIXTURE_ARCHIVE__",
+            source.join("source.tar").to_str().unwrap(),
+        )
+        .replace("/cache", cache.to_str().unwrap())
+        .replace(
+            "/dev/termination-log",
+            temp.path().join("termination.json").to_str().unwrap(),
+        )
+        .replace("__PREFLIGHT__", "")
+        .replace("__BUILDS__", "true");
+    let path = temp.path().join("run.sh");
+    std::fs::write(&path, runner).unwrap();
+    let result = std::process::Command::new("bash")
+        .arg(path)
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
+        .env("SOURCE_REV", "a".repeat(40))
+        .env("SOURCE_DATE_EPOCH", "123")
+        .env("CACHE_ONLY", "false")
+        .env("PROFILE", "signals-0.1.5")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(source.join("receipt.json")).unwrap()).unwrap();
+    assert_eq!(receipt["exitCode"], 0);
+    assert!(
+        std::fs::read_to_string(source.join("docker-auth.permissions"))
+            .unwrap()
+            .starts_with("drwx------")
+    );
+    assert!(
+        !source.join("docker-auth").exists(),
+        "temporary credentials must be cleaned"
+    );
+}
+
+#[test]
 fn render_request_uses_committed_source_without_submitting_a_job() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("repo");
