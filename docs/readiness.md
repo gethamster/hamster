@@ -111,10 +111,13 @@ Discovery now implements human-authorized chat submission through `submit_run`.
 It resolves the approved repository server-side, preserves Thread/Brief and
 idempotency identity, and records Delivery's authoritative Run and branch.
 Component checks and disposable fixtures cover scope denial and lost-response
-replay; actual model submission in the running Foundry/Local browser flow
-remains required. Keep the Signals-only action-intent credential separate from
-human submission. The cloud scoped-pair installer's downstream-credential
-extension remains a separate reviewed gate. Prove project denial,
+replay. A real Foundry browser chat has produced a server-side Run, but its
+browser creation receipt remains unconfirmed and its planner is blocked on
+renewal of an access-only account credential. Fresh model submission in each
+Local application conversation remains required. Keep the Signals-only
+action-intent credential separate from human submission. The cloud scoped-pair
+installer's downstream-credential extension remains a separate reviewed gate.
+Prove project denial,
 repository-substitution denial, identical retry after a lost response, and
 changed-content conflict for that installation before live scheduling.
 
@@ -136,12 +139,27 @@ submission in place of chat do not satisfy this gate.
 The source implementation is merged in System PR51/52, Adam PR208, and Horde
 PR103/104/105. Adam 0.1.7 and Horde 0.6.22 are published with verified release
 artifacts and successful release checks. Foundry's upgraded endpoints and API-applied
-preview policy are healthy, but its actual browser canary remains pending.
+preview policy are healthy. Browser sign-in and server-side submission of a
+fresh Foundry Run passed; the browser creation receipt and automatic canary
+preview remain pending. Adam PR209 merged the live usability and creation
+response repairs after all nine current-head checks passed. One unchanged
+sandbox bootstrap required a bounded successful retry. Foundry runs the verified
+Discover image from that merge; all eight health endpoints passed after a
+quiescent upgrade. The 0.1.8 CLI release verification and authenticated live UI
+verification remain pending. The current browser tab is signed out; sign-in is required to
+recover the original pending message.
+
 The definitive isolated fault suite passed all four groups on the final
 digest-pinned images, with runtime identity verification and 92.57% fault-module
 line coverage. Local has not been upgraded, and the three fresh browser cycles
-have not passed. Browser sign-in and the actual Foundry model canary remain
-required before that upgrade. See [current evidence](local-progress.md#current-work).
+have not passed. Foundry's original Run has no fresh agent commit, completed
+review, checkpoint, or healthy preview because its planner's selected
+access-only account requires owner renewal. The same existing secondary
+account now has a versioned controller-owned refresh credential; its grants,
+provider configuration, capacity, and quotas are unchanged. The original
+primary account still requires CLI login, and the Run has not been resumed.
+Preserve the original account pool and complete the same Run before upgrading
+Local. See [current evidence](local-progress.md#current-work).
 
 Use the `browser-local-v2` acceptance observer to attach to an existing browser
 session/Run and verify the source tree, Release merge, immutable digest,
