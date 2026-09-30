@@ -5,16 +5,16 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
 cargo fmt --all --check
-cargo test --locked
+for project in hello calculator notes; do
+  cargo test --locked --manifest-path "examples/local-projects/$project/Cargo.toml" --target-dir target/examples
+  cargo build --locked --manifest-path "examples/local-projects/$project/Cargo.toml" --target-dir target/examples
+done
+export SYSTEM_EXAMPLE_BIN_DIR="$repo_root/target/examples/debug"
+cargo test --locked -- --include-ignored
 cargo clippy --locked --all-targets -- -D warnings
 
 (cd scripts/clickstack-sdk-canary && go test -mod=readonly -race -cover ./... && go vet -mod=readonly ./...)
 
-if command -v uv >/dev/null 2>&1; then
-  uv run --with pyyaml python -m unittest discover -s tests -v
-else
-  python3 -m unittest discover -s tests -v
-fi
 helm lint charts/system
 helm lint charts/clickhouse
 helm lint charts/clickstack
@@ -27,8 +27,4 @@ else
   echo 'OpenTofu unavailable: Terraform provider validation skipped' >&2
 fi
 
-if command -v uv >/dev/null 2>&1; then
-  uv run --with jsonschema python contracts/check.py
-else
-  python3 contracts/check.py
-fi
+# Contract schemas, negative cases, and signing vectors run in cargo test.

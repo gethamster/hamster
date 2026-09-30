@@ -24,7 +24,7 @@ Check the class points to `pd.csi.storage.gke.io` with `Retain`. Then render
 the snapshot request without writing:
 
 ```bash
-python3 scripts/snapshot.py --stack /secure/stack.json
+system cluster snapshot --stack /secure/stack.json
 ```
 
 After reviewing the six PVC names, including `data-adam-0`,
@@ -32,7 +32,7 @@ After reviewing the six PVC names, including `data-adam-0`,
 snapshots:
 
 ```bash
-python3 scripts/snapshot.py --stack /secure/stack.json \
+system cluster snapshot --stack /secure/stack.json \
   --apply --confirm-context "${GKE_CONTEXT}"
 ```
 

@@ -4,4 +4,4 @@ inputs = ["task"]
 [[steps]]
 id = "verify"
 kind = "command"
-command = ["python3", "verify.py"]
+command = ["system", "storage-canary", "/workspace", "storage-proof.json"]

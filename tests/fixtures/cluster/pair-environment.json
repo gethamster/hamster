@@ -1,0 +1,27 @@
+{
+  "adam": {
+    "ADAM_RUNS_OIDC_ISSUER": "https://accounts.google.com",
+    "ADAM_RUNS_OIDC_AUDIENCE": "web-client",
+    "ADAM_RUNS_OIDC_JWKS_URL": "https://www.googleapis.com/oauth2/v3/certs",
+    "ADAM_RUNS_GRANTS_JSON": "[{\"subject\": \"106713377561047102298\", \"tenant_id\": \"test-tenant\", \"project_id\": \"test-project\", \"roles\": [\"reader\", \"contributor\", \"operator\"]}]",
+    "ADAM_RUNS_AGENT_TOKEN": "mock-internal-token-mock-internal-token-mock-internal-token-",
+    "ADAM_BROWSER_PUBLIC_ORIGIN": "https://adam.example.test",
+    "ADAM_APP_ROOT": "/app",
+    "ADAM_DB": "/data/adam.db",
+    "ADAM_RUNS_API_URL": "http://127.0.0.1:8080",
+    "ANTHROPIC_API_KEY": "mock-model-key-mock-model-key-mock-model-key-mock-model-key-"
+  },
+  "adam-runs": {
+    "ADAM_RUNS_OIDC_ISSUER": "https://accounts.google.com",
+    "ADAM_RUNS_OIDC_AUDIENCE": "web-client",
+    "ADAM_RUNS_OIDC_JWKS_URL": "https://www.googleapis.com/oauth2/v3/certs",
+    "ADAM_RUNS_GRANTS_JSON": "[{\"subject\": \"106713377561047102298\", \"tenant_id\": \"test-tenant\", \"project_id\": \"test-project\", \"roles\": [\"reader\", \"contributor\", \"operator\"]}]",
+    "ADAM_RUNS_AGENT_TOKEN": "mock-internal-token-mock-internal-token-mock-internal-token-",
+    "ADAM_BROWSER_PUBLIC_ORIGIN": "https://adam.example.test",
+    "ADAM_RUNS_DATABASE": "/runs/runs.db",
+    "ADAM_RUNS_BIND": "0.0.0.0:8080",
+    "ADAM_RUNS_ACCEPTANCE_HMAC_KEY": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    "ADAM_BROWSER_GOOGLE_CLIENT_ID": "web-client",
+    "ADAM_BROWSER_GOOGLE_CLIENT_SECRET": "mock-oauth-secret"
+  }
+}

@@ -1,8 +1,8 @@
 # Deploy Adam and Runs before the rest of the system
 
-`scripts/adam_pair.py` installs the reviewed Adam and Runs images as one private StatefulSet. It requires real model credentials, Google OAuth configuration, explicit tenant/project grants, and durable runtime keys. It does not require the other products to be ready or change `full_conversation_host_ready`.
+`system cluster discovery` installs the reviewed Adam and Runs images as one private StatefulSet. It requires real model credentials, Google OAuth configuration, explicit tenant/project grants, and durable runtime keys. It does not require the other products to be ready or change `full_conversation_host_ready`.
 
-Run commands from the System checkout using CLI tools. The stack must specify the explicit GKE project, zone, cluster, matching kube context, `system-workloads` node pool, and two distinct existing environment Secret names. Images must match the repository's published digest lock. Prepare the closed edge with `scripts/adam_edge.py` first; it includes the managed certificate, reserved-address ingress, HTTP health BackendConfig, and closed public Service.
+Run commands from the System checkout using CLI tools. The stack must specify the explicit GKE project, zone, cluster, matching kube context, `system-workloads` node pool, and two distinct existing environment Secret names. Images must match the repository's published digest lock. Prepare the closed edge with `system cluster edge prepare` first; it includes the managed certificate, reserved-address ingress, HTTP health BackendConfig, and closed public Service.
 
 Supply two regular, non-symlink JSON files with permissions `0600`, each at most 64 KiB. Each file maps environment names to nonempty strings. Keep them outside the repository. Create corresponding Kubernetes Secrets separately using your approved credential workflow. The helper verifies their complete contents against the supplied files and never includes those values in manifests or command diagnostics.
 
@@ -19,7 +19,7 @@ Delivery integration below permits one complete optional group in Runs only.
 Review the local manifest first. Replace these example paths with your private files:
 
 ```sh
-uv run --with pyyaml python scripts/adam_pair.py render \
+system cluster discovery render \
   --stack /private/stack.json \
   --conversation-env /private/conversation-env.json \
   --runs-env /private/runs-env.json

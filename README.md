@@ -102,9 +102,9 @@ for supported operations and the remaining bootstrap migration.
 5. Configure `gcloud` and `kubectl` for the target private cluster. Then run:
 
    ```bash
-   python3 scripts/system.py preflight --stack /secure/stack.json --images /secure/images.lock.json
-   python3 scripts/system.py install --stack /secure/stack.json --images /secure/images.lock.json
-   python3 scripts/system.py status --stack /secure/stack.json --images /secure/images.lock.json
+   system cluster preflight --stack /secure/stack.json --images /secure/images.lock.json
+   system cluster install --stack /secure/stack.json --images /secure/images.lock.json
+   system cluster status --stack /secure/stack.json --images /secure/images.lock.json
    ```
 
    `install` performs the same preflight, renders the pinned Helm values, waits

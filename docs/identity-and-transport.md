@@ -307,7 +307,7 @@ configuration are prepared. Save this non-secret configuration locally:
 }
 ```
 
-Run `uv run python scripts/adam_edge.py --stack /path/to/adam-edge.json` for
+Run `system cluster edge render --stack /path/to/adam-edge.json` for
 local rendering, then use the explicit `prepare` action to create the edge.
 Preparation verifies the named global address and DNS before inspecting the
 four resources. It creates only a `ManagedCertificate`, Ingress,

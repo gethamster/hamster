@@ -156,6 +156,7 @@ mod tests {
         let handle = thread::spawn(move || {
             responses.into_iter().map(|(status, body)| {
                 let (mut stream, _) = listener.accept().unwrap();
+                stream.set_nonblocking(false).unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut headers = String::new();

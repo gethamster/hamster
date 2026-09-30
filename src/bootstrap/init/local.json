@@ -1,0 +1,78 @@
+{
+  "config/artifact-policy.json": {
+    "mode": 384,
+    "content": "{\n  \"max_registry_bytes\": 6442450944,\n  \"estimated_publish_bytes\": 2147483648\n}\n"
+  },
+  "config/bridge.json": {
+    "mode": 420,
+    "content": "{\n  \"projects\": [\n    {\n      \"project_id\": \"4799c098-902d-5c45-b4b2-c92b1e283c8d\",\n      \"token_sha256\": \"@{sha256:bridge.hello}\"\n    },\n    {\n      \"project_id\": \"cab20146-a0c4-5e58-9287-f89a94366a5a\",\n      \"token_sha256\": \"@{sha256:bridge.calculator}\"\n    },\n    {\n      \"project_id\": \"89f7f1f2-e3d8-5800-a328-92ec7cf68673\",\n      \"token_sha256\": \"@{sha256:bridge.notes}\"\n    }\n  ]\n}\n"
+  },
+  "config/builder-daemon.json": {
+    "mode": 420,
+    "content": "{\n  \"builder\": {\n    \"gc\": {\n      \"enabled\": true,\n      \"defaultKeepStorage\": \"4GB\"\n    }\n  }\n}\n"
+  },
+  "config/deliver.env": {
+    "mode": 384,
+    "content": "HORDE_RUN_ATTESTATION_KEY='@{attestation}'\nHORDE_CONCURRENCY='1'\nHOME='/home/horde'\nXDG_CONFIG_HOME='/data/config'\nDOCKER_HOST='tcp://sandbox-docker:2375'\nCARGO_HOME='/home/horde/.cargo'\nCARGO_TARGET_DIR='/cache/target'\n"
+  },
+  "config/delivery-admin-token": {
+    "mode": 420,
+    "content": "@{delivery-admin-token}\n"
+  },
+  "config/discover-provider.env": {
+    "mode": 384,
+    "content": "# Explicitly supplied provider credentials; never generated or exported by the installer.\n"
+  },
+  "config/discover-runs.env": {
+    "mode": 384,
+    "content": "ADAM_LOCAL_MODE='loopback-compose'\nADAM_LOCAL_SUBJECT='local-operator'\nADAM_LOCAL_TOKEN='@{human}'\nADAM_RUNS_AGENT_TOKEN='@{agent}'\nADAM_BROWSER_PUBLIC_ORIGIN='http://local.localhost:17400'\nADAM_RUNS_DATABASE='/runs/runs.sqlite'\nADAM_RUNS_BIND='0.0.0.0:8080'\nADAM_RUNS_ACCEPTANCE_HMAC_KEY='@{acceptance}'\nADAM_RUNS_HORDE_BRIDGE_URL='http://deliver-bridge:8090'\nADAM_RUNS_RELEASES_API_URL='http://release:8082'\nADAM_RUNS_RELEASES_API_TOKEN='@{release}'\nADAM_RUNS_GRANTS_JSON='[{\"subject\":\"local-operator\",\"tenant_id\":\"local\",\"project_id\":\"4799c098-902d-5c45-b4b2-c92b1e283c8d\",\"roles\":[\"operator\",\"approver\",\"release\"]},{\"subject\":\"local-operator\",\"tenant_id\":\"local\",\"project_id\":\"cab20146-a0c4-5e58-9287-f89a94366a5a\",\"roles\":[\"operator\",\"approver\",\"release\"]},{\"subject\":\"local-operator\",\"tenant_id\":\"local\",\"project_id\":\"89f7f1f2-e3d8-5800-a328-92ec7cf68673\",\"roles\":[\"operator\",\"approver\",\"release\"]}]'\nADAM_RUNS_HORDE_PROJECT_TOKENS_JSON='{\"4799c098-902d-5c45-b4b2-c92b1e283c8d\":\"@{bridge.hello}\",\"cab20146-a0c4-5e58-9287-f89a94366a5a\":\"@{bridge.calculator}\",\"89f7f1f2-e3d8-5800-a328-92ec7cf68673\":\"@{bridge.notes}\"}'\nADAM_RUNS_PROJECT_REPOSITORIES_JSON='[{\"tenant_id\":\"local\",\"project_id\":\"4799c098-902d-5c45-b4b2-c92b1e283c8d\",\"repo\":\"/workspace/hello\"},{\"tenant_id\":\"local\",\"project_id\":\"cab20146-a0c4-5e58-9287-f89a94366a5a\",\"repo\":\"/workspace/calculator\"},{\"tenant_id\":\"local\",\"project_id\":\"89f7f1f2-e3d8-5800-a328-92ec7cf68673\",\"repo\":\"/workspace/notes\"}]'\n"
+  },
+  "config/discover.env": {
+    "mode": 384,
+    "content": "ADAM_LOCAL_MODE='loopback-compose'\nADAM_LOCAL_SUBJECT='local-operator'\nADAM_LOCAL_TOKEN='@{human}'\nADAM_RUNS_AGENT_TOKEN='@{agent}'\nADAM_BROWSER_PUBLIC_ORIGIN='http://local.localhost:17400'\nADAM_DB='/data/discover.sqlite'\nADAM_APP_ROOT='/app'\nADAM_RUNS_API_URL='http://127.0.0.1:8080'\nADAM_RUNS_GRANTS_JSON='[{\"subject\":\"local-operator\",\"tenant_id\":\"local\",\"project_id\":\"4799c098-902d-5c45-b4b2-c92b1e283c8d\",\"roles\":[\"operator\",\"approver\",\"release\"]},{\"subject\":\"local-operator\",\"tenant_id\":\"local\",\"project_id\":\"cab20146-a0c4-5e58-9287-f89a94366a5a\",\"roles\":[\"operator\",\"approver\",\"release\"]},{\"subject\":\"local-operator\",\"tenant_id\":\"local\",\"project_id\":\"89f7f1f2-e3d8-5800-a328-92ec7cf68673\",\"roles\":[\"operator\",\"approver\",\"release\"]}]'\n"
+  },
+  "config/git-proxy.json": {
+    "mode": 420,
+    "content": "{\n  \"projects\": [\n    {\n      \"project_id\": \"hello\",\n      \"upstream_url\": \"http://walgit:8080/local/hello.git\",\n      \"upstream_token\": \"@{git_upstream.hello}\",\n      \"token_sha256\": \"@{sha256:git_proxy.hello}\"\n    },\n    {\n      \"project_id\": \"calculator\",\n      \"upstream_url\": \"http://walgit:8080/local/calculator.git\",\n      \"upstream_token\": \"@{git_upstream.calculator}\",\n      \"token_sha256\": \"@{sha256:git_proxy.calculator}\"\n    },\n    {\n      \"project_id\": \"notes\",\n      \"upstream_url\": \"http://walgit:8080/local/notes.git\",\n      \"upstream_token\": \"@{git_upstream.notes}\",\n      \"token_sha256\": \"@{sha256:git_proxy.notes}\"\n    }\n  ]\n}\n"
+  },
+  "config/policies/calculator.json": {
+    "mode": 384,
+    "content": "{\n  \"version\": 1,\n  \"groups\": [],\n  \"rules\": [\n    {\n      \"name\": \"project-writers\",\n      \"match\": {\n        \"refs\": [\n          \"refs/**\"\n        ]\n      },\n      \"effect\": {\n        \"protect\": {\n          \"restricts\": [\n            \"create\",\n            \"update\",\n            \"delete\"\n          ],\n          \"bypass\": [\n            \"operator\",\n            \"release:calculator\",\n            \"worker:calculator\"\n          ]\n        }\n      }\n    },\n    {\n      \"name\": \"main-promotion\",\n      \"match\": {\n        \"refs\": [\n          \"refs/heads/main\"\n        ]\n      },\n      \"effect\": {\n        \"protect\": {\n          \"restricts\": [\n            \"create\",\n            \"update\",\n            \"delete\"\n          ],\n          \"bypass\": [\n            \"operator\",\n            \"release:calculator\"\n          ]\n        }\n      }\n    },\n    {\n      \"name\": \"no-force-push\",\n      \"match\": {\n        \"refs\": [\n          \"refs/**\"\n        ]\n      },\n      \"effect\": {\n        \"protect\": {\n          \"restricts\": [\n            \"force-push\"\n          ],\n          \"bypass\": []\n        }\n      }\n    }\n  ]\n}\n"
+  },
+  "config/policies/hello.json": {
+    "mode": 384,
+    "content": "{\n  \"version\": 1,\n  \"groups\": [],\n  \"rules\": [\n    {\n      \"name\": \"project-writers\",\n      \"match\": {\n        \"refs\": [\n          \"refs/**\"\n        ]\n      },\n      \"effect\": {\n        \"protect\": {\n          \"restricts\": [\n            \"create\",\n            \"update\",\n            \"delete\"\n          ],\n          \"bypass\": [\n            \"operator\",\n            \"release:hello\",\n            \"worker:hello\"\n          ]\n        }\n      }\n    },\n    {\n      \"name\": \"main-promotion\",\n      \"match\": {\n        \"refs\": [\n          \"refs/heads/main\"\n        ]\n      },\n      \"effect\": {\n        \"protect\": {\n          \"restricts\": [\n            \"create\",\n            \"update\",\n            \"delete\"\n          ],\n          \"bypass\": [\n            \"operator\",\n            \"release:hello\"\n          ]\n        }\n      }\n    },\n    {\n      \"name\": \"no-force-push\",\n      \"match\": {\n        \"refs\": [\n          \"refs/**\"\n        ]\n      },\n      \"effect\": {\n        \"protect\": {\n          \"restricts\": [\n            \"force-push\"\n          ],\n          \"bypass\": []\n        }\n      }\n    }\n  ]\n}\n"
+  },
+  "config/policies/notes.json": {
+    "mode": 384,
+    "content": "{\n  \"version\": 1,\n  \"groups\": [],\n  \"rules\": [\n    {\n      \"name\": \"project-writers\",\n      \"match\": {\n        \"refs\": [\n          \"refs/**\"\n        ]\n      },\n      \"effect\": {\n        \"protect\": {\n          \"restricts\": [\n            \"create\",\n            \"update\",\n            \"delete\"\n          ],\n          \"bypass\": [\n            \"operator\",\n            \"release:notes\",\n            \"worker:notes\"\n          ]\n        }\n      }\n    },\n    {\n      \"name\": \"main-promotion\",\n      \"match\": {\n        \"refs\": [\n          \"refs/heads/main\"\n        ]\n      },\n      \"effect\": {\n        \"protect\": {\n          \"restricts\": [\n            \"create\",\n            \"update\",\n            \"delete\"\n          ],\n          \"bypass\": [\n            \"operator\",\n            \"release:notes\"\n          ]\n        }\n      }\n    },\n    {\n      \"name\": \"no-force-push\",\n      \"match\": {\n        \"refs\": [\n          \"refs/**\"\n        ]\n      },\n      \"effect\": {\n        \"protect\": {\n          \"restricts\": [\n            \"force-push\"\n          ],\n          \"bypass\": []\n        }\n      }\n    }\n  ]\n}\n"
+  },
+  "config/release.env": {
+    "mode": 384,
+    "content": "RELEASES_CONFIG='/config/release.json'\nRELEASES_DB='/data/release.sqlite'\nRELEASES_BIND='0.0.0.0:8082'\nRELEASES_API_TOKEN='@{release}'\nRELEASES_HORDE_ATTESTATION_KEY='@{attestation}'\nRELEASES_ADAM_ACCEPTANCE_KEY='@{acceptance}'\nDOCKER_HOST='tcp://deploy-docker:2375'\nRELEASES_WALGIT_TOKEN_HELLO='@{git_release.hello}'\nRELEASES_WALGIT_TOKEN_CALCULATOR='@{git_release.calculator}'\nRELEASES_WALGIT_TOKEN_NOTES='@{git_release.notes}'\n"
+  },
+  "config/release.json": {
+    "mode": 420,
+    "content": "{\n  \"projects\": [\n    {\n      \"tenant_id\": \"local\",\n      \"project_id\": \"4799c098-902d-5c45-b4b2-c92b1e283c8d\",\n      \"git_remote\": \"http://walgit:8080/local/hello.git\",\n      \"main_branch\": \"main\",\n      \"required_checks\": [\n        [\n          \"cargo\",\n          \"test\",\n          \"--locked\"\n        ]\n      ],\n      \"allowed_image_prefix\": \"registry:5000/local/hello\",\n      \"docker_compose\": {\n        \"daemon_url\": \"tcp://deploy-docker:2375\",\n        \"project_name\": \"local-hello\",\n        \"service\": \"app\",\n        \"port\": 17420,\n        \"preview_port\": 17430,\n        \"preview_url\": \"http://127.0.0.1:17430\",\n        \"container_port\": 8080,\n        \"health_path\": \"/healthz\",\n        \"health_host\": \"deploy-docker\",\n        \"volume_name\": null\n      },\n      \"atomic_git_http\": true,\n      \"git_bearer_token_env\": \"RELEASES_WALGIT_TOKEN_HELLO\"\n    },\n    {\n      \"tenant_id\": \"local\",\n      \"project_id\": \"cab20146-a0c4-5e58-9287-f89a94366a5a\",\n      \"git_remote\": \"http://walgit:8080/local/calculator.git\",\n      \"main_branch\": \"main\",\n      \"required_checks\": [\n        [\n          \"cargo\",\n          \"test\",\n          \"--locked\"\n        ]\n      ],\n      \"allowed_image_prefix\": \"registry:5000/local/calculator\",\n      \"docker_compose\": {\n        \"daemon_url\": \"tcp://deploy-docker:2375\",\n        \"project_name\": \"local-calculator\",\n        \"service\": \"app\",\n        \"port\": 17421,\n        \"preview_port\": 17431,\n        \"preview_url\": \"http://127.0.0.1:17431\",\n        \"container_port\": 8080,\n        \"health_path\": \"/healthz\",\n        \"health_host\": \"deploy-docker\",\n        \"volume_name\": null\n      },\n      \"atomic_git_http\": true,\n      \"git_bearer_token_env\": \"RELEASES_WALGIT_TOKEN_CALCULATOR\"\n    },\n    {\n      \"tenant_id\": \"local\",\n      \"project_id\": \"89f7f1f2-e3d8-5800-a328-92ec7cf68673\",\n      \"git_remote\": \"http://walgit:8080/local/notes.git\",\n      \"main_branch\": \"main\",\n      \"required_checks\": [\n        [\n          \"cargo\",\n          \"test\",\n          \"--locked\"\n        ]\n      ],\n      \"allowed_image_prefix\": \"registry:5000/local/notes\",\n      \"docker_compose\": {\n        \"daemon_url\": \"tcp://deploy-docker:2375\",\n        \"project_name\": \"local-notes\",\n        \"service\": \"app\",\n        \"port\": 17422,\n        \"preview_port\": 17432,\n        \"preview_url\": \"http://127.0.0.1:17432\",\n        \"container_port\": 8080,\n        \"health_path\": \"/healthz\",\n        \"health_host\": \"deploy-docker\",\n        \"volume_name\": \"local-notes\"\n      },\n      \"atomic_git_http\": true,\n      \"git_bearer_token_env\": \"RELEASES_WALGIT_TOKEN_NOTES\"\n    }\n  ]\n}\n"
+  },
+  "config/signals.env": {
+    "mode": 384,
+    "content": "DATABASE_PATH='/data/signals.sqlite'\nLISTEN_ADDR=':8080'\nTENANT_TOKENS_JSON='{\"local\": \"@{signals}\"}'\nCLICKHOUSE_URL='http://clickhouse:8123'\n"
+  },
+  "config/storage-policy.json": {
+    "mode": 384,
+    "content": "{\n  \"min_free_bytes\": 4294967296,\n  \"warning_free_bytes\": 6442450944,\n  \"resume_free_bytes\": 8589934592,\n  \"watch_paths\": [\n    \"/workspace\",\n    \"/home/horde/.cargo\",\n    \"/cache/target\"\n  ],\n  \"cleanup_command\": [\n    \"/usr/local/bin/docker\",\n    \"builder\",\n    \"prune\",\n    \"--force\",\n    \"--keep-storage\",\n    \"4GB\"\n  ],\n  \"cleanup_timeout_seconds\": 60,\n  \"retention_seconds\": 86400,\n  \"automatic_cleanup\": true\n}\n"
+  },
+  "config/store.env": {
+    "mode": 384,
+    "content": "RUSTFS_ACCESS_KEY='@{store-access}'\nRUSTFS_SECRET_KEY='@{store-secret}'\nAWS_ACCESS_KEY_ID='@{store-access}'\nAWS_SECRET_ACCESS_KEY='@{store-secret}'\nAWS_DEFAULT_REGION='us-east-1'\nWALGIT_TOKEN_OPERATOR='@{git_operator}'\nWALGIT_TOKEN_RELEASE_HELLO='@{git_release.hello}'\nWALGIT_TOKEN_WORKER_HELLO='@{git_upstream.hello}'\nWALGIT_TOKEN_RELEASE_CALCULATOR='@{git_release.calculator}'\nWALGIT_TOKEN_WORKER_CALCULATOR='@{git_upstream.calculator}'\nWALGIT_TOKEN_RELEASE_NOTES='@{git_release.notes}'\nWALGIT_TOKEN_WORKER_NOTES='@{git_upstream.notes}'\n"
+  },
+  "config/walgit.toml": {
+    "mode": 420,
+    "content": "[server]\nlisten = \"0.0.0.0:8080\"\nauto_create_on_push = false\n[server.auth]\nmode = \"token\"\nanonymous_read = false\ntokens = [{ principal = \"operator\", token_env = \"WALGIT_TOKEN_OPERATOR\", write = true, admin = true }, { principal = \"release:hello\", token_env = \"WALGIT_TOKEN_RELEASE_HELLO\", write = true, admin = false }, { principal = \"worker:hello\", token_env = \"WALGIT_TOKEN_WORKER_HELLO\", write = true, admin = false }, { principal = \"release:calculator\", token_env = \"WALGIT_TOKEN_RELEASE_CALCULATOR\", write = true, admin = false }, { principal = \"worker:calculator\", token_env = \"WALGIT_TOKEN_WORKER_CALCULATOR\", write = true, admin = false }, { principal = \"release:notes\", token_env = \"WALGIT_TOKEN_RELEASE_NOTES\", write = true, admin = false }, { principal = \"worker:notes\", token_env = \"WALGIT_TOKEN_WORKER_NOTES\", write = true, admin = false }]\n[store]\nbackend = \"s3\"\nbucket = \"walgit\"\n[store.s3]\nendpoint = \"http://rustfs:9000\"\nregion = \"us-east-1\"\naccess_key_env = \"AWS_ACCESS_KEY_ID\"\nsecret_key_env = \"AWS_SECRET_ACCESS_KEY\"\nforce_path_style = true\n[cache]\ndir = \"/data/cache\"\nmax_bytes = \"2GiB\"\n"
+  },
+  "project-map.json": {
+    "mode": 384,
+    "content": "{\n  \"hello\": \"4799c098-902d-5c45-b4b2-c92b1e283c8d\",\n  \"calculator\": \"cab20146-a0c4-5e58-9287-f89a94366a5a\",\n  \"notes\": \"89f7f1f2-e3d8-5800-a328-92ec7cf68673\"\n}\n"
+  }
+}

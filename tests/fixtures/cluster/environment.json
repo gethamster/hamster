@@ -1,0 +1,41 @@
+{
+  "adam": {
+    "ADAM_APP_ROOT": "/app",
+    "ADAM_DB": "/data/adam.db",
+    "ADAM_RUNS_API_URL": "http://127.0.0.1:8080",
+    "ADAM_RUNS_AGENT_TOKEN": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "ADAM_RUNS_OIDC_ISSUER": "https://identity.example.test",
+    "ADAM_RUNS_OIDC_AUDIENCE": "adam",
+    "ADAM_RUNS_OIDC_JWKS_URL": "https://identity.example.test/jwks",
+    "ADAM_RUNS_GRANTS_JSON": "[{\"subject\": \"invited-subject\", \"tenant_id\": \"tenant\", \"project_id\": \"project\", \"roles\": [\"reader\", \"approver\"]}]",
+    "ANTHROPIC_API_KEY": "test-model-key"
+  },
+  "adam-runs": {
+    "ADAM_RUNS_ACCEPTANCE_HMAC_KEY": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+    "ADAM_RUNS_OIDC_ISSUER": "https://identity.example.test",
+    "ADAM_RUNS_OIDC_AUDIENCE": "adam",
+    "ADAM_RUNS_OIDC_JWKS_URL": "https://identity.example.test/jwks",
+    "ADAM_RUNS_DATABASE": "/runs/runs.db",
+    "ADAM_RUNS_AGENT_TOKEN": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "ADAM_RUNS_GRANTS_JSON": "[{\"subject\": \"invited-subject\", \"tenant_id\": \"tenant\", \"project_id\": \"project\", \"roles\": [\"reader\", \"approver\"]}]",
+    "ADAM_RUNS_HORDE_BRIDGE_URL": "http://horde-bridge.hamster-system.svc.cluster.local:8090",
+    "ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON": "{\"project\": \"tttttttttttttttttttttttttttttttt\"}",
+    "ADAM_RUNS_RELEASES_API_TOKEN": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+    "ADAM_RUNS_RELEASES_API_URL": "http://releases.hamster-system.svc.cluster.local:8082"
+  },
+  "horde": {
+    "HORDE_RUN_ATTESTATION_KEY": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8="
+  },
+  "releases": {
+    "RELEASES_ADAM_ACCEPTANCE_KEY": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+    "RELEASES_HORDE_ATTESTATION_KEY": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+    "RELEASES_CONFIG": "/etc/releases/config.json",
+    "RELEASES_DB": "/var/lib/releases/releases.db",
+    "RELEASES_BIND": "0.0.0.0:8082",
+    "RELEASES_API_TOKEN": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+  },
+  "signals": {
+    "DATABASE_PATH": "/data/signals.sqlite",
+    "TENANT_TOKENS_JSON": "{}"
+  }
+}

@@ -1,0 +1,268 @@
+---
+# Source: hamster-clickstack-canary/templates/networkpolicy.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: clickstack
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: clickstack
+      app.kubernetes.io/instance: clickstack
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: "hamster-system"
+          podSelector:
+            matchLabels:
+              hamster.system/clickstack-operator: "true"
+      ports:
+        - protocol: TCP
+          port: 3000
+        - protocol: TCP
+          port: 8000
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: clickstack-mongo
+              app.kubernetes.io/instance: clickstack
+      ports:
+        - protocol: TCP
+          port: 27017
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: "hamster-observability"
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: "clickhouse"
+      ports:
+        - protocol: TCP
+          port: 8123
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# Source: hamster-clickstack-canary/templates/networkpolicy.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: clickstack-mongo
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: clickstack-mongo
+      app.kubernetes.io/instance: clickstack
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: clickstack
+              app.kubernetes.io/instance: clickstack
+      ports:
+        - protocol: TCP
+          port: 27017
+  egress: []
+
+---
+# Source: hamster-clickstack-canary/templates/services.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: clickstack
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: clickstack
+    app.kubernetes.io/instance: clickstack
+  ports:
+    - name: frontend
+      port: 3000
+      targetPort: frontend
+    - name: api
+      port: 8000
+      targetPort: api
+---
+# Source: hamster-clickstack-canary/templates/services.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: clickstack-mongo
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: clickstack-mongo
+    app.kubernetes.io/instance: clickstack
+  ports:
+    - name: mongo
+      port: 27017
+      targetPort: mongo
+
+---
+# Source: hamster-clickstack-canary/templates/workloads.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: clickstack
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: clickstack
+      app.kubernetes.io/instance: clickstack
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: clickstack
+        app.kubernetes.io/instance: clickstack
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        cloud.google.com/gke-nodepool: "system-workloads"
+      containers:
+        - name: app
+          image: "docker.hyperdx.io/hyperdx/hyperdx@sha256:619783ca66d6c81f72a0106f4013d65865ac42e064491b19c0019ffec268f316"
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+          ports:
+            - name: frontend
+              containerPort: 3000
+            - name: api
+              containerPort: 8000
+          env:
+            - name: MONGO_URI
+              valueFrom:
+                secretKeyRef:
+                  name: "clickstack-canary-env"
+                  key: MONGO_URI
+            - name: EXPRESS_SESSION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: "clickstack-canary-env"
+                  key: EXPRESS_SESSION_SECRET
+            - name: HYPERDX_APP_PORT
+              value: "3000"
+            - name: HYPERDX_API_PORT
+              value: "8000"
+            - name: APP_PORT
+              value: "3000"
+            - name: API_PORT
+              value: "8000"
+            - name: HYPERDX_APP_URL
+              value: "http://localhost:3000"
+            - name: FRONTEND_URL
+              value: "http://localhost:3000"
+            - name: SERVER_URL
+              value: "http://127.0.0.1:8000"
+            - name: USAGE_STATS_ENABLED
+              value: "false"
+            - name: OTEL_SDK_DISABLED
+              value: "true"
+            - name: DEFAULT_CONNECTIONS
+              valueFrom:
+                secretKeyRef:
+                  name: "clickstack-canary-config"
+                  key: connections.json
+            - name: DEFAULT_SOURCES
+              valueFrom:
+                secretKeyRef:
+                  name: "clickstack-canary-config"
+                  key: sources.json
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: api
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: api
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 5
+          resources:
+            limits:
+              memory: 2Gi
+            requests:
+              cpu: 250m
+              memory: 512Mi
+---
+# Source: hamster-clickstack-canary/templates/workloads.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: clickstack-mongo
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: clickstack-mongo
+      app.kubernetes.io/instance: clickstack
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: clickstack-mongo
+        app.kubernetes.io/instance: clickstack
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        cloud.google.com/gke-nodepool: "system-workloads"
+      containers:
+        - name: mongo
+          image: "mongo@sha256:01354084d2ae665d2e79b79b0cdc50c2c0c98873618912d9a2c8c9cb5c3d24e6"
+          args: ["--wiredTigerCacheSizeGB", "0.25"]
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+          ports:
+            - name: mongo
+              containerPort: 27017
+          env:
+            - name: MONGO_INITDB_ROOT_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: "clickstack-canary-mongo"
+                  key: MONGO_INITDB_ROOT_USERNAME
+            - name: MONGO_INITDB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: "clickstack-canary-mongo"
+                  key: MONGO_INITDB_ROOT_PASSWORD
+          volumeMounts:
+            - name: data
+              mountPath: /data/db
+          readinessProbe:
+            tcpSocket:
+              port: mongo
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            limits:
+              memory: 1Gi
+            requests:
+              cpu: 100m
+              memory: 256Mi
+      volumes:
+        - name: data
+          emptyDir:
+            sizeLimit: "2Gi"

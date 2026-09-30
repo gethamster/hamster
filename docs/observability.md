@@ -58,7 +58,7 @@ column introspection exceeded the initial 1,000-row cap; MCP search itself uses
 `maxResults: 10`. Signals' writer credentials were never given to ClickStack.
 
 Through a loopback Kubernetes port-forward, the
-[canary CLI](../scripts/clickstack_mcp_canary.py) verified:
+[canary CLI](../src/clickstack/mod.rs) verified:
 
 - A personal key authenticated MCP initialization and tool discovery; missing
   and invalid keys returned 401 even with an operator session cookie.

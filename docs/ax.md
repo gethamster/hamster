@@ -152,7 +152,7 @@ Result retrieval retained `storage-proof.json`; snapshot identity was
 `2db14e2a8cc2098628f7b98ee30128b6e8df9f4d4fc36e58a269f5c7b95f6f22`.
 
 The repeatable fixture is `tests/fixtures/ax-storage`. It requires Linux AX,
-`/workspace`, Python 3, and at least 64 GiB free. It consumes 30 GiB temporarily
+`/workspace`, the native `system` CLI, and at least 64 GiB free. It consumes 30 GiB temporarily
 and removes only its own disposable cache and daemon directory. It makes no
 model-provider calls. This proves warning admission, cleanup, and resumption;
 it does not prove critical process suspension, worker-loss reservations, or
