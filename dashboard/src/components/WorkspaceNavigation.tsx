@@ -1,13 +1,16 @@
 import { PinnedNavigationItem } from "./PinnedNavigationItem";
 import { ResizeHandle } from "./ResizeHandle";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   Layers2,
+  Menu,
+  X,
   MessagesSquare,
   MessageCircle,
   PanelLeftOpen,
   Plus,
 } from "lucide-react";
+import { Dialog } from "@base-ui/react/dialog";
 import { Button } from "@/components/ui/button";
 import type { PinTarget } from "../PinButton";
 import { pinKey } from "../pins.mjs";
@@ -46,6 +49,21 @@ export function WorkspaceNavigation({
   onOpenPin: (target: PinTarget) => void;
   onUnpin: (target: PinTarget) => void;
 }) {
+  const mobileMenuId = useId();
+  const mobileTrigger = useRef<HTMLButtonElement>(null);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 800px)");
+    const closeOnDesktop = () => {
+      if (!media.matches) setMobileOpen(false);
+    };
+    media.addEventListener("change", closeOnDesktop);
+    return () => media.removeEventListener("change", closeOnDesktop);
+  }, []);
+  function navigate(action: () => void) {
+    setMobileOpen(false);
+    action();
+  }
   const [collapsed, setCollapsed] = useState(() => {
     try {
       return readSidebarCollapsed(window.localStorage);
@@ -93,6 +111,58 @@ export function WorkspaceNavigation({
       setStorageError(true);
     }
   }
+  const navigationContent = (
+    <div className="nav-content">
+      <nav aria-label="System" className="system-navigation">
+        <Button
+          variant={systemActive ? "secondary" : "ghost"}
+          aria-current={systemActive ? "page" : undefined}
+          onClick={() => {
+            navigate(onSystem);
+          }}
+        >
+          <MessageCircle size={17} />
+          System
+        </Button>
+      </nav>
+      <nav aria-label="Threads" className="nav-title-row">
+        <Button
+          className="nav-threads"
+          variant={threadsActive ? "secondary" : "ghost"}
+          aria-current={threadsActive ? "page" : undefined}
+          onClick={() => navigate(onThreads)}
+        >
+          <MessagesSquare size={17} aria-hidden="true" />
+          Threads
+        </Button>
+        <Button
+          variant={creating ? "secondary" : "ghost"}
+          size="icon"
+          className="nav-new-thread"
+          aria-label="New thread"
+          title="New thread"
+          onClick={() => {
+            navigate(onNewThread);
+          }}
+        >
+          <Plus size={17} />
+        </Button>
+      </nav>
+      <nav aria-label="Workspace">
+        {pins.map(({ target, title, description, active }) => (
+          <PinnedNavigationItem
+            key={pinKey(target)}
+            title={title}
+            description={description}
+            active={active}
+            tooltip={target.title}
+            onOpen={() => navigate(() => onOpenPin(target))}
+            onUnpin={() => onUnpin(target)}
+          />
+        ))}
+      </nav>
+    </div>
+  );
   return (
     <aside
       ref={navigation}
@@ -100,80 +170,79 @@ export function WorkspaceNavigation({
       data-collapsed={collapsed}
       data-dragging={dragging}
     >
-      {!showContent ? (
+      <div className="mobile-navigation-header">
         <Button
-          className="nav-expand"
+          ref={mobileTrigger}
           variant="ghost"
           size="icon"
-          aria-label="Open menu"
-          title="Open menu"
-          onClick={() => changeCollapsed(false)}
+          aria-label="Open navigation"
+          aria-haspopup="dialog"
+          aria-controls={mobileOpen ? mobileMenuId : undefined}
+          aria-expanded={mobileOpen}
+          onClick={() => setMobileOpen(true)}
         >
-          <Layers2 className="nav-logo-icon" size={21} aria-hidden="true" />
-          <PanelLeftOpen
-            className="nav-open-icon"
-            size={21}
-            aria-hidden="true"
-          />
+          <Menu size={20} />
         </Button>
-      ) : (
         <div className="nav-brand">
           <Layers2 size={21} aria-hidden="true" />
           <span>Foundry</span>
         </div>
-      )}
-      {showContent && (
-        <div className="nav-content">
-          <nav aria-label="System" className="system-navigation">
-            <Button
-              variant={systemActive ? "secondary" : "ghost"}
-              aria-current={systemActive ? "page" : undefined}
-              onClick={() => {
-                onSystem();
-              }}
-            >
-              <MessageCircle size={17} />
-              System
-            </Button>
-          </nav>
-          <nav aria-label="Threads" className="nav-title-row">
-            <Button
-              className="nav-threads"
-              variant={threadsActive ? "secondary" : "ghost"}
-              aria-current={threadsActive ? "page" : undefined}
-              onClick={onThreads}
-            >
-              <MessagesSquare size={17} aria-hidden="true" />
-              Threads
-            </Button>
-            <Button
-              variant={creating ? "secondary" : "ghost"}
-              size="icon"
-              className="nav-new-thread"
-              aria-label="New thread"
-              title="New thread"
-              onClick={() => {
-                onNewThread();
-              }}
-            >
-              <Plus size={17} />
-            </Button>
-          </nav>
-          <nav aria-label="Workspace">
-            {pins.map(({ target, title, description, active }) => (
-              <PinnedNavigationItem
-                key={pinKey(target)}
-                title={title}
-                description={description}
-                active={active}
-                tooltip={target.title}
-                onOpen={() => onOpenPin(target)}
-                onUnpin={() => onUnpin(target)}
-              />
-            ))}
-          </nav>
-        </div>
-      )}
+        <Button
+          variant={creating ? "secondary" : "ghost"}
+          size="icon"
+          aria-label="New thread"
+          onClick={() => navigate(onNewThread)}
+        >
+          <Plus size={19} />
+        </Button>
+      </div>
+      <Dialog.Root open={mobileOpen} onOpenChange={setMobileOpen}>
+        <Dialog.Portal>
+          <Dialog.Backdrop className="mobile-navigation-backdrop" />
+          <Dialog.Popup
+            id={mobileMenuId}
+            className="workspace-nav mobile-navigation-drawer"
+            finalFocus={mobileTrigger}
+          >
+            <div className="mobile-navigation-drawer-header">
+              <Dialog.Title className="nav-brand">
+                <Layers2 size={21} aria-hidden="true" />Foundry
+              </Dialog.Title>
+              <Dialog.Close
+                render={<Button variant="ghost" size="icon" aria-label="Close navigation" />}
+              >
+                <X size={20} />
+              </Dialog.Close>
+            </div>
+            {navigationContent}
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
+      <div className="desktop-navigation">
+        {!showContent ? (
+          <Button
+            className="nav-expand"
+            variant="ghost"
+            size="icon"
+            aria-label="Open menu"
+            title="Open menu"
+            onClick={() => changeCollapsed(false)}
+          >
+            <Layers2 className="nav-logo-icon" size={21} aria-hidden="true" />
+            <PanelLeftOpen
+              className="nav-open-icon"
+              size={21}
+              aria-hidden="true"
+            />
+          </Button>
+        ) : (
+          <div className="nav-brand">
+            <Layers2 size={21} aria-hidden="true" />
+            <span>Foundry</span>
+          </div>
+        )}
+        {showContent && navigationContent}
+      </div>
       {storageError && (
         <span className="sr-only" role="status">
           Menu preference could not be saved in this browser.
