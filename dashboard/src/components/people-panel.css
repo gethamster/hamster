@@ -1,0 +1,10 @@
+.people-directory { font-size: 13px; }
+.people-directory-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 16px; color: var(--text-muted); }
+.people-directory-list { list-style: none; margin: 0; padding: 0; }
+.people-directory-list li { display: flex; align-items: center; gap: 12px; padding: 16px 0; border-bottom: 1px solid var(--stroke-default); }
+.person-avatar { width: 36px; height: 36px; flex-shrink: 0; display: grid; place-items: center; border-radius: 50%; background: var(--surface-hover); color: var(--text-secondary); font-size: 12px; font-weight: 550; }
+.person-details { display: grid; gap: 3px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.person-details strong { font-weight: 550; }
+.person-details > span { color: var(--text-muted); font-size: 12px; }
+.people-add-form { padding: 0 0 18px; display: grid; gap: 8px; }
+.people-add-form > div { display: flex; gap: 8px; }
