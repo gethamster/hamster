@@ -2,6 +2,7 @@ import { artifactTimeline } from "./artifact-timeline.mjs";
 import { ArtifactMessageLinks } from "./components/ArtifactMessageLinks";
 import {
   ThreadNavigation,
+  ThreadBackButton,
   ThreadMessageAction,
 } from "./components/ThreadNavigation";
 import { useThreadViewState } from "./components/useThreadViewState";
@@ -345,15 +346,21 @@ export function Detail({
             title={conversation.title}
             titleRef={heading}
             leading={
-              <ThreadNavigation
+              <ThreadBackButton
                 current={conversation}
                 nodes={conversations}
                 onOpen={onOpenThread}
-                onCreate={onCreateChild}
+                flush
               />
             }
             actions={
               <>
+                <ThreadNavigation
+                  current={conversation}
+                  nodes={conversations}
+                  onOpen={onOpenThread}
+                  onCreate={onCreateChild}
+                />
                 {view === "conversation" && (
                   <Button
                     variant="ghost"
