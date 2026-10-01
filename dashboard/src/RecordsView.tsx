@@ -1,10 +1,9 @@
 import { useState } from "react";
-import { ArrowLeft, ArrowUpRight, FileText, Check, Box } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
 import { Preview } from "./Preview";
 import { createThread, transition } from "./workflow.mjs";
+import { jobsFor, approveArtifact } from "./jobs.mjs";
 type Thread = ReturnType<typeof createThread>;
 export type Section =
   "Threads" | "Prototypes" | "Approvals" | "Releases" | "Artifacts";
@@ -24,12 +23,8 @@ export type RecordItem = {
   previewKind?: string;
   feedback?: string;
   brief?: string;
-};
-const descriptions = {
-  Prototypes: "Try the work before it ships.",
-  Approvals: "Decisions tied to an exact version.",
-  Releases: "What shipped, and the evidence behind it.",
-  Artifacts: "The brief, decisions, and evidence carried through the work.",
+  customArtifact?: boolean;
+  approverId?: string;
 };
 export function RecordsView({
   section,
@@ -50,7 +45,17 @@ export function RecordsView({
   const key = section.toLowerCase() as
     "prototypes" | "approvals" | "releases" | "artifacts";
   const rows: RecordItem[] = items
-    .flatMap((t) => t.records[key])
+    .flatMap((t) => [
+      ...t.records[key],
+      ...(["Artifacts", "Approvals"].includes(section)
+        ? jobsFor(t).artifacts.map((artifact: RecordItem) => ({
+            ...artifact,
+            threadId: t.id,
+            revision: 0,
+            customArtifact: true,
+          }))
+        : []),
+    ])
     .slice()
     .sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
   const item = rows.find((r) => r.id === selected);
@@ -69,6 +74,15 @@ export function RecordsView({
   );
   function approve() {
     if (!thread || !item) return;
+    if (item.customArtifact) {
+      try {
+        update(approveArtifact(thread, item.id, actor));
+        setError("");
+      } catch (e) {
+        setError((e as Error).message);
+      }
+      return;
+    }
     if (
       item.status !== "pending" ||
       item.revision !== thread.revision ||
@@ -100,22 +114,14 @@ export function RecordsView({
           className="back-link"
           onClick={() => setPreviewOpen(false)}
         >
-          <ArrowLeft size={14} />
           Back to {section === "Releases" ? "release" : "approval"}
         </Button>
         <div className="record-heading">
           <div>
-            <p className="eyebrow">
-              Reviewed prototype · v{linkedPreview.revision}
-            </p>
             <h1>{linkedPreview.title}</h1>
           </div>
-          <Badge variant="secondary">Demo</Badge>
+          <span className="record-version">v{linkedPreview.revision}</span>
         </div>
-        <p className="list-description">
-          The exact prototype attached to this{" "}
-          {section === "Releases" ? "release" : "approval"}.
-        </p>
         <Preview
           key={linkedPreview.id}
           thread={{ ...thread, ...linkedPreview }}
@@ -137,29 +143,22 @@ export function RecordsView({
             setError("");
           }}
         >
-          <ArrowLeft size={14} />
           Back to {section.toLowerCase()}
         </Button>
         <div className="record-heading">
           <div>
-            <p className="eyebrow">
-              {section.slice(0, -1)} ·{" "}
-              {item.revision ? `v${item.revision}` : "Agreed scope"}
-            </p>
             <h1>{item.title}</h1>
           </div>
-          <Badge variant="secondary">
-            {item.status ||
-              (section === "Releases" ? "Released in demo" : "Demo")}
-          </Badge>
+          <span className="record-version">
+            {item.revision ? `v${item.revision}` : item.producer}
+          </span>
         </div>
         <Button
           variant="link"
           className="thread-origin"
           onClick={() => openThread(thread.id)}
         >
-          {thread.title}
-          <ArrowUpRight size={14} />
+          Open thread
         </Button>
         {thread.records.migrated && (
           <p className="muted-note">
@@ -178,37 +177,44 @@ export function RecordsView({
         ) : null}
         {section === "Artifacts" ? (
           <>
-            <p className="muted-note">
-              Produced by {item.producer} · {thread.id}
-            </p>
+            {item.producer && <p className="muted-note">{item.producer}</p>}
             <div className="artifact-body">{item.body}</div>
           </>
         ) : null}
         {section === "Approvals" ? (
           <div className="record-summary">
+            {item.customArtifact && (
+              <div className="artifact-body">{item.body}</div>
+            )}
             <h2>
               {item.status === "pending"
                 ? "Ready for your review"
                 : item.status === "approved"
-                  ? "Version approved"
+                  ? item.customArtifact
+                    ? "Artifact approved"
+                    : "Version approved"
                   : "Replaced by a newer revision"}
             </h2>
-            <p>
-              Review prototype v{item.revision} and the attached scope and
-              evidence before deciding.
-            </p>
             {item.status === "approved" && (
               <p>
                 Approved by{" "}
                 {thread.members.find(
-                  (m: { id: string; name: string }) => m.id === item.approvedBy,
+                  (m: { id: string; name: string }) =>
+                    m.id ===
+                    (item.customArtifact ? item.approverId : item.approvedBy),
                 )?.name || item.approvedBy}
                 .
               </p>
             )}
+            {!item.customArtifact &&
+              item.status === "pending" &&
+              jobsFor(thread).secondApprover && (
+                <p>{jobsFor(thread).signoffs.length} of 2 approvals received</p>
+              )}
             {item.status === "pending" &&
-              thread.revision === item.revision &&
-              thread.phase === "review" && (
+              (item.customArtifact ||
+                (thread.revision === item.revision &&
+                  thread.phase === "review")) && (
                 <>
                   <label className="participant">
                     Review as
@@ -226,51 +232,35 @@ export function RecordsView({
                       )}
                     </select>
                   </label>
-                  <Button onClick={approve}>Approve & simulate release</Button>
-                  <p className="muted-note">
-                    Demo decision only. Nothing is deployed.
-                  </p>
+                  <Button onClick={approve}>
+                    {item.customArtifact
+                      ? "Approve artifact"
+                      : "Approve release"}
+                  </Button>
                 </>
               )}
           </div>
         ) : null}
         {section === "Releases" ? (
           <div className="record-summary">
-            <h2>
-              <Check size={17} />
-              Released v{item.revision} to Demo
-            </h2>
-            <p>
-              This record preserves the approved prototype and supporting
-              artifacts for this version. No live deployment occurred.
-            </p>
+            <h2>Released v{item.revision} to Demo</h2>
+            <p>Simulated release · nothing deployed</p>
             <dl className="release-facts">
-              <div>
-                <dt>Origin</dt>
-                <dd>{thread.id}</dd>
-              </div>
               <div>
                 <dt>Recorded</dt>
                 <dd>{new Date(item.at).toLocaleString()}</dd>
-              </div>
-              <div>
-                <dt>Version</dt>
-                <dd>v{item.revision} · fixed snapshot</dd>
               </div>
             </dl>
           </div>
         ) : null}
         {linkedPreview && (
           <Button variant="outline" onClick={() => setPreviewOpen(true)}>
-            Open reviewed prototype · v{linkedPreview.revision}
-            <ArrowUpRight size={14} />
+            View prototype
           </Button>
         )}
         {item.artifactIds && (
           <>
-            <h2 className="section-caption">
-              Artifacts carried with this version
-            </h2>
+            <h2 className="section-caption">Artifacts</h2>
             <ArtifactStack thread={thread} ids={item.artifactIds} />
           </>
         )}
@@ -283,7 +273,6 @@ export function RecordsView({
         <h1>{section}</h1>
         <span>{rows.length}</span>
       </div>
-      <p className="list-description">{descriptions[section]}</p>
       <Input
         className="records-search"
         aria-label={`Search ${section.toLowerCase()}`}
@@ -303,27 +292,26 @@ export function RecordsView({
                 setActor("owner");
               }}
             >
-              <span className="resource-icon">
-                {section === "Artifacts" ? (
-                  <FileText size={18} />
-                ) : (
-                  <Box size={18} />
-                )}
-              </span>
               <span className="resource-main">
                 <strong>{r.title}</strong>
                 <span>
-                  {section === "Artifacts" ? `${r.producer} · ` : ""}
-                  {t.title === r.title ? t.id : t.title}
+                  {section === "Artifacts" && r.producer
+                    ? `${r.producer} · `
+                    : ""}
+                  {t.title === r.title
+                    ? new Date(r.at).toLocaleDateString(undefined, {
+                        month: "short",
+                        day: "numeric",
+                      })
+                    : t.title}
                 </span>
               </span>
               <span className="resource-meta">
-                <span>{r.revision ? `v${r.revision}` : "Scope"}</span>
-                <Badge variant="secondary">
-                  {r.status || (section === "Releases" ? "Released" : "Demo")}
-                </Badge>
+                <span>{r.revision ? `v${r.revision}` : ""}</span>
+                <span>
+                  {r.status || (section === "Releases" ? "Released" : "")}
+                </span>
               </span>
-              <ArrowUpRight size={15} />
             </button>
           );
         })}
@@ -331,13 +319,10 @@ export function RecordsView({
           <div className="empty-list">
             {rows.length
               ? "No matching records."
-              : "Records appear here as you move a thread through discovery, delivery, and release."}
+              : `No ${section.toLowerCase()} yet.`}
           </div>
         )}
       </div>
-      <p className="muted-note records-footnote">
-        Simulated workspace · all records saved in this browser
-      </p>
     </section>
   );
 }
@@ -355,7 +340,6 @@ export function ArtifactStack({
         .map((a: RecordItem) => (
           <details key={a.id}>
             <summary>
-              <FileText size={16} />
               <strong>{a.title}</strong>
               <span>
                 {a.producer} · {a.revision ? `v${a.revision}` : "Scope"}
@@ -370,9 +354,6 @@ export function ArtifactStack({
 export function Journey({ thread }: { thread: Thread }) {
   return (
     <section className="journey">
-      <p className="list-description">
-        The work and evidence carried from an idea to a release.
-      </p>
       {thread.records.migrated && (
         <p className="muted-note">
           Reconstructed from saved demo state; earlier events are unavailable.
@@ -392,7 +373,7 @@ export function Journey({ thread }: { thread: Thread }) {
               <span className="journey-dot" />
               <div>
                 <strong>{e.title}</strong>
-                <p>{new Date(e.at).toLocaleString()} · demo</p>
+                <p>{new Date(e.at).toLocaleString()}</p>
               </div>
             </li>
           ),

@@ -1,6 +1,6 @@
 import { ExtraPreview } from "./ExtraPreviews";
 import { useState } from "react";
-import { Layers2, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { createThread } from "./workflow.mjs";
@@ -17,8 +17,7 @@ export function Preview({ thread }: { thread: Thread }) {
         <ExtraPreview kind={thread.previewKind} />
         {thread.feedback && (
           <p className="muted-note">
-            Requested for v{thread.revision}: {thread.feedback} · recorded
-            feedback, not AI implemented.
+            Requested for v{thread.revision}: {thread.feedback}
           </p>
         )}
       </>
@@ -26,12 +25,9 @@ export function Preview({ thread }: { thread: Thread }) {
   return (
     <div className="preview-app">
       <div className="preview-brand">
-        <Layers2 size={16} />
         <strong>Ideas inbox</strong>
         <span>{ideas.filter((i) => !i.done).length} open</span>
       </div>
-      <h3>A little space for good ideas.</h3>
-      <p>Add an idea. Check it off. Keep moving.</p>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -82,9 +78,6 @@ export function Preview({ thread }: { thread: Thread }) {
         <div className="revision-note">
           <strong>Requested in revision {thread.revision}</strong>
           <p>{thread.feedback}</p>
-          <small>
-            Recorded for delivery; this sample app is not AI-generated.
-          </small>
         </div>
       )}
     </div>

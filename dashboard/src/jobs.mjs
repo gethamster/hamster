@@ -1,0 +1,252 @@
+const timestamp = (value) =>
+  typeof value === "string" && Number.isFinite(Date.parse(value));
+const text = (v, max = 4000) =>
+  typeof v === "string" && v.trim().length > 0 && v.length <= max;
+const web = (v) => {
+  try {
+    const u = new URL(v);
+    return (
+      ["http:", "https:"].includes(u.protocol) && !u.username && !u.password
+    );
+  } catch {
+    return false;
+  }
+};
+export const jobsFor = (t) =>
+  t.jobs || {
+    context: [],
+    artifacts: [],
+    build: { mode: "new", app: "", repository: "" },
+    secondApprover: "",
+    signoffs: [],
+  };
+const withJobs = (t, patch) => ({ ...t, jobs: { ...jobsFor(t), ...patch } });
+export function addContext(t, label, url) {
+  const jobs = jobsFor(t);
+  if (!text(label, 120) || !text(url, 2000) || !web(url))
+    throw new Error("Add a name and a valid http or https link.");
+  if (jobs.context.length >= 30)
+    throw new Error("This thread supports up to 30 links.");
+  return withJobs(t, {
+    context: [
+      ...jobs.context,
+      {
+        id: `link-${jobs.context.length + 1}`,
+        label: label.trim(),
+        url: url.trim(),
+      },
+    ],
+  });
+}
+export function configureBuild(t, mode, app, repository, kind) {
+  if (t.phase !== "discovery")
+    throw new Error("This prototype has already been started.");
+  if (
+    !["new", "existing"].includes(mode) ||
+    (mode === "existing" && !text(app, 120)) ||
+    typeof app !== "string" ||
+    app.length > 120 ||
+    typeof repository !== "string" ||
+    repository.length > 2000 ||
+    (repository && !web(repository)) ||
+    !["ideas", "notes", "estimate"].includes(kind)
+  )
+    throw new Error("Choose an app and a valid repository link, if provided.");
+  return {
+    ...withJobs(t, {
+      build: { mode, app: app.trim(), repository: repository.trim() },
+    }),
+    previewKind: kind,
+  };
+}
+export function createArtifact(t, title, body, approverId) {
+  const jobs = jobsFor(t);
+  if (
+    !text(title, 120) ||
+    !text(body) ||
+    !t.members.some((m) => m.id === approverId)
+  )
+    throw new Error("Add a title, content, and approver.");
+  if (jobs.artifacts.length >= 30)
+    throw new Error("This thread supports up to 30 custom artifacts.");
+  return withJobs(t, {
+    artifacts: [
+      ...jobs.artifacts,
+      {
+        id: `${t.id}:custom:${jobs.artifacts.length + 1}`,
+        title: title.trim(),
+        body: body.trim(),
+        approverId,
+        status: "pending",
+        at: new Date().toISOString(),
+      },
+    ],
+  });
+}
+export function approveArtifact(t, id, actor) {
+  const jobs = jobsFor(t),
+    artifact = jobs.artifacts.find((a) => a.id === id);
+  if (
+    !artifact ||
+    artifact.status !== "pending" ||
+    artifact.approverId !== actor ||
+    !t.members.some((m) => m.id === actor)
+  )
+    throw new Error("Only the requested approver can approve this artifact.");
+  return withJobs(t, {
+    artifacts: jobs.artifacts.map((a) =>
+      a.id === id
+        ? { ...a, status: "approved", approvedAt: new Date().toISOString() }
+        : a,
+    ),
+  });
+}
+export function setSecondApprover(t, id) {
+  const jobs = jobsFor(t);
+  if (jobs.signoffs.length || t.phase === "released")
+    throw new Error(
+      "Approval requirements are locked after the first approval.",
+    );
+  if (id && (id === "owner" || !t.members.some((m) => m.id === id)))
+    throw new Error("Choose a teammate as the second approver.");
+  return withJobs(t, { secondApprover: id });
+}
+export function collectSignoff(t, actor) {
+  const jobs = jobsFor(t);
+  if (
+    !jobs.secondApprover ||
+    !t.members.some((m) => m.id === actor) ||
+    t.phase !== "review" ||
+    t.approvedRevision !== t.revision ||
+    !["owner", jobs.secondApprover].includes(actor) ||
+    jobs.signoffs.some((v) => v.actor === actor)
+  )
+    throw new Error(
+      "This approval is not available for this person or version.",
+    );
+  return withJobs(t, {
+    signoffs: [
+      ...jobs.signoffs,
+      { actor, revision: t.revision, at: new Date().toISOString() },
+    ],
+  });
+}
+export function clearSignoffs(t) {
+  return t.jobs ? withJobs(t, { signoffs: [] }) : t;
+}
+function validCurrentRelease(t, j) {
+  if (t.phase !== "released" || !j.secondApprover) return true;
+  const approval = t.records.approvals.find(
+    (a) => a.revision === t.revision && a.status === "approved",
+  );
+  return (
+    !!approval &&
+    Array.isArray(approval.signoffs) &&
+    approval.signoffs.length === 2 &&
+    j.signoffs.every((v) =>
+      approval.signoffs.some(
+        (saved) =>
+          saved.actor === v.actor &&
+          saved.revision === v.revision &&
+          saved.at === v.at,
+      ),
+    )
+  );
+}
+function validContext(items) {
+  return (
+    Array.isArray(items) &&
+    items.length <= 30 &&
+    items.every(
+      (c) =>
+        c &&
+        text(c.id, 100) &&
+        text(c.label, 120) &&
+        text(c.url, 2000) &&
+        web(c.url),
+    ) &&
+    new Set(items.map((c) => c.id)).size === items.length
+  );
+}
+function validArtifacts(items, member) {
+  return (
+    Array.isArray(items) &&
+    items.length <= 30 &&
+    items.every(
+      (a) =>
+        a &&
+        text(a.id) &&
+        text(a.title, 120) &&
+        text(a.body) &&
+        member(a.approverId) &&
+        ["pending", "approved"].includes(a.status) &&
+        timestamp(a.at) &&
+        (a.status !== "approved" || timestamp(a.approvedAt)),
+    ) &&
+    new Set(items.map((a) => a.id)).size === items.length
+  );
+}
+function validBuild(build) {
+  return (
+    !!build &&
+    ["new", "existing"].includes(build.mode) &&
+    typeof build.app === "string" &&
+    build.app.length <= 120 &&
+    (build.mode !== "existing" || text(build.app, 120)) &&
+    typeof build.repository === "string" &&
+    build.repository.length <= 2000 &&
+    (!build.repository || web(build.repository))
+  );
+}
+function validSignoffs(t, j, member) {
+  return (
+    typeof j.secondApprover === "string" &&
+    (!j.secondApprover ||
+      (j.secondApprover !== "owner" && member(j.secondApprover))) &&
+    Array.isArray(j.signoffs) &&
+    j.signoffs.length <= 2 &&
+    j.signoffs.every(
+      (v) =>
+        v &&
+        ["owner", j.secondApprover].includes(v.actor) &&
+        member(v.actor) &&
+        v.revision === t.revision &&
+        timestamp(v.at),
+    ) &&
+    new Set(j.signoffs.map((v) => v.actor)).size === j.signoffs.length &&
+    (!j.signoffs.length ||
+      (!!j.secondApprover && ["review", "released"].includes(t.phase))) &&
+    (t.phase !== "released" ||
+      !j.secondApprover ||
+      (j.signoffs.length === 2 && validCurrentRelease(t, j)))
+  );
+}
+export function validJobs(t) {
+  if (t.jobs === undefined) return true;
+  const j = t.jobs,
+    member = (id) => t.members.some((m) => m.id === id);
+  return (
+    !!j &&
+    validContext(j.context) &&
+    validArtifacts(j.artifacts, member) &&
+    validBuild(j.build) &&
+    validSignoffs(t, j, member)
+  );
+}
+
+export function handoffContext(t) {
+  const j = jobsFor(t);
+  const artifacts = [...t.records.artifacts, ...j.artifacts];
+  return [
+    `Continue thread ${t.id}: ${t.title}`,
+    `People: ${t.members.map((m) => m.name).join(", ")}`,
+    `Brief: ${t.brief}`,
+    `Current step: ${t.stage}; version ${t.revision}`,
+    `App: ${j.build.mode === "existing" ? j.build.app : "New app"}`,
+    `Repository: ${j.build.repository || "Not provided"}`,
+    `Links:\n${j.context.map((c) => `${c.label}: ${c.url}`).join("\n") || "None"}`,
+    `Artifacts:\n${artifacts.map((a) => `${a.title}${a.status ? ` (${a.status})` : ""}\n${a.body}`).join("\n\n") || "None"}`,
+    `Latest feedback: ${t.feedback || "None"}`,
+    "This is copied context from a local UX walkthrough, not a connected thread. Add the assistant response back to the thread manually.",
+  ].join("\n\n");
+}

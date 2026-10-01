@@ -11,11 +11,11 @@ npm --prefix dashboard ci
 npm --prefix dashboard run dev
 ```
 
-Open http://127.0.0.1:8765. The inbox shows only the thread list. Choose **New thread**, describe an idea, and refine it in the conversation. **Review brief** opens a separate screen where **Agree & build prototype** starts the simulated delivery. Open the sample prototype, add and complete ideas, return to the conversation for feedback, then review and simulate a release. Conversation, brief, prototype, release review, assistant handoff, and people each have a focused screen with back navigation.
+Open http://127.0.0.1:8765. Choose **New thread** and describe the work. Each thread has Discussion, Artifacts, Prototype, and Release views. Add people at any point and use **@** in discussion to mention them. **Links** stores references to designs, branches, prototypes, and documents; these are context links, not authenticated integrations.
 
-Threads start with just you. Use **People** to add a demo collaborator at any point and optionally ask them to approve releases. If a reviewer is assigned, select that participant on the release review screen to simulate their approval. Otherwise the owner can release. Type **@** in the conversation to mention someone already on the thread, or choose **Add someone…** to bring in a participant without losing the draft. Use arrow keys to choose, Enter to insert, and Escape to dismiss. Mentions are displayed in the saved conversation; the demo sends no notifications. A new feedback message increments the revision and invalidates the prior release review.
+Create an artifact with a title, content, and named approver. It appears in the thread and the workspace Artifacts/Approvals lists. Select the participant to simulate their approval. Prototype setup supports a new or existing app, optional repository context, and an interactive sample. **Changes** provides an optional illustrative technical view. Release can require both the owner and a selected teammate; approvals bind to the current revision, and feedback invalidates them.
 
-**Continue in assistant** copies only the shared brief, thread ID, revision, current step, and feedback for ChatGPT or Claude. This is a manual handoff concept: there is no synchronized connector and no private chat import. Return useful responses manually through the thread composer.
+**Use in ChatGPT or Claude** provides a manual context handoff. There is no synchronized assistant connector or private chat import. Participants and platform actions are local simulations.
 
 ```sh
 npm --prefix dashboard test
@@ -27,7 +27,7 @@ The preview command serves the production build at the same address; stop the de
 
 ## Scope and storage
 
-Threads, messages, participants, revisions, and lifecycle state persist in this browser under `system-threads-workflow-v1` in localStorage. Version 2 snapshots use the existing storage key; older Individual/Team snapshots migrate to participants without losing history. Corrupt snapshots fall back to samples with a notice; unavailable storage retains session state with a warning. Clear that localStorage key to reset the demo. Up to 100 threads and 500 messages per thread are supported. Unsaved composer text and sample-app interactions survive switches between a thread’s focused screens, but are transient when leaving that thread or reloading.
+Threads, messages, participants, revisions, and lifecycle state persist in this browser under `system-threads-workflow-v1` in localStorage. Older snapshots use the same storage key and migrate to participants without losing history. Unreadable snapshots pause saving and offer recovery; unavailable storage retains session state with a warning. Export a backup before deliberately resetting a demo. Up to 100 threads and 500 messages per thread are supported. Unsaved composer text and sample-app interactions survive switches between a thread’s focused screens, but are transient when leaving that thread or reloading.
 
 The prototype is an interactive **ideas inbox template**, not generated implementation of the user's arbitrary brief. Feedback is recorded on the new revision, not implemented by an AI. Release evidence and role selection demonstrate the intended UX only. There is no authentication, authorization boundary, tenant sharing, live validation, or production deployment. A real backend must enforce permissions, durable job execution, audit history, revision binding, and verification gates.
 
@@ -49,7 +49,7 @@ plan. A prototype revision captures Delivery's implementation summary and
 illustrative review checklist. Reviews reference that exact revision; new feedback
 supersedes a pending review while retaining earlier snapshots. Simulated release
 records retain the approved prototype and artifact references. The thread's
-Journey & artifacts screen shows the same persisted history.
+history and Artifacts views expose the same persisted records.
 
 Storage schema v3 migrates v1/v2 conversations and participants without replacing
 them. Legacy artifact snapshots are explicitly marked as reconstructed from saved

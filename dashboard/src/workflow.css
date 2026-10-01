@@ -210,11 +210,12 @@ textarea {
 }
 .preview-app form input {
   min-width: 0;
-  font-size: 10px;
-  height: 31px;
+  font-size: 13px;
+  height: 34px;
 }
 .preview-app form button {
-  width: 31px;
+  min-width: 31px;
+  width: auto;
   height: 31px;
   flex-shrink: 0;
 }
@@ -434,4 +435,218 @@ textarea {
 }
 .mention-picker p {
   padding: 8px 10px;
+}
+/* Thread work stays on one focused surface at a time. */
+.flow-detail {
+  max-width: 800px;
+}
+.focus-heading {
+  margin: 26px 0 20px;
+}
+.focus-heading h1 {
+  font-size: 27px;
+  line-height: 1.35;
+}
+.thread-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 14px 0 0 -10px;
+}
+.thread-tools button {
+  font-size: 12px;
+  color: #737373;
+}
+.thread-tabs {
+  display: flex;
+  gap: 28px;
+  border-bottom: 1px solid #e8e8e8;
+  margin-bottom: 30px;
+}
+.thread-tabs button {
+  padding: 0 0 12px;
+  font-size: 13px;
+  color: #777;
+  border-bottom: 2px solid transparent;
+}
+.thread-tabs button[aria-current] {
+  color: #171717;
+  border-bottom-color: #171717;
+}
+.thread-tabs button:disabled {
+  color: #aaa;
+}
+.message {
+  margin-bottom: 28px;
+}
+.message-author {
+  font-size: 12px;
+}
+.message-author .avatar {
+  display: none;
+}
+.message p {
+  margin: 7px 0 0;
+  font-size: 14px;
+  line-height: 1.75;
+  color: #555;
+}
+.composer textarea {
+  font-size: 14px;
+  min-height: 95px;
+}
+.composer > div > span {
+  font-size: 11px;
+}
+.composer button {
+  width: auto;
+  height: 32px;
+}
+.discussion-next {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 15px;
+}
+.discussion-next button {
+  padding: 0;
+  font-size: 12px;
+  color: #666;
+}
+.job-form {
+  font-size: 14px;
+  line-height: 1.7;
+}
+.job-form > p {
+  color: #666;
+  margin: 0 0 24px;
+}
+.job-form form {
+  max-width: 600px;
+}
+.job-form label {
+  display: grid;
+  gap: 8px;
+  margin: 18px 0;
+  font-size: 13px;
+}
+.job-form input,
+.job-form select,
+.job-form textarea {
+  width: 100%;
+  font: inherit;
+}
+.job-form textarea {
+  min-height: 160px;
+  border: 1px solid #ddd;
+  border-radius: 6px;
+  padding: 12px;
+}
+.job-form details {
+  margin: 22px 0;
+}
+.job-form summary {
+  cursor: pointer;
+  font-size: 13px;
+}
+.job-form form > button {
+  margin-top: 12px;
+}
+.section-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 25px;
+  font-size: 13px;
+  color: #666;
+}
+.plain-items {
+  list-style: none;
+  margin: 20px 0;
+  padding: 0;
+}
+.plain-items li {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 0;
+  border-bottom: 1px solid #eee;
+}
+.plain-items li span:last-child {
+  color: #888;
+  font-size: 12px;
+}
+.plain-items a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.artifact-documents > details {
+  border-bottom: 1px solid #eee;
+  padding: 16px 0;
+  margin: 0;
+}
+.artifact-documents summary {
+  font-size: 14px;
+}
+.artifact-documents summary span {
+  float: right;
+  color: #888;
+  font-size: 12px;
+}
+.empty-copy {
+  padding: 25px 0;
+  color: #777;
+}
+.technical-changes {
+  margin-top: 30px;
+  border-top: 1px solid #eee;
+  padding-top: 20px;
+  font-size: 13px;
+}
+.technical-changes summary {
+  cursor: pointer;
+  color: #777;
+}
+.technical-changes p {
+  margin: 18px 0;
+  line-height: 1.8;
+}
+.technical-changes pre {
+  overflow: auto;
+  background: #fafafa;
+  padding: 18px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.focused-artifact .preview-app {
+  padding: 28px;
+}
+.muted-note {
+  font-size: 12px;
+}
+@media (max-width: 600px) {
+  .thread-tabs {
+    gap: 22px;
+  }
+  .thread-tabs button {
+    font-size: 12px;
+  }
+  .thread-tools {
+    gap: 0;
+  }
+  .focus-heading h1 {
+    font-size: 23px;
+  }
+  .section-actions {
+    align-items: flex-start;
+  }
+  .artifact-documents summary span {
+    float: none;
+    display: block;
+    margin-left: 16px;
+  }
+  .focused-artifact .preview-app {
+    padding: 18px;
+  }
 }
