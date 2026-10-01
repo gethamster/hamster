@@ -563,7 +563,6 @@ export function Detail({
           id="page"
           label={pageTitle}
           minWidth={320}
-          maxWidth={1280}
           hidden={view === "conversation"}
         >
           <div className="docked-page-heading">
