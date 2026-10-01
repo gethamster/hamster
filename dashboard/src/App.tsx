@@ -2,6 +2,7 @@ import { Detail } from "./ThreadDetail";
 import { useEffect, useState } from "react";
 import {
   ArrowUpRight,
+  ArrowLeft,
   Check,
   Circle,
   CircleDot,
@@ -13,14 +14,23 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { threads, filterThreads, selectedThread } from "./threads.mjs";
-import { createThread, transition, decode, encode } from "./workflow.mjs";
+import { threads, filterThreads } from "./threads.mjs";
+import {
+  createThread,
+  addMember,
+  transition,
+  decode,
+  encode,
+} from "./workflow.mjs";
 
 type Thread = ReturnType<typeof createThread>;
 const key = "system-threads-workflow-v1";
 function seed() {
   return threads.map((t, index) => {
-    let thread = { ...createThread(t.goal, "Team", t.id), title: t.title };
+    let thread = {
+      ...addMember(createThread(t.goal, t.id), "Sam", "reviewer"),
+      title: t.title,
+    };
     const steps =
       index === 0
         ? []
@@ -35,7 +45,11 @@ function seed() {
       thread = transition(
         thread,
         step,
-        step === "release" ? "reviewer" : "owner",
+        step === "release"
+          ? thread.members.find(
+              (member: { role: string }) => member.role === "reviewer",
+            )!.id
+          : "owner",
       );
     return thread;
   });
@@ -68,10 +82,9 @@ export default function App() {
   const [notice, setNotice] = useState(loaded.notice);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("All");
-  const [selected, setSelected] = useState(items[0].id);
+  const [selected, setSelected] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [idea, setIdea] = useState("");
-  const [scope, setScope] = useState("Individual");
   useEffect(() => {
     try {
       localStorage.setItem(key, encode(items));
@@ -82,7 +95,7 @@ export default function App() {
     }
   }, [items]);
   const visible = filterThreads(items, filter, query);
-  const thread = selectedThread(visible, selected);
+  const thread = items.find((item) => item.id === selected);
   function applyItems(next: Thread[]) {
     encode(next); // Preflight the same schema and size constraints used by reload.
     setItems(next);
@@ -91,11 +104,7 @@ export default function App() {
     try {
       if (items.length >= 100)
         throw new Error("This local demo supports up to 100 threads.");
-      const t = createThread(
-        idea,
-        scope,
-        `TH-${crypto.randomUUID().slice(0, 8)}`,
-      );
+      const t = createThread(idea, `TH-${crypto.randomUUID().slice(0, 8)}`);
       applyItems([t, ...items]);
       setSelected(t.id);
       setQuery("");
@@ -109,18 +118,23 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="app-header">
-        <a href="/" className="wordmark">
+        <a
+          href="/"
+          className="wordmark"
+          onClick={(event) => {
+            event.preventDefault();
+            setSelected(null);
+            setCreating(false);
+          }}
+        >
           <Layers2 size={20} />
           System
         </a>
         <span className="header-slash">/</span>
         <span className="header-page">Threads</span>
         <Badge variant="secondary" className="demo-badge">
-          Interactive demo
+          Demo
         </Badge>
-        <span className="demo-note">
-          Saved in this browser · services not connected
-        </span>
       </header>
       {notice && (
         <div className="storage-notice" role="status">
@@ -131,179 +145,172 @@ export default function App() {
         </div>
       )}
       <main className="workspace">
-        <aside className="thread-sidebar" aria-label="Threads">
-          <div className="list-heading">
-            <h1>Threads</h1>
-            <span>{items.length}</span>
-            <Button
-              size="icon"
-              variant="outline"
-              aria-label="New thread"
-              className="ml-auto"
-              onClick={() => setCreating(true)}
-            >
-              <Plus size={16} />
-            </Button>
-          </div>
-          <p className="list-description">
-            A place for the work you want to do.
-          </p>
-          <div className="search-wrap">
-            <Search size={15} />
-            <Input
-              aria-label="Search threads"
-              placeholder="Search threads…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              className="pl-9 pr-9"
-            />
-            {query && (
+        {!creating && !thread && (
+          <section className="thread-inbox" aria-label="Threads">
+            <div className="list-heading">
+              <h1>Threads</h1>
+              <span>{items.length}</span>
               <Button
-                variant="ghost"
-                size="icon"
-                className="clear-search"
-                aria-label="Clear search"
-                onClick={() => setQuery("")}
+                variant="default"
+                aria-label="New thread"
+                className="ml-auto"
+                onClick={() => setCreating(true)}
               >
-                <X size={13} />
+                <Plus size={16} /> New thread
               </Button>
-            )}
-          </div>
-          <div className="filter-row">
-            {["All", "Needs you", "Working", "Done"].map((f) => (
-              <Button
-                key={f}
-                size="sm"
-                variant={f === filter ? "secondary" : "ghost"}
-                aria-pressed={f === filter}
-                onClick={() => setFilter(f)}
-              >
-                {f}
-              </Button>
-            ))}
-          </div>
-          <div className="thread-list">
-            {visible.map((t: Thread) => (
-              <button
-                key={t.id}
-                className={`thread-row ${thread?.id === t.id ? "selected" : ""}`}
-                onClick={() => {
-                  setSelected(t.id);
-                  setCreating(false);
-                }}
-              >
-                <div className="row-top">
-                  <span>{t.project}</span>
-                  <span>{t.revision ? `v${t.revision}` : "Idea"}</span>
-                </div>
-                <div className="row-title">
-                  <h2>{t.title}</h2>
-                </div>
-                <p>{t.summary}</p>
-                <div className="row-stage">
-                  <StateIcon state={t.state} />
-                  {t.stage}
-                </div>
-              </button>
-            ))}
-            {!visible.length && (
-              <div className="empty-list">
-                <p>No matching threads.</p>
+            </div>
+            <p className="list-description">
+              A place for the work you want to do.
+            </p>
+            <div className="search-wrap">
+              <Search size={15} />
+              <Input
+                aria-label="Search threads"
+                placeholder="Search threads…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                className="pl-9 pr-9"
+              />
+              {query && (
                 <Button
-                  variant="outline"
+                  variant="ghost"
+                  size="icon"
+                  className="clear-search"
+                  aria-label="Clear search"
+                  onClick={() => setQuery("")}
+                >
+                  <X size={13} />
+                </Button>
+              )}
+            </div>
+            <div className="filter-row">
+              {["All", "Needs you", "Working", "Done"].map((f) => (
+                <Button
+                  key={f}
+                  size="sm"
+                  variant={f === filter ? "secondary" : "ghost"}
+                  aria-pressed={f === filter}
+                  onClick={() => setFilter(f)}
+                >
+                  {f}
+                </Button>
+              ))}
+            </div>
+            <div className="thread-list">
+              {visible.map((t: Thread) => (
+                <button
+                  key={t.id}
+                  className="thread-row"
                   onClick={() => {
-                    setQuery("");
-                    setFilter("All");
+                    setSelected(t.id);
+                    setCreating(false);
                   }}
                 >
-                  Reset filters
+                  <div className="row-top">
+                    <span>{t.project}</span>
+                    <span>{t.revision ? `v${t.revision}` : "Idea"}</span>
+                  </div>
+                  <div className="row-title">
+                    <h2>{t.title}</h2>
+                  </div>
+                  <p>{t.summary}</p>
+                  <div className="row-stage">
+                    <StateIcon state={t.state} />
+                    {t.stage}
+                  </div>
+                </button>
+              ))}
+              {!visible.length && (
+                <div className="empty-list">
+                  <p>No matching threads.</p>
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      setQuery("");
+                      setFilter("All");
+                    }}
+                  >
+                    Reset filters
+                  </Button>
+                </div>
+              )}
+            </div>
+            <div className="sidebar-footer">
+              <span className="footer-dot" />
+              Local demo · saved in this browser
+            </div>
+          </section>
+        )}
+        {(creating || thread) && (
+          <section className="detail-pane">
+            {creating ? (
+              <div className="new-thread">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="back-link"
+                  onClick={() => {
+                    setCreating(false);
+                    setSelected(null);
+                  }}
+                >
+                  <ArrowLeft size={14} /> Back to threads
                 </Button>
+                <h1>What would you like to work on?</h1>
+                <p>
+                  Start with a rough idea. Discovery helps you shape the first
+                  useful version.
+                </p>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    create();
+                  }}
+                >
+                  <label htmlFor="idea">Your idea</label>
+                  <textarea
+                    autoFocus
+                    id="idea"
+                    placeholder="A simple inbox where our team can collect and try new ideas…"
+                    maxLength={4000}
+                    value={idea}
+                    onChange={(e) => setIdea(e.target.value)}
+                    required
+                  />
+                  <p className="muted-note">
+                    Start with your idea. Bring people in whenever you need
+                    them.
+                  </p>
+                  <div className="new-actions">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={() => setCreating(false)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button type="submit" disabled={!idea.trim()}>
+                      Start thread <ArrowUpRight size={14} />
+                    </Button>
+                  </div>
+                </form>
+              </div>
+            ) : thread ? (
+              <Detail
+                key={thread.id}
+                thread={thread}
+                back={() => setSelected(null)}
+                update={(t) =>
+                  applyItems(items.map((i) => (i.id === t.id ? t : i)))
+                }
+              />
+            ) : (
+              <div className="empty-detail">
+                Choose a thread or start something new.
               </div>
             )}
-          </div>
-          <div className="sidebar-footer">
-            <span className="footer-dot" />
-            One conversation. A shared way forward.
-          </div>
-        </aside>
-        <section className="detail-pane">
-          {creating ? (
-            <div className="new-thread">
-              <div className="eyebrow">SOMETHING WORTH BUILDING</div>
-              <h2>What would you like to work on?</h2>
-              <p>
-                Start with a rough idea. Discovery helps you shape the first
-                useful version.
-              </p>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  create();
-                }}
-              >
-                <label htmlFor="idea">Your idea</label>
-                <textarea
-                  autoFocus
-                  id="idea"
-                  placeholder="A simple inbox where our team can collect and try new ideas…"
-                  maxLength={4000}
-                  value={idea}
-                  onChange={(e) => setIdea(e.target.value)}
-                  required
-                />
-                <label>Workspace</label>
-                <div className="scope-options">
-                  {["Individual", "Team"].map((s) => (
-                    <button
-                      type="button"
-                      key={s}
-                      className={scope === s ? "active" : ""}
-                      aria-pressed={scope === s}
-                      onClick={() => setScope(s)}
-                    >
-                      <strong>
-                        {s === "Individual" ? "Just me" : "With my team"}
-                      </strong>
-                      <span>
-                        {s === "Individual"
-                          ? "Your ideas, at your pace."
-                          : "Shared context and review."}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-                <p className="muted-note">
-                  This local demo stays in your browser. Team participants and
-                  assistant replies are simulated.
-                </p>
-                <div className="new-actions">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    onClick={() => setCreating(false)}
-                  >
-                    Cancel
-                  </Button>
-                  <Button type="submit" disabled={!idea.trim()}>
-                    Start thread <ArrowUpRight size={14} />
-                  </Button>
-                </div>
-              </form>
-            </div>
-          ) : thread ? (
-            <Detail
-              key={thread.id}
-              thread={thread}
-              update={(t) =>
-                applyItems(items.map((i) => (i.id === t.id ? t : i)))
-              }
-            />
-          ) : (
-            <div className="empty-detail">
-              Choose a thread or start something new.
-            </div>
-          )}
-        </section>
+          </section>
+        )}
       </main>
     </div>
   );

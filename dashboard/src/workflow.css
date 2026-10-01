@@ -1,70 +1,101 @@
-/* Thread workspace: a quiet conversation with the current artifact alongside. */
+/* Focused conversation, artifact, and creation screens. */
 .flow-detail {
-  max-width: 1200px;
-  padding: 35px 38px;
+  max-width: 720px;
+  padding: 34px 0 60px;
 }
-.flow-detail > h2 {
-  font-size: 27px;
-  max-width: 780px;
-}
-.flow-detail .detail-meta {
-  margin-bottom: 22px;
-}
-.thread-toolbar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
+.back-link {
+  margin-left: -10px;
   color: #777;
-  font-size: 11px;
-  margin-top: 14px;
 }
-.thread-toolbar label {
-  display: flex;
-  gap: 7px;
-  align-items: center;
+.focus-heading {
+  margin: 28px 0 24px;
 }
-select {
-  border: 1px solid #e5e5e5;
-  background: white;
-  border-radius: 5px;
-  padding: 5px;
-  color: #444;
-  font: inherit;
-}
-.detail-tabs {
-  display: flex;
-  gap: 6px;
-  border-bottom: 1px solid #eee;
-  padding: 23px 0 14px;
-  margin-bottom: 25px;
-}
-.detail-tabs button {
-  font-size: 11px;
-}
-.work-columns {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(270px, 0.95fr);
-  gap: 30px;
-  align-items: start;
-}
-.section-title {
-  font-size: 11px;
+.focus-heading h1 {
+  font-size: 28px;
+  line-height: 1.3;
   font-weight: 600;
-  display: flex;
-  gap: 8px;
-  justify-content: space-between;
-  margin-bottom: 24px;
+  letter-spacing: -0.8px;
+  overflow-wrap: anywhere;
 }
-.section-title > span {
+.focus-heading h1:focus {
+  outline: none;
+}
+.focus-heading p {
   color: #888;
-  font-size: 10px;
-  font-weight: 400;
+  font-size: 12px;
+  margin-top: 10px;
+}
+.next-step {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 25px;
+  margin-bottom: 30px;
+  border-bottom: 1px solid #eee;
+}
+.next-step button {
+  font-size: 12px;
 }
 .messages {
-  max-height: 400px;
-  overflow: auto;
-  padding-right: 8px;
+  padding: 0;
+}
+.focused-artifact {
+  padding-top: 8px;
+}
+.focused-artifact[hidden] {
+  display: none;
+}
+.focused-artifact .brief-copy {
+  max-height: none;
+  font-size: 15px;
+  line-height: 1.9;
+  color: #444;
+  margin-bottom: 28px;
+}
+.prototype-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 20px;
+}
+.release-facts {
+  margin: 8px 0 30px;
+}
+.release-facts > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 15px;
+  padding: 15px 0;
+  border-bottom: 1px solid #eee;
+  font-size: 13px;
+}
+.release-facts dt {
+  color: #777;
+}
+.release-facts dd {
+  text-align: right;
+}
+.release-card h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 18px;
+}
+.participant {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  font-size: 12px;
+  color: #777;
+}
+select {
+  border: 1px solid #ddd;
+  border-radius: 6px;
+  padding: 7px;
+  background: white;
+  color: #444;
 }
 .message {
   margin-bottom: 24px;
@@ -129,27 +160,6 @@ textarea {
   width: 29px;
   height: 29px;
 }
-.artifact {
-  background: #fafafa;
-  border: 1px solid #e9e9e9;
-  border-radius: 9px;
-  padding: 20px;
-}
-.artifact .section-title {
-  margin-bottom: 22px;
-}
-.artifact h3 {
-  font-weight: 550;
-  font-size: 15px;
-  letter-spacing: -0.2px;
-}
-.artifact h4 {
-  font-size: 11px;
-  font-weight: 600;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
 .brief-copy {
   color: #666;
   line-height: 1.8;
@@ -160,42 +170,11 @@ textarea {
   max-height: 240px;
   overflow: auto;
 }
-.artifact-rule {
-  border-top: 1px solid #e5e5e5;
-  margin: 21px 0;
-}
-.artifact ul {
-  list-style: disc;
-  padding-left: 15px;
-  font-size: 11px;
-  color: #777;
-  line-height: 1.9;
-  margin-top: 9px;
-}
 .muted-note {
   color: #818181;
   font-size: 10px;
   line-height: 1.7;
   margin: 17px 0;
-}
-.wide-button {
-  width: 100%;
-  font-size: 11px;
-  margin-top: 4px;
-}
-.build-placeholder {
-  text-align: center;
-  padding: 28px 4px;
-}
-.build-placeholder > svg {
-  margin: 0 auto 18px;
-  color: #777;
-}
-.build-placeholder p {
-  color: #777;
-  font-size: 12px;
-  line-height: 1.8;
-  margin-top: 12px;
 }
 .preview-app {
   background: #fff;
@@ -312,19 +291,12 @@ textarea {
   height: 240px;
   margin-bottom: 16px;
 }
-.privacy-note {
-  border-top: 1px solid #eee;
-  padding-top: 20px;
-  font-size: 11px;
-  line-height: 1.8;
-  color: #888;
-}
 .new-thread {
   max-width: 590px;
   padding: 80px 30px;
   margin: auto;
 }
-.new-thread h2 {
+.new-thread h1 {
   font-size: 30px;
   line-height: 1.25;
   letter-spacing: -1px;
@@ -352,32 +324,6 @@ textarea {
   font-size: 13px;
   line-height: 1.8;
 }
-.scope-options {
-  display: flex;
-  gap: 12px;
-}
-.scope-options button {
-  flex: 1;
-  text-align: left;
-  padding: 16px;
-  border: 1px solid #e5e5e5;
-  border-radius: 8px;
-}
-.scope-options button.active {
-  border-color: #444;
-  background: #fafafa;
-}
-.scope-options strong {
-  display: block;
-  font-size: 12px;
-  font-weight: 550;
-}
-.scope-options span {
-  display: block;
-  margin-top: 5px;
-  color: #888;
-  font-size: 11px;
-}
 .new-actions {
   display: flex;
   gap: 10px;
@@ -393,43 +339,99 @@ textarea {
   font-size: 12px;
   margin-top: 12px;
 }
-@media (min-width: 1200px) {
-  .workspace {
-    grid-template-columns: 330px minmax(0, 1fr);
+
+@media (max-width: 700px) {
+  .flow-detail {
+    padding-top: 24px;
   }
-}
-@media (max-width: 1150px) {
-  .work-columns {
-    grid-template-columns: 1fr;
+  .focus-heading h1 {
+    font-size: 25px;
   }
-  .messages {
-    max-height: 310px;
+  .new-thread {
+    padding: 24px 0;
   }
-  .thread-toolbar {
+  .prototype-actions {
     align-items: start;
     flex-direction: column;
   }
-  .flow-detail {
-    padding: 30px;
-  }
 }
-@media (max-width: 700px) {
-  .flow-detail {
-    padding: 26px 20px;
-  }
-  .flow-detail > h2 {
-    font-size: 25px;
-  }
-  .work-columns {
-    gap: 26px;
-  }
-  .new-thread {
-    padding: 35px 24px;
-  }
-  .detail-tabs {
-    flex-wrap: wrap;
-  }
-  .scope-options {
-    flex-direction: column;
-  }
+.quiet-actions {
+  display: flex;
+  gap: 3px;
+}
+.people-list {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 32px;
+}
+.people-list li {
+  display: flex;
+  justify-content: space-between;
+  padding: 16px 0;
+  border-bottom: 1px solid #eee;
+  font-size: 13px;
+}
+.people-list li > span:last-child {
+  color: #888;
+}
+.people-panel form > label {
+  display: block;
+  font-size: 12px;
+  margin-bottom: 10px;
+}
+.invite-row {
+  display: flex;
+  gap: 10px;
+}
+.invite-row > input {
+  border: 1px solid #ddd;
+  border-radius: 6px;
+  padding: 9px 12px;
+  min-width: 0;
+  flex: 1;
+  font: inherit;
+}
+.people-panel form > .reviewer-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 15px;
+  color: #777;
+}
+.member-mention {
+  border-radius: 4px;
+  background: #eeeeee;
+  color: #333;
+  padding: 1px 4px;
+  font-weight: 550;
+}
+.composer > .mention-picker {
+  display: block;
+  border: 1px solid #e5e5e5;
+  border-radius: 7px;
+  padding: 4px;
+  margin-bottom: 12px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.composer .mention-picker button {
+  display: flex;
+  width: 100%;
+  height: auto;
+  justify-content: space-between;
+  text-align: left;
+  border-radius: 4px;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+.mention-picker button[aria-selected="true"] {
+  background: #f0f0f0;
+}
+.mention-picker small,
+.mention-picker p {
+  color: #888;
+  font-size: 11px;
+}
+.mention-picker p {
+  padding: 8px 10px;
 }
