@@ -1,4 +1,4 @@
-import { Link, UserPlus, X, Files, AppWindow, Rocket, PanelRightOpen } from "lucide-react";
+import { Link, UserPlus, X, Files, AppWindow, Rocket, PanelRightOpen, Copy, Check } from "lucide-react";
 import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
 import { usePageScrollReset } from "./components/PageShell";
 import { ChatComposer } from "./components/ChatComposer";
@@ -158,9 +158,10 @@ export function Detail({
   async function copy() {
     try {
       await navigator.clipboard.writeText(context);
-      setCopied(`Context copied for ${destination}. Paste it into your chat.`);
+      setCopied("Prompt copied.");
     } catch {
       setCopied("Clipboard unavailable. Select and copy the context below.");
+      navigate("handoff");
     }
   }
   function invite() {
@@ -221,38 +222,11 @@ export function Detail({
             titleRef={heading}
             actions={<>
               {view === "conversation" && <Button variant="ghost" size="icon-sm" aria-label="Open work panel" title="Open work panel" onClick={() => navigate("artifacts")}><PanelRightOpen size={17} /></Button>}
+              <Button variant="ghost" size="icon-sm" aria-label="Copy prompt" title={copied === "Prompt copied." ? copied : "Copy prompt"} onClick={copy}>{copied === "Prompt copied." ? <Check size={17} /> : <Copy size={17} />}</Button>
               <PinButton pinned={pinned} onClick={togglePin} />
             </>}
-          >
-            <div className="thread-tools">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => navigate("people")}
-              >
-                {thread.members.length === 1
-                  ? "Add people"
-                  : `${thread.members.length} people`}
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => navigate("context")}
-              >
-                Links
-                {jobsFor(thread).context.length
-                  ? ` (${jobsFor(thread).context.length})`
-                  : ""}
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => navigate("handoff")}
-              >
-                Use in ChatGPT or Claude
-              </Button>
-            </div>
-          </PageHeader>
+          />
+          <span className="sr-only" role="status">{copied}</span>
           <section className="conversation" aria-label="Conversation">
             <div className="messages">
               {thread.messages.map(
@@ -412,6 +386,8 @@ export function Detail({
         <Panel id="page" label={pageTitle} hidden={view === "conversation"}>
           <div className="docked-page-heading">
             <PanelActions items={[
+              { label: "People", icon: UserPlus, active: view === "people", onClick: () => navigate("people") },
+              { label: "Links", icon: Link, active: view === "context", onClick: () => navigate("context") },
               { label: "Artifacts", icon: Files, active: view === "artifacts", onClick: () => navigate("artifacts") },
               { label: "Prototype", icon: AppWindow, active: view === "prototype" || view === "brief", onClick: openPrototype },
               { label: "Release", icon: Rocket, active: view === "release", disabled: !thread.revision, onClick: () => navigate("release") },

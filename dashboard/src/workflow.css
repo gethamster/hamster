@@ -307,17 +307,6 @@ textarea {
 }
 /* Thread work stays on one focused surface at a time. */
 
-.thread-tools {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin: 14px 0 0 -10px;
-}
-.thread-tools button {
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
 .discussion-next {
   display: flex;
   justify-content: space-between;
@@ -442,10 +431,6 @@ textarea {
   font-size: 12px;
 }
 @media (max-width: 600px) {
-  .thread-tools {
-    gap: 0;
-  }
-
   .section-actions {
     align-items: flex-start;
   }
