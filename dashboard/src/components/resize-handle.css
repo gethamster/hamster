@@ -1,7 +1,7 @@
 .resize-handle {
   position: relative;
   width: 20px;
-  height: 64px;
+  height: 80%;
   flex-shrink: 0;
   touch-action: none;
   cursor: col-resize;
@@ -11,7 +11,7 @@
 .resize-handle::after {
   content: "";
   position: absolute;
-  inset: 18px 9px;
+  inset: 0 9px;
   border-radius: 999px;
   background: var(--stroke-hover);
   opacity: 0;
