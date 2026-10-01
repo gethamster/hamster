@@ -9,6 +9,7 @@ import {
   conversationForRecord,
   encodeConversations,
 } from "./conversations.mjs";
+import { ListRow } from "./components/ListRow";
 import { ListPanel } from "./components/ListPanel";
 import {
   loadWorkspace,
@@ -25,7 +26,7 @@ import "./records.css";
 import { SystemConversation } from "./SystemConversation";
 import { Detail } from "./ThreadDetail";
 import { useEffect, useState } from "react";
-import { Check, Circle, CircleDot } from "lucide-react";
+import { FileText, MessageCircle, AppWindow, Rocket } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { WorkspaceNavigation } from "./components/WorkspaceNavigation";
 import { PageShell } from "./components/PageShell";
@@ -84,11 +85,6 @@ function initial() {
       raw: null,
     };
   }
-}
-function StateIcon({ state }: { state: string }) {
-  const Icon =
-    state === "Done" ? Check : state === "Needs you" ? CircleDot : Circle;
-  return <Icon size={14} />;
 }
 export default function App() {
   const [section, setSection] = useState<Section | "System">(
@@ -421,8 +417,7 @@ export default function App() {
           <ListPanel
             className="thread-inbox"
             title="Threads"
-            count={listItems.length}
-            actions={
+            search={
               <SearchInput
                 label="Search threads"
                 placeholder="Search threads…"
@@ -443,24 +438,20 @@ export default function App() {
             }
           >
             <div className="thread-list">
-              {visible.map((t: Thread) => (
-                <button
-                  key={t.id}
-                  className="thread-row"
-                  onClick={() => {
-                    openThread(t.id);
-                  }}
-                >
-                  <div className="row-title">
-                    <h2>{t.title}</h2>
-                  </div>
-                  {t.summary !== t.title && <p>{t.summary}</p>}
-                  <div className="row-stage">
-                    <StateIcon state={t.state} />
-                    {t.stage}
-                  </div>
-                </button>
-              ))}
+              {visible.map((t: Thread & { parentId: string | null; object?: { kind: string } }) => {
+                const kind = t.object?.kind;
+                const Icon = kind === "artifact" ? FileText : kind === "prototype" ? AppWindow : kind === "release" ? Rocket : MessageCircle;
+                return (
+                  <ListRow
+                    key={t.id}
+                    icon={<Icon size={20} aria-hidden="true" />}
+                    title={t.title}
+                    subtitle={t.parentId ? t.summary : undefined}
+                    trailing={t.parentId && t.stage !== "New message" ? undefined : t.stage}
+                    onClick={() => openThread(t.id)}
+                  />
+                );
+              })}
               {!visible.length && (
                 <div className="empty-list">
                   <p>No matching threads.</p>
