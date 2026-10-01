@@ -4,6 +4,8 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
+node --test dashboard/model.test.mjs
+
 cargo fmt --all --check
 for project in hello calculator notes; do
   cargo test --locked --manifest-path "examples/local-projects/$project/Cargo.toml" --target-dir target/examples
