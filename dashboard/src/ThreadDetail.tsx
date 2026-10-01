@@ -271,7 +271,6 @@ export function Detail({
                 label="Message the thread"
                 textareaRef={composer}
                 onSubmit={() => act("message")}
-                hint="Type @ to mention someone"
                 textareaProps={{
                   role: "combobox",
                   "aria-expanded": mentionOpen,
