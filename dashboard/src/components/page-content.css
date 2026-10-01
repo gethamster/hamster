@@ -1,0 +1,8 @@
+.page-content {
+  width: 100%;
+  max-width: 64rem;
+  min-width: 0;
+  margin-inline: auto;
+}
+.page-content[data-width="wide"] { max-width: 80rem; }
+.page-content[data-width="full"] { max-width: none; }

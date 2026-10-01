@@ -201,33 +201,6 @@ textarea {
   height: 240px;
   margin-bottom: 16px;
 }
-.new-thread > p {
-  color: var(--text-muted);
-  font-size: 13px;
-  line-height: 1.9;
-  margin-bottom: 34px;
-}
-.new-thread form > label {
-  display: block;
-  font-size: 12px;
-  font-weight: 550;
-  margin: 20px 0 10px;
-}
-.new-thread textarea {
-  width: 100%;
-  min-height: 125px;
-  border: 1px solid var(--stroke-default);
-  border-radius: 8px;
-  padding: 13px;
-  font-size: 13px;
-  line-height: 1.8;
-}
-.new-actions {
-  display: flex;
-  gap: 10px;
-  justify-content: flex-end;
-  margin-top: 25px;
-}
 .storage-notice {
   padding: 8px 25px;
   font-size: 12px;

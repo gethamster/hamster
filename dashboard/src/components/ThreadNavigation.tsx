@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { ArrowLeft, Network, Send, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ChatComposer } from "./ChatComposer";
 import "./thread-navigation.css";
 
 type ThreadNode = { id: string; title: string; parentId: string | null };
@@ -266,30 +267,7 @@ export function ThreadMessageAction({
               if (event.target === event.currentTarget) close();
             }}
           >
-            <form
-              onSubmit={async (event) => {
-                event.preventDefault();
-                if (!targets.some((node) => node.id === destination)) {
-                  setError("Choose a destination thread.");
-                  return;
-                }
-                if (!message.trim()) {
-                  setError("Enter a message to send.");
-                  return;
-                }
-                setBusy(true);
-                setError("");
-                try {
-                  await onSend(destination, message.trim());
-                  setOpen(false);
-                  trigger.current?.focus();
-                } catch (caught) {
-                  setError(errorText(caught));
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
+            <div className="thread-message-dialog-content">
               <div className="thread-message-dialog-heading">
                 <h2 id={`${id}-heading`}>Send to thread</h2>
                 <Button
@@ -326,34 +304,41 @@ export function ThreadMessageAction({
                   Create another thread to send a message.
                 </div>
               )}
-              <label htmlFor={`${id}-message`}>Message</label>
-              <textarea
-                id={`${id}-message`}
+              <ChatComposer
+                label="Message"
                 value={message}
-                onChange={(event) => setMessage(event.target.value)}
-                rows={6}
-                maxLength={20000}
-                disabled={busy}
+                submitLabel={busy ? "Sending…" : "Send to thread"}
+                disabled={busy || !targets.length}
+                error={error}
+                textareaProps={{
+                  id: `${id}-message`,
+                  placeholder: "Message…",
+                  onChange: (event) => setMessage(event.target.value),
+                  maxLength: 20000,
+                }}
+                onSubmit={async () => {
+                  if (!targets.some((node) => node.id === destination)) {
+                    setError("Choose a destination thread.");
+                    return;
+                  }
+                  if (!message.trim()) {
+                    setError("Enter a message to send.");
+                    return;
+                  }
+                  setBusy(true);
+                  setError("");
+                  try {
+                    await onSend(destination, message.trim());
+                    setOpen(false);
+                    trigger.current?.focus();
+                  } catch (caught) {
+                    setError(errorText(caught));
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
               />
-              {error && (
-                <div role="alert" className="thread-navigation-error">
-                  {error}
-                </div>
-              )}
-              <div className="thread-navigation-actions">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={close}
-                >
-                  Cancel
-                </Button>
-                <Button type="submit" disabled={busy || !targets.length}>
-                  {busy ? "Sending…" : "Send"}
-                </Button>
-              </div>
-            </form>
+            </div>
           </dialog>,
           document.body,
         )}

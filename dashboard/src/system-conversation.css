@@ -1,7 +1,4 @@
 .system-conversation {
-  width: 100%;
-  max-width: 80rem;
-  margin-inline: auto;
   height: calc(
     100dvh - var(--page-top) - var(--page-bottom) - var(--navigation-top)
   );

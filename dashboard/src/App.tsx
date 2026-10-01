@@ -11,6 +11,7 @@ import {
 } from "./conversations.mjs";
 import { ListRow } from "./components/ListRow";
 import { ListPanel } from "./components/ListPanel";
+import { NewThreadPage } from "./NewThreadPage";
 import {
   loadWorkspace,
   saveWorkspace,
@@ -31,6 +32,7 @@ import { Button } from "@/components/ui/button";
 import { WorkspaceNavigation } from "./components/WorkspaceNavigation";
 import { PageShell } from "./components/PageShell";
 import { PageHeader } from "./components/PageHeader";
+import { PageContent } from "./components/PageContent";
 import { PageTabs } from "./components/PageTabs";
 import { SearchInput } from "./components/SearchInput";
 import { threads, filterThreads } from "./threads.mjs";
@@ -350,7 +352,7 @@ export default function App() {
         screenKey={`${section}:${creating ? "new" : selected || "list"}:${recordTarget?.id || ""}`}
       >
         {storageBlocked && section !== "System" && (
-          <section className="records-page">
+          <PageContent className="records-page">
             <PageHeader title="Recover your workspace" />
             <p className="list-description">
               Your saved data was not overwritten. Export it for recovery,
@@ -409,7 +411,7 @@ export default function App() {
                 Start a new demo
               </Button>
             </div>
-          </section>
+          </PageContent>
         )}
 
         <SystemConversation active={section === "System"} />
@@ -472,38 +474,12 @@ export default function App() {
         {!storageBlocked && section === "Threads" && (creating || thread) && (
           <section className="detail-pane">
             {creating ? (
-              <div className="new-thread">
-                <PageHeader title="Start a thread" />
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    create();
-                  }}
-                >
-                  <label htmlFor="idea">What do you want to work on?</label>
-                  <textarea
-                    autoFocus
-                    id="idea"
-                    placeholder="A simple inbox where our team can collect and try new ideas…"
-                    maxLength={4000}
-                    value={idea}
-                    onChange={(e) => setIdea(e.target.value)}
-                    required
-                  />
-                  <div className="new-actions">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      onClick={() => setCreating(false)}
-                    >
-                      Cancel
-                    </Button>
-                    <Button type="submit" disabled={!idea.trim()}>
-                      Start thread
-                    </Button>
-                  </div>
-                </form>
-              </div>
+              <NewThreadPage
+                value={idea}
+                onChange={setIdea}
+                onSubmit={create}
+                onCancel={() => setCreating(false)}
+              />
             ) : thread ? (
               <Detail
                 key={conversation!.id}

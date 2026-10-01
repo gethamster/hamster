@@ -1,4 +1,5 @@
 import { ResizeHandle } from "./ResizeHandle";
+import { PageContent } from "./PageContent";
 import {
   Children,
   Fragment,
@@ -39,6 +40,7 @@ type PanelProps = {
   label: string;
   children: ReactNode;
   hidden?: boolean;
+  contentWidth?: "standard" | "wide" | "full";
   /** Pixel constraints; defaults are 240px wide, 180px tall, and no maximum. */
   minWidth?: number;
   maxWidth?: number;
@@ -416,9 +418,9 @@ export function ReorderablePanels({
                   <span aria-hidden="true" />
                 </button>
               )}
-              <div className="pane-content">
+              <PageContent className="pane-content" width={panel.props.contentWidth ?? "full"}>
                 {cloneElement(panel, { key: id })}
-              </div>
+              </PageContent>
             </section>
             {multiple && visible[0] === id && separator}
           </Fragment>

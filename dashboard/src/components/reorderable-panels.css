@@ -198,9 +198,6 @@
 .workspace-panes [data-panel-id="chat"] > .pane-content {
   display: flex;
   flex-direction: column;
-  width: 100%;
-  max-width: 80rem;
-  margin-inline: auto;
 }
 .workspace-panes .conversation {
   display: flex;

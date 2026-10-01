@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
+import { PageContent } from "./components/PageContent";
 import { PageHeader } from "./components/PageHeader";
 import {
   appendExchange,
@@ -36,7 +37,8 @@ export function SystemConversation({ active }: { active: boolean }) {
     }
   }, [active, conversation.messages.length]);
   return (
-    <section
+    <PageContent
+      width="wide"
       className="system-conversation"
       hidden={!active}
       aria-label="System conversation"
@@ -92,6 +94,6 @@ export function SystemConversation({ active }: { active: boolean }) {
           }
         }}
       />
-    </section>
+    </PageContent>
   );
 }
