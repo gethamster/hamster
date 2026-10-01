@@ -44,12 +44,14 @@
   bottom: 16px;
 }
 .chat-composer-bar {
+  --composer-control-size: 32px;
+  --composer-inset: 6px;
   display: flex;
   align-items: flex-end;
   gap: 8px;
   border: 1px solid var(--stroke-default);
-  border-radius: 26px;
-  padding: 6px;
+  border-radius: calc(var(--composer-control-size) / 2 + var(--composer-inset) + 1px);
+  padding: var(--composer-inset);
   background: var(--surface-control);
 }
 .chat-composer-bar:focus-within {
@@ -60,6 +62,7 @@
   flex: 1;
   min-width: 0;
   border: 0;
+  border-radius: 0;
   margin: 3px 0;
   padding: 0 6px;
   background: var(--surface-control);
@@ -77,8 +80,8 @@
 }
 .chat-composer-add,
 .chat-composer-send {
-  width: 32px;
-  height: 32px;
+  width: var(--composer-control-size);
+  height: var(--composer-control-size);
   border-radius: 50%;
   flex-shrink: 0;
 }
