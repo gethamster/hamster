@@ -200,9 +200,18 @@ fn run() -> Result<()> {
     }
     let (action, manifest) = if let Some(action) = args[1].strip_prefix("component-") {
         if args.len() < 5 || !["plan", "apply", "status"].contains(&action) {
-            bail!("component setup requires action, foundry, state directory and selected slugs; use --help");
+            bail!(
+                "component setup requires action, foundry, state directory and selected slugs; use --help"
+            );
         }
-        (action, system_setup::component_catalog::manifest_for(&args[2], Path::new(&args[3]), &args[4..])?)
+        (
+            action,
+            system_setup::component_catalog::manifest_for(
+                &args[2],
+                Path::new(&args[3]),
+                &args[4..],
+            )?,
+        )
     } else if let Some(action) = args[1].strip_prefix("local-") {
         if !(4..=5).contains(&args.len()) {
             bail!("local setup requires scope and state directory; use --help");

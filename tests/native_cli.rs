@@ -153,17 +153,70 @@ fn component_plan_is_packaged_explicit_and_scope_bound() {
     let state = tempfile::tempdir().unwrap();
     let path = state.path().to_str().unwrap();
     // A forged local catalog must not redefine the packaged selection.
-    fs::write(state.path().join("component-catalog.json"), r#"{"entries":[{"slug":"forged"}]}"#).unwrap();
-    let first = success(&["setup","component-plan","foundry",path,"deliver","system-source"]);
-    let second = success(&["setup","component-plan","foundry",path,"system-source","deliver"]);
+    fs::write(
+        state.path().join("component-catalog.json"),
+        r#"{"entries":[{"slug":"forged"}]}"#,
+    )
+    .unwrap();
+    let first = success(&[
+        "setup",
+        "component-plan",
+        "foundry",
+        path,
+        "deliver",
+        "system-source",
+    ]);
+    let second = success(&[
+        "setup",
+        "component-plan",
+        "foundry",
+        path,
+        "system-source",
+        "deliver",
+    ]);
     assert_eq!(first, second);
-    assert_eq!(first.as_array().unwrap().len(),1);
-    assert_eq!(first[0]["kind"],"project-registration");
-    for selection in ["all","system","hello","forged","Deliver","../deliver"] {
-        assert!(!run(&["setup","component-plan","foundry",path,selection]).status.success());
+    assert_eq!(first.as_array().unwrap().len(), 1);
+    assert_eq!(first[0]["kind"], "project-registration");
+    for selection in ["all", "system", "hello", "forged", "Deliver", "../deliver"] {
+        assert!(
+            !run(&["setup", "component-plan", "foundry", path, selection])
+                .status
+                .success()
+        );
     }
-    assert!(!run(&["setup","component-plan","local",path,"deliver"]).status.success());
-    assert!(!run(&["setup","component-plan","foundry",path]).status.success());
-    assert!(!run(&["setup","component-plan","foundry",path,"deliver","deliver"]).status.success());
-    assert!(!run(&["setup","component-plan","foundry",path,"deliver","--catalog",path]).status.success());
+    assert!(
+        !run(&["setup", "component-plan", "local", path, "deliver"])
+            .status
+            .success()
+    );
+    assert!(
+        !run(&["setup", "component-plan", "foundry", path])
+            .status
+            .success()
+    );
+    assert!(
+        !run(&[
+            "setup",
+            "component-plan",
+            "foundry",
+            path,
+            "deliver",
+            "deliver"
+        ])
+        .status
+        .success()
+    );
+    assert!(
+        !run(&[
+            "setup",
+            "component-plan",
+            "foundry",
+            path,
+            "deliver",
+            "--catalog",
+            path
+        ])
+        .status
+        .success()
+    );
 }

@@ -15,7 +15,15 @@ use reqwest::{StatusCode, blocking::Client as Http, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::{HashMap, HashSet}, fs, io::Read, net::IpAddr, path::PathBuf, sync::Mutex, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::Read,
+    net::IpAddr,
+    path::PathBuf,
+    sync::Mutex,
+    time::Duration,
+};
 use url::Url;
 
 const KINDS: &[&str] = &[
@@ -36,17 +44,29 @@ pub struct Operation {
 }
 
 impl<'de> Deserialize<'de> for Operation {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct WireOperation { key: String, kind: String, payload: component_catalog::wire::CapturedValue }
+        struct WireOperation {
+            key: String,
+            kind: String,
+            payload: component_catalog::wire::CapturedValue,
+        }
         let wire = WireOperation::deserialize(deserializer)?;
         if wire.kind == "project-registration" {
-            if wire.payload.duplicate { return Err(serde::de::Error::custom("duplicate registration field")); }
+            if wire.payload.duplicate {
+                return Err(serde::de::Error::custom("duplicate registration field"));
+            }
             component_catalog::wire::Registration::from_value(wire.payload.value.clone())
                 .map_err(|_| serde::de::Error::custom("invalid registration payload"))?;
         }
-        Ok(Self { key: wire.key, kind: wire.kind, payload: wire.payload.value })
+        Ok(Self {
+            key: wire.key,
+            kind: wire.kind,
+            payload: wire.payload.value,
+        })
     }
 }
 
@@ -230,13 +250,22 @@ impl Client {
         }
         self.receipt(response, id, op).map(Some)
     }
-    fn receipt(&self, response: reqwest::blocking::Response, id: &str, op: &Operation) -> Result<Report> {
+    fn receipt(
+        &self,
+        response: reqwest::blocking::Response,
+        id: &str,
+        op: &Operation,
+    ) -> Result<Report> {
         let kind = op.kind.as_str();
         let (receipt, result): (Receipt, Value) = if kind == "project-registration" {
             let mut bytes = Vec::new();
-            response.take(1_048_577).read_to_end(&mut bytes)
+            response
+                .take(1_048_577)
+                .read_to_end(&mut bytes)
                 .map_err(|_| anyhow::anyhow!("invalid setup receipt; operation outcome unknown"))?;
-            if bytes.len() > 1_048_576 { bail!("setup receipt exceeds size limit"); }
+            if bytes.len() > 1_048_576 {
+                bail!("setup receipt exceeds size limit");
+            }
             let value = component_catalog::wire::strict_json(&bytes)
                 .map_err(|_| anyhow::anyhow!("invalid setup receipt; operation outcome unknown"))?;
             let result = value.get("result").cloned().unwrap_or(Value::Null);
@@ -244,7 +273,9 @@ impl Client {
                 .map_err(|_| anyhow::anyhow!("invalid setup receipt; operation outcome unknown"))?;
             (receipt, result)
         } else {
-            let receipt = response.json().map_err(|_| anyhow::anyhow!("invalid setup receipt; operation outcome unknown"))?;
+            let receipt = response
+                .json()
+                .map_err(|_| anyhow::anyhow!("invalid setup receipt; operation outcome unknown"))?;
             (receipt, Value::Null)
         };
         if receipt.id != id
@@ -255,8 +286,15 @@ impl Client {
         }
         if kind == "project-registration" && receipt.state == "succeeded" {
             let bindings = component_catalog::wire::verify_result(&op.payload, result)?;
-            let mut known = self.known_repositories.lock().map_err(|_| anyhow::anyhow!("registration verification unavailable"))?;
-            if bindings.iter().any(|(project, repository)| known.get(project).is_some_and(|previous| previous != repository)) {
+            let mut known = self
+                .known_repositories
+                .lock()
+                .map_err(|_| anyhow::anyhow!("registration verification unavailable"))?;
+            if bindings.iter().any(|(project, repository)| {
+                known
+                    .get(project)
+                    .is_some_and(|previous| previous != repository)
+            }) {
                 bail!("registration repository identity changed");
             }
             known.extend(bindings);
