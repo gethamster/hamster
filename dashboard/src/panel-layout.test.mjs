@@ -192,7 +192,7 @@ test("resizing stays within usable limits without changing the saved object", ()
   assert.equal(layout.ratio, 2 / 3);
 });
 
-import { resizeBounds, resizeFromDelta } from "./panel-layout.mjs";
+import { resizeBounds, resizeFromDelta, finishResize } from "./panel-layout.mjs";
 test("pixel constraints account for both panes and exclude the splitter", () => {
   assert.deepEqual(
     resizeBounds(1010, { min: 200, max: 700 }, { min: 300, max: 800 }),
@@ -255,4 +255,21 @@ test("persistent layouts accept useful splits beyond the previous25–75 percent
       ratio,
     );
   }
+});
+
+test("interrupted resize retains and saves its boundary; Escape restores the start", () => {
+  const initial = defaultLayout(["chat", "page"]);
+  const bounds = resizeBounds(1610, { min: 320 }, { min: 320 });
+  for (const delta of [-4000, 4000]) {
+    const current = resizeFromDelta(initial, initial.ratio, delta, bounds);
+    const session = { initial, current, moved: true };
+    const retained = finishResize(session);
+    assert.equal(retained.ratio, delta < 0 ? bounds.min : bounds.max);
+    const values = new Map();
+    const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+    assert.equal(savePanelLayout(storage, "retained", retained), true);
+    assert.deepEqual(loadPanelLayout(storage, "retained", initial.order), retained);
+    assert.deepEqual(finishResize(session, true), initial);
+  }
+  assert.deepEqual(finishResize({ initial, current: { ...initial, ratio: 0.5 }, moved: false }), initial);
 });

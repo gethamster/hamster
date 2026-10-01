@@ -158,3 +158,8 @@ export function resizeFromDelta(layout, initialRatio, delta, bounds) {
       : initialRatio;
   return resizeLayout(layout, ratio, bounds);
 }
+
+/** Only an explicit cancellation rolls a resize back. */
+export function finishResize(session, cancelled = false) {
+  return cancelled || !session.moved ? session.initial : session.current;
+}
