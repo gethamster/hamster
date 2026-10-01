@@ -1,3 +1,4 @@
+import { PinnedNavigationItem } from "./PinnedNavigationItem";
 import { ResizeHandle } from "./ResizeHandle";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Layers2, MessageCircle, PanelLeftOpen, Plus } from "lucide-react";
@@ -22,6 +23,7 @@ export function WorkspaceNavigation({
   onSystem,
   onMore,
   onOpenPin,
+  onUnpin,
 }: {
   creating: boolean;
   systemActive: boolean;
@@ -36,6 +38,7 @@ export function WorkspaceNavigation({
   onSystem: () => void;
   onMore: () => void;
   onOpenPin: (target: PinTarget) => void;
+  onUnpin: (target: PinTarget) => void;
 }) {
   const [collapsed, setCollapsed] = useState(() => {
     try {
@@ -140,35 +143,11 @@ export function WorkspaceNavigation({
               <MessageCircle size={17} />
               System
             </Button>
-            {pins.map(
-              ({
-                target,
-                title: pinTitle,
-                description: pinDescription,
-                active,
-              }) => {
-                const pinnedRecord = Boolean(pinDescription);
-                return (
-                  <Button
-                    key={pinKey(target)}
-                    variant={active ? "secondary" : "ghost"}
-                    aria-current={active ? "page" : undefined}
-                    title={target.title}
-                    className={pinnedRecord ? "record-pin" : undefined}
-                    onClick={() => onOpenPin(target)}
-                  >
-                    <span className="pin-copy">
-                      <span className="pin-label">{pinTitle}</span>
-                      {pinDescription && (
-                        <span className="pin-description">
-                          {pinDescription}
-                        </span>
-                      )}
-                    </span>
-                  </Button>
-                );
-              },
-            )}
+            {pins.map(({ target, title, description, active }) => (
+              <PinnedNavigationItem key={pinKey(target)} title={title}
+                description={description} active={active} tooltip={target.title}
+                onOpen={() => onOpenPin(target)} onUnpin={() => onUnpin(target)} />
+            ))}
             <Button
               variant={moreActive ? "secondary" : "ghost"}
               aria-current={moreActive ? "page" : undefined}
