@@ -1,0 +1,37 @@
+.release-signals-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.release-signals-heading h4,
+.release-signals-heading .panel-add-action {
+  margin: 0;
+}
+.release-signal-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.release-signal-list li + li {
+  border-top: 1px solid var(--border);
+}
+.release-signal-list li {
+  padding-block: 14px;
+}
+.release-signal-list p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.release-signal-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 6px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}

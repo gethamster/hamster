@@ -674,6 +674,10 @@ export function Detail({
           )}
           {view === "release" && (
             <ReleaseReview
+              onFollowUp={(text) => onCreateChild(
+                text.slice(0, 85),
+                `Observation from release v${thread.revision}:\n${text}\n\nDecide what to improve next.`
+              )}
               thread={thread}
               update={update}
               onError={setError}
