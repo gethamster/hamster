@@ -27,8 +27,8 @@ html {
   .has-navigation .page-shell {
     background: linear-gradient(
       to right,
-      var(--surface-navigation),
-      var(--surface-page) 64px
+      var(--surface-edge),
+      var(--surface-page) 24px
     );
   }
   .workspace-panes > .reorderable-panel[data-panel-id="chat"]:not(.is-dragging):not(:has(> .panel-drag-handle:focus-visible)) {

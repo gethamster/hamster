@@ -88,7 +88,7 @@
   --chart-3: oklch(0.398 0.07 227.392);
   --chart-4: oklch(0.828 0.189 84.429);
   --chart-5: oklch(0.769 0.188 70.08);
-  --sidebar: oklch(0.94 0.0013 77.57);
+  --sidebar: var(--card);
   --sidebar-foreground: oklch(0.147 0.004 49.25); /* stone-950 */
   --sidebar-primary: oklch(0.268 0.007 34.298); /* stone-800 */
   --sidebar-primary-foreground: oklch(0.985 0.001 106.423); /* stone-50 */
@@ -115,6 +115,7 @@
   --surface-canvas: var(--secondary);
   --surface-navigation: var(--sidebar);
   --surface-page: var(--background);
+  --surface-edge: oklch(0.978 0.001 106.423);
   --surface-panel: var(--card);
   --surface-control: var(--popover);
   --surface-hover: var(--hover-solid);
@@ -165,7 +166,7 @@
   --chart-3: oklch(0.769 0.188 70.08);
   --chart-4: oklch(0.627 0.265 303.9);
   --chart-5: oklch(0.645 0.246 16.439);
-  --sidebar: var(--neutral-950);
+  --sidebar: var(--card);
   --sidebar-foreground: oklch(0.985 0 0);
   --sidebar-primary: oklch(0.9 0 0);
   --sidebar-primary-foreground: oklch(0.2 0 0);
@@ -178,6 +179,7 @@
   --surface-canvas: var(--secondary);
   --surface-navigation: var(--sidebar);
   --surface-page: var(--background);
+  --surface-edge: oklch(0.184 0 0);
   --surface-panel: var(--card);
   --surface-control: var(--popover);
   --surface-hover: var(--hover-solid);
