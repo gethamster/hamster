@@ -1,6 +1,10 @@
 .page-header {
   margin-bottom: 18px;
 }
+.page-header[data-align="center"] .page-heading {
+  justify-content: center;
+  text-align: center;
+}
 .page-header-row {
   display: flex;
   align-items: center;

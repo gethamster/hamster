@@ -6,3 +6,9 @@
 }
 .page-content[data-width="wide"] { max-width: 80rem; }
 .page-content[data-width="full"] { max-width: none; }
+.page-content[data-centered="true"] {
+  min-height: calc(100dvh - var(--navigation-top) - var(--page-top) - var(--page-bottom));
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}

@@ -8,9 +8,11 @@ export function PageHeader({
   actions,
   titleRef,
   leading,
+  align = "start",
   children,
 }: {
   leading?: ReactNode;
+  align?: "start" | "center";
   title: string;
   subtitle?: ReactNode;
   count?: number;
@@ -19,7 +21,7 @@ export function PageHeader({
   children?: ReactNode;
 }) {
   return (
-    <header className="page-header">
+    <header className="page-header" data-align={align}>
       <div className="page-header-row">
         <div className="page-heading">
           {leading}

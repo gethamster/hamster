@@ -488,7 +488,6 @@ export default function App() {
                 value={idea}
                 onChange={setIdea}
                 onSubmit={create}
-                onCancel={() => setCreating(false)}
               />
             ) : thread ? (
               <Detail
