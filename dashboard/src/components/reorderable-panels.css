@@ -96,16 +96,18 @@
   outline: none;
 }
 .panel-drag-handle span {
-  width: 30px;
-  height: 3px;
+  width: 24px;
+  height: 2px;
   border-radius: 999px;
   background: var(--surface-panel);
 }
 .reorderable-panel:hover > .panel-drag-handle span {
-  background: var(--stroke-strong);
+  background: var(--stroke-hover);
 }
-.panel-drag-handle:focus-visible span,
 .reorderable-panel.is-dragging > .panel-drag-handle span {
+  background: var(--stroke-hover);
+}
+.reorderable-panel > .panel-drag-handle:focus-visible span {
   background: var(--dock-active);
 }
 .reorderable-panel.is-dragging .panel-drag-handle {
@@ -239,7 +241,7 @@
 }
 @media (hover: none) {
   .panel-drag-handle span {
-    background: var(--stroke-strong);
+    background: var(--stroke-hover);
   }
 }
 
