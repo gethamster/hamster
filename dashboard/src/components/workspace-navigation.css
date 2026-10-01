@@ -31,41 +31,11 @@
   transition: none;
   user-select: none;
 }
-.nav-resize-handle {
+.workspace-nav .nav-resize-handle {
   position: absolute;
   top: 50%;
   right: -10px;
   transform: translateY(-50%);
-  width: 20px;
-  height: 64px;
-  cursor: col-resize;
-  touch-action: none;
-  z-index: 1;
-  border-radius: 999px;
-}
-.nav-resize-handle::after {
-  content: "";
-  position: absolute;
-  top: 10px;
-  bottom: 10px;
-  left: 8px;
-  width: 4px;
-  border-radius: 999px;
-  background: var(--border);
-  opacity: 0;
-  transition:
-    background 120ms ease,
-    opacity 120ms ease;
-}
-.nav-resize-handle:hover::after,
-.nav-resize-handle:focus-visible::after,
-.workspace-nav[data-dragging="true"] .nav-resize-handle::after {
-  background: var(--muted-foreground);
-  opacity: 1;
-}
-.nav-resize-handle:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
 }
 .nav-expand {
   position: relative;
@@ -115,13 +85,7 @@
   .has-navigation:has(.workspace-nav[data-collapsed="true"]) .page-shell {
     --navigation-top: 56px;
   }
-  .nav-resize-handle {
+  .workspace-nav .nav-resize-handle {
     right: 0;
-  }
-}
-
-@media (hover: none), (pointer: coarse) {
-  .nav-resize-handle::after {
-    opacity: 1;
   }
 }

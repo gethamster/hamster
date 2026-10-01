@@ -113,28 +113,17 @@
 }
 .pane-resizer {
   grid-area: splitter;
-  position: relative;
-  touch-action: none;
-  cursor: col-resize;
-  outline: none;
+  align-self: center;
+  justify-self: end;
+  transform: translateX(50%);
+  margin-right: -1px;
 }
 [data-orientation="vertical"] > .pane-resizer {
-  cursor: row-resize;
-}
-.pane-resizer::after {
-  content: "";
-  position: absolute;
-  inset: 12px 4px;
-  border-radius: 999px;
-  background: var(--surface-page);
-}
-[data-orientation="vertical"] > .pane-resizer::after {
-  inset: 4px 12px;
-}
-.pane-resizer:hover::after,
-.pane-resizer:focus-visible::after,
-.is-resizing > .pane-resizer::after {
-  background: var(--dock-active);
+  align-self: end;
+  justify-self: center;
+  transform: translateY(50%);
+  margin-right: 0;
+  margin-bottom: -1px;
 }
 .pane-drop-preview {
   position: absolute;
