@@ -459,19 +459,20 @@ textarea {
 }
 .thread-tabs {
   display: flex;
-  gap: 28px;
-  border-bottom: 1px solid #e8e8e8;
+  gap: 6px;
+  flex-wrap: wrap;
   margin-bottom: 30px;
 }
 .thread-tabs button {
-  padding: 0 0 12px;
+  padding: 8px 14px;
+  border-radius: 9999px;
   font-size: 13px;
   color: #777;
-  border-bottom: 2px solid transparent;
+  border: 0;
 }
 .thread-tabs button[aria-current] {
   color: #171717;
-  border-bottom-color: #171717;
+  background: #f1f1f1;
 }
 .thread-tabs button:disabled {
   color: #aaa;
@@ -627,7 +628,7 @@ textarea {
 }
 @media (max-width: 600px) {
   .thread-tabs {
-    gap: 22px;
+    gap: 6px;
   }
   .thread-tabs button {
     font-size: 12px;

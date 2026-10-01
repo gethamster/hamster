@@ -88,7 +88,7 @@ export default function App() {
   const [notice, setNotice] = useState(loaded.notice);
   const [storageBlocked, setStorageBlocked] = useState(loaded.blocked);
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState("All");
+  const [filter, setFilter] = useState("Needs you");
   const [selected, setSelected] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [idea, setIdea] = useState("");
@@ -190,7 +190,7 @@ export default function App() {
       applyItems([t, ...items]);
       setSelected(t.id);
       setQuery("");
-      setFilter("All");
+      setFilter("Needs you");
       setCreating(false);
       setIdea("");
     } catch (e) {
@@ -400,30 +400,30 @@ export default function App() {
         )}
         {!storageBlocked && section === "Threads" && !creating && !thread && (
           <section className="thread-inbox" aria-label="Threads">
-            <div className="list-heading">
+            <div className="list-heading compact-list-heading">
               <h1>Threads</h1>
               <span>{items.length}</span>
-            </div>
-            <div className="search-wrap">
-              <Search size={15} />
-              <Input
-                aria-label="Search threads"
-                placeholder="Search threads…"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                className="pl-9 pr-9"
-              />
-              {query && (
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="clear-search"
-                  aria-label="Clear search"
-                  onClick={() => setQuery("")}
-                >
-                  <X size={13} />
-                </Button>
-              )}
+              <div className="search-wrap">
+                <Search size={15} />
+                <Input
+                  aria-label="Search threads"
+                  placeholder="Search threads…"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  className="pl-9 pr-9"
+                />
+                {query && (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="clear-search"
+                    aria-label="Clear search"
+                    onClick={() => setQuery("")}
+                  >
+                    <X size={13} />
+                  </Button>
+                )}
+              </div>
             </div>
             <div className="filter-row">
               {["All", "Needs you", "Working", "Done"].map((f) => (
