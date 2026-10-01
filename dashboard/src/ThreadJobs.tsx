@@ -1,11 +1,20 @@
 import { ReleaseLifecycle } from "./ReleaseLifecycle";
 import { FileList } from "./components/FileList";
 import { currentUserId } from "./approval-identity.mjs";
-import { PanelResourceHeader } from "./components/PanelResourceHeader";
+import {
+  ArtifactEditor,
+  plainDocument,
+  type ArtifactEditorValue,
+} from "./ArtifactEditor";
+import {
+  artifactDraftFor,
+  saveArtifactDraft,
+  submitArtifactDraft,
+} from "./artifact-edits.mjs";
 import { PanelAddAction } from "./components/PanelAddAction";
 import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { FileText, Files, Link2, ArrowUpRight, Check } from "lucide-react";
+import { FileText, Link2, ArrowUpRight, Check } from "lucide-react";
 import "./WorkPanels.css";
 import { Input } from "@/components/ui/input";
 import {
@@ -228,32 +237,174 @@ type DocumentRecord = {
   approverId?: string;
   producer?: string;
   revision?: number;
+  document?: ArtifactEditorValue["document"];
 };
+function ArtifactDocument({
+  thread,
+  record,
+  update,
+  onError,
+  onOpenRecord,
+}: Props & {
+  record: DocumentRecord;
+  onOpenRecord?: (id: string, updated?: Thread) => void;
+}) {
+  const draft = artifactDraftFor(thread, record.id);
+  const current = draft || record;
+  const [title, setTitle] = useState(current.title);
+  const [latestContent, setLatestContent] = useState<ArtifactEditorValue>(
+    () => ({
+      body: current.body,
+      document: current.document ?? plainDocument(current.body),
+    }),
+  );
+  const [contentEdited, setContentEdited] = useState(false);
+  const [approver, setApprover] = useState(record.approverId || currentUserId);
+  const hasEdits =
+    !!draft ||
+    contentEdited ||
+    (!!title.trim() && title.trim() !== current.title);
+  const nameFor = (id?: string) =>
+    thread.members.find((member: { id: string }) => member.id === id)?.name;
+  const save = (value: ArtifactEditorValue, nextTitle = title) => {
+    setLatestContent(value);
+    setContentEdited(true);
+    try {
+      update(
+        saveArtifactDraft(thread, record.id, {
+          ...value,
+          title: nextTitle.trim() || current.title,
+        }),
+      );
+      onError("");
+    } catch (error) {
+      onError((error as Error).message);
+    }
+  };
+  return (
+    <article className="artifact-document">
+      <Input
+        className="artifact-document-title"
+        aria-label="Document title"
+        value={title}
+        maxLength={120}
+        onChange={(event) => setTitle(event.target.value)}
+        onBlur={() => {
+          const nextTitle = title.trim();
+          if (!nextTitle) {
+            setTitle(current.title);
+            return;
+          }
+          if (nextTitle !== current.title) {
+            try {
+              update(
+                saveArtifactDraft(thread, record.id, {
+                  title: nextTitle,
+                  ...latestContent,
+                }),
+              );
+              onError("");
+            } catch (error) {
+              onError((error as Error).message);
+            }
+          }
+        }}
+      />
+      <ArtifactEditor
+        body={current.body}
+        document={current.document}
+        onChange={save}
+      />
+      {(hasEdits || record.status) && (
+        <footer className="wp-document-review">
+          {hasEdits ? (
+            <>
+              <select
+                aria-label="Approver"
+                value={approver}
+                onChange={(event) => setApprover(event.target.value)}
+              >
+                {thread.members.map((member: { id: string; name: string }) => (
+                  <option key={member.id} value={member.id}>
+                    {member.name}
+                  </option>
+                ))}
+              </select>
+              <Button
+                size="sm"
+                onClick={() => {
+                  try {
+                    const saved = saveArtifactDraft(thread, record.id, {
+                      title: title.trim() || current.title,
+                      ...latestContent,
+                    });
+                    const next = submitArtifactDraft(
+                      saved,
+                      record.id,
+                      approver,
+                    );
+                    update(next);
+                    onOpenRecord?.(jobsFor(next).artifacts.at(-1)!.id, next);
+                    onError("");
+                  } catch (error) {
+                    onError((error as Error).message);
+                  }
+                }}
+              >
+                Request approval
+              </Button>
+            </>
+          ) : record.status === "approved" ? (
+            <span className="wp-inline">
+              <Check size={15} /> Approved by {nameFor(record.approverId)}
+            </span>
+          ) : currentUserId !== record.approverId ? (
+            <span>Waiting for {nameFor(record.approverId)}</span>
+          ) : (
+            <Button
+              size="sm"
+              onClick={() => {
+                try {
+                  update(approveArtifact(thread, record.id, currentUserId));
+                  onError("");
+                } catch (error) {
+                  onError((error as Error).message);
+                }
+              }}
+            >
+              Approve artifact
+            </Button>
+          )}
+        </footer>
+      )}
+    </article>
+  );
+}
 export function ThreadArtifacts({
   thread,
   update,
   onError,
-  renderPin,
+  creating,
+  onCreatingChange,
   selectedRecordId,
   onOpenRecord,
-  onBrowse,
   browsing = false,
 }: Props & {
+  creating: boolean;
+  onCreatingChange: (creating: boolean) => void;
   browsing?: boolean;
-  onBrowse?: () => void;
   selectedRecordId?: string;
   onOpenRecord?: (id: string, updated?: Thread) => void;
-  renderPin: (record: { id: string; title: string }) => ReactNode;
 }) {
-  const [creating, setCreating] = useState(false);
   const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
-  const [approver, setApprover] = useState("owner");
-  const actor = currentUserId;
+  const [content, setContent] = useState<ArtifactEditorValue>({
+    body: "",
+    document: { type: "doc", content: [{ type: "paragraph" }] },
+  });
+  const [approver, setApprover] = useState(currentUserId);
   const [selectedId, setSelectedId] = useState("");
-  const jobs = jobsFor(thread);
   const documents: DocumentRecord[] = [
-    ...jobs.artifacts,
+    ...jobsFor(thread).artifacts,
     ...thread.records.artifacts,
   ];
   const selected =
@@ -261,97 +412,57 @@ export function ThreadArtifacts({
     documents.find(
       (document) => document.id === (selectedRecordId || selectedId),
     );
-  const nameFor = (id?: string) =>
-    thread.members.find((member: { id: string }) => member.id === id)?.name;
   return (
     <section className="work-panel-ui">
-      {selected ? (
-        <PanelResourceHeader
-          label="Choose artifact"
-          leading={
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="All artifacts"
-              title="All artifacts"
-              onClick={() => {
-                setSelectedId("");
-                onBrowse?.();
-              }}
-            >
-              <Files size={17} />
-            </Button>
-          }
-          items={documents}
-          value={selected.id}
-          onChange={(id) => {
-            setSelectedId(id);
-            onOpenRecord?.(id);
-          }}
-          actions={
-            <>
-              <PanelAddAction
-                compact
-                label="Create artifact"
-                open={creating}
-                onToggle={() => setCreating(!creating)}
-              />
-              {renderPin(selected)}
-            </>
-          }
-        />
-      ) : (
-        <PanelAddAction
-          label="Create artifact"
-          open={creating}
-          onToggle={() => setCreating(!creating)}
-        />
-      )}
-      {creating && (
+      {creating ? (
         <form
-          className="wp-form"
-          onSubmit={(e) => {
-            e.preventDefault();
+          className="wp-form artifact-document"
+          onSubmit={(event) => {
+            event.preventDefault();
             try {
-              const next = createArtifact(thread, title, body, approver);
-              setSelectedId(jobsFor(next).artifacts.at(-1)!.id);
+              const next = createArtifact(
+                thread,
+                title,
+                content.body,
+                approver,
+                content.document,
+              );
+              const id = jobsFor(next).artifacts.at(-1)!.id;
+              setSelectedId(id);
               update(next);
-              onOpenRecord?.(jobsFor(next).artifacts.at(-1)!.id, next);
-              setCreating(false);
+              onOpenRecord?.(id, next);
+              onCreatingChange(false);
               setTitle("");
-              setBody("");
+              setContent({
+                body: "",
+                document: { type: "doc", content: [{ type: "paragraph" }] },
+              });
               onError("");
             } catch (error) {
               onError((error as Error).message);
             }
           }}
         >
-          <label>
-            Title
-            <Input
-              autoFocus
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Pilot brief"
-              maxLength={120}
-              required
-            />
-          </label>
-          <label>
-            Content
-            <textarea
-              value={body}
-              onChange={(e) => setBody(e.target.value)}
-              maxLength={4000}
-              rows={8}
-              required
-            />
-          </label>
+          <Input
+            autoFocus
+            className="artifact-document-title"
+            aria-label="Document title"
+            placeholder="Untitled"
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+            maxLength={120}
+            required
+          />
+          <ArtifactEditor
+            key="new-artifact"
+            {...content}
+            onChange={setContent}
+          />
           <label>
             Approver
             <select
               value={approver}
-              onChange={(e) => setApprover(e.target.value)}
+              onChange={(event) => setApprover(event.target.value)}
             >
               {thread.members.map((member: { id: string; name: string }) => (
                 <option key={member.id} value={member.id}>
@@ -364,50 +475,22 @@ export function ThreadArtifacts({
             Request approval
           </Button>
         </form>
-      )}
-      {selected ? (
-        <div className="wp-documents">
-          <article className="wp-document-reader">
-            <div className="wp-document-body">
-              {selected.body.split(/\n\s*\n/).map((paragraph, index) => (
-                <p key={index}>{paragraph}</p>
-              ))}
-            </div>
-            {selected.status && (
-              <footer className="wp-document-review">
-                {selected.status === "approved" ? (
-                  <span className="wp-inline">
-                    <Check size={15} /> Approved by{" "}
-                    {nameFor(selected.approverId)}
-                  </span>
-                ) : (
-                  <>
-                    {actor !== selected.approverId ? (
-                      <span>Waiting for {nameFor(selected.approverId)}</span>
-                    ) : (
-                      <Button
-                        size="sm"
-                        onClick={() => {
-                          try {
-                            update(approveArtifact(thread, selected.id, actor));
-                            onError("");
-                          } catch (error) {
-                            onError((error as Error).message);
-                          }
-                        }}
-                      >
-                        Approve artifact
-                      </Button>
-                    )}
-                  </>
-                )}
-              </footer>
-            )}
-          </article>
-        </div>
+      ) : selected ? (
+        <ArtifactDocument
+          key={selected.id}
+          thread={thread}
+          record={selected}
+          update={update}
+          onError={onError}
+          onOpenRecord={onOpenRecord}
+        />
       ) : (
         <FileList
-          files={documents}
+          files={documents.map((document) => ({
+            ...document,
+            title:
+              artifactDraftFor(thread, document.id)?.title || document.title,
+          }))}
           onOpen={(id) => {
             setSelectedId(id);
             onOpenRecord?.(id);
@@ -498,11 +581,15 @@ export function ReleaseReview({
     }
   }
   return (
-    <section className={`work-panel-ui wp-release${released ? " is-released" : ""}`}>
+    <section
+      className={`work-panel-ui wp-release${released ? " is-released" : ""}`}
+    >
       <div className="wp-release-heading">
         <div>
           <h3>
-            {released ? `Released v${thread.revision}` : `Version ${thread.revision}`}
+            {released
+              ? `Released v${thread.revision}`
+              : `Version ${thread.revision}`}
           </h3>
           <span>
             {released
@@ -523,59 +610,59 @@ export function ReleaseReview({
       </div>
       {!released && (
         <section className="wp-release-section">
-        <h4>Approvals</h4>
-        {!released && (
-          <label className="wp-policy">
-            Second approver
-            <select
-              value={jobs.secondApprover}
-              disabled={jobs.signoffs.length > 0}
-              onChange={(e) => {
-                try {
-                  update(setSecondApprover(thread, e.target.value));
-                  onError("");
-                } catch (error) {
-                  onError((error as Error).message);
-                }
-              }}
-            >
-              <option value="">Not required</option>
-              {thread.members
-                .filter((member: { id: string }) => member.id !== "owner")
-                .map((member: { id: string; name: string }) => (
-                  <option key={member.id} value={member.id}>
-                    {member.name}
-                  </option>
-                ))}
-            </select>
-          </label>
-        )}
-        <div className="wp-approvers">
-          {approvers.map((member: { id: string; name: string }) => (
-            <div key={member.id}>
-              <span className="wp-avatar">{member.name.slice(0, 1)}</span>
-              <span>{member.name}</span>
-              <small>
-                {signed(member.id) ||
-                completedApproval?.approvedBy === member.id
-                  ? "Approved"
-                  : released
-                    ? "Not required"
-                    : pending
-                      ? "Awaiting approval"
-                      : "Not requested"}
-              </small>
-            </div>
-          ))}
-        </div>
-        {!jobs.secondApprover && reviewers.length > 1 && (
-          <p className="wp-disclosure">One reviewer approval required.</p>
-        )}
-        {thread.members.length === 1 && !released && (
-          <p className="wp-disclosure">
-            Add a teammate to require a second approval.
-          </p>
-        )}
+          <h4>Approvals</h4>
+          {!released && (
+            <label className="wp-policy">
+              Second approver
+              <select
+                value={jobs.secondApprover}
+                disabled={jobs.signoffs.length > 0}
+                onChange={(e) => {
+                  try {
+                    update(setSecondApprover(thread, e.target.value));
+                    onError("");
+                  } catch (error) {
+                    onError((error as Error).message);
+                  }
+                }}
+              >
+                <option value="">Not required</option>
+                {thread.members
+                  .filter((member: { id: string }) => member.id !== "owner")
+                  .map((member: { id: string; name: string }) => (
+                    <option key={member.id} value={member.id}>
+                      {member.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          )}
+          <div className="wp-approvers">
+            {approvers.map((member: { id: string; name: string }) => (
+              <div key={member.id}>
+                <span className="wp-avatar">{member.name.slice(0, 1)}</span>
+                <span>{member.name}</span>
+                <small>
+                  {signed(member.id) ||
+                  completedApproval?.approvedBy === member.id
+                    ? "Approved"
+                    : released
+                      ? "Not required"
+                      : pending
+                        ? "Awaiting approval"
+                        : "Not requested"}
+                </small>
+              </div>
+            ))}
+          </div>
+          {!jobs.secondApprover && reviewers.length > 1 && (
+            <p className="wp-disclosure">One reviewer approval required.</p>
+          )}
+          {thread.members.length === 1 && !released && (
+            <p className="wp-disclosure">
+              Add a teammate to require a second approval.
+            </p>
+          )}
         </section>
       )}
       {!released && (
@@ -611,7 +698,8 @@ export function ReleaseReview({
           <p>{snapshot?.brief || thread.brief}</p>
           {snapshot?.feedback && (
             <p>
-              <strong>Requested change</strong><br />
+              <strong>Requested change</strong>
+              <br />
               {snapshot.feedback}
             </p>
           )}
@@ -620,24 +708,24 @@ export function ReleaseReview({
           <details className="release-supporting-files">
             <summary>Supporting files</summary>
             <div className="wp-evidence">
-            {evidence.map((document) => (
-              <details key={document.id}>
-                <summary>
-                  <FileText size={15} />
-                  <span>{document.title}</span>
-                  <small>
-                    {document.status === "approved"
-                      ? "Approved"
-                      : document.status === "pending"
-                        ? "Pending"
-                        : document.revision
-                          ? `${document.producer} · v${document.revision}`
-                          : `${document.producer} · Scope`}
-                  </small>
-                </summary>
-                <p>{document.body}</p>
-              </details>
-            ))}
+              {evidence.map((document) => (
+                <details key={document.id}>
+                  <summary>
+                    <FileText size={15} />
+                    <span>{document.title}</span>
+                    <small>
+                      {document.status === "approved"
+                        ? "Approved"
+                        : document.status === "pending"
+                          ? "Pending"
+                          : document.revision
+                            ? `${document.producer} · v${document.revision}`
+                            : `${document.producer} · Scope`}
+                    </small>
+                  </summary>
+                  <p>{document.body}</p>
+                </details>
+              ))}
             </div>
           </details>
         ) : (
