@@ -1,0 +1,79 @@
+import { useState } from "react";
+import { Layers2, Plus } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { createThread } from "./workflow.mjs";
+type Thread = ReturnType<typeof createThread>;
+export function Preview({ thread }: { thread: Thread }) {
+  const [ideas, setIdeas] = useState([
+    { id: 1, text: "Welcome the first teammate", done: false },
+    { id: 2, text: "Collect feedback in one place", done: true },
+  ]);
+  const [text, setText] = useState("");
+  return (
+    <div className="preview-app">
+      <div className="preview-brand">
+        <Layers2 size={16} />
+        <strong>Ideas inbox</strong>
+        <span>{ideas.filter((i) => !i.done).length} open</span>
+      </div>
+      <h3>A little space for good ideas.</h3>
+      <p>Add an idea. Check it off. Keep moving.</p>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (text.trim()) {
+            setIdeas([
+              ...ideas,
+              { id: Date.now(), text: text.trim(), done: false },
+            ]);
+            setText("");
+          }
+        }}
+      >
+        <Input
+          aria-label="New prototype idea"
+          placeholder="What could be better?"
+          value={text}
+          maxLength={200}
+          onChange={(e) => setText(e.target.value)}
+        />
+        <Button
+          size="icon"
+          type="submit"
+          aria-label="Add prototype idea"
+          disabled={!text.trim()}
+        >
+          <Plus size={16} />
+        </Button>
+      </form>
+      <div className="idea-list">
+        {ideas.map((i) => (
+          <label key={i.id}>
+            <input
+              type="checkbox"
+              checked={i.done}
+              onChange={() =>
+                setIdeas(
+                  ideas.map((item) =>
+                    item.id === i.id ? { ...item, done: !item.done } : item,
+                  ),
+                )
+              }
+            />
+            <span className={i.done ? "completed" : ""}>{i.text}</span>
+          </label>
+        ))}
+      </div>
+      {thread.feedback && (
+        <div className="revision-note">
+          <strong>Requested in revision {thread.revision}</strong>
+          <p>{thread.feedback}</p>
+          <small>
+            Recorded for delivery; this sample app is not AI-generated.
+          </small>
+        </div>
+      )}
+    </div>
+  );
+}
