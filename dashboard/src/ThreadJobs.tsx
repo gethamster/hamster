@@ -1,3 +1,4 @@
+import { PanelResourceHeader } from "./components/PanelResourceHeader";
 import { PanelAddAction } from "./components/PanelAddAction";
 import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
@@ -256,11 +257,34 @@ export function ThreadArtifacts({
     thread.members.find((member: { id: string }) => member.id === id)?.name;
   return (
     <section className="work-panel-ui">
-      <PanelAddAction
-        label="Create artifact"
-        open={creating}
-        onToggle={() => setCreating(!creating)}
-      />
+      {selected ? (
+        <PanelResourceHeader
+          label="Choose artifact"
+          items={documents}
+          value={selected.id}
+          onChange={(id) => {
+            setSelectedId(id);
+            onOpenRecord?.(id);
+          }}
+          actions={
+            <>
+              <PanelAddAction
+                compact
+                label="Create artifact"
+                open={creating}
+                onToggle={() => setCreating(!creating)}
+              />
+              {renderPin(selected)}
+            </>
+          }
+        />
+      ) : (
+        <PanelAddAction
+          label="Create artifact"
+          open={creating}
+          onToggle={() => setCreating(!creating)}
+        />
+      )}
       {creating && (
         <form
           className="wp-form"
@@ -321,43 +345,7 @@ export function ThreadArtifacts({
       )}
       {selected ? (
         <div className="wp-documents">
-          <nav className="wp-document-index" aria-label="Documents">
-            {documents.map((document) => (
-              <button
-                type="button"
-                key={document.id}
-                aria-pressed={document.id === selected.id}
-                onClick={() => {
-                  setSelectedId(document.id);
-                  onOpenRecord?.(document.id);
-                }}
-              >
-                <FileText size={16} aria-hidden="true" />
-                <span>
-                  <strong>{document.title}</strong>
-                  <small>
-                    {document.status === "approved"
-                      ? "Approved"
-                      : document.status === "pending"
-                        ? "Awaiting approval"
-                        : document.producer}
-                  </small>
-                </span>
-              </button>
-            ))}
-          </nav>
           <article className="wp-document-reader">
-            <header className="wp-document-heading">
-              <div>
-                <h3>{selected.title}</h3>
-                <span>
-                  {selected.approverId
-                    ? `Approver: ${nameFor(selected.approverId)}`
-                    : selected.producer}
-                </span>
-              </div>
-              {renderPin(selected)}
-            </header>
             <div className="wp-document-body">
               {selected.body.split(/\n\s*\n/).map((paragraph, index) => (
                 <p key={index}>{paragraph}</p>
@@ -365,6 +353,9 @@ export function ThreadArtifacts({
             </div>
             {selected.status && (
               <footer className="wp-document-review">
+                {selected.approverId && (
+                  <span>Approver: {nameFor(selected.approverId)}</span>
+                )}
                 {selected.status === "approved" ? (
                   <span className="wp-inline">
                     <Check size={15} /> Approved by{" "}

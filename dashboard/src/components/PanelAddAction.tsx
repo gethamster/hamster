@@ -7,23 +7,29 @@ export function PanelAddAction({
   label,
   open,
   onToggle,
+  compact = false,
 }: {
+  compact?: boolean;
   label: string;
   open: boolean;
   onToggle: () => void;
 }) {
   const Icon = open ? X : Plus;
   return (
-    <div className="panel-add-action">
+    <div
+      className={`panel-add-action${compact ? " panel-add-action-compact" : ""}`}
+    >
       <Button
         type="button"
-        size="sm"
-        variant="outline"
+        size={compact ? "icon-sm" : "sm"}
+        variant={compact ? "ghost" : "outline"}
+        aria-label={open ? "Cancel" : label}
+        title={compact ? (open ? "Cancel" : label) : undefined}
         aria-expanded={open}
         onClick={onToggle}
       >
         <Icon size={14} aria-hidden="true" />
-        {open ? "Cancel" : label}
+        {!compact && (open ? "Cancel" : label)}
       </Button>
     </div>
   );
