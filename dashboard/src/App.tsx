@@ -18,6 +18,7 @@ import {
   Circle,
   CircleDot,
   MessageCircle,
+  Layers2,
   Plus,
   Search,
   X,
@@ -201,6 +202,7 @@ export default function App() {
   return (
     <div className="app-shell has-navigation">
       <aside className="workspace-nav">
+        <div className="nav-brand"><Layers2 size={21} aria-hidden="true" /><span>Foundry</span></div>
         <div className="nav-title-row">
           <h2 className="nav-heading">THREADS</h2>
           <Button
