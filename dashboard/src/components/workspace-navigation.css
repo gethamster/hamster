@@ -1,7 +1,7 @@
 .workspace-nav .nav-content {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
@@ -25,15 +25,15 @@
 .workspace-nav .nav-title-row {
   display: flex;
   min-width: 170px;
-  min-height: 42px;
+  min-height: 36px;
   gap: 0;
   padding: 0;
   margin: 0;
 }
 .workspace-nav .nav-title-row > .nav-threads {
   flex: 1;
-  height: 42px;
-  padding: 10px 12px;
+  height: 36px;
+  padding: 7px 12px;
 }
 .workspace-nav .nav-title-row > .nav-new-thread {
   flex: 0 0 28px;
@@ -117,4 +117,11 @@
   .workspace-nav .nav-resize-handle {
     right: 0;
   }
+}
+
+.workspace-nav nav { gap: 2px; }
+.workspace-nav nav .pinned-nav-open,
+.workspace-nav .system-navigation > button {
+  height: 36px;
+  padding-block: 7px;
 }
