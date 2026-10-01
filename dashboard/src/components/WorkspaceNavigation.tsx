@@ -1,7 +1,13 @@
 import { PinnedNavigationItem } from "./PinnedNavigationItem";
 import { ResizeHandle } from "./ResizeHandle";
 import { useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, Layers2, MessagesSquare, MessageCircle, PanelLeftOpen, Plus } from "lucide-react";
+import {
+  Layers2,
+  MessagesSquare,
+  MessageCircle,
+  PanelLeftOpen,
+  Plus,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { PinTarget } from "../PinButton";
 import { pinKey } from "../pins.mjs";
@@ -17,17 +23,17 @@ import "./workspace-navigation.css";
 export function WorkspaceNavigation({
   creating,
   systemActive,
-  moreActive,
+  threadsActive,
   pins,
   onNewThread,
   onSystem,
-  onMore,
+  onThreads,
   onOpenPin,
   onUnpin,
 }: {
   creating: boolean;
   systemActive: boolean;
-  moreActive: boolean;
+  threadsActive: boolean;
   pins: {
     target: PinTarget;
     title: string;
@@ -36,7 +42,7 @@ export function WorkspaceNavigation({
   }[];
   onNewThread: () => void;
   onSystem: () => void;
-  onMore: () => void;
+  onThreads: () => void;
   onOpenPin: (target: PinTarget) => void;
   onUnpin: (target: PinTarget) => void;
 }) {
@@ -130,11 +136,20 @@ export function WorkspaceNavigation({
               System
             </Button>
           </nav>
-          <div className="nav-title-row">
-            <h2 className="nav-heading"><MessagesSquare size={17} aria-hidden="true" />Threads</h2>
+          <nav aria-label="Threads" className="nav-title-row">
+            <Button
+              className="nav-threads"
+              variant={threadsActive ? "secondary" : "ghost"}
+              aria-current={threadsActive ? "page" : undefined}
+              onClick={onThreads}
+            >
+              <MessagesSquare size={17} aria-hidden="true" />
+              Threads
+            </Button>
             <Button
               variant={creating ? "secondary" : "ghost"}
               size="icon"
+              className="nav-new-thread"
               aria-label="New thread"
               title="New thread"
               onClick={() => {
@@ -143,25 +158,19 @@ export function WorkspaceNavigation({
             >
               <Plus size={17} />
             </Button>
-          </div>
+          </nav>
           <nav aria-label="Workspace">
             {pins.map(({ target, title, description, active }) => (
-              <PinnedNavigationItem key={pinKey(target)} title={title}
-                description={description} active={active} tooltip={target.title}
-                onOpen={() => onOpenPin(target)} onUnpin={() => onUnpin(target)} />
+              <PinnedNavigationItem
+                key={pinKey(target)}
+                title={title}
+                description={description}
+                active={active}
+                tooltip={target.title}
+                onOpen={() => onOpenPin(target)}
+                onUnpin={() => onUnpin(target)}
+              />
             ))}
-            <Button
-              variant={moreActive ? "secondary" : "ghost"}
-              className="nav-more"
-              aria-current={moreActive ? "page" : undefined}
-              onClick={() => {
-                onMore();
-              }}
-            >
-              <ChevronDown size={14} aria-hidden="true" />
-              More
-              <ChevronDown size={14} aria-hidden="true" />
-            </Button>
           </nav>
         </div>
       )}

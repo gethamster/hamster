@@ -305,7 +305,7 @@ export default function App() {
       <WorkspaceNavigation
         creating={creating}
         systemActive={section === "System"}
-        moreActive={section === "Threads" && !selected && !creating}
+        threadsActive={section === "Threads" && !selected && !creating}
         pins={availablePins.map((target) => {
           const node = conversations.find((node) => node.id === target.id);
           const thread = items.find(
@@ -332,7 +332,7 @@ export default function App() {
           setCreating(false);
           setRecordTarget(null);
         }}
-        onMore={() => {
+        onThreads={() => {
           history.replaceState(null, "", window.location.pathname);
           setSection("Threads");
           setSelected(null);
