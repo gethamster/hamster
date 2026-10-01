@@ -670,11 +670,6 @@ export function Detail({
             >
               <PrototypePanel
                 thread={thread}
-                onReviewRelease={() =>
-                  thread.phase === "prototype"
-                    ? act("review", "release")
-                    : navigate("release")
-                }
                 pinControl={
                   currentPrototype && recordPin("Prototypes", currentPrototype)
                 }
