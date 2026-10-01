@@ -358,11 +358,6 @@ export default function App() {
             onSelect={setRecordTarget}
             pins={pins}
             togglePin={pin}
-            backToThreads={() => {
-              setSection("Threads");
-              setSelected(null);
-              setRecordTarget(null);
-            }}
             section={section}
             items={items}
             openThread={(id) => {
@@ -457,17 +452,6 @@ export default function App() {
           <section className="detail-pane">
             {creating ? (
               <div className="new-thread">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="back-link"
-                  onClick={() => {
-                    setCreating(false);
-                    setSelected(null);
-                  }}
-                >
-                  All threads
-                </Button>
                 <h1>Start a thread</h1>
                 <form
                   onSubmit={(e) => {
@@ -516,7 +500,6 @@ export default function App() {
                     title: thread.title,
                   })
                 }
-                back={() => setSelected(null)}
                 update={(t) =>
                   applyItems(items.map((i) => (i.id === t.id ? t : i)))
                 }

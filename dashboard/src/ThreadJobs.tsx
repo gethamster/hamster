@@ -346,10 +346,10 @@ export function ReleaseReview({
           Version {thread.revision}
           {thread.phase === "released" ? " · Released" : ""}
         </p>
-        {pinControl}
         <Button size="sm" variant="outline" onClick={openPrototype}>
           Preview
         </Button>
+        {pinControl}
       </div>
       {thread.phase === "released" ? (
         <p>Approved and released in this walkthrough.</p>

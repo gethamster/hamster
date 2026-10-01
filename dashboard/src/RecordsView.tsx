@@ -36,7 +36,6 @@ export function RecordsView({
   initialTarget,
   pins,
   togglePin,
-  backToThreads,
   onSelect,
 }: {
   section: Exclude<Section, "Threads">;
@@ -46,7 +45,6 @@ export function RecordsView({
   initialTarget: PinTarget | null;
   pins: PinTarget[];
   togglePin: (target: PinTarget) => void;
-  backToThreads: () => void;
   onSelect: (target: PinTarget | null) => void;
 }) {
   const [query, setQuery] = useState("");
@@ -135,19 +133,16 @@ export function RecordsView({
   if (previewOpen && linkedPreview && thread)
     return (
       <section className="records-page record-detail">
-        <Button
-          variant="ghost"
-          size="sm"
-          className="back-link"
-          onClick={() => setPreviewOpen(false)}
-        >
-          Back to {section === "Releases" ? "release" : "approval"}
-        </Button>
         <div className="record-heading">
           <div>
             <h1>{linkedPreview.title}</h1>
           </div>
-          <span className="record-version">v{linkedPreview.revision}</span>
+          <div className="record-tools">
+            <span className="record-version">v{linkedPreview.revision}</span>
+            <Button variant="ghost" size="sm" onClick={() => setPreviewOpen(false)}>
+              Close preview
+            </Button>
+          </div>
         </div>
         <Preview
           key={linkedPreview.id}
@@ -161,32 +156,33 @@ export function RecordsView({
   if (item && thread)
     return (
       <section className="records-page record-detail">
-        <Button
-          variant="ghost"
-          size="sm"
-          className="back-link"
-          onClick={() => {
-            setSelected(null);
-            setSelectedThread(null);
-            onSelect(null);
-            setError("");
-          }}
-        >
-          Back to {section.toLowerCase()}
-        </Button>
         <div className="record-heading">
           <div>
             <h1>{item.title}</h1>
           </div>
-          {target && (
-            <PinButton
-              pinned={pins.some((p) => pinKey(p) === pinKey(target))}
-              onClick={() => togglePin(target)}
-            />
-          )}
-          <span className="record-version">
-            {item.revision ? `v${item.revision}` : item.producer}
-          </span>
+          <div className="record-tools">
+            <span className="record-version">
+              {item.revision ? `v${item.revision}` : item.producer}
+            </span>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setSelected(null);
+                setSelectedThread(null);
+                onSelect(null);
+                setError("");
+              }}
+            >
+              {section}
+            </Button>
+            {target && (
+              <PinButton
+                pinned={pins.some((p) => pinKey(p) === pinKey(target))}
+                onClick={() => togglePin(target)}
+              />
+            )}
+          </div>
         </div>
         <Button
           variant="link"
@@ -304,14 +300,6 @@ export function RecordsView({
     );
   return (
     <section className="records-page">
-      <Button
-        variant="ghost"
-        size="sm"
-        className="back-link"
-        onClick={backToThreads}
-      >
-        Threads
-      </Button>
       <div className="list-heading compact-list-heading">
         <h1>{section}</h1>
         <span>{rows.length}</span>
