@@ -16,11 +16,9 @@ export function ExtraPreview({ kind }: { kind: string }) {
         <strong>
           {kind === "notes" ? "Decision notebook" : "Project estimate"}
         </strong>
-        <span>Interactive sample</span>
       </div>
       {kind === "notes" ? (
         <>
-          <h3>Make decisions easy to find.</h3>
           <Input
             aria-label="Search notes"
             placeholder="Search notes…"
@@ -69,7 +67,6 @@ export function ExtraPreview({ kind }: { kind: string }) {
         </>
       ) : (
         <>
-          <h3>What will the first slice cost?</h3>
           <div className="estimate-inputs">
             <label>
               Estimated hours

@@ -1,3 +1,4 @@
+import { jobsFor, collectSignoff, clearSignoffs, validJobs } from "./jobs.mjs";
 import {
   emptyRecords,
   recordTransition,
@@ -32,7 +33,7 @@ export function createThread(idea, id) {
       { author: "You", text: idea.trim() },
       {
         author: "Discovery · demo",
-        text: "Let’s make this concrete. Who is this for, and what is the smallest useful outcome? Refine the brief here, then agree to build a first prototype.",
+        text: "Who is this for, and what would make the first version useful?",
       },
     ],
   });
@@ -53,9 +54,15 @@ function describe(t) {
   };
 }
 export function transition(thread, action, actor, value = "") {
+  let prepared = thread;
+  if (action === "release" && jobsFor(thread).secondApprover) {
+    prepared = collectSignoff(thread, actor);
+    if (prepared.jobs.signoffs.length < 2) return prepared;
+  }
+  const next = applyTransition(prepared, action, actor, value);
   return recordTransition(
     thread,
-    applyTransition(thread, action, actor, value),
+    action === "message" ? clearSignoffs(next) : next,
     action,
     actor,
   );
@@ -96,7 +103,7 @@ function applyTransition(thread, action, actor, value = "") {
         );
       return add(
         { ...t, brief },
-        "Added to the brief. Review the updated brief; when it’s ready, agree to build.",
+        "Added to the brief. Keep discussing, or build the first prototype.",
       );
     }
     return add(
@@ -107,18 +114,18 @@ function applyTransition(thread, action, actor, value = "") {
         approvedRevision: null,
         feedback: value.trim(),
       },
-      "Feedback saved on a new demo revision. The sample preview records your request; a connected delivery worker would implement it. Review this revision before releasing.",
+      "Feedback saved for the next version. The sample records your request; its behavior is unchanged.",
     );
   }
   if (action === "build" && thread.phase === "discovery" && actor === "owner")
     return add(
       { ...thread, phase: "building" },
-      "Brief agreed. Delivery would now work asynchronously from this scope. For this concept, open the sample prototype to continue.",
+      "Brief agreed. Open Prototype to try the sample.",
     );
   if (action === "complete" && thread.phase === "building")
     return add(
       { ...thread, phase: "prototype", revision: 1 },
-      "Sample prototype ready. Try adding and completing ideas, then leave feedback or review the release.",
+      "Prototype ready. Try it, leave feedback, or review the release.",
     );
   if (
     action === "review" &&
@@ -135,9 +142,11 @@ function applyTransition(thread, action, actor, value = "") {
     action === "release" &&
     thread.phase === "review" &&
     thread.approvedRevision === thread.revision &&
-    (reviewers.length
-      ? participant.role === "reviewer"
-      : participant.role === "owner")
+    (jobsFor(thread).secondApprover
+      ? jobsFor(thread).signoffs.length === 2
+      : reviewers.length
+        ? participant.role === "reviewer"
+        : participant.role === "owner")
   )
     return add(
       { ...thread, phase: "released" },
@@ -226,7 +235,7 @@ export function decode(raw) {
         ? migrateRecords(t)
         : t,
     );
-    if (!restored.every(validRecords)) return null;
+    if (!restored.every((t) => validRecords(t) && validJobs(t))) return null;
     return restored.map(describe);
   } catch {
     return null;

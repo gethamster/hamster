@@ -120,7 +120,15 @@ export function recordTransition(previous, next, action, actor) {
       ...r,
       approvals: r.approvals.map((a) =>
         a.id === approval.id
-          ? { ...a, status: "approved", approvedBy: actor, approvedAt: at }
+          ? {
+              ...a,
+              status: "approved",
+              approvedBy: actor,
+              approvedAt: at,
+              ...(next.jobs?.secondApprover
+                ? { signoffs: next.jobs.signoffs }
+                : {}),
+            }
           : a,
       ),
       releases: [
@@ -288,13 +296,36 @@ export function validRecords(t) {
       (a) =>
         preview(a) &&
         links(a) &&
+        (a.signoffs === undefined ||
+          (Array.isArray(a.signoffs) &&
+            a.signoffs.length === 2 &&
+            new Set(a.signoffs.map((v) => v.actor)).size === 2 &&
+            a.signoffs.some((v) => v.actor === "owner") &&
+            a.signoffs.every(
+              (v) =>
+                v &&
+                v.revision === a.revision &&
+                typeof v.at === "string" &&
+                Number.isFinite(Date.parse(v.at)) &&
+                t.members.some((m) => m.id === v.actor),
+            ))) &&
         ["pending", "superseded", "approved"].includes(a.status) &&
         t.members.some((m) => m.id === a.requestedBy) &&
         (a.status !== "approved" ||
           (text(a.approvedAt) &&
             t.members.some(
               (m) =>
-                m.id === a.approvedBy && ["owner", "reviewer"].includes(m.role),
+                m.id === a.approvedBy &&
+                (["owner", "reviewer"].includes(m.role) ||
+                  (Array.isArray(a.signoffs) &&
+                    a.signoffs.length === 2 &&
+                    a.signoffs.some((v) => v.actor === "owner") &&
+                    a.signoffs.some((v) => v.actor === a.approvedBy) &&
+                    a.signoffs.every(
+                      (v) =>
+                        v.revision === a.revision &&
+                        t.members.some((person) => person.id === v.actor),
+                    ))),
             ))),
     )
   )

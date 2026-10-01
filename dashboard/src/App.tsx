@@ -17,8 +17,6 @@ import "./records.css";
 import { Detail } from "./ThreadDetail";
 import { useEffect, useState } from "react";
 import {
-  ArrowUpRight,
-  ArrowLeft,
   Check,
   Circle,
   CircleDot,
@@ -29,7 +27,6 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
 import { threads, filterThreads } from "./threads.mjs";
 import {
   createThread,
@@ -179,7 +176,6 @@ export default function App() {
           <Layers2 size={21} />
           System
         </a>
-        <span className="nav-caption">Workspace</span>
         <nav aria-label="Workspace">
           {(
             [
@@ -206,9 +202,7 @@ export default function App() {
           ))}
         </nav>
         <p className="nav-demo">
-          Demo workspace
-          <br />
-          <span>Saved in this browser</span>
+          <span>Local prototype</span>
           <br />
           <Button
             variant="ghost"
@@ -220,25 +214,6 @@ export default function App() {
           </Button>
         </p>
       </aside>
-      <header className="app-header">
-        <a
-          href="/"
-          className="wordmark"
-          onClick={(event) => {
-            event.preventDefault();
-            setSelected(null);
-            setCreating(false);
-          }}
-        >
-          <Layers2 size={20} />
-          System
-        </a>
-        <span className="header-slash">/</span>
-        <span className="header-page">{section}</span>
-        <Badge variant="secondary" className="demo-badge">
-          Demo
-        </Badge>
-      </header>
       {notice && (
         <div className="storage-notice" role="status">
           {notice}
@@ -338,9 +313,6 @@ export default function App() {
                 <Plus size={16} /> New thread
               </Button>
             </div>
-            <p className="list-description">
-              A place for the work you want to do.
-            </p>
             <div className="search-wrap">
               <Search size={15} />
               <Input
@@ -385,10 +357,6 @@ export default function App() {
                     setCreating(false);
                   }}
                 >
-                  <div className="row-top">
-                    <span>{t.project}</span>
-                    <span>{t.revision ? `v${t.revision}` : "Idea"}</span>
-                  </div>
                   <div className="row-title">
                     <h2>{t.title}</h2>
                   </div>
@@ -414,10 +382,6 @@ export default function App() {
                 </div>
               )}
             </div>
-            <div className="sidebar-footer">
-              <span className="footer-dot" />
-              Local demo · saved in this browser
-            </div>
           </section>
         )}
         {!storageBlocked && section === "Threads" && (creating || thread) && (
@@ -433,20 +397,16 @@ export default function App() {
                     setSelected(null);
                   }}
                 >
-                  <ArrowLeft size={14} /> Back to threads
+                  All threads
                 </Button>
-                <h1>What would you like to work on?</h1>
-                <p>
-                  Start with a rough idea. Discovery helps you shape the first
-                  useful version.
-                </p>
+                <h1>Start a thread</h1>
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
                     create();
                   }}
                 >
-                  <label htmlFor="idea">Your idea</label>
+                  <label htmlFor="idea">What do you want to work on?</label>
                   <textarea
                     autoFocus
                     id="idea"
@@ -456,10 +416,6 @@ export default function App() {
                     onChange={(e) => setIdea(e.target.value)}
                     required
                   />
-                  <p className="muted-note">
-                    Start with your idea. Bring people in whenever you need
-                    them.
-                  </p>
                   <div className="new-actions">
                     <Button
                       type="button"
@@ -469,7 +425,7 @@ export default function App() {
                       Cancel
                     </Button>
                     <Button type="submit" disabled={!idea.trim()}>
-                      Start thread <ArrowUpRight size={14} />
+                      Start thread
                     </Button>
                   </div>
                 </form>
