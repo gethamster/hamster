@@ -39,8 +39,20 @@ Matching submission retries returned the original two task IDs. Both workflows
 now have revision 2 implementation and independent review stages, sharing the
 reviewed registration contract
 `b48e891c104a8cfa58164705bed077cc67659a95c96174165c82bb0aa661a59e`.
-Deliver implementation is running; System is queued for the same available
-account. Planning completion is not implementation or publication evidence.
+Deliver's registration implementation and independent native review passed.
+Host validation then caught Mac fixture paths and an early-return setup-lock
+leak; the repair passed 18 focused tests and independent review. Full qualification
+remains open after an unrelated remote-runtime readiness test failed.
+System produced committed catalog/client changes, including the exact reviewed
+slug grammar. Its full `./scripts/check.sh` passed on the equipped host after
+adding compiled catalogs to the helper build context and schema examples to the
+contract suite. Changed-component coverage, native independent review and the
+actual producer/consumer boundary remain publication gates.
+
+The System task's private-GitHub remote lacked a worker credential during
+integration. Restoring its approved local source bundle and resuming the original
+task preserves its commits and attempts; no credential was copied to a worker.
+These changes are candidates, not installed registration capability.
 
 The first implementation prerequisite is a typed project-registration operation
 in Deliver's private setup API. System's catalog consumer follows that contract.
@@ -153,8 +165,15 @@ Adam [PR212](https://github.com/gethamster/adam/pull/212) merged that label repa
 as `c65dc4777d56a1d0d8590e851b2063575aa48e9e`, with the same tree as its
 nine-check passing PR head.
 After integrating the structural fixes in PR211, 49 native and 53 browser tests,
-formatting, and Clippy passed. Its planned 0.1.10 release remains pending; no
-new browser UI is claimed as published or installed.
+formatting, and Clippy passed. The official
+[0.1.10 release](https://github.com/gethamster/adam/releases/tag/v0.1.10) and all
+six release jobs passed; archive checksums and executable versions were verified.
+System qualified the Linux ARM64 Discover image
+`localhost:17350/system/discover-browser-0110@sha256:ca2c315813cd8c93fafd70b32ea2975c1c9d2e50ea01f04973827a7e41876091`
+against source `c65dc4777d56a1d0d8590e851b2063575aa48e9e` and tree
+`2db095d293b35d8679a202514b7d726104aac9fc`; isolated execution reports
+`adam 0.1.10 (adam-build 0.1.10)`. A separate AMD64 cloud publication is also
+qualified. Foundry and Local have not installed this UI repair; Runs stays 0.1.7.
 
 The earlier 0.1.7 Foundry upgrade was drained with zero active work.
 All eight exposed loopback health endpoints passed afterward. Delivery's setup
