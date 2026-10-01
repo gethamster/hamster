@@ -1,3 +1,19 @@
+import {
+  loadWorkspace,
+  saveWorkspace,
+  storageKey,
+  backupKey,
+} from "./storage.mjs";
+import { RecordsView, type Section } from "./RecordsView";
+import { addDemoThreads } from "./demo.mjs";
+import {
+  MessageSquare,
+  Box,
+  CheckCircle2,
+  Rocket,
+  FileText,
+} from "lucide-react";
+import "./records.css";
 import { Detail } from "./ThreadDetail";
 import { useEffect, useState } from "react";
 import {
@@ -24,7 +40,7 @@ import {
 } from "./workflow.mjs";
 
 type Thread = ReturnType<typeof createThread>;
-const key = "system-threads-workflow-v1";
+
 function seed() {
   return threads.map((t, index) => {
     let thread = {
@@ -56,18 +72,14 @@ function seed() {
 }
 function initial() {
   try {
-    const raw = localStorage.getItem(key);
-    return {
-      items: decode(raw) || seed(),
-      notice:
-        raw && !decode(raw)
-          ? "Saved demo data could not be read. Sample threads restored."
-          : "",
-    };
+    return loadWorkspace(localStorage, seed);
   } catch {
     return {
-      items: seed(),
-      notice: "Storage unavailable. Changes will last for this session only.",
+      items: [],
+      notice:
+        "Storage is unavailable. Automatic saving is paused; existing data has not been replaced.",
+      blocked: true,
+      raw: null,
     };
   }
 }
@@ -77,9 +89,11 @@ function StateIcon({ state }: { state: string }) {
   return <Icon size={14} />;
 }
 export default function App() {
+  const [section, setSection] = useState<Section>("Threads");
   const [loaded] = useState(initial);
   const [items, setItems] = useState<Thread[]>(loaded.items);
   const [notice, setNotice] = useState(loaded.notice);
+  const [storageBlocked, setStorageBlocked] = useState(loaded.blocked);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("All");
   const [selected, setSelected] = useState<string | null>(null);
@@ -87,15 +101,49 @@ export default function App() {
   const [idea, setIdea] = useState("");
   useEffect(() => {
     try {
-      localStorage.setItem(key, encode(items));
+      if (
+        !saveWorkspace(localStorage, items, storageBlocked) &&
+        !storageBlocked
+      ) {
+        setStorageBlocked(true);
+        setNotice(
+          "Saved data changed and cannot be read. Automatic saving stopped to preserve it.",
+        );
+      }
     } catch {
       setNotice(
         "Could not save this demo. Your changes remain available for this session.",
       );
     }
-  }, [items]);
+  }, [items, storageBlocked]);
   const visible = filterThreads(items, filter, query);
   const thread = items.find((item) => item.id === selected);
+  function downloadData(raw: string) {
+    const url = URL.createObjectURL(
+      new Blob([raw], { type: "application/json" }),
+    );
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "system-workspace-backup.json";
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }
+  function resetDemo() {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw !== null)
+        localStorage.setItem(`${storageKey}:recovery:${Date.now()}`, raw);
+      const next = addDemoThreads(seed());
+      localStorage.setItem(storageKey, encode(next));
+      setItems(next);
+      setStorageBlocked(false);
+      setNotice(
+        "A new demo is ready. Previous raw data remains in browser recovery storage.",
+      );
+    } catch {
+      setNotice("Could not preserve the original data. Reset cancelled.");
+    }
+  }
   function applyItems(next: Thread[]) {
     encode(next); // Preflight the same schema and size constraints used by reload.
     setItems(next);
@@ -116,7 +164,62 @@ export default function App() {
     }
   }
   return (
-    <div className="app-shell">
+    <div className="app-shell has-navigation">
+      <aside className="workspace-nav">
+        <a
+          className="nav-brand"
+          href="/"
+          onClick={(e) => {
+            e.preventDefault();
+            setSection("Threads");
+            setSelected(null);
+            setCreating(false);
+          }}
+        >
+          <Layers2 size={21} />
+          System
+        </a>
+        <span className="nav-caption">Workspace</span>
+        <nav aria-label="Workspace">
+          {(
+            [
+              { name: "Threads", icon: MessageSquare },
+              { name: "Prototypes", icon: Box },
+              { name: "Approvals", icon: CheckCircle2 },
+              { name: "Releases", icon: Rocket },
+              { name: "Artifacts", icon: FileText },
+            ] as const
+          ).map(({ name, icon: Icon }) => (
+            <Button
+              key={name}
+              variant={section === name ? "secondary" : "ghost"}
+              aria-current={section === name ? "page" : undefined}
+              onClick={() => {
+                setSection(name);
+                setSelected(null);
+                setCreating(false);
+              }}
+            >
+              <Icon size={17} />
+              {name}
+            </Button>
+          ))}
+        </nav>
+        <p className="nav-demo">
+          Demo workspace
+          <br />
+          <span>Saved in this browser</span>
+          <br />
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => downloadData(encode(items))}
+            disabled={!items.length}
+          >
+            Export workspace
+          </Button>
+        </p>
+      </aside>
       <header className="app-header">
         <a
           href="/"
@@ -131,7 +234,7 @@ export default function App() {
           System
         </a>
         <span className="header-slash">/</span>
-        <span className="header-page">Threads</span>
+        <span className="header-page">{section}</span>
         <Badge variant="secondary" className="demo-badge">
           Demo
         </Badge>
@@ -145,7 +248,83 @@ export default function App() {
         </div>
       )}
       <main className="workspace">
-        {!creating && !thread && (
+        {storageBlocked && (
+          <section className="records-page">
+            <h1>Recover your workspace</h1>
+            <p className="list-description">
+              Your saved data was not overwritten. Export it for recovery,
+              import a valid backup, or explicitly start a new demo.
+            </p>
+            <div className="prototype-actions">
+              <Button
+                variant="outline"
+                onClick={() =>
+                  downloadData(
+                    loaded.raw || localStorage.getItem(backupKey) || "",
+                  )
+                }
+              >
+                Export preserved data
+              </Button>
+              <label className="muted-note">
+                Import backup
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    try {
+                      if (file.size > 2000000)
+                        throw new Error("Backup exceeds the 2 MB demo limit.");
+                      const restored = decode(await file.text());
+                      if (!restored) {
+                        setNotice(
+                          "This backup cannot be read. Original data remains preserved.",
+                        );
+                        return;
+                      }
+                      const previous = localStorage.getItem(storageKey);
+                      if (previous !== null)
+                        localStorage.setItem(
+                          `${storageKey}:recovery:${Date.now()}`,
+                          previous,
+                        );
+                      const next = addDemoThreads(restored);
+                      localStorage.setItem(storageKey, encode(next));
+                      setItems(next);
+                      setStorageBlocked(false);
+                      setNotice("Backup restored.");
+                    } catch (e) {
+                      setNotice(
+                        `Backup could not be restored: ${(e as Error).message}`,
+                      );
+                    }
+                  }}
+                />
+              </label>
+              <Button variant="outline" onClick={resetDemo}>
+                Start a new demo
+              </Button>
+            </div>
+          </section>
+        )}
+
+        {!storageBlocked && section !== "Threads" && (
+          <RecordsView
+            key={section}
+            section={section}
+            items={items}
+            openThread={(id) => {
+              setSection("Threads");
+              setSelected(id);
+            }}
+            update={(t) =>
+              applyItems(items.map((i) => (i.id === t.id ? t : i)))
+            }
+          />
+        )}
+        {!storageBlocked && section === "Threads" && !creating && !thread && (
           <section className="thread-inbox" aria-label="Threads">
             <div className="list-heading">
               <h1>Threads</h1>
@@ -241,7 +420,7 @@ export default function App() {
             </div>
           </section>
         )}
-        {(creating || thread) && (
+        {!storageBlocked && section === "Threads" && (creating || thread) && (
           <section className="detail-pane">
             {creating ? (
               <div className="new-thread">

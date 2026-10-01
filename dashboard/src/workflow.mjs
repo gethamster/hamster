@@ -1,3 +1,9 @@
+import {
+  emptyRecords,
+  recordTransition,
+  migrateRecords,
+  validRecords,
+} from "./records.mjs";
 const phases = ["discovery", "building", "prototype", "review", "released"];
 const stages = {
   discovery: "Shape the idea",
@@ -20,6 +26,8 @@ export function createThread(idea, id) {
     revision: 0,
     approvedRevision: null,
     feedback: "",
+    records: emptyRecords(),
+    previewKind: "ideas",
     messages: [
       { author: "You", text: idea.trim() },
       {
@@ -45,6 +53,14 @@ function describe(t) {
   };
 }
 export function transition(thread, action, actor, value = "") {
+  return recordTransition(
+    thread,
+    applyTransition(thread, action, actor, value),
+    action,
+    actor,
+  );
+}
+function applyTransition(thread, action, actor, value = "") {
   const participant = thread.members.find((member) => member.id === actor);
   if (!participant) throw new Error("Choose a demo participant.");
   if (thread.messages.length > 496)
@@ -104,7 +120,13 @@ export function transition(thread, action, actor, value = "") {
       { ...thread, phase: "prototype", revision: 1 },
       "Sample prototype ready. Try adding and completing ideas, then leave feedback or review the release.",
     );
-  if (action === "review" && thread.phase === "prototype")
+  if (
+    action === "review" &&
+    (thread.phase === "prototype" ||
+      (thread.phase === "review" &&
+        thread.records?.migrated &&
+        !thread.records.approvals.length))
+  )
     return add(
       { ...thread, phase: "review", approvedRevision: thread.revision },
       `Revision ${thread.revision} is ready for release review.${reviewers.length ? ` ${reviewers.map((member) => member.name).join(" or ")} must approve this release.` : ""}`,
@@ -126,7 +148,7 @@ export function transition(thread, action, actor, value = "") {
   );
 }
 export function encode(threads) {
-  const raw = JSON.stringify({ version: 2, threads });
+  const raw = JSON.stringify({ version: 3, threads });
   if (!decode(raw))
     throw new Error(
       "Cannot save this change: the demo storage or thread limit has been reached. Your previous work is unchanged.",
@@ -138,7 +160,7 @@ export function decode(raw) {
     if (typeof raw !== "string" || raw.length > 2000000) return null;
     const data = JSON.parse(raw);
     if (
-      ![1, 2].includes(data.version) ||
+      ![1, 2, 3].includes(data.version) ||
       !Array.isArray(data.threads) ||
       !data.threads.length ||
       data.threads.length > 100
@@ -198,7 +220,14 @@ export function decode(raw) {
       return null;
     if (new Set(data.threads.map((t) => t.id)).size !== data.threads.length)
       return null;
-    return normalized.map(describe);
+    const restored = normalized.map((t) =>
+      data.version !== 3 ||
+      (t.records?.migrated === true && !t.records.observed)
+        ? migrateRecords(t)
+        : t,
+    );
+    if (!restored.every(validRecords)) return null;
+    return restored.map(describe);
   } catch {
     return null;
   }

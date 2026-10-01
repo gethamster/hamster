@@ -1,0 +1,349 @@
+.has-navigation {
+  padding-left: 208px;
+}
+.workspace-nav {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: 208px;
+  padding: 26px 15px;
+  background: #fafafa;
+  border-right: 1px solid #e9e9e9;
+  display: flex;
+  flex-direction: column;
+  z-index: 20;
+}
+.nav-brand {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-size: 18px;
+  font-weight: 650;
+  padding: 0 12px 43px;
+  color: #202020;
+  text-decoration: none;
+}
+.nav-caption {
+  padding: 0 13px 12px;
+  color: #999;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.workspace-nav nav {
+  display: grid;
+  gap: 5px;
+}
+.workspace-nav nav button {
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 11px 13px;
+  height: 42px;
+  font-weight: 500;
+}
+.nav-demo {
+  margin-top: auto;
+  padding: 16px 13px 0;
+  font-size: 12px;
+  color: #555;
+  line-height: 1.9;
+}
+.nav-demo span {
+  color: #999;
+}
+.has-navigation .app-header {
+  height: 65px;
+}
+.has-navigation .app-header .wordmark,
+.has-navigation .header-slash {
+  display: none;
+}
+.has-navigation .workspace {
+  max-width: 1100px;
+}
+.records-page {
+  width: 100%;
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 44px 40px 70px;
+}
+.records-page h1 {
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.6px;
+}
+.records-search {
+  margin: 28px 0 18px;
+  max-width: 380px;
+}
+.resource-list {
+  border-top: 1px solid #e9e9e9;
+}
+.resource-row {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  width: 100%;
+  text-align: left;
+  padding: 21px 5px;
+  border-bottom: 1px solid #ededed;
+  background: white;
+  cursor: pointer;
+}
+.resource-row:hover {
+  background: #fafafa;
+}
+.resource-icon {
+  border: 1px solid #e6e6e6;
+  border-radius: 8px;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  color: #777;
+  flex-shrink: 0;
+}
+.resource-main {
+  display: grid;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+.resource-main strong {
+  font-size: 14px;
+  font-weight: 500;
+}
+.resource-main > span {
+  font-size: 12px;
+  color: #858585;
+}
+.resource-meta {
+  display: flex;
+  gap: 15px;
+  align-items: center;
+  font-size: 12px;
+  color: #777;
+}
+.records-footnote {
+  margin-top: 30px;
+}
+.record-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  margin-top: 27px;
+}
+.eyebrow {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: #888;
+  margin-bottom: 10px;
+}
+.thread-origin {
+  padding-left: 0;
+  margin: 7px 0 30px;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  text-align: left;
+  justify-content: flex-start;
+  color: #777;
+}
+.record-detail .preview-app {
+  margin-bottom: 15px;
+}
+.record-summary {
+  border: 1px solid #e6e6e6;
+  border-radius: 10px;
+  padding: 25px;
+  margin-bottom: 30px;
+}
+.record-summary h2 {
+  font-size: 18px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.record-summary p {
+  font-size: 13px;
+  line-height: 1.8;
+  color: #777;
+  margin: 12px 0;
+}
+.record-summary .participant {
+  margin-bottom: 20px;
+}
+.section-caption {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 32px 0 15px;
+}
+.artifact-stack {
+  border: 1px solid #e7e7e7;
+  border-radius: 9px;
+  overflow: hidden;
+}
+.artifact-stack details + details {
+  border-top: 1px solid #e7e7e7;
+}
+.artifact-stack summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 18px;
+  font-size: 13px;
+}
+.artifact-stack summary strong {
+  font-weight: 500;
+}
+.artifact-stack summary span {
+  margin-left: auto;
+  font-size: 11px;
+  color: #888;
+}
+.artifact-body {
+  white-space: pre-wrap;
+  padding: 23px;
+  font-size: 14px;
+  line-height: 1.85;
+  background: #fafafa;
+  border: 1px solid #ededed;
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+}
+.artifact-stack .artifact-body {
+  border: 0;
+  border-radius: 0;
+}
+.journey-events {
+  list-style: none;
+  padding: 16px 0 0;
+}
+.journey-events li {
+  display: flex;
+  gap: 18px;
+  position: relative;
+  padding-bottom: 28px;
+}
+.journey-events li:not(:last-child):before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 13px;
+  bottom: 0;
+  width: 1px;
+  background: #ddd;
+}
+.journey-dot {
+  width: 11px;
+  height: 11px;
+  border: 2px solid #aaa;
+  border-radius: 50%;
+  margin-top: 4px;
+  background: white;
+  flex-shrink: 0;
+}
+.journey-events strong {
+  font-size: 14px;
+  font-weight: 500;
+}
+.journey-events p {
+  font-size: 12px;
+  color: #888;
+  margin: 6px 0 0;
+}
+.sample-notes > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  align-items: center;
+  border-bottom: 1px solid #e5e5e5;
+  padding: 12px 0;
+}
+.estimate-inputs {
+  display: flex;
+  gap: 22px;
+  margin-top: 20px;
+}
+.estimate-inputs label {
+  flex: 1;
+  font-size: 12px;
+  color: #777;
+}
+.estimate-inputs input {
+  margin-top: 8px;
+}
+.estimate-total {
+  font-size: 45px;
+  font-weight: 550;
+  letter-spacing: -1.5px;
+  margin: 30px 0 5px;
+}
+@media (max-width: 800px) {
+  .has-navigation {
+    padding-left: 0;
+    padding-top: 62px;
+  }
+  .workspace-nav {
+    width: 100%;
+    height: 62px;
+    bottom: auto;
+    padding: 8px 12px;
+    flex-direction: row;
+    align-items: center;
+    gap: 12px;
+    border-right: 0;
+    border-bottom: 1px solid #e9e9e9;
+  }
+  .nav-brand {
+    padding: 0;
+    font-size: 0;
+    gap: 0;
+  }
+  .nav-caption,
+  .nav-demo {
+    display: none;
+  }
+  .workspace-nav nav {
+    display: flex;
+    gap: 3px;
+    overflow-x: auto;
+  }
+  .workspace-nav nav button {
+    font-size: 12px;
+    gap: 6px;
+    padding: 8px;
+    flex-shrink: 0;
+  }
+  .workspace-nav nav svg {
+    display: none;
+  }
+  .records-page {
+    padding: 28px 20px 50px;
+  }
+  .resource-row {
+    gap: 10px;
+  }
+  .resource-icon {
+    display: none;
+  }
+  .resource-meta {
+    gap: 8px;
+    flex-direction: column;
+    align-items: flex-end;
+  }
+  .record-heading h1 {
+    font-size: 23px;
+  }
+  .artifact-stack summary {
+    gap: 8px;
+  }
+  .artifact-stack summary span {
+    max-width: 90px;
+  }
+  .has-navigation .app-header {
+    height: 48px;
+  }
+}

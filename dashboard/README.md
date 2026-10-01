@@ -36,3 +36,32 @@ The prototype is an interactive **ideas inbox template**, not generated implemen
 React, TypeScript, Vite, and Tailwind CSS. Button, Input, Badge, and Separator are actual [shadcn/ui](https://ui.shadcn.com/docs/installation/vite) registry components installed with the official CLI. Their generated source is checked into `src/components/ui`; registry configuration is in `components.json`. shadcn/ui is [MIT licensed](https://github.com/shadcn-ui/ui/blob/main/LICENSE.md). Icon artwork comes from Lucide.
 
 Sample source threads and tested filter helpers live in `src/threads.mjs`. The immutable lifecycle and validated snapshot format live in `src/workflow.mjs`.
+
+### Workspace records
+
+The left navigation separates Threads, Prototypes, Approvals, Releases, and
+Artifacts into focused screens. Three additive demo threads demonstrate an ideas
+inbox, searchable decision notebook, and project estimator. Prototype interactions
+are local samples; they do not implement arbitrary prompts or send requests.
+
+Agreeing a brief captures Discovery's brief, acceptance criteria, and delivery
+plan. A prototype revision captures Delivery's implementation summary and
+illustrative review checklist. Reviews reference that exact revision; new feedback
+supersedes a pending review while retaining earlier snapshots. Simulated release
+records retain the approved prototype and artifact references. The thread's
+Journey & artifacts screen shows the same persisted history.
+
+Storage schema v3 migrates v1/v2 conversations and participants without replacing
+them. Legacy artifact snapshots are explicitly marked as reconstructed from saved
+demo state; unknown historical approval identity is not presented as real evidence.
+Fixed example IDs ensure examples are added once without overwriting existing
+threads. All records remain simulated and local to the browser. No production CI,
+deployment, invitation, approval service, or assistant connector is invoked.
+
+Before migration, the exact existing storage string is preserved under
+`system-threads-workflow-v1:before-workspace-v3`. Unreadable storage pauses saving
+and presents explicit export, backup import, or new-demo recovery actions; it is
+never silently replaced with fixtures. Explicit replacement keeps an additional
+recovery copy. Each save rechecks existing raw storage for unreadable changes.
+An early development v3 migration is also recognized and repaired without
+inventing historical approvals or dropping its original conversations.

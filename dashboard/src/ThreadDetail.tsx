@@ -1,3 +1,4 @@
+import { Journey } from "./RecordsView";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -19,7 +20,13 @@ import {
 } from "./mentions.mjs";
 type Thread = ReturnType<typeof createThread>;
 type View =
-  "conversation" | "brief" | "prototype" | "release" | "handoff" | "people";
+  | "conversation"
+  | "brief"
+  | "prototype"
+  | "release"
+  | "handoff"
+  | "people"
+  | "journey";
 
 export function Detail({
   thread,
@@ -113,6 +120,7 @@ export function Detail({
       thread.phase === "released" ? "Released version" : "Review release",
     handoff: "Continue in your assistant",
     people: "People",
+    journey: "Journey & artifacts",
   };
   async function copy() {
     try {
@@ -209,6 +217,13 @@ export function Detail({
               <ArrowUpRight size={14} />
             </Button>
             <div className="quiet-actions">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => navigate("journey")}
+              >
+                Journey & artifacts
+              </Button>
               <Button
                 variant="ghost"
                 size="sm"
@@ -384,6 +399,7 @@ export function Detail({
           </section>
         </>
       )}
+      {view === "journey" && <Journey thread={thread} />}
       {view === "brief" && (
         <section className="focused-artifact" aria-label="Agreed brief">
           <p className="brief-copy">{thread.brief}</p>
@@ -427,6 +443,12 @@ export function Detail({
         >
           {thread.phase === "released" ? (
             <>
+              {thread.records.migrated && !thread.records.releases.length && (
+                <p className="muted-note">
+                  Observed in saved demo state. Original release time, approval,
+                  and evidence are unavailable.
+                </p>
+              )}
               <h2>
                 <Check size={18} /> Revision {thread.revision} released in demo
               </h2>
@@ -494,9 +516,24 @@ export function Detail({
                       )
                     : actor !== approver?.id
                 }
-                onClick={() => act("release")}
+                onClick={() =>
+                  act(
+                    thread.records.approvals.some(
+                      (a: { status: string; revision: number }) =>
+                        a.status === "pending" &&
+                        a.revision === thread.revision,
+                    )
+                      ? "release"
+                      : "review",
+                  )
+                }
               >
-                Approve & simulate release
+                {thread.records.approvals.some(
+                  (a: { status: string; revision: number }) =>
+                    a.status === "pending" && a.revision === thread.revision,
+                )
+                  ? "Approve & simulate release"
+                  : "Start a new review"}
               </Button>
             </>
           )}
