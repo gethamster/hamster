@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, ListTree, Send, X } from "lucide-react";
+import { ArrowLeft, Network, Send, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import "./thread-navigation.css";
@@ -82,7 +82,7 @@ export function ThreadNavigation({
         aria-controls={id}
         onClick={() => setOpen((value) => !value)}
       >
-        <ListTree aria-hidden="true" />
+        <Network aria-hidden="true" />
       </Button>
       {open && (
         <div
