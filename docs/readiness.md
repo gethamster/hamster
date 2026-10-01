@@ -5,23 +5,31 @@ for public use until every gate below is demonstrated on the pinned images.
 
 ## Current blockers
 
-- Concurrent component delivery has durable bootstrap tasks in Foundry's
-  native `foundry-components` operator project. Both planning and review stages
-  passed with real model execution; their original workflows have been extended
-  with bounded implementation and independent review. Deliver registration passed
-  native review, all 83 host test suites and final PR/main CI; PR111 is merged
-  and the 0.6.26 release workflow is running. System's catalog/client candidate
-  passed the full host repository check, changed-component coverage above 80%,
-  and the actual isolated native producer/consumer boundary. Artifact qualification
-  and installation remain open. System's native assembly attempt is held for a
-  declared write-scope violation; its reviewed host candidate is qualified. Installed Deliver still lacks the new registration capability;
-  qualified component publisher recipes are subsequent work. Browser
-  grants, new-project Signals export, and Discover/Release/Signals general
-  administration remain separate gates. The runtime permits two slots, but
-  only the refresh-capable `foundry-codex-secondary` account has verified
-  current model execution; the original access-only subscription requires
-  owner renewal. Preserve the original Signals canary
-  and Local's one-slot browser acceptance sequence. See
+- The three fresh Local browser delivery cycles remain open. Local's qualified
+  runtime has no eligible authenticated Delivery account; native provider OAuth
+  is awaiting owner completion. Discover authentication and its model credential
+  do not supply Delivery's execution credential. Do not copy Foundry or host
+  credentials, change provider/account limits, or substitute direct API
+  submission for chat. The current disposable fault suite and all 11 live
+  browser isolation checks per installation passed; those checks do not prove
+  the three application cycles.
+- Concurrent component delivery has shipped its registration boundary.
+  [Horde PR111](https://github.com/gethamster/horde/pull/111) merged; 0.6.26
+  release artifacts are qualified and installed in Foundry and Local.
+  [System PR63](https://github.com/gethamster/system/pull/63) merged at
+  `8ba701482951d0de0fc139f8ecb1486a855a6d2f`; the native CLI and packaged
+  helpers are installed. Source checks, changed-component coverage above 80%,
+  and the actual isolated native producer/consumer boundary passed. System's
+  native assembly attempt remains held for a declared write-scope violation;
+  the reviewed host implementation shipped without claiming that task complete.
+  Qualified component publisher recipes, browser grants, new-project Signals
+  export, and Discover/Release/Signals general administration remain separate
+  gates. Foundry permits two runtime slots, but only the refresh-capable
+  `foundry-codex-secondary` account has verified current model execution.
+  The expired original account's grants are withheld from the operator project
+  and original System project pending renewal; the secondary account's one-slot
+  limit is unchanged. Preserve the original Signals canary and Local's one-slot
+  browser sequence. See
   [current component delivery evidence](local-progress.md#concurrent-component-delivery).
 - Adam 0.1.4 and its Runs sidecar are deployed at `https://adam.horde.sh`.
   The certificate, Google web-client Secret, explicit invitation, model Secret,
@@ -129,11 +137,11 @@ Discovery now implements human-authorized chat submission through `submit_run`.
 It resolves the approved repository server-side, preserves Thread/Brief and
 idempotency identity, and records Delivery's authoritative Run and branch.
 Component checks and disposable fixtures cover scope denial and lost-response
-replay. A real Foundry browser chat has produced a server-side Run, but its
-browser creation receipt remains unconfirmed. Its initial planner failed on an
-access-only credential; a normal resume through the existing account pool
-completed planning, implementation, review, and the initial preview. Fresh
-model submission in each Local application conversation remains required.
+replay. A real Foundry browser chat produced a Run; browser retry subsequently
+confirmed the original creation receipt, and browser feedback produced a distinct
+reviewed revision on that same branch with a healthy automatic preview. Failed
+account attempts were retained. Fresh model submission in each Local application
+conversation remains required and is currently blocked on Local provider login.
 Keep the Signals-only action-intent credential separate from human submission.
 The cloud scoped-pair
 installer's downstream-credential extension remains a separate reviewed gate.
@@ -156,52 +164,58 @@ browser acceptance and release of the revised checkpoint. Deliver must build
 and sign checkpoints automatically. Manual build/checkpoint commands or API
 submission in place of chat do not satisfy this gate.
 
-The source implementation is merged in System PR51/52, Adam PR208, and Horde
-PR103/104/105. Adam 0.1.7 and Horde 0.6.22 are published with verified release
-artifacts and successful release checks. Foundry's upgraded endpoints and API-applied
-preview policy are healthy. Browser sign-in and server-side submission of a
-fresh Foundry Run passed; the original model stream confirms the successful
-`submit_run`. Its automatic initial canary preview is healthy; the browser
-creation receipt remains pending. Adam PR209 merged the live usability and creation
-response repairs after all nine current-head checks passed. One unchanged
-sandbox bootstrap required a bounded successful retry. Foundry runs the verified
-Discover image from that merge; all eight health endpoints passed after a
-quiescent upgrade. The 0.1.8 release passed all six jobs, and its Mac ARM archive
-checksum and executable version were verified. Authenticated live UI
-verification remains pending. The current browser tab is signed out; sign-in is
-required to reconcile its pending creation receipt and give browser feedback.
-Foundry's current form expects the installation token despite its Google
-sign-in label; authentication remains a handoff gate.
-Adam PR212's label repair merged as `c65dc4` with all nine current-head checks
-passing, including 49 native and 53 browser tests after integrating
-PR211's structural fixes. The official 0.1.10 release and Linux ARM64/AMD64
-Discover image qualification passed. The ARM64 installation candidate is
-`localhost:17350/system/discover-browser-0110@sha256:ca2c315813cd8c93fafd70b32ea2975c1c9d2e50ea01f04973827a7e41876091`.
-The repair has not been installed; authenticated browser verification remains
-pending and Runs stays 0.1.7.
+The source implementation is merged in System PR51/52, Adam PR208/209/212,
+Horde PR103/104/105/111, and System PR63. Horde 0.6.26 and Adam 0.1.10 release
+artifacts are qualified. Both Foundry and Local now run the same pinned native
+Delivery/helper overlay:
+`localhost:17350/system/deliver-registration-tools-0626@sha256:f627506bfd5d98ca5718ae6f67b6f254ea7d49b32f52c9625cd5f67f776d7765`.
+Their Discover image is
+`localhost:17350/system/discover-browser-0110@sha256:ca2c315813cd8c93fafd70b32ea2975c1c9d2e50ea01f04973827a7e41876091`;
+Runs remains the qualified 0.1.7 image at
+`sha256:190037f9d24bed2a81dd29bfdd416ee56d589054985122cb1a9fc01b66000c7f`.
+All eight health endpoints passed in each installation. Quiescent stopped-writer
+backups preserve configuration, credentials and application data. Local migrated
+from schema 9 to 11, retaining one slot; Foundry remains at schema 11 and two
+slots. Local's setup API applied explicit Hello, Calculator and Notes preview
+policies with pinned builder/runtime images and private admission.
 
-The earlier definitive isolated fault suite passed all four groups on the pinned
-0.6.22 runtime and prior Adam images, with runtime identity verification and
-92.57% fault-module line coverage. The full suite on the 0.6.25 runtime and final
-updated Discover pin remains open; that UI pin must first be published and
-verified. Local has not been upgraded, and the three fresh browser cycles
-have not passed. Foundry's original planner failed because its selected
-access-only account required owner renewal. The same existing secondary
-account now has a versioned controller-owned refresh credential; its grants,
-provider configuration, capacity, and quotas are unchanged. The latest owner
-login export matches that secondary provider identity; neither
-credential changed during the audit. Optional primary maintenance awaits
-clarification and does not block the recovered Run. The Run has no account pin;
-a normal resume through the existing pool preserved its branch and attempt history.
-Planning, implementation, and review passed. The controller automatically
-validated, published, and checkpointed commit `cf1536c` / tree `9c7bc75`.
-The resulting current preview's digest, runtime identity, and requested
-`Cache-Control: no-store` behavior were independently verified. An authorized
-conversation-snapshot read reconciled the original stored submission without
-creating another task. This does not substitute for browser receipt recovery
-or feedback. No acceptance or release has occurred. Preserve the original
-account pool and complete the same Run's browser feedback and distinct revised
-preview before upgrading Local. See [current evidence](local-progress.md#current-work).
+The human signed into the repaired Foundry UI. Browser retry recovered session
+`wrun_01M3RQW9T4CV8QJ9NWRSRAEQAC` and Run
+`f4ffa6a3-8351-467a-a170-7c7576cf12fc`, preserving its original mutation,
+Thread, Brief and branch. The conversation displays the completed model
+`submit_run`. Its initial automatically built preview for commit `cf1536c`
+and tree `9c7bc75` passed the requested health response and
+`Cache-Control: no-store` assertions. Browser feedback then produced distinct
+revision `f3ec32c205bf756a5a265e340a1f8ad7dfdcddf8`, reviewed tree
+`0c8a6c241f8d1905855d5ab1cf5d19a219047c6f`, and digest
+`sha256:3f35320f6778de25ec7a4fab8ca508a87f9889989fde6b9c97be5cd082bf8fd1`.
+The automatic publisher receipt, checkpoint and current preview agree. GET
+`/healthz` returns HTTP 200, JSON, `Cache-Control: no-store` and
+`Pragma: no-cache` with the original health fields. Review recovered on the
+existing secondary account after the expired primary grant was withheld from
+this project; failed attempts remain in history. No manual build/checkpoint,
+Foundry acceptance or Foundry release occurred.
+
+The current `browser-local-v2-0626-faults` suite passed all four disposable
+groups on the selected product pins, with runtime identity checks: interrupted
+worker/account reservation recovery; lost responses, stale heads and failed
+health; admission contention/expiry/restart/pressure and existing-digest reuse;
+and browser authorization, stale controls and uncertain-response reload. Its
+receipt owner is `system-fault-281eeec0d12e8a10c36693a2df5203e5`, with
+`succeeded` and `verified=true`. The fixture uses no model provider and
+changes no existing released app. All 11 separate live browser isolation checks
+also pass in each installation. Earlier fault-module line coverage is 92.57%;
+the fault implementation has not changed for this rerun.
+
+The three fresh Local application conversations, initial/feedback feature
+assertions, browser acceptance/release and final Signals correlation remain
+open. Local has no eligible authenticated Delivery account; native provider
+OAuth is awaiting owner completion. Existing Foundry/host credentials and
+account limits were not copied or bypassed. See
+[current evidence](local-progress.md#current-work).
+
+The following records preserve prior release and telemetry qualification.
+They do not replace the current installation and browser evidence above.
 
 Live historical worker-failure correlation is now verified; broader operational
 visibility remains a gate. Signals' trusted incident
@@ -233,8 +247,8 @@ review was clear, and release-script coverage is 92.59%. Horde 0.6.25 is publish
 from that merge with all 17 jobs in workflow `36776828634` passing. Its trusted
 key, signature, Mac ARM checksum and binary version, compiled schema range
 2–11, metadata checks without creating state, exact-tag signed update check,
-public manifest, and MCP version were verified. 0.6.25 is qualified for upgrade
-and now runs in Foundry with Signals 0.1.5 and the matching bridge.
+public manifest, and MCP version were verified. 0.6.25 qualified for upgrade
+and ran in Foundry with Signals 0.1.5 and the matching bridge before 0.6.26.
 The PR106 local suite passed 967 tests across 83 suites with zero
 failures and three existing ignores; new drain code has 82.92–95.32% line
 coverage. Admission requests are frozen before POST dispatch, and drain holds
@@ -285,11 +299,12 @@ refreshed normally.
 Horde 0.6.25 resumed with zero active work, two slots, drain disabled, and zero
 pending preview reservations. All eight health endpoints and the original
 preview passed; its JSON response and `Cache-Control: no-store` were preserved.
-Other image pins were preserved, and Local is untouched. Google Cloud CLI
-authentication is working. Automated service liveness, dead-controller detection,
-and host/control-plane recovery still need their own evidence. Browser sign-in,
-receipt recovery, feedback, acceptance, release, and all three Local browser
-cycles remain open; these changes permit no automatic acceptance or release.
+Other image pins were preserved, and Local was untouched at that checkpoint.
+Google Cloud CLI authentication worked. Automated service liveness,
+dead-controller detection and host/control-plane recovery still need their own
+evidence. Later Foundry sign-in, receipt recovery and feedback passed as recorded
+above; all three Local browser cycles remain open. These changes permit no
+automatic acceptance or release.
 
 Use the `browser-local-v2` acceptance observer to attach to an existing browser
 session/Run and verify the source tree, Release merge, immutable digest,
@@ -302,8 +317,9 @@ data volumes, and deployment targets using the pinned product images. Required
 evidence covers interrupted workers and account reservation release, repeated
 original keys after lost responses, changed-content conflicts, stale Run/main
 heads, failed health with same-artifact recovery, admission contention/expiry/
-restart/pressure/reuse, and browser authorization/uncertain reloads. Passing
-component tests alone does not close these live gates. Unavailable model
+restart/pressure/reuse, and browser authorization/uncertain reloads. The current
+pinned disposable suite above satisfies these bounded failure gates; component
+tests alone would not. Real browser cycles remain separate. Unavailable model
 capacity remains a blocker and must not be replaced by direct submission.
 
 This milestone is limited to Foundry and Local. Loopback preview links are
