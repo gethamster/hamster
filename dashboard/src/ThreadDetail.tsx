@@ -1,3 +1,4 @@
+import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
 import { usePageScrollReset } from "./components/PageShell";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
@@ -118,6 +119,18 @@ export function Detail({
   const heading = useRef<HTMLHeadingElement>(null);
   usePageScrollReset(view);
   useEffect(() => {
+    if (
+      view !== "conversation" &&
+      window.matchMedia("(max-width: 899px)").matches
+    ) {
+      requestAnimationFrame(() => {
+        document
+          .querySelector(".workspace-panes > [data-panel-id=page]")
+          ?.scrollIntoView({ block: "start" });
+      });
+    }
+  }, [view]);
+  useEffect(() => {
     if (view === "conversation" && pendingCaret.current !== null) {
       composer.current?.focus();
       composer.current?.setSelectionRange(
@@ -232,8 +245,11 @@ export function Detail({
           next === "prototype" ? openPrototype() : navigate(next as View)
         }
       />
-      {view === "conversation" && (
-        <>
+      <ReorderablePanels
+        scope={`thread-panes:${thread.id}`}
+        className="workspace-panes"
+      >
+        <Panel id="chat" label="Chat">
           <section className="conversation" aria-label="Conversation">
             <div className="messages">
               {thread.messages.map(
@@ -370,156 +386,180 @@ export function Detail({
               View history
             </Button>
           </div>
-        </>
-      )}
-      {view === "journey" && <Journey thread={thread} />}
-      {view === "artifacts" && (
-        <ThreadArtifacts
-          thread={thread}
-          update={update}
-          onError={setError}
-          renderPin={(record) => recordPin("Artifacts", record)}
-        />
-      )}
-      {view === "context" && (
-        <ContextPanel thread={thread} update={update} onError={setError} />
-      )}
-      {view === "brief" && (
-        <BuildSetup
-          thread={thread}
-          update={update}
-          onError={setError}
-          done={() => setView("conversation")}
-        />
-      )}
-      {thread.revision > 0 && (
-        <section
-          hidden={view !== "prototype"}
-          className="focused-artifact"
-          aria-label="Prototype preview"
-        >
-          <div className="section-actions">
-            <p>Version {thread.revision} · Running sample</p>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() =>
-                thread.phase === "prototype"
-                  ? act("review", "release")
-                  : navigate("release")
-              }
-            >
-              {thread.phase === "released" ? "View release" : "Review release"}
-            </Button>
-            {currentPrototype && recordPin("Prototypes", currentPrototype)}
-          </div>
-          <Preview thread={thread} />
-          <details className="technical-changes">
-            <summary>Changes & code</summary>
-            <p>
-              {thread.feedback
-                ? `Requested in version ${thread.revision}: ${thread.feedback}`
-                : "The sample provides the core interaction for this idea. Changes from discussion are recorded for delivery."}
-            </p>
-            <p className="muted-note">
-              Illustrative change summary and code. No branch has been built or
-              modified.
-            </p>
-            {jobsFor(thread).build.repository && (
-              <a
-                href={jobsFor(thread).build.repository}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Source repository
-              </a>
-            )}
-            <pre>
-              <code>{`// Illustrative component structure\nfunction Prototype() {\n  const [items, setItems] = useState([]);\n  return <Workspace items={items} onChange={setItems} />;\n}`}</code>
-            </pre>
-          </details>
-        </section>
-      )}
-      {view === "release" && (
-        <ReleaseReview
-          thread={thread}
-          update={update}
-          onError={setError}
-          openPrototype={openPrototype}
-          pinControl={
-            currentRelease
-              ? recordPin("Releases", currentRelease)
-              : currentApproval
-                ? recordPin("Approvals", currentApproval)
-                : null
+        </Panel>
+        <Panel
+          id="page"
+          label={
+            view === "brief"
+              ? "Build prototype"
+              : view === "prototype"
+                ? "Prototype"
+                : view === "release"
+                  ? "Release"
+                  : view === "artifacts"
+                    ? "Artifacts"
+                    : view === "people"
+                      ? "People"
+                      : view === "context"
+                        ? "Links"
+                        : view === "handoff"
+                          ? "Assistant context"
+                          : "History"
           }
-        />
-      )}
-      {view === "people" && (
-        <section className="people-panel" aria-label="Thread participants">
-          <ul className="people-list">
-            {thread.members.map(
-              (member: { id: string; name: string; role: string }) => (
-                <li key={member.id}>
-                  <span>{member.name}</span>
-                  <span>{member.role}</span>
-                </li>
-              ),
-            )}
-          </ul>
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              invite();
-            }}
-          >
-            <label htmlFor="member-name">Bring someone in</label>
-            <div className="invite-row">
-              <Input
-                id="member-name"
-                placeholder="Name"
-                maxLength={80}
-                value={memberName}
-                onChange={(event) => setMemberName(event.target.value)}
-                required
+          hidden={view === "conversation"}
+        >
+          {view === "journey" && <Journey thread={thread} />}
+          {view === "artifacts" && (
+            <ThreadArtifacts
+              thread={thread}
+              update={update}
+              onError={setError}
+              renderPin={(record) => recordPin("Artifacts", record)}
+            />
+          )}
+          {view === "context" && (
+            <ContextPanel thread={thread} update={update} onError={setError} />
+          )}
+          {view === "brief" && (
+            <BuildSetup
+              thread={thread}
+              update={update}
+              onError={setError}
+              done={() => setView("conversation")}
+            />
+          )}
+          {thread.revision > 0 && (
+            <section
+              hidden={view !== "prototype"}
+              className="focused-artifact"
+              aria-label="Prototype preview"
+            >
+              <div className="section-actions">
+                <p>Version {thread.revision} · Running sample</p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    thread.phase === "prototype"
+                      ? act("review", "release")
+                      : navigate("release")
+                  }
+                >
+                  {thread.phase === "released"
+                    ? "View release"
+                    : "Review release"}
+                </Button>
+                {currentPrototype && recordPin("Prototypes", currentPrototype)}
+              </div>
+              <Preview thread={thread} />
+              <details className="technical-changes">
+                <summary>Changes & code</summary>
+                <p>
+                  {thread.feedback
+                    ? `Requested in version ${thread.revision}: ${thread.feedback}`
+                    : "The sample provides the core interaction for this idea. Changes from discussion are recorded for delivery."}
+                </p>
+                <p className="muted-note">
+                  Illustrative change summary and code. No branch has been built
+                  or modified.
+                </p>
+                {jobsFor(thread).build.repository && (
+                  <a
+                    href={jobsFor(thread).build.repository}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Source repository
+                  </a>
+                )}
+                <pre>
+                  <code>{`// Illustrative component structure\nfunction Prototype() {\n  const [items, setItems] = useState([]);\n  return <Workspace items={items} onChange={setItems} />;\n}`}</code>
+                </pre>
+              </details>
+            </section>
+          )}
+          {view === "release" && (
+            <ReleaseReview
+              thread={thread}
+              update={update}
+              onError={setError}
+              openPrototype={openPrototype}
+              pinControl={
+                currentRelease
+                  ? recordPin("Releases", currentRelease)
+                  : currentApproval
+                    ? recordPin("Approvals", currentApproval)
+                    : null
+              }
+            />
+          )}
+          {view === "people" && (
+            <section className="people-panel" aria-label="Thread participants">
+              <ul className="people-list">
+                {thread.members.map(
+                  (member: { id: string; name: string; role: string }) => (
+                    <li key={member.id}>
+                      <span>{member.name}</span>
+                      <span>{member.role}</span>
+                    </li>
+                  ),
+                )}
+              </ul>
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  invite();
+                }}
+              >
+                <label htmlFor="member-name">Bring someone in</label>
+                <div className="invite-row">
+                  <Input
+                    id="member-name"
+                    placeholder="Name"
+                    maxLength={80}
+                    value={memberName}
+                    onChange={(event) => setMemberName(event.target.value)}
+                    required
+                  />
+                  <Button type="submit" disabled={!memberName.trim()}>
+                    Add person
+                  </Button>
+                </div>
+              </form>
+              <p className="muted-note">
+                People are simulated in this walkthrough. No invitation is sent.
+              </p>
+            </section>
+          )}
+          {view === "handoff" && (
+            <section className="handoff-card">
+              <p>
+                Copy the thread into your assistant, then bring its response
+                back here.
+              </p>
+              <PageTabs
+                ariaLabel="Assistant"
+                items={["ChatGPT", "Claude"].map((name) => ({
+                  value: name,
+                  label: name,
+                }))}
+                value={destination}
+                onChange={(name) => {
+                  setDestination(name);
+                  setCopied("");
+                }}
               />
-              <Button type="submit" disabled={!memberName.trim()}>
-                Add person
-              </Button>
-            </div>
-          </form>
-          <p className="muted-note">
-            People are simulated in this walkthrough. No invitation is sent.
-          </p>
-        </section>
-      )}
-      {view === "handoff" && (
-        <section className="handoff-card">
-          <p>
-            Copy the thread into your assistant, then bring its response back
-            here.
-          </p>
-          <PageTabs
-            ariaLabel="Assistant"
-            items={["ChatGPT", "Claude"].map((name) => ({
-              value: name,
-              label: name,
-            }))}
-            value={destination}
-            onChange={(name) => {
-              setDestination(name);
-              setCopied("");
-            }}
-          />
-          <textarea
-            aria-label="Assistant handoff context"
-            readOnly
-            value={context}
-          />
-          <Button onClick={copy}>Copy for {destination}</Button>
-          <p role="status">{copied}</p>
-        </section>
-      )}
+              <textarea
+                aria-label="Assistant handoff context"
+                readOnly
+                value={context}
+              />
+              <Button onClick={copy}>Copy for {destination}</Button>
+              <p role="status">{copied}</p>
+            </section>
+          )}
+        </Panel>
+      </ReorderablePanels>
       {error && (
         <p role="alert" className="form-error">
           {error}

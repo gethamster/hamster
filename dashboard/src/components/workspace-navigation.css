@@ -1,0 +1,64 @@
+.workspace-nav .nav-content {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+.workspace-nav[data-collapsed] {
+  overflow: visible;
+}
+.nav-resize-handle {
+  position: absolute;
+  inset: 0 -4px 0 auto;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 1;
+}
+.nav-resize-handle:hover,
+.nav-resize-handle:focus-visible {
+  background: #d4d4d4;
+  outline: none;
+}
+.workspace-nav[data-collapsed="true"] {
+  width: 64px;
+  padding: 26px 12px;
+}
+.has-navigation:has(.workspace-nav[data-collapsed="true"]) {
+  padding-left: 64px;
+}
+.nav-expand {
+  position: relative;
+  flex-shrink: 0;
+}
+.nav-expand .nav-open-icon {
+  display: none;
+}
+.nav-expand:hover .nav-logo-icon,
+.nav-expand:focus-visible .nav-logo-icon {
+  display: none;
+}
+.nav-expand:hover .nav-open-icon,
+.nav-expand:focus-visible .nav-open-icon {
+  display: block;
+}
+@media (max-width: 800px) {
+  .workspace-nav .nav-content {
+    display: contents;
+  }
+  .workspace-nav[data-collapsed="true"] {
+    width: 100%;
+    min-height: 56px;
+    height: 56px;
+    padding: 8px 12px;
+  }
+  .has-navigation:has(.workspace-nav[data-collapsed="true"]) {
+    padding-left: 0;
+    padding-top: 56px;
+  }
+  .has-navigation:has(.workspace-nav[data-collapsed="true"]) .page-shell {
+    --navigation-top: 56px;
+  }
+  .nav-resize-handle {
+    right: 0;
+  }
+}
