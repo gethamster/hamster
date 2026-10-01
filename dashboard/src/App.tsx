@@ -201,18 +201,6 @@ export default function App() {
             </Button>
           ))}
         </nav>
-        <p className="nav-demo">
-          <span>Local prototype</span>
-          <br />
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => downloadData(encode(items))}
-            disabled={!items.length}
-          >
-            Export workspace
-          </Button>
-        </p>
       </aside>
       {notice && (
         <div className="storage-notice" role="status">
@@ -360,7 +348,7 @@ export default function App() {
                   <div className="row-title">
                     <h2>{t.title}</h2>
                   </div>
-                  <p>{t.summary}</p>
+                  {t.summary !== t.title && <p>{t.summary}</p>}
                   <div className="row-stage">
                     <StateIcon state={t.state} />
                     {t.stage}
