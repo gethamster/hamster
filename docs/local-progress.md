@@ -10,13 +10,63 @@ The native setup migration shipped in System PR49 and PR50 and Horde 0.6.19.
 System's browser pipeline packaging and fault fixtures are merged in
 [PR51](https://github.com/gethamster/system/pull/51) and
 [PR52](https://github.com/gethamster/system/pull/52). Foundry now runs the
-reviewed native overlay with digest
-`sha256:09c5041994bd25e1dc50c47a260432296cc1e70050f3b398b2ff9eb94bfab3ed`
-and Horde 0.6.22. Local retains its previous 0.6.19 overlay,
+qualified Horde 0.6.25 native overlay with digest
+`sha256:30ad5ac05e806dd8adef51e1cc188e9a0e83b33d7ef43c4208acdc5c3eabb4e5`
+and Signals 0.1.5. Local retains its previous 0.6.19 overlay,
 `sha256:1123d2f9433f5444d1cca050eded5e0ea659bf0fffeb680eeed7298064db5ba5`,
 pending the Foundry browser canary. Foundry retains two
 worker slots and Local one. Earlier entries below preserve the acceptance and
 blocker history; they do not describe the current source or installation.
+
+### Concurrent component delivery
+
+Foundry now has a separate native operator project, `foundry-components`
+(`e547408b-0a4b-4d46-a9d6-9c62dcac6a32`), with two bounded delivery tasks:
+Deliver registration `7f846d2f-18ee-4540-82ec-8ec466af48a8` and System catalog
+`d1f5ab83-a554-4383-9b06-9341005b443d`. Their repository snapshots are Horde
+`9bfac6bed3f36313a17e4f0eff324f9933cad933` and System
+`84568665f9b78c412c485627d43bbd81707b9015`. Native Deliver administration
+operations registered the project, separate Git repositories, runtime and
+existing account grants; the authenticated setup API configured workspaces.
+These bootstrap tasks are not browser acceptance Runs, have no preview policy,
+and do not replace the original Signals canary.
+
+The versioned planning template is pinned at
+`48f47b801066df22657d603114b1b3b606f11883f8a9ecc221186eb478a69180`.
+Each task first produces a source-grounded contract and receives a separate
+review. Both planning and review stages passed with real Codex execution.
+Matching submission retries returned the original two task IDs. Both workflows
+now have revision 2 implementation and independent review stages, sharing the
+reviewed registration contract
+`b48e891c104a8cfa58164705bed077cc67659a95c96174165c82bb0aa661a59e`.
+Deliver implementation is running; System is queued for the same available
+account. Planning completion is not implementation or publication evidence.
+
+The first implementation prerequisite is a typed project-registration operation
+in Deliver's private setup API. System's catalog consumer follows that contract.
+Registration alone cannot enable component publication: the current automatic
+publisher admits only the legacy Foundry `system`/Signals mapping, and other
+components require qualified recipes and explicit policies. Discover, Release
+and Signals still lack general administration APIs; their startup configuration
+must not be described as API-owned setup. One delivery owner controls integration,
+version choice, publication and quiescent installation upgrades, with one qualified candidate
+per affected component and reuse of its exact image digest.
+
+Foundry's storage guard paused admission under disk pressure. Scoped Cargo
+cleanup in this thread's Horde build directory and pruning two exact inactive
+build-cache mounts restored healthy storage. Source, published images,
+authoritative volumes and recovery evidence were retained. Only the enrolled
+`foundry-codex-secondary` subscription, with controller-owned refresh
+credentials, has verified current model execution. The original
+`foundry-codex-subscription` account's access-only credential produced
+`credential_refresh_required`; its grant is withheld only from the new
+operator project pending owner renewal. Original Foundry system
+grants and account limits are unchanged. Both tasks retain failed/interrupted
+attempts and resume under their existing IDs. Two configured runtime slots do
+not yet prove two usable subscriptions. Native task diagnostics provide this
+new project's evidence; its Signals export and Discover browser grants remain
+separate onboarding gates. Local remains one slot, with the three final browser
+cycles and definitive fault suite still required.
 
 The initial browser delivery implementation is published. Live Foundry use
 identified usability and creation-response corrections that merged in Adam
@@ -99,6 +149,12 @@ so authenticated layout verification and browser recovery of the original
 pending creation receipt still require sign-in. Foundry's current sign-in form
 expects the installation token despite its Google sign-in label; browser
 authentication remains a handoff gate.
+Adam [PR212](https://github.com/gethamster/adam/pull/212) merged that label repair
+as `c65dc4777d56a1d0d8590e851b2063575aa48e9e`, with the same tree as its
+nine-check passing PR head.
+After integrating the structural fixes in PR211, 49 native and 53 browser tests,
+formatting, and Clippy passed. Its planned 0.1.10 release remains pending; no
+new browser UI is claimed as published or installed.
 
 The earlier 0.1.7 Foundry upgrade was drained with zero active work.
 All eight exposed loopback health endpoints passed afterward. Delivery's setup
@@ -152,12 +208,11 @@ build or checkpoint command was used. The Run remains open, its preview is
 current, and no acceptance or release has occurred. Browser feedback and a
 distinct revised preview remain required before upgrading Local.
 
-A read-only operational audit found 30 observations in Foundry Signals, all
-acceptance history, with none for this Run at the time of the audit. Runs' installed publisher
-forwards verified release observations; the running components retain their
-other diagnostics in component journals and Docker logs. Collection of worker,
-credential, build, admission, and service failures into Signals, incident
-detection, and scoped agent investigation are not established. The build and
+Before the observations upgrade, a read-only audit found 30 observations in
+Foundry Signals, all acceptance history, with none for this Run at that time.
+Runs' publisher forwards verified release observations, and the new Delivery
+exporter now correlates historical worker failures as verified below. Other
+failure classes and scoped agent investigation remain gates. The build and
 deployment runtimes are present, but automatic Foundry publication currently
 permits only the Signals component. Complete control-plane self-update and
 recovery remain separate gates.
@@ -186,14 +241,33 @@ the [release workflow](https://github.com/gethamster/horde/actions/runs/36763994
 passed all 17 jobs and published 11 assets. The release signature, trusted key,
 Mac ARM archive checksum and binary version, and public website and MCP version
 were verified. The signed manifest declares `schema_max=10`, while the binary
-uses Store schema 11, so 0.6.23 is not qualified for installation. Compatibility
-metadata and the native publication gate are being corrected for 0.6.24;
-the published 0.6.23 tag and artifacts remain immutable. The final local suite
-passed 967 tests across 83 suites, with zero failures and
-three existing ignores. The new drain code has 82.92–95.32% line coverage.
+uses Store schema 11, so 0.6.23 is not qualified for installation. Published tags
+and artifacts remain immutable. Horde
+[PR108](https://github.com/gethamster/horde/pull/108) merged as `d4b9c20`, and
+tag `v0.6.24` was published with
+[release workflow 36773001834](https://github.com/gethamster/horde/actions/runs/36773001834).
+The 0.6.24 release published 11 assets. Its trusted key, signature, Mac ARM
+archive checksum, and binary version were verified, but its signed manifest
+still declares `schema_max=10` while the tagged source uses Store schema 11.
+0.6.24 is also not qualified for installation despite all 17 release jobs
+passing. [PR109](https://github.com/gethamster/horde/pull/109) merged as
+`9bfac6bed3f36313a17e4f0eff324f9933cad933`. Local checks passed 976 Rust tests
+across 84 suites, 18 installer tests, 241
+website tests, formatting, Clippy, and check/build validation. Audit found no
+vulnerabilities, and independent security review was clear. Release-script
+coverage is 92.59%. [Horde 0.6.25](https://github.com/gethamster/horde/releases/tag/v0.6.25)
+is published from that exact merge; all 17 jobs in
+[release workflow 36776828634](https://github.com/gethamster/horde/actions/runs/36776828634)
+passed. The trusted key, signature, Mac ARM archive checksum and binary version,
+compiled schema range 2–11, metadata checks without creating state, exact-tag
+signed update check, public manifest, and public MCP version were verified.
+0.6.25 is qualified for upgrade and is now installed in Foundry. The PR106 local
+suite passed 967 tests across 83 suites, with zero failures and three existing
+ignores. The new drain code has 82.92–95.32% line coverage.
 Source fixes freeze admission requests before POST dispatch and hold drain
-until uncertain reservations are reconciled; they are not yet installed or
-verified on Foundry.
+until uncertain reservations are reconciled. Foundry's original legacy
+reservation has now been reconciled through the normal status path; the full
+disposable drain-fault suite remains separate evidence.
 
 System [PR56](https://github.com/gethamster/system/pull/56) and
 [PR57](https://github.com/gethamster/system/pull/57) merged as `c2d900e` and
@@ -201,38 +275,58 @@ System [PR56](https://github.com/gethamster/system/pull/56) and
 operation. [PR58](https://github.com/gethamster/system/pull/58) merged the final
 helpers as `f50eec3`; the native System CLI from that source is published to the
 host. System's full check passed, and independent security review was clear.
-The current publisher source
-validates automatic image inputs before a fresh pre-admission probe returns and
-before publication, and rebuilds cached artifacts that were never published.
+The current publisher source validates automatic image inputs before a fresh
+pre-admission probe returns and before publication, and rebuilds cached artifacts
+that were never published.
 Publisher line coverage is 84.77%, and recipe validation is 99.31%. The native
-ARM64 0.6.23 base, Delivery overlay, and bridge were built but not installed.
+ARM64 0.6.25 Delivery overlay and bridge are published and installed in Foundry.
 The overlay digest is
-`sha256:ce5126118bd3aa562bc61558cf6073bccf81d32cc749c46b428da0b64f284221`,
+`sha256:30ad5ac05e806dd8adef51e1cc188e9a0e83b33d7ef43c4208acdc5c3eabb4e5`,
 and the bridge digest is
-`sha256:8114d055a635d92bd84537a240bd34dcc0d123c3cddd76d96c312d1ac9d45c60`.
-An isolated fixture using the published overlay and Signals image passed lost
-successful acknowledgment replay (202 to 200), exporter and Signals restarts,
+`sha256:27a93c9ce3e67cd0b9bd82b4bcf9dbc97f5bc659e64777d62936d98058d1d03c`.
+The actual published overlay and Signals image passed all 11 isolated transport
+checks, including exact source and native schema compatibility, lost successful
+acknowledgment replay (202 to 200), exporter and Signals restarts,
 409 holds until explicit API retry, one finding per synthetic identity, exact
 source association, and exporter-only token isolation. Its outbox was explicitly
 SQL-seeded; no daemon or model worker ran, and it does not establish live
-controller failure capture. All six owned containers, five volumes, the network,
-and fixture token files were removed.
+controller failure capture. All owned containers, volumes, networks, and fixture
+token files were removed.
 
-Foundry was drained and its writers stopped for a consistent private schema-10
-backup. Integrity passed with zero running or uncertain attempts, allocations,
+Before the 0.6.25 installation, Foundry was drained and its writers stopped for
+a fresh consistent private schema-10 backup. Integrity passed with zero running
+or uncertain attempts, allocations,
 active publications, and pointer reservations; one legacy admission intent was
-retained. Signals WAL and SHM files were preserved. After the compatibility
-defect blocked installation, the same old containers and immutable environment
-were restarted. Horde 0.6.22 resumed with zero active work, two slots, and drain
-disabled; all eight health endpoints and the existing preview returned healthy
-responses. No schema migration, new pins, or telemetry API enablement occurred.
-The desired producer grant and detection rules remain prepared with the
-observation pipeline disabled. Local is untouched. A qualified release, live
-incident correlation, and safe migration remain rollout gates. Google Cloud CLI
+retained. Signals WAL and SHM files were preserved, and the before-migration and
+post-migration backups remain private. The installed runtime migrated to schema
+11 with passing integrity and zero running or uncertain attempts, unresolved
+account allocations, active publications, or pending preview reservations.
+The original legacy reservation's exact identity and released state were first
+verified by a read-only GET, which changed no Horde database state; normal
+controller reconciliation then recorded it as released.
+
+Runtime inspection matched the qualified Delivery, Signals, and bridge images.
+Only the exporter has the read-only telemetry mount; it has no exposed ports or
+Docker socket, and the controller and setup service have no telemetry mount.
+The explicit setup API enabled project-scoped capture from cursor zero. Ten
+real historical failure events were delivered with zero pending or held items.
+The original Run's event 340 has one delivered outbox entry and one finding with
+its exact Run, Thread, Brief, and project association. Its normalized reason is
+`attempt_failed`; the observation does not identify the historical authentication
+root cause, and credential diagnostics remain separate evidence. A controlled
+exporter/Signals restart preserved the same
+finding and observation IDs, and repeating setup produced no extra effect.
+Account identities, grants, reservations, usage, and reset values were
+preserved; only the normal provider observation timestamp refreshed.
+
+Horde 0.6.25 resumed with zero active work, two slots, drain disabled, and zero
+pending preview reservations. All eight health endpoints passed, and the
+original preview retained its JSON response and `Cache-Control: no-store`.
+All other image pins were preserved; Local is untouched. Google Cloud CLI
 authentication is working. Automated service probes, dead-controller detection,
 capacity queue visibility, and safe control-plane recovery remain open.
-Browser sign-in, receipt recovery, feedback, acceptance, release, and the three Local browser
-cycles remain required.
+Browser sign-in, receipt recovery, feedback, acceptance, release, and the three
+Local browser cycles remain required.
 
 The disposable rehearsal passed all four fault groups: interrupted workers and
 account release; Release replay, stale heads and health recovery; admission
@@ -247,8 +341,8 @@ coverage is 93.70% across the fault modules and 93.58% in the changed browser
 fixture file. System's final check passed 365 Rust tests and all required SDK,
 template, and infrastructure checks; independent fixture review was clear.
 
-The definitive `browser-local-v2-faults-001` suite then passed on the final
-0.6.22 overlay above and the published Adam source pins. Its fresh receipt
+The definitive `browser-local-v2-faults-001` suite then passed on the earlier
+0.6.22 overlay and published Adam source pins. Its fresh receipt
 `system-fault-1c5af6a5b094be980747d91eb70a1a0c` records `succeeded` and
 `verified=true` for all four fault groups. Nine owned container identities
 matched the exact pinned images. Account reservations returned to zero, and
@@ -257,8 +351,10 @@ is 92.57% across the fault modules and 92.66% in the changed browser fixture
 file; 257 library and six fault integration tests also passed. The native
 artifacts bind Horde merge `e59712c9c0bcfe9e0599588d3e6ae5658843cdad` and System
 merge `b248a0313ee8c31e383d525e6986cddef82d4df0` to the reviewed source trees.
-This closes the isolated fault gate, but does not establish a real browser
-delivery cycle or any of the three fresh application cycles. Browser session
+This verified the isolated fault gate for those earlier pins. The full suite on
+Horde 0.6.25 and the final updated Discover pin remains open; that UI pin must
+first be published and verified. The earlier suite does not establish a real
+browser delivery cycle or any of the three fresh application cycles. Browser session
 recovery and completion of the resumed Foundry Run remain required before
 upgrading Local, which retains its previous images.
 
