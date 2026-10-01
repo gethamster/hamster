@@ -1,3 +1,5 @@
+import { PinButton, type PinTarget } from "./PinButton";
+import { pinKey } from "./pins.mjs";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -31,14 +33,29 @@ export function RecordsView({
   items,
   openThread,
   update,
+  initialTarget,
+  pins,
+  togglePin,
+  backToSystem,
+  onSelect,
 }: {
   section: Exclude<Section, "Threads">;
   items: Thread[];
   openThread: (id: string) => void;
   update: (t: Thread) => void;
+  initialTarget: PinTarget | null;
+  pins: PinTarget[];
+  togglePin: (target: PinTarget) => void;
+  backToSystem: () => void;
+  onSelect: (target: PinTarget | null) => void;
 }) {
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(
+    initialTarget?.id || null,
+  );
+  const [selectedThread, setSelectedThread] = useState<string | null>(
+    initialTarget?.threadId || null,
+  );
   const [actor, setActor] = useState("owner");
   const [previewOpen, setPreviewOpen] = useState(false);
   const [error, setError] = useState("");
@@ -58,7 +75,17 @@ export function RecordsView({
     ])
     .slice()
     .sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
-  const item = rows.find((r) => r.id === selected);
+  const item = rows.find(
+    (r) => r.id === selected && r.threadId === selectedThread,
+  );
+  const target: PinTarget | null = item
+    ? {
+        section,
+        threadId: item.threadId,
+        id: item.id,
+        title: `${item.title}${item.revision ? ` · v${item.revision}` : ""} · ${section === "Artifacts" ? "Artifact" : section.slice(0, -1)}`,
+      }
+    : null;
   const thread = item && items.find((t) => t.id === item.threadId);
   const visible = rows.filter((r) =>
     [
@@ -140,6 +167,8 @@ export function RecordsView({
           className="back-link"
           onClick={() => {
             setSelected(null);
+            setSelectedThread(null);
+            onSelect(null);
             setError("");
           }}
         >
@@ -149,6 +178,12 @@ export function RecordsView({
           <div>
             <h1>{item.title}</h1>
           </div>
+          {target && (
+            <PinButton
+              pinned={pins.some((p) => pinKey(p) === pinKey(target))}
+              onClick={() => togglePin(target)}
+            />
+          )}
           <span className="record-version">
             {item.revision ? `v${item.revision}` : item.producer}
           </span>
@@ -269,6 +304,14 @@ export function RecordsView({
     );
   return (
     <section className="records-page">
+      <Button
+        variant="ghost"
+        size="sm"
+        className="back-link"
+        onClick={backToSystem}
+      >
+        System
+      </Button>
       <div className="list-heading">
         <h1>{section}</h1>
         <span>{rows.length}</span>
@@ -285,10 +328,17 @@ export function RecordsView({
           const t = items.find((t) => t.id === r.threadId)!;
           return (
             <button
-              key={r.id}
+              key={`${r.threadId}:${r.id}`}
               className="resource-row"
               onClick={() => {
                 setSelected(r.id);
+                setSelectedThread(r.threadId);
+                onSelect({
+                  section,
+                  threadId: r.threadId,
+                  id: r.id,
+                  title: r.title,
+                });
                 setActor("owner");
               }}
             >
