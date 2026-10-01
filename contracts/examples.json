@@ -231,5 +231,194 @@
     "tenant_id": "tenant-1",
     "project_id": "project-1",
     "enabled": true
+  },
+  "component-catalog": {
+    "schema_version": 1,
+    "entries": [
+      {
+        "scope": "local",
+        "slug": "hello",
+        "id": "4799c098-902d-5c45-b4b2-c92b1e283c8d",
+        "name": "Hello",
+        "component": null,
+        "owning_repository": {
+          "owner": "gethamster",
+          "name": "system"
+        },
+        "source_subdirectory": "examples/local-projects/hello",
+        "repository_slug": "hello",
+        "walgit": {
+          "namespace": "local",
+          "name": "hello"
+        },
+        "role": "legacy",
+        "task_mode": "browser-run",
+        "operator_eligible": true,
+        "automatic_eligible": false
+      },
+      {
+        "scope": "local",
+        "slug": "calculator",
+        "id": "cab20146-a0c4-5e58-9287-f89a94366a5a",
+        "name": "Calculator",
+        "component": null,
+        "owning_repository": {
+          "owner": "gethamster",
+          "name": "system"
+        },
+        "source_subdirectory": "examples/local-projects/calculator",
+        "repository_slug": "calculator",
+        "walgit": {
+          "namespace": "local",
+          "name": "calculator"
+        },
+        "role": "legacy",
+        "task_mode": "browser-run",
+        "operator_eligible": true,
+        "automatic_eligible": false
+      },
+      {
+        "scope": "local",
+        "slug": "notes",
+        "id": "89f7f1f2-e3d8-5800-a328-92ec7cf68673",
+        "name": "Notes",
+        "component": null,
+        "owning_repository": {
+          "owner": "gethamster",
+          "name": "system"
+        },
+        "source_subdirectory": "examples/local-projects/notes",
+        "repository_slug": "notes",
+        "walgit": {
+          "namespace": "local",
+          "name": "notes"
+        },
+        "role": "legacy",
+        "task_mode": "browser-run",
+        "operator_eligible": true,
+        "automatic_eligible": false
+      },
+      {
+        "scope": "foundry",
+        "slug": "system",
+        "id": "cf138992-6bec-59f7-bbe8-8218a9ed3312",
+        "name": "System",
+        "component": "signals",
+        "owning_repository": {
+          "owner": "gethamster",
+          "name": "signals"
+        },
+        "source_subdirectory": "",
+        "repository_slug": "system",
+        "walgit": {
+          "namespace": "foundry",
+          "name": "system"
+        },
+        "role": "legacy",
+        "task_mode": "browser-run",
+        "operator_eligible": true,
+        "automatic_eligible": false
+      },
+      {
+        "scope": "foundry",
+        "slug": "discover",
+        "id": "79d83c80-4c88-56b3-a722-4d8246d18b8c",
+        "name": "Discover",
+        "component": "discover",
+        "owning_repository": {
+          "owner": "gethamster",
+          "name": "adam"
+        },
+        "source_subdirectory": "",
+        "repository_slug": "discover",
+        "walgit": {
+          "namespace": "foundry",
+          "name": "discover"
+        },
+        "role": "owning",
+        "task_mode": "bootstrap-planning",
+        "operator_eligible": true,
+        "automatic_eligible": false
+      },
+      {
+        "scope": "foundry",
+        "slug": "deliver",
+        "id": "f96eaa6a-2463-5e9a-afcc-4cf8359acdc7",
+        "name": "Deliver",
+        "component": "deliver",
+        "owning_repository": {
+          "owner": "gethamster",
+          "name": "horde"
+        },
+        "source_subdirectory": "",
+        "repository_slug": "deliver",
+        "walgit": {
+          "namespace": "foundry",
+          "name": "deliver"
+        },
+        "role": "owning",
+        "task_mode": "bootstrap-planning",
+        "operator_eligible": true,
+        "automatic_eligible": false
+      },
+      {
+        "scope": "foundry",
+        "slug": "signals",
+        "id": "20179fad-0c47-5503-8d90-3abfb44d5245",
+        "name": "Signals",
+        "component": "signals",
+        "owning_repository": {
+          "owner": "gethamster",
+          "name": "signals"
+        },
+        "source_subdirectory": "",
+        "repository_slug": "signals",
+        "walgit": {
+          "namespace": "foundry",
+          "name": "signals"
+        },
+        "role": "owning",
+        "task_mode": "bootstrap-planning",
+        "operator_eligible": true,
+        "automatic_eligible": false
+      },
+      {
+        "scope": "foundry",
+        "slug": "system-source",
+        "id": "8cd23796-0c58-5562-951b-0947c5096559",
+        "name": "System source",
+        "component": "system",
+        "owning_repository": {
+          "owner": "gethamster",
+          "name": "system"
+        },
+        "source_subdirectory": "",
+        "repository_slug": "system-source",
+        "walgit": {
+          "namespace": "foundry",
+          "name": "system-source"
+        },
+        "role": "owning",
+        "task_mode": "bootstrap-planning",
+        "operator_eligible": true,
+        "automatic_eligible": false
+      }
+    ]
+  },
+  "project-registration": {
+    "schema_version": 1,
+    "scope": "foundry",
+    "projects": [
+      {
+        "id": "79d83c80-4c88-56b3-a722-4d8246d18b8c",
+        "slug": "discover",
+        "name": "Discover",
+        "tenant_id": "foundry",
+        "concurrency": 1,
+        "isolation": "native",
+        "repository_slug": "discover",
+        "runtime": "local"
+      }
+    ]
   }
 }
