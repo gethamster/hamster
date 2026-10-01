@@ -9,6 +9,7 @@ import { SearchInput } from "./components/SearchInput";
 import { Preview } from "./Preview";
 import { createThread, transition } from "./workflow.mjs";
 import { jobsFor, approveArtifact } from "./jobs.mjs";
+import { currentUserId, canCurrentUserApproveRelease } from "./approval-identity.mjs";
 type Thread = ReturnType<typeof createThread>;
 export type Section =
   "Threads" | "Prototypes" | "Approvals" | "Releases" | "Artifacts";
@@ -57,7 +58,6 @@ export function RecordsView({
   const [selectedThread, setSelectedThread] = useState<string | null>(
     initialTarget?.threadId || null,
   );
-  const [actor, setActor] = useState("owner");
   const [previewOpen, setPreviewOpen] = useState(false);
   usePageScrollReset(previewOpen);
   const [error, setError] = useState("");
@@ -105,7 +105,7 @@ export function RecordsView({
     if (!thread || !item) return;
     if (item.customArtifact) {
       try {
-        update(approveArtifact(thread, item.id, actor));
+        update(approveArtifact(thread, item.id, currentUserId));
         setError("");
       } catch (e) {
         setError((e as Error).message);
@@ -123,7 +123,7 @@ export function RecordsView({
       return;
     }
     try {
-      update(transition(thread, "release", actor));
+      update(transition(thread, "release", currentUserId));
       setError("");
     } catch (e) {
       setError((e as Error).message);
@@ -227,7 +227,7 @@ export function RecordsView({
             )}
             <h2>
               {item.status === "pending"
-                ? "Ready for your review"
+                ? "Awaiting approval"
                 : item.status === "approved"
                   ? item.customArtifact
                     ? "Artifact approved"
@@ -255,27 +255,17 @@ export function RecordsView({
                 (thread.revision === item.revision &&
                   thread.phase === "review")) && (
                 <>
-                  <label className="participant">
-                    Review as
-                    <select
-                      aria-label="Review as"
-                      value={actor}
-                      onChange={(e) => setActor(e.target.value)}
-                    >
-                      {thread.members.map(
-                        (m: { id: string; name: string; role: string }) => (
-                          <option value={m.id} key={m.id}>
-                            {m.name} · {m.role}
-                          </option>
-                        ),
-                      )}
-                    </select>
-                  </label>
-                  <Button onClick={approve}>
-                    {item.customArtifact
-                      ? "Approve artifact"
-                      : "Approve release"}
-                  </Button>
+                  {(item.customArtifact ? item.approverId === currentUserId : canCurrentUserApproveRelease(thread)) ? (
+                    <Button onClick={approve}>
+                      {item.customArtifact ? "Approve artifact" : "Approve release"}
+                    </Button>
+                  ) : (
+                    <p>Waiting for {thread.members.filter((member: { id: string; name: string; role: string }) =>
+                      item.customArtifact ? member.id === item.approverId
+                        : jobsFor(thread).secondApprover ? member.id === jobsFor(thread).secondApprover
+                        : member.role === "reviewer"
+                    ).map((member: { name: string }) => member.name).join(" or ")}</p>
+                  )}
                 </>
               )}
           </div>
@@ -335,7 +325,6 @@ export function RecordsView({
                   id: r.id,
                   title: r.title,
                 });
-                setActor("owner");
               }}
             >
               <span className="resource-main">

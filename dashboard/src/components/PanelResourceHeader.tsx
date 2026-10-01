@@ -10,16 +10,19 @@ export function PanelResourceHeader({
   value,
   onChange,
   actions,
+  leading,
 }: {
   label: string;
   items: { id: string; title: string }[];
   value: string;
   onChange: (id: string) => void;
   actions?: ReactNode;
+  leading?: ReactNode;
 }) {
   const selected = items.find((item) => item.id === value);
   return (
     <header className="panel-resource-header">
+      {leading}
       <Menu.Root>
         <Menu.Trigger
           render={<Button variant="ghost" className="panel-resource-title" />}

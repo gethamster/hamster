@@ -1,8 +1,10 @@
+import { FileList } from "./components/FileList";
+import { currentUserId } from "./approval-identity.mjs";
 import { PanelResourceHeader } from "./components/PanelResourceHeader";
 import { PanelAddAction } from "./components/PanelAddAction";
 import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { FileText, Link2, ArrowUpRight, Check } from "lucide-react";
+import { FileText, Files, Link2, ArrowUpRight, Check } from "lucide-react";
 import "./WorkPanels.css";
 import { Input } from "@/components/ui/input";
 import {
@@ -233,7 +235,11 @@ export function ThreadArtifacts({
   renderPin,
   selectedRecordId,
   onOpenRecord,
+  onBrowse,
+  browsing = false,
 }: Props & {
+  browsing?: boolean;
+  onBrowse?: () => void;
   selectedRecordId?: string;
   onOpenRecord?: (id: string, updated?: Thread) => void;
   renderPin: (record: { id: string; title: string }) => ReactNode;
@@ -242,7 +248,7 @@ export function ThreadArtifacts({
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [approver, setApprover] = useState("owner");
-  const [actor, setActor] = useState("owner");
+  const actor = currentUserId;
   const [selectedId, setSelectedId] = useState("");
   const jobs = jobsFor(thread);
   const documents: DocumentRecord[] = [
@@ -250,9 +256,10 @@ export function ThreadArtifacts({
     ...thread.records.artifacts,
   ];
   const selected =
+    !browsing &&
     documents.find(
       (document) => document.id === (selectedRecordId || selectedId),
-    ) || documents[0];
+    );
   const nameFor = (id?: string) =>
     thread.members.find((member: { id: string }) => member.id === id)?.name;
   return (
@@ -260,6 +267,20 @@ export function ThreadArtifacts({
       {selected ? (
         <PanelResourceHeader
           label="Choose artifact"
+          leading={
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="All artifacts"
+              title="All artifacts"
+              onClick={() => {
+                setSelectedId("");
+                onBrowse?.();
+              }}
+            >
+              <Files size={17} />
+            </Button>
+          }
           items={documents}
           value={selected.id}
           onChange={(id) => {
@@ -353,9 +374,6 @@ export function ThreadArtifacts({
             </div>
             {selected.status && (
               <footer className="wp-document-review">
-                {selected.approverId && (
-                  <span>Approver: {nameFor(selected.approverId)}</span>
-                )}
                 {selected.status === "approved" ? (
                   <span className="wp-inline">
                     <Check size={15} /> Approved by{" "}
@@ -363,35 +381,23 @@ export function ThreadArtifacts({
                   </span>
                 ) : (
                   <>
-                    <label>
-                      Review as
-                      <select
-                        value={actor}
-                        onChange={(e) => setActor(e.target.value)}
+                    {actor !== selected.approverId ? (
+                      <span>Waiting for {nameFor(selected.approverId)}</span>
+                    ) : (
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          try {
+                            update(approveArtifact(thread, selected.id, actor));
+                            onError("");
+                          } catch (error) {
+                            onError((error as Error).message);
+                          }
+                        }}
                       >
-                        {thread.members.map(
-                          (member: { id: string; name: string }) => (
-                            <option key={member.id} value={member.id}>
-                              {member.name}
-                            </option>
-                          ),
-                        )}
-                      </select>
-                    </label>
-                    <Button
-                      size="sm"
-                      disabled={actor !== selected.approverId}
-                      onClick={() => {
-                        try {
-                          update(approveArtifact(thread, selected.id, actor));
-                          onError("");
-                        } catch (error) {
-                          onError((error as Error).message);
-                        }
-                      }}
-                    >
-                      Approve artifact
-                    </Button>
+                        Approve artifact
+                      </Button>
+                    )}
                   </>
                 )}
               </footer>
@@ -399,9 +405,13 @@ export function ThreadArtifacts({
           </article>
         </div>
       ) : (
-        <p className="wp-empty">
-          Documents created during this thread will appear here.
-        </p>
+        <FileList
+          files={documents}
+          onOpen={(id) => {
+            setSelectedId(id);
+            onOpenRecord?.(id);
+          }}
+        />
       )}
     </section>
   );
@@ -416,7 +426,7 @@ export function ReleaseReview({
   openPrototype: () => void;
   pinControl: ReactNode;
 }) {
-  const [actor, setActor] = useState("owner");
+  const actor = currentUserId;
   const jobs = jobsFor(thread);
   const approval = thread.records.approvals.find(
     (item: { status: string; revision: number }) =>
@@ -541,16 +551,6 @@ export function ReleaseReview({
       </section>
       {!released && (
         <div className="wp-release-action">
-          <label>
-            Review as
-            <select value={actor} onChange={(e) => setActor(e.target.value)}>
-              {thread.members.map((member: { id: string; name: string }) => (
-                <option key={member.id} value={member.id}>
-                  {member.name}
-                </option>
-              ))}
-            </select>
-          </label>
           <Button
             disabled={pending && !allowed}
             onClick={() => apply(pending ? "release" : "review")}
