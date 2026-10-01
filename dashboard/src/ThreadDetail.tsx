@@ -1,3 +1,7 @@
+import { ChatComposer } from "./components/ChatComposer";
+import { MessageBubble } from "./components/MessageBubble";
+import { PageHeader } from "./components/PageHeader";
+import { PageTabs } from "./components/PageTabs";
 import { PinButton, type PinTarget } from "./PinButton";
 import { pinKey } from "./pins.mjs";
 import { Journey } from "./RecordsView";
@@ -191,13 +195,11 @@ export function Detail({
       : view;
   return (
     <article className="thread-detail flow-detail">
-      <div className="focus-heading">
-        <div className="title-row">
-          <h1 ref={heading} tabIndex={-1}>
-            {thread.title}
-          </h1>
-          <PinButton pinned={pinned} onClick={togglePin} />
-        </div>
+      <PageHeader
+        title={thread.title}
+        titleRef={heading}
+        actions={<PinButton pinned={pinned} onClick={togglePin} />}
+      >
         <div className="thread-tools">
           <Button variant="ghost" size="sm" onClick={() => navigate("people")}>
             {thread.members.length === 1
@@ -214,92 +216,69 @@ export function Detail({
             Use in ChatGPT or Claude
           </Button>
         </div>
-      </div>
-      <nav className="thread-tabs" aria-label="Thread sections">
-        <button
-          aria-current={primaryView === "conversation" ? "page" : undefined}
-          onClick={() => navigate("conversation")}
-        >
-          Discussion
-        </button>
-        <button
-          aria-current={primaryView === "artifacts" ? "page" : undefined}
-          onClick={() => navigate("artifacts")}
-        >
-          Artifacts
-        </button>
-        <button
-          aria-current={primaryView === "prototype" ? "page" : undefined}
-          onClick={openPrototype}
-        >
-          Prototype
-        </button>
-        <button
-          aria-current={primaryView === "release" ? "page" : undefined}
-          onClick={() => navigate("release")}
-          disabled={!thread.revision}
-        >
-          Release
-        </button>
-      </nav>
+      </PageHeader>
+      <PageTabs
+        ariaLabel="Thread sections"
+        value={primaryView}
+        items={[
+          { value: "conversation", label: "Discussion" },
+          { value: "artifacts", label: "Artifacts" },
+          { value: "prototype", label: "Prototype" },
+          { value: "release", label: "Release", disabled: !thread.revision },
+        ]}
+        onChange={(next) =>
+          next === "prototype" ? openPrototype() : navigate(next as View)
+        }
+      />
       {view === "conversation" && (
         <>
           <section className="conversation" aria-label="Conversation">
             <div className="messages">
               {thread.messages.map(
                 (m: { author: string; text: string }, index: number) => (
-                  <div
-                    className={`message ${m.author === "You" ? "from-you" : ""}`}
+                  <MessageBubble
+                    author={m.author}
+                    outgoing={m.author === "You"}
                     key={index}
                   >
-                    <div className="message-author">
-                      {m.author}
-                    </div>
-                    <p>
-                      {mentionSegments(m.text, thread.members).map(
-                        (
-                          part: { text: string; mention: boolean },
-                          partIndex: number,
-                        ) =>
-                          part.mention ? (
-                            <span className="member-mention" key={partIndex}>
-                              {part.text}
-                            </span>
-                          ) : (
-                            part.text
-                          ),
-                      )}
-                    </p>
-                  </div>
+                    {mentionSegments(m.text, thread.members).map(
+                      (
+                        part: { text: string; mention: boolean },
+                        partIndex: number,
+                      ) =>
+                        part.mention ? (
+                          <span className="member-mention" key={partIndex}>
+                            {part.text}
+                          </span>
+                        ) : (
+                          part.text
+                        ),
+                    )}
+                  </MessageBubble>
                 ),
               )}
             </div>
             {canMessage && (
-              <form
-                className="composer"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  act("message");
-                }}
-              >
-                <textarea
-                  ref={composer}
-                  role="combobox"
-                  aria-expanded={mentionOpen}
-                  aria-autocomplete="list"
-                  aria-controls={mentionOpen ? "mention-options" : undefined}
-                  aria-activedescendant={
-                    mentionOpen ? `mention-option-${activeMention}` : undefined
-                  }
-                  aria-label="Message the thread"
-                  placeholder={
+              <ChatComposer
+                value={draft}
+                label="Message the thread"
+                textareaRef={composer}
+                onSubmit={() => act("message")}
+                hint="Type @ to mention someone"
+                textareaProps={{
+                  role: "combobox",
+                  "aria-expanded": mentionOpen,
+                  "aria-autocomplete": "list",
+                  "aria-controls": mentionOpen ? "mention-options" : undefined,
+                  "aria-activedescendant": mentionOpen
+                    ? `mention-option-${activeMention}`
+                    : undefined,
+                  placeholder:
                     thread.phase === "discovery"
                       ? "What should we build?"
-                      : "What would you change?"
-                  }
-                  maxLength={4000}
-                  value={draft}
-                  onChange={(event) => {
+                      : "What would you change?",
+                  maxLength: 4000,
+                  onChange: (event) => {
                     setDraft(event.target.value);
                     setCursor(event.target.selectionStart);
                     setMentionIndex(0);
@@ -310,11 +289,10 @@ export function Detail({
                     setMentionDismissed(
                       mentionDismissed && query?.start === nextQuery?.start,
                     );
-                  }}
-                  onSelect={(event) =>
-                    setCursor(event.currentTarget.selectionStart)
-                  }
-                  onKeyDown={(event) => {
+                  },
+                  onSelect: (event) =>
+                    setCursor(event.currentTarget.selectionStart),
+                  onKeyDown: (event) => {
                     if (!mentionOpen) return;
                     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                       event.preventDefault();
@@ -333,59 +311,50 @@ export function Detail({
                       event.preventDefault();
                       setMentionDismissed(true);
                     }
-                  }}
-                />
-                {mentionOpen && (
-                  <div
-                    className="mention-picker"
-                    id="mention-options"
-                    role="listbox"
-                    aria-label="Mention a person"
-                  >
-                    {matches.map(
-                      (
-                        member: { id: string; name: string; role: string },
-                        index: number,
-                      ) => (
-                        <button
-                          type="button"
-                          role="option"
-                          aria-selected={activeMention === index}
-                          id={`mention-option-${index}`}
-                          key={member.id}
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => chooseMention(index)}
-                        >
-                          <span>{member.name}</span>
-                          <small>{member.role}</small>
-                        </button>
-                      ),
-                    )}
-                    {!matches.length && <p>No matching people</p>}
-                    <button
-                      type="button"
-                      role="option"
-                      aria-selected={activeMention === matches.length}
-                      id={`mention-option-${matches.length}`}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => chooseMention(matches.length)}
+                  },
+                }}
+                suggestions={
+                  mentionOpen && (
+                    <div
+                      className="mention-picker"
+                      id="mention-options"
+                      role="listbox"
+                      aria-label="Mention a person"
                     >
-                      Add someone…
-                    </button>
-                  </div>
-                )}
-                <div>
-                  <span>Type @ to mention someone</span>
-                  <Button
-                    size="sm"
-                    type="submit"
-                    aria-label="Send message"
-                    disabled={!draft.trim()}
-                  >
-                    Send
-                  </Button>
-                </div>
-              </form>
+                      {matches.map(
+                        (
+                          member: { id: string; name: string; role: string },
+                          index: number,
+                        ) => (
+                          <button
+                            type="button"
+                            role="option"
+                            aria-selected={activeMention === index}
+                            id={`mention-option-${index}`}
+                            key={member.id}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => chooseMention(index)}
+                          >
+                            <span>{member.name}</span>
+                            <small>{member.role}</small>
+                          </button>
+                        ),
+                      )}
+                      {!matches.length && <p>No matching people</p>}
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={activeMention === matches.length}
+                        id={`mention-option-${matches.length}`}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => chooseMention(matches.length)}
+                      >
+                        Add someone…
+                      </button>
+                    </div>
+                  )
+                }
+              />
             )}
           </section>
 
@@ -528,21 +497,18 @@ export function Detail({
             Copy the thread into your assistant, then bring its response back
             here.
           </p>
-          <div className="assistant-options">
-            {["ChatGPT", "Claude"].map((name) => (
-              <Button
-                key={name}
-                variant={name === destination ? "secondary" : "outline"}
-                aria-pressed={name === destination}
-                onClick={() => {
-                  setDestination(name);
-                  setCopied("");
-                }}
-              >
-                {name}
-              </Button>
-            ))}
-          </div>
+          <PageTabs
+            ariaLabel="Assistant"
+            items={["ChatGPT", "Claude"].map((name) => ({
+              value: name,
+              label: name,
+            }))}
+            value={destination}
+            onChange={(name) => {
+              setDestination(name);
+              setCopied("");
+            }}
+          />
           <textarea
             aria-label="Assistant handoff context"
             readOnly
