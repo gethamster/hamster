@@ -9,6 +9,7 @@ import {
   conversationForRecord,
   encodeConversations,
 } from "./conversations.mjs";
+import { threadListPresentation } from "./thread-list-presentation.mjs";
 import { ListRow } from "./components/ListRow";
 import { ListPanel } from "./components/ListPanel";
 import { NewThreadPage } from "./NewThreadPage";
@@ -27,7 +28,7 @@ import "./records.css";
 import { SystemConversation } from "./SystemConversation";
 import { Detail } from "./ThreadDetail";
 import { useEffect, useState } from "react";
-import { FileText, MessageCircle, AppWindow, Rocket } from "lucide-react";
+import { FileText, MessageCircle, AppWindow, Rocket, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { WorkspaceNavigation } from "./components/WorkspaceNavigation";
 import { PageShell } from "./components/PageShell";
@@ -249,8 +250,22 @@ export default function App() {
   const thread = items.find(
     (item) => item.id === (conversation?.ownerId || selected),
   );
-  const listItems = conversationRows(conversations, items);
+  const listItems = conversationRows(conversations, items).map((row: Thread & { ownerId: string; parentId: string | null; object?: { kind: string } }) => ({
+    ...row,
+    ...threadListPresentation(
+      row,
+      conversations.find((node) => node.id === row.id)!,
+      items.find((item) => item.id === row.ownerId)!,
+    ),
+  }));
   const visible = filterThreads(listItems, filter, query);
+  function startThread() {
+    history.replaceState(null, "", window.location.pathname);
+    setSection("Threads");
+    setCreating(true);
+    setSelected(null);
+    setRecordTarget(null);
+  }
   function downloadData(raw: string) {
     const url = URL.createObjectURL(
       new Blob([raw], { type: "application/json" }),
@@ -316,13 +331,7 @@ export default function App() {
             active: !creating && section === "Threads" && selected === target.id,
           };
         })}
-        onNewThread={() => {
-          history.replaceState(null, "", window.location.pathname);
-          setSection("Threads");
-          setCreating(true);
-          setSelected(null);
-          setRecordTarget(null);
-        }}
+        onNewThread={startThread}
         onSystem={() => {
           window.location.hash = "system";
           setSection("System");
@@ -419,6 +428,7 @@ export default function App() {
           <ListPanel
             className="thread-inbox"
             title="Threads"
+            actions={<Button variant="ghost" size="icon" aria-label="New thread" onClick={startThread}><Plus size={18} /></Button>}
             search={
               <SearchInput
                 label="Search threads"
@@ -440,7 +450,7 @@ export default function App() {
             }
           >
             <div className="thread-list">
-              {visible.map((t: Thread & { parentId: string | null; object?: { kind: string } }) => {
+              {visible.map((t: Thread & { parentId: string | null; object?: { kind: string }; description: string; status: string }) => {
                 const kind = t.object?.kind;
                 const Icon = kind === "artifact" ? FileText : kind === "prototype" ? AppWindow : kind === "release" ? Rocket : MessageCircle;
                 return (
@@ -448,8 +458,8 @@ export default function App() {
                     key={t.id}
                     icon={<Icon size={20} aria-hidden="true" />}
                     title={t.title}
-                    subtitle={t.parentId ? t.summary : undefined}
-                    trailing={t.parentId && t.stage !== "New message" ? undefined : t.stage}
+                    subtitle={t.description}
+                    trailing={t.status}
                     onClick={() => openThread(t.id)}
                   />
                 );

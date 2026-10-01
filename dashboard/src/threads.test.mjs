@@ -17,3 +17,10 @@ test('selection survives filtering when visible and falls back when hidden', () 
  assert.equal(selectedThread(threads, 'missing').id, threads[0].id);
  assert.equal(selectedThread([], 'missing'), null);
 });
+test('search includes displayed descriptions without replacing summaries', () => {
+ const row = {...threads[0], description: 'Keyboard shortcuts for calculations.'};
+ const before = JSON.stringify(row);
+ assert.equal(filterThreads([row], 'All', 'KEYBOARD').length, 1);
+ assert.equal(filterThreads([row], 'Done', 'keyboard').length, 0);
+ assert.equal(JSON.stringify(row), before);
+});
