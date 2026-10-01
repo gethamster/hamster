@@ -307,16 +307,6 @@ textarea {
 }
 /* Thread work stays on one focused surface at a time. */
 
-.discussion-next {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 15px;
-}
-.discussion-next button {
-  padding: 0;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
 .job-form {
   font-size: 14px;
   line-height: 1.7;

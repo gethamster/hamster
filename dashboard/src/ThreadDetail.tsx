@@ -1,4 +1,4 @@
-import { Link, UserPlus, X, Files, AppWindow, Rocket, PanelRightOpen, Copy, Check } from "lucide-react";
+import { Link, UserPlus, X, Files, AppWindow, Rocket, PanelRightOpen, Copy, Check, History } from "lucide-react";
 import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
 import { usePageScrollReset } from "./components/PageShell";
 import { ChatComposer } from "./components/ChatComposer";
@@ -151,9 +151,6 @@ export function Detail({
       setError((e as Error).message);
     }
   }
-  const canMessage = ["discovery", "prototype", "review"].includes(
-    thread.phase,
-  );
   const context = handoffContext(thread);
   async function copy() {
     try {
@@ -253,7 +250,6 @@ export function Detail({
                 ),
               )}
             </div>
-            {canMessage && (
               <ChatComposer
                 actions={[
                   {
@@ -267,6 +263,7 @@ export function Detail({
                     onSelect: () => navigate("context"),
                   },
                 ]}
+                error={error}
                 value={draft}
                 label="Message the thread"
                 textareaRef={composer}
@@ -282,7 +279,9 @@ export function Detail({
                   placeholder:
                     thread.phase === "discovery"
                       ? "What should we build?"
-                      : "What would you change?",
+                      : ["building", "released"].includes(thread.phase)
+                        ? "Message the thread…"
+                        : "What would you change?",
                   maxLength: 4000,
                   onChange: (event) => {
                     setDraft(event.target.value);
@@ -363,28 +362,13 @@ export function Detail({
                   )
                 }
               />
-            )}
           </section>
 
-          {error && (
-            <p role="alert" className="form-error">
-              {error}
-            </p>
-          )}
-          <div className="discussion-next">
-            <Button variant="link" onClick={openPrototype}>
-              {thread.phase === "discovery"
-                ? "Build a prototype"
-                : "Open prototype"}
-            </Button>
-            <Button variant="link" onClick={() => navigate("journey")}>
-              View history
-            </Button>
-          </div>
         </Panel>
         <Panel id="page" label={pageTitle} minWidth={320} maxWidth={1280} hidden={view === "conversation"}>
           <div className="docked-page-heading">
             <PanelActions items={[
+              { label: "History", icon: History, active: view === "journey", onClick: () => navigate("journey") },
               { label: "People", icon: UserPlus, active: view === "people", onClick: () => navigate("people") },
               { label: "Links", icon: Link, active: view === "context", onClick: () => navigate("context") },
               { label: "Artifacts", icon: Files, active: view === "artifacts", onClick: () => navigate("artifacts") },

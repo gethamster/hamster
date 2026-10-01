@@ -73,12 +73,17 @@ test("persistence rejects invalid nested messages and impossible release snapsho
     assert.equal(decode(JSON.stringify({ version: 1, threads: [bad] })), null);
   assert.equal(decode(JSON.stringify({ version: 1, threads: [t, t] })), null);
 });
-test("empty input and unavailable phase cannot change conversation", () => {
+test("empty input cannot change conversation", () => {
   const t = make();
   assert.throws(() => createThread("  ", "x"));
   assert.throws(() => transition(t, "message", "owner", " "));
   const building = transition(t, "build", "owner");
-  assert.throws(() => transition(building, "message", "owner", "change"));
+  const discussed = transition(building, "message", "owner", "change");
+  assert.equal(discussed.phase, "building");
+  assert.equal(discussed.revision, building.revision);
+  assert.deepEqual(discussed.records.artifacts, building.records.artifacts);
+  assert.deepEqual(discussed.records.prototypes, building.records.prototypes);
+  assert.equal(discussed.messages.at(-1).text, "change");
   assert.equal(t.messages.length, 3);
 });
 test("brief overflow rejects refinement without losing the original goal", () => {
@@ -152,4 +157,20 @@ test("malformed participants cannot grant release permission", () => {
       null,
     );
   }
+});
+
+test("released threads allow discussion without changing release or approval", () => {
+  let t = transition(transition(transition(make(), "build", "owner"), "complete", "owner"), "review", "owner");
+  t = transition(t, "release", "member-2");
+  const next = transition(t, "message", "owner", "Thanks everyone");
+  assert.equal(next.phase, "released");
+  assert.equal(next.revision, t.revision);
+  assert.equal(next.approvedRevision, t.approvedRevision);
+  assert.deepEqual(next.records.releases, t.records.releases);
+  assert.deepEqual(next.records.prototypes, t.records.prototypes);
+  assert.deepEqual(next.records.approvals, t.records.approvals);
+  assert.deepEqual(next.jobs, t.jobs);
+  assert.equal(next.messages.at(-1).text, "Thanks everyone");
+  assert.equal(next.records.events.at(-1).title, "Discussion continued");
+  assert.ok(decode(encode([next])));
 });

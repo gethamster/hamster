@@ -208,7 +208,6 @@
   overscroll-behavior: contain;
 }
 .workspace-panes .chat-composer,
-.workspace-panes .discussion-next,
 .workspace-panes .page-header,
 .workspace-panes .page-tabs {
   flex-shrink: 0;

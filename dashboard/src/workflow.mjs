@@ -62,7 +62,7 @@ export function transition(thread, action, actor, value = "") {
   const next = applyTransition(prepared, action, actor, value);
   return recordTransition(
     thread,
-    action === "message" ? clearSignoffs(next) : next,
+    action === "message" && ["discovery", "prototype", "review"].includes(thread.phase) ? clearSignoffs(next) : next,
     action,
     actor,
   );
@@ -84,17 +84,12 @@ function applyTransition(thread, action, actor, value = "") {
       messages: [...t.messages, { author: "System · demo", text }],
     });
   if (action === "message") {
-    if (
-      !clean(value) ||
-      !["discovery", "prototype", "review"].includes(thread.phase)
-    )
-      throw new Error(
-        "Feedback is available during discovery and prototype review.",
-      );
+    if (!clean(value)) throw new Error("Enter a message.");
     const t = {
       ...thread,
       messages: [...thread.messages, { author, text: value.trim() }],
     };
+    if (["building", "released"].includes(t.phase)) return t;
     if (t.phase === "discovery") {
       const brief = `${t.brief}\n${value.trim()}`;
       if (brief.length > 4000)
