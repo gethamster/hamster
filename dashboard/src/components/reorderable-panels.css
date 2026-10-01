@@ -10,17 +10,15 @@
 }
 .reorderable-panels.is-split[data-orientation="horizontal"] {
   grid-template-areas: "first splitter second";
-  grid-template-columns: minmax(
-      0,
-      calc(var(--pane-ratio) * (100% - 10px))
-    ) 10px minmax(0, 1fr);
+  grid-template-columns:
+    minmax(0, calc(var(--pane-ratio) * (100% - 10px)))
+    10px minmax(0, 1fr);
 }
 .reorderable-panels.is-split[data-orientation="vertical"] {
   grid-template-areas: "first" "splitter" "second";
-  grid-template-rows: minmax(
-      0,
-      calc(var(--pane-ratio) * (100% - 10px))
-    ) 10px minmax(0, 1fr);
+  grid-template-rows:
+    minmax(0, calc(var(--pane-ratio) * (100% - 10px)))
+    10px minmax(0, 1fr);
 }
 .reorderable-panel {
   background: var(--surface-panel);
@@ -51,16 +49,23 @@
 .workspace-panes > .reorderable-panel[data-panel-id="chat"] {
   background: var(--surface-page);
   border-color: var(--surface-page);
-  transition: background-color 160ms ease, border-color 160ms ease;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease;
 }
 .workspace-panes > .reorderable-panel[data-panel-id="chat"].is-dragging,
-.workspace-panes > .reorderable-panel[data-panel-id="chat"]:has(> .panel-drag-handle:focus-visible) {
+.workspace-panes
+  > .reorderable-panel[data-panel-id="chat"]:has(
+    > .panel-drag-handle:focus-visible
+  ) {
   background: var(--surface-panel);
   border-color: var(--dock-active);
 }
 @media (hover: hover) {
-  .workspace-panes > [data-panel-id="chat"]:not(:hover):not(.is-dragging)
-    > .panel-drag-handle:not(:focus-visible) span {
+  .workspace-panes
+    > [data-panel-id="chat"]:not(:hover):not(.is-dragging)
+    > .panel-drag-handle:not(:focus-visible)
+    span {
     background: var(--surface-page);
   }
 }
@@ -225,8 +230,12 @@
   margin: -12px -12px 18px;
 }
 @media (max-width: 700px) {
-  .docked-page-heading { margin: -6px -6px 12px; }
-  .workspace-panes .page-header { margin: -6px -6px 18px; }
+  .docked-page-heading {
+    margin: -6px -6px 12px;
+  }
+  .workspace-panes .page-header {
+    margin: -6px -6px 18px;
+  }
 }
 @media (max-width: 700px) {
   .pane-content {
@@ -252,4 +261,29 @@
   margin-inline: 0;
 }
 
-.panel-toolbar-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.panel-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+/* Keep pane actions quiet at rest, with full contrast during interaction. */
+.reorderable-panel .docked-page-heading,
+.reorderable-panel .page-actions {
+  opacity: 0.4;
+  transition: opacity 150ms ease;
+}
+.reorderable-panel:hover .docked-page-heading,
+.reorderable-panel:hover .page-actions,
+.reorderable-panel:focus-within .docked-page-heading,
+.reorderable-panel:focus-within .page-actions {
+  opacity: 1;
+}
+@media (hover: none), (prefers-reduced-motion: reduce) {
+  .reorderable-panel .docked-page-heading,
+  .reorderable-panel .page-actions {
+    opacity: 1;
+    transition: none;
+  }
+}
