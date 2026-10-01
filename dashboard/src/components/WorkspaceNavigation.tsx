@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Layers2, MessageCircle, PanelLeftOpen, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { PinTarget } from "../PinButton";
@@ -6,7 +6,9 @@ import { pinKey } from "../pins.mjs";
 import {
   readSidebarCollapsed,
   saveSidebarCollapsed,
-  shouldCollapseSidebar,
+  sidebarWidth,
+  sidebarDragWidth,
+  sidebarSettledCollapsed,
 } from "../sidebar-state.mjs";
 import "./workspace-navigation.css";
 
@@ -42,7 +44,33 @@ export function WorkspaceNavigation({
     }
   });
   const [storageError, setStorageError] = useState(false);
-  const dragStart = useRef<number | null>(null);
+  const navigation = useRef<HTMLElement>(null);
+  const dragStart = useRef<{
+    pointer: number;
+    x: number;
+    width: number;
+    collapsed: boolean;
+  } | null>(null);
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const width = dragWidth ?? sidebarWidth(collapsed);
+  const dragging = dragWidth !== null;
+  const showContent = !collapsed || (dragging && width > 96);
+  useLayoutEffect(() => {
+    const shell = navigation.current?.closest<HTMLElement>(".has-navigation");
+    shell?.style.setProperty("--sidebar-width", `${width}px`);
+    shell?.setAttribute("data-menu-dragging", String(dragging));
+  }, [width, dragging]);
+  useLayoutEffect(() => {
+    const shell = navigation.current?.closest<HTMLElement>(".has-navigation");
+    return () => {
+      shell?.style.removeProperty("--sidebar-width");
+      shell?.removeAttribute("data-menu-dragging");
+    };
+  }, []);
+  function cancelDrag() {
+    dragStart.current = null;
+    setDragWidth(null);
+  }
   function changeCollapsed(value: boolean) {
     setCollapsed(value);
     try {
@@ -52,8 +80,13 @@ export function WorkspaceNavigation({
     }
   }
   return (
-    <aside className="workspace-nav" data-collapsed={collapsed}>
-      {collapsed ? (
+    <aside
+      ref={navigation}
+      className="workspace-nav"
+      data-collapsed={collapsed}
+      data-dragging={dragging}
+    >
+      {!showContent ? (
         <Button
           className="nav-expand"
           variant="ghost"
@@ -75,7 +108,7 @@ export function WorkspaceNavigation({
           <span>Foundry</span>
         </div>
       )}
-      {!collapsed && (
+      {showContent && (
         <div className="nav-content">
           <div className="nav-title-row">
             <h2 className="nav-heading">THREADS</h2>
@@ -148,49 +181,63 @@ export function WorkspaceNavigation({
           Menu preference could not be saved in this browser.
         </span>
       )}
-      {!collapsed && (
-        <div
-          className="nav-resize-handle"
-          role="separator"
-          tabIndex={0}
-          aria-label="Resize menu"
-          aria-orientation="vertical"
-          aria-valuemin={0}
-          aria-valuemax={1}
-          aria-valuenow={1}
-          aria-valuetext="Expanded. Drag left or press Left Arrow to close."
-          onKeyDown={(event) => {
-            if (event.key === "ArrowLeft" || event.key === "Home") {
-              event.preventDefault();
-              changeCollapsed(true);
-              requestAnimationFrame(() =>
-                document
-                  .querySelector<HTMLButtonElement>(".nav-expand")
-                  ?.focus(),
-              );
-            }
-          }}
-          onPointerDown={(event) => {
-            if (event.button !== 0 || !event.isPrimary) return;
-            dragStart.current = event.clientX;
-            event.currentTarget.setPointerCapture(event.pointerId);
-          }}
-          onPointerUp={(event) => {
-            if (
-              dragStart.current !== null &&
-              shouldCollapseSidebar(dragStart.current, event.clientX)
-            )
-              changeCollapsed(true);
-            dragStart.current = null;
-          }}
-          onPointerCancel={() => {
-            dragStart.current = null;
-          }}
-          onLostPointerCapture={() => {
-            dragStart.current = null;
-          }}
-        />
-      )}
+      <div
+        className="nav-resize-handle"
+        role="separator"
+        tabIndex={0}
+        aria-label="Resize menu"
+        aria-orientation="vertical"
+        aria-valuemin={64}
+        aria-valuemax={208}
+        aria-valuenow={Math.round(width)}
+        aria-valuetext={
+          collapsed
+            ? "Collapsed. Drag right or press Right Arrow to open."
+            : "Expanded. Drag left or press Left Arrow to close."
+        }
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            cancelDrag();
+          } else if (
+            ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)
+          ) {
+            event.preventDefault();
+            cancelDrag();
+            changeCollapsed(event.key === "ArrowLeft" || event.key === "Home");
+          }
+        }}
+        onPointerDown={(event) => {
+          if (event.button !== 0 || !event.isPrimary) return;
+          event.preventDefault();
+          event.currentTarget.focus();
+          dragStart.current = { pointer: event.pointerId, x: event.clientX, width, collapsed };
+          setDragWidth(width);
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={(event) => {
+          const start = dragStart.current;
+          if (start?.pointer === event.pointerId)
+            setDragWidth(sidebarDragWidth(start.width, start.x, event.clientX));
+        }}
+        onPointerUp={(event) => {
+          const start = dragStart.current;
+          if (!start || start.pointer !== event.pointerId) return;
+          const finalWidth = sidebarDragWidth(
+            start.width,
+            start.x,
+            event.clientX,
+          );
+          cancelDrag();
+          changeCollapsed(sidebarSettledCollapsed(finalWidth, start.collapsed));
+        }}
+        onPointerCancel={(event) => {
+          if (dragStart.current?.pointer === event.pointerId) cancelDrag();
+        }}
+        onLostPointerCapture={(event) => {
+          if (dragStart.current?.pointer === event.pointerId) cancelDrag();
+        }}
+      />
     </aside>
   );
 }

@@ -48,86 +48,151 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+/* Core palette from Hamster Studio: apps/web/styles/shadcn-ui.css.
+   Foundry uses opaque hover/border aliases and visible info-colored focus. */
 :root {
   color-scheme: light;
-  /* Opaque nested surfaces progress from the canvas toward controls. */
-  --surface-canvas: oklch(0.9 0 0);
-  --surface-navigation: oklch(0.93 0 0);
-  --surface-page: oklch(0.955 0 0);
-  --surface-panel: oklch(0.98 0 0);
-  --surface-control: oklch(1 0 0);
-  --surface-hover: oklch(0.91 0 0);
-  --surface-selected: oklch(0.87 0 0);
-  --control-hover: oklch(0.94 0 0);
-  --text-primary: oklch(0.22 0 0);
-  --text-secondary: oklch(0.39 0 0);
-  --text-muted: oklch(0.48 0 0);
-  --stroke-default: oklch(0.83 0 0);
-  --stroke-strong: oklch(0.68 0 0);
-  --action-primary: oklch(0.24 0 0);
-  --action-hover: oklch(0.34 0 0);
-  --action-foreground: oklch(0.99 0 0);
-  --destructive-surface: oklch(0.94 0.03 27);
-  --destructive-hover: oklch(0.89 0.055 27);
-  --destructive: oklch(0.48 0.18 27);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --radius: 0.625rem;
+  --color-white: oklch(1 0 0);
+  --radius: 0.65rem;
+  --background: oklch(0.985 0.001 106.423); /* stone-50 */
+  --foreground: oklch(0.147 0.004 49.25); /* stone-950 */
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.147 0.004 49.25); /* stone-950 */
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.147 0.004 49.25); /* stone-950 */
+  --primary: oklch(0.268 0.007 34.298); /* stone-800 */
+  --primary-foreground: oklch(0.985 0.001 106.423); /* stone-50 */
+  /* Soft fill SSoT (stone-125). muted/accent/sidebar-accent alias; dark accent diverges. */
+  --secondary: oklch(0.9583 0.0013 77.57);
+  --secondary-foreground: oklch(0.216 0.006 56.043); /* stone-900 */
+  --muted: var(--secondary);
+  --muted-foreground: oklch(0.374 0.01 67.558); /* stone-700 */
+  --accent: var(--secondary);
+  --accent-foreground: oklch(0.216 0.006 56.043); /* stone-900 */
+  /* Use Studio’s opaque soft-fill twin instead of blended hover layers. */
+  --hover: var(--hover-solid);
+  /* Opaque twin of --muted so chips match hovered-card fills. */
+  --hover-solid: var(--muted);
+  /* Foundry keeps hover surfaces opaque. */
+  --hover-secondary: var(--secondary);
+  --destructive: oklch(0.577 0.245 27.325);
+  --destructive-foreground: var(--color-white);
+  --success: oklch(0.62 0.19 145);
+  --warning: oklch(0.75 0.18 55);
+  --info: oklch(0.55 0.2 255);
+  --border: oklch(0.923 0.003 48.717); /* stone-200 */
+  --input: oklch(0.923 0.003 48.717); /* stone-200 */
+  --ring: var(--info);
+  --chart-1: oklch(0.646 0.222 41.116);
+  --chart-2: oklch(0.6 0.118 184.704);
+  --chart-3: oklch(0.398 0.07 227.392);
+  --chart-4: oklch(0.828 0.189 84.429);
+  --chart-5: oklch(0.769 0.188 70.08);
+  --sidebar: oklch(0.985 0.001 106.423); /* stone-50 */
+  --sidebar-foreground: oklch(0.147 0.004 49.25); /* stone-950 */
+  --sidebar-primary: oklch(0.268 0.007 34.298); /* stone-800 */
+  --sidebar-primary-foreground: oklch(0.985 0.001 106.423); /* stone-50 */
+  --sidebar-accent: var(--muted);
+  --sidebar-accent-foreground: oklch(0.216 0.006 56.043); /* stone-900 */
+  --sidebar-border: oklch(0.923 0.003 48.717); /* stone-200 */
+  --sidebar-ring: var(--info);
+  --stone-950: oklch(0.147 0.004 49.25);
+  --stone-940: oklch(0.167 0.01 51);
+  --stone-925: oklch(0.185 0.01 53);
+  --stone-900: oklch(0.216 0.006 56.043);
+  --stone-850: oklch(0.245 0.01 45);
+  --stone-800: oklch(0.268 0.007 34.298);
+  --neutral-990: oklch(0.191 0 0);
+  --neutral-980: oklch(0.205 0 0);
+  --neutral-970: oklch(0.248 0 0);
+  --neutral-950: oklch(0.14 0 0);
+  --neutral-900: oklch(0.2 0 0);
+  --neutral-850: oklch(0.235 0 0);
+  --neutral-800: oklch(0.27 0 0);
+  --neutral-700: oklch(0.371 0 0); /* Tailwind neutral-700 */
+
+  /* Foundry surface roles map to Studio’s named palette. */
+  --surface-canvas: var(--secondary);
+  --surface-navigation: var(--sidebar);
+  --surface-page: var(--background);
+  --surface-panel: var(--card);
+  --surface-control: var(--popover);
+  --surface-hover: var(--hover-solid);
+  --surface-selected: var(--secondary);
+  --control-hover: var(--hover-solid);
+  --text-primary: var(--foreground);
+  --text-secondary: var(--secondary-foreground);
+  --text-muted: var(--muted-foreground);
+  --stroke-default: var(--border);
+  --stroke-strong: var(--muted-foreground);
+  --action-primary: var(--primary);
+  --action-foreground: var(--primary-foreground);
+  --destructive-surface: var(--secondary);
+  --destructive-hover: var(--hover-solid);
+  --action-hover: var(--stone-900);
 }
 
 .dark {
   color-scheme: dark;
-  --surface-canvas: oklch(0.27 0 0);
-  --surface-navigation: oklch(0.24 0 0);
-  --surface-page: oklch(0.21 0 0);
-  --surface-panel: oklch(0.18 0 0);
-  --surface-control: oklch(0.145 0 0);
-  --surface-hover: oklch(0.31 0 0);
-  --surface-selected: oklch(0.35 0 0);
-  --control-hover: oklch(0.25 0 0);
-  --text-primary: oklch(0.95 0 0);
-  --text-secondary: oklch(0.82 0 0);
-  --text-muted: oklch(0.71 0 0);
-  --stroke-default: oklch(0.36 0 0);
-  --stroke-strong: oklch(0.52 0 0);
-  --action-primary: oklch(0.9 0 0);
-  --action-hover: oklch(0.79 0 0);
-  --action-foreground: oklch(0.17 0 0);
-  --destructive-surface: oklch(0.27 0.045 27);
-  --destructive-hover: oklch(0.35 0.07 27);
-  --destructive: oklch(0.78 0.12 27);
-}
+  --background: var(--neutral-990);
+  --color-background: var(--neutral-990);
+  --foreground: oklch(0.985 0 0);
+  --card: var(--neutral-980);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: var(--neutral-980);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.9 0 0);
+  --primary-foreground: oklch(0.2 0 0);
+  --secondary: var(--neutral-800);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: var(--secondary);
+  --muted-foreground: oklch(0.705 0 0);
+  --accent: var(--neutral-980);
+  --accent-foreground: oklch(0.985 0 0);
+  --hover: var(--hover-solid);
+  --hover-solid: var(--muted);
+  --hover-secondary: var(--secondary);
+  --destructive: oklch(0.704 0.191 22.216);
+  --destructive-foreground: var(--color-white);
+  --success: oklch(0.72 0.19 145);
+  --warning: oklch(0.78 0.16 55);
+  --info: oklch(0.65 0.2 255);
+  --border: var(--neutral-970);
+  --input: var(--neutral-970);
+  --ring: var(--info);
+  --chart-1: oklch(0.488 0.243 264.376);
+  --chart-2: oklch(0.696 0.17 162.48);
+  --chart-3: oklch(0.769 0.188 70.08);
+  --chart-4: oklch(0.627 0.265 303.9);
+  --chart-5: oklch(0.645 0.246 16.439);
+  --sidebar: var(--neutral-990);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.9 0 0);
+  --sidebar-primary-foreground: oklch(0.2 0 0);
+  /* Alias muted (not card) so active rows match soft fills. */
+  --sidebar-accent: var(--muted);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--info);
 
-:root,
-.dark {
-  --background: var(--surface-canvas);
-  --foreground: var(--text-primary);
-  --card: var(--surface-panel);
-  --card-foreground: var(--text-primary);
-  --popover: var(--surface-control);
-  --popover-foreground: var(--text-primary);
-  --primary: var(--action-primary);
-  --primary-foreground: var(--action-foreground);
-  --secondary: var(--surface-selected);
-  --secondary-foreground: var(--text-primary);
-  --muted: var(--surface-hover);
-  --muted-foreground: var(--text-muted);
-  --accent: var(--surface-hover);
-  --accent-foreground: var(--text-primary);
-  --border: var(--stroke-default);
-  --input: var(--stroke-default);
-  --ring: var(--stroke-strong);
-  --sidebar: var(--surface-navigation);
-  --sidebar-foreground: var(--text-primary);
-  --sidebar-primary: var(--action-primary);
-  --sidebar-primary-foreground: var(--action-foreground);
-  --sidebar-accent: var(--surface-selected);
-  --sidebar-accent-foreground: var(--text-primary);
-  --sidebar-border: var(--stroke-default);
-  --sidebar-ring: var(--stroke-strong);
+  --surface-canvas: var(--secondary);
+  --surface-navigation: var(--sidebar);
+  --surface-page: var(--background);
+  --surface-panel: var(--card);
+  --surface-control: var(--popover);
+  --surface-hover: var(--hover-solid);
+  --surface-selected: var(--secondary);
+  --control-hover: var(--hover-solid);
+  --text-primary: var(--foreground);
+  --text-secondary: var(--secondary-foreground);
+  --text-muted: var(--muted-foreground);
+  --stroke-default: var(--border);
+  --stroke-strong: var(--muted-foreground);
+  --action-primary: var(--primary);
+  --action-foreground: var(--primary-foreground);
+  --destructive-surface: var(--secondary);
+  --destructive-hover: var(--hover-solid);
+  --action-hover: var(--foreground);
 }
 
 @layer base {

@@ -6,25 +6,62 @@
 .workspace-nav[data-collapsed] {
   overflow: visible;
 }
+.workspace-nav[data-collapsed] {
+  width: var(--sidebar-width, 208px);
+  padding-inline: 12px;
+  transition: width 220ms ease;
+}
+.workspace-nav .nav-brand {
+  flex-shrink: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.workspace-nav .nav-content {
+  overflow-x: hidden;
+}
+.workspace-nav .nav-title-row {
+  min-width: 170px;
+}
+.has-navigation:has(.workspace-nav) {
+  padding-left: var(--sidebar-width, 208px);
+  transition: padding-left 220ms ease;
+}
+.has-navigation[data-menu-dragging="true"],
+.workspace-nav[data-dragging="true"] {
+  transition: none;
+  user-select: none;
+}
 .nav-resize-handle {
   position: absolute;
-  inset: 0 -4px 0 auto;
-  width: 9px;
+  top: 50%;
+  right: -10px;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 64px;
   cursor: col-resize;
   touch-action: none;
   z-index: 1;
+  border-radius: 999px;
 }
-.nav-resize-handle:hover,
+.nav-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  left: 8px;
+  width: 4px;
+  border-radius: 999px;
+  background: var(--border);
+  transition: background 120ms ease;
+}
+.nav-resize-handle:hover::after,
+.nav-resize-handle:focus-visible::after,
+.workspace-nav[data-dragging="true"] .nav-resize-handle::after {
+  background: var(--muted-foreground);
+}
 .nav-resize-handle:focus-visible {
-  background: var(--surface-hover);
-  outline: none;
-}
-.workspace-nav[data-collapsed="true"] {
-  width: 64px;
-  padding: 26px 12px;
-}
-.has-navigation:has(.workspace-nav[data-collapsed="true"]) {
-  padding-left: 64px;
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 .nav-expand {
   position: relative;
@@ -41,7 +78,23 @@
 .nav-expand:focus-visible .nav-open-icon {
   display: block;
 }
+@media (prefers-reduced-motion: reduce) {
+  .has-navigation:has(.workspace-nav),
+  .workspace-nav[data-collapsed],
+  .nav-resize-handle::after {
+    transition: none;
+  }
+}
 @media (max-width: 800px) {
+  .workspace-nav[data-collapsed] {
+    width: 100%;
+  }
+  .has-navigation:has(.workspace-nav) {
+    padding-left: 0;
+  }
+  .workspace-nav .nav-title-row {
+    min-width: 0;
+  }
   .workspace-nav .nav-content {
     display: contents;
   }

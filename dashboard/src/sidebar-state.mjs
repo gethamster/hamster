@@ -17,6 +17,21 @@ export function saveSidebarCollapsed(storage, collapsed) {
   }
 }
 
-export function shouldCollapseSidebar(startX, endX) {
-  return startX - endX >= 40;
+export const SIDEBAR_COLLAPSED_WIDTH = 64;
+export const SIDEBAR_EXPANDED_WIDTH = 208;
+
+export function sidebarWidth(collapsed) {
+  return collapsed ? SIDEBAR_COLLAPSED_WIDTH : SIDEBAR_EXPANDED_WIDTH;
+}
+
+export function sidebarDragWidth(startWidth, startX, currentX) {
+  return Math.max(
+    SIDEBAR_COLLAPSED_WIDTH,
+    Math.min(SIDEBAR_EXPANDED_WIDTH, startWidth + currentX - startX),
+  );
+}
+
+export function sidebarSettledCollapsed(width, initialCollapsed) {
+  const midpoint = (SIDEBAR_COLLAPSED_WIDTH + SIDEBAR_EXPANDED_WIDTH) / 2;
+  return width === midpoint ? initialCollapsed : width < midpoint;
 }

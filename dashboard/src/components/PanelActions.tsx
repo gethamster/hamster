@@ -1,0 +1,15 @@
+import type { LucideIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
+
+export function PanelActions({ items }: {
+  items: { label: string; icon: LucideIcon; active?: boolean; disabled?: boolean; onClick: () => void }[];
+}) {
+  return <div role="group" aria-label="Open thread panels" className="flex items-center gap-1">
+    {items.map(({ label, icon: Icon, active, disabled, onClick }) => (
+      <Button key={label} type="button" size="icon" variant={active ? "secondary" : "ghost"}
+        title={label} aria-label={label} aria-pressed={!!active} disabled={disabled} onClick={onClick}>
+        <Icon size={17} aria-hidden="true" />
+      </Button>
+    ))}
+  </div>;
+}
