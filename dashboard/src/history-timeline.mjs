@@ -1,0 +1,29 @@
+const discoveryKinds = new Set(['brief', 'criteria', 'plan']);
+const deliveryKinds = new Set(['implementation', 'evidence']);
+function createdBy(event, file) {
+  if (event.at !== file.at || event.revision !== file.revision) return false;
+  if (discoveryKinds.has(file.kind)) return event.title === 'Brief agreed · handed to Delivery';
+  return deliveryKinds.has(file.kind) && (
+    event.title === `Prototype v${file.revision} ready` ||
+    event.title === `Feedback recorded · prototype v${file.revision}`
+  );
+}
+/** Keep each artifact with its creation event; older snapshots may lack that event. */
+export function historyTimeline(events, artifacts, customArtifacts = []) {
+  const assigned = artifacts.map(file => ({file, eventIndex: events.findIndex(event => createdBy(event, file))}));
+  const rows = events.map((event, index) => ({
+    ...event,
+    id: `event:${index}`,
+    files: assigned.filter(item => item.eventIndex === index).map(item => item.file),
+  }));
+  const linked = new Set(rows.flatMap(row => row.files.map(file => file.id)));
+  const unlinked = [...artifacts.filter(file => !linked.has(file.id)), ...customArtifacts];
+  return [...rows, ...unlinked.map(file => ({
+    id: `artifact:${file.id}`,
+    title: 'Artifact created',
+    at: file.at,
+    files: [file],
+  }))]
+    .map((row, index) => ({ ...row, order: index }))
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.order - a.order);
+}

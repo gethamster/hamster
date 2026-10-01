@@ -1,0 +1,34 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { historyTimeline } from './history-timeline.mjs';
+const at = '2026-10-01T12:00:00Z';
+const events = [
+  { title: 'Brief agreed · handed to Delivery', revision: 1, at },
+  { title: 'Prototype v1 ready', revision: 1, at },
+];
+const artifacts = [
+  { id: 'brief', title: 'Brief', kind: 'brief', revision: 1, at },
+  { id: 'code', title: 'Implementation', kind: 'implementation', revision: 1, at },
+];
+test('creation links belong to their matching event even at identical timestamps', () => {
+  const rows = historyTimeline(events, artifacts);
+  assert.deepEqual(rows.map(row => row.title), ['Prototype v1 ready', 'Brief agreed · handed to Delivery']);
+  assert.deepEqual(rows.map(row => row.files.map(file => file.id)), [['code'], ['brief']]);
+});
+test('custom and unmatched migrated files retain creation events in date order', () => {
+  const rows = historyTimeline([], artifacts, [{ id: 'custom', title: 'Checklist', at: '2026-10-02T12:00:00Z' }]);
+  assert.deepEqual(rows.map(row => row.files[0].id), ['custom', 'code', 'brief']);
+  assert.equal(rows[0].title, 'Artifact created');
+});
+test('same-time unrelated events do not acquire files and revision must match', () => {
+  const rows = historyTimeline([...events, { title: 'Approval requested · v1', revision: 1, at }], [...artifacts, { ...artifacts[1], id: 'v2', revision: 2 }]);
+  assert.equal(rows.flatMap(row => row.files).length, 3);
+  assert.deepEqual(rows.find(row => row.title.startsWith('Approval')).files, []);
+  assert.deepEqual(rows.find(row => row.title === 'Artifact created').files.map(file => file.id), ['v2']);
+});
+test('source records are unchanged and empty history is empty', () => {
+  const before = JSON.stringify({ events, artifacts });
+  historyTimeline(events, artifacts);
+  assert.equal(JSON.stringify({ events, artifacts }), before);
+  assert.deepEqual(historyTimeline([], []), []);
+});
