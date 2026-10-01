@@ -186,8 +186,73 @@ test("layout persistence migrates old order and rejects malformed ratios and ori
 
 test("resizing stays within usable limits without changing the saved object", () => {
   const layout = defaultLayout(["chat", "page"]);
-  assert.equal(resizeLayout(layout, 0).ratio, 0.25);
-  assert.equal(resizeLayout(layout, 1).ratio, 0.75);
+  assert.equal(resizeLayout(layout, 0).ratio, 0);
+  assert.equal(resizeLayout(layout, 1).ratio, 1);
   assert.equal(resizeLayout(layout, NaN).ratio, layout.ratio);
   assert.equal(layout.ratio, 2 / 3);
+});
+
+import { resizeBounds, resizeFromDelta } from "./panel-layout.mjs";
+test("pixel constraints account for both panes and exclude the splitter", () => {
+  assert.deepEqual(
+    resizeBounds(1010, { min: 200, max: 700 }, { min: 300, max: 800 }),
+    { min: 0.2, max: 0.7, span: 1000 },
+  );
+  assert.deepEqual(
+    resizeBounds(1010, { min: 200, max: 900 }, { min: 300, max: 500 }),
+    { min: 0.5, max: 0.7, span: 1000 },
+  );
+  assert.equal(resizeBounds(2010, { min: 100 }, { min: 100 }).min, 0.05);
+  assert.equal(resizeBounds(2010, { min: 100 }, { min: 100 }).max, 0.95);
+});
+test("impossible constraints adapt proportionally without overflow or invalid ratios", () => {
+  assert.deepEqual(resizeBounds(410, { min: 300 }, { min: 500 }), {
+    min: 0.375,
+    max: 0.375,
+    span: 400,
+  });
+  assert.deepEqual(resizeBounds(1010, { max: 200 }, { max: 300 }), {
+    min: 0.4,
+    max: 0.4,
+    span: 1000,
+  });
+  assert.deepEqual(resizeBounds(5, { min: 200 }, { min: 200 }), {
+    min: 0.5,
+    max: 0.5,
+    span: 0,
+  });
+  assert.deepEqual(
+    resizeBounds(1010, { min: NaN, max: -1 }, { min: -10, max: Infinity }),
+    { min: 0, max: 1, span: 1000 },
+  );
+});
+test("dragging uses pointer delta from rendered ratio, stays continuous, and clamps to current bounds", () => {
+  const layout = defaultLayout(["chat", "page"]);
+  const bounds = resizeBounds(1010, { min: 100 }, { min: 100 });
+  assert.equal(resizeFromDelta(layout, 0.62, 0, bounds).ratio, 0.62);
+  assert.equal(resizeFromDelta(layout, 0.62, 1, bounds).ratio, 0.621);
+  assert.equal(resizeFromDelta(layout, 0.62, 80, bounds).ratio, 0.7);
+  assert.equal(resizeFromDelta(layout, 0.62, -900, bounds).ratio, 0.1);
+  assert.equal(resizeFromDelta(layout, 0.62, 900, bounds).ratio, 0.9);
+  assert.equal(resizeFromDelta(layout, 0.62, NaN, bounds).ratio, 0.62);
+  assert.equal(
+    resizeLayout(layout, 0.9, resizeBounds(510, { min: 100 }, { min: 200 }))
+      .ratio,
+    0.6,
+  );
+});
+test("persistent layouts accept useful splits beyond the previous25–75 percent limit", () => {
+  const values = new Map();
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+  };
+  for (const ratio of [0.1, 0.9]) {
+    const layout = { ...defaultLayout(["chat", "page"]), ratio };
+    assert.equal(savePanelLayout(storage, "wide", layout), true);
+    assert.equal(
+      loadPanelLayout(storage, "wide", ["chat", "page"]).ratio,
+      ratio,
+    );
+  }
 });

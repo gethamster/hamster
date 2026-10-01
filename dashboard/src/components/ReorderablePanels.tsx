@@ -6,6 +6,7 @@ import {
   isValidElement,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -20,6 +21,8 @@ import {
   loadPanelLayout,
   reconcileOrder,
   resizeLayout,
+  resizeBounds,
+  resizeFromDelta,
   savePanelLayout,
 } from "../panel-layout.mjs";
 import "./reorderable-panels.css";
@@ -35,6 +38,11 @@ type PanelProps = {
   label: string;
   children: ReactNode;
   hidden?: boolean;
+  /** Pixel constraints; defaults are 240px wide, 180px tall, and no maximum. */
+  minWidth?: number;
+  maxWidth?: number;
+  minHeight?: number;
+  maxHeight?: number;
 };
 export function Panel({ children }: PanelProps) {
   return <>{children}</>;
@@ -79,19 +87,51 @@ export function ReorderablePanels({
     layout: readLayout(scope, ids),
   }));
   const current = saved.scope === scope ? saved.layout : readLayout(scope, ids);
-  const layout = {
+  const requested = {
     ...current,
     order: reconcileOrder(current.order, ids),
   } as Layout;
-  const visible = layout.order.filter(
+  const visible = requested.order.filter(
     (id) => !panels.find((p) => p.props.id === id)?.props.hidden,
   );
   const multiple = visible.length > 1;
   const [narrow, setNarrow] = useState(
     () => window.matchMedia("(max-width: 700px)").matches,
   );
-  const orientation = narrow ? "vertical" : layout.orientation;
+  const orientation = narrow ? "vertical" : requested.orientation;
   const container = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const limits = (id: string) => {
+    const props = panels.find((panel) => panel.props.id === id)?.props;
+    return orientation === "horizontal"
+      ? { min: props?.minWidth ?? 240, max: props?.maxWidth }
+      : { min: props?.minHeight ?? 180, max: props?.maxHeight };
+  };
+  const bounds = resizeBounds(
+    orientation === "horizontal" ? size.width : size.height,
+    limits(visible[0]),
+    limits(visible[1]),
+  );
+  // Preserve the saved preference while adapting the rendered split to available space.
+  const layout: Layout = multiple
+    ? resizeLayout(requested, requested.ratio, bounds)
+    : requested;
+  useLayoutEffect(() => {
+    const element = container.current;
+    if (!element) return;
+    const measure = () => {
+      const box = element.getBoundingClientRect();
+      setSize((previous) =>
+        previous.width === box.width && previous.height === box.height
+          ? previous
+          : { width: box.width, height: box.height },
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [scope]);
   const instructions = useId();
   const drag = useRef<{
     id: string;
@@ -106,6 +146,9 @@ export function ReorderablePanels({
     pointer: number;
     initial: Layout;
     current: Layout;
+    initialRatio: number;
+    startPointer: number;
+    moved: boolean;
   } | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [target, setTarget] = useState<Side | null>(null);
@@ -128,7 +171,7 @@ export function ReorderablePanels({
   }, []);
   useEffect(() => {
     cancel();
-  }, [scope]);
+  }, [scope, orientation]);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
       if (
@@ -169,8 +212,8 @@ export function ReorderablePanels({
       aria-orientation={
         orientation === "horizontal" ? "vertical" : "horizontal"
       }
-      aria-valuemin={25}
-      aria-valuemax={75}
+      aria-valuemin={Math.round(bounds.min * 100)}
+      aria-valuemax={Math.round(bounds.max * 100)}
       aria-valuenow={Math.round(layout.ratio * 100)}
       aria-valuetext={`First pane ${Math.round(layout.ratio * 100)} percent`}
       onKeyDown={(event) => {
@@ -184,11 +227,11 @@ export function ReorderablePanels({
         event.preventDefault();
         const ratio =
           event.key === "Home"
-            ? 0.25
+            ? bounds.min
             : event.key === "End"
-              ? 0.75
+              ? bounds.max
               : layout.ratio + (delta ?? 0);
-        commit(resizeLayout(layout, ratio), "Pane sizes saved.");
+        commit(resizeLayout(layout, ratio, bounds), "Pane sizes saved.");
       }}
       onPointerDown={(event) => {
         if (event.button !== 0) return;
@@ -196,28 +239,44 @@ export function ReorderablePanels({
         event.preventDefault();
         event.currentTarget.focus({ preventScroll: true });
         event.currentTarget.setPointerCapture(event.pointerId);
+        const first = container.current
+          ?.querySelector<HTMLElement>(":scope > [data-position='0']")
+          ?.getBoundingClientRect();
+        const actualRatio =
+          first && bounds.span > 0
+            ? (orientation === "horizontal" ? first.width : first.height) /
+              bounds.span
+            : layout.ratio;
         resize.current = {
           pointer: event.pointerId,
-          initial: layout,
+          initial: requested,
           current: layout,
+          initialRatio: actualRatio,
+          moved: false,
+          startPointer:
+            orientation === "horizontal" ? event.clientX : event.clientY,
         };
         setResizing(true);
       }}
       onPointerMove={(event) => {
-        const state = resize.current,
-          box = container.current?.getBoundingClientRect();
-        if (!state || state.pointer !== event.pointerId || !box) return;
-        const ratio =
-          orientation === "horizontal"
-            ? (event.clientX - box.left) / box.width
-            : (event.clientY - box.top) / box.height;
-        state.current = resizeLayout(state.initial, ratio);
+        const state = resize.current;
+        if (!state || state.pointer !== event.pointerId) return;
+        const pointer =
+          orientation === "horizontal" ? event.clientX : event.clientY;
+        state.moved ||= pointer !== state.startPointer;
+        if (!state.moved) return;
+        state.current = resizeFromDelta(
+          state.initial,
+          state.initialRatio,
+          pointer - state.startPointer,
+          bounds,
+        );
         setSaved({ scope, layout: state.current });
       }}
       onPointerUp={(event) => {
         const state = resize.current;
         if (!state || state.pointer !== event.pointerId) return;
-        commit(state.current, "Pane sizes saved.");
+        if (state.moved) commit(state.current, "Pane sizes saved.");
         resize.current = null;
         setResizing(false);
         event.currentTarget.releasePointerCapture(event.pointerId);
