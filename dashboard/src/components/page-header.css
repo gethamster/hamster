@@ -21,7 +21,10 @@
   line-height: 28px;
   font-weight: 600;
   letter-spacing: -0.4px;
-  overflow-wrap: anywhere;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .page-count {
   color: var(--text-muted);
@@ -42,3 +45,10 @@
 }
 
 .page-header .search-input > input { height: 28px; }
+
+.workspace-panes [data-panel-id="chat"] .page-header-row {
+  flex-wrap: nowrap;
+}
+.page-heading > :not(h1) {
+  flex-shrink: 0;
+}
