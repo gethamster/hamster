@@ -40,8 +40,9 @@ Sample source threads and tested filter helpers live in `src/threads.mjs`. The i
 ### Workspace records
 
 The left navigation separates Threads, Prototypes, Approvals, Releases, and
-Artifacts into focused screens. Three additive demo threads demonstrate an ideas
-inbox, searchable decision notebook, and project estimator. Prototype interactions
+Artifacts into focused screens. Additive demo threads demonstrate a calculator, ideas
+inbox, searchable decision notebook, and project estimator. The calculator sits
+on a distinct blue app-preview background, separate from System controls. Prototype interactions
 are local samples; they do not implement arbitrary prompts or send requests.
 
 Agreeing a brief captures Discovery's brief, acceptance criteria, and delivery

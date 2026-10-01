@@ -277,7 +277,7 @@ export function validRecords(t) {
         text(p.brief) &&
         typeof p.feedback === "string" &&
         p.feedback.length <= 4000 &&
-        ["ideas", "notes", "estimate"].includes(p.previewKind) &&
+        ["ideas", "notes", "estimate", "calculator"].includes(p.previewKind) &&
         links(p),
     )
   )
