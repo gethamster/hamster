@@ -320,7 +320,7 @@ export function Detail({
   return (
     <article className="thread-detail flow-detail">
       <ReorderablePanels
-        scope={`thread-panes:${conversation.id}`}
+        scope={`thread-panes:${thread.id}`}
         className="workspace-panes"
       >
         <Panel id="chat" label="Chat" minWidth={320}>
