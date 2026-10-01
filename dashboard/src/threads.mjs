@@ -9,6 +9,6 @@ export const threads = [
 ];
 export function filterThreads(items, filter, query) {
  const search = query.trim().toLowerCase();
- return items.filter(item => (filter === 'All' || item.state === filter) && [item.title,item.project,item.summary,item.id,item.stage].join(' ').toLowerCase().includes(search));
+ return items.filter(item => (filter === 'All' || item.state === filter) && [item.title,item.project,item.summary,item.description,item.id,item.stage].join(' ').toLowerCase().includes(search));
 }
 export function selectedThread(items, id) { return items.find(item => item.id === id) ?? items[0] ?? null; }

@@ -1,6 +1,6 @@
 .list-panel-items { min-width: 0; }
 
-.list-panel-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin: 18px 0; }
+.list-panel-toolbar { display: flex; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: 12px; margin: 18px 0; }
 .list-panel-toolbar .page-tabs { margin: 0; }
 .list-panel-toolbar .search-input { width: 240px; }
 @media (max-width: 600px) {
