@@ -242,3 +242,10 @@
     background: var(--stroke-strong);
   }
 }
+
+.workspace-panes [data-panel-id="chat"] > .pane-content {
+  padding-inline: 12px;
+}
+.workspace-panes [data-panel-id="chat"] .page-header {
+  margin-inline: 0;
+}

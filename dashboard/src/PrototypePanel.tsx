@@ -24,11 +24,9 @@ const sourceFiles: Record<string, string> = {
 
 export function PrototypePanel({
   thread,
-  onReviewRelease,
   pinControl,
 }: {
   thread: Thread;
-  onReviewRelease: () => void;
   pinControl?: ReactNode;
 }) {
   const [view, setView] = useState<"preview" | "changes">("preview");
@@ -66,9 +64,6 @@ export function PrototypePanel({
             <RotateCw size={15} aria-hidden="true" />
           </Button>
           {pinControl}
-          <Button variant="outline" size="sm" onClick={onReviewRelease}>
-            {thread.phase === "released" ? "View release" : "Review release"}
-          </Button>
         </div>
       </div>
       <div hidden={view !== "preview"} className="prototype-running">
