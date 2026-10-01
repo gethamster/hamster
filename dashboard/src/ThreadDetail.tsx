@@ -27,8 +27,7 @@ import { PanelAddAction } from "./components/PanelAddAction";
 import { PanelActions } from "./components/PanelActions";
 import { PageHeader } from "./components/PageHeader";
 import { PageTabs } from "./components/PageTabs";
-import { PinButton, type PinTarget } from "./PinButton";
-import { pinKey } from "./pins.mjs";
+import { PinButton } from "./PinButton";
 import { Journey } from "./RecordsView";
 import {
   ContextPanel,
@@ -64,8 +63,6 @@ export function Detail({
   update,
   pinned,
   togglePin,
-  pins,
-  toggleRecordPin,
   navigationKey,
   selectedRecordId,
   conversation,
@@ -101,26 +98,7 @@ export function Detail({
   update: (t: Thread) => void;
   pinned: boolean;
   togglePin: () => void;
-  pins: PinTarget[];
-  toggleRecordPin: (target: PinTarget) => void;
 }) {
-  function recordPin(
-    section: PinTarget["section"],
-    record: { id: string; title?: string },
-  ) {
-    const target: PinTarget = {
-      section,
-      threadId: thread.id,
-      id: record.id,
-      title: record.title || thread.title,
-    };
-    return (
-      <PinButton
-        pinned={pins.some((p) => pinKey(p) === pinKey(target))}
-        onClick={() => toggleRecordPin(target)}
-      />
-    );
-  }
   const currentPrototype = thread.records.prototypes.find(
     (p: { revision: number }) => p.revision === thread.revision,
   );
@@ -148,14 +126,6 @@ export function Detail({
   }, [selectedRecordId]);
   const [artifactBrowsing, setArtifactBrowsing] = useState(false);
   const [creatingArtifact, setCreatingArtifact] = useState(false);
-  const activeArtifactId =
-    !artifactBrowsing && conversation.object?.kind === "artifact"
-      ? recordId || conversation.object.recordId
-      : undefined;
-  const activeArtifact = [
-    ...jobsFor(thread).artifacts,
-    ...thread.records.artifacts,
-  ].find((artifact) => artifact.id === activeArtifactId);
   useEffect(() => {
     setArtifactBrowsing(false);
     setCreatingArtifact(false);
@@ -637,17 +607,12 @@ export function Detail({
             />
             <div className="panel-toolbar-actions">
               {view === "artifacts" && (
-                <>
-                  <PanelAddAction
-                    compact
-                    label="Create artifact"
-                    open={creatingArtifact}
-                    onToggle={() => setCreatingArtifact(!creatingArtifact)}
-                  />
-                  {activeArtifact &&
-                    !creatingArtifact &&
-                    recordPin("Artifacts", activeArtifact)}
-                </>
+                <PanelAddAction
+                  compact
+                  label="Create artifact"
+                  open={creatingArtifact}
+                  onToggle={() => setCreatingArtifact(!creatingArtifact)}
+                />
               )}
               <Button
                 variant="ghost"
@@ -707,12 +672,7 @@ export function Detail({
               className="focused-artifact"
               aria-label="Prototype preview"
             >
-              <PrototypePanel
-                thread={thread}
-                pinControl={
-                  currentPrototype && recordPin("Prototypes", currentPrototype)
-                }
-              />
+              <PrototypePanel thread={thread} />
             </section>
           )}
           {view === "release" && (
@@ -727,13 +687,6 @@ export function Detail({
               update={update}
               onError={setError}
               openPrototype={openPrototype}
-              pinControl={
-                currentRelease
-                  ? recordPin("Releases", currentRelease)
-                  : currentApproval
-                    ? recordPin("Approvals", currentApproval)
-                    : null
-              }
             />
           )}
           {view === "people" && (

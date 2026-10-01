@@ -6,6 +6,7 @@ import {
   type Editor,
   type JSONContent,
 } from "@tiptap/react";
+import { BubbleMenu } from "@tiptap/react/menus";
 import StarterKit from "@tiptap/starter-kit";
 import { TableKit } from "@tiptap/extension-table";
 import TaskList from "@tiptap/extension-task-list";
@@ -21,8 +22,6 @@ import {
   Link,
   Quote,
   Table2,
-  Undo2,
-  Redo2,
   Code2,
   type LucideIcon,
 } from "lucide-react";
@@ -77,14 +76,33 @@ function EditorAction({
   );
 }
 
+function tableCommandRange(state: Editor["state"]) {
+  const { $from, empty } = state.selection;
+  const text = $from.parent.textContent.slice(0, $from.parentOffset);
+  return empty && text.startsWith("/") && "/table".startsWith(text)
+    ? { from: $from.start(), to: $from.pos }
+    : null;
+}
+
 function EditorToolbar({ editor }: { editor: Editor }) {
   const [linkOpen, setLinkOpen] = useState(false);
+  const [menuHost] = useState(() => window.document.createElement("div"));
+  useEffect(() => {
+    window.document.body.appendChild(menuHost);
+    return () => menuHost.remove();
+  }, [menuHost]);
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
+  useEffect(() => {
+    editor.view.dispatch(
+      editor.state.tr.setMeta("bubbleMenu", "updatePosition"),
+    );
+  }, [editor, linkOpen, error]);
   useEditorState({
     editor,
     selector: ({ editor: current }) => ({
       selection: `${current.state.selection.from}:${current.state.selection.to}`,
+      command: tableCommandRange(current.state),
       active: [
         "bold",
         "italic",
@@ -103,6 +121,51 @@ function EditorToolbar({ editor }: { editor: Editor }) {
       redo: current.can().redo(),
     }),
   });
+  const pane = editor.view.dom.closest(
+    ".reorderable-panel",
+  ) as HTMLElement | null;
+  const scrollArea = editor.view.dom.closest(
+    ".artifact-document-scroll",
+  ) as HTMLElement | null;
+  const boundary = scrollArea || pane || editor.view.dom;
+  const selectedText =
+    !editor.state.selection.empty &&
+    !!editor.state.doc
+      .textBetween(editor.state.selection.from, editor.state.selection.to)
+      .trim();
+  const tableCommand = tableCommandRange(editor.state);
+  useEffect(() => {
+    const ownsFocus = (target: EventTarget | null) =>
+      target instanceof Node &&
+      (editor.view.dom.contains(target) || menuHost.contains(target));
+    const updateVisibility = () => {
+      const bounds = boundary.getBoundingClientRect();
+      const selection = editor.view.coordsAtPos(editor.state.selection.head);
+      menuHost.hidden =
+        !ownsFocus(window.document.activeElement) ||
+        selection.bottom < bounds.top ||
+        selection.top > bounds.bottom;
+    };
+    const handleOutside = (event: Event) => {
+      if (!ownsFocus(event.target)) {
+        menuHost.hidden = true;
+        setLinkOpen(false);
+        setError("");
+      } else {
+        updateVisibility();
+      }
+    };
+    boundary.addEventListener("scroll", updateVisibility);
+    window.document.addEventListener("pointerdown", handleOutside, true);
+    window.document.addEventListener("focusin", handleOutside);
+    editor.on("selectionUpdate", updateVisibility);
+    return () => {
+      boundary.removeEventListener("scroll", updateVisibility);
+      window.document.removeEventListener("pointerdown", handleOutside, true);
+      window.document.removeEventListener("focusin", handleOutside);
+      editor.off("selectionUpdate", updateVisibility);
+    };
+  }, [boundary, editor, menuHost]);
   const heading =
     [1, 2, 3].find((level) => editor.isActive("heading", { level })) || 0;
   const actions = [
@@ -162,68 +225,111 @@ function EditorToolbar({ editor }: { editor: Editor }) {
     },
   ];
   return (
-    <>
-      <div
-        className="artifact-editor-toolbar"
-        role="group"
-        aria-label="Document formatting"
-      >
-        <select
-          aria-label="Text style"
-          value={heading}
-          onChange={(event) => {
-            const level = Number(event.target.value);
-            if (!level) editor.chain().focus().setParagraph().run();
-            else
-              editor
-                .chain()
-                .focus()
-                .toggleHeading({ level: level as 1 | 2 | 3 })
-                .run();
-          }}
-        >
-          <option value={0}>Text</option>
-          <option value={1}>Heading 1</option>
-          <option value={2}>Heading 2</option>
-          <option value={3}>Heading 3</option>
-        </select>
-        {actions.map((action) => (
-          <EditorAction key={action.label} {...action} />
-        ))}
-        <EditorAction
-          label="Link"
-          icon={Link}
-          active={editor.isActive("link")}
-          onClick={() => {
-            setUrl(editor.getAttributes("link").href || "");
-            setError("");
-            setLinkOpen(!linkOpen);
-          }}
-        />
-        <EditorAction
-          label="Insert table"
-          icon={Table2}
+    <BubbleMenu
+      editor={editor}
+      className="artifact-editor-floating"
+      appendTo={menuHost}
+      updateDelay={0}
+      shouldShow={({ editor: current, view, state, element }) =>
+        current.isEditable &&
+        ((!state.selection.empty &&
+          !!state.doc
+            .textBetween(state.selection.from, state.selection.to)
+            .trim()) ||
+          current.isActive("table") ||
+          !!tableCommandRange(state)) &&
+        (view.hasFocus() || element.contains(window.document.activeElement))
+      }
+      options={{
+        strategy: "fixed",
+        placement: "top",
+        offset: 8,
+        flip: { boundary, padding: 8 },
+        shift: { boundary, padding: 8 },
+        size: {
+          boundary,
+          padding: 8,
+          apply: ({ availableWidth, elements }) => {
+            elements.floating.style.maxWidth = `${Math.max(0, Math.min(480, availableWidth, boundary.clientWidth - 16))}px`;
+          },
+        },
+        scrollTarget: scrollArea || pane || window,
+        onHide: () => {
+          setLinkOpen(false);
+          setError("");
+        },
+      }}
+    >
+      {tableCommand && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onMouseDown={(event) => event.preventDefault()}
           onClick={() =>
             editor
               .chain()
               .focus()
+              .deleteRange(tableCommand)
               .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
               .run()
           }
-        />
-        <EditorAction
-          label="Undo"
-          icon={Undo2}
-          disabled={!editor.can().undo()}
-          onClick={() => editor.chain().focus().undo().run()}
-        />
-        <EditorAction
-          label="Redo"
-          icon={Redo2}
-          disabled={!editor.can().redo()}
-          onClick={() => editor.chain().focus().redo().run()}
-        />
-      </div>
+        >
+          <Table2 size={16} />
+          Table
+        </Button>
+      )}
+      {selectedText && (
+        <div
+          className="artifact-editor-toolbar"
+          role="group"
+          aria-label="Document formatting"
+        >
+          <select
+            aria-label="Text style"
+            value={heading}
+            onChange={(event) => {
+              const level = Number(event.target.value);
+              if (!level) editor.chain().focus().setParagraph().run();
+              else
+                editor
+                  .chain()
+                  .focus()
+                  .toggleHeading({ level: level as 1 | 2 | 3 })
+                  .run();
+            }}
+          >
+            <option value={0}>Text</option>
+            <option value={1}>Heading 1</option>
+            <option value={2}>Heading 2</option>
+            <option value={3}>Heading 3</option>
+          </select>
+          {actions.map((action) => (
+            <EditorAction key={action.label} {...action} />
+          ))}
+          <EditorAction
+            label="Link"
+            icon={Link}
+            active={editor.isActive("link")}
+            onClick={() => {
+              setUrl(editor.getAttributes("link").href || "");
+              setError("");
+              setLinkOpen(!linkOpen);
+            }}
+          />
+          <EditorAction
+            label="Insert table"
+            icon={Table2}
+            onClick={() =>
+              editor
+                .chain()
+                .focus()
+                .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
+                .run()
+            }
+          />
+        </div>
+      )}
       {editor.isActive("table") && (
         <div
           className="artifact-editor-table-actions"
@@ -341,7 +447,7 @@ function EditorToolbar({ editor }: { editor: Editor }) {
           {error && <p role="alert">{error}</p>}
         </div>
       )}
-    </>
+    </BubbleMenu>
   );
 }
 
@@ -372,6 +478,19 @@ export function ArtifactEditor({
     content: document || plainDocument(body),
     editable: !readOnly,
     editorProps: {
+      handleKeyDown: (view, event) => {
+        const range = tableCommandRange(view.state);
+        if (range && (event.key === "Enter" || event.key === "Tab")) {
+          event.preventDefault();
+          editor
+            ?.chain()
+            .deleteRange(range)
+            .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
+            .run();
+          return true;
+        }
+        return false;
+      },
       attributes: {
         role: "textbox",
         "aria-label": "Document content",

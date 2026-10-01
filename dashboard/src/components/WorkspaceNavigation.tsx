@@ -1,7 +1,7 @@
 import { PinnedNavigationItem } from "./PinnedNavigationItem";
 import { ResizeHandle } from "./ResizeHandle";
 import { useLayoutEffect, useRef, useState } from "react";
-import { Layers2, MessageCircle, PanelLeftOpen, Plus } from "lucide-react";
+import { ChevronDown, Layers2, MessagesSquare, MessageCircle, PanelLeftOpen, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { PinTarget } from "../PinButton";
 import { pinKey } from "../pins.mjs";
@@ -131,7 +131,7 @@ export function WorkspaceNavigation({
             </Button>
           </nav>
           <div className="nav-title-row">
-            <h2 className="nav-heading">THREADS</h2>
+            <h2 className="nav-heading"><MessagesSquare size={17} aria-hidden="true" />Threads</h2>
             <Button
               variant={creating ? "secondary" : "ghost"}
               size="icon"
@@ -152,12 +152,15 @@ export function WorkspaceNavigation({
             ))}
             <Button
               variant={moreActive ? "secondary" : "ghost"}
+              className="nav-more"
               aria-current={moreActive ? "page" : undefined}
               onClick={() => {
                 onMore();
               }}
             >
+              <ChevronDown size={14} aria-hidden="true" />
               More
+              <ChevronDown size={14} aria-hidden="true" />
             </Button>
           </nav>
         </div>

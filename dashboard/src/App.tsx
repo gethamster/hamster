@@ -182,6 +182,7 @@ export default function App() {
   const [pins, setPins] = useState<PinTarget[]>(pinState.pins);
   const [recordTarget, setRecordTarget] = useState<PinTarget | null>(null);
   function pin(target: PinTarget) {
+    if (target.section !== "Threads") return;
     try {
       const next = togglePin(pins, target);
       setPins(next);
@@ -224,23 +225,11 @@ export default function App() {
         "Conversation changes could not be saved. They remain available in this session; existing saved data was preserved.",
       );
   }, [conversations]);
-  const availablePins = pins.filter((target) => {
-    const t = items.find((item) => item.id === target.threadId);
-    if (target.section === "Threads")
-      return conversations.some(
-        (node) =>
-          node.id === target.id &&
-          items.some((item) => item.id === node.ownerId),
-      );
-    if (!t) return false;
-    return (
-      t.records[target.section.toLowerCase()].some(
-        (r: { id: string }) => r.id === target.id,
-      ) ||
-      (["Artifacts", "Approvals"].includes(target.section) &&
-        jobsFor(t).artifacts.some((r: { id: string }) => r.id === target.id))
-    );
-  });
+  const availablePins = pins.filter((target) =>
+    target.section === "Threads" && conversations.some(
+      (node) => node.id === target.id && items.some((item) => item.id === node.ownerId),
+    ),
+  );
   useEffect(() => {
     try {
       if (
@@ -322,27 +311,11 @@ export default function App() {
           const thread = items.find(
             (item) => item.id === (node?.ownerId || target.threadId),
           )!;
-          const record =
-            target.section === "Threads"
-              ? null
-              : thread.records[target.section.toLowerCase()].find(
-                  (record: { id: string }) => record.id === target.id,
-                ) ||
-                jobsFor(thread).artifacts.find(
-                  (record: { id: string }) => record.id === target.id,
-                );
           return {
             target,
-            title: record?.title || node?.title || thread.title,
-            description: record
-              ? `${target.section === "Artifacts" ? "Artifact" : target.section.slice(0, -1)}${record.revision ? ` · v${record.revision}` : ""}`
-              : "",
-            active: Boolean(
-              !creating &&
-              (target.section === "Threads"
-                ? section === "Threads" && selected === target.id
-                : conversation?.recordIds.includes(target.id)),
-            ),
+            title: node?.title || thread.title,
+            description: "",
+            active: !creating && section === "Threads" && selected === target.id,
           };
         })}
         onNewThread={() => {
@@ -587,8 +560,6 @@ export default function App() {
                   )
                 }
                 thread={thread}
-                pins={pins}
-                toggleRecordPin={pin}
                 pinned={pins.some(
                   (p) => p.section === "Threads" && p.id === conversation!.id,
                 )}

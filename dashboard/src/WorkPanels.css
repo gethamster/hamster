@@ -257,3 +257,40 @@
     margin-left: 23px;
   }
 }
+
+/* Document content scrolls independently of its decision controls. */
+.pane-content:has(> .artifact-workspace) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.pane-content:has(> .artifact-workspace) > .docked-page-heading {
+  flex-shrink: 0;
+}
+.artifact-workspace {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.artifact-workspace > .artifact-document {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.artifact-document-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 2px;
+}
+.artifact-document > .wp-document-review {
+  flex-shrink: 0;
+  margin-top: 12px;
+  padding-bottom: 0;
+  background: var(--surface-control);
+}

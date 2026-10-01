@@ -101,3 +101,18 @@
     right: 0;
   }
 }
+
+.workspace-nav .nav-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: normal;
+  color: var(--text-primary);
+}
+.workspace-nav nav .nav-more {
+  justify-content: center;
+  gap: 8px;
+  color: var(--text-secondary);
+}
