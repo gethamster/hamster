@@ -371,3 +371,83 @@
     grid-row: auto;
   }
 }
+
+.nav-heading {
+  text-align: left;
+  padding: 0 13px 18px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: #555;
+  cursor: pointer;
+}
+.workspace-nav {
+  overflow-y: auto;
+}
+.workspace-nav nav {
+  min-width: 0;
+}
+.workspace-nav nav button {
+  min-width: 0;
+}
+.pin-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.system-links {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  margin-top: 24px;
+}
+.system-links button {
+  justify-content: flex-start;
+  border-radius: 0;
+  border-bottom: 1px solid #eee;
+  height: 56px;
+  padding-left: 0;
+}
+@media (max-width: 800px) {
+  .nav-heading {
+    padding: 0;
+    flex-shrink: 0;
+  }
+  .workspace-nav nav {
+    flex: 1;
+  }
+  .workspace-nav nav svg {
+    display: block;
+  }
+  .pin-label {
+    max-width: 180px;
+  }
+}
+.pin-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  align-items: flex-start;
+  text-align: left;
+  width: 100%;
+}
+.pin-label {
+  max-width: 100%;
+}
+.pin-description {
+  font-size: 11px;
+  color: #777;
+  line-height: 16px;
+  font-weight: 400;
+}
+.workspace-nav nav button.record-pin {
+  height: 54px;
+}
+@media (max-width: 800px) {
+  .workspace-nav nav button.record-pin {
+    height: 44px;
+  }
+  .pin-copy {
+    max-width: 180px;
+  }
+}

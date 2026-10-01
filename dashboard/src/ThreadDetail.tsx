@@ -1,3 +1,4 @@
+import { PinButton } from "./PinButton";
 import { Journey } from "./RecordsView";
 import {
   ContextPanel,
@@ -33,10 +34,14 @@ export function Detail({
   thread,
   update,
   back,
+  pinned,
+  togglePin,
 }: {
   thread: Thread;
   update: (t: Thread) => void;
   back: () => void;
+  pinned: boolean;
+  togglePin: () => void;
 }) {
   const [view, setView] = useState<View>("conversation");
   const [actor, setActor] = useState("owner");
@@ -165,6 +170,7 @@ export function Detail({
           {thread.title}
         </h1>
         <div className="thread-tools">
+          <PinButton pinned={pinned} onClick={togglePin} />
           <Button variant="ghost" size="sm" onClick={() => navigate("people")}>
             {thread.members.length === 1
               ? "Add people"

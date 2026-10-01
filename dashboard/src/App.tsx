@@ -6,13 +6,9 @@ import {
 } from "./storage.mjs";
 import { RecordsView, type Section } from "./RecordsView";
 import { addDemoThreads } from "./demo.mjs";
-import {
-  MessageSquare,
-  Box,
-  CheckCircle2,
-  Rocket,
-  FileText,
-} from "lucide-react";
+import { loadPins, savePins, togglePin, pinKey } from "./pins.mjs";
+import { type PinTarget } from "./PinButton";
+import { jobsFor } from "./jobs.mjs";
 import "./records.css";
 import { Detail } from "./ThreadDetail";
 import { useEffect, useState } from "react";
@@ -86,7 +82,7 @@ function StateIcon({ state }: { state: string }) {
   return <Icon size={14} />;
 }
 export default function App() {
-  const [section, setSection] = useState<Section>("Threads");
+  const [section, setSection] = useState<Section | "System">("Threads");
   const [loaded] = useState(initial);
   const [items, setItems] = useState<Thread[]>(loaded.items);
   const [notice, setNotice] = useState(loaded.notice);
@@ -96,6 +92,47 @@ export default function App() {
   const [selected, setSelected] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [idea, setIdea] = useState("");
+  const [pinState] = useState(() => {
+    try {
+      return loadPins(localStorage);
+    } catch {
+      return { pins: [], blocked: true };
+    }
+  });
+  const [pins, setPins] = useState<PinTarget[]>(pinState.pins);
+  const [recordNavigation, setRecordNavigation] = useState(0);
+  const [recordTarget, setRecordTarget] = useState<PinTarget | null>(null);
+  function pin(target: PinTarget) {
+    try {
+      const next = togglePin(pins, target);
+      setPins(next);
+      if (pinState.blocked || !savePins(localStorage, next))
+        setNotice(
+          "Pins are available for this session, but could not be saved.",
+        );
+    } catch (e) {
+      setNotice((e as Error).message);
+    }
+  }
+  function openPin(target: PinTarget) {
+    setCreating(false);
+    setRecordNavigation((n) => n + 1);
+    setSection(target.section);
+    setSelected(target.section === "Threads" ? target.threadId : null);
+    setRecordTarget(target.section === "Threads" ? null : target);
+  }
+  const availablePins = pins.filter((target) => {
+    const t = items.find((item) => item.id === target.threadId);
+    if (!t) return false;
+    if (target.section === "Threads") return true;
+    return (
+      t.records[target.section.toLowerCase()].some(
+        (r: { id: string }) => r.id === target.id,
+      ) ||
+      (["Artifacts", "Approvals"].includes(target.section) &&
+        jobsFor(t).artifacts.some((r: { id: string }) => r.id === target.id))
+    );
+  });
   useEffect(() => {
     try {
       if (
@@ -163,43 +200,87 @@ export default function App() {
   return (
     <div className="app-shell has-navigation">
       <aside className="workspace-nav">
-        <a
-          className="nav-brand"
-          href="/"
-          onClick={(e) => {
-            e.preventDefault();
+        <button
+          className="nav-heading"
+          onClick={() => {
             setSection("Threads");
             setSelected(null);
             setCreating(false);
+            setRecordTarget(null);
           }}
         >
-          <Layers2 size={21} />
-          System
-        </a>
+          THREADS
+        </button>
         <nav aria-label="Workspace">
-          {(
-            [
-              { name: "Threads", icon: MessageSquare },
-              { name: "Prototypes", icon: Box },
-              { name: "Approvals", icon: CheckCircle2 },
-              { name: "Releases", icon: Rocket },
-              { name: "Artifacts", icon: FileText },
-            ] as const
-          ).map(({ name, icon: Icon }) => (
-            <Button
-              key={name}
-              variant={section === name ? "secondary" : "ghost"}
-              aria-current={section === name ? "page" : undefined}
-              onClick={() => {
-                setSection(name);
-                setSelected(null);
-                setCreating(false);
-              }}
-            >
-              <Icon size={17} />
-              {name}
-            </Button>
-          ))}
+          <Button
+            variant={creating ? "secondary" : "ghost"}
+            onClick={() => {
+              setSection("Threads");
+              setCreating(true);
+              setSelected(null);
+              setRecordTarget(null);
+            }}
+          >
+            <Plus size={17} />
+            New Thread
+          </Button>
+          <Button
+            variant={
+              section !== "Threads" && !recordTarget ? "secondary" : "ghost"
+            }
+            aria-current={
+              section !== "Threads" && !recordTarget ? "page" : undefined
+            }
+            onClick={() => {
+              setSection("System");
+              setSelected(null);
+              setCreating(false);
+              setRecordTarget(null);
+            }}
+          >
+            <Layers2 size={17} />
+            System
+          </Button>
+          {availablePins.map((target) => {
+            const pinnedThread = items.find(
+              (item) => item.id === target.threadId,
+            )!;
+            const pinnedRecord =
+              target.section === "Threads"
+                ? null
+                : pinnedThread.records[target.section.toLowerCase()].find(
+                    (record: { id: string }) => record.id === target.id,
+                  ) ||
+                  jobsFor(pinnedThread).artifacts.find(
+                    (record: { id: string }) => record.id === target.id,
+                  );
+            const pinTitle = pinnedRecord?.title || pinnedThread.title;
+            const pinDescription = pinnedRecord
+              ? `${target.section === "Artifacts" ? "Artifact" : target.section.slice(0, -1)}${pinnedRecord.revision ? ` · v${pinnedRecord.revision}` : ""}`
+              : "";
+            const active =
+              !creating &&
+              (target.section === "Threads"
+                ? section === "Threads" && selected === target.id
+                : recordTarget && pinKey(target) === pinKey(recordTarget));
+            return (
+              <Button
+                key={pinKey(target)}
+                variant={active ? "secondary" : "ghost"}
+                aria-current={active ? "page" : undefined}
+                title={target.title}
+                className={pinnedRecord ? "record-pin" : undefined}
+                onClick={() => openPin(target)}
+              >
+                <span className="pin-copy">
+                  <span className="pin-label">{pinTitle}</span>
+                  {pinDescription && (
+                    <span className="pin-description">{pinDescription}</span>
+                  )}
+                </span>
+              </Button>
+            );
+          })}
         </nav>
       </aside>
       {notice && (
@@ -273,12 +354,21 @@ export default function App() {
           </section>
         )}
 
-        {!storageBlocked && section !== "Threads" && (
+        {!storageBlocked && section !== "Threads" && section !== "System" && (
           <RecordsView
-            key={section}
+            key={`${section}:${recordNavigation}`}
+            initialTarget={recordTarget}
+            onSelect={setRecordTarget}
+            pins={pins}
+            togglePin={pin}
+            backToSystem={() => {
+              setSection("System");
+              setRecordTarget(null);
+            }}
             section={section}
             items={items}
             openThread={(id) => {
+              setRecordTarget(null);
               setSection("Threads");
               setSelected(id);
             }}
@@ -287,19 +377,32 @@ export default function App() {
             }
           />
         )}
+        {!storageBlocked && section === "System" && (
+          <section className="records-page">
+            <h1>System</h1>
+            <div className="system-links">
+              {(
+                ["Artifacts", "Prototypes", "Approvals", "Releases"] as const
+              ).map((name) => (
+                <Button
+                  key={name}
+                  variant="ghost"
+                  onClick={() => {
+                    setSection(name);
+                    setRecordTarget(null);
+                  }}
+                >
+                  {name}
+                </Button>
+              ))}
+            </div>
+          </section>
+        )}
         {!storageBlocked && section === "Threads" && !creating && !thread && (
           <section className="thread-inbox" aria-label="Threads">
             <div className="list-heading">
               <h1>Threads</h1>
               <span>{items.length}</span>
-              <Button
-                variant="default"
-                aria-label="New thread"
-                className="ml-auto"
-                onClick={() => setCreating(true)}
-              >
-                <Plus size={16} /> New thread
-              </Button>
             </div>
             <div className="search-wrap">
               <Search size={15} />
@@ -422,6 +525,17 @@ export default function App() {
               <Detail
                 key={thread.id}
                 thread={thread}
+                pinned={pins.some(
+                  (p) => p.section === "Threads" && p.id === thread.id,
+                )}
+                togglePin={() =>
+                  pin({
+                    section: "Threads",
+                    threadId: thread.id,
+                    id: thread.id,
+                    title: thread.title,
+                  })
+                }
                 back={() => setSelected(null)}
                 update={(t) =>
                   applyItems(items.map((i) => (i.id === t.id ? t : i)))
