@@ -255,7 +255,12 @@
 }
 
 .workspace-panes [data-panel-id="chat"] > .pane-content {
-  padding-inline: 12px;
+  --chat-content-inset: 12px;
+  padding-inline: var(--chat-content-inset);
+  padding-bottom: 0;
+}
+.workspace-panes [data-panel-id="chat"] .chat-composer {
+  margin-inline: calc(-1 * var(--chat-content-inset));
 }
 .workspace-panes [data-panel-id="chat"] .page-header {
   margin-inline: 0;
