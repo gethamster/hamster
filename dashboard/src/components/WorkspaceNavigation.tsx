@@ -118,6 +118,18 @@ export function WorkspaceNavigation({
       )}
       {showContent && (
         <div className="nav-content">
+          <nav aria-label="System" className="system-navigation">
+            <Button
+              variant={systemActive ? "secondary" : "ghost"}
+              aria-current={systemActive ? "page" : undefined}
+              onClick={() => {
+                onSystem();
+              }}
+            >
+              <MessageCircle size={17} />
+              System
+            </Button>
+          </nav>
           <div className="nav-title-row">
             <h2 className="nav-heading">THREADS</h2>
             <Button
@@ -133,16 +145,6 @@ export function WorkspaceNavigation({
             </Button>
           </div>
           <nav aria-label="Workspace">
-            <Button
-              variant={systemActive ? "secondary" : "ghost"}
-              aria-current={systemActive ? "page" : undefined}
-              onClick={() => {
-                onSystem();
-              }}
-            >
-              <MessageCircle size={17} />
-              System
-            </Button>
             {pins.map(({ target, title, description, active }) => (
               <PinnedNavigationItem key={pinKey(target)} title={title}
                 description={description} active={active} tooltip={target.title}

@@ -60,6 +60,9 @@
   }
 }
 @media (max-width: 800px) {
+  .workspace-nav nav.system-navigation {
+    flex: 0 0 auto;
+  }
   .workspace-nav[data-collapsed] {
     width: 100%;
   }
