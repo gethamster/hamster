@@ -4,7 +4,9 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
-node --test dashboard/model.test.mjs
+npm --prefix dashboard ci --no-audit --no-fund
+npm --prefix dashboard test
+npm --prefix dashboard run build
 
 cargo fmt --all --check
 for project in hello calculator notes; do
