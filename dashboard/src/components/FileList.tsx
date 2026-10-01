@@ -1,5 +1,5 @@
 import { FileText } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { ListRow } from "./ListRow";
 import "./file-list.css";
 
 export function FileList({
@@ -13,14 +13,11 @@ export function FileList({
     <ul className="file-list" aria-label="Artifacts">
       {files.map((file) => (
         <li key={file.id}>
-          <Button
-            variant="ghost"
-            className="file-list-row"
+          <ListRow
+            icon={<FileText size={20} aria-hidden="true" />}
+            title={file.title}
             onClick={() => onOpen(file.id)}
-          >
-            <FileText size={20} aria-hidden="true" />
-            <span>{file.title}</span>
-          </Button>
+          />
         </li>
       ))}
     </ul>
