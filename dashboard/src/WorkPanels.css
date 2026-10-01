@@ -3,14 +3,6 @@
   min-width: 0;
   color: var(--foreground);
 }
-.wp-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-.wp-toolbar > span,
 .wp-disclosure {
   color: var(--muted-foreground);
   font-size: 12px;
