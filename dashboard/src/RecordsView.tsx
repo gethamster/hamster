@@ -312,17 +312,17 @@ export function RecordsView({
       >
         System
       </Button>
-      <div className="list-heading">
+      <div className="list-heading compact-list-heading">
         <h1>{section}</h1>
         <span>{rows.length}</span>
+        <Input
+          className="records-search"
+          aria-label={`Search ${section.toLowerCase()}`}
+          placeholder={`Search ${section.toLowerCase()}…`}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
       </div>
-      <Input
-        className="records-search"
-        aria-label={`Search ${section.toLowerCase()}`}
-        placeholder={`Search ${section.toLowerCase()}…`}
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-      />
       <div className="resource-list">
         {visible.map((r) => {
           const t = items.find((t) => t.id === r.threadId)!;
