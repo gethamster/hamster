@@ -275,6 +275,11 @@
   overflow: auto;
 }
 .artifact-workspace > .artifact-document {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 65rem;
+  margin-inline: auto;
+  padding: clamp(0.5rem, 2cqi, 2rem) clamp(0.5rem, 3cqi, 3rem);
   display: flex;
   flex-direction: column;
   flex: 1;
