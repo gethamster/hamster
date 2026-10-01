@@ -1,6 +1,7 @@
+import { PanelAddAction } from "./components/PanelAddAction";
 import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { FileText, Link2, ArrowUpRight, Plus, Check } from "lucide-react";
+import { FileText, Link2, ArrowUpRight, Check } from "lucide-react";
 import "./WorkPanels.css";
 import { Input } from "@/components/ui/input";
 import {
@@ -71,20 +72,11 @@ export function ContextPanel({ thread, update, onError }: Props) {
   const links = jobsFor(thread).context;
   return (
     <section className="work-panel-ui">
-      <div className="wp-toolbar">
-        <span>
-          {links.length} {links.length === 1 ? "link" : "links"}
-        </span>
-        <Button size="sm" variant="outline" onClick={() => setAdding(!adding)}>
-          {adding ? (
-            "Cancel"
-          ) : (
-            <>
-              <Plus size={14} /> Add link
-            </>
-          )}
-        </Button>
-      </div>
+      <PanelAddAction
+        label="Add link"
+        open={adding}
+        onToggle={() => setAdding(!adding)}
+      />
       {adding && (
         <form
           className="wp-form"
@@ -148,14 +140,6 @@ export function ContextPanel({ thread, update, onError }: Props) {
           </a>
         ))}
       </div>
-      {!links.length && (
-        <p className="wp-empty">
-          Add a design, repository, or conversation to this thread.
-        </p>
-      )}
-      <p className="wp-disclosure">
-        Saved links only · platform access is not connected.
-      </p>
     </section>
   );
 }
@@ -229,10 +213,6 @@ export function BuildSetup({
         </details>
         <Button type="submit">Agree brief & build prototype</Button>
       </form>
-      <p className="muted-note">
-        This walkthrough uses interactive samples. It does not generate code or
-        connect to your app.
-      </p>
     </section>
   );
 }
@@ -276,24 +256,11 @@ export function ThreadArtifacts({
     thread.members.find((member: { id: string }) => member.id === id)?.name;
   return (
     <section className="work-panel-ui">
-      <div className="wp-toolbar">
-        <span>
-          {documents.length} {documents.length === 1 ? "document" : "documents"}
-        </span>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => setCreating(!creating)}
-        >
-          {creating ? (
-            "Cancel"
-          ) : (
-            <>
-              <Plus size={14} /> Create artifact
-            </>
-          )}
-        </Button>
-      </div>
+      <PanelAddAction
+        label="Create artifact"
+        open={creating}
+        onToggle={() => setCreating(!creating)}
+      />
       {creating && (
         <form
           className="wp-form"
@@ -445,9 +412,6 @@ export function ThreadArtifacts({
           Documents created during this thread will appear here.
         </p>
       )}
-      <p className="wp-disclosure">
-        Local walkthrough · approvals are simulated.
-      </p>
     </section>
   );
 }
@@ -639,9 +603,6 @@ export function ReleaseReview({
           <p className="wp-empty">No artifacts available for this version.</p>
         )}
       </section>
-      <p className="wp-disclosure">
-        Release simulation · no live environment is deployed.
-      </p>
     </section>
   );
 }
