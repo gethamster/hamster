@@ -43,7 +43,6 @@ export function SystemConversation({ active }: { active: boolean }) {
     >
       <PageHeader
         title="System"
-        subtitle="Your primary agent. One ongoing conversation."
       />
       {blocked && (
         <p role="alert" className="system-save-error">
