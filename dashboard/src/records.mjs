@@ -1,3 +1,4 @@
+import { validReleaseSignals } from "./release-signals.mjs";
 /** Persisted demo evidence. No production checks or deployments are represented. */
 export const emptyRecords = () => ({
   artifacts: [],
@@ -198,6 +199,7 @@ export function validRecords(t) {
     )
   )
     return false;
+  if (!validReleaseSignals(t)) return false;
   const all = [...r.artifacts, ...r.prototypes, ...r.approvals, ...r.releases];
   if (
     !all.every(

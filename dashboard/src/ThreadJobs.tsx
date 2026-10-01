@@ -1,3 +1,4 @@
+import { ReleaseLifecycle } from "./ReleaseLifecycle";
 import { FileList } from "./components/FileList";
 import { currentUserId } from "./approval-identity.mjs";
 import { PanelResourceHeader } from "./components/PanelResourceHeader";
@@ -422,9 +423,11 @@ export function ReleaseReview({
   onError,
   openPrototype,
   pinControl,
+  onFollowUp,
 }: Props & {
   openPrototype: () => void;
   pinControl: ReactNode;
+  onFollowUp: (text: string) => void;
 }) {
   const actor = currentUserId;
   const jobs = jobsFor(thread);
@@ -438,6 +441,15 @@ export function ReleaseReview({
       item.revision === thread.revision && item.status === "approved",
   );
   const released = thread.phase === "released";
+  const release = thread.records.releases.find(
+    (item: { revision: number }) => item.revision === thread.revision,
+  );
+  const releasedAt = release
+    ? new Date(release.at).toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+      })
+    : "";
   const reviewers = thread.members.filter(
     (member: { role: string }) => member.role === "reviewer",
   );
@@ -481,7 +493,7 @@ export function ReleaseReview({
           <h3>Version {thread.revision}</h3>
           <span>
             {released
-              ? "Released in walkthrough"
+              ? `Released${releasedAt ? ` · ${releasedAt}` : ""}`
               : pending
                 ? "Awaiting approval"
                 : "Ready to request review"}
@@ -565,10 +577,16 @@ export function ReleaseReview({
           </Button>
         </div>
       )}
+      {released && (
+        <ReleaseLifecycle
+          thread={thread}
+          update={update}
+          onError={onError}
+          onFollowUp={onFollowUp}
+        />
+      )}
       <section className="wp-release-section">
-        <h4>
-          Evidence <span>{evidence.length}</span>
-        </h4>
+        <h4>Evidence</h4>
         {evidence.length ? (
           <div className="wp-evidence">
             {evidence.map((document) => (
