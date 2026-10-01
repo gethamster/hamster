@@ -60,7 +60,16 @@ impl Mock {
         Self::delayed(replies, Duration::ZERO)
     }
     fn delayed(replies: Vec<(u16, serde_json::Value, bool)>, delay: Duration) -> Self {
+        Self::responses(replies, delay, false)
+    }
+    fn responses(
+        replies: Vec<(u16, serde_json::Value, bool)>,
+        delay: Duration,
+        truncate_put: bool,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        // Bound missing-request regressions instead of hanging during Drop.
+        listener.set_nonblocking(true).unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let token_file = std::env::temp_dir().join(format!(
             "system-test-{}-{}.token",
@@ -82,7 +91,19 @@ impl Mock {
         let captured = requests.clone();
         let handle = std::thread::spawn(move || {
             for (status, body, disconnect) in replies {
-                let (mut stream, _) = listener.accept().unwrap();
+                let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                let (mut stream, _) = loop {
+                    match listener.accept() {
+                        Ok(connection) => break connection,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            if std::time::Instant::now() >= deadline {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(error) => panic!("mock accept failed: {error}"),
+                    }
+                };
                 stream
                     .set_read_timeout(Some(Duration::from_secs(2)))
                     .unwrap();
@@ -109,6 +130,7 @@ impl Mock {
                         }
                     }
                 }
+                let truncated = truncate_put && request.starts_with(b"PUT ");
                 captured
                     .lock()
                     .unwrap()
@@ -121,7 +143,12 @@ impl Mock {
                     .as_str()
                     .map(str::to_owned)
                     .unwrap_or_else(|| body.to_string());
-                write!(stream,"HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+                let length = body.len() + usize::from(truncated);
+                write!(stream,"HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}").unwrap();
+                if truncated {
+                    stream.flush().unwrap();
+                    std::thread::sleep(delay);
+                }
             }
         });
         Self {

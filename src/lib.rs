@@ -168,6 +168,17 @@ pub fn plan(manifest: &Manifest) -> Result<Vec<Report>> {
         .collect()
 }
 
+#[derive(Debug)]
+struct ReceiptReadError;
+
+impl std::fmt::Display for ReceiptReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("setup receipt body read failed; operation outcome unknown")
+    }
+}
+
+impl std::error::Error for ReceiptReadError {}
+
 pub struct Client {
     http: Http,
     endpoint: Url,
@@ -262,7 +273,7 @@ impl Client {
             response
                 .take(1_048_577)
                 .read_to_end(&mut bytes)
-                .map_err(|_| anyhow::anyhow!("invalid setup receipt; operation outcome unknown"))?;
+                .map_err(|_| ReceiptReadError)?;
             if bytes.len() > 1_048_576 {
                 bail!("setup receipt exceeds size limit");
             }
@@ -355,18 +366,26 @@ impl Client {
             .send();
         // Never repeat an uncertain write. Only query the durable receipt.
         match response {
-            Ok(response) if response.status().is_success() => self.receipt(response, id, op),
+            Ok(response) if response.status().is_success() => {
+                match self.receipt(response, id, op) {
+                    // Registration body transport failures are uncertain writes too.
+                    // Fully read but invalid receipts must still fail closed.
+                    Err(error) if error.is::<ReceiptReadError>() => {}
+                    result => return result,
+                }
+            }
             Ok(response)
                 if response.status().is_client_error() || response.status().is_redirection() =>
             {
                 bail!("setup write rejected (HTTP {})", response.status().as_u16())
             }
-            _ => self.lookup(id, op)?.ok_or_else(|| {
-                anyhow::anyhow!(
-                    "setup write outcome unknown; no receipt found; investigate before retrying"
-                )
-            }),
+            _ => {}
         }
+        self.lookup(id, op)?.ok_or_else(|| {
+            anyhow::anyhow!(
+                "setup write outcome unknown; no receipt found; investigate before retrying"
+            )
+        })
     }
 }
 

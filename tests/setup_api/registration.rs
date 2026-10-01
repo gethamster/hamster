@@ -113,6 +113,93 @@ fn registration_caps() -> serde_json::Value {
     json!({"version":1,"idempotency":true,"operations":["project-registration"]})
 }
 #[test]
+fn registration_truncated_put_body_recovers_original_id_without_replay() {
+    for delay in [Duration::ZERO, Duration::from_millis(150)] {
+        for outcome in ["succeeded", "wrong-tuple", "wrong-id", "absent", "running"] {
+            let op = registration();
+            let mut recovered = registration_receipt(&op);
+            match outcome {
+                "wrong-tuple" => recovered["result"]["projects"][0]["slug"] = json!("wrong"),
+                "wrong-id" => recovered["id"] = json!("wrong"),
+                "running" => recovered["state"] = json!("running"),
+                _ => {}
+            }
+            let mut mock = Mock::responses(
+                vec![
+                    (200, registration_caps(), false),
+                    (404, json!({}), false),
+                    (200, registration_receipt(&op), false),
+                    (
+                        if outcome == "absent" { 404 } else { 200 },
+                        recovered,
+                        false,
+                    ),
+                ],
+                delay,
+                true,
+            );
+            mock.manifest.operations = vec![op.clone()];
+            if outcome != "succeeded" {
+                mock.manifest.operations.push(Operation {
+                    key: "dependent".into(),
+                    ..op
+                });
+            }
+            let result = Client::with_timeout(&mock.manifest, Duration::from_millis(100))
+                .unwrap()
+                .apply(&mock.manifest);
+            assert_eq!(
+                result.is_ok(),
+                outcome == "succeeded",
+                "{outcome} {delay:?}: {:?}",
+                result.as_ref().err()
+            );
+            let requests = mock.requests.lock().unwrap();
+            assert_eq!(requests.len(), 4, "{outcome} {delay:?}");
+            assert_eq!(requests.iter().filter(|r| r.starts_with("PUT ")).count(), 1);
+            let id = operation_id("test", &registration()).unwrap();
+            assert_eq!(
+                requests[2].lines().next().unwrap(),
+                format!("PUT /v1/setup/operations/{id} HTTP/1.1")
+            );
+            assert_eq!(
+                requests[3].lines().next().unwrap(),
+                format!("GET /v1/setup/operations/{id} HTTP/1.1")
+            );
+        }
+    }
+}
+
+#[test]
+fn registration_complete_invalid_put_body_does_not_recover() {
+    let op = registration();
+    let mut wrong = registration_receipt(&op);
+    wrong["result"]["projects"][0]["slug"] = json!("wrong");
+    let valid = registration_receipt(&op).to_string();
+    let duplicate = valid.replacen("\"scope\":", "\"scope\":null,\"scope\":", 1);
+    for body in [json!("{"), wrong, json!(duplicate)] {
+        let mut mock = Mock::new(vec![
+            (200, registration_caps(), false),
+            (404, json!({}), false),
+            (200, body, false),
+            (200, registration_receipt(&op), false),
+        ]);
+        mock.manifest.operations = vec![op.clone()];
+        assert!(
+            Client::new(&mock.manifest)
+                .unwrap()
+                .apply(&mock.manifest)
+                .is_err()
+        );
+        // A valid GET receipt was available but must not override an invalid PUT receipt.
+        mock.handle.take().unwrap().join().unwrap();
+        let requests = mock.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests.iter().filter(|r| r.starts_with("PUT ")).count(), 1);
+    }
+}
+
+#[test]
 fn registration_confirmed_safe_slug_grammar_roundtrips_authenticated_receipts() {
     for slug in [
         "1deliver", "_deliver", "-deliver", "deliver_", "deliver-", "0", "_", "-",
