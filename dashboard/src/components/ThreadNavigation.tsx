@@ -80,7 +80,10 @@ export function ThreadNavigation({
         aria-label="Sub-threads"
         aria-expanded={open}
         aria-controls={id}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          if (!open && !children.length) setCreating(true);
+          setOpen((value) => !value);
+        }}
       >
         <Network aria-hidden="true" />
       </Button>
@@ -91,7 +94,6 @@ export function ThreadNavigation({
           role="region"
           aria-label="Sub-threads"
         >
-          <div className="thread-navigation-label">Sub-threads</div>
           <div className="thread-navigation-children">
             {children.map((child) => (
               <button
@@ -106,9 +108,6 @@ export function ThreadNavigation({
               </button>
             ))}
           </div>
-          {!children.length && (
-            <div className="thread-navigation-empty">No sub-threads yet</div>
-          )}
           {creating ? (
             <form
               className="thread-navigation-form"
@@ -165,6 +164,7 @@ export function ThreadNavigation({
                   disabled={busy}
                   onClick={() => {
                     setCreating(false);
+                    if (!children.length) setOpen(false);
                     setError("");
                   }}
                 >
