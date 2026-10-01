@@ -1,4 +1,5 @@
-import { PinButton } from "./PinButton";
+import { PinButton, type PinTarget } from "./PinButton";
+import { pinKey } from "./pins.mjs";
 import { Journey } from "./RecordsView";
 import {
   ContextPanel,
@@ -36,13 +37,43 @@ export function Detail({
   back,
   pinned,
   togglePin,
+  pins,
+  toggleRecordPin,
 }: {
   thread: Thread;
   update: (t: Thread) => void;
   back: () => void;
   pinned: boolean;
   togglePin: () => void;
+  pins: PinTarget[];
+  toggleRecordPin: (target: PinTarget) => void;
 }) {
+  function recordPin(
+    section: PinTarget["section"],
+    record: { id: string; title?: string },
+  ) {
+    const target: PinTarget = {
+      section,
+      threadId: thread.id,
+      id: record.id,
+      title: record.title || thread.title,
+    };
+    return (
+      <PinButton
+        pinned={pins.some((p) => pinKey(p) === pinKey(target))}
+        onClick={() => toggleRecordPin(target)}
+      />
+    );
+  }
+  const currentPrototype = thread.records.prototypes.find(
+    (p: { revision: number }) => p.revision === thread.revision,
+  );
+  const currentRelease = thread.records.releases.find(
+    (p: { revision: number }) => p.revision === thread.revision,
+  );
+  const currentApproval = thread.records.approvals.find(
+    (p: { revision: number }) => p.revision === thread.revision,
+  );
   const [view, setView] = useState<View>("conversation");
   const [actor, setActor] = useState("owner");
   const [draft, setDraft] = useState("");
@@ -382,7 +413,12 @@ export function Detail({
       )}
       {view === "journey" && <Journey thread={thread} />}
       {view === "artifacts" && (
-        <ThreadArtifacts thread={thread} update={update} onError={setError} />
+        <ThreadArtifacts
+          thread={thread}
+          update={update}
+          onError={setError}
+          renderPin={(record) => recordPin("Artifacts", record)}
+        />
       )}
       {view === "context" && (
         <ContextPanel thread={thread} update={update} onError={setError} />
@@ -403,6 +439,7 @@ export function Detail({
         >
           <div className="section-actions">
             <p>Version {thread.revision} · Running sample</p>
+            {currentPrototype && recordPin("Prototypes", currentPrototype)}
             <Button
               variant="outline"
               size="sm"
@@ -448,6 +485,13 @@ export function Detail({
           update={update}
           onError={setError}
           openPrototype={openPrototype}
+          pinControl={
+            currentRelease
+              ? recordPin("Releases", currentRelease)
+              : currentApproval
+                ? recordPin("Approvals", currentApproval)
+                : null
+          }
         />
       )}
       {view === "people" && (

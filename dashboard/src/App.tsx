@@ -10,13 +10,14 @@ import { loadPins, savePins, togglePin, pinKey } from "./pins.mjs";
 import { type PinTarget } from "./PinButton";
 import { jobsFor } from "./jobs.mjs";
 import "./records.css";
+import { SystemConversation } from "./SystemConversation";
 import { Detail } from "./ThreadDetail";
 import { useEffect, useState } from "react";
 import {
   Check,
   Circle,
   CircleDot,
-  Layers2,
+  MessageCircle,
   Plus,
   Search,
   X,
@@ -225,12 +226,8 @@ export default function App() {
             New Thread
           </Button>
           <Button
-            variant={
-              section !== "Threads" && !recordTarget ? "secondary" : "ghost"
-            }
-            aria-current={
-              section !== "Threads" && !recordTarget ? "page" : undefined
-            }
+            variant={section === "System" ? "secondary" : "ghost"}
+            aria-current={section === "System" ? "page" : undefined}
             onClick={() => {
               setSection("System");
               setSelected(null);
@@ -238,7 +235,7 @@ export default function App() {
               setRecordTarget(null);
             }}
           >
-            <Layers2 size={17} />
+            <MessageCircle size={17} />
             System
           </Button>
           {availablePins.map((target) => {
@@ -292,7 +289,7 @@ export default function App() {
         </div>
       )}
       <main className="workspace">
-        {storageBlocked && (
+        {storageBlocked && section !== "System" && (
           <section className="records-page">
             <h1>Recover your workspace</h1>
             <p className="list-description">
@@ -361,8 +358,9 @@ export default function App() {
             onSelect={setRecordTarget}
             pins={pins}
             togglePin={pin}
-            backToSystem={() => {
-              setSection("System");
+            backToThreads={() => {
+              setSection("Threads");
+              setSelected(null);
               setRecordTarget(null);
             }}
             section={section}
@@ -377,27 +375,7 @@ export default function App() {
             }
           />
         )}
-        {!storageBlocked && section === "System" && (
-          <section className="records-page">
-            <h1>System</h1>
-            <div className="system-links">
-              {(
-                ["Artifacts", "Prototypes", "Approvals", "Releases"] as const
-              ).map((name) => (
-                <Button
-                  key={name}
-                  variant="ghost"
-                  onClick={() => {
-                    setSection(name);
-                    setRecordTarget(null);
-                  }}
-                >
-                  {name}
-                </Button>
-              ))}
-            </div>
-          </section>
-        )}
+        <SystemConversation active={section === "System"} />
         {!storageBlocked && section === "Threads" && !creating && !thread && (
           <section className="thread-inbox" aria-label="Threads">
             <div className="list-heading compact-list-heading">
@@ -525,6 +503,8 @@ export default function App() {
               <Detail
                 key={thread.id}
                 thread={thread}
+                pins={pins}
+                toggleRecordPin={pin}
                 pinned={pins.some(
                   (p) => p.section === "Threads" && p.id === thread.id,
                 )}

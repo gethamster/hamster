@@ -36,7 +36,7 @@ export function RecordsView({
   initialTarget,
   pins,
   togglePin,
-  backToSystem,
+  backToThreads,
   onSelect,
 }: {
   section: Exclude<Section, "Threads">;
@@ -46,7 +46,7 @@ export function RecordsView({
   initialTarget: PinTarget | null;
   pins: PinTarget[];
   togglePin: (target: PinTarget) => void;
-  backToSystem: () => void;
+  backToThreads: () => void;
   onSelect: (target: PinTarget | null) => void;
 }) {
   const [query, setQuery] = useState("");
@@ -308,9 +308,9 @@ export function RecordsView({
         variant="ghost"
         size="sm"
         className="back-link"
-        onClick={backToSystem}
+        onClick={backToThreads}
       >
-        System
+        Threads
       </Button>
       <div className="list-heading compact-list-heading">
         <h1>{section}</h1>

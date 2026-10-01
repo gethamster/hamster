@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -153,7 +153,14 @@ export function BuildSetup({
     </section>
   );
 }
-export function ThreadArtifacts({ thread, update, onError }: Props) {
+export function ThreadArtifacts({
+  thread,
+  update,
+  onError,
+  renderPin,
+}: Props & {
+  renderPin: (record: { id: string; title: string }) => ReactNode;
+}) {
   const [creating, setCreating] = useState(false),
     [title, setTitle] = useState(""),
     [body, setBody] = useState(""),
@@ -249,6 +256,7 @@ export function ThreadArtifacts({ thread, update, onError }: Props) {
                   {a.status === "approved" ? "Approved" : "Awaiting approval"}
                 </span>
               </summary>
+              <div className="artifact-pin-action">{renderPin(a)}</div>
               <p className="brief-copy">{a.body}</p>
               <p className="muted-note">
                 Approver:{" "}
@@ -289,14 +297,13 @@ export function ThreadArtifacts({ thread, update, onError }: Props) {
                 {a.title}
                 <span>{a.producer}</span>
               </summary>
+              <div className="artifact-pin-action">{renderPin(a)}</div>
               <p className="brief-copy">{a.body}</p>
             </details>
           ),
         )}
         {!jobs.artifacts.length && !thread.records.artifacts.length && (
-          <p className="empty-copy">
-            No artifacts yet.
-          </p>
+          <p className="empty-copy">No artifacts yet.</p>
         )}
       </div>
     </section>
@@ -307,7 +314,8 @@ export function ReleaseReview({
   update,
   onError,
   openPrototype,
-}: Props & { openPrototype: () => void }) {
+  pinControl,
+}: Props & { openPrototype: () => void; pinControl: ReactNode }) {
   const [actor, setActor] = useState("owner");
   const jobs = jobsFor(thread),
     pending = thread.records.approvals.some(
@@ -338,6 +346,7 @@ export function ReleaseReview({
           Version {thread.revision}
           {thread.phase === "released" ? " · Released" : ""}
         </p>
+        {pinControl}
         <Button size="sm" variant="outline" onClick={openPrototype}>
           Preview
         </Button>

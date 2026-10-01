@@ -1,0 +1,90 @@
+.system-conversation {
+  width: min(100%, 760px);
+  margin: 0 auto;
+  min-height: calc(100dvh - 96px);
+  display: flex;
+  flex-direction: column;
+}
+.system-conversation[hidden] {
+  display: none;
+}
+.system-conversation h1 {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.6px;
+}
+.system-conversation header > p {
+  color: #777;
+  font-size: 14px;
+  margin-top: 6px;
+}
+.system-messages {
+  flex: 1;
+  padding: 36px 0;
+}
+.system-empty {
+  color: #777;
+  margin-top: 12vh;
+  text-align: center;
+}
+.system-message {
+  margin-bottom: 28px;
+  max-width: 90%;
+}
+.system-message strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.system-message p {
+  margin-top: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  line-height: 1.65;
+}
+.system-message.user {
+  margin-left: auto;
+}
+.system-composer {
+  position: sticky;
+  bottom: 0;
+  background: white;
+  padding: 12px 0 16px;
+}
+.system-composer textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  min-height: 82px;
+  max-height: 240px;
+  border: 1px solid #ddd;
+  border-radius: 12px;
+  padding: 14px;
+  font: inherit;
+  font-size: 14px;
+}
+.system-composer textarea:focus {
+  outline: 2px solid #999;
+  outline-offset: 2px;
+}
+.system-composer > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 10px;
+}
+.system-composer span {
+  font-size: 12px;
+  color: #888;
+}
+.system-save-error,
+.system-composer > p {
+  color: #93422d;
+  font-size: 13px;
+  margin-top: 12px;
+}
+@media (max-width: 800px) {
+  .system-conversation {
+    min-height: calc(100dvh - 160px);
+  }
+}
