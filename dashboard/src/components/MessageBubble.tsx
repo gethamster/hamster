@@ -14,7 +14,7 @@ export function MessageBubble({
     <article
       className={`chat-message${outgoing ? " chat-message-outgoing" : ""}`}
     >
-      <div className="chat-message-author">{author}</div>
+      <div className="chat-message-author">{author.replace(/\s*·\s*demo$/i, "")}</div>
       <p>{children}</p>
     </article>
   );

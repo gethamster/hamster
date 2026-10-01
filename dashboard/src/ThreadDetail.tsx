@@ -452,7 +452,7 @@ export function Detail({
               aria-label="Prototype preview"
             >
               <div className="section-actions">
-                <p>Version {thread.revision} · Running sample</p>
+                <p>Version {thread.revision}</p>
                 <Button
                   variant="outline"
                   size="sm"
