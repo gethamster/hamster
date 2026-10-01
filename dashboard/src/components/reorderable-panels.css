@@ -223,18 +223,6 @@
 .workspace-panes .page-header {
   margin: -12px -12px 18px;
 }
-.workspace-panes .page-header-row {
-  align-items: center;
-  gap: 12px;
-}
-.workspace-panes .page-heading h1 {
-  font-size: 20px;
-  line-height: 28px;
-  letter-spacing: -0.4px;
-}
-.workspace-panes .page-actions {
-  gap: 2px;
-}
 @media (max-width: 700px) {
   .docked-page-heading { margin: -6px -6px 12px; }
   .workspace-panes .page-header { margin: -6px -6px 18px; }
