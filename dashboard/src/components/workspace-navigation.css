@@ -52,12 +52,16 @@
   width: 4px;
   border-radius: 999px;
   background: var(--border);
-  transition: background 120ms ease;
+  opacity: 0;
+  transition:
+    background 120ms ease,
+    opacity 120ms ease;
 }
 .nav-resize-handle:hover::after,
 .nav-resize-handle:focus-visible::after,
 .workspace-nav[data-dragging="true"] .nav-resize-handle::after {
   background: var(--muted-foreground);
+  opacity: 1;
 }
 .nav-resize-handle:focus-visible {
   outline: 2px solid var(--ring);
@@ -113,5 +117,11 @@
   }
   .nav-resize-handle {
     right: 0;
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .nav-resize-handle::after {
+    opacity: 1;
   }
 }

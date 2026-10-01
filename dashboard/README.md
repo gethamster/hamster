@@ -59,6 +59,7 @@ cancel. Titles, tabs, messages, and inputs
 stay together inside their pane. The work panel’s compact icon toolbar switches between Artifacts, Prototype,
 or Release; its close button returns to chat alone. The layout persists in this browser. Drag the
 menu's compact right-edge handle left to collapse it or right to reopen it.
+The handle appears on hover or keyboard focus; a click also toggles the menu.
 The width tracks the pointer and eases to its final position on release; clicking
 the collapsed logo also reopens it.
 The logo shows an open-menu icon on hover or keyboard focus. Menu state also

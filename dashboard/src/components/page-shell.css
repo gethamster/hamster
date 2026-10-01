@@ -10,9 +10,7 @@ html {
   --navigation-top: 0px;
   box-sizing: border-box;
   width: 100%;
-  max-width: 904px;
   min-width: 0;
-  margin-inline: auto;
   padding: var(--page-top) 32px var(--page-bottom);
 }
 

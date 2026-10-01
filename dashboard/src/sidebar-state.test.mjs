@@ -5,7 +5,7 @@ import {
   saveSidebarCollapsed,
   sidebarWidth,
   sidebarDragWidth,
-  sidebarSettledCollapsed,
+  sidebarPointerOutcome,
 } from "./sidebar-state.mjs";
 
 test("sidebar defaults open and reads only a valid saved preference", () => {
@@ -48,9 +48,19 @@ test("sidebar follows either drag direction and clamps at both endpoints", () =>
   assert.equal(sidebarDragWidth(64, 100, -500), 64);
   assert.equal(sidebarDragWidth(208, 100, 900), 208);
 });
-test("sidebar settles to the nearest endpoint with stable midpoint", () => {
-  assert.equal(sidebarSettledCollapsed(100, false), true);
-  assert.equal(sidebarSettledCollapsed(160, true), false);
-  assert.equal(sidebarSettledCollapsed(136, true), true);
-  assert.equal(sidebarSettledCollapsed(136, false), false);
+test("sidebar toggles for a click or small pointer jitter", () => {
+  assert.equal(sidebarPointerOutcome(false, 0, 0), true);
+  assert.equal(sidebarPointerOutcome(true, 3, 3), false);
+});
+test("sidebar toggles after a short intentional directional drag", () => {
+  assert.equal(sidebarPointerOutcome(false, -20, 20), true);
+  assert.equal(sidebarPointerOutcome(true, 20, 20), false);
+  assert.equal(sidebarPointerOutcome(false, -19, 19), false);
+  assert.equal(sidebarPointerOutcome(true, 19, 19), true);
+});
+test("wrong direction and returned drags do not behave as clicks", () => {
+  assert.equal(sidebarPointerOutcome(false, 30, 30), false);
+  assert.equal(sidebarPointerOutcome(true, -30, 30), true);
+  assert.equal(sidebarPointerOutcome(false, 0, 30), false);
+  assert.equal(sidebarPointerOutcome(true, 0, 30), true);
 });
