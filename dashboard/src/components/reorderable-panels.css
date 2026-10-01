@@ -48,6 +48,30 @@
 .reorderable-panel.is-dragging {
   border-color: var(--dock-active);
 }
+.workspace-panes > .reorderable-panel[data-panel-id="chat"] {
+  background: var(--surface-page);
+  border-color: var(--surface-page);
+  transition: background-color 160ms ease, border-color 160ms ease;
+}
+.workspace-panes > .reorderable-panel[data-panel-id="chat"].is-dragging,
+.workspace-panes > .reorderable-panel[data-panel-id="chat"]:has(> .panel-drag-handle:focus-visible) {
+  background: var(--surface-panel);
+  border-color: var(--dock-active);
+}
+.workspace-panes > [data-panel-id="chat"] > .panel-drag-handle {
+  background: inherit;
+}
+@media (hover: hover) {
+  .workspace-panes > [data-panel-id="chat"]:not(:hover):not(.is-dragging)
+    > .panel-drag-handle:not(:focus-visible) span {
+    background: var(--surface-page);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-panes > .reorderable-panel[data-panel-id="chat"] {
+    transition: none;
+  }
+}
 .pane-content {
   padding: 24px;
   flex: 1;
