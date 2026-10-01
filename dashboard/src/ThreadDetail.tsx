@@ -1,8 +1,9 @@
-import { Link, UserPlus, X } from "lucide-react";
+import { Link, UserPlus, X, Files, AppWindow, Rocket } from "lucide-react";
 import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
 import { usePageScrollReset } from "./components/PageShell";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
+import { PanelActions } from "./components/PanelActions";
 import { PageHeader } from "./components/PageHeader";
 import { PageTabs } from "./components/PageTabs";
 import { PinButton, type PinTarget } from "./PinButton";
@@ -192,11 +193,6 @@ export function Detail({
     if (thread.phase === "building") act("complete", "prototype");
     else navigate(thread.revision ? "prototype" : "brief");
   }
-  const primaryView = ["people", "context", "handoff", "journey"].includes(view)
-    ? "conversation"
-    : view === "brief"
-      ? "prototype"
-      : view;
   const pageTitle =
     view === "brief"
       ? "Build prototype"
@@ -223,7 +219,14 @@ export function Detail({
           <PageHeader
             title={thread.title}
             titleRef={heading}
-            actions={<PinButton pinned={pinned} onClick={togglePin} />}
+            actions={<>
+              <PanelActions items={[
+                { label: "Artifacts", icon: Files, active: view === "artifacts", onClick: () => navigate(view === "artifacts" ? "conversation" : "artifacts") },
+                { label: "Prototype", icon: AppWindow, active: view === "prototype" || view === "brief", onClick: () => view === "prototype" || view === "brief" ? navigate("conversation") : openPrototype() },
+                { label: "Release", icon: Rocket, active: view === "release", disabled: !thread.revision, onClick: () => navigate(view === "release" ? "conversation" : "release") },
+              ]} />
+              <PinButton pinned={pinned} onClick={togglePin} />
+            </>}
           >
             <div className="thread-tools">
               <Button
@@ -254,23 +257,6 @@ export function Detail({
               </Button>
             </div>
           </PageHeader>
-          <PageTabs
-            ariaLabel="Thread sections"
-            value={primaryView}
-            items={[
-              { value: "conversation", label: "Discussion" },
-              { value: "artifacts", label: "Artifacts" },
-              { value: "prototype", label: "Prototype" },
-              {
-                value: "release",
-                label: "Release",
-                disabled: !thread.revision,
-              },
-            ]}
-            onChange={(next) =>
-              next === "prototype" ? openPrototype() : navigate(next as View)
-            }
-          />
           <section className="conversation" aria-label="Conversation">
             <div className="messages">
               {thread.messages.map(

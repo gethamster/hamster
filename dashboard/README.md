@@ -33,10 +33,11 @@ The prototype is an interactive **ideas inbox template**, not generated implemen
 
 ## Components
 
-Workspace colours use solid OKLCH tokens for canvas, navigation, page, panel,
-and control surfaces. Lightness increases with depth in light mode and decreases
-in `.dark` mode. Shared text and border tokens follow the same theme; layered
-backgrounds do not depend on alpha compositing. The sample app keeps its own palette.
+Workspace colours reuse Hamster Studio’s `apps/web/styles/shadcn-ui.css` palette:
+warm stone in light mode and achromatic neutrals in dark mode. Foundry maps these
+tokens to solid canvas, navigation, page, panel, and control surfaces. Shared text
+and border tokens follow the same theme; layered backgrounds do not depend on
+alpha compositing. The sample app keeps its own palette.
 
 React, TypeScript, Vite, and Tailwind CSS. Button, Input, Badge, and Separator are actual [shadcn/ui](https://ui.shadcn.com/docs/installation/vite) registry components installed with the official CLI. Their generated source is checked into `src/components/ui`; registry configuration is in `components.json`. shadcn/ui is [MIT licensed](https://github.com/shadcn-ui/ui/blob/main/LICENSE.md). Icon artwork comes from Lucide.
 
@@ -55,8 +56,11 @@ full-height bordered tiles, a centered horizontal handle revealed on hover or
 focus, and docking beside or above/below chat. The observed perpendicular-key
 preview uses a thin destination-edge line with Enter to commit and Escape to
 cancel. Titles, tabs, messages, and inputs
-stay together inside their pane. The layout persists in this browser. Drag the
-menu's right border left to collapse it, then click the logo to reopen it.
+stay together inside their pane. Header icons open Artifacts, Prototype, or Release;
+clicking an active icon closes that page. The layout persists in this browser. Drag the
+menu's compact right-edge handle left to collapse it or right to reopen it.
+The width tracks the pointer and eases to its final position on release; clicking
+the collapsed logo also reopens it.
 The logo shows an open-menu icon on hover or keyboard focus. Menu state also
 persists locally.
 

@@ -1,5 +1,5 @@
 .reorderable-panels {
-  --dock-active: oklch(0.59 0.19 253);
+  --dock-active: var(--info);
   display: grid;
   grid-template-areas: "first";
   grid-template-columns: minmax(0, 1fr);
