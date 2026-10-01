@@ -1,0 +1,35 @@
+.pinned-nav-item { position: relative; min-width: 0; }
+.workspace-nav nav .pinned-nav-open { width: 100%; }
+.workspace-nav nav .pinned-nav-unpin {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  justify-content: center;
+  background: var(--surface-navigation);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.pinned-nav-item[data-active="true"] .pinned-nav-unpin {
+  background: var(--secondary);
+}
+.pinned-nav-item:hover .pinned-nav-unpin,
+.pinned-nav-item:focus-within .pinned-nav-unpin {
+  opacity: 1;
+  pointer-events: auto;
+}
+.workspace-nav nav .pinned-nav-unpin:hover { background: var(--muted); }
+@media (max-width: 800px) {
+  .pinned-nav-item { flex-shrink: 0; }
+}
+@media (hover: none), (pointer: coarse) {
+  .workspace-nav nav .pinned-nav-unpin { opacity: 1; pointer-events: auto; }
+  .workspace-nav nav .pinned-nav-open { padding-right: 36px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-nav nav .pinned-nav-unpin { transition: none; }
+}

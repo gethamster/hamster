@@ -244,6 +244,7 @@ export default function App() {
           setRecordTarget(null);
         }}
         onOpenPin={openPin}
+        onUnpin={pin}
       />
       {notice && (
         <div className="storage-notice" role="status">
