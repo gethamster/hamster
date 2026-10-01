@@ -3,6 +3,8 @@ html {
 }
 
 .page-shell {
+  background: var(--surface-page);
+  min-height: calc(100dvh - var(--navigation-top));
   --page-top: 52px;
   --page-bottom: 40px;
   --navigation-top: 0px;

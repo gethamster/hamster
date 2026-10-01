@@ -1,16 +1,53 @@
 .app-preview-label {
-  color: #576d72;
+  color: var(--text-muted);
   font-size: 12px;
   margin-bottom: 10px;
 }
 .app-preview-canvas {
-  background: #dfedef;
+  color-scheme: light;
+  --preview-canvas: oklch(0.94 0.018 210);
+  --preview-control: oklch(1 0 0);
+  --preview-soft: oklch(0.96 0.013 210);
+  --preview-ink: oklch(0.3 0.04 210);
+  --preview-muted: oklch(0.46 0.025 210);
+  --preview-stroke: oklch(0.85 0.025 210);
+  --preview-action: oklch(0.4 0.065 220);
+  --surface-control: var(--preview-control);
+  --surface-panel: var(--preview-control);
+  --surface-hover: var(--preview-soft);
+  --surface-selected: var(--preview-soft);
+  --control-hover: var(--preview-soft);
+  --text-primary: var(--preview-ink);
+  --text-secondary: var(--preview-muted);
+  --text-muted: var(--preview-muted);
+  --stroke-default: var(--preview-stroke);
+  --stroke-strong: var(--preview-action);
+  --action-primary: var(--preview-action);
+  --action-hover: oklch(0.46 0.065 220);
+  --action-foreground: var(--preview-control);
+  --background: var(--preview-control);
+  --foreground: var(--preview-ink);
+  --card: var(--preview-control);
+  --card-foreground: var(--preview-ink);
+  --primary: var(--preview-action);
+  --primary-foreground: var(--preview-control);
+  --secondary: var(--preview-soft);
+  --secondary-foreground: var(--preview-ink);
+  --accent: var(--preview-soft);
+  --accent-foreground: var(--preview-ink);
+  --muted: var(--preview-soft);
+  --muted-foreground: var(--preview-muted);
+  --border: var(--preview-stroke);
+  --input: var(--preview-stroke);
+  --ring: var(--preview-action);
+  color: var(--preview-ink);
+  background: var(--preview-canvas);
   padding: 20px 24px;
   border-radius: 10px;
   min-height: 350px;
 }
 .app-preview-canvas .preview-app {
-  background: white;
+  background: var(--preview-control);
   margin: 0 auto;
 }
 .calculator {
@@ -18,10 +55,10 @@
   max-width: 100%;
   margin: 0 auto;
   padding: 16px;
-  background: #fff;
-  border: 1px solid #c8dbde;
+  background: var(--preview-control);
+  border: 1px solid var(--preview-stroke);
   border-radius: 16px;
-  box-shadow: 0 14px 36px #29495112;
+  box-shadow: none;
 }
 .calculator-header {
   display: flex;
@@ -38,7 +75,7 @@
   display: block;
   text-align: right;
   padding: 14px 0;
-  color: #163d44;
+  color: var(--preview-ink);
   font-size: clamp(24px, 4vw, 38px);
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
@@ -52,16 +89,16 @@
 .calculator-keys button {
   height: 42px;
   font-size: 20px;
-  border-color: #dce5e6;
+  border-color: var(--preview-stroke);
 }
 .calculator-keys .calculator-operator {
-  background: #edf4f5;
-  color: #234e57;
+  background: var(--preview-soft);
+  color: var(--preview-ink);
 }
 .calculator-keys button[aria-label="Equals"] {
-  background: #205361;
-  color: white;
-  border-color: #205361;
+  background: var(--preview-action);
+  color: var(--preview-control);
+  border-color: var(--preview-action);
 }
 @media (max-width: 540px) {
   .app-preview-canvas {

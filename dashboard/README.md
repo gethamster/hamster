@@ -33,6 +33,11 @@ The prototype is an interactive **ideas inbox template**, not generated implemen
 
 ## Components
 
+Workspace colours use solid OKLCH tokens for canvas, navigation, page, panel,
+and control surfaces. Lightness increases with depth in light mode and decreases
+in `.dark` mode. Shared text and border tokens follow the same theme; layered
+backgrounds do not depend on alpha compositing. The sample app keeps its own palette.
+
 React, TypeScript, Vite, and Tailwind CSS. Button, Input, Badge, and Separator are actual [shadcn/ui](https://ui.shadcn.com/docs/installation/vite) registry components installed with the official CLI. Their generated source is checked into `src/components/ui`; registry configuration is in `components.json`. shadcn/ui is [MIT licensed](https://github.com/shadcn-ui/ui/blob/main/LICENSE.md). Icon artwork comes from Lucide.
 
 Shared UI components in `src/components/` define a consistent page shell, headers and action slots,
