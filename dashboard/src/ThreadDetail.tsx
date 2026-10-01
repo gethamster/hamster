@@ -1,4 +1,4 @@
-import { Link, UserPlus, X, Files, AppWindow, Rocket } from "lucide-react";
+import { Link, UserPlus, X, Files, AppWindow, Rocket, PanelRightOpen } from "lucide-react";
 import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
 import { usePageScrollReset } from "./components/PageShell";
 import { ChatComposer } from "./components/ChatComposer";
@@ -220,11 +220,7 @@ export function Detail({
             title={thread.title}
             titleRef={heading}
             actions={<>
-              <PanelActions items={[
-                { label: "Artifacts", icon: Files, active: view === "artifacts", onClick: () => navigate(view === "artifacts" ? "conversation" : "artifacts") },
-                { label: "Prototype", icon: AppWindow, active: view === "prototype" || view === "brief", onClick: () => view === "prototype" || view === "brief" ? navigate("conversation") : openPrototype() },
-                { label: "Release", icon: Rocket, active: view === "release", disabled: !thread.revision, onClick: () => navigate(view === "release" ? "conversation" : "release") },
-              ]} />
+              {view === "conversation" && <Button variant="ghost" size="icon-sm" aria-label="Open work panel" title="Open work panel" onClick={() => navigate("artifacts")}><PanelRightOpen size={17} /></Button>}
               <PinButton pinned={pinned} onClick={togglePin} />
             </>}
           >
@@ -415,11 +411,16 @@ export function Detail({
         </Panel>
         <Panel id="page" label={pageTitle} hidden={view === "conversation"}>
           <div className="docked-page-heading">
-            <h2>{pageTitle}</h2>
+            <PanelActions items={[
+              { label: "Artifacts", icon: Files, active: view === "artifacts", onClick: () => navigate("artifacts") },
+              { label: "Prototype", icon: AppWindow, active: view === "prototype" || view === "brief", onClick: openPrototype },
+              { label: "Release", icon: Rocket, active: view === "release", disabled: !thread.revision, onClick: () => navigate("release") },
+            ]} />
             <Button
               variant="ghost"
               size="icon-sm"
               aria-label="Close page"
+              title="Close page"
               onClick={() => navigate("conversation")}
             >
               <X size={16} />

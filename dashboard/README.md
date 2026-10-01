@@ -56,8 +56,8 @@ full-height bordered tiles, a centered horizontal handle revealed on hover or
 focus, and docking beside or above/below chat. The observed perpendicular-key
 preview uses a thin destination-edge line with Enter to commit and Escape to
 cancel. Titles, tabs, messages, and inputs
-stay together inside their pane. Header icons open Artifacts, Prototype, or Release;
-clicking an active icon closes that page. The layout persists in this browser. Drag the
+stay together inside their pane. The work panel’s compact icon toolbar switches between Artifacts, Prototype,
+or Release; its close button returns to chat alone. The layout persists in this browser. Drag the
 menu's compact right-edge handle left to collapse it or right to reopen it.
 The width tracks the pointer and eases to its final position on release; clicking
 the collapsed logo also reopens it.

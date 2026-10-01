@@ -228,13 +228,11 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
-  margin-bottom: 20px;
+  gap: 4px;
+  margin: -12px -12px 12px;
 }
-.docked-page-heading h2 {
-  font-size: 16px;
-  font-weight: 600;
-  margin: 0;
+@media (max-width: 700px) {
+  .docked-page-heading { margin: -6px -6px 12px; }
 }
 @media (max-width: 700px) {
   .pane-content {
