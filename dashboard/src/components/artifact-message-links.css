@@ -1,0 +1,21 @@
+.artifact-message-links {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  margin-top: 10px;
+  white-space: normal;
+}
+.artifact-message-link {
+  max-width: 100%;
+  justify-content: flex-start;
+  gap: 8px;
+  padding-inline: 6px;
+  margin-inline-start: -6px;
+}
+.artifact-message-link > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.artifact-message-link > svg { flex-shrink: 0; }

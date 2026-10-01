@@ -1,3 +1,5 @@
+import { artifactTimeline } from "./artifact-timeline.mjs";
+import { ArtifactMessageLinks } from "./components/ArtifactMessageLinks";
 import {
   ThreadNavigation,
   ThreadMessageAction,
@@ -244,6 +246,9 @@ export function Detail({
       setError((e as Error).message);
     }
   }
+  const messageArtifacts = conversation.id === thread.id
+    ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
+    : [];
   const transcript = conversation.messages
     .map((m) => {
       const source = m.sourceId
@@ -441,6 +446,10 @@ export function Detail({
                           part.text
                         ),
                     )}
+                    <ArtifactMessageLinks
+                      files={messageArtifacts[index] || []}
+                      onOpen={(id) => onOpenRecord("artifact", id)}
+                    />
                   </MessageBubble>
                 ),
               )}
