@@ -374,12 +374,12 @@
 
 .nav-heading {
   text-align: left;
-  padding: 0 13px 18px;
+  margin: 0;
+  padding: 0;
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.06em;
   color: #555;
-  cursor: pointer;
 }
 .workspace-nav {
   overflow-y: auto;
@@ -453,3 +453,6 @@
 
 .record-heading > div:first-child { min-width: 0; overflow-wrap: anywhere; }
 .record-tools { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
+
+.nav-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 0 12px 13px; }
+@media (max-width: 800px) { .nav-title-row { padding: 0; flex-shrink: 0; gap: 4px; } }
