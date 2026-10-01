@@ -95,75 +95,9 @@
   line-height: 1.7;
   padding: 20px 0;
 }
-.wp-documents {
-  display: grid;
-  grid-template-columns: minmax(120px, 180px) minmax(0, 1fr);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  overflow: hidden;
-}
-.wp-document-index {
-  padding: 8px;
-  border-right: 1px solid var(--border);
-  background: var(--muted);
-}
-.wp-document-index button {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  width: 100%;
-  background: transparent;
-  border: 0;
-  border-radius: 5px;
-  text-align: left;
-  color: inherit;
-  padding: 10px 8px;
-  cursor: pointer;
-}
-.wp-document-index button[aria-pressed="true"] {
-  background: var(--background);
-}
-.wp-document-index button > svg {
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-.wp-document-index button span {
-  min-width: 0;
-  display: grid;
-  gap: 4px;
-}
-.wp-document-index strong {
-  font-size: 12px;
-  font-weight: 500;
-  overflow-wrap: anywhere;
-}
-.wp-document-index small {
-  font-size: 10px;
-  color: var(--muted-foreground);
-}
-.wp-document-reader {
-  min-width: 0;
-}
-.wp-document-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 22px;
-  border-bottom: 1px solid var(--border);
-}
-.wp-document-heading h3 {
-  margin: 0 0 6px;
-  font-size: 18px;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-.wp-document-heading span {
-  font-size: 11px;
-  color: var(--muted-foreground);
-}
+.wp-documents, .wp-document-reader { min-width: 0; }
 .wp-document-body {
-  padding: 10px 22px 24px;
+  padding: 0 0 16px;
   min-height: 220px;
 }
 .wp-document-body p {
@@ -179,7 +113,7 @@
   justify-content: space-between;
   align-items: end;
   gap: 12px;
-  padding: 16px 22px;
+  padding: 16px 0;
   border-top: 1px solid var(--border);
   font-size: 12px;
 }
@@ -297,28 +231,6 @@
   border-top: 1px solid var(--border);
 }
 @container (max-width: 480px) {
-  .wp-documents {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .wp-document-index {
-    border-right: 0;
-    border-bottom: 1px solid var(--border);
-    display: flex;
-    overflow-x: auto;
-  }
-  .wp-document-index button {
-    width: 150px;
-    flex-shrink: 0;
-  }
-  .wp-document-heading {
-    padding: 16px;
-  }
-  .wp-document-body {
-    padding: 4px 16px 16px;
-  }
-  .wp-document-review {
-    padding: 16px;
-  }
   .wp-release-heading {
     flex-wrap: wrap;
   }
@@ -329,9 +241,6 @@
 }
 
 @container (max-width: 360px) {
-  .wp-document-heading {
-    flex-wrap: wrap;
-  }
   .wp-policy {
     align-items: stretch;
     flex-direction: column;
