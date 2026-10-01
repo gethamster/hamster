@@ -36,39 +36,98 @@
   background: var(--action-hover);
 }
 .chat-composer {
-  border: 1px solid var(--stroke-default);
-  border-radius: 12px;
-  padding: 12px;
+  position: relative;
   margin-top: 18px;
-  background: var(--surface-control);
 }
 .chat-composer-sticky {
   position: sticky;
   bottom: 16px;
 }
+.chat-composer-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  border: 1px solid var(--stroke-default);
+  border-radius: 26px;
+  padding: 6px;
+  background: var(--surface-control);
+}
+.chat-composer-bar:focus-within {
+  border-color: var(--stroke-strong);
+}
 .chat-composer textarea {
   display: block;
+  flex: 1;
+  min-width: 0;
   border: 0;
+  margin: 3px 0;
+  padding: 0 6px;
   background: var(--surface-control);
   width: 100%;
-  min-height: 95px;
-  max-height: 240px;
-  resize: vertical;
+  min-height: 24px;
+  max-height: 168px;
+  resize: none;
   font: inherit;
   font-size: 14px;
-  line-height: 1.7;
-  outline-offset: 3px;
+  line-height: 24px;
+  outline: none;
 }
-.chat-composer-actions {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  margin-top: 8px;
+.chat-composer-bar > textarea:first-child {
+  padding-left: 12px;
 }
-.chat-composer-actions > span {
-  font-size: 11px;
+.chat-composer-add,
+.chat-composer-send {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.chat-composer-add {
+  background: var(--surface-hover);
+  color: var(--text-secondary);
+}
+.chat-composer-add:hover,
+.chat-composer-add[data-popup-open] {
+  background: var(--surface-selected);
+}
+.chat-composer-send:disabled {
+  opacity: 1;
   color: var(--text-muted);
+  background: var(--surface-hover);
+}
+.chat-composer-suggestions {
+  position: absolute;
+  inset: auto 0 calc(100% + 8px);
+  z-index: 25;
+}
+.chat-composer-suggestions .mention-picker {
+  margin-bottom: 0;
+}
+.chat-composer-menu-positioner {
+  z-index: 40;
+}
+.chat-composer-menu {
+  min-width: 188px;
+  max-width: calc(100vw - 24px);
+  border: 1px solid var(--stroke-default);
+  border-radius: 14px;
+  padding: 5px;
+  background: var(--surface-control);
+  color: var(--text-primary);
+  outline: none;
+}
+.chat-composer-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  font-size: 13px;
+  cursor: pointer;
+  outline: none;
+}
+.chat-composer-menu-item[data-highlighted] {
+  background: var(--surface-hover);
 }
 .chat-composer-error {
   color: var(--destructive);
