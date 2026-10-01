@@ -125,6 +125,7 @@
   --text-secondary: var(--secondary-foreground);
   --text-muted: var(--muted-foreground);
   --stroke-default: var(--border);
+  --stroke-hover: oklch(0.89 0.003 48.717);
   --stroke-strong: var(--muted-foreground);
   --action-primary: var(--primary);
   --action-foreground: var(--primary-foreground);
@@ -189,6 +190,7 @@
   --text-secondary: var(--secondary-foreground);
   --text-muted: var(--muted-foreground);
   --stroke-default: var(--border);
+  --stroke-hover: oklch(0.29 0 0);
   --stroke-strong: var(--muted-foreground);
   --action-primary: var(--primary);
   --action-foreground: var(--primary-foreground);
