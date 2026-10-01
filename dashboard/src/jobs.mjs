@@ -1,3 +1,7 @@
+import {
+  validArtifactDocument,
+  validArtifactDrafts,
+} from "./artifact-edits.mjs";
 const timestamp = (value) =>
   typeof value === "string" && Number.isFinite(Date.parse(value));
 const text = (v, max = 4000) =>
@@ -59,11 +63,12 @@ export function configureBuild(t, mode, app, repository, kind) {
     previewKind: kind,
   };
 }
-export function createArtifact(t, title, body, approverId) {
+export function createArtifact(t, title, body, approverId, document) {
   const jobs = jobsFor(t);
   if (
     !text(title, 120) ||
-    !text(body) ||
+    !text(body, 100000) ||
+    (document !== undefined && !validArtifactDocument(document)) ||
     !t.members.some((m) => m.id === approverId)
   )
     throw new Error("Add a title, content, and approver.");
@@ -76,6 +81,9 @@ export function createArtifact(t, title, body, approverId) {
         id: `${t.id}:custom:${jobs.artifacts.length + 1}`,
         title: title.trim(),
         body: body.trim(),
+        ...(document === undefined
+          ? {}
+          : { document: structuredClone(document) }),
         approverId,
         status: "pending",
         at: new Date().toISOString(),
@@ -177,7 +185,8 @@ function validArtifacts(items, member) {
         a &&
         text(a.id) &&
         text(a.title, 120) &&
-        text(a.body) &&
+        text(a.body, 100000) &&
+        (a.document === undefined || validArtifactDocument(a.document)) &&
         member(a.approverId) &&
         ["pending", "approved"].includes(a.status) &&
         timestamp(a.at) &&
@@ -230,6 +239,7 @@ export function validJobs(t) {
     validContext(j.context) &&
     validArtifacts(j.artifacts, member) &&
     validBuild(j.build) &&
+    validArtifactDrafts(t, j.documentDrafts) &&
     validSignoffs(t, j, member)
   );
 }

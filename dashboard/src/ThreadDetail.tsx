@@ -22,6 +22,7 @@ import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
 import { usePageScrollReset } from "./components/PageShell";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
+import { PanelAddAction } from "./components/PanelAddAction";
 import { PanelActions } from "./components/PanelActions";
 import { PageHeader } from "./components/PageHeader";
 import { PageTabs } from "./components/PageTabs";
@@ -145,8 +146,18 @@ export function Detail({
     }
   }, [selectedRecordId]);
   const [artifactBrowsing, setArtifactBrowsing] = useState(false);
+  const [creatingArtifact, setCreatingArtifact] = useState(false);
+  const activeArtifactId =
+    !artifactBrowsing && conversation.object?.kind === "artifact"
+      ? recordId || conversation.object.recordId
+      : undefined;
+  const activeArtifact = [
+    ...jobsFor(thread).artifacts,
+    ...thread.records.artifacts,
+  ].find((artifact) => artifact.id === activeArtifactId);
   useEffect(() => {
     setArtifactBrowsing(false);
+    setCreatingArtifact(false);
   }, [navigationKey]);
   const [actor, setActor] = useState("owner");
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -246,9 +257,10 @@ export function Detail({
       setError((e as Error).message);
     }
   }
-  const messageArtifacts = conversation.id === thread.id
-    ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
-    : [];
+  const messageArtifacts =
+    conversation.id === thread.id
+      ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
+      : [];
   const transcript = conversation.messages
     .map((m) => {
       const source = m.sourceId
@@ -616,22 +628,42 @@ export function Detail({
                 },
               ]}
             />
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Close page"
-              title="Close page"
-              onClick={() => navigate("conversation")}
-            >
-              <X size={16} />
-            </Button>
+            <div className="panel-toolbar-actions">
+              {view === "artifacts" && (
+                <>
+                  <PanelAddAction
+                    compact
+                    label="Create artifact"
+                    open={creatingArtifact}
+                    onToggle={() => setCreatingArtifact(!creatingArtifact)}
+                  />
+                  {activeArtifact &&
+                    !creatingArtifact &&
+                    recordPin("Artifacts", activeArtifact)}
+                </>
+              )}
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Close page"
+                title="Close page"
+                onClick={() => navigate("conversation")}
+              >
+                <X size={16} />
+              </Button>
+            </div>
           </div>
           {error && (
             <p role="alert" className="form-error">
               {error}
             </p>
           )}
-          {view === "journey" && <Journey thread={thread} onOpenArtifact={(id) => onOpenRecord("artifact", id)} />}
+          {view === "journey" && (
+            <Journey
+              thread={thread}
+              onOpenArtifact={(id) => onOpenRecord("artifact", id)}
+            />
+          )}
           {view === "artifacts" && (
             <ThreadArtifacts
               thread={thread}
@@ -641,14 +673,14 @@ export function Detail({
                   ? recordId || conversation.object.recordId
                   : undefined
               }
-              onBrowse={() => setArtifactBrowsing(true)}
+              creating={creatingArtifact}
+              onCreatingChange={setCreatingArtifact}
               onOpenRecord={(id, updated) => {
                 setArtifactBrowsing(false);
                 onOpenRecord("artifact", id, updated);
               }}
               update={update}
               onError={setError}
-              renderPin={(record) => recordPin("Artifacts", record)}
             />
           )}
           {view === "context" && (
@@ -678,10 +710,12 @@ export function Detail({
           )}
           {view === "release" && (
             <ReleaseReview
-              onFollowUp={(text) => onCreateChild(
-                text.slice(0, 85),
-                `Observation from release v${thread.revision}:\n${text}\n\nDecide what to improve next.`
-              )}
+              onFollowUp={(text) =>
+                onCreateChild(
+                  text.slice(0, 85),
+                  `Observation from release v${thread.revision}:\n${text}\n\nDecide what to improve next.`,
+                )
+              }
               thread={thread}
               update={update}
               onError={setError}
