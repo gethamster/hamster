@@ -34,7 +34,6 @@ type View =
 export function Detail({
   thread,
   update,
-  back,
   pinned,
   togglePin,
   pins,
@@ -42,7 +41,6 @@ export function Detail({
 }: {
   thread: Thread;
   update: (t: Thread) => void;
-  back: () => void;
   pinned: boolean;
   togglePin: () => void;
   pins: PinTarget[];
@@ -193,15 +191,14 @@ export function Detail({
       : view;
   return (
     <article className="thread-detail flow-detail">
-      <Button variant="ghost" size="sm" className="back-link" onClick={back}>
-        Threads
-      </Button>
       <div className="focus-heading">
-        <h1 ref={heading} tabIndex={-1}>
-          {thread.title}
-        </h1>
-        <div className="thread-tools">
+        <div className="title-row">
+          <h1 ref={heading} tabIndex={-1}>
+            {thread.title}
+          </h1>
           <PinButton pinned={pinned} onClick={togglePin} />
+        </div>
+        <div className="thread-tools">
           <Button variant="ghost" size="sm" onClick={() => navigate("people")}>
             {thread.members.length === 1
               ? "Add people"
@@ -256,13 +253,6 @@ export function Detail({
                     key={index}
                   >
                     <div className="message-author">
-                      <span className="avatar">
-                        {m.author === "You"
-                          ? "Y"
-                          : m.author.startsWith("Sam")
-                            ? "S"
-                            : m.author.slice(0, 1)}
-                      </span>
                       {m.author}
                     </div>
                     <p>
@@ -439,7 +429,6 @@ export function Detail({
         >
           <div className="section-actions">
             <p>Version {thread.revision} · Running sample</p>
-            {currentPrototype && recordPin("Prototypes", currentPrototype)}
             <Button
               variant="outline"
               size="sm"
@@ -451,6 +440,7 @@ export function Detail({
             >
               {thread.phase === "released" ? "View release" : "Review release"}
             </Button>
+            {currentPrototype && recordPin("Prototypes", currentPrototype)}
           </div>
           <Preview thread={thread} />
           <details className="technical-changes">

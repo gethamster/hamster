@@ -3,10 +3,6 @@
   max-width: 720px;
   padding: 34px 0 60px;
 }
-.back-link {
-  margin-left: -10px;
-  color: #777;
-}
 .focus-heading {
   margin: 28px 0 24px;
 }
@@ -96,37 +92,6 @@ select {
   padding: 7px;
   background: white;
   color: #444;
-}
-.message {
-  margin-bottom: 24px;
-}
-.message-author {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  font-size: 11px;
-  font-weight: 550;
-}
-.avatar {
-  display: flex;
-  width: 23px;
-  height: 23px;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid #e5e5e5;
-  border-radius: 6px;
-  font-size: 10px;
-}
-.message p {
-  font-size: 12px;
-  color: #666;
-  line-height: 1.8;
-  margin: 8px 0 0 31px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.from-you p {
-  color: #333;
 }
 .composer {
   border: 1px solid #ddd;
@@ -441,7 +406,7 @@ textarea {
   max-width: 800px;
 }
 .focus-heading {
-  margin: 26px 0 20px;
+  margin: 0 0 20px;
 }
 .focus-heading h1 {
   font-size: 27px;
@@ -477,21 +442,45 @@ textarea {
 .thread-tabs button:disabled {
   color: #aaa;
 }
+.title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+}
+.title-row h1 { min-width: 0; }
+.title-row > button { flex-shrink: 0; }
 .message {
-  margin-bottom: 28px;
+  width: fit-content;
+  max-width: 82%;
+  margin-bottom: 18px;
 }
 .message-author {
-  font-size: 12px;
-}
-.message-author .avatar {
-  display: none;
+  font-size: 11px;
+  color: #777;
+  margin: 0 12px 5px;
+  display: flex;
+  font-weight: 550;
 }
 .message p {
-  margin: 7px 0 0;
+  margin: 0;
+  padding: 12px 16px;
+  border-radius: 20px 20px 20px 5px;
+  background: #f1f1f1;
   font-size: 14px;
-  line-height: 1.75;
-  color: #555;
+  line-height: 1.65;
+  color: #262626;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
+.message.from-you { margin-left: auto; }
+.message.from-you .message-author { justify-content: flex-end; }
+.message.from-you p {
+  border-radius: 20px 20px 5px 20px;
+  background: #262626;
+  color: #fff;
+}
+.message.from-you .member-mention { color: inherit; background: #444; }
 .composer textarea {
   font-size: 14px;
   min-height: 95px;
