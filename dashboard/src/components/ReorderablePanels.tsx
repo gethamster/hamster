@@ -15,6 +15,7 @@ import {
 } from "react";
 import {
   defaultLayout,
+  finishResize,
   dockPanel,
   dockTarget,
   keyboardDock,
@@ -155,7 +156,7 @@ export function ReorderablePanels({
   const [resizing, setResizing] = useState(false);
   const [announcement, setAnnouncement] = useState("");
   function cancel() {
-    if (resize.current) setSaved({ scope, layout: resize.current.initial });
+    if (resize.current) setSaved({ scope, layout: finishResize(resize.current, true) });
     drag.current = null;
     keyboard.current = null;
     resize.current = null;
@@ -192,6 +193,14 @@ export function ReorderablePanels({
     setAnnouncement(
       `${message}${success ? "" : " Layout could not be saved; changes remain in this session."}`,
     );
+  }
+  function finishPointerResize(pointer: number) {
+    const state = resize.current;
+    if (!state || state.pointer !== pointer) return;
+    // Clear first: releasing capture can dispatch another terminal event.
+    resize.current = null;
+    setResizing(false);
+    if (state.moved) commit(finishResize(state), "Pane sizes saved.");
   }
   function dock(id: string, side: Side) {
     const focused = document.activeElement;
@@ -274,17 +283,12 @@ export function ReorderablePanels({
         setSaved({ scope, layout: state.current });
       }}
       onPointerUp={(event) => {
-        const state = resize.current;
-        if (!state || state.pointer !== event.pointerId) return;
-        if (state.moved) commit(state.current, "Pane sizes saved.");
-        resize.current = null;
-        setResizing(false);
-        event.currentTarget.releasePointerCapture(event.pointerId);
+        finishPointerResize(event.pointerId);
+        if (event.currentTarget.hasPointerCapture(event.pointerId))
+          event.currentTarget.releasePointerCapture(event.pointerId);
       }}
-      onPointerCancel={cancel}
-      onLostPointerCapture={() => {
-        if (resize.current) cancel();
-      }}
+      onPointerCancel={(event) => finishPointerResize(event.pointerId)}
+      onLostPointerCapture={(event) => finishPointerResize(event.pointerId)}
     />
   );
   return (
