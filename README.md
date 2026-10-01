@@ -1,5 +1,8 @@
 # System
 
+For a single-screen view of the work cycle, run the [dashboard proof of concept](dashboard/README.md).
+It uses simulated data and runs locally without connecting to the installed services.
+
 This repository installs Discover, Deliver, Sandboxes, Release, and Signals as one
 versioned stack. Discover is implemented in the Adam repository; Deliver is
 implemented in the Horde repository. Each product remains independently built
