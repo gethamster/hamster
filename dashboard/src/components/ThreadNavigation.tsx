@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowUp, GitBranch, Send, X } from "lucide-react";
+import { ArrowLeft, ListTree, Send, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import "./thread-navigation.css";
@@ -64,11 +64,11 @@ export function ThreadNavigation({
           type="button"
           variant="ghost"
           size="icon-sm"
-          title={`Up to ${parent.title}`}
-          aria-label={`Up to ${parent.title}`}
+          title={`Back to ${parent.title}`}
+          aria-label={`Back to ${parent.title}`}
           onClick={() => onOpen(parent.id)}
         >
-          <ArrowUp aria-hidden="true" />
+          <ArrowLeft aria-hidden="true" />
         </Button>
       )}
       <Button
@@ -82,7 +82,7 @@ export function ThreadNavigation({
         aria-controls={id}
         onClick={() => setOpen((value) => !value)}
       >
-        <GitBranch aria-hidden="true" />
+        <ListTree aria-hidden="true" />
       </Button>
       {open && (
         <div
