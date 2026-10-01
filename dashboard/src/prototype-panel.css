@@ -82,7 +82,7 @@
 .prototype-source-file > summary { display: flex; align-items: center; gap: 8px; padding: 9px 4px; font-size: 12px; color: var(--text-secondary); cursor: pointer; list-style: none; }
 .prototype-source-file > summary::-webkit-details-marker { display: none; }
 .prototype-source-file > summary:hover { color: var(--text-primary); }
-.prototype-source-file > summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
+.prototype-source-file > summary:focus-visible { outline: none; outline-offset: 2px; border-radius: 4px; }
 .prototype-source-file > summary > span { overflow-wrap: anywhere; min-width: 0; }
 .prototype-source-file > summary > svg { flex-shrink: 0; }
 .prototype-source-file > summary > small { margin-left: auto; color: var(--text-muted); white-space: nowrap; font-size: 11px; }
@@ -97,7 +97,7 @@
   background: var(--surface-control);
 }
 .prototype-code:focus-visible {
-  outline: 2px solid var(--ring);
+  outline: none;
   outline-offset: 2px;
 }
 .prototype-code pre {

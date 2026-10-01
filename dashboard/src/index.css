@@ -201,7 +201,8 @@
 
 @layer base {
   * {
-    @apply border-border outline-ring;
+    @apply border-border;
+    outline: none;
   }
   body {
     @apply bg-background text-foreground;
@@ -209,6 +210,17 @@
   html {
     @apply font-sans;
   }
+}
+
+/* Keyboard focus uses the existing surface treatment, never an outer ring. */
+:where(a, summary, select):focus-visible {
+  background-color: var(--surface-hover);
+}
+button:focus-visible {
+  opacity: 0.75;
+}
+:where(input, textarea, select):focus-visible {
+  border-color: var(--stroke-strong);
 }
 @layer base {
   body {
