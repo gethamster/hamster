@@ -1,3 +1,5 @@
+import { ArtifactMessageLinks } from "./components/ArtifactMessageLinks";
+import { historyTimeline } from "./history-timeline.mjs";
 import { ListPanel } from "./components/ListPanel";
 import { usePageScrollReset } from "./components/PageShell";
 import { PinButton, type PinTarget } from "./PinButton";
@@ -386,15 +388,24 @@ export function ArtifactStack({
     </div>
   );
 }
-export function Journey({ thread }: { thread: Thread }) {
+export function Journey({ thread, onOpenArtifact }: {
+  thread: Thread;
+  onOpenArtifact: (id: string) => void;
+}) {
+  const events = historyTimeline(thread.records.events, thread.records.artifacts, jobsFor(thread).artifacts);
   return (
     <section className="journey">
-      {thread.records.migrated && (
-        <p className="muted-note">
-          Reconstructed from saved demo state; earlier events are unavailable.
-        </p>
-      )}
       <ol className="journey-events">
+        {events.map(event => (
+          <li key={event.id}>
+            <span className="journey-dot" />
+            <div>
+              <strong>{event.title}</strong>
+              <p>{new Date(event.at).toLocaleString()}</p>
+              <ArtifactMessageLinks files={event.files} onOpen={onOpenArtifact} />
+            </div>
+          </li>
+        ))}
         <li>
           <span className="journey-dot" />
           <div>
@@ -402,26 +413,7 @@ export function Journey({ thread }: { thread: Thread }) {
             <p>{thread.title}</p>
           </div>
         </li>
-        {thread.records.events.map(
-          (e: { title: string; at: string }, i: number) => (
-            <li key={i}>
-              <span className="journey-dot" />
-              <div>
-                <strong>{e.title}</strong>
-                <p>{new Date(e.at).toLocaleString()}</p>
-              </div>
-            </li>
-          ),
-        )}
       </ol>
-      <h2 className="section-caption">Artifacts</h2>
-      {thread.records.artifacts.length ? (
-        <ArtifactStack thread={thread} />
-      ) : (
-        <p className="muted-note">
-          Agree on a brief to create the first artifacts.
-        </p>
-      )}
     </section>
   );
 }

@@ -631,7 +631,7 @@ export function Detail({
               {error}
             </p>
           )}
-          {view === "journey" && <Journey thread={thread} />}
+          {view === "journey" && <Journey thread={thread} onOpenArtifact={(id) => onOpenRecord("artifact", id)} />}
           {view === "artifacts" && (
             <ThreadArtifacts
               thread={thread}
