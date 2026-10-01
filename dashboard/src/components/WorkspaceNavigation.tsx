@@ -8,7 +8,7 @@ import {
   saveSidebarCollapsed,
   sidebarWidth,
   sidebarDragWidth,
-  sidebarSettledCollapsed,
+  sidebarPointerOutcome,
 } from "../sidebar-state.mjs";
 import "./workspace-navigation.css";
 
@@ -48,9 +48,12 @@ export function WorkspaceNavigation({
   const dragStart = useRef<{
     pointer: number;
     x: number;
+    y: number;
     width: number;
     collapsed: boolean;
+    maxDistance: number;
   } | null>(null);
+  const suppressPointerClick = useRef(false);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const width = dragWidth ?? sidebarWidth(collapsed);
   const dragging = dragWidth !== null;
@@ -68,6 +71,7 @@ export function WorkspaceNavigation({
     };
   }, []);
   function cancelDrag() {
+    if (dragStart.current) suppressPointerClick.current = true;
     dragStart.current = null;
     setDragWidth(null);
   }
@@ -192,13 +196,18 @@ export function WorkspaceNavigation({
         aria-valuenow={Math.round(width)}
         aria-valuetext={
           collapsed
-            ? "Collapsed. Drag right or press Right Arrow to open."
-            : "Expanded. Drag left or press Left Arrow to close."
+            ? "Collapsed. Click, drag right, or press Enter to open."
+            : "Expanded. Click, drag left, or press Enter to close."
         }
         onKeyDown={(event) => {
           if (event.key === "Escape") {
             event.preventDefault();
             cancelDrag();
+          } else if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            if (event.repeat) return;
+            cancelDrag();
+            changeCollapsed(!collapsed);
           } else if (
             ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)
           ) {
@@ -207,29 +216,52 @@ export function WorkspaceNavigation({
             changeCollapsed(event.key === "ArrowLeft" || event.key === "Home");
           }
         }}
+        onClick={(event) => {
+          // Pointer gestures settle on release; their following click must not toggle twice.
+          if (event.detail > 0 && suppressPointerClick.current) return;
+          changeCollapsed(!collapsed);
+        }}
         onPointerDown={(event) => {
           if (event.button !== 0 || !event.isPrimary) return;
           event.preventDefault();
           event.currentTarget.focus();
-          dragStart.current = { pointer: event.pointerId, x: event.clientX, width, collapsed };
+          suppressPointerClick.current = false;
+          dragStart.current = {
+            pointer: event.pointerId,
+            x: event.clientX,
+            y: event.clientY,
+            width,
+            collapsed,
+            maxDistance: 0,
+          };
           setDragWidth(width);
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
         onPointerMove={(event) => {
           const start = dragStart.current;
-          if (start?.pointer === event.pointerId)
+          if (start?.pointer === event.pointerId) {
+            dragStart.current = {
+              ...start,
+              maxDistance: Math.max(
+                start.maxDistance,
+                Math.hypot(event.clientX - start.x, event.clientY - start.y),
+              ),
+            };
             setDragWidth(sidebarDragWidth(start.width, start.x, event.clientX));
+          }
         }}
         onPointerUp={(event) => {
           const start = dragStart.current;
           if (!start || start.pointer !== event.pointerId) return;
-          const finalWidth = sidebarDragWidth(
-            start.width,
-            start.x,
-            event.clientX,
+          const displacement = event.clientX - start.x;
+          const distance = Math.max(
+            start.maxDistance,
+            Math.hypot(displacement, event.clientY - start.y),
           );
           cancelDrag();
-          changeCollapsed(sidebarSettledCollapsed(finalWidth, start.collapsed));
+          changeCollapsed(
+            sidebarPointerOutcome(start.collapsed, displacement, distance),
+          );
         }}
         onPointerCancel={(event) => {
           if (dragStart.current?.pointer === event.pointerId) cancelDrag();

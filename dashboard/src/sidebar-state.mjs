@@ -31,7 +31,13 @@ export function sidebarDragWidth(startWidth, startX, currentX) {
   );
 }
 
-export function sidebarSettledCollapsed(width, initialCollapsed) {
-  const midpoint = (SIDEBAR_COLLAPSED_WIDTH + SIDEBAR_EXPANDED_WIDTH) / 2;
-  return width === midpoint ? initialCollapsed : width < midpoint;
+export function sidebarPointerOutcome(
+  initialCollapsed,
+  displacement,
+  maxDistance,
+) {
+  if (maxDistance <= 5) return !initialCollapsed;
+  if (initialCollapsed && displacement >= 20) return false;
+  if (!initialCollapsed && displacement <= -20) return true;
+  return initialCollapsed;
 }
