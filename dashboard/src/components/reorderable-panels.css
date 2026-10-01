@@ -1,0 +1,95 @@
+.reorderable-panels {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+  min-width: 0;
+}
+.reorderable-panel {
+  position: relative;
+  min-width: 0;
+}
+.reorderable-panel[hidden] {
+  display: none;
+}
+.pane-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 28px;
+  margin-bottom: 16px;
+}
+.pane-heading h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 550;
+  color: #52525b;
+}
+.panel-drag-handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: #a1a1aa;
+  background: transparent;
+  cursor: grab;
+  touch-action: none;
+}
+.panel-drag-handle:hover,
+.panel-drag-handle:focus-visible {
+  background: #f4f4f5;
+  color: #52525b;
+}
+.panel-drag-handle:focus-visible {
+  outline: 2px solid #71717a;
+  outline-offset: 2px;
+}
+.reorderable-panel.is-dragging {
+  opacity: 0.65;
+}
+.reorderable-panel.is-dragging .panel-drag-handle {
+  cursor: grabbing;
+}
+.reorderable-panel.is-drop-target::before {
+  content: "";
+  position: absolute;
+  inset: -16px 0 auto;
+  height: 2px;
+  background: #71717a;
+  border-radius: 2px;
+}
+.reorderable-panel.is-drop-target.drop-after::before {
+  inset: auto 0 -16px;
+}
+@media (min-width: 900px) {
+  .workspace-panes.is-split {
+    flex-direction: row;
+    align-items: flex-start;
+  }
+  .workspace-panes.is-split > .reorderable-panel {
+    flex: 1;
+  }
+  .workspace-panes.is-split > .reorderable-panel.is-drop-target::before {
+    inset: 0 auto 0 -16px;
+    width: 2px;
+    height: auto;
+  }
+  .workspace-panes.is-split
+    > .reorderable-panel.is-drop-target.drop-after::before {
+    inset: 0 -16px 0 auto;
+  }
+}
+
+.page-shell:has(.workspace-panes.is-split) {
+  max-width: 1400px;
+}
+.workspace-panes.is-split .messages {
+  max-height: min(42dvh, 420px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}

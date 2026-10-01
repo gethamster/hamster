@@ -41,6 +41,13 @@ bubbles. Screens supply content and callbacks rather than duplicating these
 layouts. ChatComposer accepts textarea props/ref and a suggestions slot so
 thread mentions and the persistent System conversation use the same input.
 
+Thread workspaces keep Chat and the selected work page as whole movable panes.
+Drag a pane handle to swap their positions; the layout persists in this browser.
+Titles, tabs, messages, and inputs stay together inside their pane. Drag the
+menu's right border left to collapse it, then click the logo to reopen it.
+The logo shows an open-menu icon on hover or keyboard focus. Menu state also
+persists locally.
+
 Sample source threads and tested filter helpers live in `src/threads.mjs`. The immutable lifecycle and validated snapshot format live in `src/workflow.mjs`.
 
 ### Workspace records
