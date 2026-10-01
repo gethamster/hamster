@@ -69,8 +69,7 @@ Sample source threads and tested filter helpers live in `src/threads.mjs`. The i
 
 ### Workspace records
 
-The left navigation has a Threads heading with a new-thread plus button, System,
-pinned work, and More to open the thread list. System opens one persistent primary-agent conversation, separate from work threads. Its local demo replies do not call a model or act on work. Messages and drafts persist under `system-primary-conversation-v1`; unreadable data is preserved and saving pauses. Only threads can be pinned for direct access, including the contextual threads for documents, prototypes, and releases. Legacy object pins remain saved but are hidden from navigation. Additive demo threads demonstrate a calculator, ideas
+The left navigation has System, a Threads button that opens the thread list, a separate new-thread plus button, and pinned threads. System opens one persistent primary-agent conversation, separate from work threads. Its local demo replies do not call a model or act on work. Messages and drafts persist under `system-primary-conversation-v1`; unreadable data is preserved and saving pauses. Only threads can be pinned for direct access, including the contextual threads for documents, prototypes, and releases. Legacy object pins remain saved but are hidden from navigation. Additive demo threads demonstrate a calculator, ideas
 inbox, searchable decision notebook, and project estimator. The calculator sits
 on a distinct blue app-preview background, separate from System controls. Prototype interactions
 are local samples; they do not implement arbitrary prompts or send requests.
