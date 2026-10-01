@@ -1,0 +1,7 @@
+.list-panel {
+  width: 100%;
+  max-width: 64rem;
+  min-width: 0;
+  margin-inline: auto;
+}
+.list-panel-items { min-width: 0; }
