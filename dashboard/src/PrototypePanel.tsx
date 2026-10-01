@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { ChevronRight, FileCode2, RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageTabs } from "./components/PageTabs";
@@ -24,10 +24,8 @@ const sourceFiles: Record<string, string> = {
 
 export function PrototypePanel({
   thread,
-  pinControl,
 }: {
   thread: Thread;
-  pinControl?: ReactNode;
 }) {
   const [view, setView] = useState<"preview" | "changes">("preview");
   const [refresh, setRefresh] = useState(0);
@@ -63,7 +61,6 @@ export function PrototypePanel({
           >
             <RotateCw size={15} aria-hidden="true" />
           </Button>
-          {pinControl}
         </div>
       </div>
       <div hidden={view !== "preview"} className="prototype-running">

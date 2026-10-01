@@ -12,7 +12,7 @@ import {
   submitArtifactDraft,
 } from "./artifact-edits.mjs";
 import { PanelAddAction } from "./components/PanelAddAction";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { FileText, Link2, ArrowUpRight, Check } from "lucide-react";
 import "./WorkPanels.css";
@@ -283,38 +283,40 @@ function ArtifactDocument({
   };
   return (
     <article className="artifact-document">
-      <Input
-        className="artifact-document-title"
-        aria-label="Document title"
-        value={title}
-        maxLength={120}
-        onChange={(event) => setTitle(event.target.value)}
-        onBlur={() => {
-          const nextTitle = title.trim();
-          if (!nextTitle) {
-            setTitle(current.title);
-            return;
-          }
-          if (nextTitle !== current.title) {
-            try {
-              update(
-                saveArtifactDraft(thread, record.id, {
-                  title: nextTitle,
-                  ...latestContent,
-                }),
-              );
-              onError("");
-            } catch (error) {
-              onError((error as Error).message);
+      <div className="artifact-document-scroll">
+        <Input
+          className="artifact-document-title"
+          aria-label="Document title"
+          value={title}
+          maxLength={120}
+          onChange={(event) => setTitle(event.target.value)}
+          onBlur={() => {
+            const nextTitle = title.trim();
+            if (!nextTitle) {
+              setTitle(current.title);
+              return;
             }
-          }
-        }}
-      />
-      <ArtifactEditor
-        body={current.body}
-        document={current.document}
-        onChange={save}
-      />
+            if (nextTitle !== current.title) {
+              try {
+                update(
+                  saveArtifactDraft(thread, record.id, {
+                    title: nextTitle,
+                    ...latestContent,
+                  }),
+                );
+                onError("");
+              } catch (error) {
+                onError((error as Error).message);
+              }
+            }
+          }}
+        />
+        <ArtifactEditor
+          body={current.body}
+          document={current.document}
+          onChange={save}
+        />
+      </div>
       {(hasEdits || record.status) && (
         <footer className="wp-document-review">
           {hasEdits ? (
@@ -413,10 +415,10 @@ export function ThreadArtifacts({
       (document) => document.id === (selectedRecordId || selectedId),
     );
   return (
-    <section className="work-panel-ui">
+    <section className="work-panel-ui artifact-workspace">
       {creating ? (
         <form
-          className="wp-form artifact-document"
+          className="artifact-document"
           onSubmit={(event) => {
             event.preventDefault();
             try {
@@ -443,24 +445,26 @@ export function ThreadArtifacts({
             }
           }}
         >
-          <Input
-            autoFocus
-            className="artifact-document-title"
-            aria-label="Document title"
-            placeholder="Untitled"
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
-            maxLength={120}
-            required
-          />
-          <ArtifactEditor
-            key="new-artifact"
-            {...content}
-            onChange={setContent}
-          />
-          <label>
-            Approver
+          <div className="artifact-document-scroll">
+            <Input
+              autoFocus
+              className="artifact-document-title"
+              aria-label="Document title"
+              placeholder="Untitled"
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+              maxLength={120}
+              required
+            />
+            <ArtifactEditor
+              key="new-artifact"
+              {...content}
+              onChange={setContent}
+            />
+          </div>
+          <footer className="wp-document-review">
             <select
+              aria-label="Approver"
               value={approver}
               onChange={(event) => setApprover(event.target.value)}
             >
@@ -470,10 +474,10 @@ export function ThreadArtifacts({
                 </option>
               ))}
             </select>
-          </label>
-          <Button type="submit" size="sm">
-            Request approval
-          </Button>
+            <Button type="submit" size="sm">
+              Request approval
+            </Button>
+          </footer>
         </form>
       ) : selected ? (
         <ArtifactDocument
@@ -505,11 +509,9 @@ export function ReleaseReview({
   update,
   onError,
   openPrototype,
-  pinControl,
   onFollowUp,
 }: Props & {
   openPrototype: () => void;
-  pinControl: ReactNode;
   onFollowUp: (text: string) => void;
 }) {
   const actor = currentUserId;
@@ -605,7 +607,6 @@ export function ReleaseReview({
           <Button size="sm" variant="outline" onClick={openPrototype}>
             Preview <ArrowUpRight size={14} />
           </Button>
-          {pinControl}
         </div>
       </div>
       {!released && (
