@@ -216,7 +216,7 @@ export function Detail({
         scope={`thread-panes:${thread.id}`}
         className="workspace-panes"
       >
-        <Panel id="chat" label="Chat">
+        <Panel id="chat" label="Chat" minWidth={320}>
           <PageHeader
             title={thread.title}
             titleRef={heading}
@@ -382,7 +382,7 @@ export function Detail({
             </Button>
           </div>
         </Panel>
-        <Panel id="page" label={pageTitle} hidden={view === "conversation"}>
+        <Panel id="page" label={pageTitle} minWidth={320} maxWidth={1280} hidden={view === "conversation"}>
           <div className="docked-page-heading">
             <PanelActions items={[
               { label: "People", icon: UserPlus, active: view === "people", onClick: () => navigate("people") },

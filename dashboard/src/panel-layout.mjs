@@ -40,8 +40,8 @@ const validLayout = (value) =>
   valid(value.order) &&
   ["horizontal", "vertical"].includes(value.orientation) &&
   Number.isFinite(value.ratio) &&
-  value.ratio >= 0.25 &&
-  value.ratio <= 0.75;
+  value.ratio >= 0 &&
+  value.ratio <= 1;
 export function defaultLayout(ids) {
   return { order: [...ids], orientation: "horizontal", ratio: 2 / 3 };
 }
@@ -58,11 +58,11 @@ export function dockPanel(layout, id, side) {
     ratio: order[0] === layout.order[0] ? layout.ratio : 1 - layout.ratio,
   };
 }
-export function resizeLayout(layout, ratio) {
+export function resizeLayout(layout, ratio, bounds = { min: 0, max: 1 }) {
   return {
     ...layout,
     ratio: Number.isFinite(ratio)
-      ? Math.max(0.25, Math.min(0.75, ratio))
+      ? Math.max(bounds.min, Math.min(bounds.max, ratio))
       : layout.ratio,
   };
 }
@@ -121,4 +121,40 @@ export function savePanelLayout(storage, scope, layout) {
   } catch {
     return false;
   }
+}
+
+/** Limits are pixels; unavailable space is shared proportionally, never overflowed. */
+export function resizeBounds(total, first = {}, second = {}, gap = 10) {
+  const span = Math.max(0, (Number.isFinite(total) ? total : 0) - gap);
+  if (span === 0) return { min: 0.5, max: 0.5, span };
+  const limits = (value) => {
+    const min = Number.isFinite(value.min) && value.min >= 0 ? value.min : 0;
+    const max =
+      Number.isFinite(value.max) && value.max >= 0
+        ? Math.max(min, value.max)
+        : Infinity;
+    return { min, max };
+  };
+  const a = limits(first),
+    b = limits(second);
+  if (a.min + b.min > span) {
+    const ratio = a.min / (a.min + b.min);
+    return { min: ratio, max: ratio, span };
+  }
+  if (a.max + b.max < span) {
+    const ratio = a.max + b.max > 0 ? a.max / (a.max + b.max) : 0.5;
+    return { min: ratio, max: ratio, span };
+  }
+  return {
+    min: Math.max(a.min, span - b.max) / span,
+    max: Math.min(a.max, span - b.min) / span,
+    span,
+  };
+}
+export function resizeFromDelta(layout, initialRatio, delta, bounds) {
+  const ratio =
+    bounds.span > 0 && Number.isFinite(delta)
+      ? initialRatio + delta / bounds.span
+      : initialRatio;
+  return resizeLayout(layout, ratio, bounds);
 }
