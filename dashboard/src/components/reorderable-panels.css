@@ -42,7 +42,7 @@
   display: none;
 }
 .reorderable-panel:hover {
-  border-color: var(--stroke-strong);
+  border-color: var(--stroke-hover);
 }
 .reorderable-panel:has(> .panel-drag-handle:focus-visible),
 .reorderable-panel.is-dragging {
