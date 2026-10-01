@@ -1,3 +1,4 @@
+import { ResizeHandle } from "./ResizeHandle";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Layers2, MessageCircle, PanelLeftOpen, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -185,7 +186,8 @@ export function WorkspaceNavigation({
           Menu preference could not be saved in this browser.
         </span>
       )}
-      <div
+      <ResizeHandle
+        active={dragging}
         className="nav-resize-handle"
         role="separator"
         tabIndex={0}

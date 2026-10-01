@@ -1,3 +1,4 @@
+import { ResizeHandle } from "./ResizeHandle";
 import {
   Children,
   Fragment,
@@ -159,7 +160,8 @@ export function ReorderablePanels({
       requestAnimationFrame(() => focused.focus({ preventScroll: true }));
   }
   const separator = (
-    <div
+    <ResizeHandle
+      active={resizing}
       role="separator"
       tabIndex={0}
       className="pane-resizer"
