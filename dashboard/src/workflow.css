@@ -1,8 +1,4 @@
 /* Focused conversation, artifact, and creation screens. */
-.flow-detail {
-  max-width: 720px;
-  padding: 34px 0 60px;
-}
 
 .next-step {
   display: flex;
@@ -205,11 +201,6 @@ textarea {
   height: 240px;
   margin-bottom: 16px;
 }
-.new-thread {
-  max-width: 590px;
-  padding: 80px 30px;
-  margin: auto;
-}
 .new-thread > p {
   color: #777;
   font-size: 13px;
@@ -248,13 +239,6 @@ textarea {
 }
 
 @media (max-width: 700px) {
-  .flow-detail {
-    padding-top: 24px;
-  }
-
-  .new-thread {
-    padding: 24px 0;
-  }
   .prototype-actions {
     align-items: start;
     flex-direction: column;
@@ -322,9 +306,6 @@ textarea {
   padding: 8px 10px;
 }
 /* Thread work stays on one focused surface at a time. */
-.flow-detail {
-  max-width: 800px;
-}
 
 .thread-tools {
   display: flex;

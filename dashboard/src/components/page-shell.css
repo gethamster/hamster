@@ -1,0 +1,24 @@
+html {
+  scrollbar-gutter: stable;
+}
+
+.page-shell {
+  --page-top: 52px;
+  --page-bottom: 40px;
+  --navigation-top: 0px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 904px;
+  min-width: 0;
+  margin-inline: auto;
+  padding: var(--page-top) 32px var(--page-bottom);
+}
+
+@media (max-width: 800px) {
+  .page-shell {
+    --page-top: 30px;
+    --page-bottom: 24px;
+    --navigation-top: 112px;
+    padding-inline: 20px;
+  }
+}

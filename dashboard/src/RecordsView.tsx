@@ -1,3 +1,4 @@
+import { usePageScrollReset } from "./components/PageShell";
 import { PinButton, type PinTarget } from "./PinButton";
 import { pinKey } from "./pins.mjs";
 import { useState } from "react";
@@ -57,6 +58,7 @@ export function RecordsView({
   );
   const [actor, setActor] = useState("owner");
   const [previewOpen, setPreviewOpen] = useState(false);
+  usePageScrollReset(previewOpen);
   const [error, setError] = useState("");
   const key = section.toLowerCase() as
     "prototypes" | "approvals" | "releases" | "artifacts";

@@ -16,6 +16,7 @@ import { useEffect, useState } from "react";
 import { Check, Circle, CircleDot } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { WorkspaceNavigation } from "./components/WorkspaceNavigation";
+import { PageShell } from "./components/PageShell";
 import { PageHeader } from "./components/PageHeader";
 import { PageTabs } from "./components/PageTabs";
 import { SearchInput } from "./components/SearchInput";
@@ -252,7 +253,7 @@ export default function App() {
           </Button>
         </div>
       )}
-      <main className="workspace">
+      <PageShell screenKey={`${section}:${creating ? "new" : selected || "list"}:${recordTarget?.id || ""}`}>
         {storageBlocked && section !== "System" && (
           <section className="records-page">
             <PageHeader title="Recover your workspace" />
@@ -458,7 +459,7 @@ export default function App() {
             )}
           </section>
         )}
-      </main>
+      </PageShell>
     </div>
   );
 }

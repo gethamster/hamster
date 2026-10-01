@@ -1,3 +1,4 @@
+import { usePageScrollReset } from "./components/PageShell";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
 import { PageHeader } from "./components/PageHeader";
@@ -115,6 +116,7 @@ export function Detail({
   const [memberName, setMemberName] = useState("");
   const [destination, setDestination] = useState("ChatGPT");
   const heading = useRef<HTMLHeadingElement>(null);
+  usePageScrollReset(view);
   useEffect(() => {
     if (view === "conversation" && pendingCaret.current !== null) {
       composer.current?.focus();
@@ -123,7 +125,7 @@ export function Detail({
         pendingCaret.current,
       );
       pendingCaret.current = null;
-    } else heading.current?.focus();
+    } else heading.current?.focus({ preventScroll: true });
   }, [view]);
   function navigate(next: View) {
     if (next === "conversation") {

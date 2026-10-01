@@ -1,7 +1,6 @@
 .system-conversation {
-  width: min(100%, 760px);
-  margin: 0 auto;
-  min-height: calc(100dvh - 96px);
+  height: calc(100dvh - var(--page-top) - var(--page-bottom) - var(--navigation-top));
+  min-height: 400px;
   display: flex;
   flex-direction: column;
 }
@@ -10,7 +9,10 @@
 }
 .system-messages {
   flex: 1;
-  padding: 36px 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 18px 0;
 }
 .system-empty {
   color: #777;
@@ -21,9 +23,4 @@
   color: #93422d;
   font-size: 13px;
   margin-top: 12px;
-}
-@media (max-width: 800px) {
-  .system-conversation {
-    min-height: calc(100dvh - 160px);
-  }
 }
