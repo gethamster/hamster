@@ -1,5 +1,5 @@
-import { useId, useState, type ReactNode } from "react";
-import { RotateCw } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { ChevronRight, FileCode2, RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageTabs } from "./components/PageTabs";
 import { Preview } from "./Preview";
@@ -33,15 +33,9 @@ export function PrototypePanel({
 }) {
   const [view, setView] = useState<"preview" | "changes">("preview");
   const [refresh, setRefresh] = useState(0);
-  const [selectedFile, setSelectedFile] = useState("");
   const [notice, setNotice] = useState("");
-  const fileId = useId();
   const info = prototypeInfo(thread.previewKind, thread.feedback);
   const repository = jobsFor(thread).build.repository;
-  const filename = info.files.includes(selectedFile)
-    ? selectedFile
-    : info.files[0];
-  const lines = sourceFiles[filename].trimEnd().split("\n");
   return (
     <section className="prototype-panel" aria-label="Prototype workspace">
       <div className="prototype-toolbar">
@@ -83,9 +77,9 @@ export function PrototypePanel({
       <section
         hidden={view !== "changes"}
         className="prototype-changes"
-        aria-label="Prototype source"
+        aria-label="Prototype changes"
       >
-        <p className="prototype-summary">{info.summary}</p>
+        <p className="prototype-source-note">Summary of the running sample. Source is available below each change.</p>
         {repository && <p className="prototype-summary"><a href={repository} target="_blank" rel="noreferrer">Source repository</a></p>}
         {info.request && (
           <div className="prototype-request">
@@ -94,39 +88,18 @@ export function PrototypePanel({
             <small>This request has not changed the sample source.</small>
           </div>
         )}
-        <div className="prototype-source-heading">
-          <label htmlFor={fileId}>Source file</label>
-          <select
-            id={fileId}
-            value={filename}
-            onChange={(event) => setSelectedFile(event.target.value)}
-          >
-            {info.files.map((file: string) => (
-              <option key={file} value={file}>
-                {file}
-              </option>
-            ))}
-          </select>
-          <span>{lines.length} lines</span>
-        </div>
-        <div
-          className="prototype-code"
-          role="region"
-          aria-label={`${filename} source code`}
-          tabIndex={0}
-        >
-          <pre>
-            <code>
-              {lines.map((line, index) => (
-                <span className="prototype-code-line" key={index}>
-                  <span className="prototype-line-number" aria-hidden="true">
-                    {index + 1}
-                  </span>
-                  <span>{line || " "}</span>
-                </span>
-              ))}
-            </code>
-          </pre>
+        <div className="prototype-change-list">
+          {info.changes.map((change: { id: string; title: string; summary: string; files: string[] }) => (
+            <article className="prototype-change" key={change.id}>
+              <h3>{change.title}</h3>
+              <p>{change.summary}</p>
+              <div className="prototype-change-files">
+                {change.files.map((filename) => (
+                  <SourceFile key={filename} filename={filename} source={sourceFiles[filename]} />
+                ))}
+              </div>
+            </article>
+          ))}
         </div>
         <p className="prototype-source-note">
           Actual source for this local sample. Not a branch diff.
@@ -136,5 +109,27 @@ export function PrototypePanel({
         {notice}
       </span>
     </section>
+  );
+}
+
+function SourceFile({ filename, source }: { filename: string; source: string }) {
+  const lines = source.trimEnd().split("\n");
+  return (
+    <details className="prototype-source-file">
+      <summary>
+        <ChevronRight size={13} className="prototype-file-chevron" aria-hidden="true" />
+        <FileCode2 size={14} aria-hidden="true" />
+        <span>{filename}</span>
+        <small>{lines.length} lines</small>
+      </summary>
+      <div className="prototype-code" role="region" aria-label={`${filename} source code`} tabIndex={0}>
+        <pre><code>{lines.map((line, index) => (
+          <span className="prototype-code-line" key={index}>
+            <span className="prototype-line-number" aria-hidden="true">{index + 1}</span>
+            <span>{line || " "}</span>
+          </span>
+        ))}</code></pre>
+      </div>
+    </details>
   );
 }

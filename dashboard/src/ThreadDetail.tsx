@@ -1,5 +1,21 @@
+import {
+  ThreadNavigation,
+  ThreadMessageAction,
+} from "./components/ThreadNavigation";
+import { useThreadViewState } from "./components/useThreadViewState";
 import { PeoplePanel } from "./components/PeoplePanel";
-import { Link, UserPlus, X, Files, AppWindow, Rocket, PanelRightOpen, Copy, Check, History } from "lucide-react";
+import {
+  Link,
+  UserPlus,
+  X,
+  Files,
+  AppWindow,
+  Rocket,
+  PanelRightOpen,
+  Copy,
+  Check,
+  History,
+} from "lucide-react";
 import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
 import { usePageScrollReset } from "./components/PageShell";
 import { ChatComposer } from "./components/ChatComposer";
@@ -46,7 +62,35 @@ export function Detail({
   togglePin,
   pins,
   toggleRecordPin,
+  selectedRecordId,
+  conversation,
+  conversations,
+  onOpenThread,
+  onCreateChild,
+  onSend,
+  onMessage,
+  onOpenRecord,
 }: {
+  selectedRecordId?: string;
+  conversation: {
+    id: string;
+    title: string;
+    parentId: string | null;
+    object: { kind: string; recordId: string } | null;
+    messages: {
+      author: string;
+      text: string;
+      sourceId?: string;
+      destinationId?: string;
+    }[];
+    handoff: string;
+  };
+  conversations: { id: string; title: string; parentId: string | null }[];
+  onOpenThread: (id: string) => void;
+  onCreateChild: (title: string, handoff: string) => void;
+  onSend: (destinationId: string, text: string) => void;
+  onMessage: (text: string) => void;
+  onOpenRecord: (kind: string, id: string, updated?: Thread) => void;
   thread: Thread;
   update: (t: Thread) => void;
   pinned: boolean;
@@ -80,9 +124,23 @@ export function Detail({
   const currentApproval = thread.records.approvals.find(
     (p: { revision: number }) => p.revision === thread.revision,
   );
-  const [view, setView] = useState<View>("conversation");
+  const defaultView: View =
+    conversation.object?.kind === "artifact"
+      ? "artifacts"
+      : conversation.object?.kind === "prototype"
+        ? "prototype"
+        : conversation.object?.kind === "release"
+          ? "release"
+          : "conversation";
+  const { view, setView, draft, setDraft, scrollRef, recordId, setRecordId } =
+    useThreadViewState<View>(conversation.id, defaultView);
+  useEffect(() => {
+    if (selectedRecordId) {
+      setRecordId(selectedRecordId);
+      setView(defaultView);
+    }
+  }, [selectedRecordId]);
   const [actor, setActor] = useState("owner");
-  const [draft, setDraft] = useState("");
   const composer = useRef<HTMLTextAreaElement>(null);
   const [cursor, setCursor] = useState(0);
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -141,11 +199,45 @@ export function Detail({
       }
     }
     setError("");
+    if (
+      next === "prototype" &&
+      currentPrototype &&
+      conversation.object?.kind !== "prototype"
+    ) {
+      onOpenRecord("prototype", currentPrototype.id);
+      return;
+    }
+    if (next === "release" && conversation.object?.kind !== "release") {
+      onOpenRecord(
+        "release",
+        currentRelease?.id || currentApproval?.id || "release",
+      );
+      return;
+    }
+    if (next === "artifacts" && conversation.object?.kind !== "artifact") {
+      const first =
+        jobsFor(thread).artifacts[0] || thread.records.artifacts.at(-1);
+      if (first) {
+        onOpenRecord("artifact", first.id);
+        return;
+      }
+    }
     setView(next);
   }
   function act(action: string, next?: View) {
     try {
-      update(transition(thread, action, actor, draft));
+      if (action === "message" && conversation.parentId) onMessage(draft);
+      else {
+        const updated = transition(thread, action, actor, draft);
+        update(updated);
+        if (next === "prototype" || next === "release") {
+          const record =
+            next === "prototype"
+              ? updated.records.prototypes.at(-1)
+              : updated.records.approvals.at(-1);
+          onOpenRecord(next, record?.id || next, updated);
+        }
+      }
       if (action === "message") setDraft("");
       setError("");
       if (next) setView(next);
@@ -153,7 +245,22 @@ export function Detail({
       setError((e as Error).message);
     }
   }
-  const context = handoffContext(thread);
+  const transcript = conversation.messages
+    .map((m) => {
+      const source = m.sourceId
+        ? conversations.find((node) => node.id === m.sourceId)?.title
+        : m.author;
+      return `${source || m.author}: ${m.text}`;
+    })
+    .join("\n\n");
+  const context = [
+    conversation.parentId
+      ? [conversation.title, conversation.handoff].filter(Boolean).join("\n\n")
+      : handoffContext(thread),
+    transcript,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   async function copy() {
     try {
       await navigator.clipboard.writeText(context);
@@ -214,29 +321,114 @@ export function Detail({
   return (
     <article className="thread-detail flow-detail">
       <ReorderablePanels
-        scope={`thread-panes:${thread.id}`}
+        scope={`thread-panes:${conversation.id}`}
         className="workspace-panes"
       >
         <Panel id="chat" label="Chat" minWidth={320}>
           <PageHeader
-            title={thread.title}
+            title={conversation.title}
             titleRef={heading}
-            actions={<>
-              {view === "conversation" && <Button variant="ghost" size="icon-sm" aria-label="Open work panel" title="Open work panel" onClick={() => navigate("artifacts")}><PanelRightOpen size={17} /></Button>}
-              <Button variant="ghost" size="icon-sm" aria-label="Copy prompt" title={copied === "Prompt copied." ? copied : "Copy prompt"} onClick={copy}>{copied === "Prompt copied." ? <Check size={17} /> : <Copy size={17} />}</Button>
-              <PinButton pinned={pinned} onClick={togglePin} />
-            </>}
-          />
-          <span className="sr-only" role="status">{copied}</span>
-          <section className="conversation" aria-label="Conversation">
-            <div className="messages">
-              {thread.messages.map(
-                (m: { author: string; text: string }, index: number) => (
-                  <MessageBubble
-                    author={m.author}
-                    outgoing={m.author === "You"}
-                    key={index}
+            leading={
+              <ThreadNavigation
+                current={conversation}
+                nodes={conversations}
+                onOpen={onOpenThread}
+                onCreate={onCreateChild}
+              />
+            }
+            actions={
+              <>
+                {view === "conversation" && (
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="Open work panel"
+                    title="Open work panel"
+                    onClick={() => navigate("artifacts")}
                   >
+                    <PanelRightOpen size={17} />
+                  </Button>
+                )}
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Copy prompt"
+                  title={copied === "Prompt copied." ? copied : "Copy prompt"}
+                  onClick={copy}
+                >
+                  {copied === "Prompt copied." ? (
+                    <Check size={17} />
+                  ) : (
+                    <Copy size={17} />
+                  )}
+                </Button>
+                <PinButton pinned={pinned} onClick={togglePin} />
+              </>
+            }
+          />
+          <span className="sr-only" role="status">
+            {copied}
+          </span>
+          <section className="conversation" aria-label="Conversation">
+            <div ref={scrollRef} className="messages">
+              {conversation.handoff && (
+                <p className="thread-handoff">{conversation.handoff}</p>
+              )}
+              {conversation.messages.map(
+                (
+                  m: {
+                    author: string;
+                    text: string;
+                    sourceId?: string;
+                    destinationId?: string;
+                  },
+                  index: number,
+                ) => (
+                  <MessageBubble
+                    author={
+                      m.sourceId && m.sourceId !== conversation.id
+                        ? conversations.find((n) => n.id === m.sourceId)
+                            ?.title || "Thread"
+                        : m.author
+                    }
+                    outgoing={
+                      m.sourceId
+                        ? m.sourceId === conversation.id
+                        : m.author === "You"
+                    }
+                    key={index}
+                    actions={
+                      <ThreadMessageAction
+                        currentId={conversation.id}
+                        nodes={conversations}
+                        text={m.text}
+                        onSend={onSend}
+                      />
+                    }
+                  >
+                    {m.sourceId && (
+                      <button
+                        className="thread-message-link"
+                        onClick={() =>
+                          onOpenThread(
+                            m.sourceId === conversation.id
+                              ? m.destinationId!
+                              : m.sourceId!,
+                          )
+                        }
+                      >
+                        {m.sourceId === conversation.id ? "To " : "From "}
+                        {
+                          conversations.find(
+                            (n) =>
+                              n.id ===
+                              (m.sourceId === conversation.id
+                                ? m.destinationId
+                                : m.sourceId),
+                          )?.title
+                        }
+                      </button>
+                    )}
                     {mentionSegments(m.text, thread.members).map(
                       (
                         part: { text: string; mention: boolean },
@@ -254,131 +446,169 @@ export function Detail({
                 ),
               )}
             </div>
-              <ChatComposer
-                actions={[
-                  {
-                    label: "Add people",
-                    icon: <UserPlus size={16} aria-hidden="true" />,
-                    onSelect: () => navigate("people"),
-                  },
-                  {
-                    label: "Add link",
-                    icon: <Link size={16} aria-hidden="true" />,
-                    onSelect: () => navigate("context"),
-                  },
-                ]}
-                error={view === "conversation" ? error : undefined}
-                value={draft}
-                label="Message the thread"
-                textareaRef={composer}
-                onSubmit={() => act("message")}
-                textareaProps={{
-                  role: "combobox",
-                  "aria-expanded": mentionOpen,
-                  "aria-autocomplete": "list",
-                  "aria-controls": mentionOpen ? "mention-options" : undefined,
-                  "aria-activedescendant": mentionOpen
-                    ? `mention-option-${activeMention}`
-                    : undefined,
-                  placeholder:
-                    thread.phase === "discovery"
-                      ? "What should we build?"
-                      : ["building", "released"].includes(thread.phase)
-                        ? "Message the thread…"
-                        : "What would you change?",
-                  maxLength: 4000,
-                  onChange: (event) => {
-                    setDraft(event.target.value);
-                    setCursor(event.target.selectionStart);
-                    setMentionIndex(0);
-                    const nextQuery = mentionQuery(
-                      event.target.value,
-                      event.target.selectionStart,
-                    );
-                    setMentionDismissed(
-                      mentionDismissed && query?.start === nextQuery?.start,
-                    );
-                  },
-                  onSelect: (event) =>
-                    setCursor(event.currentTarget.selectionStart),
-                  onKeyDown: (event) => {
-                    if (
-                      !mentionOpen ||
-                      event.nativeEvent.isComposing ||
-                      event.nativeEvent.keyCode === 229
-                    )
-                      return;
-                    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                      event.preventDefault();
-                      setMentionIndex(
-                        (activeMention +
-                          (event.key === "ArrowDown" ? 1 : matches.length)) %
-                          (matches.length + 1),
-                      );
-                    } else if (event.key === "Enter" && !event.shiftKey) {
-                      event.preventDefault();
-                      chooseMention(activeMention);
-                    } else if (event.key === "Escape") {
-                      event.preventDefault();
-                      setMentionDismissed(true);
-                    }
-                  },
-                }}
-                suggestions={
-                  mentionOpen && (
-                    <div
-                      className="mention-picker"
-                      id="mention-options"
-                      role="listbox"
-                      aria-label="Mention a person"
-                    >
-                      {matches.map(
-                        (
-                          member: { id: string; name: string; role: string },
-                          index: number,
-                        ) => (
-                          <button
-                            type="button"
-                            role="option"
-                            aria-selected={activeMention === index}
-                            id={`mention-option-${index}`}
-                            key={member.id}
-                            onMouseDown={(event) => event.preventDefault()}
-                            onClick={() => chooseMention(index)}
-                          >
-                            <span>{member.name}</span>
-                            <small>{member.role}</small>
-                          </button>
-                        ),
-                      )}
-                      {!matches.length && <p>No matching people</p>}
-                      <button
-                        type="button"
-                        role="option"
-                        aria-selected={activeMention === matches.length}
-                        id={`mention-option-${matches.length}`}
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => chooseMention(matches.length)}
-                      >
-                        Add someone…
-                      </button>
-                    </div>
+            <ChatComposer
+              actions={[
+                {
+                  label: "Add people",
+                  icon: <UserPlus size={16} aria-hidden="true" />,
+                  onSelect: () => navigate("people"),
+                },
+                {
+                  label: "Add link",
+                  icon: <Link size={16} aria-hidden="true" />,
+                  onSelect: () => navigate("context"),
+                },
+              ]}
+              error={view === "conversation" ? error : undefined}
+              value={draft}
+              label="Message the thread"
+              textareaRef={composer}
+              onSubmit={() => act("message")}
+              textareaProps={{
+                role: "combobox",
+                "aria-expanded": mentionOpen,
+                "aria-autocomplete": "list",
+                "aria-controls": mentionOpen ? "mention-options" : undefined,
+                "aria-activedescendant": mentionOpen
+                  ? `mention-option-${activeMention}`
+                  : undefined,
+                placeholder:
+                  thread.phase === "discovery"
+                    ? "What should we build?"
+                    : ["building", "released"].includes(thread.phase)
+                      ? "Message the thread…"
+                      : "What would you change?",
+                maxLength: 4000,
+                onChange: (event) => {
+                  setDraft(event.target.value);
+                  setCursor(event.target.selectionStart);
+                  setMentionIndex(0);
+                  const nextQuery = mentionQuery(
+                    event.target.value,
+                    event.target.selectionStart,
+                  );
+                  setMentionDismissed(
+                    mentionDismissed && query?.start === nextQuery?.start,
+                  );
+                },
+                onSelect: (event) =>
+                  setCursor(event.currentTarget.selectionStart),
+                onKeyDown: (event) => {
+                  if (
+                    !mentionOpen ||
+                    event.nativeEvent.isComposing ||
+                    event.nativeEvent.keyCode === 229
                   )
-                }
-              />
+                    return;
+                  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                    event.preventDefault();
+                    setMentionIndex(
+                      (activeMention +
+                        (event.key === "ArrowDown" ? 1 : matches.length)) %
+                        (matches.length + 1),
+                    );
+                  } else if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault();
+                    chooseMention(activeMention);
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    setMentionDismissed(true);
+                  }
+                },
+              }}
+              suggestions={
+                mentionOpen && (
+                  <div
+                    className="mention-picker"
+                    id="mention-options"
+                    role="listbox"
+                    aria-label="Mention a person"
+                  >
+                    {matches.map(
+                      (
+                        member: { id: string; name: string; role: string },
+                        index: number,
+                      ) => (
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={activeMention === index}
+                          id={`mention-option-${index}`}
+                          key={member.id}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => chooseMention(index)}
+                        >
+                          <span>{member.name}</span>
+                          <small>{member.role}</small>
+                        </button>
+                      ),
+                    )}
+                    {!matches.length && <p>No matching people</p>}
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={activeMention === matches.length}
+                      id={`mention-option-${matches.length}`}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => chooseMention(matches.length)}
+                    >
+                      Add someone…
+                    </button>
+                  </div>
+                )
+              }
+            />
           </section>
-
         </Panel>
-        <Panel id="page" label={pageTitle} minWidth={320} maxWidth={1280} hidden={view === "conversation"}>
+        <Panel
+          id="page"
+          label={pageTitle}
+          minWidth={320}
+          maxWidth={1280}
+          hidden={view === "conversation"}
+        >
           <div className="docked-page-heading">
-            <PanelActions items={[
-              { label: "History", icon: History, active: view === "journey", onClick: () => navigate("journey") },
-              { label: "People", icon: UserPlus, active: view === "people", onClick: () => navigate("people") },
-              { label: "Links", icon: Link, active: view === "context", onClick: () => navigate("context") },
-              { label: "Artifacts", icon: Files, active: view === "artifacts", onClick: () => navigate("artifacts") },
-              { label: "Prototype", icon: AppWindow, active: view === "prototype" || view === "brief", onClick: openPrototype },
-              { label: "Release", icon: Rocket, active: view === "release", disabled: !thread.revision, onClick: () => navigate("release") },
-            ]} />
+            <PanelActions
+              items={[
+                {
+                  label: "History",
+                  icon: History,
+                  active: view === "journey",
+                  onClick: () => navigate("journey"),
+                },
+                {
+                  label: "People",
+                  icon: UserPlus,
+                  active: view === "people",
+                  onClick: () => navigate("people"),
+                },
+                {
+                  label: "Links",
+                  icon: Link,
+                  active: view === "context",
+                  onClick: () => navigate("context"),
+                },
+                {
+                  label: "Artifacts",
+                  icon: Files,
+                  active: view === "artifacts",
+                  onClick: () => navigate("artifacts"),
+                },
+                {
+                  label: "Prototype",
+                  icon: AppWindow,
+                  active: view === "prototype" || view === "brief",
+                  onClick: openPrototype,
+                },
+                {
+                  label: "Release",
+                  icon: Rocket,
+                  active: view === "release",
+                  disabled: !thread.revision,
+                  onClick: () => navigate("release"),
+                },
+              ]}
+            />
             <Button
               variant="ghost"
               size="icon-sm"
@@ -389,11 +619,23 @@ export function Detail({
               <X size={16} />
             </Button>
           </div>
-          {error && <p role="alert" className="form-error">{error}</p>}
+          {error && (
+            <p role="alert" className="form-error">
+              {error}
+            </p>
+          )}
           {view === "journey" && <Journey thread={thread} />}
           {view === "artifacts" && (
             <ThreadArtifacts
               thread={thread}
+              selectedRecordId={
+                conversation.object?.kind === "artifact"
+                  ? recordId || conversation.object.recordId
+                  : undefined
+              }
+              onOpenRecord={(id, updated) =>
+                onOpenRecord("artifact", id, updated)
+              }
               update={update}
               onError={setError}
               renderPin={(record) => recordPin("Artifacts", record)}
@@ -416,9 +658,17 @@ export function Detail({
               className="focused-artifact"
               aria-label="Prototype preview"
             >
-              <PrototypePanel thread={thread}
-                onReviewRelease={() => thread.phase === "prototype" ? act("review", "release") : navigate("release")}
-                pinControl={currentPrototype && recordPin("Prototypes", currentPrototype)} />
+              <PrototypePanel
+                thread={thread}
+                onReviewRelease={() =>
+                  thread.phase === "prototype"
+                    ? act("review", "release")
+                    : navigate("release")
+                }
+                pinControl={
+                  currentPrototype && recordPin("Prototypes", currentPrototype)
+                }
+              />
             </section>
           )}
           {view === "release" && (
@@ -437,19 +687,32 @@ export function Detail({
             />
           )}
           {view === "people" && (
-            <PeoplePanel members={thread.members} secondApprover={jobsFor(thread).secondApprover}
-              name={memberName} onNameChange={setMemberName} onAdd={invite}
-              key={peopleAddRequest} initiallyAdding={!!pendingMention.current}
+            <PeoplePanel
+              members={thread.members}
+              secondApprover={jobsFor(thread).secondApprover}
+              name={memberName}
+              onNameChange={setMemberName}
+              onAdd={invite}
+              key={peopleAddRequest}
+              initiallyAdding={!!pendingMention.current}
               onMention={(member) => {
                 const base = draft + (draft && !/\s$/.test(draft) ? " " : "");
-                const next = insertMention(base, { start: base.length, end: base.length, query: "" }, member.name);
-                if (next.text.length > 4000) { setError("The message is too long to add this mention."); return; }
+                const next = insertMention(
+                  base,
+                  { start: base.length, end: base.length, query: "" },
+                  member.name,
+                );
+                if (next.text.length > 4000) {
+                  setError("The message is too long to add this mention.");
+                  return;
+                }
                 setDraft(next.text);
                 setCursor(next.cursor);
                 pendingCaret.current = next.cursor;
                 navigate("conversation");
                 setMentionDismissed(true);
-              }} />
+              }}
+            />
           )}
           {view === "handoff" && (
             <section className="handoff-card">

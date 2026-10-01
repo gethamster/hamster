@@ -1,3 +1,14 @@
+import {
+  conversationRows,
+  reconcileConversations,
+  loadConversations,
+  saveConversations,
+  createConversation,
+  appendConversationMessage,
+  sendConversationMessage,
+  conversationForRecord,
+  encodeConversations,
+} from "./conversations.mjs";
 import { ListPanel } from "./components/ListPanel";
 import {
   loadWorkspace,
@@ -5,9 +16,9 @@ import {
   storageKey,
   backupKey,
 } from "./storage.mjs";
-import { RecordsView, type Section } from "./RecordsView";
+import { type Section } from "./RecordsView";
 import { addDemoThreads } from "./demo.mjs";
-import { loadPins, savePins, togglePin, pinKey } from "./pins.mjs";
+import { loadPins, savePins, togglePin } from "./pins.mjs";
 import { type PinTarget } from "./PinButton";
 import { jobsFor } from "./jobs.mjs";
 import "./records.css";
@@ -80,14 +91,83 @@ function StateIcon({ state }: { state: string }) {
   return <Icon size={14} />;
 }
 export default function App() {
-  const [section, setSection] = useState<Section | "System">("Threads");
+  const [section, setSection] = useState<Section | "System">(
+    window.location.hash === "#system" ? "System" : "Threads",
+  );
   const [loaded] = useState(initial);
   const [items, setItems] = useState<Thread[]>(loaded.items);
+  const [conversations, setConversations] = useState(() => {
+    try {
+      return reconcileConversations(
+        loadConversations(localStorage),
+        loaded.items,
+      );
+    } catch {
+      return reconcileConversations([], loaded.items);
+    }
+  });
+  function persistConversations(next: typeof conversations) {
+    try {
+      return saveConversations(localStorage, next);
+    } catch {
+      return false;
+    }
+  }
+  function applyConversations(next: typeof conversations) {
+    encodeConversations(next);
+    setConversations(next);
+    if (!persistConversations(next))
+      setNotice(
+        "Conversation changes could not be saved. They remain available in this session; existing saved data was preserved.",
+      );
+  }
+  function openThread(id: string) {
+    setSection("Threads");
+    setCreating(false);
+    setSelected(id);
+    setRecordTarget(null);
+    window.location.hash = new URLSearchParams({ thread: id }).toString();
+  }
+  function openRecord(
+    ownerId: string,
+    kind: string,
+    id: string,
+    updated?: Thread,
+  ) {
+    const nextItems = updated
+      ? items.map((item) => (item.id === updated.id ? updated : item))
+      : items;
+    const next = reconcileConversations(conversations, nextItems, selected);
+    const node = conversationForRecord(next, ownerId, kind, id);
+    if (!node) {
+      setNotice("This object's conversation is not available.");
+      return;
+    }
+    if (updated) {
+      encode(nextItems);
+      setItems(nextItems);
+    }
+    applyConversations(next);
+    openThread(node.id);
+    setRecordTarget({
+      section:
+        kind === "artifact"
+          ? "Artifacts"
+          : kind === "prototype"
+            ? "Prototypes"
+            : "Releases",
+      threadId: ownerId,
+      id,
+      title: node.title,
+    });
+  }
   const [notice, setNotice] = useState(loaded.notice);
   const [storageBlocked, setStorageBlocked] = useState(loaded.blocked);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("Needs you");
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(() =>
+    new URLSearchParams(window.location.hash.slice(1)).get("thread"),
+  );
   const [creating, setCreating] = useState(false);
   const [idea, setIdea] = useState("");
   const [pinState] = useState(() => {
@@ -98,7 +178,6 @@ export default function App() {
     }
   });
   const [pins, setPins] = useState<PinTarget[]>(pinState.pins);
-  const [recordNavigation, setRecordNavigation] = useState(0);
   const [recordTarget, setRecordTarget] = useState<PinTarget | null>(null);
   function pin(target: PinTarget) {
     try {
@@ -113,16 +192,45 @@ export default function App() {
     }
   }
   function openPin(target: PinTarget) {
-    setCreating(false);
-    setRecordNavigation((n) => n + 1);
-    setSection(target.section);
-    setSelected(target.section === "Threads" ? target.threadId : null);
-    setRecordTarget(target.section === "Threads" ? null : target);
+    if (target.section === "Threads") openThread(target.id);
+    else
+      openRecord(
+        target.threadId,
+        target.section === "Artifacts"
+          ? "artifact"
+          : target.section === "Prototypes"
+            ? "prototype"
+            : "release",
+        target.id,
+      );
   }
+  useEffect(() => {
+    const readRoute = () => {
+      const id = new URLSearchParams(window.location.hash.slice(1)).get(
+        "thread",
+      );
+      setSelected(id);
+      setSection(window.location.hash === "#system" ? "System" : "Threads");
+      setCreating(false);
+    };
+    window.addEventListener("hashchange", readRoute);
+    return () => window.removeEventListener("hashchange", readRoute);
+  }, []);
+  useEffect(() => {
+    if (!persistConversations(conversations))
+      setNotice(
+        "Conversation changes could not be saved. They remain available in this session; existing saved data was preserved.",
+      );
+  }, [conversations]);
   const availablePins = pins.filter((target) => {
     const t = items.find((item) => item.id === target.threadId);
+    if (target.section === "Threads")
+      return conversations.some(
+        (node) =>
+          node.id === target.id &&
+          items.some((item) => item.id === node.ownerId),
+      );
     if (!t) return false;
-    if (target.section === "Threads") return true;
     return (
       t.records[target.section.toLowerCase()].some(
         (r: { id: string }) => r.id === target.id,
@@ -148,8 +256,12 @@ export default function App() {
       );
     }
   }, [items, storageBlocked]);
-  const visible = filterThreads(items, filter, query);
-  const thread = items.find((item) => item.id === selected);
+  const conversation = conversations.find((node) => node.id === selected);
+  const thread = items.find(
+    (item) => item.id === (conversation?.ownerId || selected),
+  );
+  const listItems = conversationRows(conversations, items);
+  const visible = filterThreads(listItems, filter, query);
   function downloadData(raw: string) {
     const url = URL.createObjectURL(
       new Blob([raw], { type: "application/json" }),
@@ -168,6 +280,7 @@ export default function App() {
       const next = addDemoThreads(seed());
       localStorage.setItem(storageKey, encode(next));
       setItems(next);
+      applyConversations(reconcileConversations([], next));
       setStorageBlocked(false);
       setNotice(
         "A new demo is ready. Previous raw data remains in browser recovery storage.",
@@ -179,6 +292,7 @@ export default function App() {
   function applyItems(next: Thread[]) {
     encode(next); // Preflight the same schema and size constraints used by reload.
     setItems(next);
+    applyConversations(reconcileConversations(conversations, next, selected));
   }
   function create() {
     try {
@@ -186,7 +300,7 @@ export default function App() {
         throw new Error("This local demo supports up to 100 threads.");
       const t = createThread(idea, `TH-${crypto.randomUUID().slice(0, 8)}`);
       applyItems([t, ...items]);
-      setSelected(t.id);
+      openThread(t.id);
       setQuery("");
       setFilter("Needs you");
       setCreating(false);
@@ -202,7 +316,10 @@ export default function App() {
         systemActive={section === "System"}
         moreActive={section === "Threads" && !selected && !creating}
         pins={availablePins.map((target) => {
-          const thread = items.find((item) => item.id === target.threadId)!;
+          const node = conversations.find((node) => node.id === target.id);
+          const thread = items.find(
+            (item) => item.id === (node?.ownerId || target.threadId),
+          )!;
           const record =
             target.section === "Threads"
               ? null
@@ -214,7 +331,7 @@ export default function App() {
                 );
           return {
             target,
-            title: record?.title || thread.title,
+            title: record?.title || node?.title || thread.title,
             description: record
               ? `${target.section === "Artifacts" ? "Artifact" : target.section.slice(0, -1)}${record.revision ? ` · v${record.revision}` : ""}`
               : "",
@@ -222,23 +339,26 @@ export default function App() {
               !creating &&
               (target.section === "Threads"
                 ? section === "Threads" && selected === target.id
-                : recordTarget && pinKey(target) === pinKey(recordTarget)),
+                : conversation?.recordIds.includes(target.id)),
             ),
           };
         })}
         onNewThread={() => {
+          history.replaceState(null, "", window.location.pathname);
           setSection("Threads");
           setCreating(true);
           setSelected(null);
           setRecordTarget(null);
         }}
         onSystem={() => {
+          window.location.hash = "system";
           setSection("System");
           setSelected(null);
           setCreating(false);
           setRecordTarget(null);
         }}
         onMore={() => {
+          history.replaceState(null, "", window.location.pathname);
           setSection("Threads");
           setSelected(null);
           setCreating(false);
@@ -255,7 +375,9 @@ export default function App() {
           </Button>
         </div>
       )}
-      <PageShell screenKey={`${section}:${creating ? "new" : selected || "list"}:${recordTarget?.id || ""}`}>
+      <PageShell
+        screenKey={`${section}:${creating ? "new" : selected || "list"}:${recordTarget?.id || ""}`}
+      >
         {storageBlocked && section !== "System" && (
           <section className="records-page">
             <PageHeader title="Recover your workspace" />
@@ -301,6 +423,7 @@ export default function App() {
                       const next = addDemoThreads(restored);
                       localStorage.setItem(storageKey, encode(next));
                       setItems(next);
+                      applyConversations(reconcileConversations([], next));
                       setStorageBlocked(false);
                       setNotice("Backup restored.");
                     } catch (e) {
@@ -318,47 +441,31 @@ export default function App() {
           </section>
         )}
 
-        {!storageBlocked && section !== "Threads" && section !== "System" && (
-          <RecordsView
-            key={`${section}:${recordNavigation}`}
-            initialTarget={recordTarget}
-            onSelect={setRecordTarget}
-            pins={pins}
-            togglePin={pin}
-            section={section}
-            items={items}
-            openThread={(id) => {
-              setRecordTarget(null);
-              setSection("Threads");
-              setSelected(id);
-            }}
-            update={(t) =>
-              applyItems(items.map((i) => (i.id === t.id ? t : i)))
-            }
-          />
-        )}
         <SystemConversation active={section === "System"} />
         {!storageBlocked && section === "Threads" && !creating && !thread && (
-          <ListPanel className="thread-inbox"
-              title="Threads"
-              count={items.length}
-              actions={
-                <SearchInput
-                  label="Search threads"
-                  placeholder="Search threads…"
-                  value={query}
-                  onChange={setQuery}
-                />
-              }
-            filters={<PageTabs
-              ariaLabel="Filter threads"
-              value={filter}
-              onChange={setFilter}
-              items={["All", "Needs you", "Working", "Done"].map((value) => ({
-                value,
-                label: value,
-              }))}
-            />}
+          <ListPanel
+            className="thread-inbox"
+            title="Threads"
+            count={listItems.length}
+            actions={
+              <SearchInput
+                label="Search threads"
+                placeholder="Search threads…"
+                value={query}
+                onChange={setQuery}
+              />
+            }
+            filters={
+              <PageTabs
+                ariaLabel="Filter threads"
+                value={filter}
+                onChange={setFilter}
+                items={["All", "Needs you", "Working", "Done"].map((value) => ({
+                  value,
+                  label: value,
+                }))}
+              />
+            }
           >
             <div className="thread-list">
               {visible.map((t: Thread) => (
@@ -366,8 +473,7 @@ export default function App() {
                   key={t.id}
                   className="thread-row"
                   onClick={() => {
-                    setSelected(t.id);
-                    setCreating(false);
+                    openThread(t.id);
                   }}
                 >
                   <div className="row-title">
@@ -434,19 +540,61 @@ export default function App() {
               </div>
             ) : thread ? (
               <Detail
-                key={thread.id}
+                key={conversation!.id}
+                selectedRecordId={
+                  conversation!.recordIds.includes(recordTarget?.id)
+                    ? recordTarget?.id
+                    : undefined
+                }
+                conversation={conversation!}
+                conversations={conversations}
+                onOpenThread={openThread}
+                onOpenRecord={(kind, id, updated) =>
+                  openRecord(thread.id, kind, id, updated)
+                }
+                onCreateChild={(title, handoff) => {
+                  const id = `thread:${crypto.randomUUID()}`;
+                  const next = createConversation(conversations, {
+                    id,
+                    ownerId: thread.id,
+                    parentId: conversation!.id,
+                    title: title.trim(),
+                    handoff: handoff.trim(),
+                  });
+                  applyConversations(next);
+                  openThread(id);
+                }}
+                onMessage={(text) =>
+                  applyConversations(
+                    appendConversationMessage(
+                      conversations,
+                      conversation!.id,
+                      text,
+                    ),
+                  )
+                }
+                onSend={(destinationId, text) =>
+                  applyConversations(
+                    sendConversationMessage(conversations, {
+                      id: crypto.randomUUID(),
+                      sourceId: conversation!.id,
+                      destinationId,
+                      text,
+                    }),
+                  )
+                }
                 thread={thread}
                 pins={pins}
                 toggleRecordPin={pin}
                 pinned={pins.some(
-                  (p) => p.section === "Threads" && p.id === thread.id,
+                  (p) => p.section === "Threads" && p.id === conversation!.id,
                 )}
                 togglePin={() =>
                   pin({
                     section: "Threads",
-                    threadId: thread.id,
-                    id: thread.id,
-                    title: thread.title,
+                    threadId: conversation!.id,
+                    id: conversation!.id,
+                    title: conversation!.title,
                   })
                 }
                 update={(t) =>

@@ -13,9 +13,9 @@ npm --prefix dashboard run dev
 
 Open http://127.0.0.1:8765. Choose **New thread** and describe the work. Each thread has Discussion, Artifacts, Prototype, and Release views. Add people at any point and use **@** in discussion to mention them. **Links** stores references to designs, branches, prototypes, and documents; these are context links, not authenticated integrations.
 
-Create an artifact with a title, content, and named approver. It appears in the thread and the workspace Artifacts/Approvals lists. The document index opens a dedicated reader with named approval controls. Select the participant to simulate their approval. Prototype setup supports a new or existing app, optional repository context, and an interactive sample. **Changes** shows the actual local sample source with file selection and line numbers, keeping recorded feedback separate from implemented behavior. It does not claim a generated branch diff. Switching views preserves the running preview; Refresh resets it. People supports direct mentions and adding local participants; Links uses source-specific rows with an inline add form. Release groups the version, approvers, decision action, and supporting evidence. It can require both the owner and a selected teammate; approvals bind to the current revision, and feedback invalidates them.
+Create an artifact with a title, content, and named approver. It appears in the thread’s work panel and gets its own contextual conversation. The document index opens a dedicated reader with named approval controls. Select the participant to simulate their approval. Prototype setup supports a new or existing app, optional repository context, and an interactive sample. **Changes** leads with behavior summaries; each summary has collapsed file headers that reveal the relevant local sample source and line numbers. Recorded feedback remains separate from implemented behavior. It does not claim a generated branch diff. Switching views preserves the running preview; Refresh resets it. People supports direct mentions and adding local participants; Links uses source-specific rows with an inline add form. Release groups the version, approvers, decision action, and supporting evidence. It can require both the owner and a selected teammate; approvals bind to the current revision, and feedback invalidates them.
 
-**Use in ChatGPT or Claude** provides a manual context handoff. There is no synchronized assistant connector or private chat import. Participants and platform actions are local simulations.
+The **Copy prompt** icon provides a manual context handoff, including that conversation’s messages. There is no synchronized assistant connector or private chat import. Participants and platform actions are local simulations.
 
 ```sh
 npm --prefix dashboard test
@@ -27,7 +27,7 @@ The preview command serves the production build at the same address; stop the de
 
 ## Scope and storage
 
-Threads, messages, participants, revisions, and lifecycle state persist in this browser under `system-threads-workflow-v1` in localStorage. Older snapshots use the same storage key and migrate to participants without losing history. Unreadable snapshots pause saving and offer recovery; unavailable storage retains session state with a warning. Export a backup before deliberately resetting a demo. Up to 100 threads and 500 messages per thread are supported. Unsaved composer text and sample-app interactions survive switches between a thread’s focused screens, but are transient when leaving that thread or reloading.
+Threads, messages, participants, revisions, and lifecycle state persist in this browser under `system-threads-workflow-v1` in localStorage. Older snapshots use the same storage key and migrate to participants without losing history. Unreadable snapshots pause saving and offer recovery; unavailable storage retains session state with a warning. Export a backup before deliberately resetting a demo. Up to 100 threads and 500 messages per thread are supported. Unsaved composer text and sample-app interactions survive switches between a thread’s focused screens, and drafts, selected artifact revisions, and scroll positions survive navigation and reload in the same browser session.
 
 The prototype is an interactive **ideas inbox template**, not generated implementation of the user's arbitrary brief. Feedback is recorded on the new revision, not implemented by an AI. Release evidence and role selection demonstrate the intended UX only. There is no authentication, authorization boundary, tenant sharing, live validation, or production deployment. A real backend must enforce permissions, durable job execution, audit history, revision binding, and verification gates.
 
@@ -97,3 +97,11 @@ never silently replaced with fixtures. Explicit replacement keeps an additional
 recovery copy. Each save rechecks existing raw storage for unreadable changes.
 An early development v3 migration is also recognized and repaired without
 inventing historical approvals or dropping its original conversations.
+
+### Contextual threads
+
+Artifacts, prototypes, and releases have separate conversations with stable identities across revisions. Opening an object shows its chat beside the work panel. The parent arrow moves up one level; the sub-thread icon lists immediate children and creates a child with an optional focused handoff. Objects created while inside a child belong to that child. Existing objects retain their parent. Pins and URL fragments open conversations directly; the default Needs you list includes pending object approvals and incoming messages.
+
+Thread messages are not automatically copied into descendants. The message-level Send to thread action delivers editable text to another conversation, with clickable source/destination links and an idempotent delivery ID. It does not change workflow state, generate a response, or approve a release. The root transcript merges workflow updates and addressed messages in arrival order. The System conversation remains separate.
+
+Conversation ancestry, messages, and stable object references persist under `foundry-conversations-v1`; malformed existing data is preserved rather than overwritten. Generated artifact kinds share a conversation across revisions, while custom artifacts use their own identity. Historical artifact selection is kept separately from conversation identity. This remains a local interaction prototype, not a live multi-agent message transport.

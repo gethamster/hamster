@@ -22,6 +22,14 @@
 .workspace-nav .nav-title-row {
   min-width: 170px;
 }
+.workspace-nav .nav-title-row > button {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+.workspace-nav nav.system-navigation {
+  margin-bottom: 16px;
+}
 .has-navigation:has(.workspace-nav) {
   padding-left: var(--sidebar-width, 208px);
   transition: padding-left 220ms ease;
@@ -62,6 +70,7 @@
 @media (max-width: 800px) {
   .workspace-nav nav.system-navigation {
     flex: 0 0 auto;
+    margin-bottom: 0;
   }
   .workspace-nav[data-collapsed] {
     width: 100%;

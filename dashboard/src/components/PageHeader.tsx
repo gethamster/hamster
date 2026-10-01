@@ -7,8 +7,10 @@ export function PageHeader({
   count,
   actions,
   titleRef,
+  leading,
   children,
 }: {
+  leading?: ReactNode;
   title: string;
   subtitle?: ReactNode;
   count?: number;
@@ -20,6 +22,7 @@ export function PageHeader({
     <header className="page-header">
       <div className="page-header-row">
         <div className="page-heading">
+          {leading}
           <h1 ref={titleRef} tabIndex={titleRef ? -1 : undefined}>
             {title}
           </h1>

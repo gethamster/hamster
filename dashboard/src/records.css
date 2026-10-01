@@ -5,7 +5,7 @@
   position: fixed;
   inset: 0 auto 0 0;
   width: 208px;
-  padding: 26px 15px;
+  padding: 24px 12px;
   background: var(--surface-navigation);
   border-right: 1px solid var(--stroke-default);
   display: flex;
@@ -15,23 +15,24 @@
 }
 .nav-brand {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   align-items: center;
   font-size: 18px;
   font-weight: 650;
-  padding: 0 12px 43px;
+  height: 32px;
+  padding: 0 12px;
+  margin-bottom: 16px;
   color: var(--text-primary);
   text-decoration: none;
-  padding-bottom: 34px;
 }
 .workspace-nav nav {
   display: grid;
-  gap: 5px;
+  gap: 4px;
 }
 .workspace-nav nav button {
   justify-content: flex-start;
-  gap: 12px;
-  padding: 11px 13px;
+  gap: 8px;
+  padding: 10px 12px;
   height: 42px;
   font-weight: 500;
 }
@@ -247,6 +248,7 @@
   }
   .nav-brand {
     padding: 0;
+    margin-bottom: 0;
     font-size: 0;
     gap: 0;
   }
@@ -260,8 +262,8 @@
   }
   .workspace-nav nav button {
     font-size: 12px;
-    gap: 6px;
-    padding: 8px;
+    gap: 8px;
+    padding: 8px 12px;
     flex-shrink: 0;
   }
   .workspace-nav nav svg {
@@ -405,14 +407,17 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 0 0 12px 13px;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 8px 0 12px;
+  margin-bottom: 8px;
 }
 @media (max-width: 800px) {
   .nav-title-row {
     padding: 0;
     flex-shrink: 0;
-    gap: 4px;
+    gap: 8px;
+    margin-bottom: 0;
   }
 }
 
