@@ -9,6 +9,7 @@ RUN for image in "$BUILDER_IMAGE" "$DELIVERY_IMAGE"; do \
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
+COPY catalogs ./catalogs
 COPY compose/compose.template.json ./compose/compose.template.json
 COPY images.lock.example.json ./images.lock.example.json
 RUN cargo build --locked --release --bin system-worker --bin system-admission

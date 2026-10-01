@@ -39,8 +39,30 @@ Matching submission retries returned the original two task IDs. Both workflows
 now have revision 2 implementation and independent review stages, sharing the
 reviewed registration contract
 `b48e891c104a8cfa58164705bed077cc67659a95c96174165c82bb0aa661a59e`.
-Deliver implementation is running; System is queued for the same available
-account. Planning completion is not implementation or publication evidence.
+Deliver's registration implementation and independent native review passed.
+Host repairs cover Mac fixture paths, setup-lock release on every ordinary
+return, and release-fixture identity. Final qualification passed 991 tests
+(three existing opt-in tests ignored), all 83 test suites, Clippy and the 18
+offline installer tests. Changed Deliver modules have 86.67–97.30% line coverage.
+[Horde PR111](https://github.com/gethamster/horde/pull/111) merged at
+`31909098bb6c6505253bc30154fccd634631e76d`; final PR and main CI passed.
+The normal 0.6.26 release workflow is running; its artifacts are not yet qualified.
+
+System's catalog, strict registration client, packaged catalogs and schema
+examples passed the full `./scripts/check.sh`. A typed response-body recovery
+repair reconciles a truncated successful PUT through the original operation's
+GET without another PUT. All 31 setup API tests pass; changed modules have
+91.91–97.69% line coverage. The actual native System and Deliver binaries passed
+an isolated authenticated registration, durable readback, exact replay after
+restart, changed-content conflict and unauthorized-access test. This fixture
+changed no live installation and does not replace browser acceptance.
+
+System's native task retains a failed assembly attempt: integrating reviewed
+main touched documentation outside that step's declared write scope. The runtime
+correctly held the attempt. The qualified host candidate contains the reviewed
+implementation and repairs; shipping it does not claim that native task completed.
+No credentials were copied to workers. Installed Deliver still lacks the new
+registration capability until the qualified artifact is deployed.
 
 The first implementation prerequisite is a typed project-registration operation
 in Deliver's private setup API. System's catalog consumer follows that contract.
@@ -153,8 +175,15 @@ Adam [PR212](https://github.com/gethamster/adam/pull/212) merged that label repa
 as `c65dc4777d56a1d0d8590e851b2063575aa48e9e`, with the same tree as its
 nine-check passing PR head.
 After integrating the structural fixes in PR211, 49 native and 53 browser tests,
-formatting, and Clippy passed. Its planned 0.1.10 release remains pending; no
-new browser UI is claimed as published or installed.
+formatting, and Clippy passed. The official
+[0.1.10 release](https://github.com/gethamster/adam/releases/tag/v0.1.10) and all
+six release jobs passed; archive checksums and executable versions were verified.
+System qualified the Linux ARM64 Discover image
+`localhost:17350/system/discover-browser-0110@sha256:ca2c315813cd8c93fafd70b32ea2975c1c9d2e50ea01f04973827a7e41876091`
+against source `c65dc4777d56a1d0d8590e851b2063575aa48e9e` and tree
+`2db095d293b35d8679a202514b7d726104aac9fc`; isolated execution reports
+`adam 0.1.10 (adam-build 0.1.10)`. A separate AMD64 cloud publication is also
+qualified. Foundry and Local have not installed this UI repair; Runs stays 0.1.7.
 
 The earlier 0.1.7 Foundry upgrade was drained with zero active work.
 All eight exposed loopback health endpoints passed afterward. Delivery's setup

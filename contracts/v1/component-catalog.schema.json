@@ -1,0 +1,210 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gethamster.com/contracts/v1/component-catalog.schema.json",
+  "title": "Packaged component catalog v1",
+  "description": "Structural schema. Strict parsing also rejects duplicate keys, UUID aliases in slug segments, duplicate identities, non-deterministic UUIDs, and any change/removal of compiled prior legacy bindings. No catalog override is accepted by component commands.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "entries"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "type": "integer"
+    },
+    "entries": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "scope",
+          "slug",
+          "id",
+          "name",
+          "owning_repository",
+          "source_subdirectory",
+          "repository_slug",
+          "walgit",
+          "role",
+          "task_mode",
+          "operator_eligible",
+          "automatic_eligible"
+        ],
+        "properties": {
+          "scope": {
+            "enum": [
+              "local",
+              "foundry"
+            ]
+          },
+          "slug": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9_-]+$",
+            "not": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+            }
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^[ -~]*[!-~][ -~]*$"
+          },
+          "component": {
+            "enum": [
+              null,
+              "discover",
+              "deliver",
+              "signals",
+              "system"
+            ]
+          },
+          "owning_repository": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "owner",
+              "name"
+            ],
+            "properties": {
+              "owner": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[a-z0-9_-]+$",
+                "not": {
+                  "type": "string",
+                  "pattern": "^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+                }
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[a-z0-9_-]+$",
+                "not": {
+                  "type": "string",
+                  "pattern": "^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+                }
+              }
+            }
+          },
+          "source_subdirectory": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^(?:(?!(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:/|$))[a-z0-9_-]{1,64}(?:/(?!(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:/|$))[a-z0-9_-]{1,64})*)?$"
+          },
+          "repository_slug": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9_-]+$",
+            "not": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+            }
+          },
+          "walgit": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "namespace",
+              "name"
+            ],
+            "properties": {
+              "namespace": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[a-z0-9_-]+$",
+                "not": {
+                  "type": "string",
+                  "pattern": "^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+                }
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[a-z0-9_-]+$",
+                "not": {
+                  "type": "string",
+                  "pattern": "^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+                }
+              }
+            }
+          },
+          "role": {
+            "enum": [
+              "legacy",
+              "owning"
+            ]
+          },
+          "task_mode": {
+            "enum": [
+              "browser-run",
+              "bootstrap-planning"
+            ]
+          },
+          "operator_eligible": {
+            "type": "boolean"
+          },
+          "automatic_eligible": {
+            "const": false
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "role": {
+                  "const": "legacy"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "task_mode": {
+                  "const": "browser-run"
+                }
+              }
+            },
+            "else": {
+              "required": [
+                "component"
+              ],
+              "properties": {
+                "task_mode": {
+                  "const": "bootstrap-planning"
+                },
+                "scope": {
+                  "const": "foundry"
+                },
+                "component": {
+                  "enum": [
+                    "discover",
+                    "deliver",
+                    "signals",
+                    "system"
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

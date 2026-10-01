@@ -28,7 +28,8 @@ The versioned protocol provides:
 - `GET /v1/setup/operations/{id}` for its durable receipt.
 
 The supported operations are `workspace`, `execution-profile`, `storage`,
-`account-pool`, `preview-pipeline`, and `operational-observations`. Delivery
+`account-pool`, `preview-pipeline`, `operational-observations`, and explicit
+`project-registration`. Delivery
 validates their inputs and performs its own changes.
 Account pooling is explicit; default local setup does not opt accounts in.
 
@@ -183,3 +184,72 @@ ClickHouse outage. Detection does not create a release decision or authorize
 unrestricted repair work. Worker failures and held previews are the initial
 coverage; service probes, controller heartbeat monitoring, and recovery of a
 failed host require separate evidence.
+
+## Explicit component registration
+
+The native binary embeds `catalogs/component-catalog.v1.json` and validates it
+against the independent packaged `legacy-bindings.v1.json`. There is no catalog
+file or environment override. The catalog separates owning repository identity,
+source subdirectory, Delivery repository slug, and WALGIT namespace/name.
+Component identity is not an artifact label. Local Hello, Calculator and Notes
+retain absent/null components; Foundry `system` retains the legacy Signals
+canary UUID `cf138992-6bec-59f7-bbe8-8218a9ed3312`. This change does not touch its
+original Run `f4ffa6a3-8351-467a-a170-7c7576cf12fc`.
+
+Select only the proposed owning Foundry entries `discover` (gethamster/adam),
+`deliver` (gethamster/horde), `signals` (gethamster/signals), and `system-source`
+(gethamster/system):
+
+```sh
+system setup component-plan foundry <state-dir> deliver system-source
+system setup component-apply foundry <state-dir> deliver system-source
+system setup component-status foundry <state-dir> deliver system-source
+```
+
+Plan needs no token. Apply and status use the existing private loopback endpoint
+and `<state-dir>/config/delivery-admin-token`. One batch uses a scope-qualified
+key derived from sorted selected project IDs; selection order does not change
+the operation ID. UUIDv5 inputs remain
+`https://horde.sh/installations/{scope}/projects/{slug}`. Registration uses native
+isolation, local runtime and project concurrency one without changing account or
+global limits. Every selected checkout must already exist under Delivery's
+operator-owned execution workspace root. Delivery validates repository ownership
+and quiet state; System does not provision, clone, or repoint repositories.
+
+These entries permit explicit bootstrap planning only. All automatic eligibility
+is false. Catalog presence and operator eligibility confer no execution or
+publication authority. Existing `local-* all` still selects only workspace,
+execution-profile and storage. Registration changes no bootstrap templates,
+WALGIT policies, accounts, provider defaults, browser/release grants or publisher
+admission. Installation source mapping remains a subsequent operator gate.
+
+Raw manifests may explicitly use `project-registration` with the config described
+by `contracts/v1/project-registration.schema.json`. Strict decoding rejects
+unknown and duplicate fields; semantic validation enforces canonical UUIDs,
+identity uniqueness, integer tokens and UTF-8 name byte bounds. The catalog
+schema defines ASCII identity bounds; native validation also enforces immutable
+legacy compatibility and deterministic UUIDs. Raw manifests cannot redefine the
+packaged catalog.
+
+The capability preflight requires version 1, idempotency and
+`project-registration`; missing support causes zero PUTs. Both direct success
+and recovered GET success must match the full requested tuple, count and order,
+with valid unique repository UUIDs and `created`/`reconciled` dispositions.
+Delivery assigns the initial repository UUID: an otherwise valid different UUID
+cannot be rejected on first contact. A client instance rejects changed UUIDs for
+bindings it has already verified. Across CLI invocations immutable authenticated
+Delivery receipts supply the durable identity guarantee; System does not keep a
+second receipt database.
+
+An uncertain attempt sends at most one PUT followed by GET of the original ID.
+Running, failed, superseded, absent-after-uncertainty and mismatched successes
+block subsequent operations. A later invocation can issue another PUT if its
+initial lookup is absent; this relies on Delivery's qualified durable
+idempotency, not a global client-side no-second-PUT guarantee. Registration
+receipts are independent of other registration batches and are not kind-wide
+superseded. Reports and errors omit result payloads and server diagnostics.
+
+Fake HTTP tests qualify client validation and recovery logic only. The integration
+owner must run the actual native System producer against the actual candidate
+Delivery server, package-context checks, coverage and full repository gates
+before publication. Fixtures do not qualify that producer/consumer boundary.

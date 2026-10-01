@@ -8,10 +8,14 @@ for public use until every gate below is demonstrated on the pinned images.
 - Concurrent component delivery has durable bootstrap tasks in Foundry's
   native `foundry-components` operator project. Both planning and review stages
   passed with real model execution; their original workflows have been extended
-  with bounded implementation and independent review. Source implementation is
-  not complete.
-  Deliver's private setup API still needs project registration, followed by
-  System catalog wiring and qualified component publisher recipes. Browser
+  with bounded implementation and independent review. Deliver registration passed
+  native review, all 83 host test suites and final PR/main CI; PR111 is merged
+  and the 0.6.26 release workflow is running. System's catalog/client candidate
+  passed the full host repository check, changed-component coverage above 80%,
+  and the actual isolated native producer/consumer boundary. Artifact qualification
+  and installation remain open. System's native assembly attempt is held for a
+  declared write-scope violation; its reviewed host candidate is qualified. Installed Deliver still lacks the new registration capability;
+  qualified component publisher recipes are subsequent work. Browser
   grants, new-project Signals export, and Discover/Release/Signals general
   administration remain separate gates. The runtime permits two slots, but
   only the refresh-capable `foundry-codex-secondary` account has verified
@@ -170,8 +174,11 @@ Foundry's current form expects the installation token despite its Google
 sign-in label; authentication remains a handoff gate.
 Adam PR212's label repair merged as `c65dc4` with all nine current-head checks
 passing, including 49 native and 53 browser tests after integrating
-PR211's structural fixes. Its planned 0.1.10 release is pending, and the repair
-has not been published or installed.
+PR211's structural fixes. The official 0.1.10 release and Linux ARM64/AMD64
+Discover image qualification passed. The ARM64 installation candidate is
+`localhost:17350/system/discover-browser-0110@sha256:ca2c315813cd8c93fafd70b32ea2975c1c9d2e50ea01f04973827a7e41876091`.
+The repair has not been installed; authenticated browser verification remains
+pending and Runs stays 0.1.7.
 
 The earlier definitive isolated fault suite passed all four groups on the pinned
 0.6.22 runtime and prior Adam images, with runtime identity verification and
