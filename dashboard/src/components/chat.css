@@ -5,7 +5,7 @@
 }
 .chat-message-author {
   font-size: 11px;
-  color: #777;
+  color: var(--text-muted);
   margin: 0 12px 5px;
   font-weight: 550;
 }
@@ -13,10 +13,10 @@
   margin: 0;
   padding: 12px 16px;
   border-radius: 20px 20px 20px 5px;
-  background: #f1f1f1;
+  background: var(--surface-hover);
   font-size: 14px;
   line-height: 1.65;
-  color: #262626;
+  color: var(--text-primary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -28,19 +28,19 @@
 }
 .chat-message-outgoing p {
   border-radius: 20px 20px 5px 20px;
-  background: #262626;
-  color: #fff;
+  background: var(--action-primary);
+  color: var(--action-foreground);
 }
 .chat-message-outgoing .member-mention {
-  color: inherit;
-  background: #444;
+  color: var(--action-foreground);
+  background: var(--action-hover);
 }
 .chat-composer {
-  border: 1px solid #ddd;
+  border: 1px solid var(--stroke-default);
   border-radius: 12px;
   padding: 12px;
   margin-top: 18px;
-  background: #fff;
+  background: var(--surface-control);
 }
 .chat-composer-sticky {
   position: sticky;
@@ -49,7 +49,7 @@
 .chat-composer textarea {
   display: block;
   border: 0;
-  background: transparent;
+  background: var(--surface-control);
   width: 100%;
   min-height: 95px;
   max-height: 240px;
@@ -68,10 +68,10 @@
 }
 .chat-composer-actions > span {
   font-size: 11px;
-  color: #888;
+  color: var(--text-muted);
 }
 .chat-composer-error {
-  color: #93422d;
+  color: var(--destructive);
   font-size: 13px;
   margin-top: 12px;
 }

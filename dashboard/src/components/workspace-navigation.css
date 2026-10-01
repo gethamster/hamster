@@ -16,7 +16,7 @@
 }
 .nav-resize-handle:hover,
 .nav-resize-handle:focus-visible {
-  background: #d4d4d4;
+  background: var(--surface-hover);
   outline: none;
 }
 .workspace-nav[data-collapsed="true"] {

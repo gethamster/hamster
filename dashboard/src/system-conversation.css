@@ -1,5 +1,7 @@
 .system-conversation {
-  height: calc(100dvh - var(--page-top) - var(--page-bottom) - var(--navigation-top));
+  height: calc(
+    100dvh - var(--page-top) - var(--page-bottom) - var(--navigation-top)
+  );
   min-height: 400px;
   display: flex;
   flex-direction: column;
@@ -15,12 +17,12 @@
   padding: 18px 0;
 }
 .system-empty {
-  color: #777;
+  color: var(--text-muted);
   margin-top: 12vh;
   text-align: center;
 }
 .system-save-error {
-  color: #93422d;
+  color: var(--destructive);
   font-size: 13px;
   margin-top: 12px;
 }
