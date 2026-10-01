@@ -1,3 +1,4 @@
+import { ListPanel } from "./components/ListPanel";
 import {
   loadWorkspace,
   saveWorkspace,
@@ -338,8 +339,7 @@ export default function App() {
         )}
         <SystemConversation active={section === "System"} />
         {!storageBlocked && section === "Threads" && !creating && !thread && (
-          <section className="thread-inbox" aria-label="Threads">
-            <PageHeader
+          <ListPanel className="thread-inbox"
               title="Threads"
               count={items.length}
               actions={
@@ -350,8 +350,7 @@ export default function App() {
                   onChange={setQuery}
                 />
               }
-            />
-            <PageTabs
+            filters={<PageTabs
               ariaLabel="Filter threads"
               value={filter}
               onChange={setFilter}
@@ -359,7 +358,8 @@ export default function App() {
                 value,
                 label: value,
               }))}
-            />
+            />}
+          >
             <div className="thread-list">
               {visible.map((t: Thread) => (
                 <button
@@ -395,7 +395,7 @@ export default function App() {
                 </div>
               )}
             </div>
-          </section>
+          </ListPanel>
         )}
         {!storageBlocked && section === "Threads" && (creating || thread) && (
           <section className="detail-pane">

@@ -1,3 +1,4 @@
+import { ListPanel } from "./components/ListPanel";
 import { usePageScrollReset } from "./components/PageShell";
 import { PinButton, type PinTarget } from "./PinButton";
 import { pinKey } from "./pins.mjs";
@@ -306,8 +307,7 @@ export function RecordsView({
       </section>
     );
   return (
-    <section className="records-page">
-      <PageHeader
+    <ListPanel className="records-page"
         title={section}
         count={rows.length}
         actions={
@@ -318,7 +318,7 @@ export function RecordsView({
             onChange={setQuery}
           />
         }
-      />
+      >
       <div className="resource-list">
         {visible.map((r) => {
           const t = items.find((t) => t.id === r.threadId)!;
@@ -369,7 +369,7 @@ export function RecordsView({
           </div>
         )}
       </div>
-    </section>
+    </ListPanel>
   );
 }
 export function ArtifactStack({
