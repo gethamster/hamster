@@ -1,6 +1,6 @@
 # System
 
-For a single-screen view of the work cycle, run the [dashboard proof of concept](dashboard/README.md).
+To follow threads and see what each needs next, run the [dashboard proof of concept](dashboard/README.md).
 It uses simulated data and runs locally without connecting to the installed services.
 
 This repository installs Discover, Deliver, Sandboxes, Release, and Signals as one
