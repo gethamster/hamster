@@ -11,20 +11,7 @@ import StarterKit from "@tiptap/starter-kit";
 import { TableKit } from "@tiptap/extension-table";
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
-import {
-  Bold,
-  Italic,
-  Underline,
-  Strikethrough,
-  List,
-  ListOrdered,
-  ListChecks,
-  Link,
-  Quote,
-  Table2,
-  Code2,
-  type LucideIcon,
-} from "lucide-react";
+import { Bold, Italic, Link, Table2, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { safeArtifactLink } from "./artifact-edits.mjs";
@@ -168,6 +155,17 @@ function EditorToolbar({ editor }: { editor: Editor }) {
   }, [boundary, editor, menuHost]);
   const heading =
     [1, 2, 3].find((level) => editor.isActive("heading", { level })) || 0;
+  const style = editor.isActive("bulletList")
+    ? "bulletList"
+    : editor.isActive("orderedList")
+      ? "orderedList"
+      : editor.isActive("taskList")
+        ? "taskList"
+        : editor.isActive("blockquote")
+          ? "blockquote"
+          : editor.isActive("codeBlock")
+            ? "codeBlock"
+            : String(heading);
   const actions = [
     {
       label: "Bold",
@@ -180,48 +178,6 @@ function EditorToolbar({ editor }: { editor: Editor }) {
       icon: Italic,
       active: editor.isActive("italic"),
       onClick: () => editor.chain().focus().toggleItalic().run(),
-    },
-    {
-      label: "Underline",
-      icon: Underline,
-      active: editor.isActive("underline"),
-      onClick: () => editor.chain().focus().toggleUnderline().run(),
-    },
-    {
-      label: "Strikethrough",
-      icon: Strikethrough,
-      active: editor.isActive("strike"),
-      onClick: () => editor.chain().focus().toggleStrike().run(),
-    },
-    {
-      label: "Bullet list",
-      icon: List,
-      active: editor.isActive("bulletList"),
-      onClick: () => editor.chain().focus().toggleBulletList().run(),
-    },
-    {
-      label: "Numbered list",
-      icon: ListOrdered,
-      active: editor.isActive("orderedList"),
-      onClick: () => editor.chain().focus().toggleOrderedList().run(),
-    },
-    {
-      label: "Checklist",
-      icon: ListChecks,
-      active: editor.isActive("taskList"),
-      onClick: () => editor.chain().focus().toggleTaskList().run(),
-    },
-    {
-      label: "Quote",
-      icon: Quote,
-      active: editor.isActive("blockquote"),
-      onClick: () => editor.chain().focus().toggleBlockquote().run(),
-    },
-    {
-      label: "Code block",
-      icon: Code2,
-      active: editor.isActive("codeBlock"),
-      onClick: () => editor.chain().focus().toggleCodeBlock().run(),
     },
   ];
   return (
@@ -287,15 +243,20 @@ function EditorToolbar({ editor }: { editor: Editor }) {
         >
           <select
             aria-label="Text style"
-            value={heading}
+            value={style}
             onChange={(event) => {
-              const level = Number(event.target.value);
-              if (!level) editor.chain().focus().setParagraph().run();
+              const value = event.target.value;
+              const chain = editor.chain().focus().clearNodes();
+              if (value === "bulletList") chain.toggleBulletList().run();
+              else if (value === "orderedList") chain.toggleOrderedList().run();
+              else if (value === "taskList") chain.toggleTaskList().run();
+              else if (value === "blockquote") chain.toggleBlockquote().run();
+              else if (value === "codeBlock") chain.toggleCodeBlock().run();
+              else if (value === "0") chain.clearNodes().setParagraph().run();
               else
-                editor
-                  .chain()
-                  .focus()
-                  .toggleHeading({ level: level as 1 | 2 | 3 })
+                chain
+                  .clearNodes()
+                  .setHeading({ level: Number(value) as 1 | 2 | 3 })
                   .run();
             }}
           >
@@ -303,6 +264,11 @@ function EditorToolbar({ editor }: { editor: Editor }) {
             <option value={1}>Heading 1</option>
             <option value={2}>Heading 2</option>
             <option value={3}>Heading 3</option>
+            <option value="bulletList">Bullets</option>
+            <option value="orderedList">Numbered list</option>
+            <option value="taskList">Checklist</option>
+            <option value="blockquote">Quote</option>
+            <option value="codeBlock">Code</option>
           </select>
           {actions.map((action) => (
             <EditorAction key={action.label} {...action} />
@@ -317,66 +283,42 @@ function EditorToolbar({ editor }: { editor: Editor }) {
               setLinkOpen(!linkOpen);
             }}
           />
-          <EditorAction
-            label="Insert table"
-            icon={Table2}
-            onClick={() =>
-              editor
-                .chain()
-                .focus()
-                .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
-                .run()
-            }
-          />
         </div>
       )}
-      {editor.isActive("table") && (
-        <div
-          className="artifact-editor-table-actions"
-          role="group"
-          aria-label="Table editing"
+      {editor.isActive("table") && !selectedText && (
+        <select
+          aria-label="Table actions"
+          value=""
+          onChange={(event) => {
+            const chain = editor.chain().focus();
+            switch (event.target.value) {
+              case "row":
+                chain.addRowAfter().run();
+                break;
+              case "column":
+                chain.addColumnAfter().run();
+                break;
+              case "deleteRow":
+                chain.deleteRow().run();
+                break;
+              case "deleteColumn":
+                chain.deleteColumn().run();
+                break;
+              case "deleteTable":
+                chain.deleteTable().run();
+                break;
+            }
+          }}
         >
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => editor.chain().focus().addRowAfter().run()}
-          >
-            Add row
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => editor.chain().focus().addColumnAfter().run()}
-          >
-            Add column
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => editor.chain().focus().deleteRow().run()}
-          >
-            Delete row
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => editor.chain().focus().deleteColumn().run()}
-          >
-            Delete column
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => editor.chain().focus().deleteTable().run()}
-          >
-            Delete table
-          </Button>
-        </div>
+          <option value="" disabled>
+            Table
+          </option>
+          <option value="row">Add row</option>
+          <option value="column">Add column</option>
+          <option value="deleteRow">Delete row</option>
+          <option value="deleteColumn">Delete column</option>
+          <option value="deleteTable">Delete table</option>
+        </select>
       )}
       {linkOpen && (
         <div
