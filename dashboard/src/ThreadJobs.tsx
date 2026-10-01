@@ -478,6 +478,17 @@ export function ReleaseReview({
     ),
     ...jobs.artifacts,
   ];
+  const approvedNames = thread.members
+    .filter(
+      (member: { id: string }) =>
+        completedApproval?.signoffs?.some(
+          (signoff: { actor: string }) => signoff.actor === member.id,
+        ) ||
+        completedApproval?.approvedBy === member.id ||
+        (released && signed(member.id)),
+    )
+    .map((member: { name: string }) => member.name)
+    .join(" and ");
   function apply(action: string) {
     try {
       update(transition(thread, action, actor));
@@ -487,13 +498,17 @@ export function ReleaseReview({
     }
   }
   return (
-    <section className="work-panel-ui wp-release">
+    <section className={`work-panel-ui wp-release${released ? " is-released" : ""}`}>
       <div className="wp-release-heading">
         <div>
-          <h3>Version {thread.revision}</h3>
+          <h3>
+            {released ? `Released v${thread.revision}` : `Version ${thread.revision}`}
+          </h3>
           <span>
             {released
-              ? `Released${releasedAt ? ` · ${releasedAt}` : ""}`
+              ? [approvedNames && `Approved by ${approvedNames}`, releasedAt]
+                  .filter(Boolean)
+                  .join(" · ")
               : pending
                 ? "Awaiting approval"
                 : "Ready to request review"}
@@ -506,7 +521,8 @@ export function ReleaseReview({
           {pinControl}
         </div>
       </div>
-      <section className="wp-release-section">
+      {!released && (
+        <section className="wp-release-section">
         <h4>Approvals</h4>
         {!released && (
           <label className="wp-policy">
@@ -560,7 +576,8 @@ export function ReleaseReview({
             Add a teammate to require a second approval.
           </p>
         )}
-      </section>
+        </section>
+      )}
       {!released && (
         <div className="wp-release-action">
           <Button
@@ -585,10 +602,24 @@ export function ReleaseReview({
           onFollowUp={onFollowUp}
         />
       )}
-      <section className="wp-release-section">
-        <h4>Evidence</h4>
+      <details
+        className="wp-release-section release-evidence"
+        open={released ? undefined : true}
+      >
+        <summary>Release evidence</summary>
+        <div className="release-evidence-context">
+          <p>{snapshot?.brief || thread.brief}</p>
+          {snapshot?.feedback && (
+            <p>
+              <strong>Requested change</strong><br />
+              {snapshot.feedback}
+            </p>
+          )}
+        </div>
         {evidence.length ? (
-          <div className="wp-evidence">
+          <details className="release-supporting-files">
+            <summary>Supporting files</summary>
+            <div className="wp-evidence">
             {evidence.map((document) => (
               <details key={document.id}>
                 <summary>
@@ -607,11 +638,12 @@ export function ReleaseReview({
                 <p>{document.body}</p>
               </details>
             ))}
-          </div>
+            </div>
+          </details>
         ) : (
           <p className="wp-empty">No artifacts available for this version.</p>
         )}
-      </section>
+      </details>
     </section>
   );
 }
