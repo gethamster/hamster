@@ -18,6 +18,8 @@ type ChatComposerProps = {
   value: string;
   label: string;
   onSubmit: () => void;
+  submitLabel?: string;
+  disabled?: boolean;
   textareaRef?: Ref<HTMLTextAreaElement>;
   textareaProps?: Omit<
     TextareaHTMLAttributes<HTMLTextAreaElement>,
@@ -34,6 +36,8 @@ export function ChatComposer({
   value,
   label,
   onSubmit,
+  submitLabel = "Send message",
+  disabled = false,
   textareaRef,
   textareaProps,
   actions = [],
@@ -72,7 +76,7 @@ export function ChatComposer({
       className={`chat-composer${sticky ? " chat-composer-sticky" : ""}`}
       onSubmit={(event) => {
         event.preventDefault();
-        if (value.trim()) onSubmit();
+        if (!disabled && value.trim()) onSubmit();
       }}
     >
       {suggestions && (
@@ -90,6 +94,7 @@ export function ChatComposer({
                   className="chat-composer-add"
                 />
               }
+              disabled={disabled}
               aria-label="Add to thread"
             >
               <Plus size={18} aria-hidden="true" />
@@ -124,6 +129,7 @@ export function ChatComposer({
           rows={1}
           maxLength={4000}
           {...textareaProps}
+          disabled={disabled || textareaProps?.disabled}
           ref={input}
           value={value}
           aria-label={label}
@@ -159,8 +165,8 @@ export function ChatComposer({
           className="chat-composer-send"
           size="icon"
           type="submit"
-          aria-label="Send message"
-          disabled={!value.trim()}
+          aria-label={submitLabel}
+          disabled={disabled || !value.trim()}
         >
           <ArrowUp size={18} aria-hidden="true" />
         </Button>
