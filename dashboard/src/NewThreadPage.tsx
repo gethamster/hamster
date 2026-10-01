@@ -1,4 +1,3 @@
-import { Button } from "@/components/ui/button";
 import { ChatComposer } from "./components/ChatComposer";
 import { PageContent } from "./components/PageContent";
 import { PageHeader } from "./components/PageHeader";
@@ -7,15 +6,14 @@ type NewThreadPageProps = {
   value: string;
   onChange: (value: string) => void;
   onSubmit: () => void;
-  onCancel: () => void;
 };
 
-export function NewThreadPage({ value, onChange, onSubmit, onCancel }: NewThreadPageProps) {
+export function NewThreadPage({ value, onChange, onSubmit }: NewThreadPageProps) {
   return (
-    <PageContent aria-label="Start a thread">
+    <PageContent aria-label="Start a thread" centered>
       <PageHeader
         title="Start a thread"
-        actions={<Button variant="ghost" onClick={onCancel}>Cancel</Button>}
+        align="center"
       />
       <ChatComposer
         value={value}
