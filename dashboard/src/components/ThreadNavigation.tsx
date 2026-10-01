@@ -10,6 +10,34 @@ type Result = void | Promise<void>;
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : "Something went wrong. Try again.";
 
+export function ThreadBackButton({
+  current,
+  nodes,
+  onOpen,
+  flush = false,
+}: {
+  current: ThreadNode;
+  nodes: ThreadNode[];
+  onOpen: (id: string) => void;
+  flush?: boolean;
+}) {
+  const parent = nodes.find((node) => node.id === current.parentId);
+  if (!parent) return null;
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      className={flush ? "thread-back-flush" : undefined}
+      title={`Back to ${parent.title}`}
+      aria-label={`Back to ${parent.title}`}
+      onClick={() => onOpen(parent.id)}
+    >
+      <ArrowLeft aria-hidden="true" />
+    </Button>
+  );
+}
+
 export function ThreadNavigation({
   current,
   nodes,
@@ -30,7 +58,6 @@ export function ThreadNavigation({
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
-  const parent = nodes.find((node) => node.id === current.parentId);
   const children = nodes.filter((node) => node.parentId === current.id);
   useEffect(() => {
     setOpen(false);
@@ -59,18 +86,6 @@ export function ThreadNavigation({
   }, [open]);
   return (
     <div className="thread-navigation" ref={root}>
-      {parent && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          title={`Back to ${parent.title}`}
-          aria-label={`Back to ${parent.title}`}
-          onClick={() => onOpen(parent.id)}
-        >
-          <ArrowLeft aria-hidden="true" />
-        </Button>
-      )}
       <Button
         ref={trigger}
         type="button"
