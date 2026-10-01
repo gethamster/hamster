@@ -1,3 +1,4 @@
+import { ExtraPreview } from "./ExtraPreviews";
 import { useState } from "react";
 import { Layers2, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -10,6 +11,18 @@ export function Preview({ thread }: { thread: Thread }) {
     { id: 2, text: "Collect feedback in one place", done: true },
   ]);
   const [text, setText] = useState("");
+  if (thread.previewKind && thread.previewKind !== "ideas")
+    return (
+      <>
+        <ExtraPreview kind={thread.previewKind} />
+        {thread.feedback && (
+          <p className="muted-note">
+            Requested for v{thread.revision}: {thread.feedback} · recorded
+            feedback, not AI implemented.
+          </p>
+        )}
+      </>
+    );
   return (
     <div className="preview-app">
       <div className="preview-brand">
