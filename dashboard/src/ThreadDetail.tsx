@@ -1,3 +1,4 @@
+import { PeoplePanel } from "./components/PeoplePanel";
 import { Link, UserPlus, X, Files, AppWindow, Rocket, PanelRightOpen, Copy, Check, History } from "lucide-react";
 import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
 import { usePageScrollReset } from "./components/PageShell";
@@ -18,9 +19,8 @@ import {
 import { jobsFor, handoffContext } from "./jobs.mjs";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { createThread, addMember, transition } from "./workflow.mjs";
-import { Preview } from "./Preview";
+import { PrototypePanel } from "./PrototypePanel";
 import {
   mentionQuery,
   matchingMembers,
@@ -86,6 +86,7 @@ export function Detail({
   const composer = useRef<HTMLTextAreaElement>(null);
   const [cursor, setCursor] = useState(0);
   const [mentionIndex, setMentionIndex] = useState(0);
+  const [peopleAddRequest, setPeopleAddRequest] = useState(0);
   const [mentionDismissed, setMentionDismissed] = useState(false);
   const pendingMention = useRef<ReturnType<typeof mentionQuery>>(null);
   const pendingCaret = useRef<number | null>(null);
@@ -96,6 +97,7 @@ export function Detail({
   function chooseMention(index: number) {
     if (index === matches.length) {
       pendingMention.current = query;
+      setPeopleAddRequest((value) => value + 1);
       setMentionDismissed(true);
       navigate("people");
       return;
@@ -183,8 +185,10 @@ export function Detail({
       }
       setMemberName("");
       setError("");
+      return true;
     } catch (e) {
       setError((e as Error).message);
+      return false;
     }
   }
   function openPrototype() {
@@ -263,7 +267,7 @@ export function Detail({
                     onSelect: () => navigate("context"),
                   },
                 ]}
-                error={error}
+                error={view === "conversation" ? error : undefined}
                 value={draft}
                 label="Message the thread"
                 textareaRef={composer}
@@ -385,6 +389,7 @@ export function Detail({
               <X size={16} />
             </Button>
           </div>
+          {error && <p role="alert" className="form-error">{error}</p>}
           {view === "journey" && <Journey thread={thread} />}
           {view === "artifacts" && (
             <ThreadArtifacts
@@ -411,48 +416,9 @@ export function Detail({
               className="focused-artifact"
               aria-label="Prototype preview"
             >
-              <div className="section-actions">
-                <p>Version {thread.revision}</p>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() =>
-                    thread.phase === "prototype"
-                      ? act("review", "release")
-                      : navigate("release")
-                  }
-                >
-                  {thread.phase === "released"
-                    ? "View release"
-                    : "Review release"}
-                </Button>
-                {currentPrototype && recordPin("Prototypes", currentPrototype)}
-              </div>
-              <Preview thread={thread} />
-              <details className="technical-changes">
-                <summary>Changes & code</summary>
-                <p>
-                  {thread.feedback
-                    ? `Requested in version ${thread.revision}: ${thread.feedback}`
-                    : "The sample provides the core interaction for this idea. Changes from discussion are recorded for delivery."}
-                </p>
-                <p className="muted-note">
-                  Illustrative change summary and code. No branch has been built
-                  or modified.
-                </p>
-                {jobsFor(thread).build.repository && (
-                  <a
-                    href={jobsFor(thread).build.repository}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Source repository
-                  </a>
-                )}
-                <pre>
-                  <code>{`// Illustrative component structure\nfunction Prototype() {\n  const [items, setItems] = useState([]);\n  return <Workspace items={items} onChange={setItems} />;\n}`}</code>
-                </pre>
-              </details>
+              <PrototypePanel thread={thread}
+                onReviewRelease={() => thread.phase === "prototype" ? act("review", "release") : navigate("release")}
+                pinControl={currentPrototype && recordPin("Prototypes", currentPrototype)} />
             </section>
           )}
           {view === "release" && (
@@ -471,42 +437,19 @@ export function Detail({
             />
           )}
           {view === "people" && (
-            <section className="people-panel" aria-label="Thread participants">
-              <ul className="people-list">
-                {thread.members.map(
-                  (member: { id: string; name: string; role: string }) => (
-                    <li key={member.id}>
-                      <span>{member.name}</span>
-                      <span>{member.role}</span>
-                    </li>
-                  ),
-                )}
-              </ul>
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  invite();
-                }}
-              >
-                <label htmlFor="member-name">Bring someone in</label>
-                <div className="invite-row">
-                  <Input
-                    id="member-name"
-                    placeholder="Name"
-                    maxLength={80}
-                    value={memberName}
-                    onChange={(event) => setMemberName(event.target.value)}
-                    required
-                  />
-                  <Button type="submit" disabled={!memberName.trim()}>
-                    Add person
-                  </Button>
-                </div>
-              </form>
-              <p className="muted-note">
-                People are simulated in this walkthrough. No invitation is sent.
-              </p>
-            </section>
+            <PeoplePanel members={thread.members} secondApprover={jobsFor(thread).secondApprover}
+              name={memberName} onNameChange={setMemberName} onAdd={invite}
+              key={peopleAddRequest} initiallyAdding={!!pendingMention.current}
+              onMention={(member) => {
+                const base = draft + (draft && !/\s$/.test(draft) ? " " : "");
+                const next = insertMention(base, { start: base.length, end: base.length, query: "" }, member.name);
+                if (next.text.length > 4000) { setError("The message is too long to add this mention."); return; }
+                setDraft(next.text);
+                setCursor(next.cursor);
+                pendingCaret.current = next.cursor;
+                navigate("conversation");
+                setMentionDismissed(true);
+              }} />
           )}
           {view === "handoff" && (
             <section className="handoff-card">
