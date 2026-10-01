@@ -2,7 +2,8 @@ import { PinButton, type PinTarget } from "./PinButton";
 import { pinKey } from "./pins.mjs";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { PageHeader } from "./components/PageHeader";
+import { SearchInput } from "./components/SearchInput";
 import { Preview } from "./Preview";
 import { createThread, transition } from "./workflow.mjs";
 import { jobsFor, approveArtifact } from "./jobs.mjs";
@@ -133,17 +134,21 @@ export function RecordsView({
   if (previewOpen && linkedPreview && thread)
     return (
       <section className="records-page record-detail">
-        <div className="record-heading">
-          <div>
-            <h1>{linkedPreview.title}</h1>
-          </div>
-          <div className="record-tools">
-            <span className="record-version">v{linkedPreview.revision}</span>
-            <Button variant="ghost" size="sm" onClick={() => setPreviewOpen(false)}>
-              Close preview
-            </Button>
-          </div>
-        </div>
+        <PageHeader
+          title={linkedPreview.title}
+          actions={
+            <>
+              <span className="record-version">v{linkedPreview.revision}</span>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setPreviewOpen(false)}
+              >
+                Close preview
+              </Button>
+            </>
+          }
+        />
         <Preview
           key={linkedPreview.id}
           thread={{ ...thread, ...linkedPreview }}
@@ -156,34 +161,34 @@ export function RecordsView({
   if (item && thread)
     return (
       <section className="records-page record-detail">
-        <div className="record-heading">
-          <div>
-            <h1>{item.title}</h1>
-          </div>
-          <div className="record-tools">
-            <span className="record-version">
-              {item.revision ? `v${item.revision}` : item.producer}
-            </span>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setSelected(null);
-                setSelectedThread(null);
-                onSelect(null);
-                setError("");
-              }}
-            >
-              {section}
-            </Button>
-            {target && (
-              <PinButton
-                pinned={pins.some((p) => pinKey(p) === pinKey(target))}
-                onClick={() => togglePin(target)}
-              />
-            )}
-          </div>
-        </div>
+        <PageHeader
+          title={item.title}
+          actions={
+            <>
+              <span className="record-version">
+                {item.revision ? `v${item.revision}` : item.producer}
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setSelected(null);
+                  setSelectedThread(null);
+                  onSelect(null);
+                  setError("");
+                }}
+              >
+                {section}
+              </Button>
+              {target && (
+                <PinButton
+                  pinned={pins.some((p) => pinKey(p) === pinKey(target))}
+                  onClick={() => togglePin(target)}
+                />
+              )}
+            </>
+          }
+        />
         <Button
           variant="link"
           className="thread-origin"
@@ -300,17 +305,18 @@ export function RecordsView({
     );
   return (
     <section className="records-page">
-      <div className="list-heading compact-list-heading">
-        <h1>{section}</h1>
-        <span>{rows.length}</span>
-        <Input
-          className="records-search"
-          aria-label={`Search ${section.toLowerCase()}`}
-          placeholder={`Search ${section.toLowerCase()}…`}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-      </div>
+      <PageHeader
+        title={section}
+        count={rows.length}
+        actions={
+          <SearchInput
+            label={`Search ${section.toLowerCase()}`}
+            placeholder={`Search ${section.toLowerCase()}…`}
+            value={query}
+            onChange={setQuery}
+          />
+        }
+      />
       <div className="resource-list">
         {visible.map((r) => {
           const t = items.find((t) => t.id === r.threadId)!;

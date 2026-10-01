@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Button } from "@/components/ui/button";
+import { ChatComposer } from "./components/ChatComposer";
+import { MessageBubble } from "./components/MessageBubble";
+import { PageHeader } from "./components/PageHeader";
 import {
   appendExchange,
   initialConversation,
@@ -37,10 +39,10 @@ export function SystemConversation({ active }: { active: boolean }) {
       hidden={!active}
       aria-label="System conversation"
     >
-      <header>
-        <h1>System</h1>
-        <p>Your primary agent. One ongoing conversation.</p>
-      </header>
+      <PageHeader
+        title="System"
+        subtitle="Your primary agent. One ongoing conversation."
+      />
       {blocked && (
         <p role="alert" className="system-save-error">
           This conversation couldn’t be loaded or saved. Existing data is
@@ -58,18 +60,30 @@ export function SystemConversation({ active }: { active: boolean }) {
         )}
         {conversation.messages.map(
           (message: { role: string; text: string }, index: number) => (
-            <article className={`system-message ${message.role}`} key={index}>
-              <strong>{message.role === "user" ? "You" : "System"}</strong>
-              <p>{message.text}</p>
-            </article>
+            <MessageBubble
+              author={message.role === "user" ? "You" : "System"}
+              outgoing={message.role === "user"}
+              key={index}
+            >
+              {message.text}
+            </MessageBubble>
           ),
         )}
         <div ref={bottom} />
       </div>
-      <form
-        className="system-composer"
-        onSubmit={(event) => {
-          event.preventDefault();
+      <ChatComposer
+        sticky
+        label="Message System"
+        value={conversation.draft}
+        hint="Demo replies"
+        error={error}
+        textareaProps={{
+          id: "system-message",
+          placeholder: "Message System…",
+          onChange: (event) =>
+            setConversation({ ...conversation, draft: event.target.value }),
+        }}
+        onSubmit={() => {
           try {
             setConversation(appendExchange(conversation, conversation.draft));
             setError("");
@@ -77,28 +91,7 @@ export function SystemConversation({ active }: { active: boolean }) {
             setError((cause as Error).message);
           }
         }}
-      >
-        <label className="sr-only" htmlFor="system-message">
-          Message System
-        </label>
-        <textarea
-          id="system-message"
-          placeholder="Message System…"
-          maxLength={4000}
-          rows={3}
-          value={conversation.draft}
-          onChange={(event) =>
-            setConversation({ ...conversation, draft: event.target.value })
-          }
-        />
-        <div>
-          <span>Demo replies</span>
-          <Button type="submit" disabled={!conversation.draft.trim()}>
-            Send
-          </Button>
-        </div>
-        {error && <p role="alert">{error}</p>}
-      </form>
+      />
     </section>
   );
 }

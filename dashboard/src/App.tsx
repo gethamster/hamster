@@ -13,18 +13,12 @@ import "./records.css";
 import { SystemConversation } from "./SystemConversation";
 import { Detail } from "./ThreadDetail";
 import { useEffect, useState } from "react";
-import {
-  Check,
-  Circle,
-  CircleDot,
-  MessageCircle,
-  Layers2,
-  Plus,
-  Search,
-  X,
-} from "lucide-react";
+import { Check, Circle, CircleDot } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { WorkspaceNavigation } from "./components/WorkspaceNavigation";
+import { PageHeader } from "./components/PageHeader";
+import { PageTabs } from "./components/PageTabs";
+import { SearchInput } from "./components/SearchInput";
 import { threads, filterThreads } from "./threads.mjs";
 import {
   createThread,
@@ -201,93 +195,55 @@ export default function App() {
   }
   return (
     <div className="app-shell has-navigation">
-      <aside className="workspace-nav">
-        <div className="nav-brand"><Layers2 size={21} aria-hidden="true" /><span>Foundry</span></div>
-        <div className="nav-title-row">
-          <h2 className="nav-heading">THREADS</h2>
-          <Button
-            variant={creating ? "secondary" : "ghost"}
-            size="icon"
-            aria-label="New thread"
-            title="New thread"
-            onClick={() => {
-              setSection("Threads");
-              setCreating(true);
-              setSelected(null);
-              setRecordTarget(null);
-            }}
-          >
-            <Plus size={17} />
-          </Button>
-        </div>
-        <nav aria-label="Workspace">
-          <Button
-            variant={section === "System" ? "secondary" : "ghost"}
-            aria-current={section === "System" ? "page" : undefined}
-            onClick={() => {
-              setSection("System");
-              setSelected(null);
-              setCreating(false);
-              setRecordTarget(null);
-            }}
-          >
-            <MessageCircle size={17} />
-            System
-          </Button>
-          {availablePins.map((target) => {
-            const pinnedThread = items.find(
-              (item) => item.id === target.threadId,
-            )!;
-            const pinnedRecord =
-              target.section === "Threads"
-                ? null
-                : pinnedThread.records[target.section.toLowerCase()].find(
-                    (record: { id: string }) => record.id === target.id,
-                  ) ||
-                  jobsFor(pinnedThread).artifacts.find(
-                    (record: { id: string }) => record.id === target.id,
-                  );
-            const pinTitle = pinnedRecord?.title || pinnedThread.title;
-            const pinDescription = pinnedRecord
-              ? `${target.section === "Artifacts" ? "Artifact" : target.section.slice(0, -1)}${pinnedRecord.revision ? ` · v${pinnedRecord.revision}` : ""}`
-              : "";
-            const active =
+      <WorkspaceNavigation
+        creating={creating}
+        systemActive={section === "System"}
+        moreActive={section === "Threads" && !selected && !creating}
+        pins={availablePins.map((target) => {
+          const thread = items.find((item) => item.id === target.threadId)!;
+          const record =
+            target.section === "Threads"
+              ? null
+              : thread.records[target.section.toLowerCase()].find(
+                  (record: { id: string }) => record.id === target.id,
+                ) ||
+                jobsFor(thread).artifacts.find(
+                  (record: { id: string }) => record.id === target.id,
+                );
+          return {
+            target,
+            title: record?.title || thread.title,
+            description: record
+              ? `${target.section === "Artifacts" ? "Artifact" : target.section.slice(0, -1)}${record.revision ? ` · v${record.revision}` : ""}`
+              : "",
+            active: Boolean(
               !creating &&
               (target.section === "Threads"
                 ? section === "Threads" && selected === target.id
-                : recordTarget && pinKey(target) === pinKey(recordTarget));
-            return (
-              <Button
-                key={pinKey(target)}
-                variant={active ? "secondary" : "ghost"}
-                aria-current={active ? "page" : undefined}
-                title={target.title}
-                className={pinnedRecord ? "record-pin" : undefined}
-                onClick={() => openPin(target)}
-              >
-                <span className="pin-copy">
-                  <span className="pin-label">{pinTitle}</span>
-                  {pinDescription && (
-                    <span className="pin-description">{pinDescription}</span>
-                  )}
-                </span>
-              </Button>
-            );
-          })}
-          <Button
-            variant={section === "Threads" && !selected && !creating ? "secondary" : "ghost"}
-            aria-current={section === "Threads" && !selected && !creating ? "page" : undefined}
-            onClick={() => {
-              setSection("Threads");
-              setSelected(null);
-              setCreating(false);
-              setRecordTarget(null);
-            }}
-          >
-            More
-          </Button>
-        </nav>
-      </aside>
+                : recordTarget && pinKey(target) === pinKey(recordTarget)),
+            ),
+          };
+        })}
+        onNewThread={() => {
+          setSection("Threads");
+          setCreating(true);
+          setSelected(null);
+          setRecordTarget(null);
+        }}
+        onSystem={() => {
+          setSection("System");
+          setSelected(null);
+          setCreating(false);
+          setRecordTarget(null);
+        }}
+        onMore={() => {
+          setSection("Threads");
+          setSelected(null);
+          setCreating(false);
+          setRecordTarget(null);
+        }}
+        onOpenPin={openPin}
+      />
       {notice && (
         <div className="storage-notice" role="status">
           {notice}
@@ -299,7 +255,7 @@ export default function App() {
       <main className="workspace">
         {storageBlocked && section !== "System" && (
           <section className="records-page">
-            <h1>Recover your workspace</h1>
+            <PageHeader title="Recover your workspace" />
             <p className="list-description">
               Your saved data was not overwritten. Export it for recovery,
               import a valid backup, or explicitly start a new demo.
@@ -381,44 +337,27 @@ export default function App() {
         <SystemConversation active={section === "System"} />
         {!storageBlocked && section === "Threads" && !creating && !thread && (
           <section className="thread-inbox" aria-label="Threads">
-            <div className="list-heading compact-list-heading">
-              <h1>Threads</h1>
-              <span>{items.length}</span>
-              <div className="search-wrap">
-                <Search size={15} />
-                <Input
-                  aria-label="Search threads"
+            <PageHeader
+              title="Threads"
+              count={items.length}
+              actions={
+                <SearchInput
+                  label="Search threads"
                   placeholder="Search threads…"
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  className="pl-9 pr-9"
+                  onChange={setQuery}
                 />
-                {query && (
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="clear-search"
-                    aria-label="Clear search"
-                    onClick={() => setQuery("")}
-                  >
-                    <X size={13} />
-                  </Button>
-                )}
-              </div>
-            </div>
-            <div className="filter-row">
-              {["All", "Needs you", "Working", "Done"].map((f) => (
-                <Button
-                  key={f}
-                  size="sm"
-                  variant={f === filter ? "secondary" : "ghost"}
-                  aria-pressed={f === filter}
-                  onClick={() => setFilter(f)}
-                >
-                  {f}
-                </Button>
-              ))}
-            </div>
+              }
+            />
+            <PageTabs
+              ariaLabel="Filter threads"
+              value={filter}
+              onChange={setFilter}
+              items={["All", "Needs you", "Working", "Done"].map((value) => ({
+                value,
+                label: value,
+              }))}
+            />
             <div className="thread-list">
               {visible.map((t: Thread) => (
                 <button
@@ -460,7 +399,7 @@ export default function App() {
           <section className="detail-pane">
             {creating ? (
               <div className="new-thread">
-                <h1>Start a thread</h1>
+                <PageHeader title="Start a thread" />
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
