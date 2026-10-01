@@ -5,17 +5,21 @@ for public use until every gate below is demonstrated on the pinned images.
 
 ## Current blockers
 
-- The three fresh Local browser delivery cycles remain open. Local's qualified
-  runtime has no eligible authenticated Delivery account; native provider OAuth
-  is awaiting owner completion. Discover authentication and its model credential
-  do not supply Delivery's execution credential. Do not copy Foundry or host
-  credentials, change provider/account limits, or substitute direct API
-  submission for chat. The current disposable fault suite and all 11 live
-  browser isolation checks per installation passed; those checks do not prove
-  the three application cycles.
+The Foundry/Local browser milestone is complete under
+`browser-local-v2-0628-final`: all three fresh conversations, both preview
+revisions, browser acceptance/release and aggregate artifact/runtime/Signals
+verification passed. The same-pinned four-group fault suite and both
+installations' browser isolation checks pass. This clears the local milestone,
+not the unrelated production/cloud gates below. Private receipts are
+`local/acceptance/browser-local-v2-0628-final.json` and
+`local/acceptance/browser-local-v2-0628-final-browser-suite.json`, recording
+`end_to_end_verified=true`, Foundry key `signals-accept-001`, and verified
+cross-project bridge denial. Host acceptance refreshes the private fixture port
+after restart; regressions, System checks, coverage and independent review pass.
+
 - Concurrent component delivery has shipped its registration boundary.
-  [Horde PR111](https://github.com/gethamster/horde/pull/111) merged; 0.6.26
-  release artifacts are qualified and installed in Foundry and Local.
+  [Horde PR111](https://github.com/gethamster/horde/pull/111) supplied the
+  qualified 0.6.26 foundation; both installations now run qualified 0.6.28.
   [System PR63](https://github.com/gethamster/system/pull/63) merged at
   `8ba701482951d0de0fc139f8ecb1486a855a6d2f`; the native CLI and packaged
   helpers are installed. Source checks, changed-component coverage above 80%,
@@ -140,8 +144,9 @@ Component checks and disposable fixtures cover scope denial and lost-response
 replay. A real Foundry browser chat produced a Run; browser retry subsequently
 confirmed the original creation receipt, and browser feedback produced a distinct
 reviewed revision on that same branch with a healthy automatic preview. Failed
-account attempts were retained. Fresh model submission in each Local application
-conversation remains required and is currently blocked on Local provider login.
+account attempts were retained. Local provider login now works, and a fresh Hello
+conversation confirms model submission. The Hello feedback review repair is
+installed and all three final browser cycles passed.
 Keep the Signals-only action-intent credential separate from human submission.
 The cloud scoped-pair
 installer's downstream-credential extension remains a separate reviewed gate.
@@ -164,55 +169,52 @@ browser acceptance and release of the revised checkpoint. Deliver must build
 and sign checkpoints automatically. Manual build/checkpoint commands or API
 submission in place of chat do not satisfy this gate.
 
-The source implementation is merged in System PR51/52, Adam PR208/209/212,
-Horde PR103/104/105/111, and System PR63. Horde 0.6.26 and Adam 0.1.10 release
-artifacts are qualified. Both Foundry and Local now run the same pinned native
-Delivery/helper overlay:
-`localhost:17350/system/deliver-registration-tools-0626@sha256:f627506bfd5d98ca5718ae6f67b6f254ea7d49b32f52c9625cd5f67f776d7765`.
-Their Discover image is
-`localhost:17350/system/discover-browser-0110@sha256:ca2c315813cd8c93fafd70b32ea2975c1c9d2e50ea01f04973827a7e41876091`;
-Runs remains the qualified 0.1.7 image at
+This gate now passes under frozen key `browser-local-v2-0628-final`. Each
+application has a confirmed browser/model Run association, distinct initial and
+feedback agent revisions on the same branch, feature-verified automatic previews,
+explicit browser acceptance/release, and matching reviewed tree, Release merge,
+deployed image, runtime identity and Signals. The aggregate verifies Foundry key
+`signals-accept-001` and cross-project bridge denial. Private receipts
+`local/acceptance/browser-local-v2-0628-final.json` and
+`local/acceptance/browser-local-v2-0628-final-browser-suite.json` record
+`end_to_end_verified=true`. See the exact identities and retained failure
+history in [current browser evidence](local-progress.md#current-browser-and-failure-evidence).
+
+Foundry and Local run qualified Delivery 0.6.28 at
+`localhost:17350/system/deliver-feedback-tools-0628@sha256:a3bdabe42db9c21e63f1c14ddc854177b9d0b8bae9a12405dcd8aec88792dc23`,
+Discover 0.1.10 at
+`localhost:17350/system/discover-browser-0110@sha256:ca2c315813cd8c93fafd70b32ea2975c1c9d2e50ea01f04973827a7e41876091`,
+and the qualified Runs 0.1.7 digest
 `sha256:190037f9d24bed2a81dd29bfdd416ee56d589054985122cb1a9fc01b66000c7f`.
-All eight health endpoints passed in each installation. Quiescent stopped-writer
-backups preserve configuration, credentials and application data. Local migrated
-from schema 9 to 11, retaining one slot; Foundry remains at schema 11 and two
-slots. Local's setup API applied explicit Hello, Calculator and Notes preview
-policies with pinned builder/runtime images and private admission.
+Quiescent upgrades retained consistent backups, app data and two/one slot
+capacities. Both installations' final loopback health and browser isolation
+checks pass. Generic `local status` is a liveness report and independently
+returns `end_to_end_verified=false`; the authoritative browser receipts supply
+the verified canary result. Health is not a substitute for those receipts.
 
-The human signed into the repaired Foundry UI. Browser retry recovered session
-`wrun_01M3RQW9T4CV8QJ9NWRSRAEQAC` and Run
-`f4ffa6a3-8351-467a-a170-7c7576cf12fc`, preserving its original mutation,
-Thread, Brief and branch. The conversation displays the completed model
-`submit_run`. Its initial automatically built preview for commit `cf1536c`
-and tree `9c7bc75` passed the requested health response and
-`Cache-Control: no-store` assertions. Browser feedback then produced distinct
-revision `f3ec32c205bf756a5a265e340a1f8ad7dfdcddf8`, reviewed tree
-`0c8a6c241f8d1905855d5ab1cf5d19a219047c6f`, and digest
-`sha256:3f35320f6778de25ec7a4fab8ca508a87f9889989fde6b9c97be5cd082bf8fd1`.
-The automatic publisher receipt, checkpoint and current preview agree. GET
-`/healthz` returns HTTP 200, JSON, `Cache-Control: no-store` and
-`Pragma: no-cache` with the original health fields. Review recovered on the
-existing secondary account after the expired primary grant was withheld from
-this project; failed attempts remain in history. No manual build/checkpoint,
-Foundry acceptance or Foundry release occurred.
+The same-pinned `browser-local-v2-0628-faults` suite passed all four disposable
+groups; receipt owner `system-fault-50e3fe1f304a3cc08ab9e9dca4e4b0d4` was
+reconfirmed `succeeded`/`verified=true`. The six app revision qualifications
+passed 77 units and 394 real HTTP requests, including 210 disposable note-seeding
+writes; these are requests, not 394 distinct scenarios. All combined coverage
+gates exceed 80%. No manual app build/checkpoint or direct API chat substitution
+was used. Local-generated OAuth enrollment and scoped one-slot execution are
+working, without copied Foundry/host credentials or increased limits.
 
-The current `browser-local-v2-0626-faults` suite passed all four disposable
-groups on the selected product pins, with runtime identity checks: interrupted
-worker/account reservation recovery; lost responses, stale heads and failed
-health; admission contention/expiry/restart/pressure and existing-digest reuse;
-and browser authorization, stale controls and uncertain-response reload. Its
-receipt owner is `system-fault-281eeec0d12e8a10c36693a2df5203e5`, with
-`succeeded` and `verified=true`. The fixture uses no model provider and
-changes no existing released app. All 11 separate live browser isolation checks
-also pass in each installation. Earlier fault-module line coverage is 92.57%;
-the fault implementation has not changed for this rerun.
+The host observer restart-port fix has verified RED/GREEN regressions, four
+feature tests, 15 browser-component tests, full `./scripts/check.sh` and an
+independent review clear of high/critical findings. Coverage is 23/23 changed
+lines (100%), origin helper 21/21, and full-file 92.59% lines/85.60% regions.
+This host verification fix requires no new product release or image pin.
 
-The three fresh Local application conversations, initial/feedback feature
-assertions, browser acceptance/release and final Signals correlation remain
-open. Local has no eligible authenticated Delivery account; native provider
-OAuth is awaiting owner completion. Existing Foundry/host credentials and
-account limits were not copied or bypassed. See
-[current evidence](local-progress.md#current-work).
+The in-app browser blocks Calculator's plain-text arithmetic response; browser
+controls and native HTTP feature checks are recorded distinctly. Chat `get_run`
+still derives scope from model input rather than the verified session scope used
+by `submit_run`, so conversational status usability remains a follow-up. Earlier
+observer timing failures, the discarded contradictory Hello Run and private
+fixture failures remain in [progress history](local-progress.md). These limits
+do not change the verified receipt and do not clear unrelated cloud, production,
+component administration or control-plane recovery gates.
 
 The following records preserve prior release and telemetry qualification.
 They do not replace the current installation and browser evidence above.
@@ -303,7 +305,7 @@ Other image pins were preserved, and Local was untouched at that checkpoint.
 Google Cloud CLI authentication worked. Automated service liveness,
 dead-controller detection and host/control-plane recovery still need their own
 evidence. Later Foundry sign-in, receipt recovery and feedback passed as recorded
-above; all three Local browser cycles remain open. These changes permit no
+above; all three final Local cycles passed. These changes permit no
 automatic acceptance or release.
 
 Use the `browser-local-v2` acceptance observer to attach to an existing browser

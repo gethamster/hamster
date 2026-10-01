@@ -296,24 +296,14 @@ impl Acceptance {
             &image,
         ])?;
         docker.run(&["start", &fixture.name])?;
-        let ports: Value = serde_json::from_slice(&docker.run(&[
-            "inspect",
-            "--format",
-            "{{json .NetworkSettings.Ports}}",
-            &fixture.name,
-        ])?)?;
-        let published = &ports["8080/tcp"][0];
-        ensure!(
-            published["HostIp"] == "127.0.0.1",
-            "fixture port must remain private loopback"
-        );
-        let port = text(published, "HostPort")?.parse::<u16>()?;
-        let origin = format!("http://127.0.0.1:{port}");
+        let origin = notes_fixture_origin(docker, &fixture.name)?;
         let client = feature_client()?;
         wait_notes_fixture(&client, &origin)?;
         seed_notes_fixture(&client, &origin)?;
         verify_notes_fixture(&client, &origin, revised)?;
         docker.run(&["restart", "--time", "5", &fixture.name])?;
+        // Docker may allocate a different ephemeral host port on restart.
+        let origin = notes_fixture_origin(docker, &fixture.name)?;
         wait_notes_fixture(&client, &origin)?;
         verify_notes_fixture(&client, &origin, revised)?;
         fixture.remove()?;
@@ -339,6 +329,32 @@ impl FixtureDocker for NativeDocker {
         execute(command, Duration::from_secs(30))
     }
 }
+fn notes_fixture_origin(docker: &impl FixtureDocker, name: &str) -> Result<String> {
+    let bytes = docker.run(&[
+        "inspect",
+        "--format",
+        "{{json .NetworkSettings.Ports}}",
+        name,
+    ])?;
+    ensure!(
+        bytes.len() <= 64 * 1024,
+        "fixture port mapping exceeds limit"
+    );
+    let ports: Value = serde_json::from_slice(&bytes)?;
+    let mappings = ports["8080/tcp"]
+        .as_array()
+        .filter(|mappings| mappings.len() == 1)
+        .ok_or_else(|| anyhow::anyhow!("fixture requires exactly one published app port"))?;
+    let published = &mappings[0];
+    ensure!(
+        published["HostIp"] == "127.0.0.1",
+        "fixture port must remain private loopback"
+    );
+    let port = text(published, "HostPort")?.parse::<u16>()?;
+    ensure!(port > 0, "fixture published port must be nonzero");
+    Ok(format!("http://127.0.0.1:{port}"))
+}
+
 fn cached_notes_image(docker: &impl FixtureDocker, port: u16, digest: &str) -> Result<String> {
     let suffix = digest
         .split_once('@')

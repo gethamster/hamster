@@ -66,6 +66,8 @@ fn real_http_notes_fixture_covers_old_rows_case_rules_and_query_isolation() {
     };
     struct Docker {
         port: u16,
+        restarted_port: u16,
+        restarted: std::cell::Cell<bool>,
         calls: std::cell::RefCell<Vec<Vec<String>>>,
     }
     impl FixtureDocker for Docker {
@@ -91,22 +93,32 @@ fn real_http_notes_fixture_covers_old_rows_case_rules_and_query_isolation() {
                     assert!(!args.contains(&"--tmpfs"));
                     b"fixture".to_vec()
                 }
-                "start" | "restart" | "rm" | "volume" => vec![],
+                "restart" => {
+                    self.restarted.set(true);
+                    vec![]
+                }
+                "start" | "rm" | "volume" => vec![],
                 "inspect" => serde_json::to_vec(
-                    &json!({"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":self.port.to_string()}]}),
+                    &json!({"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":if self.restarted.get() {self.restarted_port} else {self.port}.to_string()}]}),
                 )?,
                 _ => panic!("unexpected Docker fixture command"),
             })
         }
     }
-    for (revised, wrong_search, lost_after_restart) in [
-        (false, false, false),
-        (true, false, false),
-        (true, true, false),
-        (true, false, true),
+    for (revised, wrong_search, lost_after_restart, port_changes) in [
+        (false, false, false, false),
+        (true, false, false, false),
+        (true, true, false, false),
+        (true, false, true, false),
+        (true, false, false, true),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let restarted_listener = port_changes.then(|| TcpListener::bind("127.0.0.1:0").unwrap());
+        let restarted_port = restarted_listener
+            .as_ref()
+            .map(|listener| listener.local_addr().unwrap().port())
+            .unwrap_or(port);
         let worker = std::thread::spawn(move || {
             let requests = if wrong_search {
                 107
@@ -115,8 +127,32 @@ fn real_http_notes_fixture_covers_old_rows_case_rules_and_query_isolation() {
             } else {
                 113
             };
+            let mut original_listener = Some(listener);
             for sequence in 0..requests {
-                let (mut stream, _) = listener.accept().unwrap();
+                if port_changes && sequence == 109 {
+                    original_listener.take();
+                }
+                let current = if port_changes && sequence >= 109 {
+                    restarted_listener.as_ref().unwrap()
+                } else {
+                    original_listener.as_ref().unwrap()
+                };
+                current.set_nonblocking(true).unwrap();
+                let started = Instant::now();
+                let (mut stream, _) = loop {
+                    match current.accept() {
+                        Ok(connection) => break connection,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(
+                                started.elapsed() < Duration::from_secs(20),
+                                "fixture request exceeded its bound"
+                            );
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(error) => panic!("fixture HTTP accept failed: {error}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
                     .unwrap();
@@ -175,6 +211,8 @@ fn real_http_notes_fixture_covers_old_rows_case_rules_and_query_isolation() {
         let checkpoint = json!({"artifact_digest":format!("registry:5000/local/notes@sha256:{}","a".repeat(64)),"commit_sha":"a".repeat(40)});
         let docker = Docker {
             port,
+            restarted_port,
+            restarted: std::cell::Cell::new(false),
             calls: std::cell::RefCell::new(vec![]),
         };
         assert_eq!(
@@ -204,7 +242,66 @@ fn real_http_notes_fixture_covers_old_rows_case_rules_and_query_isolation() {
                     .any(|args| args[0] == "restart"),
                 "persistence must be checked after restart"
             );
+            assert_eq!(
+                docker
+                    .calls
+                    .borrow()
+                    .iter()
+                    .filter(|args| args[0] == "inspect")
+                    .count(),
+                2,
+                "private port mapping must be reread after restart"
+            );
         }
         worker.join().unwrap();
+    }
+}
+
+#[test]
+fn notes_fixture_origin_rejects_foreign_ambiguous_and_invalid_ports() {
+    struct Docker(Vec<u8>);
+    impl FixtureDocker for Docker {
+        fn run(&self, args: &[&str]) -> Result<Vec<u8>> {
+            assert_eq!(
+                args,
+                [
+                    "inspect",
+                    "--format",
+                    "{{json .NetworkSettings.Ports}}",
+                    "fixture"
+                ]
+            );
+            Ok(self.0.clone())
+        }
+    }
+    let mapping = |host: &str, port: Value| json!({"8080/tcp":[{"HostIp":host,"HostPort":port}]});
+    let valid = mapping("127.0.0.1", json!("65535"));
+    assert_eq!(
+        notes_fixture_origin(&Docker(serde_json::to_vec(&valid).unwrap()), "fixture").unwrap(),
+        "http://127.0.0.1:65535"
+    );
+    for invalid in [
+        json!({}),
+        json!({"8080/tcp":null}),
+        json!({"8080/tcp":[]}),
+        json!({"8080/tcp":[valid["8080/tcp"][0].clone(),valid["8080/tcp"][0].clone()]}),
+        mapping("0.0.0.0", json!("8080")),
+        mapping("::1", json!("8080")),
+        mapping("192.0.2.1", json!("8080")),
+        mapping("127.0.0.1", json!("0")),
+        mapping("127.0.0.1", json!("65536")),
+        mapping("127.0.0.1", json!("-1")),
+        mapping("127.0.0.1", json!("8080/path")),
+        mapping("127.0.0.1", json!(8080)),
+        json!({"8080/tcp":[{"HostIp":"127.0.0.1"}]}),
+    ] {
+        assert!(
+            notes_fixture_origin(&Docker(serde_json::to_vec(&invalid).unwrap()), "fixture")
+                .is_err(),
+            "invalid mapping accepted: {invalid}"
+        );
+    }
+    for invalid in [b"not-json".to_vec(), vec![b' '; 64 * 1024 + 1]] {
+        assert!(notes_fixture_origin(&Docker(invalid), "fixture").is_err());
     }
 }
