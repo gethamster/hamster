@@ -77,7 +77,6 @@ export function SystemConversation({ active }: { active: boolean }) {
         sticky
         label="Message System"
         value={conversation.draft}
-        hint="Demo replies"
         error={error}
         textareaProps={{
           id: "system-message",

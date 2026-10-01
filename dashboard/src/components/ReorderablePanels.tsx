@@ -1,46 +1,63 @@
 import {
   Children,
+  Fragment,
   cloneElement,
   isValidElement,
   useEffect,
+  useId,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
   type ReactElement,
 } from "react";
-import { GripVertical } from "lucide-react";
 import {
-  loadPanelOrder,
-  movePanel,
+  defaultLayout,
+  dockPanel,
+  dockTarget,
+  keyboardDock,
+  loadPanelLayout,
   reconcileOrder,
-  savePanelOrder,
+  resizeLayout,
+  savePanelLayout,
 } from "../panel-layout.mjs";
 import "./reorderable-panels.css";
 
-function readOrder(scope: string, ids: string[]): string[] {
-  try {
-    return loadPanelOrder(window.localStorage, scope, ids);
-  } catch {
-    return [...ids];
-  }
-}
-function persistOrder(scope: string, order: string[]): boolean {
-  try {
-    return savePanelOrder(window.localStorage, scope, order);
-  } catch {
-    return false;
-  }
-}
+type Layout = {
+  order: string[];
+  orientation: "horizontal" | "vertical";
+  ratio: number;
+};
+type Side = "left" | "right" | "top" | "bottom";
 type PanelProps = {
   id: string;
   label: string;
   children: ReactNode;
   hidden?: boolean;
 };
-/** A whole pane: its internal controls and content always travel together. */
 export function Panel({ children }: PanelProps) {
   return <>{children}</>;
 }
+function readLayout(scope: string, ids: string[]): Layout {
+  try {
+    return loadPanelLayout(window.localStorage, scope, ids);
+  } catch {
+    return defaultLayout(ids) as Layout;
+  }
+}
+function persist(scope: string, layout: Layout) {
+  try {
+    return savePanelLayout(window.localStorage, scope, layout);
+  } catch {
+    return false;
+  }
+}
+const arrowSide: Record<string, Side> = {
+  ArrowLeft: "left",
+  ArrowRight: "right",
+  ArrowUp: "top",
+  ArrowDown: "bottom",
+};
 
 export function ReorderablePanels({
   scope,
@@ -56,173 +73,306 @@ export function ReorderablePanels({
       isValidElement<PanelProps>(child) && child.type === Panel,
   );
   const ids = panels.map((panel) => panel.props.id);
-  const [saved, setSaved] = useState<{ scope: string; order: string[] }>(
-    () => ({ scope, order: readOrder(scope, ids) }),
-  );
-  const order: string[] =
-    saved.scope === scope
-      ? reconcileOrder(saved.order, ids)
-      : readOrder(scope, ids);
-  const visible = order.filter(
-    (id) => !panels.find((panel) => panel.props.id === id)?.props.hidden,
+  const [saved, setSaved] = useState<{ scope: string; layout: Layout }>(() => ({
+    scope,
+    layout: readLayout(scope, ids),
+  }));
+  const current = saved.scope === scope ? saved.layout : readLayout(scope, ids);
+  const layout = {
+    ...current,
+    order: reconcileOrder(current.order, ids),
+  } as Layout;
+  const visible = layout.order.filter(
+    (id) => !panels.find((p) => p.props.id === id)?.props.hidden,
   );
   const multiple = visible.length > 1;
+  const [narrow, setNarrow] = useState(
+    () => window.matchMedia("(max-width: 700px)").matches,
+  );
+  const orientation = narrow ? "vertical" : layout.orientation;
   const container = useRef<HTMLDivElement>(null);
+  const instructions = useId();
   const drag = useRef<{
     id: string;
     pointer: number;
-    start: number;
-    axis: "x" | "y";
-    target: string;
+    x: number;
+    y: number;
+    side: Side | null;
+    started: boolean;
   } | null>(null);
-  const [dragging, setDragging] = useState<string | null>(null);
-  const [target, setTarget] = useState<string | null>(null);
+  const keyboard = useRef<{ id: string; side: Side | null } | null>(null);
+  const resize = useRef<{
+    pointer: number;
+    initial: Layout;
+    current: Layout;
+  } | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [target, setTarget] = useState<Side | null>(null);
+  const [resizing, setResizing] = useState(false);
   const [announcement, setAnnouncement] = useState("");
   function cancel() {
+    if (resize.current) setSaved({ scope, layout: resize.current.initial });
     drag.current = null;
-    setDragging(null);
+    keyboard.current = null;
+    resize.current = null;
+    setActiveId(null);
     setTarget(null);
+    setResizing(false);
   }
-  useEffect(cancel, [scope]);
-  function move(id: string, destination: string) {
-    const next = movePanel(order, id, destination);
-    setSaved({ scope, order: next });
-    const persisted = persistOrder(scope, next);
-    const focused = document.activeElement;
-    if (focused instanceof HTMLElement && container.current?.contains(focused))
-      requestAnimationFrame(() => focused.focus({ preventScroll: true }));
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 700px)");
+    const update = () => setNarrow(media.matches);
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  useEffect(() => {
+    cancel();
+  }, [scope]);
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (
+        event.key === "Escape" &&
+        (drag.current || keyboard.current || resize.current)
+      ) {
+        event.preventDefault();
+        cancel();
+        setAnnouncement("Layout change cancelled.");
+      }
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [scope]);
+  function commit(next: Layout, message: string) {
+    setSaved({ scope, layout: next });
+    const success = persist(scope, next);
     setAnnouncement(
-      `${panels.find((p) => p.props.id === id)?.props.label} moved to position ${next.indexOf(id) + 1}.${persisted ? "" : " Layout could not be saved; this change lasts for this session."}`,
+      `${message}${success ? "" : " Layout could not be saved; changes remain in this session."}`,
     );
   }
+  function dock(id: string, side: Side) {
+    const focused = document.activeElement;
+    commit(
+      dockPanel(layout, id, side) as Layout,
+      `${panels.find((p) => p.props.id === id)?.props.label} docked ${side}.`,
+    );
+    if (focused instanceof HTMLElement && container.current?.contains(focused))
+      requestAnimationFrame(() => focused.focus({ preventScroll: true }));
+  }
+  const separator = (
+    <div
+      role="separator"
+      tabIndex={0}
+      className="pane-resizer"
+      aria-label="Resize panes"
+      aria-orientation={
+        orientation === "horizontal" ? "vertical" : "horizontal"
+      }
+      aria-valuemin={25}
+      aria-valuemax={75}
+      aria-valuenow={Math.round(layout.ratio * 100)}
+      aria-valuetext={`First pane ${Math.round(layout.ratio * 100)} percent`}
+      onKeyDown={(event) => {
+        const step: Record<string, number | undefined> =
+          orientation === "horizontal"
+            ? { ArrowLeft: -0.05, ArrowRight: 0.05 }
+            : { ArrowUp: -0.05, ArrowDown: 0.05 };
+        const delta = step[event.key];
+        if (delta === undefined && event.key !== "Home" && event.key !== "End")
+          return;
+        event.preventDefault();
+        const ratio =
+          event.key === "Home"
+            ? 0.25
+            : event.key === "End"
+              ? 0.75
+              : layout.ratio + (delta ?? 0);
+        commit(resizeLayout(layout, ratio), "Pane sizes saved.");
+      }}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        cancel();
+        event.preventDefault();
+        event.currentTarget.focus({ preventScroll: true });
+        event.currentTarget.setPointerCapture(event.pointerId);
+        resize.current = {
+          pointer: event.pointerId,
+          initial: layout,
+          current: layout,
+        };
+        setResizing(true);
+      }}
+      onPointerMove={(event) => {
+        const state = resize.current,
+          box = container.current?.getBoundingClientRect();
+        if (!state || state.pointer !== event.pointerId || !box) return;
+        const ratio =
+          orientation === "horizontal"
+            ? (event.clientX - box.left) / box.width
+            : (event.clientY - box.top) / box.height;
+        state.current = resizeLayout(state.initial, ratio);
+        setSaved({ scope, layout: state.current });
+      }}
+      onPointerUp={(event) => {
+        const state = resize.current;
+        if (!state || state.pointer !== event.pointerId) return;
+        commit(state.current, "Pane sizes saved.");
+        resize.current = null;
+        setResizing(false);
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }}
+      onPointerCancel={cancel}
+      onLostPointerCapture={() => {
+        if (resize.current) cancel();
+      }}
+    />
+  );
   return (
     <div
       ref={container}
-      className={`reorderable-panels ${className}${multiple ? " is-split" : ""}`}
+      className={`reorderable-panels ${className}${multiple ? " is-split" : ""}${resizing ? " is-resizing" : ""}`}
+      data-orientation={orientation}
+      style={
+        {
+          "--pane-ratio": layout.ratio,
+          "--pane-rest": 1 - layout.ratio,
+        } as CSSProperties
+      }
     >
-      {order.map((id) => {
+      {layout.order.map((id) => {
         const panel = panels.find((p) => p.props.id === id)!;
         return (
-          <section
-            key={id}
-            data-panel-id={id}
-            hidden={panel.props.hidden}
-            aria-label={`${panel.props.label} pane`}
-            className={`reorderable-panel${dragging === id ? " is-dragging" : ""}${target === id && dragging !== id ? (dragging && order.indexOf(dragging) < order.indexOf(id) ? " is-drop-target drop-after" : " is-drop-target") : ""}`}
-          >
-            {multiple && (
-              <div className="pane-heading">
-                <h2>{panel.props.label}</h2>
+          <Fragment key={id}>
+            <section
+              data-panel-id={id}
+              data-position={visible.indexOf(id)}
+              hidden={panel.props.hidden}
+              aria-label={`${panel.props.label} pane`}
+              className={`reorderable-panel${activeId === id ? " is-dragging" : ""}`}
+            >
+              {multiple && (
                 <button
                   type="button"
                   className="panel-drag-handle"
                   aria-label={`Move ${panel.props.label} pane`}
-                  title={`Drag to move ${panel.props.label}. Or use arrow keys.`}
+                  aria-describedby={instructions}
+                  aria-pressed={activeId === id}
                   onKeyDown={(event) => {
-                    if (event.key === "Escape") {
-                      cancel();
+                    if (arrowSide[event.key] && !keyboard.current) {
+                      event.preventDefault();
+                      const side = arrowSide[event.key];
+                      const sameAxis =
+                        orientation === "horizontal"
+                          ? side === "left" || side === "right"
+                          : side === "top" || side === "bottom";
+                      if (sameAxis) dock(id, side);
+                      else {
+                        keyboard.current = { id, side };
+                        setActiveId(id);
+                        setTarget(side);
+                      }
                       return;
                     }
-                    if (
-                      ![
-                        "ArrowUp",
-                        "ArrowDown",
-                        "ArrowLeft",
-                        "ArrowRight",
-                        "Home",
-                        "End",
-                      ].includes(event.key)
-                    )
-                      return;
+                    const next = keyboardDock(
+                      keyboard.current
+                        ? { active: true, side: keyboard.current.side }
+                        : null,
+                      event.key,
+                    );
+                    if (!next) return;
                     event.preventDefault();
-                    const index = visible.indexOf(id);
-                    const next =
-                      event.key === "Home"
-                        ? 0
-                        : event.key === "End"
-                          ? visible.length - 1
-                          : index +
-                            (["ArrowUp", "ArrowLeft"].includes(event.key)
-                              ? -1
-                              : 1);
-                    if (visible[next]) move(id, visible[next]);
+                    if (next.commit && next.side)
+                      dock(keyboard.current?.id || id, next.side as Side);
+                    keyboard.current = next.active
+                      ? { id, side: next.side as Side | null }
+                      : null;
+                    setActiveId(next.active ? id : null);
+                    setTarget(next.side as Side | null);
+                    if (!next.active) {
+                      setTarget(null);
+                      if (!next.commit)
+                        setAnnouncement("Layout change cancelled.");
+                    }
+                  }}
+                  onBlur={() => {
+                    if (keyboard.current?.id === id) {
+                      cancel();
+                      setAnnouncement("Layout preview cancelled.");
+                    }
                   }}
                   onPointerDown={(event) => {
                     if (event.button !== 0) return;
+                    cancel();
                     event.preventDefault();
                     event.currentTarget.focus({ preventScroll: true });
                     event.currentTarget.setPointerCapture(event.pointerId);
-                    const axis =
-                      container.current &&
-                      getComputedStyle(container.current).flexDirection ===
-                        "row"
-                        ? "x"
-                        : "y";
                     drag.current = {
                       id,
                       pointer: event.pointerId,
-                      start: axis === "x" ? event.clientX : event.clientY,
-                      axis,
-                      target: id,
+                      x: event.clientX,
+                      y: event.clientY,
+                      side: null,
+                      started: false,
                     };
                   }}
                   onPointerMove={(event) => {
-                    const current = drag.current;
-                    if (!current || current.pointer !== event.pointerId) return;
-                    const position =
-                      current.axis === "x" ? event.clientX : event.clientY;
-                    if (Math.abs(position - current.start) < 5 && !dragging)
+                    const state = drag.current,
+                      box = container.current?.getBoundingClientRect();
+                    if (!state || state.pointer !== event.pointerId || !box)
                       return;
-                    setDragging(id);
-                    const elements = Array.from(
-                      container.current?.children || [],
-                    ).filter(
-                      (element): element is HTMLElement =>
-                        element instanceof HTMLElement &&
-                        !!element.dataset.panelId &&
-                        !element.hidden,
-                    );
-                    const center = (element: HTMLElement) => {
-                      const box = element.getBoundingClientRect();
-                      return current.axis === "x"
-                        ? box.left + box.width / 2
-                        : box.top + box.height / 2;
-                    };
-                    const closest = elements.reduce<HTMLElement | null>(
-                      (best, element) =>
-                        !best ||
-                        Math.abs(position - center(element)) <
-                          Math.abs(position - center(best))
-                          ? element
-                          : best,
-                      null,
-                    );
-                    current.target = closest?.dataset.panelId || id;
-                    setTarget(current.target);
-                    if (current.axis === "y") {
-                      if (event.clientY < 64) window.scrollBy(0, -16);
-                      else if (event.clientY > window.innerHeight - 64)
-                        window.scrollBy(0, 16);
-                    }
+                    if (
+                      !state.started &&
+                      Math.hypot(
+                        event.clientX - state.x,
+                        event.clientY - state.y,
+                      ) < 5
+                    )
+                      return;
+                    state.started = true;
+                    state.side = dockTarget(
+                      box,
+                      event.clientX,
+                      event.clientY,
+                    ) as Side | null;
+                    setActiveId(id);
+                    setTarget(state.side);
                   }}
                   onPointerUp={(event) => {
-                    const current = drag.current;
-                    if (!current || current.pointer !== event.pointerId) return;
-                    if (current.target !== id) move(id, current.target);
+                    const state = drag.current;
+                    if (!state || state.pointer !== event.pointerId) return;
+                    if (state.started && state.side) dock(id, state.side);
                     cancel();
                     event.currentTarget.releasePointerCapture(event.pointerId);
                   }}
                   onPointerCancel={cancel}
-                  onLostPointerCapture={cancel}
+                  onLostPointerCapture={() => {
+                    if (drag.current) cancel();
+                  }}
                 >
-                  <GripVertical size={16} aria-hidden="true" />
+                  <span aria-hidden="true" />
                 </button>
+              )}
+              <div className="pane-content">
+                {cloneElement(panel, { key: id })}
               </div>
-            )}
-            {cloneElement(panel, { key: id })}
-          </section>
+            </section>
+            {multiple && visible[0] === id && separator}
+          </Fragment>
         );
       })}
+      {activeId && target && (
+        <div
+          className="pane-drop-preview"
+          data-side={target}
+          aria-hidden="true"
+        >
+          <span>Move {target} ↵</span>
+        </div>
+      )}
+      <span id={instructions} className="sr-only">
+        Drag to a workspace edge to dock. Arrow keys move along the current
+        layout. Perpendicular arrows preview a new layout. Enter confirms,
+        Escape cancels. Space starts a docking preview.
+      </span>
       <span className="sr-only" role="status" aria-live="polite">
         {announcement}
       </span>

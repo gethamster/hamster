@@ -50,8 +50,12 @@ existing thread actions for people and links. Enter sends, Shift+Enter inserts a
 line break, and mention selection takes precedence over sending.
 
 Thread workspaces keep Chat and the selected work page as whole movable panes.
-Drag a pane handle to swap their positions; the layout persists in this browser.
-Titles, tabs, messages, and inputs stay together inside their pane. Drag the
+The interaction follows the Claude desktop Plan panel observed on October 1, 2026:
+full-height bordered tiles, a centered horizontal handle revealed on hover or
+focus, and docking beside or above/below chat. The observed perpendicular-key
+preview uses a thin destination-edge line with Enter to commit and Escape to
+cancel. Titles, tabs, messages, and inputs
+stay together inside their pane. The layout persists in this browser. Drag the
 menu's right border left to collapse it, then click the logo to reopen it.
 The logo shows an open-menu icon on hover or keyboard focus. Menu state also
 persists locally.

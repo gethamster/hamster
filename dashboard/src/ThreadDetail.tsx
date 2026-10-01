@@ -1,4 +1,4 @@
-import { Link, UserPlus } from "lucide-react";
+import { Link, UserPlus, X } from "lucide-react";
 import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
 import { usePageScrollReset } from "./components/PageShell";
 import { ChatComposer } from "./components/ChatComposer";
@@ -120,18 +120,6 @@ export function Detail({
   const heading = useRef<HTMLHeadingElement>(null);
   usePageScrollReset(view);
   useEffect(() => {
-    if (
-      view !== "conversation" &&
-      window.matchMedia("(max-width: 899px)").matches
-    ) {
-      requestAnimationFrame(() => {
-        document
-          .querySelector(".workspace-panes > [data-panel-id=page]")
-          ?.scrollIntoView({ block: "start" });
-      });
-    }
-  }, [view]);
-  useEffect(() => {
     if (view === "conversation" && pendingCaret.current !== null) {
       composer.current?.focus();
       composer.current?.setSelectionRange(
@@ -209,48 +197,80 @@ export function Detail({
     : view === "brief"
       ? "prototype"
       : view;
+  const pageTitle =
+    view === "brief"
+      ? "Build prototype"
+      : view === "prototype"
+        ? "Prototype"
+        : view === "release"
+          ? "Release"
+          : view === "artifacts"
+            ? "Artifacts"
+            : view === "people"
+              ? "People"
+              : view === "context"
+                ? "Links"
+                : view === "handoff"
+                  ? "Assistant context"
+                  : "History";
   return (
     <article className="thread-detail flow-detail">
-      <PageHeader
-        title={thread.title}
-        titleRef={heading}
-        actions={<PinButton pinned={pinned} onClick={togglePin} />}
-      >
-        <div className="thread-tools">
-          <Button variant="ghost" size="sm" onClick={() => navigate("people")}>
-            {thread.members.length === 1
-              ? "Add people"
-              : `${thread.members.length} people`}
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => navigate("context")}>
-            Links
-            {jobsFor(thread).context.length
-              ? ` (${jobsFor(thread).context.length})`
-              : ""}
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => navigate("handoff")}>
-            Use in ChatGPT or Claude
-          </Button>
-        </div>
-      </PageHeader>
-      <PageTabs
-        ariaLabel="Thread sections"
-        value={primaryView}
-        items={[
-          { value: "conversation", label: "Discussion" },
-          { value: "artifacts", label: "Artifacts" },
-          { value: "prototype", label: "Prototype" },
-          { value: "release", label: "Release", disabled: !thread.revision },
-        ]}
-        onChange={(next) =>
-          next === "prototype" ? openPrototype() : navigate(next as View)
-        }
-      />
       <ReorderablePanels
         scope={`thread-panes:${thread.id}`}
         className="workspace-panes"
       >
         <Panel id="chat" label="Chat">
+          <PageHeader
+            title={thread.title}
+            titleRef={heading}
+            actions={<PinButton pinned={pinned} onClick={togglePin} />}
+          >
+            <div className="thread-tools">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => navigate("people")}
+              >
+                {thread.members.length === 1
+                  ? "Add people"
+                  : `${thread.members.length} people`}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => navigate("context")}
+              >
+                Links
+                {jobsFor(thread).context.length
+                  ? ` (${jobsFor(thread).context.length})`
+                  : ""}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => navigate("handoff")}
+              >
+                Use in ChatGPT or Claude
+              </Button>
+            </div>
+          </PageHeader>
+          <PageTabs
+            ariaLabel="Thread sections"
+            value={primaryView}
+            items={[
+              { value: "conversation", label: "Discussion" },
+              { value: "artifacts", label: "Artifacts" },
+              { value: "prototype", label: "Prototype" },
+              {
+                value: "release",
+                label: "Release",
+                disabled: !thread.revision,
+              },
+            ]}
+            onChange={(next) =>
+              next === "prototype" ? openPrototype() : navigate(next as View)
+            }
+          />
           <section className="conversation" aria-label="Conversation">
             <div className="messages">
               {thread.messages.map(
@@ -328,7 +348,8 @@ export function Detail({
                       !mentionOpen ||
                       event.nativeEvent.isComposing ||
                       event.nativeEvent.keyCode === 229
-                    ) return;
+                    )
+                      return;
                     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                       event.preventDefault();
                       setMentionIndex(
@@ -336,10 +357,7 @@ export function Detail({
                           (event.key === "ArrowDown" ? 1 : matches.length)) %
                           (matches.length + 1),
                       );
-                    } else if (
-                      event.key === "Enter" &&
-                      !event.shiftKey
-                    ) {
+                    } else if (event.key === "Enter" && !event.shiftKey) {
                       event.preventDefault();
                       chooseMention(activeMention);
                     } else if (event.key === "Escape") {
@@ -393,6 +411,11 @@ export function Detail({
             )}
           </section>
 
+          {error && (
+            <p role="alert" className="form-error">
+              {error}
+            </p>
+          )}
           <div className="discussion-next">
             <Button variant="link" onClick={openPrototype}>
               {thread.phase === "discovery"
@@ -404,27 +427,18 @@ export function Detail({
             </Button>
           </div>
         </Panel>
-        <Panel
-          id="page"
-          label={
-            view === "brief"
-              ? "Build prototype"
-              : view === "prototype"
-                ? "Prototype"
-                : view === "release"
-                  ? "Release"
-                  : view === "artifacts"
-                    ? "Artifacts"
-                    : view === "people"
-                      ? "People"
-                      : view === "context"
-                        ? "Links"
-                        : view === "handoff"
-                          ? "Assistant context"
-                          : "History"
-          }
-          hidden={view === "conversation"}
-        >
+        <Panel id="page" label={pageTitle} hidden={view === "conversation"}>
+          <div className="docked-page-heading">
+            <h2>{pageTitle}</h2>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Close page"
+              onClick={() => navigate("conversation")}
+            >
+              <X size={16} />
+            </Button>
+          </div>
           {view === "journey" && <Journey thread={thread} />}
           {view === "artifacts" && (
             <ThreadArtifacts
@@ -452,7 +466,7 @@ export function Detail({
               aria-label="Prototype preview"
             >
               <div className="section-actions">
-                <p>Version {thread.revision} · Running sample</p>
+                <p>Version {thread.revision}</p>
                 <Button
                   variant="outline"
                   size="sm"
@@ -577,11 +591,6 @@ export function Detail({
           )}
         </Panel>
       </ReorderablePanels>
-      {error && (
-        <p role="alert" className="form-error">
-          {error}
-        </p>
-      )}
     </article>
   );
 }
