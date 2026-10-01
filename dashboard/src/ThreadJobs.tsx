@@ -21,7 +21,6 @@ export function ContextPanel({ thread, update, onError }: Props) {
     [url, setUrl] = useState("");
   return (
     <section className="job-form">
-      <p>Bring a design, branch, prototype, or document into the discussion.</p>
       <ul className="plain-items">
         {jobsFor(thread).context.map(
           (c: { id: string; label: string; url: string }) => (
@@ -144,9 +143,6 @@ export function BuildSetup({
               maxLength={2000}
             />
           </label>
-          <p className="muted-note">
-            Optional source context. Work and review stay here.
-          </p>
         </details>
         <Button type="submit">Agree brief & build prototype</Button>
       </form>
@@ -167,7 +163,6 @@ export function ThreadArtifacts({ thread, update, onError }: Props) {
   return (
     <section className="job-form">
       <div className="section-actions">
-        <p>Decisions and work carried through this thread.</p>
         <Button
           size="sm"
           variant="outline"
@@ -300,8 +295,7 @@ export function ThreadArtifacts({ thread, update, onError }: Props) {
         )}
         {!jobs.artifacts.length && !thread.records.artifacts.length && (
           <p className="empty-copy">
-            Create a brief, plan, or decision for review. Building a prototype
-            also saves its brief and delivery artifacts here.
+            No artifacts yet.
           </p>
         )}
       </div>
@@ -352,7 +346,6 @@ export function ReleaseReview({
         <p>Approved and released in this walkthrough.</p>
       ) : (
         <>
-          <p>Review the prototype before approving this version for release.</p>
           <label>
             Second approver
             <select
