@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gethamster.com/contracts/v1/project-registration.schema.json",
+  "title": "Foundry project registration v1",
+  "description": "Config payload. Strict JSON decoder rejects duplicates before schema evaluation. Semantic validation additionally checks UTF-8 byte length <=256 for name and unique IDs, slugs and repository identities. JSON Schema integer semantics alone do not distinguish 1 from 1.0; wire integers must be integer tokens.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "scope",
+    "projects"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "type": "integer"
+    },
+    "scope": {
+      "const": "foundry"
+    },
+    "projects": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "tenant_id",
+          "concurrency",
+          "isolation",
+          "repository_slug",
+          "runtime"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "slug": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z][a-z0-9_-]*$",
+            "not": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            }
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$",
+            "allOf": [
+              {
+                "pattern": "\\S"
+              }
+            ],
+            "x-maxUtf8Bytes": 256
+          },
+          "tenant_id": {
+            "const": "foundry"
+          },
+          "concurrency": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64
+          },
+          "isolation": {
+            "enum": [
+              "native",
+              "vm"
+            ]
+          },
+          "repository_slug": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z][a-z0-9_-]*$",
+            "not": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            }
+          },
+          "runtime": {
+            "const": "local"
+          }
+        }
+      }
+    }
+  }
+}

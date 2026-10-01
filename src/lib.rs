@@ -3,6 +3,7 @@ pub mod acceptance;
 pub mod bootstrap;
 pub mod build;
 pub mod cluster;
+pub mod component_catalog;
 pub mod faults;
 pub mod git_setup;
 pub mod promotion;
@@ -14,10 +15,11 @@ use reqwest::{StatusCode, blocking::Client as Http, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, fs, net::IpAddr, path::PathBuf, time::Duration};
+use std::{collections::{HashMap, HashSet}, fs, io::Read, net::IpAddr, path::PathBuf, sync::Mutex, time::Duration};
 use url::Url;
 
 const KINDS: &[&str] = &[
+    "project-registration",
     "execution-profile",
     "workspace",
     "account-pool",
@@ -26,12 +28,26 @@ const KINDS: &[&str] = &[
     "operational-observations",
 ];
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Serialize)]
 pub struct Operation {
     pub key: String,
     pub kind: String,
     pub payload: Value,
+}
+
+impl<'de> Deserialize<'de> for Operation {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WireOperation { key: String, kind: String, payload: component_catalog::wire::CapturedValue }
+        let wire = WireOperation::deserialize(deserializer)?;
+        if wire.kind == "project-registration" {
+            if wire.payload.duplicate { return Err(serde::de::Error::custom("duplicate registration field")); }
+            component_catalog::wire::Registration::from_value(wire.payload.value.clone())
+                .map_err(|_| serde::de::Error::custom("invalid registration payload"))?;
+        }
+        Ok(Self { key: wire.key, kind: wire.kind, payload: wire.payload.value })
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -55,6 +71,9 @@ impl Manifest {
             }
             if !KINDS.contains(&op.kind.as_str()) {
                 bail!("unsupported operation kind");
+            }
+            if op.kind == "project-registration" {
+                component_catalog::wire::Registration::from_value(op.payload.clone())?;
             }
             if !op.payload.is_object() {
                 bail!("operation payload must be an object");
@@ -133,6 +152,7 @@ pub struct Client {
     http: Http,
     endpoint: Url,
     token: String,
+    known_repositories: Mutex<HashMap<String, String>>,
 }
 impl Client {
     pub fn new(manifest: &Manifest) -> Result<Self> {
@@ -156,6 +176,7 @@ impl Client {
             http,
             endpoint: validate_endpoint(&manifest.endpoint)?,
             token,
+            known_repositories: Mutex::new(HashMap::new()),
         })
     }
     fn url(&self, path: &str) -> Result<Url> {
@@ -189,7 +210,7 @@ impl Client {
         }
         Ok(())
     }
-    fn lookup(&self, id: &str, kind: &str) -> Result<Option<Report>> {
+    fn lookup(&self, id: &str, op: &Operation) -> Result<Option<Report>> {
         let response = self
             .http
             .get(self.url(&format!("/v1/setup/operations/{id}"))?)
@@ -207,17 +228,38 @@ impl Client {
                 response.status().as_u16()
             );
         }
-        Self::receipt(response, id, kind).map(Some)
+        self.receipt(response, id, op).map(Some)
     }
-    fn receipt(response: reqwest::blocking::Response, id: &str, kind: &str) -> Result<Report> {
-        let receipt: Receipt = response
-            .json()
-            .map_err(|_| anyhow::anyhow!("invalid setup receipt; operation outcome unknown"))?;
+    fn receipt(&self, response: reqwest::blocking::Response, id: &str, op: &Operation) -> Result<Report> {
+        let kind = op.kind.as_str();
+        let (receipt, result): (Receipt, Value) = if kind == "project-registration" {
+            let mut bytes = Vec::new();
+            response.take(1_048_577).read_to_end(&mut bytes)
+                .map_err(|_| anyhow::anyhow!("invalid setup receipt; operation outcome unknown"))?;
+            if bytes.len() > 1_048_576 { bail!("setup receipt exceeds size limit"); }
+            let value = component_catalog::wire::strict_json(&bytes)
+                .map_err(|_| anyhow::anyhow!("invalid setup receipt; operation outcome unknown"))?;
+            let result = value.get("result").cloned().unwrap_or(Value::Null);
+            let receipt = serde_json::from_value(value)
+                .map_err(|_| anyhow::anyhow!("invalid setup receipt; operation outcome unknown"))?;
+            (receipt, result)
+        } else {
+            let receipt = response.json().map_err(|_| anyhow::anyhow!("invalid setup receipt; operation outcome unknown"))?;
+            (receipt, Value::Null)
+        };
         if receipt.id != id
             || receipt.kind != kind
             || !["running", "failed", "succeeded", "superseded"].contains(&receipt.state.as_str())
         {
             bail!("setup receipt identity or state mismatch");
+        }
+        if kind == "project-registration" && receipt.state == "succeeded" {
+            let bindings = component_catalog::wire::verify_result(&op.payload, result)?;
+            let mut known = self.known_repositories.lock().map_err(|_| anyhow::anyhow!("registration verification unavailable"))?;
+            if bindings.iter().any(|(project, repository)| known.get(project).is_some_and(|previous| previous != repository)) {
+                bail!("registration repository identity changed");
+            }
+            known.extend(bindings);
         }
         Ok(Report {
             id: receipt.id,
@@ -232,7 +274,7 @@ impl Client {
             .iter()
             .map(|op| {
                 let id = operation_id(&manifest.installation_id, op)?;
-                Ok(self.lookup(&id, &op.kind)?.unwrap_or(Report {
+                Ok(self.lookup(&id, op)?.unwrap_or(Report {
                     id,
                     kind: op.kind.clone(),
                     state: "absent".into(),
@@ -245,7 +287,7 @@ impl Client {
         let mut reports = Vec::new();
         for op in &manifest.operations {
             let id = operation_id(&manifest.installation_id, op)?;
-            let report = match self.lookup(&id, &op.kind)? {
+            let report = match self.lookup(&id, op)? {
                 Some(report) => report,
                 None => self.submit(&id, op)?,
             };
@@ -275,13 +317,13 @@ impl Client {
             .send();
         // Never repeat an uncertain write. Only query the durable receipt.
         match response {
-            Ok(response) if response.status().is_success() => Self::receipt(response, id, &op.kind),
+            Ok(response) if response.status().is_success() => self.receipt(response, id, op),
             Ok(response)
                 if response.status().is_client_error() || response.status().is_redirection() =>
             {
                 bail!("setup write rejected (HTTP {})", response.status().as_u16())
             }
-            _ => self.lookup(id, &op.kind)?.ok_or_else(|| {
+            _ => self.lookup(id, op)?.ok_or_else(|| {
                 anyhow::anyhow!(
                     "setup write outcome unknown; no receipt found; investigate before retrying"
                 )
