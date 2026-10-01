@@ -1,3 +1,4 @@
+import "./page-header.css";
 import type { ReactNode, Ref } from "react";
 
 export function PageHeader({
