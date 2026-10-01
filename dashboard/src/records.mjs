@@ -54,7 +54,7 @@ export function recordTransition(previous, next, action, actor) {
     ]);
   if (
     action === "complete" ||
-    (action === "message" && previous.phase !== "discovery")
+    (action === "message" && ["prototype", "review"].includes(previous.phase))
   ) {
     r = {
       ...r,
@@ -151,7 +151,9 @@ export function recordTransition(previous, next, action, actor) {
     const names = {
       build: "Brief agreed · handed to Delivery",
       complete: `Prototype v${rev} ready`,
-      message: `Feedback recorded · prototype v${rev}`,
+      message: ["building", "released"].includes(previous.phase)
+        ? "Discussion continued"
+        : `Feedback recorded · prototype v${rev}`,
       review: `Approval requested · v${rev}`,
       release: `Released to demo · v${rev}`,
     };
