@@ -58,9 +58,6 @@
   background: var(--surface-panel);
   border-color: var(--dock-active);
 }
-.workspace-panes > [data-panel-id="chat"] > .panel-drag-handle {
-  background: inherit;
-}
 @media (hover: hover) {
   .workspace-panes > [data-panel-id="chat"]:not(:hover):not(.is-dragging)
     > .panel-drag-handle:not(:focus-visible) span {
@@ -92,7 +89,7 @@
   padding-top: 5px;
   border: 0;
   border-radius: 0 0 8px 8px;
-  background: var(--surface-panel);
+  background: transparent;
   cursor: grab;
   touch-action: none;
   z-index: 2;
@@ -194,7 +191,7 @@
   max-width: none;
   height: calc(100dvh - var(--navigation-top));
   min-height: 0;
-  padding: 14px;
+  padding: 12px 14px 14px;
 }
 .page-shell:has(.workspace-panes) > .detail-pane,
 .thread-detail:has(> .workspace-panes),
@@ -231,8 +228,24 @@
   gap: 4px;
   margin: -12px -12px 12px;
 }
+.workspace-panes .page-header {
+  margin: -12px -12px 18px;
+}
+.workspace-panes .page-header-row {
+  align-items: center;
+  gap: 12px;
+}
+.workspace-panes .page-heading h1 {
+  font-size: 20px;
+  line-height: 28px;
+  letter-spacing: -0.4px;
+}
+.workspace-panes .page-actions {
+  gap: 2px;
+}
 @media (max-width: 700px) {
   .docked-page-heading { margin: -6px -6px 12px; }
+  .workspace-panes .page-header { margin: -6px -6px 18px; }
 }
 @media (max-width: 700px) {
   .pane-content {
