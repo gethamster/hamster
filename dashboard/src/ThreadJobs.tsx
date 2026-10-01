@@ -12,7 +12,7 @@ import {
   submitArtifactDraft,
 } from "./artifact-edits.mjs";
 import { PanelAddAction } from "./components/PanelAddAction";
-import { useId, useState } from "react";
+import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArtifactApprovalAction } from "./components/ArtifactApprovalAction";
 import { Button } from "@/components/ui/button";
@@ -263,7 +263,6 @@ function ArtifactDocument({
     }),
   );
   const [contentEdited, setContentEdited] = useState(false);
-  const [approver, setApprover] = useState(record.approverId || currentUserId);
   const hasEdits =
     !!draft ||
     contentEdited ||
@@ -326,9 +325,8 @@ function ArtifactDocument({
           {hasEdits || !record.status ? (
               <ArtifactApprovalAction
                 members={thread.members}
-                approver={approver}
-                onApproverChange={setApprover}
-                onRequest={() => {
+                currentUserId={currentUserId}
+                onRequest={(approver) => {
                   try {
                     const saved = saveArtifactDraft(thread, record.id, {
                       title: title.trim() || current.title,
@@ -391,13 +389,12 @@ export function ThreadArtifacts({
   selectedRecordId?: string;
   onOpenRecord?: (id: string, updated?: Thread) => void;
 }) {
-  const formId = useId();
+  const formRef = useRef<HTMLFormElement>(null);
   const [title, setTitle] = useState("");
   const [content, setContent] = useState<ArtifactEditorValue>({
     body: "",
     document: { type: "doc", content: [{ type: "paragraph" }] },
   });
-  const [approver, setApprover] = useState(currentUserId);
   const [selectedId, setSelectedId] = useState("");
   const documents: DocumentRecord[] = [
     ...jobsFor(thread).artifacts,
@@ -408,37 +405,38 @@ export function ThreadArtifacts({
     documents.find(
       (document) => document.id === (selectedRecordId || selectedId),
     );
+  const requestApproval = (approver: string) => {
+    if (!formRef.current?.reportValidity()) return;
+    try {
+      const next = createArtifact(
+        thread,
+        title,
+        content.body,
+        approver,
+        content.document,
+      );
+      const id = jobsFor(next).artifacts.at(-1)!.id;
+      setSelectedId(id);
+      update(next);
+      onOpenRecord?.(id, next);
+      onCreatingChange(false);
+      setTitle("");
+      setContent({
+        body: "",
+        document: { type: "doc", content: [{ type: "paragraph" }] },
+      });
+      onError("");
+    } catch (error) {
+      onError((error as Error).message);
+    }
+  };
   return (
     <section className="work-panel-ui artifact-workspace">
       {creating ? (
         <form
-          id={formId}
+          ref={formRef}
           className="artifact-document"
-          onSubmit={(event) => {
-            event.preventDefault();
-            try {
-              const next = createArtifact(
-                thread,
-                title,
-                content.body,
-                approver,
-                content.document,
-              );
-              const id = jobsFor(next).artifacts.at(-1)!.id;
-              setSelectedId(id);
-              update(next);
-              onOpenRecord?.(id, next);
-              onCreatingChange(false);
-              setTitle("");
-              setContent({
-                body: "",
-                document: { type: "doc", content: [{ type: "paragraph" }] },
-              });
-              onError("");
-            } catch (error) {
-              onError((error as Error).message);
-            }
-          }}
+          onSubmit={(event) => event.preventDefault()}
         >
           <div className="artifact-document-scroll">
             <Input
@@ -460,9 +458,8 @@ export function ThreadArtifacts({
           {toolbar && createPortal(
             <ArtifactApprovalAction
               members={thread.members}
-              approver={approver}
-              onApproverChange={setApprover}
-              form={formId}
+              currentUserId={currentUserId}
+              onRequest={requestApproval}
             />, toolbar
           )}
         </form>

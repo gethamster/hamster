@@ -1,41 +1,38 @@
 import { Popover } from "@base-ui/react/popover";
 import { useState } from "react";
-import { Check, ChevronDown } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 type Props = {
   members: { id: string; name: string }[];
-  approver: string;
-  onApproverChange: (id: string) => void;
-  onRequest?: () => void;
-  form?: string;
+  currentUserId: string;
+  onRequest: (id: string) => void;
 };
 
 export function ArtifactApprovalAction({
-  members, approver, onApproverChange, onRequest, form,
+  members, currentUserId, onRequest,
 }: Props) {
   const [open, setOpen] = useState(false);
-  const reviewer = members.find((member) => member.id === approver)?.name;
+  const reviewers = members.filter((member) => member.id !== currentUserId);
   return (
     <div className="artifact-approval-action">
-      <Button size="sm" type={form ? "submit" : "button"} form={form} onClick={onRequest}>
-        Request approval
-      </Button>
       <Popover.Root open={open} onOpenChange={setOpen}>
-        <Popover.Trigger render={<Button type="button" variant="ghost" size="icon-sm" />} aria-label={`Choose approver, currently ${reviewer}`}>
-          <ChevronDown size={14} />
+        <Popover.Trigger
+          render={<Button type="button" size="sm" />}
+          disabled={!reviewers.length}
+          title={!reviewers.length ? "Add teammate to request approval" : undefined}
+        >
+          Request approval <ChevronDown size={14} aria-hidden="true" />
         </Popover.Trigger>
         <Popover.Portal>
           <Popover.Positioner sideOffset={6} align="end" className="artifact-approver-positioner">
             <Popover.Popup className="artifact-approver-popup">
               <div role="group" aria-label="Choose approver">
-                {members.map((member) => (
+                {reviewers.map((member) => (
                   <Button key={member.id} type="button" variant="ghost"
                     className="artifact-approver-option"
-                    aria-pressed={member.id === approver}
-                    onClick={() => { onApproverChange(member.id); setOpen(false); }}>
+                    onClick={() => { setOpen(false); onRequest(member.id); }}>
                     <span>{member.name}</span>
-                    {member.id === approver && <Check size={14} aria-hidden="true" />}
                   </Button>
                 ))}
               </div>

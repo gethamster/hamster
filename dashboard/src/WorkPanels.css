@@ -315,20 +315,14 @@
   gap: 4px;
   font-size: 12px;
 }
-.artifact-approval-action {
-  gap: 4px;
-}
 .artifact-approval-action > button {
-  border-radius: 999px;
-}
-.artifact-approval-action > button:last-child {
   border-radius: 999px;
 }
 .artifact-approver-positioner {
   z-index: 100;
 }
 .artifact-approver-popup {
-  width: 160px;
+  width: max-content;
   min-width: 0;
   padding: 4px;
   border: 1px solid var(--border);
@@ -338,8 +332,8 @@
 }
 .artifact-approver-option {
   width: 100%;
-  min-width: 140px;
-  justify-content: space-between;
+  min-width: 0;
+  justify-content: flex-start;
   border-radius: 999px;
   padding-inline: 12px;
 }
