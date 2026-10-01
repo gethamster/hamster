@@ -11,9 +11,9 @@
 .resize-handle::after {
   content: "";
   position: absolute;
-  inset: 10px 8px;
+  inset: 18px 9px;
   border-radius: 999px;
-  background: var(--muted-foreground);
+  background: var(--stroke-hover);
   opacity: 0;
   transition: opacity 120ms ease, background 120ms ease;
 }
@@ -31,7 +31,7 @@
   height: 20px;
   cursor: row-resize;
 }
-.resize-handle[aria-orientation="horizontal"]::after { inset: 8px 10px; }
+.resize-handle[aria-orientation="horizontal"]::after { inset: 9px 18px; }
 @media (hover: none), (pointer: coarse) {
   .resize-handle::after { opacity: 1; }
 }
