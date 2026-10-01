@@ -20,7 +20,6 @@
   border-radius: 8px;
 }
 .wp-form label,
-.wp-document-review label,
 .wp-release-action label {
   display: grid;
   gap: 6px;
@@ -106,16 +105,6 @@
   margin: 16px 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-.wp-document-review {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: end;
-  gap: 12px;
-  padding: 16px 0;
-  border-top: 1px solid var(--border);
-  font-size: 12px;
 }
 .wp-inline {
   display: flex;
@@ -293,9 +282,69 @@
   overscroll-behavior: contain;
   padding: 0 2px;
 }
-.artifact-document > .wp-document-review {
-  flex-shrink: 0;
-  margin-top: 12px;
-  padding-bottom: 0;
+
+/* Document actions stay in the pane toolbar, independent of document scrolling. */
+.docked-page-heading:has(.artifact-toolbar-slot:not(:empty)) {
+  flex-wrap: wrap;
+}
+.artifact-toolbar-slot {
+  margin-left: auto;
+  min-width: 0;
+}
+.artifact-toolbar-slot:empty {
+  display: none;
+}
+.workspace-panes [data-panel-id="page"] > .pane-content {
+  container: work-pane / inline-size;
+}
+@container work-pane (max-width: 460px) {
+  .docked-page-heading:has(.artifact-toolbar-slot:not(:empty)) .artifact-toolbar-slot {
+    order: 3;
+    flex-basis: 100%;
+    display: flex;
+    justify-content: flex-end;
+  }
+  .docked-page-heading:has(.artifact-toolbar-slot:not(:empty)) .panel-toolbar-actions {
+    margin-left: auto;
+  }
+}
+.artifact-approval-toolbar,
+.artifact-approval-action {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+.artifact-approval-action {
+  gap: 1px;
+}
+.artifact-approval-action > button {
+  border-radius: 999px 0 0 999px;
+}
+.artifact-approval-action > button:last-child {
+  border-radius: 0 999px 999px 0;
+}
+.artifact-approver-positioner {
+  z-index: 100;
+}
+.artifact-approver-popup {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
   background: var(--surface-control);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 8%);
+}
+.artifact-approver-popup label {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+}
+.artifact-approver-popup select {
+  min-width: 160px;
+  max-width: 240px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-control);
+  color: inherit;
 }

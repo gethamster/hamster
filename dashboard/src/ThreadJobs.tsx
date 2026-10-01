@@ -12,7 +12,9 @@ import {
   submitArtifactDraft,
 } from "./artifact-edits.mjs";
 import { PanelAddAction } from "./components/PanelAddAction";
-import { useState } from "react";
+import { useId, useState } from "react";
+import { createPortal } from "react-dom";
+import { ArtifactApprovalAction } from "./components/ArtifactApprovalAction";
 import { Button } from "@/components/ui/button";
 import { FileText, Link2, ArrowUpRight, Check } from "lucide-react";
 import "./WorkPanels.css";
@@ -245,7 +247,9 @@ function ArtifactDocument({
   update,
   onError,
   onOpenRecord,
+  toolbar,
 }: Props & {
+  toolbar: HTMLElement | null;
   record: DocumentRecord;
   onOpenRecord?: (id: string, updated?: Thread) => void;
 }) {
@@ -317,24 +321,14 @@ function ArtifactDocument({
           onChange={save}
         />
       </div>
-      {(hasEdits || record.status) && (
-        <footer className="wp-document-review">
-          {hasEdits ? (
-            <>
-              <select
-                aria-label="Approver"
-                value={approver}
-                onChange={(event) => setApprover(event.target.value)}
-              >
-                {thread.members.map((member: { id: string; name: string }) => (
-                  <option key={member.id} value={member.id}>
-                    {member.name}
-                  </option>
-                ))}
-              </select>
-              <Button
-                size="sm"
-                onClick={() => {
+      {toolbar && createPortal(
+        <div className="artifact-approval-toolbar">
+          {hasEdits || !record.status ? (
+              <ArtifactApprovalAction
+                members={thread.members}
+                approver={approver}
+                onApproverChange={setApprover}
+                onRequest={() => {
                   try {
                     const saved = saveArtifactDraft(thread, record.id, {
                       title: title.trim() || current.title,
@@ -352,10 +346,7 @@ function ArtifactDocument({
                     onError((error as Error).message);
                   }
                 }}
-              >
-                Request approval
-              </Button>
-            </>
+              />
           ) : record.status === "approved" ? (
             <span className="wp-inline">
               <Check size={15} /> Approved by {nameFor(record.approverId)}
@@ -377,7 +368,7 @@ function ArtifactDocument({
               Approve artifact
             </Button>
           )}
-        </footer>
+        </div>, toolbar
       )}
     </article>
   );
@@ -391,13 +382,16 @@ export function ThreadArtifacts({
   selectedRecordId,
   onOpenRecord,
   browsing = false,
+  toolbar,
 }: Props & {
+  toolbar: HTMLElement | null;
   creating: boolean;
   onCreatingChange: (creating: boolean) => void;
   browsing?: boolean;
   selectedRecordId?: string;
   onOpenRecord?: (id: string, updated?: Thread) => void;
 }) {
+  const formId = useId();
   const [title, setTitle] = useState("");
   const [content, setContent] = useState<ArtifactEditorValue>({
     body: "",
@@ -418,6 +412,7 @@ export function ThreadArtifacts({
     <section className="work-panel-ui artifact-workspace">
       {creating ? (
         <form
+          id={formId}
           className="artifact-document"
           onSubmit={(event) => {
             event.preventDefault();
@@ -462,26 +457,19 @@ export function ThreadArtifacts({
               onChange={setContent}
             />
           </div>
-          <footer className="wp-document-review">
-            <select
-              aria-label="Approver"
-              value={approver}
-              onChange={(event) => setApprover(event.target.value)}
-            >
-              {thread.members.map((member: { id: string; name: string }) => (
-                <option key={member.id} value={member.id}>
-                  {member.name}
-                </option>
-              ))}
-            </select>
-            <Button type="submit" size="sm">
-              Request approval
-            </Button>
-          </footer>
+          {toolbar && createPortal(
+            <ArtifactApprovalAction
+              members={thread.members}
+              approver={approver}
+              onApproverChange={setApprover}
+              form={formId}
+            />, toolbar
+          )}
         </form>
       ) : selected ? (
         <ArtifactDocument
           key={selected.id}
+          toolbar={toolbar}
           thread={thread}
           record={selected}
           update={update}

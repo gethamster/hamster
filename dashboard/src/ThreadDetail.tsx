@@ -125,6 +125,7 @@ export function Detail({
     }
   }, [selectedRecordId]);
   const [artifactBrowsing, setArtifactBrowsing] = useState(false);
+  const [artifactToolbar, setArtifactToolbar] = useState<HTMLDivElement | null>(null);
   const [creatingArtifact, setCreatingArtifact] = useState(false);
   useEffect(() => {
     setArtifactBrowsing(false);
@@ -605,6 +606,7 @@ export function Detail({
                 },
               ]}
             />
+            <div className="artifact-toolbar-slot" ref={setArtifactToolbar} />
             <div className="panel-toolbar-actions">
               {view === "artifacts" && (
                 <PanelAddAction
@@ -638,6 +640,7 @@ export function Detail({
           )}
           {view === "artifacts" && (
             <ThreadArtifacts
+              toolbar={artifactToolbar}
               thread={thread}
               browsing={artifactBrowsing}
               selectedRecordId={
