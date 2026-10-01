@@ -201,20 +201,13 @@ export default function App() {
   return (
     <div className="app-shell has-navigation">
       <aside className="workspace-nav">
-        <button
-          className="nav-heading"
-          onClick={() => {
-            setSection("Threads");
-            setSelected(null);
-            setCreating(false);
-            setRecordTarget(null);
-          }}
-        >
-          THREADS
-        </button>
-        <nav aria-label="Workspace">
+        <div className="nav-title-row">
+          <h2 className="nav-heading">THREADS</h2>
           <Button
             variant={creating ? "secondary" : "ghost"}
+            size="icon"
+            aria-label="New thread"
+            title="New thread"
             onClick={() => {
               setSection("Threads");
               setCreating(true);
@@ -223,8 +216,9 @@ export default function App() {
             }}
           >
             <Plus size={17} />
-            New Thread
           </Button>
+        </div>
+        <nav aria-label="Workspace">
           <Button
             variant={section === "System" ? "secondary" : "ghost"}
             aria-current={section === "System" ? "page" : undefined}
@@ -278,6 +272,18 @@ export default function App() {
               </Button>
             );
           })}
+          <Button
+            variant={section === "Threads" && !selected && !creating ? "secondary" : "ghost"}
+            aria-current={section === "Threads" && !selected && !creating ? "page" : undefined}
+            onClick={() => {
+              setSection("Threads");
+              setSelected(null);
+              setCreating(false);
+              setRecordTarget(null);
+            }}
+          >
+            More
+          </Button>
         </nav>
       </aside>
       {notice && (
