@@ -331,17 +331,6 @@ export function Detail({
                   onOpen={onOpenThread}
                   onCreate={onCreateChild}
                 />
-                {view === "conversation" && (
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label="Open work panel"
-                    title="Open work panel"
-                    onClick={() => navigate("artifacts")}
-                  >
-                    <PanelRightOpen size={17} />
-                  </Button>
-                )}
                 <Button
                   variant="ghost"
                   size="icon-sm"
@@ -356,6 +345,17 @@ export function Detail({
                   )}
                 </Button>
                 <PinButton pinned={pinned} onClick={togglePin} />
+                {view === "conversation" && (
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="Open work panel"
+                    title="Open work panel"
+                    onClick={() => navigate("artifacts")}
+                  >
+                    <PanelRightOpen size={17} />
+                  </Button>
+                )}
               </>
             }
           />
