@@ -121,7 +121,9 @@ export default function App() {
         "Conversation changes could not be saved. They remain available in this session; existing saved data was preserved.",
       );
   }
+  const [navigationKey, setNavigationKey] = useState(0);
   function openThread(id: string) {
+    setNavigationKey((value) => value + 1);
     setSection("Threads");
     setCreating(false);
     setSelected(id);
@@ -546,6 +548,7 @@ export default function App() {
                     ? recordTarget?.id
                     : undefined
                 }
+                navigationKey={navigationKey}
                 conversation={conversation!}
                 conversations={conversations}
                 onOpenThread={openThread}

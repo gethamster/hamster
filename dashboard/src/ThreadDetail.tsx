@@ -62,6 +62,7 @@ export function Detail({
   togglePin,
   pins,
   toggleRecordPin,
+  navigationKey,
   selectedRecordId,
   conversation,
   conversations,
@@ -71,6 +72,7 @@ export function Detail({
   onMessage,
   onOpenRecord,
 }: {
+  navigationKey: number;
   selectedRecordId?: string;
   conversation: {
     id: string;
@@ -140,6 +142,10 @@ export function Detail({
       setView(defaultView);
     }
   }, [selectedRecordId]);
+  const [artifactBrowsing, setArtifactBrowsing] = useState(false);
+  useEffect(() => {
+    setArtifactBrowsing(false);
+  }, [navigationKey]);
   const [actor, setActor] = useState("owner");
   const composer = useRef<HTMLTextAreaElement>(null);
   const [cursor, setCursor] = useState(0);
@@ -214,14 +220,7 @@ export function Detail({
       );
       return;
     }
-    if (next === "artifacts" && conversation.object?.kind !== "artifact") {
-      const first =
-        jobsFor(thread).artifacts[0] || thread.records.artifacts.at(-1);
-      if (first) {
-        onOpenRecord("artifact", first.id);
-        return;
-      }
-    }
+    if (next === "artifacts") setArtifactBrowsing(true);
     setView(next);
   }
   function act(action: string, next?: View) {
@@ -628,14 +627,17 @@ export function Detail({
           {view === "artifacts" && (
             <ThreadArtifacts
               thread={thread}
+              browsing={artifactBrowsing}
               selectedRecordId={
-                conversation.object?.kind === "artifact"
+                !artifactBrowsing && conversation.object?.kind === "artifact"
                   ? recordId || conversation.object.recordId
                   : undefined
               }
-              onOpenRecord={(id, updated) =>
-                onOpenRecord("artifact", id, updated)
-              }
+              onBrowse={() => setArtifactBrowsing(true)}
+              onOpenRecord={(id, updated) => {
+                setArtifactBrowsing(false);
+                onOpenRecord("artifact", id, updated);
+              }}
               update={update}
               onError={setError}
               renderPin={(record) => recordPin("Artifacts", record)}

@@ -1,0 +1,4 @@
+.file-list { list-style: none; margin: 0; padding: 0; }
+.file-list .file-list-row { width: 100%; height: auto; min-height: 48px; padding: 12px 8px; justify-content: flex-start; gap: 12px; font-weight: 400; text-align: left; }
+.file-list-row svg { flex-shrink: 0; color: var(--text-secondary); }
+.file-list-row span { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
