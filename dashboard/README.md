@@ -35,7 +35,7 @@ The prototype is an interactive **ideas inbox template**, not generated implemen
 
 React, TypeScript, Vite, and Tailwind CSS. Button, Input, Badge, and Separator are actual [shadcn/ui](https://ui.shadcn.com/docs/installation/vite) registry components installed with the official CLI. Their generated source is checked into `src/components/ui`; registry configuration is in `components.json`. shadcn/ui is [MIT licensed](https://github.com/shadcn-ui/ui/blob/main/LICENSE.md). Icon artwork comes from Lucide.
 
-Shared UI components in `src/components/` define page headers and action slots,
+Shared UI components in `src/components/` define a consistent page shell, headers and action slots,
 search fields, pill tabs, workspace navigation, chat composers, and message
 bubbles. Screens supply content and callbacks rather than duplicating these
 layouts. ChatComposer accepts textarea props/ref and a suggestions slot so

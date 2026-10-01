@@ -194,15 +194,6 @@
   font-size: 11px;
   margin-left: -12px;
 }
-/* Each screen has a single, centered work area. */
-.workspace {
-  max-width: 920px;
-  margin: auto;
-  padding: 0 32px;
-}
-.thread-inbox {
-  padding: 56px 0;
-}
 .thread-row {
   width: 100%;
   text-align: left;
@@ -275,12 +266,6 @@
     height: 60px;
     padding: 0 20px;
     gap: 14px;
-  }
-  .workspace {
-    padding: 0 20px;
-  }
-  .thread-inbox {
-    padding: 32px 0;
   }
   .row-stage {
     grid-column: 1;

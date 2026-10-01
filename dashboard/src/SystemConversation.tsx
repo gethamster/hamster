@@ -21,7 +21,7 @@ export function SystemConversation({ active }: { active: boolean }) {
   const [conversation, setConversation] = useState(loaded.conversation);
   const [blocked, setBlocked] = useState(loaded.blocked);
   const [error, setError] = useState("");
-  const bottom = useRef<HTMLDivElement>(null);
+  const messages = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (blocked) return;
     try {
@@ -31,7 +31,9 @@ export function SystemConversation({ active }: { active: boolean }) {
     }
   }, [conversation, blocked]);
   useEffect(() => {
-    if (active) bottom.current?.scrollIntoView({ block: "nearest" });
+    if (active && messages.current) {
+      messages.current.scrollTop = messages.current.scrollHeight;
+    }
   }, [active, conversation.messages.length]);
   return (
     <section
@@ -51,6 +53,7 @@ export function SystemConversation({ active }: { active: boolean }) {
       )}
       <div
         className="system-messages"
+        ref={messages}
         role="log"
         aria-label="Conversation"
         aria-live="polite"
@@ -69,7 +72,6 @@ export function SystemConversation({ active }: { active: boolean }) {
             </MessageBubble>
           ),
         )}
-        <div ref={bottom} />
       </div>
       <ChatComposer
         sticky
