@@ -9,9 +9,12 @@ for public use until every gate below is demonstrated on the pinned images.
   native `foundry-components` operator project. Both planning and review stages
   passed with real model execution; their original workflows have been extended
   with bounded implementation and independent review. Deliver registration passed
-  native review; System's catalog/client candidate passed the full host repository
-  check. Final coverage, native producer/consumer qualification and publication
-  remain open. Installed Deliver still lacks the new registration capability;
+  native review, all 83 host test suites and final PR/main CI; PR111 is merged
+  and the 0.6.26 release workflow is running. System's catalog/client candidate
+  passed the full host repository check, changed-component coverage above 80%,
+  and the actual isolated native producer/consumer boundary. Artifact qualification
+  and installation remain open. System's native assembly attempt is held for a
+  declared write-scope violation; its reviewed host candidate is qualified. Installed Deliver still lacks the new registration capability;
   qualified component publisher recipes are subsequent work. Browser
   grants, new-project Signals export, and Discover/Release/Signals general
   administration remain separate gates. The runtime permits two slots, but

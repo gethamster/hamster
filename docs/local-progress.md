@@ -40,19 +40,29 @@ now have revision 2 implementation and independent review stages, sharing the
 reviewed registration contract
 `b48e891c104a8cfa58164705bed077cc67659a95c96174165c82bb0aa661a59e`.
 Deliver's registration implementation and independent native review passed.
-Host validation then caught Mac fixture paths and an early-return setup-lock
-leak; the repair passed 18 focused tests and independent review. Full qualification
-remains open after an unrelated remote-runtime readiness test failed.
-System produced committed catalog/client changes, including the exact reviewed
-slug grammar. Its full `./scripts/check.sh` passed on the equipped host after
-adding compiled catalogs to the helper build context and schema examples to the
-contract suite. Changed-component coverage, native independent review and the
-actual producer/consumer boundary remain publication gates.
+Host repairs cover Mac fixture paths, setup-lock release on every ordinary
+return, and release-fixture identity. Final qualification passed 991 tests
+(three existing opt-in tests ignored), all 83 test suites, Clippy and the 18
+offline installer tests. Changed Deliver modules have 86.67–97.30% line coverage.
+[Horde PR111](https://github.com/gethamster/horde/pull/111) merged at
+`31909098bb6c6505253bc30154fccd634631e76d`; final PR and main CI passed.
+The normal 0.6.26 release workflow is running; its artifacts are not yet qualified.
 
-The System task's private-GitHub remote lacked a worker credential during
-integration. Restoring its approved local source bundle and resuming the original
-task preserves its commits and attempts; no credential was copied to a worker.
-These changes are candidates, not installed registration capability.
+System's catalog, strict registration client, packaged catalogs and schema
+examples passed the full `./scripts/check.sh`. A typed response-body recovery
+repair reconciles a truncated successful PUT through the original operation's
+GET without another PUT. All 31 setup API tests pass; changed modules have
+91.91–97.69% line coverage. The actual native System and Deliver binaries passed
+an isolated authenticated registration, durable readback, exact replay after
+restart, changed-content conflict and unauthorized-access test. This fixture
+changed no live installation and does not replace browser acceptance.
+
+System's native task retains a failed assembly attempt: integrating reviewed
+main touched documentation outside that step's declared write scope. The runtime
+correctly held the attempt. The qualified host candidate contains the reviewed
+implementation and repairs; shipping it does not claim that native task completed.
+No credentials were copied to workers. Installed Deliver still lacks the new
+registration capability until the qualified artifact is deployed.
 
 The first implementation prerequisite is a typed project-registration operation
 in Deliver's private setup API. System's catalog consumer follows that contract.
