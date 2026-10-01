@@ -49,7 +49,7 @@ export function configureBuild(t, mode, app, repository, kind) {
     typeof repository !== "string" ||
     repository.length > 2000 ||
     (repository && !web(repository)) ||
-    !["ideas", "notes", "estimate"].includes(kind)
+    !["ideas", "notes", "estimate", "calculator"].includes(kind)
   )
     throw new Error("Choose an app and a valid repository link, if provided.");
   return {

@@ -87,7 +87,7 @@ export function BuildSetup({
   const [mode, setMode] = useState(setup.mode),
     [app, setApp] = useState(setup.app),
     [repo, setRepo] = useState(setup.repository),
-    [kind, setKind] = useState(thread.previewKind || "ideas");
+    [kind, setKind] = useState(thread.previewKind || "calculator");
   return (
     <section className="job-form">
       <p className="brief-copy">{thread.brief}</p>
@@ -126,6 +126,7 @@ export function BuildSetup({
         <label>
           Interactive sample
           <select value={kind} onChange={(e) => setKind(e.target.value)}>
+            <option value="calculator">Calculator</option>
             <option value="ideas">Ideas inbox</option>
             <option value="notes">Decision notes</option>
             <option value="estimate">Project estimator</option>

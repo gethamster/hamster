@@ -1,0 +1,73 @@
+.app-preview-label {
+  color: #576d72;
+  font-size: 12px;
+  margin-bottom: 10px;
+}
+.app-preview-canvas {
+  background: #dfedef;
+  padding: 20px 24px;
+  border-radius: 10px;
+  min-height: 350px;
+}
+.app-preview-canvas .preview-app {
+  background: white;
+  margin: 0 auto;
+}
+.calculator {
+  width: 320px;
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 16px;
+  background: #fff;
+  border: 1px solid #c8dbde;
+  border-radius: 16px;
+  box-shadow: 0 14px 36px #29495112;
+}
+.calculator-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.calculator-header h2 {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0;
+}
+.calculator-display {
+  display: block;
+  text-align: right;
+  padding: 14px 0;
+  color: #163d44;
+  font-size: clamp(24px, 4vw, 38px);
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.calculator-keys {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.calculator-keys button {
+  height: 42px;
+  font-size: 20px;
+  border-color: #dce5e6;
+}
+.calculator-keys .calculator-operator {
+  background: #edf4f5;
+  color: #234e57;
+}
+.calculator-keys button[aria-label="Equals"] {
+  background: #205361;
+  color: white;
+  border-color: #205361;
+}
+@media (max-width: 540px) {
+  .app-preview-canvas {
+    padding: 24px 12px;
+  }
+  .calculator {
+    padding: 16px;
+  }
+}
