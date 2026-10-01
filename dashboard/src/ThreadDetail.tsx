@@ -1,3 +1,4 @@
+import { Link, UserPlus } from "lucide-react";
 import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
 import { usePageScrollReset } from "./components/PageShell";
 import { ChatComposer } from "./components/ChatComposer";
@@ -278,6 +279,18 @@ export function Detail({
             </div>
             {canMessage && (
               <ChatComposer
+                actions={[
+                  {
+                    label: "Add people",
+                    icon: <UserPlus size={16} aria-hidden="true" />,
+                    onSelect: () => navigate("people"),
+                  },
+                  {
+                    label: "Add link",
+                    icon: <Link size={16} aria-hidden="true" />,
+                    onSelect: () => navigate("context"),
+                  },
+                ]}
                 value={draft}
                 label="Message the thread"
                 textareaRef={composer}
@@ -311,7 +324,11 @@ export function Detail({
                   onSelect: (event) =>
                     setCursor(event.currentTarget.selectionStart),
                   onKeyDown: (event) => {
-                    if (!mentionOpen) return;
+                    if (
+                      !mentionOpen ||
+                      event.nativeEvent.isComposing ||
+                      event.nativeEvent.keyCode === 229
+                    ) return;
                     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                       event.preventDefault();
                       setMentionIndex(
@@ -321,7 +338,7 @@ export function Detail({
                       );
                     } else if (
                       event.key === "Enter" &&
-                      !event.nativeEvent.isComposing
+                      !event.shiftKey
                     ) {
                       event.preventDefault();
                       chooseMention(activeMention);

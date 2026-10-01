@@ -44,7 +44,10 @@ Shared UI components in `src/components/` define a consistent page shell, header
 search fields, pill tabs, workspace navigation, chat composers, and message
 bubbles. Screens supply content and callbacks rather than duplicating these
 layouts. ChatComposer accepts textarea props/ref and a suggestions slot so
-thread mentions and the persistent System conversation use the same input.
+thread mentions and the persistent System conversation use the same input. The composer
+starts as a compact pill and grows with the draft. Its optional add menu exposes
+existing thread actions for people and links. Enter sends, Shift+Enter inserts a
+line break, and mention selection takes precedence over sending.
 
 Thread workspaces keep Chat and the selected work page as whole movable panes.
 Drag a pane handle to swap their positions; the layout persists in this browser.
