@@ -1,0 +1,162 @@
+.thread-navigation {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.thread-navigation-popover {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: 50;
+  width: min(280px, calc(100vw - 32px));
+  padding: 8px;
+  border: 1px solid var(--stroke-default);
+  border-radius: 14px;
+  background: var(--surface-control);
+  color: var(--text-primary);
+  box-shadow: 0 8px 28px #00000012;
+  text-align: left;
+  font-size: 13px;
+}
+.thread-navigation-label {
+  padding: 6px 8px;
+  font-weight: 550;
+}
+.thread-navigation-children {
+  max-height: 220px;
+  overflow-y: auto;
+}
+.thread-navigation-children button {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: 8px;
+  padding: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.thread-navigation-children button:hover,
+.thread-navigation-children button:focus-visible {
+  background: var(--surface-hover);
+}
+.thread-navigation-empty {
+  padding: 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.thread-navigation-form {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+}
+.thread-navigation-form label,
+.thread-message-dialog label {
+  font-size: 12px;
+  font-weight: 550;
+}
+.thread-navigation-form label span {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+.thread-navigation-form textarea,
+.thread-message-dialog textarea,
+.thread-message-dialog select {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--stroke-default);
+  border-radius: 8px;
+  background: var(--surface-control);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+}
+.thread-navigation-form textarea,
+.thread-message-dialog textarea {
+  resize: vertical;
+}
+.thread-navigation-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 4px;
+}
+.thread-navigation-error {
+  color: var(--destructive);
+  font-size: 12px;
+}
+.thread-message-action {
+  display: inline-flex;
+  margin-left: 4px;
+  vertical-align: middle;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.chat-message:hover .thread-message-action,
+.chat-message:focus-within .thread-message-action,
+.thread-message-action:hover,
+.thread-message-action:focus-within {
+  opacity: 1;
+}
+.thread-message-dialog {
+  margin: auto;
+  padding: 20px;
+  width: min(440px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  border: 1px solid var(--stroke-default);
+  border-radius: 16px;
+  background: var(--surface-control);
+  color: var(--text-primary);
+}
+.thread-message-dialog::backdrop {
+  background: #0006;
+}
+.thread-message-dialog form {
+  display: grid;
+  gap: 10px;
+}
+.thread-message-dialog-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.thread-message-dialog-heading h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 550;
+}
+@media (hover: none) {
+  .thread-message-action {
+    opacity: 1;
+  }
+}
+
+.thread-handoff {
+  margin: 0 0 20px;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+.thread-message-link {
+  display: block;
+  border: 0;
+  padding: 0 0 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.chat-message-author {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}

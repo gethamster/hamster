@@ -250,7 +250,11 @@ export function ThreadArtifacts({
   update,
   onError,
   renderPin,
+  selectedRecordId,
+  onOpenRecord,
 }: Props & {
+  selectedRecordId?: string;
+  onOpenRecord?: (id: string, updated?: Thread) => void;
   renderPin: (record: { id: string; title: string }) => ReactNode;
 }) {
   const [creating, setCreating] = useState(false);
@@ -265,7 +269,9 @@ export function ThreadArtifacts({
     ...thread.records.artifacts,
   ];
   const selected =
-    documents.find((document) => document.id === selectedId) || documents[0];
+    documents.find(
+      (document) => document.id === (selectedRecordId || selectedId),
+    ) || documents[0];
   const nameFor = (id?: string) =>
     thread.members.find((member: { id: string }) => member.id === id)?.name;
   return (
@@ -297,6 +303,7 @@ export function ThreadArtifacts({
               const next = createArtifact(thread, title, body, approver);
               setSelectedId(jobsFor(next).artifacts.at(-1)!.id);
               update(next);
+              onOpenRecord?.(jobsFor(next).artifacts.at(-1)!.id, next);
               setCreating(false);
               setTitle("");
               setBody("");
@@ -353,7 +360,10 @@ export function ThreadArtifacts({
                 type="button"
                 key={document.id}
                 aria-pressed={document.id === selected.id}
-                onClick={() => setSelectedId(document.id)}
+                onClick={() => {
+                  setSelectedId(document.id);
+                  onOpenRecord?.(document.id);
+                }}
               >
                 <FileText size={16} aria-hidden="true" />
                 <span>
@@ -616,7 +626,9 @@ export function ReleaseReview({
                       ? "Approved"
                       : document.status === "pending"
                         ? "Pending"
-                        : document.revision ? `${document.producer} · v${document.revision}` : `${document.producer} · Scope`}
+                        : document.revision
+                          ? `${document.producer} · v${document.revision}`
+                          : `${document.producer} · Scope`}
                   </small>
                 </summary>
                 <p>{document.body}</p>

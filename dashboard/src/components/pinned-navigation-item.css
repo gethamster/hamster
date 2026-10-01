@@ -2,7 +2,7 @@
 .workspace-nav nav .pinned-nav-open { width: 100%; }
 .workspace-nav nav .pinned-nav-unpin {
   position: absolute;
-  right: 4px;
+  right: 8px;
   top: 50%;
   transform: translateY(-50%);
   width: 28px;
@@ -28,7 +28,7 @@
 }
 @media (hover: none), (pointer: coarse) {
   .workspace-nav nav .pinned-nav-unpin { opacity: 1; pointer-events: auto; }
-  .workspace-nav nav .pinned-nav-open { padding-right: 36px; }
+  .workspace-nav nav .pinned-nav-open { padding-right: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .workspace-nav nav .pinned-nav-unpin { transition: none; }
