@@ -8,14 +8,14 @@ const stages = {
 };
 const clean = (value) =>
   typeof value === "string" && value.trim().length > 0 && value.length <= 4000;
-export function createThread(idea, scope, id) {
-  if (!clean(idea) || !["Individual", "Team"].includes(scope) || !clean(id))
-    throw new Error("Add an idea and choose a workspace.");
+export function createThread(idea, id) {
+  if (!clean(idea) || !clean(id))
+    throw new Error("Add an idea to start a thread.");
   return describe({
     id,
     title: idea.trim().slice(0, 85),
     brief: idea.trim(),
-    scope,
+    members: [{ id: "owner", name: "You", role: "owner" }],
     phase: "discovery",
     revision: 0,
     approvedRevision: null,
@@ -32,7 +32,7 @@ export function createThread(idea, scope, id) {
 function describe(t) {
   return {
     ...t,
-    project: t.scope === "Team" ? "Team workspace" : "Personal",
+    project: "Thread",
     stage: stages[t.phase],
     state:
       t.phase === "released"
@@ -45,13 +45,16 @@ function describe(t) {
   };
 }
 export function transition(thread, action, actor, value = "") {
-  if (!["owner", "reviewer"].includes(actor))
-    throw new Error("Choose a demo participant.");
+  const participant = thread.members.find((member) => member.id === actor);
+  if (!participant) throw new Error("Choose a demo participant.");
   if (thread.messages.length > 496)
     throw new Error(
       "This demo thread has reached its conversation limit. Start another thread.",
     );
-  const author = actor === "owner" ? "You" : "Sam · reviewer";
+  const author = participant.name;
+  const reviewers = thread.members.filter(
+    (member) => member.role === "reviewer",
+  );
   const add = (t, text) =>
     describe({
       ...t,
@@ -77,7 +80,7 @@ export function transition(thread, action, actor, value = "") {
         );
       return add(
         { ...t, brief },
-        "Added to the brief. Review the shared outcome on the right; when it’s ready, agree to build.",
+        "Added to the brief. Review the updated brief; when it’s ready, agree to build.",
       );
     }
     return add(
@@ -104,13 +107,15 @@ export function transition(thread, action, actor, value = "") {
   if (action === "review" && thread.phase === "prototype")
     return add(
       { ...thread, phase: "review", approvedRevision: thread.revision },
-      `Revision ${thread.revision} is ready for release review.${thread.scope === "Team" ? " Sam must approve this team release." : ""}`,
+      `Revision ${thread.revision} is ready for release review.${reviewers.length ? ` ${reviewers.map((member) => member.name).join(" or ")} must approve this release.` : ""}`,
     );
   if (
     action === "release" &&
     thread.phase === "review" &&
     thread.approvedRevision === thread.revision &&
-    (thread.scope === "Individual" ? actor === "owner" : actor === "reviewer")
+    (reviewers.length
+      ? participant.role === "reviewer"
+      : participant.role === "owner")
   )
     return add(
       { ...thread, phase: "released" },
@@ -121,7 +126,7 @@ export function transition(thread, action, actor, value = "") {
   );
 }
 export function encode(threads) {
-  const raw = JSON.stringify({ version: 1, threads });
+  const raw = JSON.stringify({ version: 2, threads });
   if (!decode(raw))
     throw new Error(
       "Cannot save this change: the demo storage or thread limit has been reached. Your previous work is unchanged.",
@@ -133,20 +138,40 @@ export function decode(raw) {
     if (typeof raw !== "string" || raw.length > 2000000) return null;
     const data = JSON.parse(raw);
     if (
-      data.version !== 1 ||
+      ![1, 2].includes(data.version) ||
       !Array.isArray(data.threads) ||
       !data.threads.length ||
       data.threads.length > 100
     )
       return null;
+    const normalized = data.threads.map((t) => {
+      if (!t || typeof t !== "object") return t;
+      const { scope, ...rest } = t;
+      if (
+        data.version === 1 &&
+        !t.members &&
+        ["Team", "Individual"].includes(scope)
+      ) {
+        return {
+          ...rest,
+          members: [
+            { id: "owner", name: "You", role: "owner" },
+            ...(scope === "Team"
+              ? [{ id: "reviewer", name: "Sam", role: "reviewer" }]
+              : []),
+          ],
+        };
+      }
+      return rest;
+    });
     if (
-      !data.threads.every(
+      !normalized.every(
         (t) =>
           t &&
           clean(t.id) &&
           clean(t.title) &&
           clean(t.brief) &&
-          ["Team", "Individual"].includes(t.scope) &&
+          validMembers(t.members) &&
           phases.includes(t.phase) &&
           Number.isSafeInteger(t.revision) &&
           t.revision >= 0 &&
@@ -161,7 +186,7 @@ export function decode(raw) {
     )
       return null;
     if (
-      !data.threads.every((t) =>
+      !normalized.every((t) =>
         t.phase === "discovery" || t.phase === "building"
           ? t.revision === 0 && t.approvedRevision === null
           : t.revision > 0 &&
@@ -173,8 +198,62 @@ export function decode(raw) {
       return null;
     if (new Set(data.threads.map((t) => t.id)).size !== data.threads.length)
       return null;
-    return data.threads.map(describe);
+    return normalized.map(describe);
   } catch {
     return null;
   }
+}
+
+function validMembers(members) {
+  return (
+    Array.isArray(members) &&
+    members.length > 0 &&
+    members.length <= 20 &&
+    members.every(
+      (m) =>
+        m &&
+        clean(m.id) &&
+        clean(m.name) &&
+        m.name.length <= 80 &&
+        ["owner", "member", "reviewer"].includes(m.role),
+    ) &&
+    members.filter((m) => m.role === "owner").length === 1 &&
+    members.some((m) => m.id === "owner" && m.role === "owner") &&
+    new Set(members.map((m) => m.id)).size === members.length
+  );
+}
+export function addMember(thread, name, role = "member") {
+  if (
+    !clean(name) ||
+    name.trim().length > 80 ||
+    !["member", "reviewer"].includes(role)
+  )
+    throw new Error("Enter a name of up to 80 characters.");
+  if (thread.members.length >= 20)
+    throw new Error("This demo supports up to 20 people per thread.");
+  if (thread.messages.length >= 500)
+    throw new Error("This thread has reached its conversation limit.");
+  if (
+    thread.members.some(
+      (m) => m.name.toLowerCase() === name.trim().toLowerCase(),
+    )
+  )
+    throw new Error("This person is already in the thread.");
+  const member = {
+    id: `member-${thread.members.length + 1}`,
+    name: name.trim(),
+    role,
+  };
+  const updated = describe({
+    ...thread,
+    members: [...thread.members, member],
+    messages: [
+      ...thread.messages,
+      {
+        author: "System · demo",
+        text: `${member.name} joined the demo thread${role === "reviewer" ? " as a release reviewer" : ""}. No invitation was sent.`,
+      },
+    ],
+  });
+  return updated;
 }

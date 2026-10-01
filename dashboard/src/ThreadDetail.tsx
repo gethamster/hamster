@@ -1,46 +1,102 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  ArrowLeft,
   ArrowUp,
   ArrowUpRight,
   Check,
-  Circle,
-  CircleDot,
   Copy,
   Layers2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { createThread, transition } from "./workflow.mjs";
-type Thread = ReturnType<typeof createThread>;
+import { Input } from "@/components/ui/input";
+import { createThread, addMember, transition } from "./workflow.mjs";
 import { Preview } from "./Preview";
-function StateIcon({ state }: { state: string }) {
-  const Icon =
-    state === "Done" ? Check : state === "Needs you" ? CircleDot : Circle;
-  return <Icon size={14} />;
-}
+import {
+  mentionQuery,
+  matchingMembers,
+  insertMention,
+  mentionSegments,
+} from "./mentions.mjs";
+type Thread = ReturnType<typeof createThread>;
+type View =
+  "conversation" | "brief" | "prototype" | "release" | "handoff" | "people";
+
 export function Detail({
   thread,
   update,
+  back,
 }: {
   thread: Thread;
   update: (t: Thread) => void;
+  back: () => void;
 }) {
-  const messagesRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const messages = messagesRef.current;
-    if (messages) messages.scrollTop = messages.scrollHeight;
-  }, [thread.messages.length]);
+  const [view, setView] = useState<View>("conversation");
   const [actor, setActor] = useState("owner");
   const [draft, setDraft] = useState("");
-  const [tab, setTab] = useState("work");
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const [cursor, setCursor] = useState(0);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionDismissed, setMentionDismissed] = useState(false);
+  const pendingMention = useRef<ReturnType<typeof mentionQuery>>(null);
+  const pendingCaret = useRef<number | null>(null);
+  const query = mentionQuery(draft, cursor);
+  const matches = query ? matchingMembers(thread.members, query.query) : [];
+  const mentionOpen = !!query && !mentionDismissed;
+  const activeMention = Math.min(mentionIndex, matches.length);
+  function chooseMention(index: number) {
+    if (index === matches.length) {
+      pendingMention.current = query;
+      setMentionDismissed(true);
+      navigate("people");
+      return;
+    }
+    if (!query) return;
+    const next = insertMention(draft, query, matches[index].name);
+    if (next.text.length > 4000) {
+      setError("The message is too long to add this mention.");
+      return;
+    }
+    setDraft(next.text);
+    setCursor(next.cursor);
+    setMentionDismissed(true);
+    requestAnimationFrame(() => {
+      composer.current?.focus();
+      composer.current?.setSelectionRange(next.cursor, next.cursor);
+    });
+  }
   const [error, setError] = useState("");
   const [copied, setCopied] = useState("");
+  const [memberName, setMemberName] = useState("");
+  const [reviewer, setReviewer] = useState(false);
   const [destination, setDestination] = useState("ChatGPT");
-  function act(action: string) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (view === "conversation" && pendingCaret.current !== null) {
+      composer.current?.focus();
+      composer.current?.setSelectionRange(
+        pendingCaret.current,
+        pendingCaret.current,
+      );
+      pendingCaret.current = null;
+    } else heading.current?.focus();
+  }, [view]);
+  function navigate(next: View) {
+    if (next === "conversation") {
+      setActor("owner");
+      if (pendingMention.current) {
+        pendingMention.current = null;
+        setMentionDismissed(false);
+      }
+    }
+    setError("");
+    setView(next);
+  }
+  function act(action: string, next?: View) {
     try {
       update(transition(thread, action, actor, draft));
-      setDraft("");
+      if (action === "message") setDraft("");
       setError("");
+      if (next) setView(next);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -48,7 +104,16 @@ export function Detail({
   const canMessage = ["discovery", "prototype", "review"].includes(
     thread.phase,
   );
-  const context = `Continue thread ${thread.id}: ${thread.title}\nWorkspace: ${thread.scope}\nBrief: ${thread.brief}\nCurrent step: ${thread.stage}\nRevision: ${thread.revision}\nLatest feedback: ${thread.feedback || "None"}\nThis is copied context from a local UX demo, not a connected thread. Responses must be manually added back to System.`;
+  const context = `Continue thread ${thread.id}: ${thread.title}\nPeople: ${thread.members.map((member: { name: string }) => member.name).join(", ")}\nBrief: ${thread.brief}\nCurrent step: ${thread.stage}\nRevision: ${thread.revision}\nLatest feedback: ${thread.feedback || "None"}\nThis is copied context from a local UX demo, not a connected thread. Responses must be manually added back to System.`;
+  const titles = {
+    conversation: thread.title,
+    brief: "The brief",
+    prototype: "Prototype",
+    release:
+      thread.phase === "released" ? "Released version" : "Review release",
+    handoff: "Continue in your assistant",
+    people: "People",
+  };
   async function copy() {
     try {
       await navigator.clipboard.writeText(context);
@@ -57,97 +122,112 @@ export function Detail({
       setCopied("Clipboard unavailable. Select and copy the context below.");
     }
   }
+  const releaseReviewer = thread.members.find(
+    (member: { role: string }) => member.role === "reviewer",
+  );
+  const approver =
+    releaseReviewer ||
+    thread.members.find((member: { role: string }) => member.role === "owner");
+  function invite() {
+    try {
+      const updated = addMember(
+        thread,
+        memberName,
+        reviewer ? "reviewer" : "member",
+      );
+      const added = updated.members[updated.members.length - 1];
+      const insertion = pendingMention.current
+        ? insertMention(draft, pendingMention.current, added.name)
+        : null;
+      if (insertion && insertion.text.length > 4000) {
+        throw new Error(
+          "The message is too long to add this mention. Return to the conversation and shorten it first.",
+        );
+      }
+      update(updated);
+      if (insertion) {
+        setDraft(insertion.text);
+        setCursor(insertion.cursor);
+        pendingCaret.current = insertion.cursor;
+        navigate("conversation");
+        setMentionDismissed(true);
+      }
+      setMemberName("");
+      setReviewer(false);
+      setError("");
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  function openArtifact() {
+    if (thread.phase === "building") act("complete", "prototype");
+    else
+      navigate(
+        thread.phase === "discovery"
+          ? "brief"
+          : thread.phase === "prototype"
+            ? "prototype"
+            : "release",
+      );
+  }
   return (
     <article className="thread-detail flow-detail">
-      <div className="detail-meta">
-        <span>{thread.project}</span>
-        <span className="meta-slash">/</span>
-        <span>{thread.id}</span>
-        <Badge variant="outline" className="ml-auto gap-1.5 font-normal">
-          <StateIcon state={thread.state} />
-          {thread.stage}
-        </Badge>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="back-link"
+        onClick={
+          view === "conversation" ? back : () => navigate("conversation")
+        }
+      >
+        <ArrowLeft size={14} /> Back to{" "}
+        {view === "conversation" ? "threads" : "conversation"}
+      </Button>
+      <div className="focus-heading">
+        <h1 ref={heading} tabIndex={-1}>
+          {titles[view]}
+        </h1>
+        <p>
+          {view === "conversation"
+            ? `${thread.project} · ${thread.stage}`
+            : thread.title}
+        </p>
       </div>
-      <h2>{thread.title}</h2>
-      <div className="thread-toolbar">
-        <span>One thread, from idea to release.</span>
-        {thread.scope === "Team" && (
-          <label>
-            Viewing as{" "}
-            <select
-              aria-label="Demo participant"
-              value={actor}
-              onChange={(e) => setActor(e.target.value)}
-            >
-              <option value="owner">You · owner</option>
-              <option value="reviewer">Sam · reviewer</option>
-            </select>
-          </label>
-        )}
-      </div>
-      <div className="detail-tabs">
-        <Button
-          variant={tab === "work" ? "secondary" : "ghost"}
-          size="sm"
-          onClick={() => setTab("work")}
-        >
-          Thread
-        </Button>
-        <Button
-          variant={tab === "handoff" ? "secondary" : "ghost"}
-          size="sm"
-          onClick={() => setTab("handoff")}
-        >
-          <ArrowUpRight size={14} />
-          Continue in your assistant
-        </Button>
-      </div>
-      {tab === "handoff" ? (
-        <section className="handoff-card">
-          <div className="eyebrow">YOUR ASSISTANT, SHARED CONTEXT</div>
-          <h3>Pick up where you left off.</h3>
-          <p>
-            Take the brief and current revision to your preferred assistant.
-            This concept is not connected to ChatGPT or Claude; copy context out
-            and paste useful responses back into the thread.
-          </p>
-          <div className="assistant-options">
-            {["ChatGPT", "Claude"].map((name) => (
+      {view === "conversation" && (
+        <>
+          <div className="next-step">
+            <Button variant="outline" size="sm" onClick={openArtifact}>
+              {thread.phase === "discovery"
+                ? "Review brief"
+                : thread.phase === "building"
+                  ? "Open sample prototype"
+                  : thread.phase === "prototype"
+                    ? "Open prototype"
+                    : thread.phase === "review"
+                      ? "Review release"
+                      : "View released version"}
+              <ArrowUpRight size={14} />
+            </Button>
+            <div className="quiet-actions">
               <Button
-                key={name}
-                variant={name === destination ? "secondary" : "outline"}
-                onClick={() => {
-                  setDestination(name);
-                  setCopied("");
-                }}
+                variant="ghost"
+                size="sm"
+                onClick={() => navigate("people")}
               >
-                {name}
+                People
+                {thread.members.length > 1 ? ` · ${thread.members.length}` : ""}
               </Button>
-            ))}
-          </div>
-          <textarea
-            aria-label="Assistant handoff context"
-            readOnly
-            value={context}
-          />
-          <Button onClick={copy}>
-            <Copy size={14} />
-            Copy for {destination}
-          </Button>
-          <p role="status">{copied}</p>
-          <div className="privacy-note">
-            Only this shared thread is included. No private assistant
-            conversations are imported. Team members would resume the same
-            thread through a connected plugin.
-          </div>
-        </section>
-      ) : (
-        <div className="work-columns">
-          <section className="conversation" aria-label="Conversation">
-            <div className="section-title">
-              Conversation <span>Shared thread · demo replies</span>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => navigate("handoff")}
+              >
+                Continue in assistant
+              </Button>
             </div>
-            <div className="messages" ref={messagesRef}>
+          </div>
+          <section className="conversation" aria-label="Conversation">
+            <div className="messages">
               {thread.messages.map(
                 (m: { author: string; text: string }, index: number) => (
                   <div
@@ -166,34 +246,129 @@ export function Detail({
                       </span>
                       {m.author}
                     </div>
-                    <p>{m.text}</p>
+                    <p>
+                      {mentionSegments(m.text, thread.members).map(
+                        (
+                          part: { text: string; mention: boolean },
+                          partIndex: number,
+                        ) =>
+                          part.mention ? (
+                            <span className="member-mention" key={partIndex}>
+                              {part.text}
+                            </span>
+                          ) : (
+                            part.text
+                          ),
+                      )}
+                    </p>
                   </div>
                 ),
               )}
             </div>
-            {canMessage ? (
+            {canMessage && (
               <form
                 className="composer"
-                onSubmit={(e) => {
-                  e.preventDefault();
+                onSubmit={(event) => {
+                  event.preventDefault();
                   act("message");
                 }}
               >
                 <textarea
+                  ref={composer}
+                  role="combobox"
+                  aria-expanded={mentionOpen}
+                  aria-autocomplete="list"
+                  aria-controls={mentionOpen ? "mention-options" : undefined}
+                  aria-activedescendant={
+                    mentionOpen ? `mention-option-${activeMention}` : undefined
+                  }
                   aria-label="Message the thread"
                   placeholder={
                     thread.phase === "discovery"
-                      ? "Clarify the idea, audience, or first useful outcome…"
+                      ? "What should we build?"
                       : "What would you change?"
                   }
                   maxLength={4000}
                   value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
+                  onChange={(event) => {
+                    setDraft(event.target.value);
+                    setCursor(event.target.selectionStart);
+                    setMentionIndex(0);
+                    const nextQuery = mentionQuery(
+                      event.target.value,
+                      event.target.selectionStart,
+                    );
+                    setMentionDismissed(
+                      mentionDismissed && query?.start === nextQuery?.start,
+                    );
+                  }}
+                  onSelect={(event) =>
+                    setCursor(event.currentTarget.selectionStart)
+                  }
+                  onKeyDown={(event) => {
+                    if (!mentionOpen) return;
+                    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                      event.preventDefault();
+                      setMentionIndex(
+                        (activeMention +
+                          (event.key === "ArrowDown" ? 1 : matches.length)) %
+                          (matches.length + 1),
+                      );
+                    } else if (
+                      event.key === "Enter" &&
+                      !event.nativeEvent.isComposing
+                    ) {
+                      event.preventDefault();
+                      chooseMention(activeMention);
+                    } else if (event.key === "Escape") {
+                      event.preventDefault();
+                      setMentionDismissed(true);
+                    }
+                  }}
                 />
+                {mentionOpen && (
+                  <div
+                    className="mention-picker"
+                    id="mention-options"
+                    role="listbox"
+                    aria-label="Mention a person"
+                  >
+                    {matches.map(
+                      (
+                        member: { id: string; name: string; role: string },
+                        index: number,
+                      ) => (
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={activeMention === index}
+                          id={`mention-option-${index}`}
+                          key={member.id}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => chooseMention(index)}
+                        >
+                          <span>{member.name}</span>
+                          <small>{member.role}</small>
+                        </button>
+                      ),
+                    )}
+                    {!matches.length && <p>No matching people</p>}
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={activeMention === matches.length}
+                      id={`mention-option-${matches.length}`}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => chooseMention(matches.length)}
+                    >
+                      Add someone…
+                    </button>
+                  </div>
+                )}
                 <div>
                   <span>
-                    {actor === "owner" ? "You" : "Sam"} · visible to{" "}
-                    {thread.scope === "Team" ? "the team" : "you"}
+                    {thread.members.length > 1 ? "Shared thread" : "Only you"} ·
+                    type @ to mention · demo replies
                   </span>
                   <Button
                     size="icon"
@@ -205,140 +380,217 @@ export function Detail({
                   </Button>
                 </div>
               </form>
-            ) : (
-              <p className="muted-note">
-                {thread.phase === "released"
-                  ? "This demo thread is complete. Start a new thread to explore another idea."
-                  : "The agreed brief is ready. Open the sample prototype to review and give feedback."}
-              </p>
-            )}
-            {error && (
-              <p role="alert" className="form-error">
-                {error}
-              </p>
             )}
           </section>
-          <aside className="artifact" aria-label="Current artifact">
-            <div className="section-title">
-              {thread.phase === "discovery"
-                ? "The brief"
-                : thread.phase === "review"
-                  ? "Release review"
-                  : thread.phase === "released"
-                    ? "Released version"
-                    : "The prototype"}
-              <span>
-                {thread.revision ? `Revision ${thread.revision}` : "Draft"}
-              </span>
-            </div>
-            {thread.phase === "discovery" ? (
-              <>
-                <h3>The first useful version</h3>
-                <p className="brief-copy">{thread.brief}</p>
-                <div className="artifact-rule" />
-                <h4>How we’ll review it</h4>
-                <ul>
-                  <li>Try a small, interactive first slice.</li>
-                  <li>Leave feedback in this thread.</li>
-                  <li>Approve an exact revision before release.</li>
-                </ul>
-                <p className="muted-note">
-                  Demo scope: a reusable ideas-inbox preview. Your brief is
-                  preserved; real Discovery and Delivery are not connected.
-                </p>
-                <Button
-                  className="wide-button"
-                  disabled={actor !== "owner"}
-                  onClick={() => act("build")}
-                >
-                  Agree & build prototype <ArrowUpRight size={14} />
-                </Button>
-                {actor !== "owner" && (
-                  <p className="muted-note">
-                    The owner agrees the scope and starts delivery.
-                  </p>
-                )}
-              </>
-            ) : thread.phase === "building" ? (
-              <>
-                <div className="build-placeholder">
-                  <Layers2 size={28} />
-                  <h3>The brief is agreed.</h3>
-                  <p>
-                    In the connected product, Delivery works here while you
-                    carry on. Explore that handoff with a sample preview.
-                  </p>
-                </div>
-                <Button className="wide-button" onClick={() => act("complete")}>
-                  Open sample prototype <ArrowUpRight size={14} />
-                </Button>
-              </>
+        </>
+      )}
+      {view === "brief" && (
+        <section className="focused-artifact" aria-label="Agreed brief">
+          <p className="brief-copy">{thread.brief}</p>
+          <p className="muted-note">
+            This demo builds a sample ideas inbox. Your brief is preserved for
+            the connected workflow.
+          </p>
+          <Button onClick={() => act("build", "conversation")}>
+            Agree & build prototype <ArrowUpRight size={14} />
+          </Button>
+        </section>
+      )}
+      {/* Keep the preview mounted so trying another view doesn't erase interaction state. */}
+      {thread.revision > 0 && (
+        <section
+          hidden={view !== "prototype"}
+          className="focused-artifact"
+          aria-label="Prototype preview"
+        >
+          <Preview thread={thread} />
+          <div className="prototype-actions">
+            <span className="muted-note">
+              Revision {thread.revision} · interactive sample
+            </span>
+            {thread.phase === "prototype" ? (
+              <Button onClick={() => act("review", "release")}>
+                Review release <ArrowUpRight size={14} />
+              </Button>
             ) : (
-              <>
-                <Preview thread={thread} />
-                {thread.phase === "prototype" ? (
-                  <>
-                    <p className="muted-note">
-                      Interactive template · local demo only. Try it above,
-                      leave feedback, or review this revision.
-                    </p>
-                    <Button
-                      className="wide-button"
-                      onClick={() => act("review")}
-                    >
-                      Review release <ArrowUpRight size={14} />
-                    </Button>
-                  </>
-                ) : thread.phase === "review" ? (
-                  <div className="release-card">
-                    <h4>Release revision {thread.approvedRevision}</h4>
-                    <p>
-                      Target: demo environment
-                      <br />
-                      Evidence: sample interaction only
-                      <br />
-                      Approver:{" "}
-                      {thread.scope === "Team"
-                        ? "Sam · reviewer"
-                        : "You · owner"}
-                    </p>
-                    <p className="muted-note">
-                      No production checks or deployment are connected. Feedback
-                      creates a new revision and clears this review.
-                    </p>
-                    <Button
-                      className="wide-button"
-                      disabled={
-                        thread.scope === "Team"
-                          ? actor !== "reviewer"
-                          : actor !== "owner"
-                      }
-                      onClick={() => act("release")}
-                    >
-                      Approve & simulate release
-                    </Button>
-                    {thread.scope === "Team" && actor !== "reviewer" && (
-                      <p className="muted-note">
-                        Switch “Viewing as” to Sam to review the team handoff.
-                      </p>
-                    )}
-                  </div>
-                ) : (
-                  <div className="release-card">
-                    <h4>
-                      <Check size={15} /> Revision {thread.revision} released in
-                      demo
-                    </h4>
-                    <p>
-                      The approved sample remains available above. Nothing was
-                      deployed to a live environment.
-                    </p>
-                  </div>
-                )}
-              </>
+              <Button variant="outline" onClick={() => navigate("release")}>
+                View release
+              </Button>
             )}
-          </aside>
-        </div>
+          </div>
+        </section>
+      )}
+      {view === "release" && (
+        <section
+          className="focused-artifact release-card"
+          aria-label="Release review"
+        >
+          {thread.phase === "released" ? (
+            <>
+              <h2>
+                <Check size={18} /> Revision {thread.revision} released in demo
+              </h2>
+              <p>Nothing was deployed to a live environment.</p>
+            </>
+          ) : (
+            <>
+              <dl className="release-facts">
+                <div>
+                  <dt>Version</dt>
+                  <dd>Revision {thread.approvedRevision}</dd>
+                </div>
+                <div>
+                  <dt>Environment</dt>
+                  <dd>Demo</dd>
+                </div>
+                <div>
+                  <dt>Evidence</dt>
+                  <dd>Sample interaction only</dd>
+                </div>
+                <div>
+                  <dt>Approver</dt>
+                  <dd>
+                    {thread.members
+                      .filter(
+                        (member: { id: string; name: string; role: string }) =>
+                          member.role === "reviewer",
+                      )
+                      .map(
+                        (member: { id: string; name: string; role: string }) =>
+                          member.name,
+                      )
+                      .join(" or ") || approver?.name}
+                  </dd>
+                </div>
+              </dl>
+              {releaseReviewer && (
+                <label className="participant">
+                  Demo participant
+                  <select
+                    aria-label="Demo participant"
+                    value={actor}
+                    onChange={(event) => setActor(event.target.value)}
+                  >
+                    {thread.members.map(
+                      (member: { id: string; name: string; role: string }) => (
+                        <option key={member.id} value={member.id}>
+                          {member.name} · {member.role}
+                        </option>
+                      ),
+                    )}
+                  </select>
+                </label>
+              )}
+              <p className="muted-note">
+                No production checks or deployment are connected. New feedback
+                clears this approval.
+              </p>
+              <Button
+                disabled={
+                  releaseReviewer
+                    ? !thread.members.some(
+                        (member: { id: string; name: string; role: string }) =>
+                          member.id === actor && member.role === "reviewer",
+                      )
+                    : actor !== approver?.id
+                }
+                onClick={() => act("release")}
+              >
+                Approve & simulate release
+              </Button>
+            </>
+          )}
+          <Button variant="link" onClick={() => navigate("prototype")}>
+            View prototype <ArrowUpRight size={14} />
+          </Button>
+        </section>
+      )}
+      {view === "people" && (
+        <section className="people-panel" aria-label="Thread participants">
+          <ul className="people-list">
+            {thread.members.map(
+              (member: { id: string; name: string; role: string }) => (
+                <li key={member.id}>
+                  <span>{member.name}</span>
+                  <span>{member.role}</span>
+                </li>
+              ),
+            )}
+          </ul>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              invite();
+            }}
+          >
+            <label htmlFor="member-name">Bring someone in</label>
+            <div className="invite-row">
+              <Input
+                id="member-name"
+                placeholder="Name"
+                maxLength={80}
+                value={memberName}
+                onChange={(event) => setMemberName(event.target.value)}
+                required
+              />
+              <Button type="submit" disabled={!memberName.trim()}>
+                Add person
+              </Button>
+            </div>
+            <label className="reviewer-choice">
+              <input
+                type="checkbox"
+                checked={reviewer}
+                onChange={(event) => setReviewer(event.target.checked)}
+              />{" "}
+              Ask them to approve releases
+            </label>
+          </form>
+          <p className="muted-note">
+            Demo participants stay in this browser. No invitation is sent.
+          </p>
+        </section>
+      )}
+      {view === "handoff" && (
+        <section className="handoff-card">
+          <p>
+            Copy this thread’s context into your assistant. Bring its response
+            back to the conversation.
+          </p>
+          <div className="assistant-options">
+            {["ChatGPT", "Claude"].map((name) => (
+              <Button
+                key={name}
+                variant={name === destination ? "secondary" : "outline"}
+                aria-pressed={name === destination}
+                onClick={() => {
+                  setDestination(name);
+                  setCopied("");
+                }}
+              >
+                {name}
+              </Button>
+            ))}
+          </div>
+          <textarea
+            aria-label="Assistant handoff context"
+            readOnly
+            value={context}
+          />
+          <Button onClick={copy}>
+            <Copy size={14} /> Copy for {destination}
+          </Button>
+          <p role="status">{copied}</p>
+          <p className="muted-note">
+            Manual handoff in this demo. Private assistant conversations are not
+            imported.
+          </p>
+        </section>
+      )}
+      {error && (
+        <p role="alert" className="form-error">
+          {error}
+        </p>
       )}
     </article>
   );
