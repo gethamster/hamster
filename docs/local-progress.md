@@ -9,9 +9,9 @@ Cloud work is deferred. This file records observed progress, not inferred readin
 The native setup migration shipped in System PR49 and PR50 and Horde 0.6.19.
 System's browser pipeline packaging and fault fixtures are merged in
 [PR51](https://github.com/gethamster/system/pull/51) and
-[PR52](https://github.com/gethamster/system/pull/52). Foundry and Local now run the
-qualified Horde 0.6.26 native overlay:
-`localhost:17350/system/deliver-registration-tools-0626@sha256:f627506bfd5d98ca5718ae6f67b6f254ea7d49b32f52c9625cd5f67f776d7765`.
+[PR52](https://github.com/gethamster/system/pull/52). Both installations now run the
+qualified Horde 0.6.28 native overlay:
+`localhost:17350/system/deliver-feedback-tools-0628@sha256:a3bdabe42db9c21e63f1c14ddc854177b9d0b8bae9a12405dcd8aec88792dc23`.
 Both installations run Discover 0.1.10 at
 `localhost:17350/system/discover-browser-0110@sha256:ca2c315813cd8c93fafd70b32ea2975c1c9d2e50ea01f04973827a7e41876091`
 and Runs 0.1.7 at
@@ -23,15 +23,48 @@ Delivery database migrated from schema 9 to 11; Foundry remains at schema 11.
 Earlier entries below preserve acceptance and blocker history, rather than
 reporting the current installation.
 
-Foundry's original browser conversation now confirms its submission receipt
-and completes a browser feedback revision with an automatically built healthy
-preview. The current pinned fault suite and all 11 browser isolation checks in
-each installation pass. The three fresh Local browser delivery cycles remain
-open: Local has no eligible authenticated Delivery account, and native provider
-OAuth is awaiting owner completion. Discover's model credential is separate
-from Delivery authentication. No Foundry or host credential was copied into
-Local, no provider/account limit was bypassed, and direct API submission does
-not replace the required chats.
+The local browser delivery milestone is verified. All three fresh Hello,
+Calculator and Notes conversations completed model `submit_run`, initial and
+feedback previews on one Run branch, browser acceptance/release, and matching
+reviewed tree, Release merge, deployed digest, runtime and Signals evidence.
+The frozen `browser-local-v2-0628-final` receipts in
+`local/acceptance/browser-local-v2-0628-final.json` and
+`local/acceptance/browser-local-v2-0628-final-browser-suite.json` record
+`end_to_end_verified=true`. The aggregate uses Foundry key
+`signals-accept-001` and verifies cross-project bridge denial. These are private
+installation evidence paths, not committed product data.
+
+The `browser-local-v2-0628-faults` receipt remains `succeeded` and
+`verified=true` in all four groups on the same current `a3bdabe` Delivery
+digest. Both installations' 11 browser isolation checks and final loopback health probes
+pass. Generic `local status` remains a liveness report with
+`end_to_end_verified=false`; the authoritative browser receipts above record the
+verified canary result. The six app
+revision stages passed 77 unit tests and 394 real HTTP requests, including 210
+disposable note-seeding writes; 394 is a request count, not a distinct-scenario
+count. All six combined coverage qualifications exceed 80%. No manual app
+build/checkpoint or direct API chat substitution was used.
+
+Local native OAuth and API enrollment supply one-slot scoped execution for the
+three apps. Stale access-only grants are withheld; no Foundry/host credential was
+copied or provider/account limit bypassed. Operational observations are enabled.
+The post-upgrade snapshot had Local 25 delivered events (16 Hello), Foundry 12,
+and zero held items; these are snapshot counts, not current totals. Post-upgrade
+controllers were healthy with zero active work or pending preview reservations.
+
+Horde PR112's qualified 0.6.28 release repaired feedback review and automatically
+recovered the old Hello Run. Its verified browser release freed the project
+preview slot; a subsequent contradictory Run was cancelled without edits or
+merge. Both histories are preserved separately from the three final cycles.
+Foundry's original browser submission/feedback canary remains healthy without
+Foundry acceptance or release.
+
+The host acceptance restart-port repair passed RED/GREEN regressions, complete
+System checks and independent review. It refreshes the private fixture port
+after restart while preserving pinned artifacts, data and cleanup. This host
+verification fix requires no product release or image-pin change. General
+component publication/onboarding, production readiness and the conversational
+`get_run` scope follow-up remain separate work.
 
 ### Concurrent component delivery
 
@@ -67,7 +100,7 @@ manifest, trusted key, archive checksum, executable version, compiled protocol
 1/schema range 2–11, exact-tag update check and public MCP version were verified.
 Its qualified native base digest is
 `sha256:12616f5d26b2f5b12ef2fecdaf266fdae816ae0c7c24687c061ee5f636768230`.
-The installed System helper overlay above binds System merge
+The preserved 0.6.26 System helper layer binds System merge
 `8ba701482951d0de0fc139f8ecb1486a855a6d2f`, tree
 `7838ac56fc053ec479c0b6ebd982ce983aecf89a`, and recipe
 `d24557267efbcc4a4a16deba081aad29f8f0bb256a3ced886172bc4110214a2c`.
@@ -115,12 +148,13 @@ credentials, has verified current model execution. The original
 project and the original Foundry System project pending owner renewal. The
 existing secondary account and its one-slot limit are unchanged; no account
 capacity or quota was increased. Both tasks retain failed/interrupted
-attempts and their original IDs; the System assembly hold remains unresolved. Two configured runtime slots do
+attempts and their original IDs; the System assembly hold remains unresolved.
+Two configured runtime slots do
 not yet prove two usable subscriptions. Native task diagnostics provide this
 new project's evidence; its Signals export and Discover browser grants remain
-separate onboarding gates. Local remains one slot. The current fault suite has
-passed, but its three final browser cycles still require authenticated model
-execution.
+separate onboarding gates. Local remains one slot. Its authenticated model
+execution and operational observations now work. The current installed-image
+fault suite and all three final browser cycles passed.
 
 The initial browser delivery implementation is published. Live Foundry use
 identified usability and creation-response corrections that merged in Adam
@@ -131,8 +165,8 @@ the bounded disposable fault suite. Previous app releases and direct API
 submissions do not satisfy this new gate. The browser controls and automatic
 preview pipeline have passed the Foundry initial and feedback preview canary;
 the current fault suite validates registry reservations and browser mutation
-reconciliation. The `browser-local-v2` observer still needs to attach to each
-fresh Local conversation and verify acceptance, release and Signals correlation.
+reconciliation. The `browser-local-v2` observer attached to each final Local
+conversation and verified acceptance, release and Signals correlation.
 
 ### Current browser and failure evidence
 
@@ -160,7 +194,7 @@ checkpoint command, Foundry acceptance, or Foundry release occurred.
 Local's setup API has applied explicit project-owned preview policies for
 Hello, Calculator and Notes, with pinned builder/runtime images, native
 publisher, locked validation and private registry admission. All existing
-released app data was retained. The fresh Local receipt
+released app data was retained. The earlier 0.6.26 Local receipt
 `browser-local-v2-0626-faults`, owner
 `system-fault-281eeec0d12e8a10c36693a2df5203e5`, records `succeeded` and
 `verified=true` for all four disposable fault groups: interrupted worker and
@@ -172,10 +206,241 @@ operations use no model provider and do not prove any fresh application cycle.
 Independent live browser isolation probes also pass all 11 checks in both
 Foundry and Local, using separate probe sessions from the human browser.
 
+The first fresh Hello Run was accepted and released by the user before its
+required feedback revision, so it is retained as history rather than a passing
+cycle. A replacement browser conversation confirms model `submit_run` for Run
+`82e9f1d0-acd7-4c9d-b8cb-97ddd72a4d4b`, session
+`wrun_01M3TV9V64ARX5HFVDKQM3QHZH`, observer key
+`browser-local-v2-0626-rerun`. Its initial commit `95c70439` passed preview
+assertions for a GET name-entry form and preserved decoded, escaped and default
+greetings. Browser feedback implementation `0fca1c905` added trimming and
+blank/over-64-character rejection correctly. Review then reverted that behavior
+against the original criteria in `054cc984c3f715361c6c1fa33cb06214d7a95c71`.
+The observer rejected the revised preview because the greeting did not trim the
+supplied name. No acceptance or release of this incorrect revision occurred.
+The same Run, branch, feedback and failed assertion remain the recovery target.
+
+[Horde PR112](https://github.com/gethamster/horde/pull/112) merged as
+`420f073bfaed7b66a927796717acc506930fcb72` for version 0.6.28. It supplies
+trusted, project-scoped ordered feedback to review, binds publication freshness
+to the feedback fingerprint, and reconciles legacy automatic reviews. Six new
+regressions and all 42 preview tests pass. All local test targets passed across
+segmented runs; formatting, Clippy and 18 offline installer tests pass. Feedback
+coverage is 97.37% line/90.52% region, review is 93.55%/85.15%, and prompt region
+coverage is 82.14%. A disk fixture now uses explicit 1/2/3 MiB hysteresis limits;
+production thresholds and assertions are preserved. Final PR/main CI and all
+[0.6.28 release](https://github.com/gethamster/horde/releases/tag/v0.6.28) jobs
+passed. All 11 assets, pinned-key signature, Mac and Linux ARM binaries, compiled
+protocol 1/schema range 2–11, public manifest and MCP version were verified.
+The qualified image is
+`localhost:17350/system/deliver-feedback-tools-0628@sha256:a3bdabe42db9c21e63f1c14ddc854177b9d0b8bae9a12405dcd8aec88792dc23`,
+binding product commit `420f073bfaed7b66a927796717acc506930fcb72`, tree
+`2986ed79e24c0290108d6693984f82754e3cb11b`, and recipe
+`3bf64544249d945d12857650c4c4589a3bdd2036bef5a3165e8744a3266c5862`.
+Its packaged native binary exactly matches the signed release binary. Carrier
+packaging commit `fbf0c170070f331e2e8e48cc553dbe93d3a3919d` is separate
+from the product source identity; runtime tools and configuration are preserved.
+Foundry's quiescent 0.6.28 upgrade completed with a stopped schema-11 backup,
+passing integrity, zero active/uncertain attempts and account allocations, and
+healthy endpoints. It resumed with zero active work and pending preview
+reservations. Automatic fresh feedback review `review.preview-6caa1bad`
+succeeded in one attempt, preserving the correct `f3ec32` commit, `0c8a6`
+tree and `3f353` digest. The original JSON health response and
+`Cache-Control: no-store` assertion pass, as do all 11 live browser isolation
+checks. No Foundry acceptance or release occurred.
+
+The disposable `browser-local-v2-0628-faults` suite passed all four groups on
+the qualified pins: interrupted workers, release failures, admission pressure
+and browser authorization. Receipt owner
+`system-fault-50e3fe1f304a3cc08ab9e9dca4e4b0d4` records the new run in
+`feedback-review-repair/fault-state-0.6.28/acceptance/faults` within private
+recovery evidence. Local's quiescent upgrade to the same digest completed with
+a retained consistent schema-11 backup, healthy endpoints, one-slot capacity,
+and drain disabled. All 11 Local browser isolation checks pass.
+
+The original Hello Run `82e9f1d0` automatically recovered on its existing
+branch to commit `b8bd9a9`, tree `b37472` and digest `cd6586`. Native
+feedback feature assertions and all 12 tests pass; handler coverage is 95.74%
+line and 92.19% region. This remains recovery evidence rather than a fresh
+0.6.28 cycle because its original observer journal records 0.6.26 pins.
+The recovered Run retained Hello's single project preview slot and prevented
+the new Run from preparing its initial preview. After verifying the recovery,
+browser acceptance and release of `b8bd9a9` succeeded; the original receipt's
+release observer passed. An uncertain browser response reconciled to Released
+after reload under the same mutation key. The reviewed `b37472` tree and
+`cd6586` artifact were preserved, advancing main to
+`fce043400d3a620e66c68ae3f3e6eb1f42cdff2f`.
+
+A fresh 0.6.28 browser conversation confirms completed model `submit_run`
+for Hello Run `3be47f10-5a98-4606-88c2-82be1fdfd62a`, session
+`wrun_01M3TZEDKKJG1FP8ZW6MEKJB84`. The `browser-local-v2-0628` observer
+attach stage passed. Its initial automatic pipeline produced commit
+`af42d0`, tree `d17f10` and digest `3e337`, but Release rejected preview
+preparation while the recovered Run retained Hello's project slot. This is not
+a passing initial preview. Releasing the recovered Run advanced main; the fresh
+Run then correctly held at `main_merge_conflict`, with its original pending
+review still at zero attempts. Native `add_steps` and resume dispatched one
+bounded managed-agent repair, `repair.main-fce04340`, with a 300-second budget.
+The same Run, branch and history are retained; quotas are unchanged, and no
+manual source edit, app build or checkpoint replaced the repair. The managed
+repair rejected contradictory strict-main and permissive-original requirements;
+no edits or merge occurred. Run `3be47f10` was abandoned as
+`cancelled_after_product_requirement_conflict`, retaining its failure history.
+The earlier 0.6.26 fault receipt proves only its recorded pins.
+
+The final frozen key `browser-local-v2-0628-final` attaches a new Hello Run
+`84cb6db3-0bcc-4207-adbb-2e104d022cec` to browser session
+`wrun_01M3V0X4YBH54ETMPMTEYXD32R`; actual model `submit_run` and observer
+attach are verified. Strict name validation is already present in released main,
+so this fresh initial change adds a prefilled/resettable form while preserving
+that validation. Initial commit
+`195025568fe56a28f8e7e4ac96b890256a4b09f3`, tree
+`8f86ed957f917236db21ce473702524a8b896c53` and digest
+`sha256:dfb63158d4aa4924618e145cbc962e0ce1996b8ff5ef4877c0e45334d06c14f9`
+passed the native initial-preview observer. Browser assertions also verify
+trimmed `Alex & Sam` prefill and a working reset link. Feedback requesting a
+usable escaped HTTP-400 HTML form was sent through the browser; reload
+reconciliation completed. Revised commit
+`61a18a113735a2bf92b30f3fc0e2487888852f56`, reviewed tree
+`1cb44ce1393edf7d86df8f3196ccb532daf0dc25` and digest
+`sha256:088584a6a15477dc516a3245b8309958ecc8c05ac4324be10c4a43d536b824b9`
+passed feedback assertions on the same Run. Browser checks verify a usable
+blank-name HTTP-400 form and an over-64-character markup input retained as
+escaped text, with zero script elements. Browser acceptance and release
+completed; the native release observer matches merge
+`a0a6959fe679f23e7b8ef4e5535e36d92244b866`, reviewed tree, artifact/runtime
+identity and Signals correlation.
+
+The first release-observer call preceded browser mutation completion and recorded
+`release_failed` because a matching completed operation was not yet available.
+After the UI reconciled to Released under its original persisted key, the same
+observer passed. That history is retained; no replacement release was created.
+Initial 14-test coverage is 95.83% line/92.31% region for the changed handler;
+revised 16-test coverage is 95.92%/92.54%, with changed production coverage 100%.
+Earlier unit-only library line coverage was 75.45% initially and 77.44% after
+feedback. Initial combined qualification passed 14 unit tests and 21 real HTTP
+cases, measuring 96.97% library lines, 95.69% regions and 96.10% full-crate
+lines. Combined qualification on unchanged revision `61a18a1` subsequently
+passed 16 unit tests and 21 real-socket cases, measuring 349/359 library lines
+(97.21%), 796/828 regions (96.14%), and 349/362 full-crate lines (96.41%). The
+actual coverage gate now passes. Socket cases cover serving health and identity,
+greeting/HTML validation, Unicode, 404s, request framing, malformed input,
+transfer encoding, duplicate/invalid lengths, oversized/truncated input and
+non-UTF-8 bytes. A private instrumented runner supplies normal LLVM flushing and
+is excluded from the production denominator. This qualification made no
+production edits, artifact publication or app checkpoint commands.
+
+Calculator's next browser conversation confirms model `submit_run` for Run
+`53aee94b-8f6a-4e27-bd5c-c7169dd30ad3`, session
+`wrun_01M3V1NCKD5S0P200CE9DSZ4TF`. Attach under the same final key passed
+after an initial read-side association lag caused one observer mismatch.
+Calculator's initial preview passed on commit
+`9866d834715b618cc5525f8f91a171db02b3863d`, reviewed tree
+`35e121423fcf692396a64e1afe9a17c9112c00c1` and digest
+`sha256:6d8a442cf2611681eb92a40737033ebd9d7408106c701e05a39b903a40d00216`.
+Its combined qualification passed 11 unit tests and 33 real HTTP cases, measuring
+96.88% library lines, 95.45% regions and 95.98% full-crate lines. Recorded failing regressions cover the initial change and its review repair.
+Browser checks verify labelled operands and add/subtract/multiply controls.
+The in-app browser blocked the plain-text calculation response with
+`BLOCKED_BY_CLIENT` during both form navigation and a direct response visit;
+no browser-rendered arithmetic result is claimed. Native HTTP arithmetic
+assertions passed. Division feedback was sent through the browser, and the
+native feedback observer passed on the same Run. Revised commit
+`c099b50d8e406caa5ad71592a20bc2da5536adc2`, reviewed tree
+`e4351dbb79788055e9344b1f2679fd7c57037fcd` and digest
+`sha256:399f2418e2935ea0d68226084dc4a3ecbe81eae06794140c6680396edad860bf`
+passed division assertions, including positive/negative zero divisors and
+non-finite results. Browser checks verify the Divide option. Browser acceptance
+and release completed; uncertain responses automatically reconciled under their
+original keys to Released. The native release observer matches merge
+`be372ed4476c358496e044196d041a3fc1d515f0`, reviewed tree, runtime artifact
+identity and Signals correlation.
+
+Revised combined qualification passed 13 units and 39 real HTTP cases,
+measuring 97.16% library lines, 95.86% regions and 96.34% full-crate lines.
+The 76.99% unit-only figure is retained as a historical partial measurement.
+The follow-up summary says tests were added first but does not record an explicit
+failure. A separate private RED replay ran the division, zero-divisor and
+overflow regressions against the initial production revision; all three failed
+with test exit 101. This proves regression sensitivity, without claiming that
+failure was observed during the original implementation chronology.
+
+Notes' fresh browser conversation confirms model `submit_run` for Run
+`460bc2eb-4b2e-4a27-8008-a453b5d7b88d`, session
+`wrun_01M3V2KZ3SJMQ2V7JQDB98A25S`. Attach under the same final key passed;
+its automatic initial preview is healthy at commit
+`db29d0571d18dd53b71f3cad8dda6154c135a06d`, reviewed tree
+`ca49a072c57b30fdfc93fb52dc242e537d5a0069` and digest
+`sha256:f9521702cb59f1b863a53ef40c53bcacaa9064dac9b71b5e788da9075c4f009d`.
+Browser checks verify the search form and safe literal `q` handling. Combined
+qualification passed 11 units and 138 real HTTP requests, measuring 96.49%
+library lines, 95.79% regions and 95.81% full-crate lines. The RED summary
+explicitly records five failures before implementation.
+
+The initial observer first required the already-published artifact in the host
+cache; pulling that exact digest did not build or republish it. A retry then
+exposed a host fixture defect: Docker's randomized host port changed from 32903
+to 32904 after restart, but the fixture retained the old origin and reported
+connection refusal. Reading the current origin returned healthy HTTP 200 and
+confirmed note persistence. The dedicated diagnostic fixture was cleaned up;
+private `notes-fixture-diagnosis-974ded04-b829-4636-8d66-503ce9e7724e.json`
+retains the evidence. The initial observer was held at that checkpoint; the
+same Run is preserved. An expired human browser
+session was reauthenticated with the existing Local installation credential,
+restoring the original conversation without creating a new Run.
+
+The TDD repair of host acceptance's restart-port handling now passes. Using the
+candidate native System CLI with unchanged frozen product pins, the Notes initial
+observer verifies the exact published `f952` artifact, 105-note seeding,
+case-sensitive matching, search before the display limit, SQL-literal handling,
+escaped content, total count and persistence after restart. Original failed
+attempts remain; the receipt appended the verified initial stage without changing
+initial/revised identities. ASCII case-insensitive feedback was sent through the
+browser on Run `460bc`; uncertain responses reconciled under the same
+persisted key. Revised commit `6a6ce05f23d7c56785a1139e5e16d2c27d8b84c3`,
+reviewed tree `d92d66bc48046eb48fb1ac157da1916f88006779` and digest
+`sha256:3b23aed583ae97bc160fb58fde96c3ac93d029622686cf65942862ac2b8749ec`
+passed the revised preview and browser acceptance/release. Native verification
+matches merge `d852290c1ae143526b9f5e7801e294a26b3d966d`, reviewed tree,
+runtime artifact and Signals; the existing Notes snapshot remained one note.
+The final browser query `q=ACCEPTANCE` matches the retained lowercase note,
+shows total one, and contains zero unexpected `b` elements. Revised source
+qualification passed 12 units and 142 HTTP requests, measuring 96.64% library
+lines, 95.96% regions and 96.00% full-crate lines. The follow-up RED summary
+explicitly records four failing tests before implementation.
+
+The complete `./scripts/check.sh` passed after the code repair, recorded in
+`system-0628-fixture-final-check.log` within private recovery evidence.
+Independent correctness/security review found no high or critical findings;
+cleanup ownership, private ports, invalid mappings and test realism were
+verified. Fixture coverage is 23/23 changed lines (100%), including all 21
+origin-helper lines; the full file measures 92.59% lines and 85.60% regions.
+Four feature tests and 15 browser-component tests pass after verified RED/GREEN
+regressions. No new product release or installation pin is required. All three
+final cycles and the aggregate observer pass, including current runtime pins,
+source/tree/main/deployment identity, Signals and cross-project bridge denial.
+
+The earlier integrated System `./scripts/check.sh` passed, recorded in
+`integrated-evidence-check.log` within private recovery evidence. The complete
+check was repeated and passed after the host fixture repair,
+as recorded above; Notes and aggregate qualification are now complete.
+
+A read-only audit also found that chat `get_run` derives scope from
+model-supplied input, whereas `submit_run` uses verified session scope. This
+can prevent the conversational status tool from finding the submitted Run.
+The scope usability follow-up remains open; no repair or release is claimed.
+
+Scoped cleanup of root-owned compiled targets raised host free space from about
+11 to 61 GiB, preserving production data and recovery evidence. OrbStack's
+sparse disk has a roughly 2 TB logical capacity but about 275 GiB physically
+allocated; logical capacity is not actual Docker disk consumption. A later
+host snapshot reports 878 GiB free and 52% used; the additional gain is not
+attributed to the earlier scoped cleanup.
+
 ### Earlier qualification and recovery
 
 The following records preserve the delivery sequence. The current versions,
-completed gates and remaining Local model-authentication blocker are stated above.
+completed gates and remaining browser recovery work are stated above.
 
 A host restart cleared the temporary component worktrees. Their source edits
 were recovered into persistent worktrees, and validation passed again.
@@ -432,7 +697,8 @@ All other image pins were preserved; Local was untouched at that checkpoint.
 Google Cloud CLI authentication worked. Automated service probes,
 dead-controller detection, capacity queue visibility, and safe control-plane
 recovery remain open. Later browser sign-in, receipt recovery and feedback
-passed as recorded above; the three Local browser cycles remain required.
+passed as recorded above; all three final Local browser cycles subsequently
+passed under the frozen final key.
 
 The disposable rehearsal passed all four fault groups: interrupted workers and
 account release; Release replay, stale heads and health recovery; admission
