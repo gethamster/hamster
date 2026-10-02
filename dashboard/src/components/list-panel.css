@@ -21,18 +21,3 @@
   .list-panel-toolbar-right { flex-wrap: wrap; }
   .list-panel-toolbar-right .list-panel-tools { flex: 1 1 260px; }
 }
-.list-panel-toolbar {
-  --toolbar-control-height: 32px;
-  --toolbar-control-font-size: 12px;
-  --toolbar-control-font-weight: 500;
-}
-.list-panel-toolbar .page-tabs button,
-.list-panel-toolbar .search-input > input,
-.list-panel-toolbar .list-display-trigger {
-  height: var(--toolbar-control-height);
-  font-size: var(--toolbar-control-font-size);
-  font-weight: var(--toolbar-control-font-weight);
-  line-height: 18px;
-  border-radius: 999px;
-  padding-block: 0;
-}

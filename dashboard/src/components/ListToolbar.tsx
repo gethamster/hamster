@@ -1,3 +1,4 @@
+import "./compact-controls.css";
 import type { ReactNode } from "react";
 import "./list-panel.css";
 
@@ -7,7 +8,7 @@ export function ListToolbar({ filters, search, actions, align = "right" }: {
   actions?: ReactNode;
   align?: "left" | "right";
 }) {
-  return <div className={`list-panel-toolbar list-panel-toolbar-${align}`}>
+  return <div className={`compact-controls list-panel-toolbar list-panel-toolbar-${align}`}>
     {filters}
     <div className="list-panel-tools">{search}{actions}</div>
   </div>;

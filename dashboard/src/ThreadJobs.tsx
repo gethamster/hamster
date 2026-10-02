@@ -1,3 +1,4 @@
+import { InlineForm } from "./components/InlineForm";
 import { PageTabs } from "./components/PageTabs";
 import { FileList } from "./components/FileList";
 import { formatHistoryDate } from "./history-timeline.mjs";
@@ -101,8 +102,7 @@ export function ContextPanel({ thread, update, onError }: Props) {
         onToggle={() => setAdding(!adding)}
       />} />
       {adding && (
-        <form
-          className="wp-link-form"
+        <InlineForm
           onSubmit={(e) => {
             e.preventDefault();
             try {
@@ -130,7 +130,7 @@ export function ContextPanel({ thread, update, onError }: Props) {
           <Button type="submit" size="sm" disabled={!url.trim()}>
             Add link
           </Button>
-        </form>
+        </InlineForm>
       )}
       <div className="wp-link-list">
         {links.map((link: { id: string; label: string; url: string }) => (

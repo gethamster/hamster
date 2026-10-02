@@ -1,3 +1,4 @@
+import "./compact-controls.css";
 import { Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import "./panel-add-action.css";
@@ -17,12 +18,12 @@ export function PanelAddAction({
   const Icon = open ? X : Plus;
   return (
     <div
-      className={`panel-add-action${compact ? " panel-add-action-compact" : ""}`}
+      className={`panel-add-action${compact ? " panel-add-action-compact" : " compact-controls"}`}
     >
       <Button
         type="button"
         size={compact ? "icon-sm" : "sm"}
-        variant={compact ? "ghost" : "outline"}
+        variant={compact ? "ghost" : "secondary"}
         aria-label={open ? "Cancel" : label}
         title={compact ? (open ? "Cancel" : label) : undefined}
         aria-expanded={open}

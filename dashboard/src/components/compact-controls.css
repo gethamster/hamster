@@ -1,0 +1,14 @@
+.compact-controls button:not(.search-input-clear),
+.compact-controls input {
+  height: 32px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  border-radius: 999px;
+  padding-block: 0;
+}
+.compact-controls input,
+.compact-controls input:focus,
+.compact-controls input:focus-visible { border-color: var(--stroke-default); }
+.inline-form { display: flex; align-items: center; gap: 8px; margin: 12px 0 20px; }
+.inline-form input { flex: 1; min-width: 0; }
