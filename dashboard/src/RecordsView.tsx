@@ -1,7 +1,7 @@
-import { FileText } from "lucide-react";
+import { FileText, MessageCircle, CheckCheck, Rocket, AppWindow, Activity } from "lucide-react";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { ArtifactMessageLinks } from "./components/ArtifactMessageLinks";
-import { historyTimeline } from "./history-timeline.mjs";
+import { historyTimeline, formatHistoryDate } from "./history-timeline.mjs";
 import { ListPanel } from "./components/ListPanel";
 import { usePageScrollReset } from "./components/PageShell";
 import { PinButton, type PinTarget } from "./PinButton";
@@ -399,24 +399,30 @@ export function Journey({ thread, onOpenArtifact }: {
     <section className="journey">
       <PanelContentHeader title="History" />
       <ol className="journey-events">
-        {events.map(event => (
+        {events.map(event => {
+          const Icon = event.id.startsWith("artifact:") || event.files.length ? FileText
+            : /approv/i.test(event.title) ? CheckCheck
+            : /releas/i.test(event.title) ? Rocket
+            : /prototype/i.test(event.title) ? AppWindow : Activity;
+          return (
           <li key={event.id}>
-            <span className="journey-dot" />
+            <time className="journey-date" dateTime={event.at}>{formatHistoryDate(event.at)}</time>
+            <span className="journey-marker"><Icon size={16} aria-hidden="true" /></span>
             <div className="journey-event-content">
               <div className="journey-event-heading">
                 {event.id.startsWith("artifact:") ? (
-                  <Button variant="ghost" size="sm" className="journey-artifact-title" onClick={() => onOpenArtifact(event.files[0].id)}><FileText size={15} aria-hidden="true" />{event.title}</Button>
+                  <Button variant="ghost" size="sm" className="journey-artifact-title" onClick={() => onOpenArtifact(event.files[0].id)}>{event.title}</Button>
                 ) : <strong>{event.title}</strong>}
-                <time dateTime={event.at}>{new Date(event.at).toLocaleString()}</time>
               </div>
               {!event.id.startsWith("artifact:") && <ArtifactMessageLinks files={event.files} onOpen={onOpenArtifact} />}
             </div>
           </li>
-        ))}
+        );})}
         <li>
-          <span className="journey-dot" />
+          <span className="journey-date" />
+          <span className="journey-marker"><MessageCircle size={16} aria-hidden="true" /></span>
           <div>
-            <strong>Thread started</strong>
+            <div className="journey-event-heading"><strong>Thread started</strong></div>
             <p>{thread.title}</p>
           </div>
         </li>

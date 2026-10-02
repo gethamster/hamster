@@ -170,29 +170,31 @@
   list-style: none;
   padding: 16px 0 0;
 }
+.journey-events { --history-date-width: 10.5rem; }
 .journey-events li {
-  display: flex;
-  gap: 18px;
+  display: grid;
+  grid-template-columns: var(--history-date-width) 20px minmax(0, 1fr);
+  gap: 12px;
   position: relative;
   padding-bottom: 28px;
+  align-items: start;
 }
 .journey-events li:not(:last-child):before {
   content: "";
   position: absolute;
-  left: 5px;
-  top: 13px;
-  bottom: 0;
+  left: calc(var(--history-date-width) + 21.5px);
+  top: 26px;
+  bottom: -2px;
   width: 1px;
   background: var(--surface-hover);
 }
-.journey-dot {
-  width: 11px;
-  height: 11px;
-  border: 2px solid var(--stroke-default);
-  border-radius: 50%;
-  margin-top: 4px;
-  background: var(--surface-control);
-  flex-shrink: 0;
+.journey-marker { display: flex; align-items: center; justify-content: center; height: 28px; color: var(--text-muted); }
+.journey-date { font-size: 12px; line-height: 28px; color: var(--text-muted); text-align: right; font-variant-numeric: tabular-nums; }
+.journey-event-heading { min-height: 28px; }
+.journey { container-type: inline-size; }
+@container (max-width: 480px) {
+  .journey-events { --history-date-width: 6.5rem; }
+  .journey-date { line-height: 18px; padding-top: 5px; }
 }
 .journey-events strong {
   font-size: 14px;
@@ -434,5 +436,5 @@
 .journey-event-content { flex: 1; min-width: 0; }
 .journey-event-heading { display: flex; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: 6px 12px; }
 .journey-event-heading time { font-size: 12px; color: var(--text-muted); white-space: nowrap; }
-.journey-artifact-title { max-width: 100%; overflow-wrap: anywhere; border-radius: 999px; padding: 5px 10px; height: auto; min-height: 28px; gap: 6px; font-size: 14px; font-weight: 500; text-align: left; white-space: normal; }
+.journey-artifact-title { max-width: 100%; overflow-wrap: anywhere; border-radius: 999px; padding: 5px 10px; margin-left: -10px; height: auto; min-height: 28px; gap: 6px; font-size: 14px; font-weight: 500; text-align: left; white-space: normal; }
 .journey-artifact-title:hover { background: var(--surface-hover); text-decoration: none; }

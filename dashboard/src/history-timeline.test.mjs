@@ -32,3 +32,10 @@ test('source records are unchanged and empty history is empty', () => {
   assert.equal(JSON.stringify({ events, artifacts }), before);
   assert.deepEqual(historyTimeline([], []), []);
 });
+
+ test('history date uses ordinal day and minute precision', async () => {
+  const { formatHistoryDate } = await import('./history-timeline.mjs');
+  for (const [day, suffix] of [[1,'st'],[2,'nd'],[3,'rd'],[4,'th'],[11,'th'],[12,'th'],[13,'th'],[21,'st']]) {
+    assert.equal(formatHistoryDate(new Date(2026,9,day,16,28,59)), `${day}${suffix} Oct 26, 4:28PM`);
+  }
+});

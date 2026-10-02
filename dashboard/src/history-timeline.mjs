@@ -27,3 +27,13 @@ export function historyTimeline(events, artifacts, customArtifacts = []) {
     .map((row, index) => ({ ...row, order: index }))
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.order - a.order);
 }
+
+export function formatHistoryDate(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const day = date.getDate();
+  const suffix = day % 100 >= 11 && day % 100 <= 13 ? 'th' : ({1:'st',2:'nd',3:'rd'}[day % 10] || 'th');
+  const month = date.toLocaleString('en-GB', { month: 'short' });
+  const time = `${date.getHours() % 12 || 12}:${String(date.getMinutes()).padStart(2, '0')}${date.getHours() < 12 ? 'AM' : 'PM'}`;
+  return `${day}${suffix} ${month} ${String(date.getFullYear()).slice(-2)}, ${time}`;
+}
