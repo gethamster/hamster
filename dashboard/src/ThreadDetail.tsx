@@ -183,6 +183,7 @@ export function Detail({
     } else heading.current?.focus({ preventScroll: true });
   }, [view]);
   function navigate(next: View) {
+    setCreatingArtifact(false);
     if (next === "conversation") {
       setActor("owner");
       if (pendingMention.current) {
@@ -594,7 +595,7 @@ export function Detail({
             <div className="panel-toolbar-actions">
               {view === "artifacts" && (
                 <PanelAddAction
-                  compact
+                  compact={!creatingArtifact}
                   label="Create artifact"
                   open={creatingArtifact}
                   onToggle={() => setCreatingArtifact(!creatingArtifact)}

@@ -29,7 +29,7 @@ export function PanelAddAction({
         aria-expanded={open}
         onClick={onToggle}
       >
-        <Icon size={14} aria-hidden="true" />
+        {(!open || compact) && <Icon size={14} aria-hidden="true" />}
         {!compact && (open ? "Cancel" : label)}
       </Button>
     </div>
