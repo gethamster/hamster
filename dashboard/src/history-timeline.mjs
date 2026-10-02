@@ -9,7 +9,7 @@ function createdBy(event, file) {
   );
 }
 /** Keep each artifact with its creation event; older snapshots may lack that event. */
-export function historyTimeline(events, artifacts, customArtifacts = []) {
+export function historyTimeline(events, artifacts, customArtifacts = [], { approvals = [], signoffs = [], members = [] } = {}) {
   const assigned = artifacts.map(file => ({file, eventIndex: events.findIndex(event => createdBy(event, file))}));
   const rows = events.map((event, index) => ({
     ...event,
@@ -18,7 +18,17 @@ export function historyTimeline(events, artifacts, customArtifacts = []) {
   }));
   const linked = new Set(rows.flatMap(row => row.files.map(file => file.id)));
   const unlinked = [...artifacts.filter(file => !linked.has(file.id)), ...customArtifacts];
-  return [...rows, ...unlinked.map(file => ({
+  const recorded = approvals.filter(approval => approval.status === 'approved').flatMap(approval =>
+    approval.signoffs || [{ actor: approval.approvedBy, revision: approval.revision, at: approval.approvedAt }]);
+  const uniqueSignoffs = [...new Map([...recorded, ...signoffs].map(signoff =>
+    [`${signoff.revision}:${signoff.actor}:${signoff.at}`, signoff])).values()];
+  const approvalRows = uniqueSignoffs.filter(signoff => signoff.actor && Number.isFinite(Date.parse(signoff.at))).map(signoff => ({
+    id: `approval:${signoff.revision}:${signoff.actor}:${signoff.at}`,
+    title: `${members.find(member => member.id === signoff.actor)?.name || signoff.actor} approved release v${signoff.revision}`,
+    at: signoff.at,
+    files: [],
+  }));
+  return [...rows, ...approvalRows, ...unlinked.map(file => ({
     id: `artifact:${file.id}`,
     title: `${file.title} created`,
     at: file.at,
