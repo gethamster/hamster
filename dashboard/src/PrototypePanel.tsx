@@ -1,3 +1,4 @@
+import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PageContent } from "./components/PageContent";
 import { useState } from "react";
 import { ChevronRight, FileCode2, RotateCw, ExternalLink } from "lucide-react";
@@ -35,6 +36,7 @@ export function PrototypePanel({
   const repository = jobsFor(thread).build.repository;
   return (
     <PageContent spacing="responsive" className="prototype-panel" aria-label="Prototype workspace">
+      <PanelContentHeader title="Prototype" />
       <div className="prototype-toolbar">
         <div className="prototype-view-controls">
           <span className="prototype-version">v{thread.revision}</span>

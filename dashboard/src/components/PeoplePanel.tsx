@@ -1,3 +1,4 @@
+import { PanelContentHeader } from "./PanelContentHeader";
 import { useState } from "react";
 import { PanelAddAction } from "./PanelAddAction";
 import { UserPlus, Check, X } from "lucide-react";
@@ -24,13 +25,13 @@ export function PeoplePanel({
   const [adding, setAdding] = useState(initiallyAdding);
   return (
     <section className="people-directory" aria-label="Thread participants">
-      <div className="people-heading"><h2>People</h2>
-      {!adding && <PanelAddAction
+      <PanelContentHeader title="People" actions={
+      !adding && <PanelAddAction
         label="Add person"
         open={adding}
         onToggle={() => setAdding(!adding)}
-      />}
-      </div>
+      />
+      } />
       {adding && (
         <form
           className="people-add-form"

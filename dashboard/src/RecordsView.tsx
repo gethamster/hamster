@@ -1,3 +1,4 @@
+import { PanelContentHeader } from "./components/PanelContentHeader";
 import { ArtifactMessageLinks } from "./components/ArtifactMessageLinks";
 import { historyTimeline } from "./history-timeline.mjs";
 import { ListPanel } from "./components/ListPanel";
@@ -395,6 +396,7 @@ export function Journey({ thread, onOpenArtifact }: {
   const events = historyTimeline(thread.records.events, thread.records.artifacts, jobsFor(thread).artifacts);
   return (
     <section className="journey">
+      <PanelContentHeader title="History" />
       <ol className="journey-events">
         {events.map(event => (
           <li key={event.id}>

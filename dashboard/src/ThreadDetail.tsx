@@ -1,3 +1,4 @@
+import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PageContent } from "./components/PageContent";
 import { artifactTimeline } from "./artifact-timeline.mjs";
 import { ArtifactMessageLinks } from "./components/ArtifactMessageLinks";
@@ -718,6 +719,7 @@ export function Detail({
           {view === "handoff" && (
             <PageContent spacing="responsive">
             <section className="handoff-card">
+              <PanelContentHeader title="Use in your assistant" />
               <p>
                 Copy the thread into your assistant, then bring its response
                 back here.
