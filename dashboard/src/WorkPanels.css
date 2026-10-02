@@ -225,9 +225,6 @@
 .artifact-workspace > .artifact-document {
   box-sizing: border-box;
   width: 100%;
-  max-width: 65rem;
-  margin-inline: auto;
-  padding: clamp(0.5rem, 2cqi, 2rem) clamp(0.5rem, 3cqi, 3rem);
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -239,7 +236,7 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 0 2px;
+  padding: 0;
 }
 
 /* Navigation stays anchored while document decisions use their own row. */
@@ -272,6 +269,7 @@
 @container work-pane (max-width: 620px) {
   .workspace-panes .docked-page-heading {
     grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: repeat(2, minmax(32px, auto));
   }
   .docked-page-heading > .panel-toolbar-actions { grid-column: 2; }
   .artifact-toolbar-slot { grid-column: 1 / -1; grid-row: 2; }

@@ -278,9 +278,9 @@ function ArtifactDocument({
     }
   };
   return (
-    <article className="artifact-document">
+    <PageContent className="artifact-document" spacing="responsive">
       <div className="artifact-document-scroll">
-        <Input
+        <PanelContentHeader title={<Input
           className="artifact-document-title panel-title-typography"
           aria-label="Document title"
           readOnly={!!historical}
@@ -307,7 +307,7 @@ function ArtifactDocument({
               }
             }
           }}
-        />
+        />} />
         <ArtifactEditor
           key={selectedVersion}
           readOnly={!!historical}
@@ -360,7 +360,7 @@ function ArtifactDocument({
           }
         </div>, toolbar
       )}
-    </article>
+    </PageContent>
   );
 }
 export function ThreadArtifacts({
