@@ -5,7 +5,7 @@ import { Button } from "./ui/button";
 import "./action-feedback.css";
 
 export function ActionFeedbackProvider({ children }: { children: ReactNode }) {
-  return <Toast.Provider timeout={7000} limit={1}>{children}<FeedbackViewport /></Toast.Provider>;
+  return <Toast.Provider timeout={5000} limit={1}>{children}<FeedbackViewport /></Toast.Provider>;
 }
 
 function FeedbackViewport() {
