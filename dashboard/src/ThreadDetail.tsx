@@ -1,3 +1,4 @@
+import { LifecycleQuestions } from "./LifecyclePanel";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PageContent } from "./components/PageContent";
 import { artifactTimeline } from "./artifact-timeline.mjs";
@@ -425,6 +426,7 @@ export function Detail({
                   </MessageBubble>
                 ),
               )}
+              {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} update={update} />}
             </div>
             <ChatComposer
               actions={[
@@ -671,7 +673,7 @@ export function Detail({
               className="focused-artifact"
               aria-label="Prototype preview"
             >
-              <PrototypePanel thread={thread} />
+              <PrototypePanel thread={thread} update={update} />
             </section>
           )}
           {view === "release" && (

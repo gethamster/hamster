@@ -113,10 +113,26 @@ function updateArtifactReviews(t, id, update) {
   const jobs = jobsFor(t);
   const artifact = jobs.artifacts.find((a) => a.id === id);
   if (!artifact) throw new Error("Artifact not found.");
-  const reviews = update(artifactReviews(artifact));
+  if (t.jobs?.documentDrafts?.some(d => d.artifactId === id))
+    throw new Error("Submit the changed version before reviewing it.");
+  const previousReviews = artifactReviews(artifact);
+  const reviews = update(previousReviews);
+  const version = artifact.version || 1;
+  const eventFor = (review, status, at) => ({id: crypto.randomUUID(), version, reviewerId: review.reviewerId, status, comment: review.comment || "", at});
+  const priorEvents = artifact.reviewEvents || previousReviews
+    .filter(review => ["approved", "changes_requested", "cancelled"].includes(review.status))
+    .map(review => eventFor(review, review.status, review.decidedAt || review.approvedAt || review.cancelledAt));
+  const changes = reviews.flatMap(review => {
+    const previous = previousReviews.find(item => item.reviewerId === review.reviewerId && item.status !== "cancelled");
+    if (previous && JSON.stringify(previous) === JSON.stringify(review)) return [];
+    if (review.status === "cancelled" && previousReviews.includes(review)) return [];
+    const eventStatus = review.status === "pending" ? (previous ? "withdrawn" : "requested") : review.status;
+    return [eventFor(review, eventStatus, new Date().toISOString())];
+  });
+  if (priorEvents.length + changes.length > 1000) throw new Error("This artifact has reached its review history limit.");
   const status = reviewStatus(reviews);
   const { approvedAt: _approvedAt, ...rest } = artifact;
-  const next = { ...rest, reviews, status,
+  const next = { ...rest, reviews, status, reviewEvents: [...priorEvents, ...changes],
     ...(status === "approved" ? { approvedAt: new Date().toISOString() } : {}) };
   return withJobs(t, { artifacts: jobs.artifacts.map((a) => a.id === id ? next : a) });
 }
@@ -129,7 +145,7 @@ export function requestArtifactReview(t, id, reviewerId) {
     if (reviews.some((r) => r.reviewerId === reviewerId && r.status !== "cancelled"))
       throw new Error("This person already has a review request.");
     if (reviews.length >= 100) throw new Error("This artifact has reached its review request limit.");
-    return [...reviews, { reviewerId, status: "pending", at: new Date().toISOString() }];
+    return [...reviews, { reviewerId, version: artifact.version || 1, status: "pending", at: new Date().toISOString() }];
   });
 }
 export function cancelArtifactReview(t, id, reviewerId) {
@@ -140,7 +156,10 @@ export function cancelArtifactReview(t, id, reviewerId) {
       ? { ...r, status: "cancelled", cancelledAt: new Date().toISOString() } : r);
   });
 }
-export function setArtifactReview(t, id, actor, status, comment = "") {
+export function setArtifactReview(t, id, actor, status, comment = "", expectedVersion) {
+  const artifact = jobsFor(t).artifacts.find(a => a.id === id);
+  if (expectedVersion !== undefined && expectedVersion !== (artifact?.version || 1))
+    throw new Error("This version has changed. Review the latest version.");
   if (!["approved", "changes_requested", "pending"].includes(status) ||
       typeof comment !== "string" || comment.length > 5000)
     throw new Error("Choose a review decision and a comment of up to 5,000 characters.");
@@ -237,6 +256,7 @@ function validReviews(a, member) {
   if (!Array.isArray(reviews) || reviews.length > 100) return false;
   const active = reviews.filter((r) => r && r.status !== "cancelled");
   return reviews.every((r) => r && member(r.reviewerId) && timestamp(r.at) &&
+    (r.version === undefined || r.version === (a.version || 1)) &&
     ["pending", "approved", "changes_requested", "cancelled"].includes(r.status) &&
     (r.comment === undefined || (typeof r.comment === "string" && r.comment.length <= 5000)) &&
     (r.status === "changes_requested" ? timestamp(r.decidedAt) :
@@ -259,6 +279,13 @@ function validArtifacts(items, member) {
         (a.document === undefined || validArtifactDocument(a.document)) &&
         member(a.approverId) &&
         validReviews(a, member) &&
+        (a.reviewEvents === undefined || (Array.isArray(a.reviewEvents) && a.reviewEvents.length <= 1000 &&
+          new Set(a.reviewEvents.map(event => event?.id)).size === a.reviewEvents.length &&
+          a.reviewEvents.every(event => event && text(event.id) && event.version === (a.version || 1) && member(event.reviewerId) &&
+            ["requested", "approved", "changes_requested", "cancelled", "withdrawn"].includes(event.status) && timestamp(event.at) &&
+            typeof event.comment === "string" && event.comment.length <= 5000))) &&
+        (a.version === undefined || (Number.isInteger(a.version) && a.version > 0)) &&
+        (a.versions === undefined || (Array.isArray(a.versions) && a.versions.length <= 500 && new Set(a.versions.map(v => v?.version)).size === a.versions.length && a.versions.every(v => v && v.versions === undefined && v.id === a.id && v.version < a.version && validArtifacts([v], member)))) &&
         timestamp(a.at) &&
         (a.status !== "approved" || timestamp(a.approvedAt)),
     ) &&

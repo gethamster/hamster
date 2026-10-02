@@ -1,3 +1,4 @@
+import { lifecycleFor } from "./lifecycle.mjs";
 import { DividedList } from "./components/DividedList";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { formatHistoryDate } from "./history-timeline.mjs";
@@ -23,7 +24,7 @@ export function ReleaseLifecycle({
 }) {
   const [adding, setAdding] = useState(false);
   const [text, setText] = useState("");
-  const signals = releaseSignalsFor(thread).filter((signal: { revision: number }) => signal.revision === thread.revision).slice().sort((a: { at: string }, b: { at: string }) => Date.parse(b.at) - Date.parse(a.at));
+  const signals = releaseSignalsFor(thread).filter((signal: { revision: number }) => signal.revision === lifecycleFor(thread).versions.find((v: any) => v.id === lifecycleFor(thread).currentVersionId)?.number).slice().sort((a: { at: string }, b: { at: string }) => Date.parse(b.at) - Date.parse(a.at));
   function save(event: FormEvent) {
     event.preventDefault();
     try {

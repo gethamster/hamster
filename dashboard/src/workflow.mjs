@@ -1,3 +1,4 @@
+import { validateLifecycle, updateLifecycle } from "./lifecycle.mjs";
 import { jobsFor, collectSignoff, clearSignoffs, validJobs } from "./jobs.mjs";
 import {
   emptyRecords,
@@ -59,7 +60,8 @@ export function transition(thread, action, actor, value = "") {
     prepared = collectSignoff(thread, actor);
     if (prepared.jobs.signoffs.length < 2) return prepared;
   }
-  const next = applyTransition(prepared, action, actor, value);
+  let next = applyTransition(prepared, action, actor, value);
+  if (thread.lifecycle && next.revision > thread.revision) next = updateLifecycle(next, {type: "version/create", description: value || next.brief});
   return recordTransition(
     thread,
     action === "message" && ["discovery", "prototype", "review"].includes(thread.phase) ? clearSignoffs(next) : next,
@@ -230,7 +232,7 @@ export function decode(raw) {
         ? migrateRecords(t)
         : t,
     );
-    if (!restored.every((t) => validRecords(t) && validJobs(t))) return null;
+    if (!restored.every((t) => validRecords(t) && validJobs(t) && (t.lifecycle === undefined || validateLifecycle(t.lifecycle)))) return null;
     return restored.map(describe);
   } catch {
     return null;

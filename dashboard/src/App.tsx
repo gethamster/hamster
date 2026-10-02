@@ -1,3 +1,4 @@
+import { advanceLocalLifecycle } from "./lifecycle.mjs";
 import {
   conversationRows,
   reconcileConversations,
@@ -165,6 +166,20 @@ export default function App() {
   }
   const [notice, setNotice] = useState(loaded.notice);
   const [storageBlocked, setStorageBlocked] = useState(loaded.blocked);
+  useEffect(() => {
+    if (storageBlocked) return;
+    const timer = window.setTimeout(() => {
+      try {
+        const next = items.map(item => advanceLocalLifecycle(item));
+        if (next.some((item, index) => item !== items[index])) {
+          encode(next);
+          setItems(next);
+        }
+      } catch (error) { setNotice((error as Error).message); }
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [items, storageBlocked]);
+
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("Needs you");
   const [group, setGroup] = useState("None");

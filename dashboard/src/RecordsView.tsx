@@ -1,3 +1,4 @@
+import { lifecycleFor } from "./lifecycle.mjs";
 import { FileText, MessageCircle, CheckCheck, Rocket, AppWindow, Activity } from "lucide-react";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { ArtifactMessageLinks } from "./components/ArtifactMessageLinks";
@@ -69,7 +70,7 @@ export function RecordsView({
     "prototypes" | "approvals" | "releases" | "artifacts";
   const rows: RecordItem[] = items
     .flatMap((t) => [
-      ...t.records[key],
+      ...t.records[key].filter((record: RecordItem) => section !== "Artifacts" || !jobsFor(t).artifacts.some((a: RecordItem) => a.id === record.id)),
       ...(["Artifacts", "Approvals"].includes(section)
         ? jobsFor(t).artifacts.map((artifact: RecordItem) => ({
             ...artifact,
@@ -394,7 +395,7 @@ export function Journey({ thread, onOpenArtifact }: {
   thread: Thread;
   onOpenArtifact: (id: string) => void;
 }) {
-  const events = historyTimeline(thread.records.events, thread.records.artifacts, jobsFor(thread).artifacts, { approvals: thread.records.approvals, signoffs: jobsFor(thread).signoffs, members: thread.members });
+  const events = historyTimeline(thread.records.events, thread.records.artifacts, jobsFor(thread).artifacts, { approvals: thread.records.approvals, signoffs: jobsFor(thread).signoffs, members: thread.members, lifecycleEvents: lifecycleFor(thread)?.events ?? [] });
   return (
     <section className="journey">
       <PanelContentHeader title="History" />

@@ -9,7 +9,21 @@ function createdBy(event, file) {
   );
 }
 /** Keep each artifact with its creation event; older snapshots may lack that event. */
-export function historyTimeline(events, artifacts, customArtifacts = [], { approvals = [], signoffs = [], members = [] } = {}) {
+export function historyTimeline(events, artifacts, customArtifacts = [], { approvals = [], signoffs = [], members = [], lifecycleEvents = [] } = {}) {
+  const effective = new Map([...artifacts, ...customArtifacts].map(file => [file.id, file]));
+  artifacts = artifacts.filter(file => !customArtifacts.some(custom => custom.id === file.id));
+  const artifactReviewRows = [...effective.values()].flatMap(file => [...(file.versions || []), file].flatMap(version => {
+    const reviews = version.reviewEvents || (version.reviews || (version.approvedAt ? [{reviewerId: version.approverId, status: "approved", approvedAt: version.approvedAt}] : []))
+      .filter(review => ["approved", "changes_requested", "cancelled"].includes(review.status));
+    const verbs = {approved: "approved", changes_requested: "requested changes to", cancelled: "cancelled review of", withdrawn: "withdrew review of", requested: "was asked to review"};
+    return reviews.map(review => ({
+      id: `artifact-review:${file.id}:${version.version || 1}:${review.id || `${review.reviewerId}:${review.status}`}`,
+      title: `${members.find(member => member.id === review.reviewerId)?.name || review.reviewerId} ${verbs[review.status]} ${version.title} v${version.version || 1}`,
+      at: review.id ? review.at : review.decidedAt || review.approvedAt || review.cancelledAt,
+      comment: review.comment || "",
+      files: [{...version, id: file.id}],
+    })).filter(row => Number.isFinite(Date.parse(row.at)));
+  }));
   const assigned = artifacts.map(file => ({file, eventIndex: events.findIndex(event => createdBy(event, file))}));
   const rows = events.map((event, index) => ({
     ...event,
@@ -28,7 +42,10 @@ export function historyTimeline(events, artifacts, customArtifacts = [], { appro
     at: signoff.at,
     files: [],
   }));
-  return [...rows, ...approvalRows, ...unlinked.map(file => ({
+  const lifecycleRows = [...new Map(lifecycleEvents.map(event => [event.id, event])).values()]
+    .filter(event => Number.isFinite(Date.parse(event.at)))
+    .map(event => ({id: `lifecycle:${event.id}`, title: event.text, at: event.at, versionId: event.versionId, files: []}));
+  return [...rows, ...artifactReviewRows, ...approvalRows, ...lifecycleRows, ...unlinked.map(file => ({
     id: `artifact:${file.id}`,
     title: `${file.title} created`,
     at: file.at,

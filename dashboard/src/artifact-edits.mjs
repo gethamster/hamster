@@ -1,4 +1,4 @@
-import { jobsFor, createArtifact } from "./jobs.mjs";
+import { jobsFor, requestArtifactReview } from "./jobs.mjs";
 const nodeTypes = new Set([
   "doc",
   "paragraph",
@@ -177,8 +177,8 @@ export function validArtifactDocument(document) {
   }
 }
 const artifactsFor = (t) => [
-  ...(t.records?.artifacts || []),
   ...(t.jobs?.artifacts || []),
+  ...(t.records?.artifacts || []),
 ];
 const validDraft = (d) =>
   d &&
@@ -234,11 +234,26 @@ export function submitArtifactDraft(thread, id, approverId) {
   const draft = artifactDraftFor(thread, id);
   if (!draft)
     throw new Error("Save document changes before requesting approval.");
-  return createArtifact(
-    thread,
-    draft.title,
-    draft.body,
-    approverId,
-    draft.document,
-  );
+  const previous = artifactsFor(thread).find(a => a.id === id);
+  const { versions = [], ...snapshot } = previous;
+  const revision = previous.version || 1;
+  const next = {
+    ...snapshot, title: draft.title, body: draft.body,
+    document: structuredClone(draft.document), version: revision + 1,
+    versions: [...versions, structuredClone({ ...snapshot, version: revision, approverId: snapshot.approverId || approverId, ...(snapshot.status ? {} : {status: "draft", reviews: []}) })],
+    status: "draft", reviews: [], reviewEvents: [], approverId,
+    at: new Date().toISOString(),
+  };
+  delete next.approvedAt;
+  const jobs = jobsFor(thread);
+  const updated = { ...thread, jobs: { ...jobs,
+    artifacts: jobs.artifacts.some(a => a.id === id)
+      ? jobs.artifacts.map(a => a.id === id ? next : a)
+      : [...jobs.artifacts, next],
+    documentDrafts: (jobs.documentDrafts || []).filter(d => d.artifactId !== id),
+  } };
+  return requestArtifactReview(updated, id, approverId);
+}
+export function artifactVersions(artifact) {
+  return [...(artifact.versions || []), { ...artifact, version: artifact.version || 1 }];
 }

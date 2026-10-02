@@ -55,3 +55,20 @@ test('first signoff appears while the second approval is still pending', () => {
   assert.equal(rows.length, 1);
   assert.equal(rows[0].title, 'You approved release v2');
 });
+test('lifecycle history preserves individual version decisions and deduplicates replay', () => {
+ const event={id:'review-v2-owner',text:'You approved v2',versionId:'v2',at};
+ const rows=historyTimeline([],[],[],{lifecycleEvents:[event,event]});
+ assert.equal(rows.length,1);
+ assert.equal(rows[0].title,'You approved v2');
+ assert.equal(rows[0].versionId,'v2');
+});
+
+test('historical artifact approvals remain attached to their version without duplicate files', () => {
+  const current = {id: 'brief', title: 'Brief', body: 'New', at, version: 2, status: 'pending', reviews: [],
+    versions: [{id: 'brief', title: 'Brief', body: 'Original', version: 1, reviews: [{reviewerId: 'sam', status: 'approved', approvedAt: at}]}]};
+  const rows = historyTimeline([], [artifacts[0]], [current], {members: [{id: 'sam', name: 'Sam'}]});
+  assert.equal(rows.filter(row => row.id === 'artifact:brief').length, 1);
+  const approval = rows.find(row => row.id.startsWith('artifact-review:'));
+  assert.equal(approval.title, 'Sam approved Brief v1');
+  assert.equal(approval.files[0].body, 'Original');
+});
