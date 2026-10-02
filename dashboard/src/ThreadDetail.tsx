@@ -12,6 +12,7 @@ import { PeoplePanel } from "./components/PeoplePanel";
 import {
   Link,
   UserPlus,
+  Users,
   X,
   Files,
   AppWindow,
@@ -576,7 +577,7 @@ export function Detail({
                 },
                 {
                   label: "People",
-                  icon: UserPlus,
+                  icon: Users,
                   active: view === "people",
                   onClick: () => navigate("people"),
                 },
