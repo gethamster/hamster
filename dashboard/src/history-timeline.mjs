@@ -20,7 +20,7 @@ export function historyTimeline(events, artifacts, customArtifacts = []) {
   const unlinked = [...artifacts.filter(file => !linked.has(file.id)), ...customArtifacts];
   return [...rows, ...unlinked.map(file => ({
     id: `artifact:${file.id}`,
-    title: 'Artifact created',
+    title: `${file.title} created`,
     at: file.at,
     files: [file],
   }))]
