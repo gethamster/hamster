@@ -1,3 +1,4 @@
+import { DividedList } from "./components/DividedList";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { formatHistoryDate } from "./history-timeline.mjs";
 import { useState, type FormEvent } from "react";
@@ -59,7 +60,7 @@ export function ReleaseLifecycle({
         </form>
       )}
       {signals.length > 0 && (
-        <ul className="release-signal-list">
+        <DividedList className="release-signal-list">
           {signals.map((signal: { id: string; text: string; at: string }) => (
             <li key={signal.id}>
               <p>{signal.text}</p>
@@ -75,7 +76,7 @@ export function ReleaseLifecycle({
               </div>
             </li>
           ))}
-        </ul>
+        </DividedList>
       )}
     </section>
   );

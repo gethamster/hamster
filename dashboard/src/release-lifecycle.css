@@ -8,7 +8,6 @@
 .release-signals .panel-content-header { margin-bottom: 16px; }
 .release-signal-list { list-style: none; padding: 0; margin: 0; }
 .release-signal-list li { padding: 18px 0; }
-.release-signal-list li + li { border-top: 1px solid var(--stroke-default); }
 .release-signal-list p { font-size: 15px; line-height: 1.65; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .release-signal-meta { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-top: 8px; color: var(--text-muted); font-size: 12px; }
 

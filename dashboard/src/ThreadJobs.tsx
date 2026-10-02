@@ -1,3 +1,4 @@
+import { DividedList } from "./components/DividedList";
 import { InlineForm } from "./components/InlineForm";
 import { PageTabs } from "./components/PageTabs";
 import { FileList } from "./components/FileList";
@@ -132,7 +133,7 @@ export function ContextPanel({ thread, update, onError }: Props) {
           </Button>
         </InlineForm>
       )}
-      <div className="wp-link-list">
+      <DividedList as="div" className="wp-link-list">
         {links.map((link: { id: string; label: string; url: string }) => (
           <a
             className="wp-link"
@@ -151,7 +152,7 @@ export function ContextPanel({ thread, update, onError }: Props) {
             <ArrowUpRight size={15} aria-hidden="true" />
           </a>
         ))}
-      </div>
+      </DividedList>
     </section>
   );
 }

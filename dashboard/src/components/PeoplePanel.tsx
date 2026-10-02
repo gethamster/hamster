@@ -1,3 +1,4 @@
+import { DividedList } from "./DividedList";
 import { PanelContentHeader } from "./PanelContentHeader";
 import { useState } from "react";
 import { PanelAddAction } from "./PanelAddAction";
@@ -59,7 +60,7 @@ export function PeoplePanel({
           </div>
         </form>
       )}
-      <ul className="people-directory-list">
+      <DividedList className="people-directory-list">
         {members.map((member) => (
           <li key={member.id}>
             <span className="person-avatar" aria-hidden="true">
@@ -84,7 +85,7 @@ export function PeoplePanel({
 
           </li>
         ))}
-      </ul>
+      </DividedList>
     </section>
   );
 }
