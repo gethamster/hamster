@@ -1,3 +1,4 @@
+import { useActionFeedback } from "./components/ActionFeedback";
 import { LifecycleQuestions } from "./LifecyclePanel";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PageContent } from "./components/PageContent";
@@ -165,7 +166,7 @@ export function Detail({
       composer.current?.setSelectionRange(next.cursor, next.cursor);
     });
   }
-  const [error, setError] = useState("");
+  const setError = useActionFeedback();
   const [copied, setCopied] = useState("");
   const [memberName, setMemberName] = useState("");
   const [destination, setDestination] = useState("ChatGPT");
@@ -441,7 +442,6 @@ export function Detail({
                   onSelect: () => navigate("context"),
                 },
               ]}
-              error={view === "conversation" ? error : undefined}
               value={draft}
               label="Message the thread"
               textareaRef={composer}
@@ -620,11 +620,6 @@ export function Detail({
               </Button>
             </div>
           </div>
-          {error && (
-            <p role="alert" className="form-error">
-              {error}
-            </p>
-          )}
           {view === "journey" && (
             <PageContent spacing="responsive" align="start">
             <Journey
