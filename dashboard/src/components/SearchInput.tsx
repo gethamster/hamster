@@ -17,6 +17,7 @@ export function SearchInput({
     <div className="search-input">
       <Search className="search-input-icon" size={15} aria-hidden="true" />
       <Input
+        style={{ borderRadius: 999 }}
         aria-label={label}
         placeholder={placeholder}
         value={value}
