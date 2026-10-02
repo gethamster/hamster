@@ -339,10 +339,6 @@
 }
 .artifact-review-decision { font-size: 13px; color: var(--muted-foreground); }
 .artifact-review-details p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.artifact-review-details textarea {
-  width: 100%; min-height: 90px; resize: vertical; padding: 10px;
-  border: 0; border-radius: 10px; background: var(--secondary); font: inherit;
-}
 .artifact-review-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .artifact-review-details button { border-radius: 999px; }
 

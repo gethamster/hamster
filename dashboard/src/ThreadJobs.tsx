@@ -2,6 +2,7 @@ import { useVersionSelection } from "./components/useVersionSelection";
 import { LifecyclePanel } from "./LifecyclePanel";
 import { lifecycleFor, updateLifecycle } from "./lifecycle.mjs";
 import { VersionPicker } from "./components/VersionPicker";
+import { PillPicker } from "./components/PillPicker";
 import { ListRow } from "./components/ListRow";
 import { DividedList } from "./components/DividedList";
 import { SubmitField } from "./components/SubmitField";
@@ -172,10 +173,8 @@ export function BuildSetup({
       >
         <label>
           Build in
-          <select value={mode} onChange={(e) => setMode(e.target.value)}>
-            <option value="new">A new app</option>
-            <option value="existing">An existing app</option>
-          </select>
+          <PillPicker ariaLabel="Build in" value={mode} onChange={setMode}
+            options={[{ value: "new", label: "A new app" }, { value: "existing", label: "An existing app" }]} />
         </label>
         {mode === "existing" && (
           <label>
@@ -191,12 +190,13 @@ export function BuildSetup({
         )}
         <label>
           Interactive sample
-          <select value={kind} onChange={(e) => setKind(e.target.value)}>
-            <option value="calculator">Calculator</option>
-            <option value="ideas">Ideas inbox</option>
-            <option value="notes">Decision notes</option>
-            <option value="estimate">Project estimator</option>
-          </select>
+          <PillPicker ariaLabel="Interactive sample" value={kind} onChange={setKind}
+            options={[
+              { value: "calculator", label: "Calculator" },
+              { value: "ideas", label: "Ideas inbox" },
+              { value: "notes", label: "Decision notes" },
+              { value: "estimate", label: "Project estimator" },
+            ]} />
         </label>
         <details>
           <summary>Use a GitHub repository</summary>
@@ -321,11 +321,12 @@ function ArtifactDocument({
           <VersionPicker value={selectedVersion} onChange={setSelectedVersion} versions={[{value: "latest", label: `v${record.version || 1}${draft ? " · Draft" : ""}`}, ...versions.slice(0, -1).reverse().map((v: {version:number}) => ({value: String(v.version), label: `v${v.version}`}))]} />
           {reviews.map((review: ArtifactReview) => (
             <ArtifactReviewPill key={review.reviewerId} review={review}
+              draftIdentity={[thread.id,"artifact",record.id,String(record.version || 1),review.reviewerId,"review"]}
               name={nameFor(review.reviewerId) || "Reviewer"}
               own={review.reviewerId === currentUserId} editable={!historical && !hasEdits}
               onDecision={(status, comment) => {
-                try { update(setArtifactReview(thread, record.id, currentUserId, status, comment, record.version || 1)); onError(""); }
-                catch (error) { onError((error as Error).message); }
+                try { update(setArtifactReview(thread, record.id, currentUserId, status, comment, record.version || 1)); onError(""); return true; }
+                catch (error) { onError((error as Error).message); return false; }
               }}
               onCancel={() => {
                 try { update(cancelArtifactReview(thread, record.id, review.reviewerId)); onError(""); }
@@ -459,10 +460,11 @@ export function ReleaseReview({
         <div className="release-approval-pills" aria-label="Release approvals">{approvers.map((member: {id:string;name:string}) => {
           const review = lifecycle.reviews.find((r: any) => r.versionId === lifecycle.currentVersionId && r.actorId === member.id);
           return <ArtifactReviewPill key={member.id} name={member.name} own={member.id === actor}
+            draftIdentity={[thread.id,"release",lifecycle.currentVersionId,member.id,"review"]}
             review={{reviewerId:member.id,status:review?.decision?.replaceAll("-","_") || "pending",comment:review?.comment}}
             editable={!["deploying","verifying","verified"].includes(lifecycle.release.status)} cancellable={false}
             onCancel={() => {}}
-            onDecision={(status,comment) => {try {update(updateLifecycle(thread,status === "pending" ? {type:"review/remove",actorId:actor} : {type:"review/record",actorId:actor,decision:status.replaceAll("_","-"),comment}));onError("");} catch(e) {onError((e as Error).message);}}}/>
+            onDecision={(status,comment) => {try {update(updateLifecycle(thread,status === "pending" ? {type:"review/remove",actorId:actor} : {type:"review/record",actorId:actor,decision:status.replaceAll("_","-"),comment}));onError("");return true;} catch(e) {onError((e as Error).message);return false;}}}/>
         })}</div>
         </div>, toolbar
       )}

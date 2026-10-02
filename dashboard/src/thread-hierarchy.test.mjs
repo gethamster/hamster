@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createThread, transition, addMember, encode, decode } from './workflow.mjs';
 import { primaryArtifacts } from './primary-artifacts.mjs';
 import { saveArtifactDraft, submitArtifactDraft } from './artifact-edits.mjs';
-import { threadKind, parentThreadId, validThreadHierarchy, updateThreadHierarchy, hierarchyParentCandidates, threadChildren, threadAncestors } from './thread-hierarchy.mjs';
+import { threadKind, parentThreadId, parentThreadIds, addThreadMembership, removeThreadMembership, moveThreadMembership, threadParents, validThreadHierarchy, updateThreadHierarchy, hierarchyParentCandidates, threadChildren, threadAncestors } from './thread-hierarchy.mjs';
 const fixture = () => [createThread('Outcome','goal',{threadKind:'goal'}),createThread('Coordinate','initiative',{threadKind:'initiative',parentThreadId:'goal'}),createThread('Build','work',{parentThreadId:'initiative'})];
 
 test('goal, initiative, work hierarchy navigates in both directions with optional grouping', () => {
@@ -29,7 +29,7 @@ test('reparent and classification reject missing, self, cycles, wrong levels and
   assert.equal(validThreadHierarchy([...threads,threads[0]]),false);
   const other = createThread('Other coordination','other',{threadKind:'initiative'});
   const regrouped = updateThreadHierarchy([...threads,other],'work',{parentThreadId:'other'});
-  assert.equal(regrouped[2].parentThreadId,'other');
+  assert.equal(parentThreadId(regrouped[2]),'other');
   assert.equal(regrouped[0],threads[0]);
 });
 
@@ -37,7 +37,7 @@ test('schema 3 migration adds organization defaults while preserving owned artif
   const original = createThread('Original scope','old');
   const artifactId = primaryArtifacts(original)[0].id;
   const edited = saveArtifactDraft(original,artifactId,{title:'Purpose',body:'Revised scope',document:{type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'Revised scope'}]}]}});
-  const {threadKind: ignoredKind,parentThreadId: ignoredParent,...legacy} = edited;
+  const {threadKind: ignoredKind,parentThreadIds: ignoredParents,parentThreadId: ignoredParent,...legacy} = edited;
   const restored = decode(JSON.stringify({version:3,threads:[legacy]}));
   assert.equal(threadKind(restored[0]),'work');
   assert.equal(parentThreadId(restored[0]),null);
@@ -54,12 +54,12 @@ test('schema 3 migration adds organization defaults while preserving owned artif
 
 test('invalid persisted hierarchy is rejected rather than silently detached or reclassified', () => {
   const threads = fixture();
-  for (const changes of [{threadKind:null},{threadKind:'project'},{parentThreadId:42},{parentThreadId:'missing'}]) {
+  for (const changes of [{threadKind:null},{threadKind:'project'},{parentThreadIds:42},{parentThreadIds:['missing']},{parentThreadIds:['initiative','initiative']}]) {
     const invalid = threads.map(t=>t.id==='work'?{...t,...changes}:t);
     assert.equal(decode(JSON.stringify({version:3,threads:invalid})),null);
     assert.throws(()=>encode(invalid));
   }
-  assert.deepEqual(decode(encode(threads)).map(t=>[t.threadKind,t.parentThreadId]),[['goal',null],['initiative','goal'],['work','initiative']]);
+  assert.deepEqual(decode(encode(threads)).map(t=>[t.threadKind,t.parentThreadIds]),[['goal',[]],['initiative',['goal']],['work',['initiative']]]);
   assert.throws(()=>createThread('Bad','bad',{threadKind:'project'}));
   assert.throws(()=>createThread('Bad','bad',{threadKind:'goal',parentThreadId:'initiative'}));
 });
@@ -78,7 +78,8 @@ test('organizational regrouping preserves reviewed artifact conversations and co
   let graph = reconcileConversations([],threads);
   const artifact = conversationForRecord(graph,work.id,'artifact',artifactId);
   graph = createConversation(graph,{id:'edge-cases',ownerId:work.id,parentId:artifact.id,title:'Keyboard edge cases'});
-  const grouped = updateThreadHierarchy(threads,work.id,{parentThreadId:'initiative'});
+  const other = createThread('Second initiative','other',{threadKind:'initiative'});
+  const grouped = addThreadMembership(addThreadMembership([...threads,other],'initiative',work.id),'other',work.id);
   const restored = decode(encode(grouped));
   const after = reconcileConversations(graph,restored);
   const root = after.find(node=>node.id===work.id);
@@ -91,4 +92,32 @@ test('organizational regrouping preserves reviewed artifact conversations and co
   assert.equal(restored[2].jobs.artifacts[0].version,2);
   assert.equal(restored[2].jobs.artifacts[0].versions.length,1);
   assert.equal(conversationForRecord(after,'initiative','artifact',artifactId),undefined);
+});
+
+test('memberships add idempotently, move only one relationship, and reject type mutation', () => {
+  const base = [...fixture(),createThread('Other','other',{threadKind:'initiative'})];
+  const added = addThreadMembership(base,'other','work');
+  assert.deepEqual(parentThreadIds(added[2]),['initiative','other']);
+  assert.equal(parentThreadId(added[2]),null);
+  assert.deepEqual(threadParents(added,'work').map(t=>t.id),['initiative','other']);
+  assert.deepEqual(addThreadMembership(added,'other','work'),added);
+  assert.deepEqual(parentThreadIds(removeThreadMembership(added,'initiative','work')[2]),['other']);
+  assert.deepEqual(parentThreadIds(moveThreadMembership(base,'initiative','other','work')[2]),['other']);
+  assert.throws(()=>updateThreadHierarchy(base,'work',{threadKind:'initiative'}));
+  assert.throws(()=>addThreadMembership(base,'work','goal'));
+  assert.throws(()=>moveThreadMembership(base,'missing','other','work'));
+});
+
+test('legacy scalar parents migrate to canonical memberships without changing owned state', () => {
+  const legacy = fixture().map(thread => {
+    const { parentThreadIds: ids, ...rest } = thread;
+    return { ...rest, parentThreadId: ids[0] ?? null };
+  });
+  const restored = decode(JSON.stringify({version:3,threads:legacy}));
+  assert.deepEqual(restored.map(thread=>thread.parentThreadIds),[[],['goal'],['initiative']]);
+  assert.ok(restored.every(thread=>!('parentThreadId' in thread)));
+  assert.deepEqual(restored.map(thread=>thread.records),legacy.map(thread=>thread.records));
+  const invalid = [...restored,createThread('Other goal','other-goal',{threadKind:'goal'})];
+  assert.throws(()=>addThreadMembership(invalid,'other-goal','initiative'));
+  assert.deepEqual(parentThreadIds(moveThreadMembership(invalid,'goal','other-goal','initiative')[1]),['other-goal']);
 });

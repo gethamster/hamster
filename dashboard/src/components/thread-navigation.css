@@ -18,43 +18,10 @@
   max-height: 220px;
   overflow-y: auto;
 }
-.thread-navigation-children button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  border: 0;
-  border-radius: 8px;
-  padding: 8px;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  overflow-wrap: anywhere;
-  cursor: pointer;
-}
-.thread-navigation-children button:hover,
-.thread-navigation-children button:focus-visible {
-  background: var(--surface-hover);
-}
 .thread-navigation-empty {
   padding: 8px;
   color: var(--text-muted);
   font-size: 12px;
-}
-.thread-message-dialog label {
-  font-size: 12px;
-  font-weight: 550;
-}
-.thread-message-dialog select {
-  width: 100%;
-  min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--stroke-default);
-  border-radius: 8px;
-  background: var(--surface-control);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: 13px;
 }
 .thread-message-action {
   display: inline-flex;
@@ -133,12 +100,7 @@
   margin-inline-start: -6px;
 }
 
-.thread-hierarchy-fields { display: flex; flex-wrap: wrap; gap: 12px; }
-.thread-hierarchy-fields > div { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.thread-hierarchy-fields > div > span { color: var(--text-secondary); font-size: 12px; }
-.thread-navigation-popover .thread-hierarchy-fields { flex-direction: column; padding: 8px; }
-.thread-navigation-popover .thread-hierarchy-fields > div { justify-content: space-between; }
-.thread-navigation-popover .pill-picker-trigger { max-width: 190px; }
-.thread-navigation-popover .pill-picker-trigger > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.thread-navigation-children button > svg { flex-shrink: 0; }
+.thread-membership-row { display: flex; align-items: center; gap: 4px; }
+.thread-membership-row > :first-child { flex: 1; min-width: 0; }
+.thread-membership-row > button:last-child { flex: 0 0 auto; width: 28px; }
+.thread-membership-actions { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 8px 8px; }

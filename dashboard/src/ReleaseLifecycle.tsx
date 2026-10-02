@@ -1,3 +1,4 @@
+import { useLocalDraft } from "./components/useLocalDraft";
 import { lifecycleFor } from "./lifecycle.mjs";
 import { DividedList } from "./components/DividedList";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -24,12 +25,12 @@ export function ReleaseLifecycle({
   onFollowUp: (text: string) => void;
 }) {
   const [adding, setAdding] = useState(false);
-  const [text, setText] = useState("");
+  const [text, setText, clearText] = useLocalDraft([thread.id,"release",lifecycleFor(thread).currentVersionId,"signal"]);
   const signals = releaseSignalsFor(thread).filter((signal: { revision: number }) => signal.revision === lifecycleFor(thread).versions.find((v: any) => v.id === lifecycleFor(thread).currentVersionId)?.number).slice().sort((a: { at: string }, b: { at: string }) => Date.parse(b.at) - Date.parse(a.at));
   function save() {
     try {
       update(addReleaseSignal(thread, text));
-      setText("");
+      clearText();
       setAdding(false);
       onError("");
     } catch (error) {
