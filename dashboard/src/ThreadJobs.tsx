@@ -14,9 +14,10 @@ import {
 import { PanelAddAction } from "./components/PanelAddAction";
 import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { ArtifactReviewPill, type ArtifactReview } from "./components/ArtifactReviewPill";
 import { ArtifactApprovalAction } from "./components/ArtifactApprovalAction";
 import { Button } from "@/components/ui/button";
-import { FileText, Link2, ArrowUpRight, Check, X } from "lucide-react";
+import { FileText, Link2, ArrowUpRight } from "lucide-react";
 import "./WorkPanels.css";
 import { Input } from "@/components/ui/input";
 import {
@@ -24,7 +25,7 @@ import {
   addContext,
   configureBuild,
   createArtifact,
-  approveArtifact,
+  setArtifactReview,
   artifactReviews,
   requestArtifactReview,
   cancelArtifactReview,
@@ -272,7 +273,7 @@ function ArtifactDocument({
     !!draft ||
     contentEdited ||
     (!!title.trim() && title.trim() !== current.title);
-  const reviews = artifactReviews(record).filter((review: { status: string }) => review.status === "pending" || review.status === "approved");
+  const reviews = artifactReviews(record).filter((review: { status: string }) => ["pending", "approved", "changes_requested"].includes(review.status));
   const nameFor = (id?: string) =>
     thread.members.find((member: { id: string }) => member.id === id)?.name;
   const save = (value: ArtifactEditorValue, nextTitle = title) => {
@@ -328,27 +329,19 @@ function ArtifactDocument({
       </div>
       {toolbar && createPortal(
         <div className="artifact-approval-toolbar">
-          {reviews.map((review: { reviewerId: string; status: string }) => (
-            <span className="artifact-reviewer-badge" key={review.reviewerId}>
-              {review.status === "approved" && <Check size={13} aria-label="Approved" />}
-              <span>{nameFor(review.reviewerId)}</span>
-              {review.status === "pending" && (
-                <Button type="button" variant="ghost" size="icon-sm"
-                  aria-label={`Cancel review request for ${nameFor(review.reviewerId)}`}
-                  onClick={() => {
-                    try { update(cancelArtifactReview(thread, record.id, review.reviewerId)); onError(""); }
-                    catch (error) { onError((error as Error).message); }
-                  }}><X size={12} /></Button>
-              )}
-            </span>
+          {reviews.map((review: ArtifactReview) => (
+            <ArtifactReviewPill key={review.reviewerId} review={review}
+              name={nameFor(review.reviewerId) || "Reviewer"}
+              own={review.reviewerId === currentUserId} editable={!hasEdits}
+              onDecision={(status, comment) => {
+                try { update(setArtifactReview(thread, record.id, currentUserId, status, comment)); onError(""); }
+                catch (error) { onError((error as Error).message); }
+              }}
+              onCancel={() => {
+                try { update(cancelArtifactReview(thread, record.id, review.reviewerId)); onError(""); }
+                catch (error) { onError((error as Error).message); }
+              }} />
           ))}
-          {!hasEdits && reviews.some((review: { reviewerId: string; status: string }) =>
-            review.reviewerId === currentUserId && review.status === "pending") && (
-            <Button size="sm" onClick={() => {
-              try { update(approveArtifact(thread, record.id, currentUserId)); onError(""); }
-              catch (error) { onError((error as Error).message); }
-            }}>Approve artifact</Button>
-          )}
           <ArtifactApprovalAction
             members={thread.members}
             currentUserId={currentUserId}
