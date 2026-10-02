@@ -2,7 +2,6 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Network, Send, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { ChatComposer } from "./ChatComposer";
 import "./thread-navigation.css";
 
@@ -43,29 +42,18 @@ export function ThreadNavigation({
   current,
   nodes,
   onOpen,
-  onCreate,
 }: {
   current: ThreadNode;
   nodes: ThreadNode[];
   onOpen: (id: string) => void;
-  onCreate: (title: string, handoff: string) => Result;
 }) {
   const [open, setOpen] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [title, setTitle] = useState("");
-  const [handoff, setHandoff] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
   const children = nodes.filter((node) => node.parentId === current.id);
   useEffect(() => {
     setOpen(false);
-    setCreating(false);
-    setError("");
-    setTitle("");
-    setHandoff("");
   }, [current.id]);
   useEffect(() => {
     if (!open) return;
@@ -94,16 +82,14 @@ export function ThreadNavigation({
         size="icon-sm"
         title="Sub-threads"
         aria-label="Sub-threads"
-        aria-expanded={open}
+        aria-expanded={open && children.length > 0}
         aria-controls={id}
-        onClick={() => {
-          if (!open && !children.length) setCreating(true);
-          setOpen((value) => !value);
-        }}
+        disabled={!children.length}
+        onClick={() => setOpen((value) => !value)}
       >
         <Network aria-hidden="true" />
       </Button>
-      {open && (
+      {open && children.length > 0 && (
         <div
           id={id}
           className="thread-navigation-popover"
@@ -124,82 +110,7 @@ export function ThreadNavigation({
               </button>
             ))}
           </div>
-          {creating ? (
-            <form
-              className="thread-navigation-form"
-              onSubmit={async (event) => {
-                event.preventDefault();
-                if (!title.trim()) {
-                  setError("Enter a thread title.");
-                  return;
-                }
-                setBusy(true);
-                setError("");
-                try {
-                  await onCreate(title.trim(), handoff.trim());
-                  setOpen(false);
-                  setCreating(false);
-                  setTitle("");
-                  setHandoff("");
-                } catch (caught) {
-                  setError(errorText(caught));
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              <label htmlFor={`${id}-title`}>Title</label>
-              <Input
-                id={`${id}-title`}
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-                maxLength={200}
-                autoFocus
-                disabled={busy}
-              />
-              <label htmlFor={`${id}-handoff`}>
-                Task or handoff <span>(optional)</span>
-              </label>
-              <textarea
-                id={`${id}-handoff`}
-                value={handoff}
-                onChange={(event) => setHandoff(event.target.value)}
-                rows={3}
-                maxLength={10000}
-                disabled={busy}
-              />
-              {error && (
-                <div role="alert" className="thread-navigation-error">
-                  {error}
-                </div>
-              )}
-              <div className="thread-navigation-actions">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => {
-                    setCreating(false);
-                    if (!children.length) setOpen(false);
-                    setError("");
-                  }}
-                >
-                  Cancel
-                </Button>
-                <Button type="submit" disabled={busy}>
-                  {busy ? "Creating…" : "Create thread"}
-                </Button>
-              </div>
-            </form>
-          ) : (
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => setCreating(true)}
-            >
-              New sub-thread
-            </Button>
-          )}
+
         </div>
       )}
     </div>

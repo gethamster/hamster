@@ -330,7 +330,6 @@ export function Detail({
                   current={conversation}
                   nodes={conversations}
                   onOpen={onOpenThread}
-                  onCreate={onCreateChild}
                 />
                 <Button
                   variant="ghost"

@@ -48,21 +48,10 @@
   color: var(--text-muted);
   font-size: 12px;
 }
-.thread-navigation-form {
-  display: grid;
-  gap: 8px;
-  padding: 8px;
-}
-.thread-navigation-form label,
 .thread-message-dialog label {
   font-size: 12px;
   font-weight: 550;
 }
-.thread-navigation-form label span {
-  font-weight: 400;
-  color: var(--text-muted);
-}
-.thread-navigation-form textarea,
 .thread-message-dialog select {
   width: 100%;
   min-width: 0;
@@ -73,19 +62,6 @@
   color: var(--text-primary);
   font: inherit;
   font-size: 13px;
-}
-.thread-navigation-form textarea {
-  resize: vertical;
-}
-.thread-navigation-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 6px;
-  margin-top: 4px;
-}
-.thread-navigation-error {
-  color: var(--destructive);
-  font-size: 12px;
 }
 .thread-message-action {
   display: inline-flex;
