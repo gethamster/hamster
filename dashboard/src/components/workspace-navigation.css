@@ -200,3 +200,13 @@
   padding: 0;
   justify-content: center;
 }
+.workspace-nav[data-collapsed="true"] .desktop-navigation { gap: 2px; }
+.workspace-nav[data-collapsed="true"] .nav-expand,
+.workspace-nav .nav-content-compact .system-navigation > button,
+.workspace-nav .nav-content-compact .nav-threads {
+  width: 40px;
+  height: 36px;
+  margin: 0;
+  padding: 0;
+  align-self: center;
+}
