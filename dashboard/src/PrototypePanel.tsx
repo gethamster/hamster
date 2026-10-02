@@ -1,5 +1,3 @@
-import { StatusPill } from "./components/StatusPill";
-import { PanelAddAction } from "./components/PanelAddAction";
 import { useVersionSelection } from "./components/useVersionSelection";
 import { VersionPicker } from "./components/VersionPicker";
 import { LifecyclePanel, CheckEvidenceRow } from "./LifecyclePanel";
@@ -51,7 +49,7 @@ export function PrototypePanel({
   const repository = jobsFor(thread).build.repository;
   return (
     <PageContent spacing="responsive" className="prototype-panel" aria-label="Prototype workspace">
-      <PanelContentHeader title="Prototype" titleAccessory={<VersionPicker value={version.id} onChange={setSelectedVersion} versions={lifecycle.versions.map((v: any) => ({value:v.id,label:`v${v.number}${v.id === lifecycle.currentVersionId ? " · Current" : ""}`}))} />} actions={update && <PanelAddAction label="Revise" open={revising} disabled={version.id !== lifecycle.currentVersionId} onToggle={() => setRevising(!revising)} />} />
+      <PanelContentHeader title="Prototype" titleAccessory={<VersionPicker value={version.id} onChange={setSelectedVersion} versions={lifecycle.versions.map((v: any) => ({value:v.id,label:`v${v.number}${v.id === lifecycle.currentVersionId ? " · Current" : ""}`}))} />} actions={update && <Button size="sm" variant="ghost" disabled={version.id !== lifecycle.currentVersionId} onClick={() => setRevising(!revising)}>{revising ? "Cancel" : "Revise"}</Button>} />
       {revising && version.id === lifecycle.currentVersionId && <ChatComposer value={revisionText} label="Describe the revision" submitLabel="Revise prototype" error={revisionError}
         textareaProps={{placeholder:"What should change?",onChange:event=>setRevisionText(event.target.value),maxLength:4000}}
         onSubmit={() => {if (!revisionText.trim() || !update) return; try {const next=updateLifecycle(thread,{type:"version/create",description:revisionText}); update(next); setSelectedVersion(next.lifecycle.currentVersionId);setRevisionText("");setRevisionError("");setRevising(false);} catch(e) {setRevisionError((e as Error).message);}}} />}
@@ -89,7 +87,7 @@ export function PrototypePanel({
         </div>
       </div>
       <div hidden={view !== "preview"} className="prototype-running">
-        <StatusPill>{({ready:"Ready",preparing:"Preparing preview",updating:"Updating preview",failed:"Preview failed"} as Record<string,string>)[version.preview.status]}</StatusPill>
+        {version.preview.status !== "ready" && <p className="prototype-summary" role="status">{({preparing:"Preparing preview",updating:"Updating preview",failed:"Preview failed"} as Record<string,string>)[version.preview.status]}</p>}
         {version.preview.status === "ready" && version.id === lifecycle.currentVersionId && <Preview key={`${version.id}-${refresh}`} thread={{...thread, revision:version.number}} />}
         {version.preview.status === "ready" && version.id !== lifecycle.currentVersionId && <p className="prototype-summary">This preview snapshot is unavailable.</p>}
         {version.preview.checks.length > 0 && <DividedList>{version.preview.checks.map((check:any)=><CheckEvidenceRow key={check.id} {...check}/>)}</DividedList>}

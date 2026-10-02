@@ -23,8 +23,8 @@ export const releaseStateLabels: Record<string, string> = {
 
 export function CheckEvidenceRow({ label, status, evidence }: { label: string; status: string; evidence?: string }) {
   const Icon = ["passed", "ready", "resolved", "verified"].includes(status) ? Check : ["failed", "recovery-required"].includes(status) ? AlertCircle : Clock;
-  return <DetailRow icon={<Icon size={16} />} title={label} actions={<StatusPill>{status.replaceAll("-", " ")}</StatusPill>}>
-    {evidence && <EvidenceDisclosure><p>{evidence}</p></EvidenceDisclosure>}
+  return <DetailRow icon={<Icon size={16} />} title={<>{label}<span className="sr-only">: {status.replaceAll("-", " ")}</span></>}>
+    {evidence && <p>{evidence}</p>}
   </DetailRow>;
 }
 
