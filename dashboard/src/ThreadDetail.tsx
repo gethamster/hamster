@@ -700,7 +700,6 @@ export function Detail({
               thread={thread}
               update={update}
               onError={setError}
-              openPrototype={openPrototype}
             />
             </PageContent>
           )}
