@@ -210,3 +210,7 @@
   padding: 0;
   align-self: center;
 }
+
+.workspace-nav .nav-title-row > .nav-threads { border-radius: 999px; }
+.workspace-nav .nav-title-row > .nav-new-thread { border-radius: 50%; }
+.workspace-nav .nav-title-row > .nav-new-thread:hover { background: var(--surface-hover); }
