@@ -75,7 +75,8 @@
   }
 }
 .pane-content {
-  padding: 24px;
+  --pane-content-inset: 24px;
+  padding: var(--pane-content-inset);
   flex: 1;
   min-height: 0;
   min-width: 0;
@@ -221,14 +222,14 @@
   justify-content: space-between;
   align-items: center;
   gap: 4px;
-  margin: -12px -12px 12px;
+  margin: -12px -12px var(--pane-content-inset);
 }
 .workspace-panes .page-header {
   margin: -12px -12px 18px;
 }
 @media (max-width: 700px) {
   .docked-page-heading {
-    margin: -6px -6px 12px;
+    margin: -6px -6px var(--pane-content-inset);
   }
   .workspace-panes .page-header {
     margin: -6px -6px 18px;
@@ -236,7 +237,7 @@
 }
 @media (max-width: 700px) {
   .pane-content {
-    padding: 18px;
+    --pane-content-inset: 18px;
   }
   .page-shell:has(.workspace-panes) {
     padding: 8px;
