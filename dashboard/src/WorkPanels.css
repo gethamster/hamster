@@ -30,7 +30,7 @@
   justify-self: start;
 }
 .work-panel-ui select,
-.work-panel-ui textarea {
+.work-panel-ui textarea:not(.field-shell *) {
   width: 100%;
   min-width: 0;
   border: 1px solid var(--border);
@@ -41,7 +41,7 @@
   font: inherit;
   font-size: 13px;
 }
-.work-panel-ui textarea {
+.work-panel-ui textarea:not(.field-shell *) {
   resize: vertical;
 }
 .wp-link-list {

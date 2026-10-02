@@ -4,7 +4,7 @@ import { lifecycleFor, updateLifecycle } from "./lifecycle.mjs";
 import { VersionPicker } from "./components/VersionPicker";
 import { ListRow } from "./components/ListRow";
 import { DividedList } from "./components/DividedList";
-import { InlineForm } from "./components/InlineForm";
+import { SubmitField } from "./components/SubmitField";
 import { PageTabs } from "./components/PageTabs";
 import { FileList } from "./components/FileList";
 import { formatHistoryDate } from "./history-timeline.mjs";
@@ -107,9 +107,8 @@ export function ContextPanel({ thread, update, onError }: Props) {
         onToggle={() => setAdding(!adding)}
       />} />
       {adding && (
-        <InlineForm
-          onSubmit={(e) => {
-            e.preventDefault();
+        <SubmitField
+          onSubmit={() => {
             try {
               const address = new URL(url.trim());
               const label = `${address.hostname.replace(/^www\./, "")}${address.pathname === "/" ? "" : address.pathname}`.slice(0, 120);
@@ -121,21 +120,16 @@ export function ContextPanel({ thread, update, onError }: Props) {
               onError((error as Error).message);
             }
           }}
-        >
-          <Input
-            type="url"
-            aria-label="Link URL"
-            autoFocus
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            placeholder="Paste a link…"
-            maxLength={2000}
-            required
-          />
-          <Button type="submit" size="sm" disabled={!url.trim()}>
-            Add link
-          </Button>
-        </InlineForm>
+          type="url"
+          label="Link URL"
+          submitLabel="Add link"
+          autoFocus
+          value={url}
+          onChange={setUrl}
+          placeholder="Paste a link…"
+          maxLength={2000}
+          required
+        />
       )}
       <DividedList as="div" className="wp-link-list">
         {links.map((link: { id: string; label: string; url: string }) => (
