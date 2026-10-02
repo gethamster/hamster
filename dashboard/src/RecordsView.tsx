@@ -1,3 +1,4 @@
+import { FileText } from "lucide-react";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { ArtifactMessageLinks } from "./components/ArtifactMessageLinks";
 import { historyTimeline } from "./history-timeline.mjs";
@@ -404,7 +405,7 @@ export function Journey({ thread, onOpenArtifact }: {
             <div className="journey-event-content">
               <div className="journey-event-heading">
                 {event.id.startsWith("artifact:") ? (
-                  <button className="journey-artifact-title" onClick={() => onOpenArtifact(event.files[0].id)}>{event.title}</button>
+                  <Button variant="ghost" size="sm" className="journey-artifact-title" onClick={() => onOpenArtifact(event.files[0].id)}><FileText size={15} aria-hidden="true" />{event.title}</Button>
                 ) : <strong>{event.title}</strong>}
                 <time dateTime={event.at}>{new Date(event.at).toLocaleString()}</time>
               </div>
