@@ -1,6 +1,6 @@
 # Work brief: bring your own agent to System
 
-Status: planned work. Baseline reviewed October 2, 2026. This brief and the
+Status: implementation and local qualification in progress. Baseline reviewed October 2, 2026. This brief and the
 [marketing website brief](marketing-website.md) define coordinated work; their
 publication does not complete the implementation milestones below.
 
@@ -18,26 +18,17 @@ The product direction supports self-hosted and managed instances, frontier
 models and open-weight execution. These options require their own qualification;
 they are not inferred from MCP support or from a successful local deployment.
 
-## Existing foundation and gaps
+## Current implementation and ownership baseline
 
-Adam's [MCP channel at the reviewed revision](https://github.com/gethamster/adam/blob/37670c915258fd3487b2b859e67a43a0d2316af9/docs/channels/mcp.md)
-exposes `agent_start`, `agent_get`, `agent_update`, and `agent_cancel` over
-authenticated Streamable HTTP. Accepted work survives a disconnected client.
-The protocol includes working, input-required, authorization-required,
-completed, failed, and cancelled states, plus polling guidance. Invocations
-belong to the authenticated principal that started them.
+The current human application is [Foundry at `0d2aab1`](https://github.com/gethamster/foundry/tree/0d2aab157574e03dde1866ad7ce3118ef84e8477), not System's historical dashboard prototype. Foundry owns Google authentication, PostgreSQL product state, Casbin resource authorization, shared threads, Yjs/yrs documents and immutable checkpoints, durable command receipts, and the existing backend delivery interface. Its [implementation contract](https://github.com/gethamster/foundry/blob/0d2aab157574e03dde1866ad7ce3118ef84e8477/docs/implementation.md) and [local runtime runbook](https://github.com/gethamster/foundry/blob/0d2aab157574e03dde1866ad7ce3118ef84e8477/docs/local-runtime.md) govern integration work. Preserve that application's existing settings, workspace, review, preview, and release flows.
 
-Adam publishes OAuth protected-resource metadata and verifies tokens; that
-wrapper does not supply an authorization server, client registration, consent,
-or token issuance. `agent_start` is currently non-idempotent. These foundations
-do not by themselves provide shared project operations or native host UI.
+Adam remains headless agent execution and history. Its authenticated MCP channel exposes `agent_start`, `agent_get`, `agent_update`, and `agent_cancel`; accepted work survives a disconnected client. Private invocations remain owned by their authenticated principal. Generic durable submission and MCP presentation improvements belong in Adam; organization identity, grants, shared objects, and review authority do not move there.
 
-System's [dashboard](../dashboard/README.md) currently uses local simulated
-records and has no live assistant connector. Its
-[lifecycle specification](foundry-ux-lifecycle.md) already defines contextual
-threads, versioned documents, reviews, previews, and release evidence. The
-installed local browser milestone recorded in [readiness](readiness.md) is
-separate evidence; it does not qualify an external-agent integration.
+Add external-agent consent and credential records to Foundry's existing identity and PostgreSQL authority. Every delegated operation must use current Casbin checks and the same owning commands, Yjs edits/checkpoints, and v2 acceptance path that its frontend uses. Do not create parallel shared-thread/document stores or a replacement login in Adam Runs or the old System dashboard.
+
+The external MCP transport remains at the authenticated Adam boundary. Its protected-resource metadata names Foundry's configured authorization server. Adam verifies the delegated credential through a private Foundry adapter and invokes narrowly scoped owning operations with verified member/grant context; it never forwards browser cookies. Foundry and all downstream product APIs remain private behind the established ingress composition. Changing the authorization authority does not authorize adding a second public ingress or bypassing the existing edge policy.
+
+Earlier local experiments on the historical dashboard are unpublished salvage only. Their tests do not qualify the current Foundry application or any installed client. Implement and validate against the current Foundry source and an isolated candidate before changing the running application.
 
 ## Required experience
 
@@ -94,16 +85,17 @@ not cancel accepted work or imply that a later notification is guaranteed.
 
 | Owner | Required work |
 | --- | --- |
-| Adam / Discovery | Own the external-agent gateway, authenticated member context, shared threads/documents, and MCP adapters for owning APIs. Reuse the existing durable invocation lifecycle. |
-| System | Own connection UX, frontend/API integration, instance configuration, integration qualification, and coordination of plugin distribution. |
+| Adam / Discovery | Own the authenticated external MCP transport, headless execution/history, and adapters to Foundry and the other owning APIs. Reuse durable invocations without creating shared product state. |
+| Foundry | Own the current human frontend, Google identity, external-agent consent/grants, PostgreSQL objects, Casbin checks, Yjs document/checkpoint operations, command receipts, and v2 acceptance. |
+| System | Own installation/ingress composition, compatible component configuration, integration qualification, and coordination of plugin distribution. Connection UX is implemented in the current Foundry frontend. |
 | Horde / Delivery and Sandboxes | Own durable Runs, build execution, revision-specific artifacts/previews, delivery questions, and progress evidence. |
 | Releases | Own acceptance verification and promotion of the approved immutable commit and image digest. |
 | Signals | Own findings and verification evidence exposed to the shared workflow. |
-| Instance identity provider | Own client registration, sign-in, consent, token issuance, and the grant lifecycle required by installed clients. |
+| Foundry authorization server and configured identity provider | Foundry binds external-client registration, consent, token issuance, and grant lifecycle to its existing member identity; the configured provider continues to authenticate the person. |
 
 Expose project discovery, shared collaboration, artifact/preview retrieval,
 review, release-status, and finding operations through versioned owning APIs
-and equivalent MCP adapters. The frontend and plugins must use those same
+and equivalent MCP adapters. The Foundry frontend and plugins must use those same
 authoritative operations rather than separate copies of product state.
 Keep product-specific plugin adapters with their owning implementation; System
 records their compatible versions and installation requirements.
