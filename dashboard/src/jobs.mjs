@@ -91,22 +91,51 @@ export function createArtifact(t, title, body, approverId, document) {
     ],
   });
 }
+export function artifactReviews(artifact) {
+  if (artifact.reviews !== undefined) return artifact.reviews;
+  return [{ reviewerId: artifact.approverId, status: artifact.status, at: artifact.at,
+    ...(artifact.approvedAt ? { approvedAt: artifact.approvedAt } : {}) }];
+}
+const reviewStatus = (reviews) => {
+  const active = reviews.filter((r) => r.status !== "cancelled");
+  return active.some((r) => r.status === "pending") ? "pending" : active.length ? "approved" : "draft";
+};
+function updateArtifactReviews(t, id, update) {
+  const jobs = jobsFor(t);
+  const artifact = jobs.artifacts.find((a) => a.id === id);
+  if (!artifact) throw new Error("Artifact not found.");
+  const reviews = update(artifactReviews(artifact));
+  const status = reviewStatus(reviews);
+  const { approvedAt: _approvedAt, ...rest } = artifact;
+  const next = { ...rest, reviews, status,
+    ...(status === "approved" ? { approvedAt: new Date().toISOString() } : {}) };
+  return withJobs(t, { artifacts: jobs.artifacts.map((a) => a.id === id ? next : a) });
+}
+export function requestArtifactReview(t, id, reviewerId) {
+  if (reviewerId === "owner" || !t.members.some((m) => m.id === reviewerId))
+    throw new Error("Choose a teammate to review this artifact.");
+  return updateArtifactReviews(t, id, (reviews) => {
+    if (reviews.some((r) => r.reviewerId === reviewerId && r.status !== "cancelled"))
+      throw new Error("This person already has a review request.");
+    if (reviews.length >= 100) throw new Error("This artifact has reached its review request limit.");
+    return [...reviews, { reviewerId, status: "pending", at: new Date().toISOString() }];
+  });
+}
+export function cancelArtifactReview(t, id, reviewerId) {
+  return updateArtifactReviews(t, id, (reviews) => {
+    if (!reviews.some((r) => r.reviewerId === reviewerId && r.status === "pending"))
+      throw new Error("Only a pending review can be cancelled.");
+    return reviews.map((r) => r.reviewerId === reviewerId && r.status === "pending"
+      ? { ...r, status: "cancelled", cancelledAt: new Date().toISOString() } : r);
+  });
+}
 export function approveArtifact(t, id, actor) {
-  const jobs = jobsFor(t),
-    artifact = jobs.artifacts.find((a) => a.id === id);
-  if (
-    !artifact ||
-    artifact.status !== "pending" ||
-    artifact.approverId !== actor ||
-    !t.members.some((m) => m.id === actor)
-  )
-    throw new Error("Only the requested approver can approve this artifact.");
-  return withJobs(t, {
-    artifacts: jobs.artifacts.map((a) =>
-      a.id === id
-        ? { ...a, status: "approved", approvedAt: new Date().toISOString() }
-        : a,
-    ),
+  return updateArtifactReviews(t, id, (reviews) => {
+    if (!t.members.some((m) => m.id === actor) ||
+        !reviews.some((r) => r.reviewerId === actor && r.status === "pending"))
+      throw new Error("Only the requested approver can approve this artifact.");
+    return reviews.map((r) => r.reviewerId === actor && r.status === "pending"
+      ? { ...r, status: "approved", approvedAt: new Date().toISOString() } : r);
   });
 }
 export function setSecondApprover(t, id) {
@@ -176,6 +205,18 @@ function validContext(items) {
     new Set(items.map((c) => c.id)).size === items.length
   );
 }
+function validReviews(a, member) {
+  if (a.reviews === undefined) return ["pending", "approved"].includes(a.status);
+  const reviews = a.reviews;
+  if (!Array.isArray(reviews) || !reviews.length || reviews.length > 100) return false;
+  const active = reviews.filter((r) => r && r.status !== "cancelled");
+  return reviews.every((r) => r && member(r.reviewerId) && timestamp(r.at) &&
+    ["pending", "approved", "cancelled"].includes(r.status) &&
+    (r.status === "approved" ? timestamp(r.approvedAt) : r.approvedAt === undefined) &&
+    (r.status === "cancelled" ? timestamp(r.cancelledAt) : r.cancelledAt === undefined)) &&
+    new Set(active.map((r) => r.reviewerId)).size === active.length &&
+    a.status === reviewStatus(reviews);
+}
 function validArtifacts(items, member) {
   return (
     Array.isArray(items) &&
@@ -188,7 +229,7 @@ function validArtifacts(items, member) {
         text(a.body, 100000) &&
         (a.document === undefined || validArtifactDocument(a.document)) &&
         member(a.approverId) &&
-        ["pending", "approved"].includes(a.status) &&
+        validReviews(a, member) &&
         timestamp(a.at) &&
         (a.status !== "approved" || timestamp(a.approvedAt)),
     ) &&
