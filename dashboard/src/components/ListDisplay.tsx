@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { PageTabs } from "./PageTabs";
 
 type Option = { value: string; label: string };
-export function ListDisplay({ group, onGroup, groups, label = "Group by", ariaLabel = "Group threads" }: {
+export function ListDisplay({ group, onGroup, groups, label = "", ariaLabel = "Group threads" }: {
   label?: string; ariaLabel?: string;
   group: string; onGroup: (value: string) => void; groups: Option[];
 }) {
