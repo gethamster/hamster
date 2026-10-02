@@ -15,7 +15,7 @@ export function ListDisplay({ group, onGroup, groups, label = "Group by", ariaLa
     <Popover.Portal>
       <Popover.Positioner sideOffset={6} align="end" className="list-display-positioner">
         <Popover.Popup className="list-display-popup">
-          <span>{label}</span>
+          {label && <span>{label}</span>}
           <PageTabs ariaLabel={ariaLabel} value={group} onChange={onGroup} items={groups} />
         </Popover.Popup>
       </Popover.Positioner>

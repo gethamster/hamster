@@ -24,7 +24,7 @@ export function FileBrowser({ files, onOpen }: {
         items={["All", ...groups].map(value => ({ value, label: value }))} />
       <div className="file-browser-actions">
         <SearchInput label="Search artifacts" value={query} onChange={setQuery} />
-        <ListDisplay label="Layout" ariaLabel="Artifact view" group={view}
+        <ListDisplay label="" ariaLabel="Artifact view" group={view}
           onGroup={value => setView(value === "list" ? "list" : "grid")}
           groups={[{ value: "grid", label: "Grid" }, { value: "list", label: "List" }]} />
       </div>
