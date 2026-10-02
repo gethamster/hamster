@@ -1,3 +1,4 @@
+import { ListRow } from "./components/ListRow";
 import { DividedList } from "./components/DividedList";
 import { InlineForm } from "./components/InlineForm";
 import { PageTabs } from "./components/PageTabs";
@@ -24,7 +25,7 @@ import { createPortal } from "react-dom";
 import { ArtifactReviewPill, type ArtifactReview } from "./components/ArtifactReviewPill";
 import { ArtifactApprovalAction } from "./components/ArtifactApprovalAction";
 import { Button } from "@/components/ui/button";
-import { FileText, Link2, ArrowUpRight, Check, Clock } from "lucide-react";
+import { FileText, Link2, Check, Clock } from "lucide-react";
 import "./WorkPanels.css";
 import { Input } from "@/components/ui/input";
 import {
@@ -135,22 +136,10 @@ export function ContextPanel({ thread, update, onError }: Props) {
       )}
       <DividedList as="div" className="wp-link-list">
         {links.map((link: { id: string; label: string; url: string }) => (
-          <a
-            className="wp-link"
-            key={link.id}
-            href={link.url}
-            target="_blank"
-            rel="noreferrer"
-          >
-            <span className="wp-platform">
-              <PlatformIcon url={link.url} />
-            </span>
-            <span className="wp-link-copy">
-              <strong>{link.label}</strong>
-              <span>{new URL(link.url).hostname}</span>
-            </span>
-            <ArrowUpRight size={15} aria-hidden="true" />
-          </a>
+          <ListRow key={link.id} href={link.url} singleLine
+            icon={<PlatformIcon url={link.url} />}
+            title={link.label}
+          />
         ))}
       </DividedList>
     </section>
