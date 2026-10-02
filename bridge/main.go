@@ -43,6 +43,7 @@ var allowedOperations = map[string]bool{
 	"summary":            true,
 	"events":             true,
 	"steer":              true,
+	"answer_question":    true,
 	"add_steps":          true,
 	"list_workers":       true,
 	"run_reconcile":      true,
@@ -54,6 +55,7 @@ var allowedOperations = map[string]bool{
 	"run_main_head":      true,
 	"run_events":         true,
 	"run_diagnostics":    true,
+	"run_changes":        true,
 	"resume":             true,
 	"cancel":             true,
 }
@@ -152,7 +154,7 @@ func operationBudget(configured time.Duration, operation string) time.Duration {
 		return configured
 	}
 	switch operation {
-	case "inspect", "summary", "events", "list_workers", "run_main_head", "run_events", "run_diagnostics":
+	case "inspect", "summary", "events", "list_workers", "run_main_head", "run_events", "run_diagnostics", "run_changes":
 		return readOperationTimeout
 	default:
 		return defaultOperationTimeout
@@ -269,6 +271,15 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if json.Unmarshal(supplied, &selected) != nil || selected != project {
 			writeError(w, 403, "project_scope_violation", "Project scope violation", false)
 			return
+		}
+	}
+	if operation == "answer_question" {
+		for _, key := range []string{"task", "question", "answer"} {
+			var value string
+			if json.Unmarshal(args[key], &value) != nil || strings.TrimSpace(value) == "" {
+				writeError(w, 400, "invalid_request", "Task, question and answer are required", false)
+				return
+			}
 		}
 	}
 	data, err := json.Marshal(args)

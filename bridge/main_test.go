@@ -62,6 +62,29 @@ func TestRunMainHeadUsesProjectBoundOperation(t *testing.T) {
 	}
 }
 
+func TestAnswerQuestionRequiresExplicitTaskAndProject(t *testing.T) {
+	b, called := testBridge(t)
+	w := request(b, "/v1/projects/team-a/operations/answer_question", token, `{"task":"run-1","question":"question-1","answer":"Proceed","human":true}`)
+	if w.Code != http.StatusOK || len(*called) != 8 || (*called)[4] != "team-a" || (*called)[6] != "answer_question" {
+		t.Fatalf("answer must use authorized project: %d %q", w.Code, *called)
+	}
+	for _, check := range []struct {
+		path, body string
+		status     int
+	}{
+		{"team-b", `{"task":"run-1","question":"q","answer":"yes"}`, http.StatusUnauthorized},
+		{"team-a", `{"task":"run-1","question":"q","answer":"yes","project":"team-b"}`, http.StatusForbidden},
+		{"team-a", `{"question":"q","answer":"yes"}`, http.StatusBadRequest},
+		{"team-a", `{"task":"run-1","question":"q","answer":" "}`, http.StatusBadRequest},
+	} {
+		other, rejected := testBridge(t)
+		response := request(other, "/v1/projects/"+check.path+"/operations/answer_question", token, check.body)
+		if response.Code != check.status || len(*rejected) != 0 {
+			t.Fatalf("unsafe answer reached daemon: %d %q", response.Code, *rejected)
+		}
+	}
+}
+
 func TestRunDiagnosticsIsProjectBoundAndUsesReadDeadline(t *testing.T) {
 	b, called := testBridge(t)
 	w := request(b, "/v1/projects/team-a/operations/run_diagnostics", token, `{"task":"run-1","limit":20}`)
