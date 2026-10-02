@@ -220,4 +220,5 @@
 .workspace-nav .nav-title-row > .nav-threads,
 .workspace-nav .nav-title-row > .nav-threads:hover { background: transparent; }
 .workspace-nav .nav-title-row > .nav-new-thread { border-radius: 50%; }
-.workspace-nav .nav-title-row > .nav-new-thread:hover { background: var(--surface-selected); }
+.workspace-nav .nav-title-row:hover > .nav-new-thread,
+.workspace-nav .nav-title-row:focus-within > .nav-new-thread { background: var(--surface-control); }
