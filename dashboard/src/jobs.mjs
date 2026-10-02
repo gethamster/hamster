@@ -28,7 +28,7 @@ const withJobs = (t, patch) => ({ ...t, jobs: { ...jobsFor(t), ...patch } });
 export function addContext(t, label, url) {
   const jobs = jobsFor(t);
   if (!text(label, 120) || !text(url, 2000) || !web(url))
-    throw new Error("Add a name and a valid http or https link.");
+    throw new Error("Add a valid http or https link.");
   if (jobs.context.length >= 30)
     throw new Error("This thread supports up to 30 links.");
   return withJobs(t, {
