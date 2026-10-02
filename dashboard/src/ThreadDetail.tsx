@@ -640,6 +640,7 @@ export function Detail({
           )}
           {view === "artifacts" && (
             <ThreadArtifacts
+              onAddReviewer={() => navigate("people")}
               toolbar={artifactToolbar}
               thread={thread}
               browsing={artifactBrowsing}

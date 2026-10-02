@@ -16,7 +16,7 @@ import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArtifactApprovalAction } from "./components/ArtifactApprovalAction";
 import { Button } from "@/components/ui/button";
-import { FileText, Link2, ArrowUpRight, Check } from "lucide-react";
+import { FileText, Link2, ArrowUpRight, Check, X } from "lucide-react";
 import "./WorkPanels.css";
 import { Input } from "@/components/ui/input";
 import {
@@ -25,6 +25,9 @@ import {
   configureBuild,
   createArtifact,
   approveArtifact,
+  artifactReviews,
+  requestArtifactReview,
+  cancelArtifactReview,
   setSecondApprover,
 } from "./jobs.mjs";
 import { createThread, transition } from "./workflow.mjs";
@@ -248,8 +251,10 @@ function ArtifactDocument({
   onError,
   onOpenRecord,
   toolbar,
+  onAddReviewer,
 }: Props & {
   toolbar: HTMLElement | null;
+  onAddReviewer: () => void;
   record: DocumentRecord;
   onOpenRecord?: (id: string, updated?: Thread) => void;
 }) {
@@ -267,6 +272,7 @@ function ArtifactDocument({
     !!draft ||
     contentEdited ||
     (!!title.trim() && title.trim() !== current.title);
+  const reviews = artifactReviews(record).filter((review: { status: string }) => review.status === "pending" || review.status === "approved");
   const nameFor = (id?: string) =>
     thread.members.find((member: { id: string }) => member.id === id)?.name;
   const save = (value: ArtifactEditorValue, nextTitle = title) => {
@@ -322,50 +328,48 @@ function ArtifactDocument({
       </div>
       {toolbar && createPortal(
         <div className="artifact-approval-toolbar">
-          {hasEdits || !record.status ? (
-              <ArtifactApprovalAction
-                members={thread.members}
-                currentUserId={currentUserId}
-                onRequest={(approver) => {
-                  try {
-                    const saved = saveArtifactDraft(thread, record.id, {
-                      title: title.trim() || current.title,
-                      ...latestContent,
-                    });
-                    const next = submitArtifactDraft(
-                      saved,
-                      record.id,
-                      approver,
-                    );
-                    update(next);
-                    onOpenRecord?.(jobsFor(next).artifacts.at(-1)!.id, next);
-                    onError("");
-                  } catch (error) {
-                    onError((error as Error).message);
-                  }
-                }}
-              />
-          ) : record.status === "approved" ? (
-            <span className="wp-inline">
-              <Check size={15} /> Approved by {nameFor(record.approverId)}
+          {reviews.map((review: { reviewerId: string; status: string }) => (
+            <span className="artifact-reviewer-badge" key={review.reviewerId}>
+              {review.status === "approved" && <Check size={13} aria-label="Approved" />}
+              <span>{nameFor(review.reviewerId)}</span>
+              {review.status === "pending" && (
+                <Button type="button" variant="ghost" size="icon-sm"
+                  aria-label={`Cancel review request for ${nameFor(review.reviewerId)}`}
+                  onClick={() => {
+                    try { update(cancelArtifactReview(thread, record.id, review.reviewerId)); onError(""); }
+                    catch (error) { onError((error as Error).message); }
+                  }}><X size={12} /></Button>
+              )}
             </span>
-          ) : currentUserId !== record.approverId ? (
-            <span>Waiting for {nameFor(record.approverId)}</span>
-          ) : (
-            <Button
-              size="sm"
-              onClick={() => {
-                try {
-                  update(approveArtifact(thread, record.id, currentUserId));
-                  onError("");
-                } catch (error) {
-                  onError((error as Error).message);
-                }
-              }}
-            >
-              Approve artifact
-            </Button>
+          ))}
+          {!hasEdits && reviews.some((review: { reviewerId: string; status: string }) =>
+            review.reviewerId === currentUserId && review.status === "pending") && (
+            <Button size="sm" onClick={() => {
+              try { update(approveArtifact(thread, record.id, currentUserId)); onError(""); }
+              catch (error) { onError((error as Error).message); }
+            }}>Approve artifact</Button>
           )}
+          <ArtifactApprovalAction
+            members={thread.members}
+            currentUserId={currentUserId}
+            excludedReviewerIds={hasEdits ? [] : reviews.map((review: { reviewerId: string }) => review.reviewerId)}
+            onAddReviewer={onAddReviewer}
+            onRequest={(approver) => {
+              try {
+                if (hasEdits || !record.status) {
+                  const saved = saveArtifactDraft(thread, record.id, {
+                    title: title.trim() || current.title, ...latestContent,
+                  });
+                  const next = submitArtifactDraft(saved, record.id, approver);
+                  update(next);
+                  onOpenRecord?.(jobsFor(next).artifacts.at(-1)!.id, next);
+                } else {
+                  update(requestArtifactReview(thread, record.id, approver));
+                }
+                onError("");
+              } catch (error) { onError((error as Error).message); }
+            }}
+          />
         </div>, toolbar
       )}
     </article>
@@ -381,8 +385,10 @@ export function ThreadArtifacts({
   onOpenRecord,
   browsing = false,
   toolbar,
+  onAddReviewer,
 }: Props & {
   toolbar: HTMLElement | null;
+  onAddReviewer: () => void;
   creating: boolean;
   onCreatingChange: (creating: boolean) => void;
   browsing?: boolean;
@@ -459,6 +465,7 @@ export function ThreadArtifacts({
             <ArtifactApprovalAction
               members={thread.members}
               currentUserId={currentUserId}
+              onAddReviewer={onAddReviewer}
               onRequest={requestApproval}
             />, toolbar
           )}
@@ -469,6 +476,7 @@ export function ThreadArtifacts({
           toolbar={toolbar}
           thread={thread}
           record={selected}
+          onAddReviewer={onAddReviewer}
           update={update}
           onError={onError}
           onOpenRecord={onOpenRecord}

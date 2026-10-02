@@ -377,7 +377,7 @@ function conversationState(node, owner) {
     );
     return artifact?.status === "pending"
       ? "Needs you"
-      : artifact?.status === "approved"
+      : ["approved", "draft"].includes(artifact?.status)
         ? "Done"
         : "Working";
   }

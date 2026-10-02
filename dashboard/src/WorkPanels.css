@@ -347,3 +347,21 @@
 .artifact-approver-option:focus-visible {
   background: var(--surface-hover);
 }
+
+.artifact-approval-toolbar { flex-wrap: wrap; justify-content: flex-end; }
+.artifact-reviewer-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--secondary);
+  white-space: nowrap;
+}
+.artifact-reviewer-badge:has(button) { padding-right: 3px; }
+.artifact-reviewer-badge > button {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+}
