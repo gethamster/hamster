@@ -558,13 +558,15 @@ export function ReleaseReview({
           </Button>}
         </div>
       } />
-      <div className="release-version">
+      {!released && <div className="release-version">
         {!released && <span className="release-status-pill"><Clock size={14} />
           {pending ? "Awaiting approval" : "Ready for review"}
         </span>}
-        {release && <time dateTime={release.at}>{releasedAt}</time>}
+      </div>}
+      <div className="release-summary">
+        <p className="release-brief">{snapshot?.brief || thread.brief}</p>
+        {release && <div className="release-signal-meta"><time dateTime={release.at}>{releasedAt}</time></div>}
       </div>
-      <p className="release-brief">{snapshot?.brief || thread.brief}</p>
       {!released && <section className="release-reviewers">
         <div className="release-approval-pills">
           {approvers.map((member: { id: string; name: string }) => <span className="release-status-pill" key={member.id}>

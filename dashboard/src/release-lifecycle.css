@@ -1,6 +1,5 @@
 .release-header-actions, .release-version, .release-approval-pills { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .release-version { margin-bottom: 16px; gap: 12px; }
-.release-version time { color: var(--text-muted); font-size: 12px; }
 .release-status-pill { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 6px 10px; background: var(--surface-hover); font-size: 12px; line-height: 18px; }
 .release-brief { font-size: 14px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 24px; color: var(--text-muted); }
 .release-reviewers { display: grid; gap: 16px; padding-bottom: 24px; }
@@ -16,3 +15,6 @@
 .release-details > summary { cursor: pointer; font-size: 14px; font-weight: 500; }
 .release-details[open] > summary { margin-bottom: 20px; }
 .release-details .release-approval-pills { margin-bottom: 20px; }
+
+.release-summary { margin-bottom: 24px; }
+.release-summary .release-brief { margin-bottom: 0; }
