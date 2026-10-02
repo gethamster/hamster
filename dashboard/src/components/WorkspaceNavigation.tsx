@@ -127,7 +127,7 @@ export function WorkspaceNavigation({
           {!compact && "Chief"}
         </Button>
       </nav>
-      <nav aria-label="Threads" className="nav-title-row">
+      <nav aria-label="Threads" className="nav-title-row" data-active={threadsActive || undefined}>
         <Button
           aria-label="Threads"
           title={compact ? "Threads" : undefined}

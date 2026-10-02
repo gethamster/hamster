@@ -211,6 +211,13 @@
   align-self: center;
 }
 
-.workspace-nav .nav-title-row > .nav-threads { border-radius: 999px; }
+.workspace-nav nav button,
+.workspace-nav .pinned-nav-item,
+.workspace-nav .nav-title-row { border-radius: 999px; }
+.workspace-nav .nav-title-row[data-active] { background: var(--surface-selected); }
+.workspace-nav .nav-title-row:hover,
+.workspace-nav .nav-title-row:focus-within { background: var(--surface-hover); }
+.workspace-nav .nav-title-row > .nav-threads,
+.workspace-nav .nav-title-row > .nav-threads:hover { background: transparent; }
 .workspace-nav .nav-title-row > .nav-new-thread { border-radius: 50%; }
-.workspace-nav .nav-title-row > .nav-new-thread:hover { background: var(--surface-hover); }
+.workspace-nav .nav-title-row > .nav-new-thread:hover { background: var(--surface-selected); }
