@@ -3,7 +3,7 @@ import "./page-content.css";
 
 type PageContentProps = ComponentPropsWithoutRef<"section"> & {
   align?: "center" | "start";
-  width?: "standard" | "wide" | "full";
+  width?: "standard" | "wide" | "full" | "conversation";
   centered?: boolean;
   spacing?: "default" | "responsive";
 };

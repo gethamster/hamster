@@ -48,7 +48,6 @@
   margin-top: 8px;
 }
 
-.page-header .search-input > input { height: 28px; }
 
 .workspace-panes [data-panel-id="chat"] .page-header-row {
   flex-wrap: nowrap;

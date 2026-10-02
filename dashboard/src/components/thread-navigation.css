@@ -18,41 +18,10 @@
   max-height: 220px;
   overflow-y: auto;
 }
-.thread-navigation-children button {
-  display: block;
-  width: 100%;
-  border: 0;
-  border-radius: 8px;
-  padding: 8px;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  overflow-wrap: anywhere;
-  cursor: pointer;
-}
-.thread-navigation-children button:hover,
-.thread-navigation-children button:focus-visible {
-  background: var(--surface-hover);
-}
 .thread-navigation-empty {
   padding: 8px;
   color: var(--text-muted);
   font-size: 12px;
-}
-.thread-message-dialog label {
-  font-size: 12px;
-  font-weight: 550;
-}
-.thread-message-dialog select {
-  width: 100%;
-  min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--stroke-default);
-  border-radius: 8px;
-  background: var(--surface-control);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: 13px;
 }
 .thread-message-action {
   display: inline-flex;
@@ -130,3 +99,8 @@
 .thread-back-flush {
   margin-inline-start: -6px;
 }
+
+.thread-membership-row { display: flex; align-items: center; gap: 4px; }
+.thread-membership-row > :first-child { flex: 1; min-width: 0; }
+.thread-membership-row > button:last-child { flex: 0 0 auto; width: 28px; }
+.thread-membership-actions { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 8px 8px; }

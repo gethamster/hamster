@@ -1,6 +1,10 @@
+import { useLocalDraft } from "./components/useLocalDraft";
+import { lifecycleFor } from "./lifecycle.mjs";
+import { DividedList } from "./components/DividedList";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { formatHistoryDate } from "./history-timeline.mjs";
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
+import { ChatComposer } from "./components/ChatComposer";
 import { Button } from "@/components/ui/button";
 import { PanelAddAction } from "./components/PanelAddAction";
 import { addReleaseSignal, releaseSignalsFor } from "./release-signals.mjs";
@@ -21,13 +25,12 @@ export function ReleaseLifecycle({
   onFollowUp: (text: string) => void;
 }) {
   const [adding, setAdding] = useState(false);
-  const [text, setText] = useState("");
-  const signals = releaseSignalsFor(thread).filter((signal: { revision: number }) => signal.revision === thread.revision).slice().sort((a: { at: string }, b: { at: string }) => Date.parse(b.at) - Date.parse(a.at));
-  function save(event: FormEvent) {
-    event.preventDefault();
+  const [text, setText, clearText] = useLocalDraft([thread.id,"release",lifecycleFor(thread).currentVersionId,"signal"]);
+  const signals = releaseSignalsFor(thread).filter((signal: { revision: number }) => signal.revision === lifecycleFor(thread).versions.find((v: any) => v.id === lifecycleFor(thread).currentVersionId)?.number).slice().sort((a: { at: string }, b: { at: string }) => Date.parse(b.at) - Date.parse(a.at));
+  function save() {
     try {
       update(addReleaseSignal(thread, text));
-      setText("");
+      clearText();
       setAdding(false);
       onError("");
     } catch (error) {
@@ -40,26 +43,20 @@ export function ReleaseLifecycle({
         signals.length > 0 ? <PanelAddAction label="Add observation" open={adding} onToggle={() => setAdding(!adding)} /> : undefined
       } />
       {(adding || !signals.length) && (
-        <form className="wp-form" onSubmit={save}>
-          <label>
-            Observation
-            <textarea
-              autoFocus={adding}
-              value={text}
-              onChange={(event) => setText(event.target.value)}
-              maxLength={4000}
-              placeholder="What are you noticing since release?"
-              rows={3}
-              required
-            />
-          </label>
-          <Button type="submit" size="sm" disabled={!text.trim()}>
-            Save
-          </Button>
-        </form>
+        <ChatComposer
+          label="Observation"
+          value={text}
+          submitLabel="Save observation"
+          onSubmit={save}
+          textareaProps={{
+            autoFocus: adding,
+            onChange: event => setText(event.target.value),
+            placeholder: "What are you noticing?",
+          }}
+        />
       )}
       {signals.length > 0 && (
-        <ul className="release-signal-list">
+        <DividedList className="release-signal-list">
           {signals.map((signal: { id: string; text: string; at: string }) => (
             <li key={signal.id}>
               <p>{signal.text}</p>
@@ -75,7 +72,7 @@ export function ReleaseLifecycle({
               </div>
             </li>
           ))}
-        </ul>
+        </DividedList>
       )}
     </section>
   );

@@ -8,9 +8,10 @@ import {
   type TextareaHTMLAttributes,
 } from "react";
 import { Menu } from "@base-ui/react/menu";
-import { ArrowUp, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { shouldSubmitOnEnter } from "../composer-keyboard.mjs";
+import { FieldShell, FieldSubmit } from "./FieldShell";
 import "./chat.css";
 
 type ComposerAction = { label: string; icon?: ReactNode; onSelect: () => void };
@@ -82,7 +83,7 @@ export function ChatComposer({
       {suggestions && (
         <div className="chat-composer-suggestions">{suggestions}</div>
       )}
-      <div className="chat-composer-bar">
+      <FieldShell className="chat-composer-bar">
         {actions.length > 0 && (
           <Menu.Root modal={false}>
             <Menu.Trigger
@@ -161,16 +162,8 @@ export function ChatComposer({
             }
           }}
         />
-        <Button
-          className="chat-composer-send"
-          size="icon"
-          type="submit"
-          aria-label={submitLabel}
-          disabled={disabled || !value.trim()}
-        >
-          <ArrowUp size={18} aria-hidden="true" />
-        </Button>
-      </div>
+        <FieldSubmit label={submitLabel} disabled={disabled || !value.trim()} />
+      </FieldShell>
       {hint && (
         <span id={hintId} className="sr-only">
           {hint}

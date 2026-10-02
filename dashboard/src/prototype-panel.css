@@ -1,6 +1,9 @@
 .prototype-panel {
   min-width: 0;
 }
+.prototype-panel > .chat-composer {
+  margin-bottom: 24px;
+}
 .prototype-toolbar {
   display: flex;
   align-items: center;

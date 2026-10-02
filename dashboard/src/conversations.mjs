@@ -1,3 +1,5 @@
+import { lifecycleFor } from "./lifecycle.mjs";
+import { lifecycleAttention } from "./lifecycle-attention.mjs";
 /** Conversation ancestry is independent of workflow ownership and approvals. */
 export const conversationsStorageKey = "foundry-conversations-v1";
 const text = (value, limit = 20000) =>
@@ -370,6 +372,8 @@ function conversationState(node, owner) {
   const latest = node.messages.at(-1);
   if (latest?.destinationId === node.id && latest.sourceId !== node.id)
     return "Needs you";
+  const attention = lifecycleAttention(owner.lifecycle || (owner.id === "DEMO-CALCULATOR" ? lifecycleFor(owner) : null), node.object?.kind);
+  if (attention) return attention.state;
   if (node.parentId === null) return owner.state;
   if (node.object?.kind === "artifact") {
     const artifact = owner.jobs?.artifacts?.find((item) =>
@@ -420,7 +424,7 @@ export function conversationRows(graph, items) {
         object: node.object,
         title,
         state: conversationState(node, owner),
-        stage:
+        stage: lifecycleAttention(owner.lifecycle || (owner.id === "DEMO-CALCULATOR" ? lifecycleFor(owner) : null), node.object?.kind)?.stage ?? (
           node.messages.at(-1)?.destinationId === node.id
             ? "New message"
             : node.parentId === null
@@ -431,7 +435,7 @@ export function conversationRows(graph, items) {
                   ? "Prototype"
                   : node.object?.kind === "release"
                     ? "Release"
-                    : "Discussion",
+                    : "Discussion"),
         summary: parent?.title ?? owner.summary,
       },
     ];

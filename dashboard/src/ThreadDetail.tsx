@@ -1,3 +1,8 @@
+import type { ThreadHierarchyControl } from "./components/ThreadNavigation";
+import { primaryArtifacts } from "./primary-artifacts.mjs";
+import { PrimaryArtifactNavigation } from "./components/PrimaryArtifactNavigation";
+import { useActionFeedback } from "./components/ActionFeedback";
+import { LifecycleQuestions } from "./LifecyclePanel";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PageContent } from "./components/PageContent";
 import { artifactTimeline } from "./artifact-timeline.mjs";
@@ -18,8 +23,6 @@ import {
   AppWindow,
   Rocket,
   PanelRightOpen,
-  Copy,
-  Check,
   History,
 } from "lucide-react";
 import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
@@ -38,7 +41,7 @@ import {
   ThreadArtifacts,
   ReleaseReview,
 } from "./ThreadJobs";
-import { jobsFor, handoffContext } from "./jobs.mjs";
+import { jobsFor, handoffContext, createDraftArtifact } from "./jobs.mjs";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { createThread, addMember, transition } from "./workflow.mjs";
@@ -75,7 +78,11 @@ export function Detail({
   onSend,
   onMessage,
   onOpenRecord,
+  hierarchy,
+  navigationNodes,
 }: {
+  hierarchy?: ThreadHierarchyControl;
+  navigationNodes: { id: string; title: string; parentId: string | null }[];
   navigationKey: number;
   selectedRecordId?: string;
   conversation: {
@@ -111,6 +118,8 @@ export function Detail({
   const currentApproval = thread.records.approvals.find(
     (p: { revision: number }) => p.revision === thread.revision,
   );
+  const primary = primaryArtifacts(thread);
+  const homeArtifactId = primary.find(item => item.kind === "brief")?.id;
   const defaultView: View =
     conversation.object?.kind === "artifact"
       ? "artifacts"
@@ -118,7 +127,7 @@ export function Detail({
         ? "prototype"
         : conversation.object?.kind === "release"
           ? "release"
-          : "conversation";
+          : conversation.parentId === null && homeArtifactId ? "artifacts" : "conversation";
   const { view, setView, draft, setDraft, scrollRef, recordId, setRecordId } =
     useThreadViewState<View>(conversation.id, defaultView);
   useEffect(() => {
@@ -129,10 +138,8 @@ export function Detail({
   }, [selectedRecordId]);
   const [artifactBrowsing, setArtifactBrowsing] = useState(false);
   const [artifactToolbar, setArtifactToolbar] = useState<HTMLDivElement | null>(null);
-  const [creatingArtifact, setCreatingArtifact] = useState(false);
   useEffect(() => {
     setArtifactBrowsing(false);
-    setCreatingArtifact(false);
   }, [navigationKey]);
   const [actor, setActor] = useState("owner");
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -168,7 +175,7 @@ export function Detail({
       composer.current?.setSelectionRange(next.cursor, next.cursor);
     });
   }
-  const [error, setError] = useState("");
+  const setError = useActionFeedback();
   const [copied, setCopied] = useState("");
   const [memberName, setMemberName] = useState("");
   const [destination, setDestination] = useState("ChatGPT");
@@ -315,14 +322,14 @@ export function Detail({
         scope={`thread-panes:${thread.id}`}
         className="workspace-panes"
       >
-        <Panel id="chat" label="Chat" minWidth={320} contentWidth="wide">
+        <Panel id="chat" label="Chat" minWidth={320} contentWidth="conversation">
           <PageHeader
             title={conversation.title}
             titleRef={heading}
             leading={
               <ThreadBackButton
-                current={conversation}
-                nodes={conversations}
+                current={navigationNodes.find(node => node.id === conversation.id) || conversation}
+                nodes={navigationNodes}
                 onOpen={onOpenThread}
                 flush
               />
@@ -330,23 +337,11 @@ export function Detail({
             actions={
               <>
                 <ThreadNavigation
-                  current={conversation}
-                  nodes={conversations}
+                  current={navigationNodes.find(node => node.id === conversation.id) || conversation}
+                  nodes={navigationNodes}
+                  hierarchy={hierarchy}
                   onOpen={onOpenThread}
                 />
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="Copy prompt"
-                  title={copied === "Prompt copied." ? copied : "Copy prompt"}
-                  onClick={copy}
-                >
-                  {copied === "Prompt copied." ? (
-                    <Check size={17} />
-                  ) : (
-                    <Copy size={17} />
-                  )}
-                </Button>
                 <PinButton pinned={pinned} onClick={togglePin} />
                 {view === "conversation" && (
                   <Button
@@ -362,9 +357,6 @@ export function Detail({
               </>
             }
           />
-          <span className="sr-only" role="status">
-            {copied}
-          </span>
           <section className="conversation" aria-label="Conversation">
             <div ref={scrollRef} className="messages">
               {conversation.handoff && (
@@ -445,6 +437,7 @@ export function Detail({
                   </MessageBubble>
                 ),
               )}
+              {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} update={update} />}
             </div>
             <ChatComposer
               actions={[
@@ -459,7 +452,6 @@ export function Detail({
                   onSelect: () => navigate("context"),
                 },
               ]}
-              error={view === "conversation" ? error : undefined}
               value={draft}
               label="Message the thread"
               textareaRef={composer}
@@ -567,20 +559,11 @@ export function Detail({
           hidden={view === "conversation"}
         >
           <div className="docked-page-heading">
-            <PanelActions
-              items={[
-                {
-                  label: "History",
-                  icon: History,
-                  active: view === "journey",
-                  onClick: () => navigate("journey"),
-                },
-                {
-                  label: "People",
-                  icon: Users,
-                  active: view === "people",
-                  onClick: () => navigate("people"),
-                },
+            <PrimaryArtifactNavigation
+              items={primary}
+              value={view === "artifacts" && !artifactBrowsing ? (recordId || conversation.object?.recordId || homeArtifactId || "") : ""}
+              onChange={(id) => { setArtifactBrowsing(false); onOpenRecord("artifact", id); }}
+              panels={[
                 {
                   label: "Links",
                   icon: Link,
@@ -590,7 +573,7 @@ export function Detail({
                 {
                   label: "Artifacts",
                   icon: Files,
-                  active: view === "artifacts",
+                  active: view === "artifacts" && (artifactBrowsing || !primary.some(item => item.id === (recordId || conversation.object?.recordId || homeArtifactId))),
                   onClick: () => navigate("artifacts"),
                 },
                 {
@@ -610,12 +593,25 @@ export function Detail({
             />
             <div className="artifact-toolbar-slot" ref={setArtifactToolbar} />
             <div className="panel-toolbar-actions">
-              {view === "artifacts" && (
+              <PanelActions ariaLabel="Thread context" items={[
+                { label: "History", icon: History, active: view === "journey", onClick: () => navigate("journey") },
+                { label: "People", icon: Users, active: view === "people", onClick: () => navigate("people") },
+              ]} />
+              {view === "artifacts" && artifactBrowsing && (
                 <PanelAddAction
                   compact
                   label="Create artifact"
-                  open={creatingArtifact}
-                  onToggle={() => setCreatingArtifact(!creatingArtifact)}
+                  open={false}
+                  onToggle={() => {
+                    try {
+                      const next = createDraftArtifact(thread);
+                      const id = jobsFor(next).artifacts.at(-1)!.id;
+                      setArtifactBrowsing(false);
+                      update(next);
+                      onOpenRecord("artifact", id, next);
+                      setError("");
+                    } catch (error) { setError((error as Error).message); }
+                  }}
                 />
               )}
               <Button
@@ -629,11 +625,6 @@ export function Detail({
               </Button>
             </div>
           </div>
-          {error && (
-            <p role="alert" className="form-error">
-              {error}
-            </p>
-          )}
           {view === "journey" && (
             <PageContent spacing="responsive" align="start">
             <Journey
@@ -649,12 +640,10 @@ export function Detail({
               thread={thread}
               browsing={artifactBrowsing}
               selectedRecordId={
-                !artifactBrowsing && conversation.object?.kind === "artifact"
-                  ? recordId || conversation.object.recordId
+                !artifactBrowsing
+                  ? recordId || (conversation.object?.kind === "artifact" ? conversation.object.recordId : homeArtifactId)
                   : undefined
               }
-              creating={creatingArtifact}
-              onCreatingChange={setCreatingArtifact}
               onOpenRecord={(id, updated) => {
                 setArtifactBrowsing(false);
                 onOpenRecord("artifact", id, updated);
@@ -684,7 +673,7 @@ export function Detail({
               className="focused-artifact"
               aria-label="Prototype preview"
             >
-              <PrototypePanel thread={thread} />
+              <PrototypePanel thread={thread} update={update} />
             </section>
           )}
           {view === "release" && (

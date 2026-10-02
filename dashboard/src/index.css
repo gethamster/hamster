@@ -329,27 +329,6 @@ button:focus-visible {
   width: 280px;
   max-width: 100%;
 }
-.search-input > input {
-  font-size: 12px;
-  padding-left: 34px;
-  padding-right: 34px;
-}
-.search-input-icon {
-  position: absolute;
-  top: 50%;
-  left: 11px;
-  transform: translateY(-50%);
-  color: var(--text-muted);
-  pointer-events: none;
-}
-.search-input-clear {
-  position: absolute;
-  top: 50%;
-  right: 2px;
-  transform: translateY(-50%);
-  width: 28px;
-  height: 28px;
-}
 .list-description {
   color: var(--text-muted);
   margin: 8px 0 28px;

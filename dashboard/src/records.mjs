@@ -41,7 +41,7 @@ export function recordTransition(previous, next, action, actor) {
   };
   if (action === "build")
     addArtifacts([
-      ["brief", "Agreed brief", next.brief],
+      ...(!r.artifacts.some(a => a.kind === "brief") ? [["brief", "Agreed brief", next.brief]] : []),
       [
         "criteria",
         "Acceptance criteria",

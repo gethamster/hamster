@@ -24,3 +24,9 @@ test('search includes displayed descriptions without replacing summaries', () =>
  assert.equal(filterThreads([row], 'Done', 'keyboard').length, 0);
  assert.equal(JSON.stringify(row), before);
 });
+
+test('Pinned filter includes pinned work regardless of status and respects search', () => {
+  const items = [{id:'1', title:'Calculator', state:'Done', pinned:true}, {id:'2',title:'Brief',state:'Needs you',pinned:false}];
+  assert.deepEqual(filterThreads(items, 'Pinned', '').map(item => item.id), ['1']);
+  assert.equal(filterThreads(items, 'Pinned', 'brief').length, 0);
+});

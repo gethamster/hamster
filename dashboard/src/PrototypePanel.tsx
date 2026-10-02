@@ -1,3 +1,11 @@
+import { useLocalDraft } from "./components/useLocalDraft";
+import { acceptanceChecks } from "./acceptance-checks.mjs";
+import { useVersionSelection } from "./components/useVersionSelection";
+import { VersionPicker } from "./components/VersionPicker";
+import { LifecyclePanel, CheckEvidenceRow } from "./LifecyclePanel";
+import { DividedList } from "./components/DividedList";
+import { ChatComposer } from "./components/ChatComposer";
+import { lifecycleFor, updateLifecycle } from "./lifecycle.mjs";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PageContent } from "./components/PageContent";
 import { useState } from "react";
@@ -25,21 +33,31 @@ const sourceFiles: Record<string, string> = {
 };
 
 export function PrototypePanel({
-  thread,
+  thread, update,
 }: {
   thread: Thread;
+  update?: (thread: Thread) => void;
 }) {
   const [view, setView] = useState<"preview" | "changes">("preview");
   const [refresh, setRefresh] = useState(0);
   const [notice, setNotice] = useState("");
+  const [revising, setRevising] = useState(false);
+  const [revisionError, setRevisionError] = useState("");
+  const lifecycle = lifecycleFor(thread);
+  const [selectedVersion, setSelectedVersion] = useVersionSelection(`${thread.id}:prototype`, "");
+  const version = lifecycle.versions.find((v: any) => v.id === selectedVersion) || lifecycle.versions.find((v: any) => v.id === lifecycle.currentVersionId)!;
+  const [revisionText, setRevisionText, clearRevision] = useLocalDraft([thread.id,"prototype",version.id,"revision"]);
   const info = prototypeInfo(thread.previewKind, thread.feedback);
   const repository = jobsFor(thread).build.repository;
   return (
     <PageContent spacing="responsive" className="prototype-panel" aria-label="Prototype workspace">
-      <PanelContentHeader title="Prototype" />
+      <PanelContentHeader title="Prototype" titleAccessory={<VersionPicker value={version.id} onChange={setSelectedVersion} versions={lifecycle.versions.map((v: any) => ({value:v.id,label:`v${v.number}${v.id === lifecycle.currentVersionId ? " · Current" : ""}`}))} />} actions={update && <Button size="sm" variant="ghost" disabled={version.id !== lifecycle.currentVersionId} onClick={() => setRevising(!revising)}>{revising ? "Cancel" : "Revise"}</Button>} />
+      {revising && version.id === lifecycle.currentVersionId && <ChatComposer value={revisionText} label="Describe the revision" submitLabel="Revise prototype" error={revisionError}
+        textareaProps={{placeholder:"What should change?",onChange:event=>setRevisionText(event.target.value),maxLength:4000}}
+        onSubmit={() => {if (!revisionText.trim() || !update) return; try {const next=updateLifecycle(thread,{type:"version/create",description:revisionText}); update(next); setSelectedVersion(next.lifecycle.currentVersionId);clearRevision();setRevisionError("");setRevising(false);} catch(e) {setRevisionError((e as Error).message);}}} />}
+
       <div className="prototype-toolbar">
         <div className="prototype-view-controls">
-          <span className="prototype-version">v{thread.revision}</span>
           <PageTabs
             ariaLabel="Prototype view"
             value={view}
@@ -50,9 +68,9 @@ export function PrototypePanel({
             ]}
           />
         </div>
-        <div className="prototype-toolbar-actions">
+        <div className="prototype-toolbar-actions panel-muted-actions">
           <Button nativeButton={false} variant="ghost" size="icon-sm" aria-label="Open preview in new tab" title="Open preview in new tab"
-            render={<a href={`?preview=${encodeURIComponent(thread.id)}`} target="_blank" rel="noopener noreferrer" />}>
+            render={<a href={`?preview=${encodeURIComponent(thread.id)}&version=${encodeURIComponent(version.id)}`} target="_blank" rel="noopener noreferrer" />}>
             <ExternalLink size={15} aria-hidden="true" />
           </Button>
           <Button
@@ -71,23 +89,26 @@ export function PrototypePanel({
         </div>
       </div>
       <div hidden={view !== "preview"} className="prototype-running">
-        <Preview key={refresh} thread={thread} />
+        {version.preview.status !== "ready" && <p className="prototype-summary" role="status">{({preparing:"Preparing preview",updating:"Updating preview",failed:"Preview failed"} as Record<string,string>)[version.preview.status]}</p>}
+        {version.preview.status === "ready" && version.id === lifecycle.currentVersionId && <Preview key={`${version.id}-${refresh}`} thread={{...thread, revision:version.number}} />}
+        {version.preview.status === "ready" && version.id !== lifecycle.currentVersionId && <p className="prototype-summary">This preview snapshot is unavailable.</p>}
+        {version.preview.checks.length > 0 && <section className="lifecycle-section" aria-label="Acceptance checks"><PanelContentHeader title="Acceptance checks"/><DividedList>{acceptanceChecks(thread, version).map((check:any)=><CheckEvidenceRow key={check.id} {...check}/>)}</DividedList></section>}
       </div>
       <section
         hidden={view !== "changes"}
         className="prototype-changes"
         aria-label="Prototype changes"
       >
-        <p className="prototype-summary prototype-summary-lead">{info.summary}</p>
+        <p className="prototype-summary prototype-summary-lead">{version.id === lifecycle.currentVersionId ? info.summary : version.description}</p>
         {repository && <p className="prototype-summary"><a href={repository} target="_blank" rel="noreferrer">Source repository</a></p>}
-        {info.request && (
+        {info.request && version.id === lifecycle.currentVersionId && (
           <div className="prototype-request">
             <span>Requested for v{thread.revision}</span>
             <p>{info.request}</p>
             <small>Not yet implemented.</small>
           </div>
         )}
-        <div className="prototype-change-list">
+        <div className="prototype-change-list" hidden={version.id !== lifecycle.currentVersionId}>
           {info.changes.map((change: { id: string; title: string; summary: string; files: string[] }) => (
             <article className="prototype-change" key={change.id}>
               <h3>{change.title}</h3>
@@ -101,6 +122,7 @@ export function PrototypePanel({
           ))}
         </div>
       </section>
+      <LifecyclePanel thread={thread} update={update} versionId={version.id}/>
       <span className="sr-only" role="status">
         {notice}
       </span>

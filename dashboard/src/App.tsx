@@ -1,3 +1,12 @@
+import { hierarchyNavigation, threadTypeGroup } from "./thread-hierarchy-navigation.mjs";
+import { useActionFeedback } from "./components/ActionFeedback";
+import { threadKind, threadParents, threadChildren, hierarchyChildCandidates, addThreadMembership, removeThreadMembership, moveThreadMembership } from "./thread-hierarchy.mjs";
+import { parseThreadCommand } from "./thread-command.mjs";
+import { projectThreadList, readThreadListPreference, saveThreadListPreference, THREAD_LIST_PREFERENCE_KEY } from "./thread-list-view.mjs";
+import { PillPicker } from "./components/PillPicker";
+type ThreadKind = "goal" | "initiative" | "work";
+import { SettingsPanel } from "./SettingsPanel";
+import { advanceLocalLifecycle } from "./lifecycle.mjs";
 import {
   conversationRows,
   reconcileConversations,
@@ -91,6 +100,7 @@ function initial() {
   }
 }
 export default function App() {
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [section, setSection] = useState<Section | "System">(
     window.location.hash === "#system" ? "System" : "Threads",
   );
@@ -165,6 +175,20 @@ export default function App() {
   }
   const [notice, setNotice] = useState(loaded.notice);
   const [storageBlocked, setStorageBlocked] = useState(loaded.blocked);
+  useEffect(() => {
+    if (storageBlocked) return;
+    const timer = window.setTimeout(() => {
+      try {
+        const next = items.map(item => advanceLocalLifecycle(item));
+        if (next.some((item, index) => item !== items[index])) {
+          encode(next);
+          setItems(next);
+        }
+      } catch (error) { setNotice((error as Error).message); }
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [items, storageBlocked]);
+
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("Needs you");
   const [group, setGroup] = useState("None");
@@ -173,6 +197,18 @@ export default function App() {
   );
   const [creating, setCreating] = useState(false);
   const [idea, setIdea] = useState("");
+  const [listPreference, setListPreference] = useState(() => readThreadListPreference(() => localStorage));
+  function changeListPreference(patch: {view?: string; type?: string}) {
+    const next = {...listPreference, ...patch}; setListPreference(next);
+    if (!saveThreadListPreference(() => localStorage,next)) hierarchyFeedback("Display preferences could not be saved.");
+  }
+  useEffect(() => {
+    const sync = (event: StorageEvent) => { if (event.key === THREAD_LIST_PREFERENCE_KEY || event.key === null) setListPreference(readThreadListPreference(() => localStorage)); };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
+  const [newParent, setNewParent] = useState<string | null>(null);
+  const hierarchyFeedback = useActionFeedback();
   const [pinState] = useState(() => {
     try {
       return loadPins(localStorage);
@@ -252,22 +288,31 @@ export default function App() {
   const thread = items.find(
     (item) => item.id === (conversation?.ownerId || selected),
   );
+  const navigationNodes = hierarchyNavigation(conversations, items);
+  function changeMembership(action: () => Thread[]) {
+    try { applyItems(action()); hierarchyFeedback(""); }
+    catch (error) { hierarchyFeedback((error as Error).message); }
+  }
   const listItems = conversationRows(conversations, items).map((row: Thread & { ownerId: string; parentId: string | null; object?: { kind: string } }) => ({
     ...row,
+    pinned: pins.some(pin => pin.section === "Threads" && pin.threadId === row.id),
     ...threadListPresentation(
       row,
       conversations.find((node) => node.id === row.id)!,
       items.find((item) => item.id === row.ownerId)!,
     ),
   }));
-  const visible = filterThreads(listItems, filter, query);
+  const matchingIds = new Set<string>(filterThreads(listItems, filter, query).map((row: Thread) => row.id));
+  const visible = projectThreadList(listItems, "list", listPreference.type, matchingIds).map((entry: {row: Thread}) => entry.row);
   const grouped: Map<string, typeof visible> = visible.reduce((result: Map<string, typeof visible>, item: typeof visible[number]) => {
     const label = group === "Status" ? item.status : group === "Type"
-      ? (({ artifact: "Artifacts", prototype: "Prototypes", release: "Releases" } as Record<string, string>)[item.object?.kind as string] || "Threads") : "";
+      ? threadTypeGroup(item) : "";
     result.set(label, [...(result.get(label) || []), item]);
     return result;
   }, new Map<string, typeof visible>());
-  function startThread() {
+  function startThread(kind: ThreadKind = "work", parent: string | null = null) {
+    setIdea(kind === "work" && !parent ? "" : `/${kind === "work" ? "brief" : kind} `);
+    setNewParent(parent);
     history.replaceState(null, "", window.location.pathname);
     setSection("Threads");
     setCreating(true);
@@ -310,7 +355,11 @@ export default function App() {
     try {
       if (items.length >= 100)
         throw new Error("This local demo supports up to 100 threads.");
-      const t = createThread(idea, `TH-${crypto.randomUUID().slice(0, 8)}`);
+      const parsed = parseThreadCommand(idea);
+      const parent = items.find(item => item.id === newParent);
+      if (parent && (threadKind(parent) === "goal" ? parsed.threadKind !== "initiative" : parsed.threadKind !== "work"))
+        throw new Error("Use /initiative under a goal or /brief under an initiative.");
+      const t = createThread(parsed.idea, `TH-${crypto.randomUUID().slice(0, 8)}`, { threadKind: parsed.threadKind, parentThreadIds: newParent ? [newParent] : [] });
       applyItems([t, ...items]);
       openThread(t.id);
       setQuery("");
@@ -318,12 +367,14 @@ export default function App() {
       setCreating(false);
       setIdea("");
     } catch (e) {
-      setNotice((e as Error).message);
+      hierarchyFeedback((e as Error).message);
     }
   }
   return (
     <div className="app-shell has-navigation">
+      <SettingsPanel open={settingsOpen} onOpenChange={setSettingsOpen} />
       <WorkspaceNavigation
+        onSettings={() => setSettingsOpen(true)}
         creating={creating}
         systemActive={section === "System"}
         threadsActive={section === "Threads" && !selected && !creating}
@@ -339,7 +390,7 @@ export default function App() {
             active: !creating && section === "Threads" && selected === target.id,
           };
         })}
-        onNewThread={startThread}
+        onNewThread={() => startThread()}
         onSystem={() => {
           window.location.hash = "system";
           setSection("System");
@@ -431,13 +482,13 @@ export default function App() {
           </PageContent>
         )}
 
-        <SystemConversation active={section === "System"} />
+        <SystemConversation active={section === "System"} threads={items} onOpenThread={openThread} />
         {!storageBlocked && section === "Threads" && !creating && !thread && (
           <ListPanel
             className="thread-inbox"
             toolbarAlign="right"
             title="Threads"
-            actions={<Button variant="ghost" size="icon" aria-label="New thread" onClick={startThread}><Plus size={18} /></Button>}
+            actions={<Button variant="ghost" size="icon" aria-label="New thread" onClick={() => startThread()}><Plus size={18} /></Button>}
             search={
               <SearchInput
                 label="Search threads"
@@ -448,28 +499,27 @@ export default function App() {
             }
             filters={
               <PageTabs ariaLabel="Filter threads" value={filter} onChange={setFilter}
-                items={["Needs you", "All", "Working", "Done"].map(value => ({ value, label: value }))} />
+                items={["Needs you", "All", "Pinned", "Working", "Done"].map(value => ({ value, label: value }))} />
             }
             toolbarActions={
-              <ListDisplay group={group} onGroup={setGroup}
-                groups={["None", "Status", "Type"].map(value => ({ value, label: value }))} />
+              <><PillPicker ariaLabel="Filter thread type" value={listPreference.type} onChange={type => changeListPreference({type})} options={[{value:"all",label:"All types"},{value:"goal",label:"Goals"},{value:"initiative",label:"Initiatives"},{value:"work",label:"Briefs"}]} /><ListDisplay view={listPreference.view} onView={view => changeListPreference({view})} group={group} onGroup={setGroup}
+                groups={["None", "Status", "Type"].map(value => ({ value, label: value }))} /></>
             }
           >
             <div className="thread-list">
-              {Array.from(grouped.entries()).map(([label, rows]) => <section key={label} className="thread-list-group">
+              {(listPreference.view === "tree" ? [["", visible]] as [string, typeof visible][] : Array.from(grouped.entries())).map(([label, rows]) => <section key={label} className="thread-list-group">
               {label && <h2>{label}</h2>}
-              {rows.map((t: Thread & { parentId: string | null; object?: { kind: string }; description: string; status: string }) => {
+              {projectThreadList(listPreference.view === "tree" ? listItems : rows, listPreference.view, listPreference.type, matchingIds).map(({row: t, depth, key}: {row: Thread & { parentId: string | null; object?: { kind: string }; description: string; status: string }; depth: number; key: string}) => {
                 const kind = t.object?.kind;
                 const Icon = kind === "artifact" ? FileText : kind === "prototype" ? AppWindow : kind === "release" ? Rocket : MessageCircle;
                 return (
-                  <ListRow
-                    key={t.id}
+                  <div key={key} style={{paddingInlineStart: `${Math.min(depth, 5) * 20}px`}}><ListRow
                     icon={<Icon size={20} aria-hidden="true" />}
                     title={t.title}
                     subtitle={t.description}
                     trailing={t.status}
                     onClick={() => openThread(t.id)}
-                  />
+                  /></div>
                 );
               })}
               </section>)}
@@ -482,6 +532,7 @@ export default function App() {
                       setQuery("");
                       setFilter("All");
                       setGroup("None");
+                      changeListPreference({type: "all"});
                     }}
                   >
                     Reset filters
@@ -510,6 +561,16 @@ export default function App() {
                 navigationKey={navigationKey}
                 conversation={conversation!}
                 conversations={conversations}
+                navigationNodes={navigationNodes}
+                hierarchy={conversation!.id === thread.id ? {
+                  kind: threadKind(thread), parents: threadParents(items, thread.id), children: threadChildren(items, thread.id),
+                  availableChildren: hierarchyChildCandidates(items, thread.id),
+                  moveTargets: items.filter(item => item.id !== thread.id && threadKind(item) === threadKind(thread)),
+                  onAdd: id => changeMembership(() => addThreadMembership(items, thread.id, id)),
+                  onRemove: id => changeMembership(() => removeThreadMembership(items, thread.id, id)),
+                  onMove: (id, parent) => changeMembership(() => moveThreadMembership(items, thread.id, parent, id)),
+                  onCreate: threadKind(thread) === "work" ? null : () => startThread(threadKind(thread) === "goal" ? "initiative" : "work", thread.id),
+                } : undefined}
                 onOpenThread={openThread}
                 onOpenRecord={(kind, id, updated) =>
                   openRecord(thread.id, kind, id, updated)

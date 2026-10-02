@@ -40,7 +40,7 @@ type PanelProps = {
   label: string;
   children: ReactNode;
   hidden?: boolean;
-  contentWidth?: "standard" | "wide" | "full";
+  contentWidth?: "standard" | "wide" | "full" | "conversation";
   /** Pixel constraints; defaults are 240px wide, 180px tall, and no maximum. */
   minWidth?: number;
   maxWidth?: number;

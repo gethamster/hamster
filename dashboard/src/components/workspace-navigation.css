@@ -40,7 +40,8 @@
   width: 28px;
   height: 28px;
   padding: 0;
-  margin-inline: 4px 8px;
+  margin-inline: 4px;
+  align-self: center;
   justify-content: center;
 }
 .workspace-nav nav.system-navigation {
@@ -210,3 +211,22 @@
   padding: 0;
   align-self: center;
 }
+
+.workspace-nav nav button,
+.workspace-nav .pinned-nav-item,
+.workspace-nav .nav-title-row { border-radius: 999px; }
+.workspace-nav .nav-title-row[data-active] { background: var(--surface-selected); }
+.workspace-nav .nav-title-row:hover,
+.workspace-nav .nav-title-row:focus-within { background: var(--surface-hover); }
+.workspace-nav .nav-title-row > .nav-threads,
+.workspace-nav .nav-title-row > .nav-threads:hover { background: transparent; }
+.workspace-nav .nav-title-row > .nav-new-thread { border-radius: 50%; }
+.workspace-nav .nav-title-row:hover > .nav-new-thread,
+.workspace-nav .nav-title-row:focus-within > .nav-new-thread { background: var(--surface-control); }
+
+.workspace-nav .nav-brand-settings { position: relative; border-radius: 999px; min-height: 36px; }
+.workspace-nav .nav-brand-settings .pinned-nav-unpin { border-radius: 999px; }
+.workspace-nav .nav-brand-settings:hover, .workspace-nav .nav-brand-settings:focus-within { background: var(--surface-hover); }
+.workspace-nav .nav-brand-compact { width: 40px; }
+.workspace-nav .nav-brand-compact .pinned-nav-unpin { right: -28px; z-index: 5; }
+.mobile-navigation-header .nav-brand-settings { flex: 1; padding-right: 36px; }

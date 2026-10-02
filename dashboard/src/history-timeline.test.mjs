@@ -39,3 +39,36 @@ test('source records are unchanged and empty history is empty', () => {
     assert.equal(formatHistoryDate(new Date(2026,9,day,16,28,59)), `${day}${suffix} Oct 26, 4:28PM`);
   }
 });
+
+test('individual approvals appear once with their own names and times', () => {
+  const signoffs = [{actor:'owner',revision:2,at:'2026-10-01T12:01:00Z'}, {actor:'sam',revision:2,at:'2026-10-01T12:02:00Z'}];
+  const rows = historyTimeline([], [], [], { members:[{id:'owner',name:'You'},{id:'sam',name:'Sam'}], signoffs, approvals:[{revision:2,status:'approved',signoffs}] });
+  assert.deepEqual(rows.map(row => row.title), ['Sam approved release v2','You approved release v2']);
+  assert.deepEqual(rows.map(row => row.at), [signoffs[1].at,signoffs[0].at]);
+});
+test('single approver uses approved time, pending requests do not count as approval', () => {
+  const rows = historyTimeline([], [], [], { members:[{id:'owner',name:'You'}], approvals:[{revision:1,status:'approved',approvedBy:'owner',approvedAt:at},{revision:2,status:'pending',at}] });
+  assert.deepEqual(rows.map(row => row.title), ['You approved release v1']);
+});
+test('first signoff appears while the second approval is still pending', () => {
+  const rows = historyTimeline([], [], [], { members:[{id:'owner',name:'You'}], signoffs:[{actor:'owner',revision:2,at}], approvals:[{revision:2,status:'pending',at}] });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].title, 'You approved release v2');
+});
+test('lifecycle history preserves individual version decisions and deduplicates replay', () => {
+ const event={id:'review-v2-owner',text:'You approved v2',versionId:'v2',at};
+ const rows=historyTimeline([],[],[],{lifecycleEvents:[event,event]});
+ assert.equal(rows.length,1);
+ assert.equal(rows[0].title,'You approved v2');
+ assert.equal(rows[0].versionId,'v2');
+});
+
+test('historical artifact approvals remain attached to their version without duplicate files', () => {
+  const current = {id: 'brief', title: 'Brief', body: 'New', at, version: 2, status: 'pending', reviews: [],
+    versions: [{id: 'brief', title: 'Brief', body: 'Original', version: 1, reviews: [{reviewerId: 'sam', status: 'approved', approvedAt: at}]}]};
+  const rows = historyTimeline([], [artifacts[0]], [current], {members: [{id: 'sam', name: 'Sam'}]});
+  assert.equal(rows.filter(row => row.id === 'artifact:brief').length, 1);
+  const approval = rows.find(row => row.id.startsWith('artifact-review:'));
+  assert.equal(approval.title, 'Sam approved Brief v1');
+  assert.equal(approval.files[0].body, 'Original');
+});

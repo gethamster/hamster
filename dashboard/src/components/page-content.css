@@ -19,6 +19,7 @@
 
 .page-content[data-align="start"] { margin-inline: 0 auto; }
 
+.page-content[data-width="conversation"] { --page-content-limit: 65rem; }
 
 /* Include centered gutters in the visible gap below the pane toolbar. */
 @container work-pane (min-width: 0px) {

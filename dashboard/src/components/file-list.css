@@ -6,10 +6,6 @@
 .file-list-grid .list-row-content { flex: none; width: 100%; }
 .file-list-grid .list-row-title { white-space: normal; overflow-wrap: anywhere; }
 
-.file-browser-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
-.file-browser-tools .page-tabs { flex-wrap: wrap; }
-.file-browser-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; max-width: 100%; }
-.file-browser-actions .search-input { width: 240px; min-width: 0; }
 .file-browser-empty { color: var(--text-muted); font-size: 14px; padding: 24px 0; }
 
 .file-list-cloud { display: flex; flex-wrap: wrap; gap: 8px; }

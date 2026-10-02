@@ -1,6 +1,6 @@
 import { Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { FieldShell } from "./FieldShell";
 
 export function SearchInput({
   value,
@@ -14,10 +14,9 @@ export function SearchInput({
   placeholder?: string;
 }) {
   return (
-    <div className="search-input">
+    <FieldShell compact className="search-input">
       <Search className="search-input-icon" size={15} aria-hidden="true" />
-      <Input
-        style={{ borderRadius: 999 }}
+      <input
         aria-label={label}
         placeholder={placeholder}
         value={value}
@@ -34,6 +33,6 @@ export function SearchInput({
           <X size={13} aria-hidden="true" />
         </Button>
       )}
-    </div>
+    </FieldShell>
   );
 }

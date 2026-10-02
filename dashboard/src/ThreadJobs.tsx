@@ -1,3 +1,11 @@
+import { useVersionSelection } from "./components/useVersionSelection";
+import { LifecyclePanel } from "./LifecyclePanel";
+import { lifecycleFor, updateLifecycle } from "./lifecycle.mjs";
+import { VersionPicker } from "./components/VersionPicker";
+import { PillPicker } from "./components/PillPicker";
+import { ListRow } from "./components/ListRow";
+import { DividedList } from "./components/DividedList";
+import { SubmitField } from "./components/SubmitField";
 import { PageTabs } from "./components/PageTabs";
 import { FileList } from "./components/FileList";
 import { formatHistoryDate } from "./history-timeline.mjs";
@@ -13,28 +21,27 @@ import {
 } from "./ArtifactEditor";
 import {
   artifactDraftFor,
+  artifactVersions,
   saveArtifactDraft,
   submitArtifactDraft,
 } from "./artifact-edits.mjs";
 import { PanelAddAction } from "./components/PanelAddAction";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { createPortal } from "react-dom";
 import { ArtifactReviewPill, type ArtifactReview } from "./components/ArtifactReviewPill";
 import { ArtifactApprovalAction } from "./components/ArtifactApprovalAction";
 import { Button } from "@/components/ui/button";
-import { FileText, Link2, ArrowUpRight, Check, Clock } from "lucide-react";
+import { FileText, Link2 } from "lucide-react";
 import "./WorkPanels.css";
 import { Input } from "@/components/ui/input";
 import {
   jobsFor,
   addContext,
   configureBuild,
-  createArtifact,
   setArtifactReview,
   artifactReviews,
   requestArtifactReview,
   cancelArtifactReview,
-  setSecondApprover,
 } from "./jobs.mjs";
 import { createThread, transition } from "./workflow.mjs";
 type Thread = ReturnType<typeof createThread>;
@@ -101,10 +108,8 @@ export function ContextPanel({ thread, update, onError }: Props) {
         onToggle={() => setAdding(!adding)}
       />} />
       {adding && (
-        <form
-          className="wp-link-form"
-          onSubmit={(e) => {
-            e.preventDefault();
+        <SubmitField
+          onSubmit={() => {
             try {
               const address = new URL(url.trim());
               const label = `${address.hostname.replace(/^www\./, "")}${address.pathname === "/" ? "" : address.pathname}`.slice(0, 120);
@@ -116,42 +121,25 @@ export function ContextPanel({ thread, update, onError }: Props) {
               onError((error as Error).message);
             }
           }}
-        >
-          <Input
-            type="url"
-            aria-label="Link URL"
-            autoFocus
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            placeholder="Paste a link…"
-            maxLength={2000}
-            required
-          />
-          <Button type="submit" size="sm" disabled={!url.trim()}>
-            Add link
-          </Button>
-        </form>
+          type="url"
+          label="Link URL"
+          submitLabel="Add link"
+          autoFocus
+          value={url}
+          onChange={setUrl}
+          placeholder="Paste a link…"
+          maxLength={2000}
+          required
+        />
       )}
-      <div className="wp-link-list">
+      <DividedList as="div" className="wp-link-list">
         {links.map((link: { id: string; label: string; url: string }) => (
-          <a
-            className="wp-link"
-            key={link.id}
-            href={link.url}
-            target="_blank"
-            rel="noreferrer"
-          >
-            <span className="wp-platform">
-              <PlatformIcon url={link.url} />
-            </span>
-            <span className="wp-link-copy">
-              <strong>{link.label}</strong>
-              <span>{new URL(link.url).hostname}</span>
-            </span>
-            <ArrowUpRight size={15} aria-hidden="true" />
-          </a>
+          <ListRow key={link.id} href={link.url} singleLine
+            icon={<PlatformIcon url={link.url} />}
+            title={link.label}
+          />
         ))}
-      </div>
+      </DividedList>
     </section>
   );
 }
@@ -185,10 +173,8 @@ export function BuildSetup({
       >
         <label>
           Build in
-          <select value={mode} onChange={(e) => setMode(e.target.value)}>
-            <option value="new">A new app</option>
-            <option value="existing">An existing app</option>
-          </select>
+          <PillPicker ariaLabel="Build in" value={mode} onChange={setMode}
+            options={[{ value: "new", label: "A new app" }, { value: "existing", label: "An existing app" }]} />
         </label>
         {mode === "existing" && (
           <label>
@@ -204,12 +190,13 @@ export function BuildSetup({
         )}
         <label>
           Interactive sample
-          <select value={kind} onChange={(e) => setKind(e.target.value)}>
-            <option value="calculator">Calculator</option>
-            <option value="ideas">Ideas inbox</option>
-            <option value="notes">Decision notes</option>
-            <option value="estimate">Project estimator</option>
-          </select>
+          <PillPicker ariaLabel="Interactive sample" value={kind} onChange={setKind}
+            options={[
+              { value: "calculator", label: "Calculator" },
+              { value: "ideas", label: "Ideas inbox" },
+              { value: "notes", label: "Decision notes" },
+              { value: "estimate", label: "Project estimator" },
+            ]} />
         </label>
         <details>
           <summary>Use a GitHub repository</summary>
@@ -230,6 +217,7 @@ export function BuildSetup({
   );
 }
 type DocumentRecord = {
+  version?: number;
   id: string;
   title: string;
   body: string;
@@ -253,8 +241,12 @@ function ArtifactDocument({
   record: DocumentRecord;
   onOpenRecord?: (id: string, updated?: Thread) => void;
 }) {
+  const [selectedVersion, setSelectedVersion] = useVersionSelection(`${thread.id}:artifact:${record.id}`);
+  const versions = artifactVersions(record);
+  const historical = selectedVersion === "latest" ? undefined : versions.find((v: {version: number}) => String(v.version) === selectedVersion);
   const draft = artifactDraftFor(thread, record.id);
   const current = draft || record;
+  const displayed = historical || current;
   const [title, setTitle] = useState(current.title);
   const [latestContent, setLatestContent] = useState<ArtifactEditorValue>(
     () => ({
@@ -267,7 +259,7 @@ function ArtifactDocument({
     !!draft ||
     contentEdited ||
     (!!title.trim() && title.trim() !== current.title);
-  const reviews = artifactReviews(record).filter((review: { status: string }) => ["pending", "approved", "changes_requested"].includes(review.status));
+  const reviews = artifactReviews(historical || record).filter((review: { status: string }) => ["pending", "approved", "changes_requested"].includes(review.status));
   const nameFor = (id?: string) =>
     thread.members.find((member: { id: string }) => member.id === id)?.name;
   const save = (value: ArtifactEditorValue, nextTitle = title) => {
@@ -291,9 +283,10 @@ function ArtifactDocument({
         <PanelContentHeader title={<Input
           className="artifact-document-title panel-title-typography"
           aria-label="Document title"
-          value={title}
+          readOnly={!!historical}
+          value={historical ? historical.title : title}
           maxLength={120}
-          onChange={(event) => setTitle(event.target.value)}
+          onChange={(event) => { setTitle(event.target.value); save(latestContent, event.target.value); }}
           onBlur={() => {
             const nextTitle = title.trim();
             if (!nextTitle) {
@@ -316,40 +309,48 @@ function ArtifactDocument({
           }}
         />} />
         <ArtifactEditor
-          body={current.body}
-          document={current.document}
+          key={selectedVersion}
+          readOnly={!!historical}
+          body={displayed.body}
+          document={displayed.document}
           onChange={save}
         />
       </div>
       {toolbar && createPortal(
         <div className="artifact-approval-toolbar">
+          <VersionPicker value={selectedVersion} onChange={setSelectedVersion} versions={[{value: "latest", label: `v${record.version || 1}${draft ? " · Draft" : ""}`}, ...versions.slice(0, -1).reverse().map((v: {version:number}) => ({value: String(v.version), label: `v${v.version}`}))]} />
           {reviews.map((review: ArtifactReview) => (
             <ArtifactReviewPill key={review.reviewerId} review={review}
+              draftIdentity={[thread.id,"artifact",record.id,String(record.version || 1),review.reviewerId,"review"]}
               name={nameFor(review.reviewerId) || "Reviewer"}
-              own={review.reviewerId === currentUserId} editable={!hasEdits}
+              own={review.reviewerId === currentUserId} editable={!historical && !hasEdits}
               onDecision={(status, comment) => {
-                try { update(setArtifactReview(thread, record.id, currentUserId, status, comment)); onError(""); }
-                catch (error) { onError((error as Error).message); }
+                try { update(setArtifactReview(thread, record.id, currentUserId, status, comment, record.version || 1)); onError(""); return true; }
+                catch (error) { onError((error as Error).message); return false; }
               }}
               onCancel={() => {
                 try { update(cancelArtifactReview(thread, record.id, review.reviewerId)); onError(""); }
                 catch (error) { onError((error as Error).message); }
               }} />
           ))}
-          <ArtifactApprovalAction
+          {!historical && <ArtifactApprovalAction
             members={thread.members}
             currentUserId={currentUserId}
             excludedReviewerIds={hasEdits ? [] : reviews.map((review: { reviewerId: string }) => review.reviewerId)}
             onAddReviewer={onAddReviewer}
             onRequest={(approver) => {
               try {
-                if (hasEdits || !record.status) {
+                if (record.status === "draft" && artifactReviews(record).length === 0) {
+                  update(requestArtifactReview(thread, record.id, approver));
+                  setContentEdited(false);
+                } else if (hasEdits || !record.status) {
                   const saved = saveArtifactDraft(thread, record.id, {
                     title: title.trim() || current.title, ...latestContent,
                   });
                   const next = submitArtifactDraft(saved, record.id, approver);
                   update(next);
-                  onOpenRecord?.(jobsFor(next).artifacts.at(-1)!.id, next);
+                  setContentEdited(false);
+                  onOpenRecord?.(record.id, next);
                 } else {
                   update(requestArtifactReview(thread, record.id, approver));
                 }
@@ -357,6 +358,7 @@ function ArtifactDocument({
               } catch (error) { onError((error as Error).message); }
             }}
           />
+          }
         </div>, toolbar
       )}
     </PageContent>
@@ -366,8 +368,6 @@ export function ThreadArtifacts({
   thread,
   update,
   onError,
-  creating,
-  onCreatingChange,
   selectedRecordId,
   onOpenRecord,
   browsing = false,
@@ -376,88 +376,23 @@ export function ThreadArtifacts({
 }: Props & {
   toolbar: HTMLElement | null;
   onAddReviewer: () => void;
-  creating: boolean;
-  onCreatingChange: (creating: boolean) => void;
   browsing?: boolean;
   selectedRecordId?: string;
   onOpenRecord?: (id: string, updated?: Thread) => void;
 }) {
-  const formRef = useRef<HTMLFormElement>(null);
-  const [title, setTitle] = useState("");
-  const [content, setContent] = useState<ArtifactEditorValue>({
-    body: "",
-    document: { type: "doc", content: [{ type: "paragraph" }] },
-  });
   const [selectedId, setSelectedId] = useState("");
   const documents: DocumentRecord[] = [
     ...jobsFor(thread).artifacts,
-    ...thread.records.artifacts,
+    ...thread.records.artifacts.filter((a: {id:string}) => !jobsFor(thread).artifacts.some((b: {id:string}) => a.id === b.id)),
   ];
   const selected =
     !browsing &&
     documents.find(
       (document) => document.id === (selectedRecordId || selectedId),
     );
-  const requestApproval = (approver: string) => {
-    if (!formRef.current?.reportValidity()) return;
-    try {
-      const next = createArtifact(
-        thread,
-        title,
-        content.body,
-        approver,
-        content.document,
-      );
-      const id = jobsFor(next).artifacts.at(-1)!.id;
-      setSelectedId(id);
-      update(next);
-      onOpenRecord?.(id, next);
-      onCreatingChange(false);
-      setTitle("");
-      setContent({
-        body: "",
-        document: { type: "doc", content: [{ type: "paragraph" }] },
-      });
-      onError("");
-    } catch (error) {
-      onError((error as Error).message);
-    }
-  };
   return (
     <section className="work-panel-ui artifact-workspace">
-      {creating ? (
-        <PageContent className="artifact-document" spacing="responsive">
-        <form
-          ref={formRef}
-          className="artifact-document-scroll"
-          onSubmit={(event) => event.preventDefault()}
-        >
-            <PanelContentHeader title={<Input
-              autoFocus
-              className="artifact-document-title panel-title-typography"
-              aria-label="Document title"
-              placeholder="Untitled"
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              maxLength={120}
-              required
-            />} />
-            <ArtifactEditor
-              key="new-artifact"
-              {...content}
-              onChange={setContent}
-            />
-        </form>
-          {toolbar && createPortal(
-            <ArtifactApprovalAction
-              members={thread.members}
-              currentUserId={currentUserId}
-              onAddReviewer={onAddReviewer}
-              onRequest={requestApproval}
-            />, toolbar
-          )}
-        </PageContent>
-      ) : selected ? (
+      {selected ? (
         <ArtifactDocument
           key={selected.id}
           toolbar={toolbar}
@@ -498,39 +433,14 @@ export function ReleaseReview({
 }) {
   const actor = currentUserId;
   const jobs = jobsFor(thread);
-  const approval = thread.records.approvals.find(
-    (item: { status: string; revision: number }) =>
-      item.revision === thread.revision && item.status === "pending",
-  );
-  const pending = !!approval;
-  const completedApproval = thread.records.approvals.find(
-    (item: { status: string; revision: number }) =>
-      item.revision === thread.revision && item.status === "approved",
-  );
-  const released = thread.phase === "released";
+  const lifecycle = lifecycleFor(thread);
+  const released = lifecycle.release.status === "verified";
   const release = thread.records.releases.find(
     (item: { revision: number }) => item.revision === thread.revision,
   );
-  const releasedAt = release ? formatHistoryDate(release.at) : "";
-  const reviewers = thread.members.filter(
-    (member: { role: string }) => member.role === "reviewer",
-  );
-  const approvers = jobs.secondApprover
-    ? thread.members.filter((member: { id: string }) =>
-        ["owner", jobs.secondApprover].includes(member.id),
-      )
-    : reviewers.length
-      ? reviewers
-      : thread.members.filter(
-          (member: { id: string }) => member.id === "owner",
-        );
-  const signed = (id: string) =>
-    jobs.signoffs.some((signoff: { actor: string }) => signoff.actor === id);
-  const allowed = jobs.secondApprover
-    ? ["owner", jobs.secondApprover].includes(actor) && !signed(actor)
-    : reviewers.length
-      ? reviewers.some((member: { id: string }) => member.id === actor)
-      : actor === "owner";
+  const releasedDate = lifecycle.release.verifiedAt || release?.at;
+  const releasedAt = releasedDate ? formatHistoryDate(releasedDate) : "";
+  const approvers = thread.members.filter((member: {id: string}) => lifecycle.release.requiredReviewerIds.includes(member.id));
   const snapshot = thread.records.prototypes.find(
     (item: { revision: number }) => item.revision === thread.revision,
   );
@@ -540,57 +450,35 @@ export function ReleaseReview({
     ),
     ...jobs.artifacts,
   ];
-  function apply(action: string) {
-    try {
-      update(transition(thread, action, actor));
-      onError("");
-    } catch (error) {
-      onError((error as Error).message);
-    }
-  }
   return (
     <section
       className={`work-panel-ui wp-release${released ? " is-released" : ""}`}
     >
-      <PanelContentHeader title={released ? `Released v${thread.revision}` : `Release v${thread.revision}`} />
+      <PanelContentHeader title={`Version ${lifecycle.versions.find((v: any) => v.id === lifecycle.currentVersionId)?.number || thread.revision}`} />
       {toolbar && createPortal(
         <div className="release-header-actions">
-        {released && <div className="release-approval-pills" aria-label="Release approvals">
-          {thread.members.filter((member: { id: string }) =>
-            completedApproval?.signoffs?.some((signoff: { actor: string }) => signoff.actor === member.id) ||
-            completedApproval?.approvedBy === member.id || signed(member.id)
-          ).map((member: { id: string; name: string }) => <span className="release-status-pill" key={member.id}><Check size={14} />{member.name}</span>)}
-        </div>}
-          {!released && <Button size="sm" disabled={pending && !allowed}
-            onClick={() => apply(pending ? "release" : "review")}>
-            {pending ? signed(actor) ? "Approved" : "Approve release" : "Request approval"}
-          </Button>}
+        <div className="release-approval-pills" aria-label="Release approvals">{approvers.map((member: {id:string;name:string}) => {
+          const review = lifecycle.reviews.find((r: any) => r.versionId === lifecycle.currentVersionId && r.actorId === member.id);
+          return <ArtifactReviewPill key={member.id} name={member.name} own={member.id === actor}
+            draftIdentity={[thread.id,"release",lifecycle.currentVersionId,member.id,"review"]}
+            review={{reviewerId:member.id,status:review?.decision?.replaceAll("-","_") || "pending",comment:review?.comment}}
+            editable={!["deploying","verifying","verified"].includes(lifecycle.release.status)} cancellable={false}
+            onCancel={() => {}}
+            onDecision={(status,comment) => {try {update(updateLifecycle(thread,status === "pending" ? {type:"review/remove",actorId:actor} : {type:"review/record",actorId:actor,decision:status.replaceAll("_","-"),comment}));onError("");return true;} catch(e) {onError((e as Error).message);return false;}}}/>
+        })}</div>
         </div>, toolbar
       )}
-      {!released && <div className="release-version">
-        {!released && <span className="release-status-pill"><Clock size={14} />
-          {pending ? "Awaiting approval" : "Ready for review"}
-        </span>}
-      </div>}
+
       <div className="release-summary">
         <p className="release-brief">{snapshot?.brief || thread.brief}</p>
-        {release && <div className="release-signal-meta"><time dateTime={release.at}>{releasedAt}</time></div>}
+        {released && releasedDate && <div className="release-signal-meta"><time dateTime={releasedDate}>{releasedAt}</time></div>}
       </div>
-      {!released && <section className="release-reviewers">
-        <div className="release-approval-pills">
-          {approvers.map((member: { id: string; name: string }) => <span className="release-status-pill" key={member.id}>
-            {signed(member.id) || completedApproval?.approvedBy === member.id ? <Check size={14} /> : <Clock size={14} />}{member.name}
-          </span>)}
-        </div>
-        {!jobs.signoffs.length && <PageTabs ariaLabel="Second approver" value={jobs.secondApprover}
-          items={[{ value: "", label: "No second approver" }, ...thread.members.filter((member: { id: string }) => member.id !== "owner").map((member: { id: string; name: string }) => ({ value: member.id, label: member.name }))]}
-          onChange={id => { try { update(setSecondApprover(thread, id)); onError(""); } catch (error) { onError((error as Error).message); } }} />}
-      </section>}
+      <LifecyclePanel thread={thread} update={update} context="release" />
       {released && <ReleaseLifecycle thread={thread} update={update} onError={onError} onFollowUp={onFollowUp} />}
       <section className="release-artifacts" aria-label="Release artifacts">
         <PanelContentHeader title="Artifacts" />
 
-        <FileList view="cloud" files={evidence} onOpen={onOpenArtifact} />
+        <FileList files={evidence} onOpen={onOpenArtifact} />
       </section>
     </section>
   );

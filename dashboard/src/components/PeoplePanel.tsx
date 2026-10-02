@@ -1,9 +1,8 @@
+import { DividedList } from "./DividedList";
 import { PanelContentHeader } from "./PanelContentHeader";
 import { useState } from "react";
 import { PanelAddAction } from "./PanelAddAction";
-import { UserPlus, Check, X } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { SubmitField } from "./SubmitField";
 import "./people-panel.css";
 
 type Member = { id: string; name: string; role: string };
@@ -26,40 +25,26 @@ export function PeoplePanel({
   return (
     <section className="people-directory" aria-label="Thread participants">
       <PanelContentHeader title="People" actions={
-      !adding && <PanelAddAction
+      <PanelAddAction
         label="Add person"
         open={adding}
-        onToggle={() => setAdding(!adding)}
+        onToggle={() => { setAdding(!adding); onNameChange(""); }}
       />
       } />
       {adding && (
-        <form
-          className="people-add-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (onAdd()) setAdding(false);
-          }}
-        >
-          <span className="person-avatar" aria-hidden="true"><UserPlus size={16} /></span>
-          <div>
-            <Input
-              id="member-name"
-              autoFocus
-              aria-label="Person’s name"
-              placeholder="Add someone by name…"
-              maxLength={80}
-              value={name}
-              onChange={(event) => onNameChange(event.target.value)}
-              required
-            />
-            <Button type="submit" size="icon" aria-label="Add person to thread" title="Add person" disabled={!name.trim()}>
-              <Check size={16} />
-            </Button>
-            <Button type="button" variant="ghost" size="icon" aria-label="Cancel adding person" onClick={() => { setAdding(false); onNameChange(""); }}><X size={16} /></Button>
-          </div>
-        </form>
+        <SubmitField
+          label="Person’s name"
+          submitLabel="Add person to thread"
+          placeholder="Add someone by name…"
+          autoFocus
+          maxLength={80}
+          required
+          value={name}
+          onChange={onNameChange}
+          onSubmit={() => { if (onAdd()) setAdding(false); }}
+        />
       )}
-      <ul className="people-directory-list">
+      <DividedList className="people-directory-list">
         {members.map((member) => (
           <li key={member.id}>
             <span className="person-avatar" aria-hidden="true">
@@ -84,7 +69,7 @@ export function PeoplePanel({
 
           </li>
         ))}
-      </ul>
+      </DividedList>
     </section>
   );
 }

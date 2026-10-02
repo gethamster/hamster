@@ -1,3 +1,5 @@
+import { useLocalDraft } from "./useLocalDraft";
+import { FieldShell } from "./FieldShell";
 import { Popover } from "@base-ui/react/popover";
 import { useState } from "react";
 import { Check, X } from "lucide-react";
@@ -10,22 +12,27 @@ export type ArtifactReview = {
 };
 
 type Props = {
+  draftIdentity: string[];
   review: ArtifactReview;
   name: string;
   own: boolean;
   editable: boolean;
-  onDecision: (status: "approved" | "changes_requested" | "pending", comment: string) => void;
+  cancellable?: boolean;
+  onDecision: (status: "approved" | "changes_requested" | "pending", comment: string) => boolean;
   onCancel: () => void;
 };
 
-export function ArtifactReviewPill({ review, name, own, editable, onDecision, onCancel }: Props) {
+export function ArtifactReviewPill({ draftIdentity, review, name, own, editable, cancellable = true, onDecision, onCancel }: Props) {
   const [open, setOpen] = useState(false);
-  const [comment, setComment] = useState(review.comment || "");
+  const [comment, setComment, clearComment] = useLocalDraft(draftIdentity,review.comment || "");
+  function decide(status: "approved" | "changes_requested" | "pending", text: string) {
+    if (onDecision(status,text)) { clearComment(); setOpen(false); }
+  }
   const decision = review.status === "approved" ? "Approved" : review.status === "changes_requested" ? "Changes requested" : "Awaiting review";
-  return <Popover.Root open={open} onOpenChange={(next) => {
-    setOpen(next);
-    if (next) setComment(review.comment || "");
-  }}>
+  const hasActions = editable && (own || (cancellable && review.status === "pending"));
+  const content = <>{review.status === "approved" && <Check size={13} aria-hidden="true"/>}{review.status === "changes_requested" && <X size={13} aria-hidden="true"/>}{name}</>;
+  if (!hasActions && !review.comment?.trim()) return <span className="artifact-reviewer-badge artifact-reviewer-static" aria-label={`${name}: ${decision}`}>{content}</span>;
+  return <Popover.Root open={open} onOpenChange={setOpen}>
     <Popover.Trigger render={<Button variant="ghost" size="sm" className="artifact-reviewer-badge" />}
       aria-label={`${name}: ${decision}`}>
       {review.status === "approved" && <Check size={13} />}
@@ -35,18 +42,17 @@ export function ArtifactReviewPill({ review, name, own, editable, onDecision, on
     <Popover.Portal>
       <Popover.Positioner sideOffset={6} align="end" className="artifact-approver-positioner">
         <Popover.Popup className="artifact-review-details">
-          <span className="artifact-review-decision">{decision}</span>
           {own && editable ? <>
-            <textarea aria-label="Review comment" placeholder="Add a comment…" maxLength={5000}
-              value={comment} onChange={(event) => setComment(event.target.value)} />
+            <FieldShell><textarea aria-label="Review comment" placeholder="Add a comment…" maxLength={5000}
+              value={comment} onChange={(event) => setComment(event.target.value)} /></FieldShell>
             <div className="artifact-review-actions">
-              <Button size="sm" onClick={() => { onDecision("approved", comment); setOpen(false); }}><Check size={14} />Approve</Button>
-              <Button size="sm" variant="secondary" onClick={() => { onDecision("changes_requested", comment); setOpen(false); }}><X size={14} />Request changes</Button>
+              <Button size="sm" onClick={() => { decide("approved", comment); }}><Check size={14} />Approve</Button>
+              <Button size="sm" variant="secondary" onClick={() => { decide("changes_requested", comment); }}><X size={14} />Request changes</Button>
             </div>
           </> : review.comment ? <p>{review.comment}</p> : null}
-          {own && review.status !== "pending" && <Button size="sm" variant="ghost"
-            onClick={() => { onDecision("pending", ""); setOpen(false); }}>Withdraw review</Button>}
-          {review.status === "pending" && <Button size="sm" variant="ghost"
+          {editable && own && review.status !== "pending" && <Button size="sm" variant="ghost"
+            onClick={() => { decide("pending", ""); }}>Withdraw review</Button>}
+          {cancellable && editable && review.status === "pending" && <Button size="sm" variant="ghost"
             onClick={() => { onCancel(); setOpen(false); }}>Cancel request</Button>}
         </Popover.Popup>
       </Popover.Positioner>

@@ -9,9 +9,9 @@
 .list-panel-toolbar-right { justify-content: flex-end; gap: 8px; }
 .list-display-trigger { border-radius: 999px; }
 .list-display-positioner { z-index: 100; }
-.list-display-popup { padding: 12px; border: 1px solid var(--border); border-radius: 16px; background: var(--popover); color: var(--popover-foreground); max-width: calc(100vw - 24px); }
-.list-display-popup > span { display: block; font-size: 12px; color: var(--muted-foreground); margin: 4px 4px 8px; }
-.list-display-popup .page-tabs { margin: 0 0 12px; flex-wrap: wrap; }
+.list-display-popup { padding: 6px; border: 1px solid var(--border); border-radius: 24px; background: var(--popover); color: var(--popover-foreground); max-width: calc(100vw - 24px); }
+.list-display-popup > span { display: block; font-size: 12px; color: var(--muted-foreground); margin: 8px 10px 6px; }
+.list-display-popup .page-tabs { margin: 0 0 8px; flex-wrap: wrap; }
 .list-display-popup .page-tabs:last-child { margin-bottom: 0; }
 .thread-list-group h2 { font-size: 13px; font-weight: 500; color: var(--muted-foreground); padding: 16px 0 8px; }
 @media (max-width: 600px) { .list-panel-toolbar-right { flex-wrap: nowrap; } .list-panel-toolbar-right .search-input { flex: 1; min-width: 0; } }
@@ -20,19 +20,4 @@
 @media (max-width: 800px) {
   .list-panel-toolbar-right { flex-wrap: wrap; }
   .list-panel-toolbar-right .list-panel-tools { flex: 1 1 260px; }
-}
-.list-panel-toolbar {
-  --toolbar-control-height: 32px;
-  --toolbar-control-font-size: 12px;
-  --toolbar-control-font-weight: 500;
-}
-.list-panel-toolbar .page-tabs button,
-.list-panel-toolbar .search-input > input,
-.list-panel-toolbar .list-display-trigger {
-  height: var(--toolbar-control-height);
-  font-size: var(--toolbar-control-font-size);
-  font-weight: var(--toolbar-control-font-weight);
-  line-height: 18px;
-  border-radius: 999px;
-  padding-block: 0;
 }

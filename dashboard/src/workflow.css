@@ -12,9 +12,6 @@
 .next-step button {
   font-size: 12px;
 }
-.focused-artifact {
-  padding-top: 8px;
-}
 .focused-artifact[hidden] {
   display: none;
 }

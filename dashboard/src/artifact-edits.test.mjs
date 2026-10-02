@@ -142,22 +142,25 @@ test("supports structured editing and refuses corrupt persisted drafts", () => {
   };
   assert.throws(() => encode([corrupt]));
 });
-test("submitting a draft creates separate rich approval snapshot", async () => {
+test("submitting a draft preserves identity and archives the reviewed version", async () => {
   const { submitArtifactDraft } = await import("./artifact-edits.mjs");
   const t = fixture(),
     id = t.jobs.artifacts[0].id;
   assert.throws(() => submitArtifactDraft(t, id, "owner"));
+  t.members = [...t.members, {id: "sam", name: "Sam", role: "member"}];
   const edited = saveArtifactDraft(t, id, {
     title: "Next revision",
     body: "x".repeat(5000),
     document: doc,
   });
-  const submitted = submitArtifactDraft(edited, id, "owner");
+  const submitted = submitArtifactDraft(edited, id, "sam");
   const snapshot = submitted.jobs.artifacts.at(-1);
-  assert.notEqual(snapshot.id, id);
+  assert.equal(snapshot.id, id);
+  assert.equal(snapshot.version, 2);
+  assert.equal(snapshot.versions[0].body, "Original");
   assert.equal(snapshot.status, "pending");
   assert.deepEqual(snapshot.document, doc);
-  assert.equal(submitted.jobs.artifacts[0].body, "Original");
+  assert.equal(t.jobs.artifacts[0].body, "Original");
   assert.equal(
     decode(encode([submitted]))[0].jobs.artifacts.at(-1).body.length,
     5000,
@@ -212,4 +215,40 @@ test("validates real editor schema JSON for tables and task lists", async () => 
     [{ type: "taskItem", content: [{ type: "heading" }] }],
   ])
     assert.equal(validArtifactDocument({ type: "doc", content }), false);
+});
+
+test("drafts cannot inherit decisions and stale version decisions are rejected", async () => {
+  const { submitArtifactDraft } = await import("./artifact-edits.mjs");
+  const { setArtifactReview } = await import("./jobs.mjs");
+  const original = fixture();
+  const thread = { ...original, members: [...original.members, {id: "sam", name: "Sam", role: "member"}] };
+  const id = thread.jobs.artifacts[0].id;
+  const approved = approveArtifact(thread, id, "owner");
+  const edited = saveArtifactDraft(approved, id, {title: "Revised", body: "Changed", document: doc});
+  assert.throws(() => setArtifactReview(edited, id, "owner", "approved"), /changed version/);
+  const submitted = submitArtifactDraft(edited, id, "sam");
+  assert.equal(submitted.jobs.artifacts[0].status, "pending");
+  assert.equal(submitted.jobs.artifacts[0].versions[0].status, "approved");
+  assert.throws(() => setArtifactReview(submitted, id, "sam", "approved", "", 1), /version has changed/);
+  const reviewed = setArtifactReview(submitted, id, "sam", "approved", "Looks good", 2);
+  assert.equal(decode(encode([reviewed]))[0].jobs.artifacts[0].reviews[0].comment, "Looks good");
+  assert.equal(artifactDraftFor(submitted, id), undefined);
+});
+
+test("artifact decisions are append-only through withdrawal and rereview", async () => {
+  const { setArtifactReview } = await import("./jobs.mjs");
+  const { historyTimeline } = await import("./history-timeline.mjs");
+  const thread = fixture(), id = thread.jobs.artifacts[0].id;
+  const approved = setArtifactReview(thread, id, "owner", "approved", "Original decision");
+  const withdrawn = setArtifactReview(approved, id, "owner", "pending");
+  const changed = setArtifactReview(withdrawn, id, "owner", "changes_requested", "Revise the brief");
+  const restored = decode(encode([changed]))[0];
+  assert.deepEqual(restored.jobs.artifacts[0].reviewEvents.map(event => event.status), ["approved", "withdrawn", "changes_requested"]);
+  const history = historyTimeline([], [], restored.jobs.artifacts, {members: restored.members});
+  assert.equal(history.filter(row => row.id.startsWith("artifact-review:")).length, 3);
+  assert.ok(history.some(row => row.comment === "Original decision"));
+  assert.equal(approved.jobs.artifacts[0].reviewEvents.length, 1);
+  const corrupt = structuredClone(restored);
+  corrupt.jobs.artifacts[0].reviewEvents[0].version = 99;
+  assert.throws(() => encode([corrupt]));
 });

@@ -273,19 +273,23 @@
 
 /* Keep pane actions quiet at rest, with full contrast during interaction. */
 .reorderable-panel .docked-page-heading,
-.reorderable-panel .page-actions {
+.reorderable-panel .page-actions,
+.reorderable-panel .panel-muted-actions {
   opacity: 0.4;
   transition: opacity 150ms ease;
 }
 .reorderable-panel:hover .docked-page-heading,
 .reorderable-panel:hover .page-actions,
 .reorderable-panel:focus-within .docked-page-heading,
-.reorderable-panel:focus-within .page-actions {
+.reorderable-panel:focus-within .page-actions,
+.reorderable-panel:hover .panel-muted-actions,
+.reorderable-panel:focus-within .panel-muted-actions {
   opacity: 1;
 }
 @media (hover: none), (prefers-reduced-motion: reduce) {
   .reorderable-panel .docked-page-heading,
-  .reorderable-panel .page-actions {
+  .reorderable-panel .page-actions,
+.reorderable-panel .panel-muted-actions {
     opacity: 1;
     transition: none;
   }
