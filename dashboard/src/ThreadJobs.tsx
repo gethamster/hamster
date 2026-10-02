@@ -426,28 +426,28 @@ export function ThreadArtifacts({
   return (
     <section className="work-panel-ui artifact-workspace">
       {creating ? (
+        <PageContent className="artifact-document" spacing="responsive">
         <form
           ref={formRef}
-          className="artifact-document"
+          className="artifact-document-scroll"
           onSubmit={(event) => event.preventDefault()}
         >
-          <div className="artifact-document-scroll">
-            <Input
+            <PanelContentHeader title={<Input
               autoFocus
-              className="artifact-document-title"
+              className="artifact-document-title panel-title-typography"
               aria-label="Document title"
               placeholder="Untitled"
               value={title}
               onChange={(event) => setTitle(event.target.value)}
               maxLength={120}
               required
-            />
+            />} />
             <ArtifactEditor
               key="new-artifact"
               {...content}
               onChange={setContent}
             />
-          </div>
+        </form>
           {toolbar && createPortal(
             <ArtifactApprovalAction
               members={thread.members}
@@ -456,7 +456,7 @@ export function ThreadArtifacts({
               onRequest={requestApproval}
             />, toolbar
           )}
-        </form>
+        </PageContent>
       ) : selected ? (
         <ArtifactDocument
           key={selected.id}
