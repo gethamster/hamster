@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, Clock, AlertCircle, MessageCircle, Activity } from "lucide-react";
+import { CircleCheck, Check, Clock, AlertCircle, MessageCircle, Activity } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DividedList } from "./components/DividedList";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -22,7 +22,7 @@ export const releaseStateLabels: Record<string, string> = {
 };
 
 export function CheckEvidenceRow({ label, status, evidence }: { label: string; status: string; evidence?: string }) {
-  const Icon = ["passed", "ready", "resolved", "verified"].includes(status) ? Check : ["failed", "recovery-required"].includes(status) ? AlertCircle : Clock;
+  const Icon = ["passed", "ready", "resolved", "verified"].includes(status) ? CircleCheck : ["failed", "recovery-required"].includes(status) ? AlertCircle : Clock;
   return <DetailRow icon={<Icon size={16} />} title={<>{label}<span className="sr-only">: {status.replaceAll("-", " ")}</span></>}>
     {evidence && <p>{evidence}</p>}
   </DetailRow>;

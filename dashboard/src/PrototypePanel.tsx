@@ -1,3 +1,4 @@
+import { acceptanceChecks } from "./acceptance-checks.mjs";
 import { useVersionSelection } from "./components/useVersionSelection";
 import { VersionPicker } from "./components/VersionPicker";
 import { LifecyclePanel, CheckEvidenceRow } from "./LifecyclePanel";
@@ -90,7 +91,7 @@ export function PrototypePanel({
         {version.preview.status !== "ready" && <p className="prototype-summary" role="status">{({preparing:"Preparing preview",updating:"Updating preview",failed:"Preview failed"} as Record<string,string>)[version.preview.status]}</p>}
         {version.preview.status === "ready" && version.id === lifecycle.currentVersionId && <Preview key={`${version.id}-${refresh}`} thread={{...thread, revision:version.number}} />}
         {version.preview.status === "ready" && version.id !== lifecycle.currentVersionId && <p className="prototype-summary">This preview snapshot is unavailable.</p>}
-        {version.preview.checks.length > 0 && <DividedList>{version.preview.checks.map((check:any)=><CheckEvidenceRow key={check.id} {...check}/>)}</DividedList>}
+        {version.preview.checks.length > 0 && <section className="lifecycle-section" aria-label="Acceptance checks"><PanelContentHeader title="Acceptance checks"/><DividedList>{acceptanceChecks(thread, version).map((check:any)=><CheckEvidenceRow key={check.id} {...check}/>)}</DividedList></section>}
       </div>
       <section
         hidden={view !== "changes"}
