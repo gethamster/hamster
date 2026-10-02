@@ -1,6 +1,6 @@
 # Work brief: bring your own agent to System
 
-Status: Foundry connection and authorization implementation merged; installed-client qualification in progress. Baseline reviewed October 2, 2026. This brief and the
+Status: Foundry connection and authorization implementation merged; Adam SDK/CLI `v0.1.12` published and artifact-verified; installed-client qualification in progress. Baseline reviewed October 2, 2026. This brief and the
 [marketing website brief](marketing-website.md) define coordinated work; their
 publication does not complete the implementation milestones below.
 
@@ -31,6 +31,10 @@ The external MCP transport remains at the authenticated Adam boundary. Its prote
 Earlier local experiments on the historical dashboard are unpublished salvage only. Their tests do not qualify the current Foundry application or any installed client. Implement and validate against the current Foundry source and an isolated candidate before changing the running application.
 
 [Foundry PR #8](https://github.com/gethamster/foundry/pull/8) merged connection settings, scoped grants and OAuth consent, the private owner-backed adapter, atomic document operations, and revision-bound review controls into the current application. Its repository checks and isolated PostgreSQL/browser qualification passed. Source publication does not update the running application; adoption is coordinated with the native System agent implementation.
+
+[Adam PR #214](https://github.com/gethamster/adam/pull/214) merged the authenticated owner-backed MCP tools, recoverable durable submission, native client package adapter, correlated admission rejections, and receiving-session restoration for specialist lifecycle hooks. The SDK source is tagged [`v0.1.12`](https://github.com/gethamster/adam/tree/v0.1.12) at `b21578d389def6e353440380839c0d3acc1a7ef8`. All nine repository CI jobs passed, including the full workspace, PostgreSQL, lint/documentation, and six end-to-end shards; post-merge CI also passed. The [published CLI release](https://github.com/gethamster/adam/releases/tag/v0.1.12) passed checksums, archive-content and architecture checks for all four platforms. Its native macOS arm64 binary reports `0.1.12`, and a fresh generated consumer with an imported `memory/file` module compiled against the exact tagged SDK commit. This verification made no model calls.
+
+The native System agent also completed an actual `codex/gpt-6.1-sol` Chief → Researcher → Chief journey against this SDK runtime. Persisted history recorded `subagent.called`, `subagent.completed`, tool-backed document reads, and the resumed root turn completing without a session failure. That canary used synthetic loopback identity with real model and Foundry services; it does not qualify production sign-in, background automation budgets, or the full artifact-to-release workflow. The native application remains owned and released separately; the branch-agent example is a compatibility fixture.
 
 ## Required experience
 
@@ -102,11 +106,23 @@ authoritative operations rather than separate copies of product state.
 Keep product-specific plugin adapters with their owning implementation; System
 records their compatible versions and installation requirements.
 
-Add backward-compatible, recoverable idempotent submission before enabling
-automatic retries. Repeated submissions with the same command identity must
-resolve to the original work, including after a lost response. Until that
-contract exists, preserve Adam's prohibition on blindly retrying `agent_start`.
-Carry stable command/event identities through HTTP, MCP, and frontend updates.
+For external-agent principals, Adam's private-invocation ownership follows the
+same member and organization/project across reconnections; it does not bind
+ownership to a rotating client grant. Native gateways must additionally enforce
+their owning live-grant and root-binding policy before returning invocation results or
+accepting continuation/cancellation. Apply that check to all four lifecycle
+tools, including idempotent start recovery, and any exposed session-history
+route. Keep unresolved bindings denied while this path is qualified; shared
+collaboration continues through Foundry's authorized project objects.
+
+Adam `v0.1.12` supports recoverable `agent_start` submission. An authenticated
+caller can retry unchanged arguments under the same principal with a persisted
+`idempotencyKey`. Repeated submissions recover the original invocation,
+including after a lost response;
+changed arguments with the same key conflict. Keep the prohibition on blindly
+retrying starts without a key. Foundry mutations use their owning `operationId`
+receipts and revision checks. Carry these stable command/event identities
+through HTTP, MCP, and frontend updates.
 
 Return structured thread, Run, artifact/version, commit, preview, and release
 references as they become available. Missing evidence remains pending or
