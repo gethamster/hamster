@@ -203,10 +203,11 @@
   line-height: 1.25;
   letter-spacing: -0.035em;
 }
-.artifact-document-title:focus-visible {
+.artifact-document .artifact-document-title:focus,
+.artifact-document .artifact-document-title:focus-visible {
   box-shadow: none;
   outline: none;
-  border-bottom: 1px solid var(--border);
+  border: 0;
 }
 
 .artifact-editor-floating > .artifact-editor-table-actions:first-child {
