@@ -1,6 +1,7 @@
 //! Worker-side artifact publication; JSON request and receipt, no control-plane secrets.
 use crate::build::source;
 mod recipe;
+mod registration;
 use anyhow::{Result, anyhow, ensure};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -52,7 +53,7 @@ fn valid_image(value: &str) -> bool {
     })
 }
 impl Request {
-    fn validate(&self) -> Result<()> {
+    fn legacy_scope(&self) -> bool {
         let permitted = (self.scope == "local"
             && ["hello", "calculator", "notes"].contains(&self.project_slug.as_str())
             && self.component.is_none())
@@ -68,10 +69,12 @@ impl Request {
             .as_bytes(),
         )
         .to_string();
-        ensure!(
-            permitted && self.project_id == expected,
-            "publication scope, project, or component is not allowed"
-        );
+        permitted && self.project_id == expected
+    }
+    fn validate(&self) -> Result<()> {
+        if !self.legacy_scope() {
+            registration::authorize(self)?;
+        }
         ensure!(
             !self.run_id.is_empty()
                 && self.run_id.len() <= 200
@@ -355,8 +358,9 @@ fn check_admission(
     if published {
         return Ok(None);
     }
-    let automated =
-        backend.live_admission_required() || request.mode.as_deref() == Some("automated");
+    let automated = !request.legacy_scope()
+        || backend.live_admission_required()
+        || request.mode.as_deref() == Some("automated");
     let decision = request.registry_admission.as_ref();
     if automated || decision.is_some_and(|value| value.get("reservation_id").is_some()) {
         let decision =
@@ -398,6 +402,15 @@ fn verify(request: &Request, image: &Value, recipe: &str) -> Result<()> {
             && labels["sh.horde.recipe"] == recipe,
         "cached artifact provenance mismatch"
     );
+    if !request.legacy_scope() {
+        ensure!(
+            labels["sh.horde.project"] == request.project_id
+                && labels["sh.horde.scope"] == request.scope
+                && labels["sh.horde.project-slug"] == request.project_slug
+                && labels["sh.horde.component"].as_str() == request.component.as_deref(),
+            "registered artifact project provenance mismatch"
+        );
+    }
     if let Some(component) = &request.component {
         ensure!(
             labels["sh.horde.component"] == *component,
@@ -510,6 +523,15 @@ fn publish(backend: &impl Backend, request: &Request, tag: &str, recipe: &str) -
             "--file",
             &request.dockerfile,
         ]);
+        if !request.legacy_scope() {
+            for (key, value) in [
+                ("sh.horde.project", &request.project_id),
+                ("sh.horde.scope", &request.scope),
+                ("sh.horde.project-slug", &request.project_slug),
+            ] {
+                build.extend(args(&["--label", &format!("{key}={value}")]));
+            }
+        }
         if let Some(component) = &request.component {
             build.extend(args(&[
                 "--label",

@@ -62,6 +62,31 @@ func TestRunMainHeadUsesProjectBoundOperation(t *testing.T) {
 	}
 }
 
+func TestPendingQuestionsUsesProjectBoundReadOperation(t *testing.T) {
+	b, called := testBridge(t)
+	w := request(b, "/v1/projects/team-a/operations/pending_questions", token, `{"task":"run-1"}`)
+	if w.Code != http.StatusOK || len(*called) != 8 || (*called)[4] != "team-a" || (*called)[6] != "pending_questions" || (*called)[7] != `{"task":"run-1"}` {
+		t.Fatalf("pending questions must use the owning project and task: status=%d command=%q", w.Code, *called)
+	}
+	if operationBudget(0, "pending_questions") != readOperationTimeout {
+		t.Fatal("pending questions must use the bounded read deadline")
+	}
+	for _, check := range []struct {
+		path, body string
+		status     int
+	}{
+		{"team-b", `{"task":"run-1"}`, http.StatusUnauthorized},
+		{"team-a", `{"task":"run-1","project":"team-b"}`, http.StatusForbidden},
+		{"team-a", `{"task":"run-1","_admin":true}`, http.StatusBadRequest},
+	} {
+		other, rejected := testBridge(t)
+		response := request(other, "/v1/projects/"+check.path+"/operations/pending_questions", token, check.body)
+		if response.Code != check.status || len(*rejected) != 0 {
+			t.Fatalf("unsafe question inspection reached daemon: status=%d command=%q", response.Code, *rejected)
+		}
+	}
+}
+
 func TestAnswerQuestionRequiresExplicitTaskAndProject(t *testing.T) {
 	b, called := testBridge(t)
 	w := request(b, "/v1/projects/team-a/operations/answer_question", token, `{"task":"run-1","question":"question-1","answer":"Proceed","human":true}`)
