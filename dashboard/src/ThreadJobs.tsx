@@ -552,6 +552,12 @@ export function ReleaseReview({
     >
       <PanelContentHeader title={released ? `Released v${thread.revision}` : `Release v${thread.revision}`} actions={
         <div className="release-header-actions">
+        {released && <div className="release-approval-pills" aria-label="Release approvals">
+          {thread.members.filter((member: { id: string }) =>
+            completedApproval?.signoffs?.some((signoff: { actor: string }) => signoff.actor === member.id) ||
+            completedApproval?.approvedBy === member.id || signed(member.id)
+          ).map((member: { id: string; name: string }) => <span className="release-status-pill" key={member.id}><Check size={14} />{member.name}</span>)}
+        </div>}
           {!released && <Button size="sm" disabled={pending && !allowed}
             onClick={() => apply(pending ? "release" : "review")}>
             {pending ? signed(actor) ? "Approved" : "Approve release" : "Request approval"}
@@ -578,16 +584,11 @@ export function ReleaseReview({
           onChange={id => { try { update(setSecondApprover(thread, id)); onError(""); } catch (error) { onError((error as Error).message); } }} />}
       </section>}
       {released && <ReleaseLifecycle thread={thread} update={update} onError={onError} onFollowUp={onFollowUp} />}
-      <details className="release-details" open={released ? undefined : true}>
-        <summary>Release details</summary>
-        {released && <div className="release-approval-pills" aria-label="Release approvals">
-          {thread.members.filter((member: { id: string }) =>
-            completedApproval?.signoffs?.some((signoff: { actor: string }) => signoff.actor === member.id) ||
-            completedApproval?.approvedBy === member.id || signed(member.id)
-          ).map((member: { id: string; name: string }) => <span className="release-status-pill" key={member.id}><Check size={14} />{member.name}</span>)}
-        </div>}
+      <section className="release-artifacts" aria-label="Release artifacts">
+        <PanelContentHeader title="Artifacts" />
+
         <FileList view="cloud" files={evidence} onOpen={onOpenArtifact} />
-      </details>
+      </section>
     </section>
   );
 }
