@@ -1,3 +1,4 @@
+import { PageContent } from "./components/PageContent";
 import { artifactTimeline } from "./artifact-timeline.mjs";
 import { ArtifactMessageLinks } from "./components/ArtifactMessageLinks";
 import {
@@ -632,10 +633,12 @@ export function Detail({
             </p>
           )}
           {view === "journey" && (
+            <PageContent spacing="responsive">
             <Journey
               thread={thread}
               onOpenArtifact={(id) => onOpenRecord("artifact", id)}
             />
+            </PageContent>
           )}
           {view === "artifacts" && (
             <ThreadArtifacts
@@ -659,15 +662,19 @@ export function Detail({
             />
           )}
           {view === "context" && (
+            <PageContent spacing="responsive">
             <ContextPanel thread={thread} update={update} onError={setError} />
+            </PageContent>
           )}
           {view === "brief" && (
+            <PageContent spacing="responsive">
             <BuildSetup
               thread={thread}
               update={update}
               onError={setError}
               done={() => setView("conversation")}
             />
+            </PageContent>
           )}
           {thread.revision > 0 && (
             <section
@@ -679,6 +686,7 @@ export function Detail({
             </section>
           )}
           {view === "release" && (
+            <PageContent spacing="responsive">
             <ReleaseReview
               onFollowUp={(text) =>
                 onCreateChild(
@@ -691,8 +699,10 @@ export function Detail({
               onError={setError}
               openPrototype={openPrototype}
             />
+            </PageContent>
           )}
           {view === "people" && (
+            <PageContent spacing="responsive">
             <PeoplePanel
               members={thread.members}
               secondApprover={jobsFor(thread).secondApprover}
@@ -719,8 +729,10 @@ export function Detail({
                 setMentionDismissed(true);
               }}
             />
+            </PageContent>
           )}
           {view === "handoff" && (
+            <PageContent spacing="responsive">
             <section className="handoff-card">
               <p>
                 Copy the thread into your assistant, then bring its response
@@ -746,6 +758,7 @@ export function Detail({
               <Button onClick={copy}>Copy for {destination}</Button>
               <p role="status">{copied}</p>
             </section>
+            </PageContent>
           )}
         </Panel>
       </ReorderablePanels>
