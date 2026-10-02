@@ -5,12 +5,14 @@ import "./file-list.css";
 export function FileList({
   files,
   onOpen,
+  view = "list",
 }: {
+  view?: "list" | "grid";
   files: { id: string; title: string }[];
   onOpen: (id: string) => void;
 }) {
   return (
-    <ul className="file-list" aria-label="Artifacts">
+    <ul className={`file-list file-list-${view}`} aria-label="Artifacts">
       {files.map((file) => (
         <li key={file.id}>
           <ListRow
