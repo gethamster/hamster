@@ -587,8 +587,7 @@ export function ReleaseReview({
             completedApproval?.approvedBy === member.id || signed(member.id)
           ).map((member: { id: string; name: string }) => <span className="release-status-pill" key={member.id}><Check size={14} />{member.name}</span>)}
         </div>}
-        {snapshot?.feedback && <p className="release-brief">{snapshot.feedback}</p>}
-        <FileList files={evidence} onOpen={onOpenArtifact} />
+        <FileList view="cloud" files={evidence} onOpen={onOpenArtifact} />
       </details>
     </section>
   );
