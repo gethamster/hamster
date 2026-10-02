@@ -1,1 +1,3 @@
 .divided-list > * + * { border-top: 1px solid var(--stroke-default); }
+
+.divided-list > .list-row { border-radius: 0; }
