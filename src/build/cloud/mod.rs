@@ -69,11 +69,11 @@ impl Profile {
             "bridge" => Self {
                 name: "bridge",
                 source: "https://github.com/gethamster/system",
-                revision: Some("436e0bd38a84bfc2c6dc45c2480e58bab64a94eb"),
+                revision: Some("3007c93ddd446e1f2456919349baddf0a32e9bed"),
                 dockerfile: "bridge/Dockerfile",
                 images: vec![(
                     "horde-bridge",
-                    "horde-bridge:git-436e0bd38a84bfc2c6dc45c2480e58bab64a94eb".into(),
+                    "horde-bridge:git-3007c93ddd446e1f2456919349baddf0a32e9bed".into(),
                 )],
             },
             _ => anyhow::bail!("unsupported cloud publication profile"),
