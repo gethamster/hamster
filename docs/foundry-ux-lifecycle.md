@@ -48,3 +48,11 @@ Route a Calculator question to Sam, answer it, inspect a failed preview and its 
 Artifact review journals retain requests, decisions, changed decisions, cancellation, and withdrawal. Selected artifact/prototype versions persist per browser tab across refresh. Historical preview versions retain their checks and evidence; the current bundled app is never substituted for an unavailable historical sandbox.
 
 The local UI fixes its identity to the owner. Teammate answers and approvals enter through fixtures or future service events, not a “review as” control. Production integration must provide authenticated actor identity and recipient-specific queries rather than trusting browser-provided actor IDs.
+
+## Primary artifacts and the thread home
+
+The Brief is the thread's home document. Brief, Spec, and Plan are semantic artifact roles, mapped locally to the existing `brief`, `criteria`, and `plan` kinds. Renaming a document does not change its role. Spec and Plan appear only when records exist; supporting artifacts remain in the artifact browser. These shortcuts open the same contextual document routes, editor, version picker, and review controls as other artifacts.
+
+New threads start with a persistent Brief containing the initial idea. Existing threads without one gain it on restoration. Building preserves that identity and uses the current Brief draft/body; discovery discussion appends to its draft without overwriting rich content. The existing discovery flow limits the agreed brief to 4,000 characters and reports an error before building if an edited document exceeds that limit. Earlier document versions and reviews remain intact. Fresh root navigation opens the Brief, while saved tab navigation and explicit artifact, prototype, and release routes retain their context.
+
+When fork/merge services are connected, carry source thread, artifact, and exact version identities forward. Reconcile changed primary documents as new versions rather than replacing earlier decisions. No new fork/merge service or UI is implemented here. Release integration must retain exact primary artifact versions alongside its existing commit/digest references.

@@ -1,3 +1,5 @@
+import { primaryArtifacts } from "./primary-artifacts.mjs";
+import { PrimaryArtifactNavigation } from "./components/PrimaryArtifactNavigation";
 import { useActionFeedback } from "./components/ActionFeedback";
 import { LifecycleQuestions } from "./LifecyclePanel";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -111,6 +113,8 @@ export function Detail({
   const currentApproval = thread.records.approvals.find(
     (p: { revision: number }) => p.revision === thread.revision,
   );
+  const primary = primaryArtifacts(thread);
+  const homeArtifactId = primary.find(item => item.kind === "brief")?.id;
   const defaultView: View =
     conversation.object?.kind === "artifact"
       ? "artifacts"
@@ -118,7 +122,7 @@ export function Detail({
         ? "prototype"
         : conversation.object?.kind === "release"
           ? "release"
-          : "conversation";
+          : conversation.parentId === null && homeArtifactId ? "artifacts" : "conversation";
   const { view, setView, draft, setDraft, scrollRef, recordId, setRecordId } =
     useThreadViewState<View>(conversation.id, defaultView);
   useEffect(() => {
@@ -620,6 +624,11 @@ export function Detail({
               </Button>
             </div>
           </div>
+          <PrimaryArtifactNavigation
+            items={primary}
+            value={view === "artifacts" && !artifactBrowsing ? (recordId || conversation.object?.recordId || homeArtifactId || "") : ""}
+            onChange={(id) => { setArtifactBrowsing(false); onOpenRecord("artifact", id); }}
+          />
           {view === "journey" && (
             <PageContent spacing="responsive" align="start">
             <Journey
@@ -635,8 +644,8 @@ export function Detail({
               thread={thread}
               browsing={artifactBrowsing}
               selectedRecordId={
-                !artifactBrowsing && conversation.object?.kind === "artifact"
-                  ? recordId || conversation.object.recordId
+                !artifactBrowsing
+                  ? recordId || (conversation.object?.kind === "artifact" ? conversation.object.recordId : homeArtifactId)
                   : undefined
               }
               onOpenRecord={(id, updated) => {

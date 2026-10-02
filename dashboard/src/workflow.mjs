@@ -1,3 +1,5 @@
+import { withPrimaryBrief, primaryArtifacts, currentBrief } from "./primary-artifacts.mjs";
+import { saveArtifactDraft } from "./artifact-edits.mjs";
 import { validateLifecycle, updateLifecycle } from "./lifecycle.mjs";
 import { jobsFor, collectSignoff, clearSignoffs, validJobs } from "./jobs.mjs";
 import {
@@ -19,7 +21,7 @@ const clean = (value) =>
 export function createThread(idea, id) {
   if (!clean(idea) || !clean(id))
     throw new Error("Add an idea to start a thread.");
-  return describe({
+  return describe(withPrimaryBrief({
     id,
     title: idea.trim().slice(0, 85),
     brief: idea.trim(),
@@ -37,7 +39,7 @@ export function createThread(idea, id) {
         text: "Who is this for, and what would make the first version useful?",
       },
     ],
-  });
+  }));
 }
 function describe(t) {
   return {
@@ -55,15 +57,28 @@ function describe(t) {
   };
 }
 export function transition(thread, action, actor, value = "") {
-  let prepared = thread;
+  let prepared = withPrimaryBrief(thread);
+  if (thread.phase === "discovery" && ["message", "build"].includes(action)) {
+    const brief = currentBrief(prepared);
+    if (!clean(brief.body)) throw new Error("Add a brief of up to 4,000 characters before continuing.");
+    prepared = { ...prepared, brief: brief.body };
+  }
   if (action === "release" && jobsFor(thread).secondApprover) {
     prepared = collectSignoff(thread, actor);
     if (prepared.jobs.signoffs.length < 2) return prepared;
   }
   let next = applyTransition(prepared, action, actor, value);
+  if (action === "message" && thread.phase === "discovery") {
+    const brief = currentBrief(prepared);
+    const content = brief.document?.content || brief.body.split("\n").map(text => ({type: "paragraph", ...(text ? {content: [{type: "text", text}]} : {})}));
+    next = saveArtifactDraft(next, primaryArtifacts(prepared)[0].id, {
+      title: brief.title, body: next.brief,
+      document: {type: "doc", content: [...content, {type: "paragraph", content: [{type: "text", text: value.trim()}]}]},
+    });
+  }
   if (thread.lifecycle && next.revision > thread.revision) next = updateLifecycle(next, {type: "version/create", description: value || next.brief});
   return recordTransition(
-    thread,
+    prepared,
     action === "message" && ["discovery", "prototype", "review"].includes(thread.phase) ? clearSignoffs(next) : next,
     action,
     actor,
@@ -233,7 +248,7 @@ export function decode(raw) {
         : t,
     );
     if (!restored.every((t) => validRecords(t) && validJobs(t) && (t.lifecycle === undefined || validateLifecycle(t.lifecycle)))) return null;
-    return restored.map(describe);
+    return restored.map(withPrimaryBrief).map(describe);
   } catch {
     return null;
   }
