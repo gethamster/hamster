@@ -269,7 +269,7 @@
   display: flex;
   flex-direction: column;
   flex: 1;
-  min-height: 0;
+  min-height: calc(var(--page-top-inset, 0px) + var(--page-side-inset, 0px) + 160px);
   overflow: hidden;
 }
 .artifact-document-scroll {
