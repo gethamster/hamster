@@ -1,8 +1,7 @@
 import { PageContent } from "./components/PageContent";
-import { PanelActions } from "./components/PanelActions";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { ReleaseLifecycle } from "./ReleaseLifecycle";
-import { FileList } from "./components/FileList";
+import { FileBrowser } from "./components/FileBrowser";
 import { currentUserId } from "./approval-identity.mjs";
 import {
   ArtifactEditor,
@@ -20,7 +19,7 @@ import { createPortal } from "react-dom";
 import { ArtifactReviewPill, type ArtifactReview } from "./components/ArtifactReviewPill";
 import { ArtifactApprovalAction } from "./components/ArtifactApprovalAction";
 import { Button } from "@/components/ui/button";
-import { FileText, Link2, ArrowUpRight, Grid2X2, List } from "lucide-react";
+import { FileText, Link2, ArrowUpRight } from "lucide-react";
 import "./WorkPanels.css";
 import { Input } from "@/components/ui/input";
 import {
@@ -380,7 +379,6 @@ export function ThreadArtifacts({
   selectedRecordId?: string;
   onOpenRecord?: (id: string, updated?: Thread) => void;
 }) {
-  const [fileView, setFileView] = useState<"list" | "grid">("grid");
   const formRef = useRef<HTMLFormElement>(null);
   const [title, setTitle] = useState("");
   const [content, setContent] = useState<ArtifactEditorValue>({
@@ -468,13 +466,7 @@ export function ThreadArtifacts({
           onOpenRecord={onOpenRecord}
         />
       ) : (
-        <PageContent spacing="responsive"><PanelContentHeader title="Artifacts" actions={
-          <PanelActions ariaLabel="Artifact view" items={[
-            { label: "Grid view", icon: Grid2X2, active: fileView === "grid", onClick: () => setFileView("grid") },
-            { label: "List view", icon: List, active: fileView === "list", onClick: () => setFileView("list") },
-          ]} />
-        } />
-        <FileList view={fileView}
+        <FileBrowser key={thread.id}
           files={documents.map((document) => ({
             ...document,
             title:
@@ -484,7 +476,7 @@ export function ThreadArtifacts({
             setSelectedId(id);
             onOpenRecord?.(id);
           }}
-        /></PageContent>
+        />
       )}
     </section>
   );
