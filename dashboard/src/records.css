@@ -170,7 +170,7 @@
   list-style: none;
   padding: 16px 0 0;
 }
-.journey-events { --history-date-width: 10.5rem; }
+.journey-events { --history-date-width: 9.5rem; }
 .journey-events li {
   display: grid;
   grid-template-columns: var(--history-date-width) 20px minmax(0, 1fr);
@@ -189,7 +189,7 @@
   background: var(--surface-hover);
 }
 .journey-marker { display: flex; align-items: center; justify-content: center; height: 28px; color: var(--text-muted); }
-.journey-date { font-size: 12px; line-height: 28px; color: var(--text-muted); text-align: right; font-variant-numeric: tabular-nums; }
+.journey-date { font-size: 12px; line-height: 28px; color: var(--text-muted); text-align: left; font-variant-numeric: tabular-nums; }
 .journey-event-heading { min-height: 28px; }
 .journey { container-type: inline-size; }
 @container (max-width: 480px) {

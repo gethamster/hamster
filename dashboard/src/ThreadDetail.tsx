@@ -635,7 +635,7 @@ export function Detail({
             </p>
           )}
           {view === "journey" && (
-            <PageContent spacing="responsive">
+            <PageContent spacing="responsive" align="start">
             <Journey
               thread={thread}
               onOpenArtifact={(id) => onOpenRecord("artifact", id)}
