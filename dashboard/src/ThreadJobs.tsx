@@ -1,3 +1,6 @@
+import { PageTabs } from "./components/PageTabs";
+import { FileList } from "./components/FileList";
+import { formatHistoryDate } from "./history-timeline.mjs";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { ReleaseLifecycle } from "./ReleaseLifecycle";
@@ -19,7 +22,7 @@ import { createPortal } from "react-dom";
 import { ArtifactReviewPill, type ArtifactReview } from "./components/ArtifactReviewPill";
 import { ArtifactApprovalAction } from "./components/ArtifactApprovalAction";
 import { Button } from "@/components/ui/button";
-import { FileText, Link2, ArrowUpRight } from "lucide-react";
+import { FileText, Link2, ArrowUpRight, Check, Clock } from "lucide-react";
 import "./WorkPanels.css";
 import { Input } from "@/components/ui/input";
 import {
@@ -482,6 +485,7 @@ export function ThreadArtifacts({
   );
 }
 export function ReleaseReview({
+  onOpenArtifact,
   thread,
   update,
   onError,
@@ -489,6 +493,7 @@ export function ReleaseReview({
   onFollowUp,
 }: Props & {
   openPrototype: () => void;
+  onOpenArtifact: (id: string) => void;
   onFollowUp: (text: string) => void;
 }) {
   const actor = currentUserId;
@@ -506,12 +511,7 @@ export function ReleaseReview({
   const release = thread.records.releases.find(
     (item: { revision: number }) => item.revision === thread.revision,
   );
-  const releasedAt = release
-    ? new Date(release.at).toLocaleDateString(undefined, {
-        month: "short",
-        day: "numeric",
-      })
-    : "";
+  const releasedAt = release ? formatHistoryDate(release.at) : "";
   const reviewers = thread.members.filter(
     (member: { role: string }) => member.role === "reviewer",
   );
@@ -540,17 +540,6 @@ export function ReleaseReview({
     ),
     ...jobs.artifacts,
   ];
-  const approvedNames = thread.members
-    .filter(
-      (member: { id: string }) =>
-        completedApproval?.signoffs?.some(
-          (signoff: { actor: string }) => signoff.actor === member.id,
-        ) ||
-        completedApproval?.approvedBy === member.id ||
-        (released && signed(member.id)),
-    )
-    .map((member: { name: string }) => member.name)
-    .join(" and ");
   function apply(action: string) {
     try {
       update(transition(thread, action, actor));
@@ -563,152 +552,43 @@ export function ReleaseReview({
     <section
       className={`work-panel-ui wp-release${released ? " is-released" : ""}`}
     >
-      <div className="wp-release-heading">
-        <div>
-          <h3>
-            {released
-              ? `Released v${thread.revision}`
-              : `Version ${thread.revision}`}
-          </h3>
-          <span>
-            {released
-              ? [approvedNames && `Approved by ${approvedNames}`, releasedAt]
-                  .filter(Boolean)
-                  .join(" · ")
-              : pending
-                ? "Awaiting approval"
-                : "Ready to request review"}
-          </span>
+      <PanelContentHeader title={released ? `Released v${thread.revision}` : `Release v${thread.revision}`} actions={
+        <div className="release-header-actions">
+          <Button size="sm" variant="secondary" onClick={openPrototype}>Preview <ArrowUpRight size={14} /></Button>
+          {!released && <Button size="sm" disabled={pending && !allowed}
+            onClick={() => apply(pending ? "release" : "review")}>
+            {pending ? signed(actor) ? "Approved" : "Approve release" : "Request approval"}
+          </Button>}
         </div>
-        <div className="wp-inline">
-          <Button size="sm" variant="outline" onClick={openPrototype}>
-            Preview <ArrowUpRight size={14} />
-          </Button>
-        </div>
+      } />
+      <div className="release-version">
+        {!released && <span className="release-status-pill"><Clock size={14} />
+          {pending ? "Awaiting approval" : "Ready for review"}
+        </span>}
+        {release && <time dateTime={release.at}>{releasedAt}</time>}
       </div>
-      {!released && (
-        <section className="wp-release-section">
-          <h4>Approvals</h4>
-          {!released && (
-            <label className="wp-policy">
-              Second approver
-              <select
-                value={jobs.secondApprover}
-                disabled={jobs.signoffs.length > 0}
-                onChange={(e) => {
-                  try {
-                    update(setSecondApprover(thread, e.target.value));
-                    onError("");
-                  } catch (error) {
-                    onError((error as Error).message);
-                  }
-                }}
-              >
-                <option value="">Not required</option>
-                {thread.members
-                  .filter((member: { id: string }) => member.id !== "owner")
-                  .map((member: { id: string; name: string }) => (
-                    <option key={member.id} value={member.id}>
-                      {member.name}
-                    </option>
-                  ))}
-              </select>
-            </label>
-          )}
-          <div className="wp-approvers">
-            {approvers.map((member: { id: string; name: string }) => (
-              <div key={member.id}>
-                <span className="wp-avatar">{member.name.slice(0, 1)}</span>
-                <span>{member.name}</span>
-                <small>
-                  {signed(member.id) ||
-                  completedApproval?.approvedBy === member.id
-                    ? "Approved"
-                    : released
-                      ? "Not required"
-                      : pending
-                        ? "Awaiting approval"
-                        : "Not requested"}
-                </small>
-              </div>
-            ))}
-          </div>
-          {!jobs.secondApprover && reviewers.length > 1 && (
-            <p className="wp-disclosure">One reviewer approval required.</p>
-          )}
-          {thread.members.length === 1 && !released && (
-            <p className="wp-disclosure">
-              Add a teammate to require a second approval.
-            </p>
-          )}
-        </section>
-      )}
-      {!released && (
-        <div className="wp-release-action">
-          <Button
-            disabled={pending && !allowed}
-            onClick={() => apply(pending ? "release" : "review")}
-          >
-            {pending
-              ? signed(actor)
-                ? "Approval recorded"
-                : jobs.secondApprover
-                  ? "Approve this version"
-                  : "Approve & release"
-              : "Request release approval"}
-          </Button>
+      <p className="release-brief">{snapshot?.brief || thread.brief}</p>
+      {!released && <section className="release-reviewers">
+        <div className="release-approval-pills">
+          {approvers.map((member: { id: string; name: string }) => <span className="release-status-pill" key={member.id}>
+            {signed(member.id) || completedApproval?.approvedBy === member.id ? <Check size={14} /> : <Clock size={14} />}{member.name}
+          </span>)}
         </div>
-      )}
-      {released && (
-        <ReleaseLifecycle
-          thread={thread}
-          update={update}
-          onError={onError}
-          onFollowUp={onFollowUp}
-        />
-      )}
-      <details
-        className="wp-release-section release-evidence"
-        open={released ? undefined : true}
-      >
-        <summary>Release evidence</summary>
-        <div className="release-evidence-context">
-          <p>{snapshot?.brief || thread.brief}</p>
-          {snapshot?.feedback && (
-            <p>
-              <strong>Requested change</strong>
-              <br />
-              {snapshot.feedback}
-            </p>
-          )}
-        </div>
-        {evidence.length ? (
-          <details className="release-supporting-files">
-            <summary>Supporting files</summary>
-            <div className="wp-evidence">
-              {evidence.map((document) => (
-                <details key={document.id}>
-                  <summary>
-                    <FileText size={15} />
-                    <span>{document.title}</span>
-                    <small>
-                      {document.status === "approved"
-                        ? "Approved"
-                        : document.status === "pending"
-                          ? "Pending"
-                          : document.revision
-                            ? `${document.producer} · v${document.revision}`
-                            : `${document.producer} · Scope`}
-                    </small>
-                  </summary>
-                  <p>{document.body}</p>
-                </details>
-              ))}
-            </div>
-          </details>
-        ) : (
-          <p className="wp-empty">No artifacts available for this version.</p>
-        )}
+        {!jobs.signoffs.length && <PageTabs ariaLabel="Second approver" value={jobs.secondApprover}
+          items={[{ value: "", label: "No second approver" }, ...thread.members.filter((member: { id: string }) => member.id !== "owner").map((member: { id: string; name: string }) => ({ value: member.id, label: member.name }))]}
+          onChange={id => { try { update(setSecondApprover(thread, id)); onError(""); } catch (error) { onError((error as Error).message); } }} />}
+      </section>}
+      {released && <ReleaseLifecycle thread={thread} update={update} onError={onError} onFollowUp={onFollowUp} />}
+      <details className="release-details" open={released ? undefined : true}>
+        <summary>Release details</summary>
+        {released && <div className="release-approval-pills" aria-label="Release approvals">
+          {thread.members.filter((member: { id: string }) =>
+            completedApproval?.signoffs?.some((signoff: { actor: string }) => signoff.actor === member.id) ||
+            completedApproval?.approvedBy === member.id || signed(member.id)
+          ).map((member: { id: string; name: string }) => <span className="release-status-pill" key={member.id}><Check size={14} />{member.name}</span>)}
+        </div>}
+        {snapshot?.feedback && <p className="release-brief">{snapshot.feedback}</p>}
+        <FileList files={evidence} onOpen={onOpenArtifact} />
       </details>
     </section>
   );
