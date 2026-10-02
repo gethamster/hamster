@@ -2,7 +2,7 @@ const previews = {
   calculator: {
     name: "Calculator",
     summary:
-      "Four-function calculator with decimal input, a clear action, and keyboard support.",
+      "A working calculator for everyday arithmetic, usable with a keypad or keyboard. Invalid calculations show an error you can recover from.",
     files: ["Calculator.tsx", "calculator-state.mjs", "calculator.css"],
   },
   ideas: {
@@ -24,9 +24,10 @@ const previews = {
 };
 const changes = {
   calculator: [
-    { id: "arithmetic", title: "Calculate with the four basic operations", summary: "Enter whole numbers or decimals, then add, subtract, multiply, or divide. Clear resets the calculation so you can start again.", files: ["calculator-state.mjs", "Calculator.tsx"] },
-    { id: "keyboard", title: "Use the keyboard or the keypad", summary: "Number and operator keys work alongside the on-screen buttons. Enter calculates the result and Escape clears it, with labeled controls and an announced result.", files: ["Calculator.tsx"] },
-    { id: "layout", title: "Keep the result and controls easy to scan", summary: "A separate result display sits above a four-column keypad. The calculator adapts to the preview width while keeping the operator buttons distinct.", files: ["calculator.css"] },
+    { id: "arithmetic", title: "Basic calculations", summary: "Add, subtract, multiply, and divide whole numbers or decimals. Continue a calculation by choosing another operator; Clear starts over.", files: ["calculator-state.mjs", "Calculator.tsx"] },
+    { id: "recovery", title: "Input errors and recovery", summary: "Division by zero shows Error. Typing a number starts a new calculation. A second decimal point is ignored, and number entry stops at 12 digits.", files: ["calculator-state.mjs"] },
+    { id: "keyboard", title: "Keyboard controls", summary: "With the calculator focused, type numbers and operators directly. Enter calculates; Escape clears. Results are announced to screen readers.", files: ["Calculator.tsx"] },
+    { id: "layout", title: "Calculator layout", summary: "The result stays above the keypad, with operators in a separate column and Clear beside the title. The layout fits the available preview width.", files: ["calculator.css", "Calculator.tsx"] },
   ],
   ideas: [
     { id: "capture", title: "Capture an idea in one step", summary: "Type an idea and add it directly to the inbox. Blank entries are disabled and the input clears after adding an idea.", files: ["Preview.tsx"] },

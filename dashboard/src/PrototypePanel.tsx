@@ -76,13 +76,13 @@ export function PrototypePanel({
         className="prototype-changes"
         aria-label="Prototype changes"
       >
-        <p className="prototype-source-note">Summary of the running sample. Source is available below each change.</p>
+        <p className="prototype-summary prototype-summary-lead">{info.summary}</p>
         {repository && <p className="prototype-summary"><a href={repository} target="_blank" rel="noreferrer">Source repository</a></p>}
         {info.request && (
           <div className="prototype-request">
-            <span>Recorded request for v{thread.revision}</span>
+            <span>Requested for v{thread.revision}</span>
             <p>{info.request}</p>
-            <small>This request has not changed the sample source.</small>
+            <small>Not yet implemented.</small>
           </div>
         )}
         <div className="prototype-change-list">
@@ -98,9 +98,6 @@ export function PrototypePanel({
             </article>
           ))}
         </div>
-        <p className="prototype-source-note">
-          Actual source for this local sample. Not a branch diff.
-        </p>
       </section>
       <span className="sr-only" role="status">
         {notice}
@@ -117,7 +114,6 @@ function SourceFile({ filename, source }: { filename: string; source: string }) 
         <ChevronRight size={13} className="prototype-file-chevron" aria-hidden="true" />
         <FileCode2 size={14} aria-hidden="true" />
         <span>{filename}</span>
-        <small>{lines.length} lines</small>
       </summary>
       <div className="prototype-code" role="region" aria-label={`${filename} source code`} tabIndex={0}>
         <pre><code>{lines.map((line, index) => (
