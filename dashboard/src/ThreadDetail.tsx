@@ -553,20 +553,11 @@ export function Detail({
           hidden={view === "conversation"}
         >
           <div className="docked-page-heading">
-            <PanelActions
-              items={[
-                {
-                  label: "History",
-                  icon: History,
-                  active: view === "journey",
-                  onClick: () => navigate("journey"),
-                },
-                {
-                  label: "People",
-                  icon: Users,
-                  active: view === "people",
-                  onClick: () => navigate("people"),
-                },
+            <PrimaryArtifactNavigation
+              items={primary}
+              value={view === "artifacts" && !artifactBrowsing ? (recordId || conversation.object?.recordId || homeArtifactId || "") : ""}
+              onChange={(id) => { setArtifactBrowsing(false); onOpenRecord("artifact", id); }}
+              panels={[
                 {
                   label: "Links",
                   icon: Link,
@@ -576,7 +567,7 @@ export function Detail({
                 {
                   label: "Artifacts",
                   icon: Files,
-                  active: view === "artifacts",
+                  active: view === "artifacts" && (artifactBrowsing || !primary.some(item => item.id === (recordId || conversation.object?.recordId || homeArtifactId))),
                   onClick: () => navigate("artifacts"),
                 },
                 {
@@ -596,7 +587,11 @@ export function Detail({
             />
             <div className="artifact-toolbar-slot" ref={setArtifactToolbar} />
             <div className="panel-toolbar-actions">
-              {view === "artifacts" && (
+              <PanelActions ariaLabel="Thread context" items={[
+                { label: "History", icon: History, active: view === "journey", onClick: () => navigate("journey") },
+                { label: "People", icon: Users, active: view === "people", onClick: () => navigate("people") },
+              ]} />
+              {view === "artifacts" && artifactBrowsing && (
                 <PanelAddAction
                   compact
                   label="Create artifact"
@@ -624,11 +619,6 @@ export function Detail({
               </Button>
             </div>
           </div>
-          <PrimaryArtifactNavigation
-            items={primary}
-            value={view === "artifacts" && !artifactBrowsing ? (recordId || conversation.object?.recordId || homeArtifactId || "") : ""}
-            onChange={(id) => { setArtifactBrowsing(false); onOpenRecord("artifact", id); }}
-          />
           {view === "journey" && (
             <PageContent spacing="responsive" align="start">
             <Journey

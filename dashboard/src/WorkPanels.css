@@ -242,30 +242,38 @@
   padding: 0 2px;
 }
 
-/* Document actions stay in the pane toolbar, independent of document scrolling. */
-.docked-page-heading:has(.artifact-toolbar-slot:not(:empty)) {
-  flex-wrap: wrap;
+/* Navigation stays anchored while document decisions use their own row. */
+.workspace-panes .docked-page-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+}
+.docked-page-heading > [role="group"] {
+  min-width: 0;
+  overflow-x: auto;
+}
+.docked-page-heading > [role="group"] > button { flex-shrink: 0; }
+.docked-page-heading > .panel-toolbar-actions {
+  grid-column: 3;
+  grid-row: 1;
 }
 .artifact-toolbar-slot {
-  margin-left: auto;
+  grid-column: 2;
+  grid-row: 1;
   min-width: 0;
+  display: flex;
+  justify-content: flex-end;
 }
-.artifact-toolbar-slot:empty {
-  display: none;
-}
+.artifact-toolbar-slot:empty { display: none; }
 .workspace-panes [data-panel-id="page"] > .pane-content {
   container: work-pane / inline-size;
 }
-@container work-pane (max-width: 460px) {
-  .docked-page-heading:has(.artifact-toolbar-slot:not(:empty)) .artifact-toolbar-slot {
-    order: 3;
-    flex-basis: 100%;
-    display: flex;
-    justify-content: flex-end;
+@container work-pane (max-width: 620px) {
+  .workspace-panes .docked-page-heading {
+    grid-template-columns: minmax(0, 1fr) auto;
   }
-  .docked-page-heading:has(.artifact-toolbar-slot:not(:empty)) .panel-toolbar-actions {
-    margin-left: auto;
-  }
+  .docked-page-heading > .panel-toolbar-actions { grid-column: 2; }
+  .artifact-toolbar-slot { grid-column: 1 / -1; grid-row: 2; }
 }
 .artifact-approval-toolbar,
 .artifact-approval-action {

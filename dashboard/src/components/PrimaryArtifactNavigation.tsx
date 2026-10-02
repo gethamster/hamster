@@ -1,15 +1,23 @@
-import { PageContent } from "./PageContent";
-import { PageTabs } from "./PageTabs";
+import type { ComponentProps } from "react";
+import { FileText, ListChecks, Route } from "lucide-react";
+import { PanelActions } from "./PanelActions";
 
-/** The thread's primary documents retain their normal contextual routes. */
-export function PrimaryArtifactNavigation({ items, value, onChange }: {
-  items: { id: string; label: string }[];
+const icons = { brief: FileText, criteria: ListChecks, plan: Route };
+
+/** Primary documents share the panel navigation and retain contextual routes. */
+export function PrimaryArtifactNavigation({ items, value, onChange, panels }: {
+  items: { id: string; kind: string; label: string }[];
   value: string;
   onChange: (id: string) => void;
+  panels: ComponentProps<typeof PanelActions>["items"];
 }) {
-  if (!items.length) return null;
-  return <PageContent><nav aria-label="Primary artifacts">
-    <PageTabs items={items.map(item => ({ value: item.id, label: item.label }))}
-      value={value} onChange={onChange} ariaLabel="Primary documents" />
-  </nav></PageContent>;
+  return <PanelActions items={[
+    ...items.map(item => ({
+      label: item.label,
+      icon: icons[item.kind as keyof typeof icons] || FileText,
+      active: item.id === value,
+      onClick: () => onChange(item.id),
+    })),
+    ...panels,
+  ]} />;
 }
