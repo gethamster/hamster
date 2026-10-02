@@ -137,7 +137,7 @@ test("threads start alone and people can join without changing the thread identi
 });
 test("legacy saved threads migrate their participants without losing history", () => {
   const t = createThread("Legacy", "legacy");
-  const { members, ...rest } = t;
+  const { members: _members, ...rest } = t;
   const loaded = decode(
     JSON.stringify({ version: 1, threads: [{ ...rest, scope: "Team" }] }),
   );

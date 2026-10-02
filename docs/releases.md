@@ -124,9 +124,11 @@ Do not run a broad infrastructure apply merely to adopt this one permission.
 
 `system build cloud request.json` uses the native publisher for two
 fixed, accepted source profiles. `signals` builds Signals 0.1.4 from
-`a6a852e57fb7ee9ded27e91ffa56432011a839d1`; `bridge` builds the System bridge
-from `436e0bd38a84bfc2c6dc45c2480e58bab64a94eb`, embedding the existing pinned
-Horde digest. New commits or base images require a reviewed profile change.
+`a6a852e57fb7ee9ded27e91ffa56432011a839d1`, and `signals-0.1.5` builds 0.1.5
+from `746992c822b6f252ae51866de89ad66f0e6eb709`. `bridge` builds the System bridge
+from `3007c93ddd446e1f2456919349baddf0a32e9bed`, embedding the accepted Horde
+image pinned in `src/build/cloud/render.rs`. New commits or base images require
+a reviewed profile change.
 
 The wrapper uses the existing publisher namespace, dedicated ServiceAccount,
 x64 pool, 200 GiB cache PVC, pruning and admission controls, and the same atomic

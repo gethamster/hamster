@@ -33,7 +33,7 @@ test("feedback preserves old snapshot and supersedes only pending approval", () 
   assert.throws(() => transition(next, "release", "owner"));
 });
 test("legacy migration preserves conversation and identifies reconstructed history", () => {
-  const { records, ...legacy } = run(
+  const { records: _records, ...legacy } = run(
     createThread("Existing work", "old"),
     "build",
     "complete",
@@ -95,7 +95,7 @@ test("storage rejects stale pending approvals and nonexistent current prototypes
 });
 
 test("legacy release does not fabricate approval identity, release time, or events", () => {
-  const { records, ...old } = run(
+  const { records: _records, ...old } = run(
     createThread("Legacy released work", "legacy-release"),
     "build",
     "complete",
@@ -150,7 +150,7 @@ test("contradictory snapshots, release lineage, and approver identities are reje
 });
 
 test("a legacy pending review needs a new explicit request before release", () => {
-  const { records, ...old } = run(
+  const { records: _records, ...old } = run(
     createThread("Legacy review", "legacy-review"),
     "build",
     "complete",

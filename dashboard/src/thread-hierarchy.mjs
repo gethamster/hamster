@@ -21,7 +21,7 @@ export function validThreadHierarchy(threads) {
   });
 }
 export function normalizeThreadHierarchy(thread) {
-  const { parentThreadId: legacy, ...rest } = thread;
+  const { parentThreadId: _legacy, ...rest } = thread;
   return { ...rest, threadKind: threadKind(thread), parentThreadIds: [...parentThreadIds(thread)] };
 }
 export function updateThreadHierarchy(threads, id, changes) {

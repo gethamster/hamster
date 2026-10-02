@@ -9,6 +9,7 @@ pub mod git_setup;
 pub mod promotion;
 pub mod registry_admission;
 
+pub mod web;
 pub mod worker_publish;
 use anyhow::{Context, Result, bail};
 use reqwest::{StatusCode, blocking::Client as Http, redirect::Policy};
