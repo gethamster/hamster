@@ -4,11 +4,11 @@ A monochrome, interactive thread workspace for shaping an idea, reviewing a prot
 
 ## Run
 
-Requires Node.js 22.12+ and npm. From the repository root:
+Development requires Bun 1.3.14 (pinned in `package.json`). From the repository root:
 
 ```sh
-npm --prefix dashboard ci
-npm --prefix dashboard run dev
+bun install --cwd dashboard --frozen-lockfile
+bun run --cwd dashboard dev
 ```
 
 Open http://127.0.0.1:8765. Choose **New thread** and describe the work. Each thread has Discussion, Artifacts, Prototype, and Release views. Add people at any point and use **@** in discussion to mention them. **Links** stores references to designs, branches, prototypes, and documents; these are context links, not authenticated integrations.
@@ -18,12 +18,66 @@ Create an artifact with a title, content, and named approver. It appears in the 
 The **Copy prompt** icon provides a manual context handoff, including that conversation’s messages. There is no synchronized assistant connector or private chat import. Participants and platform actions are local simulations.
 
 ```sh
-npm --prefix dashboard test
-npm --prefix dashboard run build
-npm --prefix dashboard run preview
+bun run --cwd dashboard lint
+bun run --cwd dashboard test
+bun run --cwd dashboard build
 ```
 
-The preview command serves the production build at the same address; stop the development server first. `scripts/check.sh` includes the dashboard tests and build. Tests cover search, immutable lifecycle transitions, exact-revision review, role restrictions, and malformed persistence.
+`scripts/check.sh` runs Oxlint, dashboard tests, and the production build, which
+includes strict TypeScript checking. `bun run --cwd dashboard typecheck` checks
+types independently. Tests cover search, immutable lifecycle transitions,
+exact-revision review, role restrictions, and malformed persistence. The Vite
+development server runs on Bun; `preview` is available only for local build inspection.
+
+## Serve the production build
+
+The `system-web` Rust service serves `dist` directly. Stop the development server
+first if it uses the same port:
+
+```sh
+bun run --cwd dashboard build
+cargo build --locked --release --bin system-web
+./target/release/system-web --assets dashboard/dist --bind 127.0.0.1:8765
+```
+
+Only the Rust binary and the built `dist` directory are needed at runtime. The
+service serves HTML, JavaScript, CSS, and fonts, supports gzip and HEAD requests,
+and caches fingerprinted assets. HTML is revalidated. Missing assets and API
+paths return 404; the dashboard uses URL fragments for navigation. Source files
+are not served. An absent or invalid build prevents startup.
+
+This changes hosting only. The dashboard still uses browser-local simulated
+data; the service does not implement or proxy Discovery, Delivery, or Releases
+APIs. Its router can be composed with authenticated Rust API routes later.
+
+### Container and private deployment
+
+Build and verify the production image from the repository root:
+
+```sh
+docker build -f containers/web/Dockerfile -t system-web:validation .
+python3 scripts/check-web-image.py system-web:validation
+```
+
+The build stages use digest-pinned Bun and Rust images. The final image contains
+the Rust binary and frontend files on Debian slim, runs as UID 10001, and has no
+Node, npm, Bun, or build toolchain. The smoke check starts that image with a
+read-only filesystem and checks HTTP behavior and the absence of those tools.
+
+`compose/web.yaml` deploys an already published and verified image. Set
+`SYSTEM_WEB_REPOSITORY` to its registry/repository and `SYSTEM_WEB_DIGEST` to its
+64-character SHA-256 digest without the `sha256:` prefix, then run:
+
+```sh
+docker compose -f compose/web.yaml up -d --no-build
+```
+
+The service is reachable only at `http://127.0.0.1:8765` on the Docker host. The
+deployment uses a read-only filesystem and drops Linux capabilities. No public
+ingress or existing installation is changed. Public hosting requires the
+existing OIDC boundary and the gates in `docs/readiness.md`. System has no
+dashboard registry publication target configured; the local validation image
+is not a published release, and this recipe does not invent one.
 
 ## Scope and storage
 

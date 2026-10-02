@@ -32,7 +32,6 @@ import { type Section } from "./RecordsView";
 import { addDemoThreads } from "./demo.mjs";
 import { loadPins, savePins, togglePin } from "./pins.mjs";
 import { type PinTarget } from "./PinButton";
-import { jobsFor } from "./jobs.mjs";
 import "./records.css";
 import { SystemConversation } from "./SystemConversation";
 import { Detail } from "./ThreadDetail";

@@ -383,7 +383,7 @@ test("legacy graph prepends workflow history once and retains addressed messages
     destinationId: "work",
     text: "Question",
   });
-  graph = graph.map(({ workflowMessageCount, ...node }) => node);
+  graph = graph.map(({ workflowMessageCount: _workflowMessageCount, ...node }) => node);
   const owner = { ...item, messages: [{ author: "You", text: "Start" }] };
   const migrated = reconcileConversations(graph, [owner]);
   assert.deepEqual(
