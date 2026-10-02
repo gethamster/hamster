@@ -200,7 +200,7 @@
   padding: 0;
   justify-content: center;
 }
-.workspace-nav[data-collapsed="true"] .desktop-navigation { gap: 2px; }
+.workspace-nav[data-collapsed="true"] .desktop-navigation { gap: 16px; align-items: center; }
 .workspace-nav[data-collapsed="true"] .nav-expand,
 .workspace-nav .nav-content-compact .system-navigation > button,
 .workspace-nav .nav-content-compact .nav-threads {
