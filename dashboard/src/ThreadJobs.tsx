@@ -86,7 +86,6 @@ function PlatformIcon({ url }: { url: string }) {
 }
 export function ContextPanel({ thread, update, onError }: Props) {
   const [adding, setAdding] = useState(false);
-  const [label, setLabel] = useState("");
   const [url, setUrl] = useState("");
   const links = jobsFor(thread).context;
   return (
@@ -98,12 +97,13 @@ export function ContextPanel({ thread, update, onError }: Props) {
       />
       {adding && (
         <form
-          className="wp-form"
+          className="wp-link-form"
           onSubmit={(e) => {
             e.preventDefault();
             try {
-              update(addContext(thread, label, url));
-              setLabel("");
+              const address = new URL(url.trim());
+              const label = `${address.hostname.replace(/^www\./, "")}${address.pathname === "/" ? "" : address.pathname}`.slice(0, 120);
+              update(addContext(thread, label, url.trim()));
               setUrl("");
               setAdding(false);
               onError("");
@@ -112,29 +112,17 @@ export function ContextPanel({ thread, update, onError }: Props) {
             }
           }}
         >
-          <label>
-            Name
-            <Input
-              autoFocus
-              value={label}
-              onChange={(e) => setLabel(e.target.value)}
-              placeholder="Design file"
-              maxLength={120}
-              required
-            />
-          </label>
-          <label>
-            URL
-            <Input
-              type="url"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://…"
-              maxLength={2000}
-              required
-            />
-          </label>
-          <Button type="submit" size="sm">
+          <Input
+            type="url"
+            aria-label="Link URL"
+            autoFocus
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="Paste a link…"
+            maxLength={2000}
+            required
+          />
+          <Button type="submit" size="sm" disabled={!url.trim()}>
             Add link
           </Button>
         </form>

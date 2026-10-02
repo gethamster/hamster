@@ -379,3 +379,6 @@
 }
 .artifact-review-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .artifact-review-details button { border-radius: 999px; }
+.wp-link-form { display: flex; align-items: center; gap: 8px; margin: 12px 0 20px; }
+.wp-link-form input { flex: 1; min-width: 0; border-radius: 999px; }
+.wp-link-form button { border-radius: 999px; }
