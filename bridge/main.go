@@ -44,6 +44,7 @@ var allowedOperations = map[string]bool{
 	"events":             true,
 	"steer":              true,
 	"answer_question":    true,
+	"pending_questions":  true,
 	"add_steps":          true,
 	"list_workers":       true,
 	"run_reconcile":      true,
@@ -154,7 +155,7 @@ func operationBudget(configured time.Duration, operation string) time.Duration {
 		return configured
 	}
 	switch operation {
-	case "inspect", "summary", "events", "list_workers", "run_main_head", "run_events", "run_diagnostics", "run_changes":
+	case "inspect", "summary", "events", "list_workers", "pending_questions", "run_main_head", "run_events", "run_diagnostics", "run_changes":
 		return readOperationTimeout
 	default:
 		return defaultOperationTimeout

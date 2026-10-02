@@ -146,6 +146,50 @@ release publication capacity. Pressure holds new publication while deployment
 of an already published digest remains available. Local and Foundry retain
 their existing registry limits and account capacity.
 
+### Registered application publication
+
+Applications outside the legacy Hello, Calculator, Notes and System/Signals
+scopes require an operator-provisioned registration at the fixed path
+`/run/system/publication-projects.json` in the Linux Delivery container. Mount
+the file read-only, with root ownership and no write permission bits. Its parent
+directories must be root-owned directories without group or other write access.
+The publisher rejects symlinks, writable mounts, files larger than 64 KiB,
+unknown fields, duplicate project IDs or slugs within an installation, and
+invalid identities or image digests. Workers cannot select a different authority
+file through a request or environment variable.
+
+The versioned file declares only trusted publication tuples:
+
+```json
+{
+  "schema_version": 1,
+  "projects": [{
+    "scope": "local",
+    "project_id": "11111111-1111-4111-8111-111111111111",
+    "project_slug": "application",
+    "component": null,
+    "builder_image": "rust@sha256:<64 hex characters>",
+    "runtime_image": "debian@sha256:<64 hex characters>"
+  }]
+}
+```
+
+Replace the example values with the actual owning Delivery project's immutable
+UUID and qualified image pins. The scope, UUID, slug, optional component, builder
+and runtime must all match the operator's registration exactly. Registration
+does not create repositories, account grants, execution policies, or Releases
+grants; configure those through their owning boundaries separately.
+
+Every fresh registered-project build and push requires an active reservation
+read from the private admission service, even if the request omits automated
+mode or supplies an `admitted` boolean. The pre-admission recipe probe checks
+registration before inspecting source or Docker metadata and performs no build
+or push. Registered images carry project UUID, scope and slug labels, in addition
+to commit, tree, recipe and optional component provenance. A previously published
+digest can be reused only after these labels and its scoped registry digest match
+the authorized request, without another lease. Legacy publication identities keep
+their compatibility behavior.
+
 ## Operational observations
 
 Bootstrap creates a disabled `config/operational-observations.json` policy

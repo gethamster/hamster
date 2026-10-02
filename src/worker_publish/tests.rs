@@ -172,6 +172,85 @@ fn automated_mode_cannot_use_legacy_boolean_and_published_reuse_needs_no_lease()
     assert!(check_admission(&Live, &request, &recipe, false).is_err());
 }
 #[test]
+fn registered_project_requires_live_admission_independent_of_request_mode() {
+    struct Test;
+    impl Backend for Test {
+        fn live_admission_required(&self) -> bool {
+            false
+        }
+        fn reservation(&self, decision: &Value) -> Result<Value> {
+            // The real adapter rejects missing/foreign endpoint and credential paths.
+            ensure!(
+                decision.get("reservation_id").is_some(),
+                "missing reservation"
+            );
+            Ok(json!({}))
+        }
+    }
+    let registered = Request {
+        project_id: uuid::Uuid::new_v4().to_string(),
+        project_slug: "registered-project".into(),
+        registry_admission: Some(json!({"scope":"local","admitted":true,"checked_at":100})),
+        ..request()
+    };
+    for mode in [None, Some("probe".into()), Some("automated".into())] {
+        let changed = Request {
+            mode,
+            ..registered.clone()
+        };
+        assert!(check_admission(&Test, &changed, "recipe", false).is_err());
+        assert!(check_admission(&Test, &changed, "recipe", true).is_ok());
+    }
+}
+
+#[test]
+fn unregistered_project_and_model_selected_authority_fail_before_backend_io() {
+    struct NoIo;
+    impl Backend for NoIo {
+        fn execute(&self, _: &str, _: &[String], _: Option<&Path>, _: bool) -> Result<String> {
+            panic!("unregistered publication touched backend IO")
+        }
+    }
+    let mut unregistered = serde_json::to_value(Request {
+        project_id: uuid::Uuid::new_v4().to_string(),
+        project_slug: "unregistered-project".into(),
+        mode: Some("probe".into()),
+        ..request()
+    })
+    .unwrap();
+    assert!(run_with(unregistered.clone(), &NoIo).is_err());
+    unregistered["authority_file"] = json!("/workspace/model-policy.json");
+    assert!(run_with(unregistered, &NoIo).is_err());
+}
+
+#[test]
+fn registered_digest_reuse_requires_exact_project_provenance() {
+    let registered = Request {
+        project_id: uuid::Uuid::new_v4().to_string(),
+        project_slug: "registered-project".into(),
+        ..request()
+    };
+    let image = json!({"Architecture":"arm64","Os":"linux","Config":{"Labels":{
+        "org.opencontainers.image.revision":registered.built_commit,
+        "sh.horde.tree":registered.tree_sha,"sh.horde.recipe":"recipe",
+        "sh.horde.project":registered.project_id,"sh.horde.scope":registered.scope,
+        "sh.horde.project-slug":registered.project_slug}}});
+    verify(&registered, &image, "recipe").unwrap();
+    for field in [
+        "sh.horde.project",
+        "sh.horde.scope",
+        "sh.horde.project-slug",
+        "sh.horde.component",
+        "org.opencontainers.image.revision",
+        "sh.horde.tree",
+        "sh.horde.recipe",
+    ] {
+        let mut changed = image.clone();
+        changed["Config"]["Labels"][field] = json!("foreign");
+        assert!(verify(&registered, &changed, "recipe").is_err());
+    }
+}
+#[test]
 fn reservation_bounds_actual_image_before_push() {
     let receipt = json!({"identity":{"estimated_publish_bytes":100}});
     assert!(verify_reserved_size(&receipt, &json!({"Size":100})).is_ok());
