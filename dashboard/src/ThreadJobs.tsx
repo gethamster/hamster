@@ -489,10 +489,8 @@ export function ReleaseReview({
   thread,
   update,
   onError,
-  openPrototype,
   onFollowUp,
 }: Props & {
-  openPrototype: () => void;
   onOpenArtifact: (id: string) => void;
   onFollowUp: (text: string) => void;
 }) {
@@ -554,7 +552,6 @@ export function ReleaseReview({
     >
       <PanelContentHeader title={released ? `Released v${thread.revision}` : `Release v${thread.revision}`} actions={
         <div className="release-header-actions">
-          <Button size="sm" variant="secondary" onClick={openPrototype}>Preview <ArrowUpRight size={14} /></Button>
           {!released && <Button size="sm" disabled={pending && !allowed}
             onClick={() => apply(pending ? "release" : "review")}>
             {pending ? signed(actor) ? "Approved" : "Approve release" : "Request approval"}
