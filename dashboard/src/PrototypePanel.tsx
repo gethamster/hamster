@@ -49,14 +49,13 @@ export function PrototypePanel({
   const repository = jobsFor(thread).build.repository;
   return (
     <PageContent spacing="responsive" className="prototype-panel" aria-label="Prototype workspace">
-      <PanelContentHeader title="Prototype" actions={update && <Button size="sm" variant="secondary" disabled={version.id !== lifecycle.currentVersionId} onClick={() => setRevising(!revising)}>{revising ? "Cancel" : "Revise"}</Button>} />
+      <PanelContentHeader title="Prototype" titleAccessory={<VersionPicker value={version.id} onChange={setSelectedVersion} versions={lifecycle.versions.map((v: any) => ({value:v.id,label:`v${v.number}${v.id === lifecycle.currentVersionId ? " · Current" : ""}`}))} />} actions={update && <Button size="sm" variant="secondary" disabled={version.id !== lifecycle.currentVersionId} onClick={() => setRevising(!revising)}>{revising ? "Cancel" : "Revise"}</Button>} />
       {revising && version.id === lifecycle.currentVersionId && <ChatComposer value={revisionText} label="Describe the revision" submitLabel="Revise prototype" error={revisionError}
         textareaProps={{placeholder:"What should change?",onChange:event=>setRevisionText(event.target.value),maxLength:4000}}
         onSubmit={() => {if (!revisionText.trim() || !update) return; try {const next=updateLifecycle(thread,{type:"version/create",description:revisionText}); update(next); setSelectedVersion(next.lifecycle.currentVersionId);setRevisionText("");setRevisionError("");setRevising(false);} catch(e) {setRevisionError((e as Error).message);}}} />}
 
       <div className="prototype-toolbar">
         <div className="prototype-view-controls">
-          <VersionPicker value={version.id} onChange={setSelectedVersion} versions={lifecycle.versions.map((v: any) => ({value:v.id,label:`v${v.number}${v.id === lifecycle.currentVersionId ? " · Current" : ""}`}))} />
           <PageTabs
             ariaLabel="Prototype view"
             value={view}
@@ -67,7 +66,7 @@ export function PrototypePanel({
             ]}
           />
         </div>
-        <div className="prototype-toolbar-actions">
+        <div className="prototype-toolbar-actions panel-muted-actions">
           <Button nativeButton={false} variant="ghost" size="icon-sm" aria-label="Open preview in new tab" title="Open preview in new tab"
             render={<a href={`?preview=${encodeURIComponent(thread.id)}&version=${encodeURIComponent(version.id)}`} target="_blank" rel="noopener noreferrer" />}>
             <ExternalLink size={15} aria-hidden="true" />
