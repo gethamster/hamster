@@ -281,7 +281,7 @@ function ArtifactDocument({
     <article className="artifact-document">
       <div className="artifact-document-scroll">
         <Input
-          className="artifact-document-title"
+          className="artifact-document-title panel-title-typography"
           aria-label="Document title"
           readOnly={!!historical}
           value={historical ? historical.title : title}
