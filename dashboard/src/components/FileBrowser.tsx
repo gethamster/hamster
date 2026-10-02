@@ -1,3 +1,4 @@
+import { useListLayout } from "./useListLayout";
 import { ListToolbar } from "./ListToolbar";
 import { useState } from "react";
 import { FileList } from "./FileList";
@@ -11,7 +12,7 @@ export function FileBrowser({ files, onOpen }: {
   files: { id: string; title: string; producer?: string }[];
   onOpen: (id: string) => void;
 }) {
-  const [view, setView] = useState<"grid" | "list" | "cloud">("grid");
+  const [view, setView] = useListLayout();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("All");
   const groups = [...new Set(files.map(file => file.producer || "Custom"))];

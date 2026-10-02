@@ -476,7 +476,7 @@ export function ReleaseReview({
       <section className="release-artifacts" aria-label="Release artifacts">
         <PanelContentHeader title="Artifacts" />
 
-        <FileList view="cloud" files={evidence} onOpen={onOpenArtifact} />
+        <FileList files={evidence} onOpen={onOpenArtifact} />
       </section>
     </section>
   );
