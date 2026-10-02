@@ -1,9 +1,25 @@
 # Work brief: System early marketing website
 
-Status: planned work. Baseline reviewed October 2, 2026. Build the website in a
-new, dedicated repository with its own deployment lifecycle. This brief is
-coordinated with [agent integrations](agent-integrations.md); it does not claim
-that a website, signup service, or integration has been published.
+Status: local implementation complete; public launch deferred at the owner's
+request. Reviewed October 2, 2026. The dedicated `system-website` repository
+contains the site and its own intake service. This brief is coordinated with
+[agent integrations](agent-integrations.md); neither the site nor its signup
+service has been deployed publicly.
+
+## Local delivery
+
+Run `npm ci` and `npm start` in the separate `system-website` checkout, then open
+`http://127.0.0.1:4173`. The landing page includes the five sections below,
+early-access labels, and a privacy page. Its form saves inquiries to an ignored
+local SQLite database and explicitly says they have not been sent to the System
+team. The repository's intake CLI can list, export, and delete those records.
+
+Local verification passed 17 backend tests and 10 browser tests, including
+desktop and mobile accessibility checks. A manual browser submission was
+verified in storage and the disposable test record was deleted. Public signup
+delivery, domain/hosting selection, the receiving owner, and a public retention
+policy remain launch requirements. The remaining acceptance criteria describe
+that later public launch, not authorization to publish the local preview.
 
 ## Audience and outcome
 
