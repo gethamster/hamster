@@ -1,9 +1,8 @@
 import { useState } from "react";
-import { Grid2X2, List } from "lucide-react";
 import { FileList } from "./FileList";
 import { PageContent } from "./PageContent";
 import { PanelContentHeader } from "./PanelContentHeader";
-import { PanelActions } from "./PanelActions";
+import { ListDisplay } from "./ListDisplay";
 import { PageTabs } from "./PageTabs";
 import { SearchInput } from "./SearchInput";
 
@@ -19,14 +18,16 @@ export function FileBrowser({ files, onOpen }: {
     (filter === "All" || (file.producer || "Custom") === filter) &&
     file.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   return <PageContent spacing="responsive">
-    <PanelContentHeader title="Artifacts" actions={<PanelActions ariaLabel="Artifact view" items={[
-      { label: "Grid view", icon: Grid2X2, active: view === "grid", onClick: () => setView("grid") },
-      { label: "List view", icon: List, active: view === "list", onClick: () => setView("list") },
-    ]} />} />
+    <PanelContentHeader title="Artifacts" />
     <div className="file-browser-tools">
       <PageTabs ariaLabel="Filter artifacts" value={filter} onChange={setFilter}
         items={["All", ...groups].map(value => ({ value, label: value }))} />
-      <SearchInput label="Search artifacts" value={query} onChange={setQuery} />
+      <div className="file-browser-actions">
+        <SearchInput label="Search artifacts" value={query} onChange={setQuery} />
+        <ListDisplay label="Layout" ariaLabel="Artifact view" group={view}
+          onGroup={value => setView(value === "list" ? "list" : "grid")}
+          groups={[{ value: "grid", label: "Grid" }, { value: "list", label: "List" }]} />
+      </div>
     </div>
     <FileList view={view} files={visible} onOpen={onOpen} />
     {!visible.length && <p className="file-browser-empty">No artifacts found</p>}
