@@ -485,12 +485,14 @@ export function ThreadArtifacts({
   );
 }
 export function ReleaseReview({
+  toolbar,
   onOpenArtifact,
   thread,
   update,
   onError,
   onFollowUp,
 }: Props & {
+  toolbar: HTMLElement | null;
   onOpenArtifact: (id: string) => void;
   onFollowUp: (text: string) => void;
 }) {
@@ -550,7 +552,8 @@ export function ReleaseReview({
     <section
       className={`work-panel-ui wp-release${released ? " is-released" : ""}`}
     >
-      <PanelContentHeader title={released ? `Released v${thread.revision}` : `Release v${thread.revision}`} actions={
+      <PanelContentHeader title={released ? `Released v${thread.revision}` : `Release v${thread.revision}`} />
+      {toolbar && createPortal(
         <div className="release-header-actions">
         {released && <div className="release-approval-pills" aria-label="Release approvals">
           {thread.members.filter((member: { id: string }) =>
@@ -562,8 +565,8 @@ export function ReleaseReview({
             onClick={() => apply(pending ? "release" : "review")}>
             {pending ? signed(actor) ? "Approved" : "Approve release" : "Request approval"}
           </Button>}
-        </div>
-      } />
+        </div>, toolbar
+      )}
       {!released && <div className="release-version">
         {!released && <span className="release-status-pill"><Clock size={14} />
           {pending ? "Awaiting approval" : "Ready for review"}
