@@ -29,6 +29,12 @@ the hosted installation's separate status.
 
 ## Modules and the work cycle
 
+System's next product work makes each person's preferred agent an interface to
+organization-owned delivery. The coordinated work briefs cover
+[first-class agent integrations](docs/agent-integrations.md) and an
+[early marketing website](docs/marketing-website.md) in a separate repository.
+These are planned capabilities, not evidence that the integrations have shipped.
+
 | Module | Responsibility | Repository and runtime identifier |
 | --- | --- | --- |
 | Discover | Conversations, Threads, Briefs, Goals, and feedback throughout a Run | `adam` |

@@ -1,0 +1,178 @@
+# Work brief: bring your own agent to System
+
+Status: planned work. Baseline reviewed October 2, 2026. This brief and the
+[marketing website brief](marketing-website.md) define coordinated work; their
+publication does not complete the implementation milestones below.
+
+## Outcome and product direction
+
+A person connects their existing primary agent to their organization's System
+instance and completes the delivery workflow from that agent's interface.
+Teammates can use Claude, OpenAI agents, Grok, or another compatible client on
+the same work, and change providers without losing System history.
+
+System turns discussion, refinement, and team alignment into built artifacts
+and verified releases. The organization's instance owns the durable knowledge
+graph, workflows, Git source, build pipeline, artifacts, and release history.
+The product direction supports self-hosted and managed instances, frontier
+models and open-weight execution. These options require their own qualification;
+they are not inferred from MCP support or from a successful local deployment.
+
+## Existing foundation and gaps
+
+Adam's [MCP channel at the reviewed revision](https://github.com/gethamster/adam/blob/37670c915258fd3487b2b859e67a43a0d2316af9/docs/channels/mcp.md)
+exposes `agent_start`, `agent_get`, `agent_update`, and `agent_cancel` over
+authenticated Streamable HTTP. Accepted work survives a disconnected client.
+The protocol includes working, input-required, authorization-required,
+completed, failed, and cancelled states, plus polling guidance. Invocations
+belong to the authenticated principal that started them.
+
+Adam publishes OAuth protected-resource metadata and verifies tokens; that
+wrapper does not supply an authorization server, client registration, consent,
+or token issuance. `agent_start` is currently non-idempotent. These foundations
+do not by themselves provide shared project operations or native host UI.
+
+System's [dashboard](../dashboard/README.md) currently uses local simulated
+records and has no live assistant connector. Its
+[lifecycle specification](foundry-ux-lifecycle.md) already defines contextual
+threads, versioned documents, reviews, previews, and release evidence. The
+installed local browser milestone recorded in [readiness](readiness.md) is
+separate evidence; it does not qualify an external-agent integration.
+
+## Required experience
+
+### Connect once, keep the same organization identity
+
+- Put **Connect your agent** in onboarding and the primary System conversation;
+  provide connection management in settings. Offer Claude, OpenAI, Grok, and
+  another compatible MCP client, with availability tied to qualification.
+- Let the person select their instance, authenticate with its configured
+  identity provider, and authorize organization/project access. A connection
+  must resolve to the same member as their System browser session.
+- Show the connected client, instance, granted access, connection health, and
+  reconnect/revoke controls. Support multiple simultaneous connections without
+  duplicating members, projects, or work.
+- Use provider sign-in where officially supported. Connecting an agent does
+  not assume its provider supplies a general-purpose System identity service.
+  Keep internal execution credentials and model selection separate.
+- Support starting installation from either System or the host's plugin flow.
+  Verify an authenticated handshake before displaying a connected state.
+
+### Complete the work in the primary agent
+
+The installed plugin must teach the agent that it can delegate a desired
+outcome to System and receive a built artifact. Its instructions and discoverable
+tools must cover the full workflow:
+
+1. Discover authorized projects, shared threads, documents, and outstanding
+   decisions; choose existing context or start new work.
+2. Agree the brief, submit work, refine requirements, answer delivery questions,
+   and track progress without holding a conversation open.
+3. Collaborate in shared threads and read, edit, and review versioned documents
+   with named contributors and conflict handling.
+4. Receive the built artifact, inspect changes, and access the preview for the
+   exact revision being discussed.
+5. Request changes or approve the exact revision as an authorized member;
+   observe deployment and verification as distinct states.
+6. Read findings and start scoped follow-up work while retaining its connection
+   to the original thread and release.
+
+Provide readable progress, documents, artifact views, preview access, and
+approval controls inside supported host interfaces. Reuse shared MCP UI
+capabilities before adding host-specific adapters. If a client cannot embed a
+preview, return an authenticated preview link while keeping discussion and
+decisions in the agent. Do not require a System-browser handoff for ordinary
+collaboration or approval in a qualified client.
+
+Instructions must preserve invocation and work identities, respect polling
+guidance, handle human-input and authorization challenges, and distinguish a
+rejected tool call from failed work. Discover pending work again after restart;
+use host notifications only where verified. A closed host conversation must
+not cancel accepted work or imply that a later notification is guaranteed.
+
+## Interfaces, ownership, and invariants
+
+| Owner | Required work |
+| --- | --- |
+| Adam / Discovery | Own the external-agent gateway, authenticated member context, shared threads/documents, and MCP adapters for owning APIs. Reuse the existing durable invocation lifecycle. |
+| System | Own connection UX, frontend/API integration, instance configuration, integration qualification, and coordination of plugin distribution. |
+| Horde / Delivery and Sandboxes | Own durable Runs, build execution, revision-specific artifacts/previews, delivery questions, and progress evidence. |
+| Releases | Own acceptance verification and promotion of the approved immutable commit and image digest. |
+| Signals | Own findings and verification evidence exposed to the shared workflow. |
+| Instance identity provider | Own client registration, sign-in, consent, token issuance, and the grant lifecycle required by installed clients. |
+
+Expose project discovery, shared collaboration, artifact/preview retrieval,
+review, release-status, and finding operations through versioned owning APIs
+and equivalent MCP adapters. The frontend and plugins must use those same
+authoritative operations rather than separate copies of product state.
+Keep product-specific plugin adapters with their owning implementation; System
+records their compatible versions and installation requirements.
+
+Add backward-compatible, recoverable idempotent submission before enabling
+automatic retries. Repeated submissions with the same command identity must
+resolve to the original work, including after a lost response. Until that
+contract exists, preserve Adam's prohibition on blindly retrying `agent_start`.
+Carry stable command/event identities through HTTP, MCP, and frontend updates.
+
+Return structured thread, Run, artifact/version, commit, preview, and release
+references as they become available. Missing evidence remains pending or
+unavailable; never invent a completed artifact, ready preview, or verified
+release. Document writes must detect conflicts and preserve previous versions.
+
+Authorize every operation against current member and project grants. Do not
+weaken private invocation ownership to allow collaboration: shared objects
+have their own authorization. Record the member and client that performed each
+mutation. Revocation must prevent subsequent access through that grant.
+
+Bind reviews to immutable content and release candidates. Stale approvals
+cannot approve newer content, and connecting an agent does not authorize it to
+approve everything autonomously. Respect explicit user decisions and configured
+delegation policy. Required approvals and checks continue to gate automatic
+promotion through Releases; add no GitHub-triggered promotion path.
+
+Preserve the [identity and transport boundaries](identity-and-transport.md):
+authenticated external access enters through Adam, while Horde, the bridge,
+Releases, Signals, AX, ClickStack, and WALGIT remain private. Hosted clients need
+a reachable authenticated endpoint; a fully private instance requires an
+appropriately connected client. Self-hosting does not make external frontier
+processing local: explain which selected context leaves the instance.
+
+## Client qualification matrix
+
+The following evidence supports investigation, not a claim that System has
+passed an installed-client test. Recheck host documentation during implementation.
+
+| Client family | Documented foundation | System qualification |
+| --- | --- | --- |
+| Claude | [Remote connectors and authorization](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) | Planned; verify each advertised Claude surface and plugin installation separately. |
+| OpenAI | [MCP-backed plugin UI](https://developers.openai.com/plugins/build/chatgpt-ui) | Planned; verify the advertised ChatGPT, Codex, and primary-agent/dot surfaces separately rather than assuming interchangeability. |
+| Grok | [Custom MCP connectors](https://docs.x.ai/grok/connectors) | Planned; qualify the exact Grok/Grokbot host, presentation, and account requirements. |
+| Other MCP clients | Adam's authenticated Streamable HTTP contract | Planned; qualify a named reference client, including a local/open-weight configuration. |
+
+For each tested host, record version/account requirements, installation package,
+instance and component versions, test date, and evidence for connection,
+delegation, collaboration, documents, previews, approval, progress recovery,
+and revocation. Label each capability verified, unsupported, or unverified;
+do not infer rich UI, notification, or login parity from tool discovery.
+
+## Milestones and acceptance
+
+| Milestone | Completion evidence |
+| --- | --- |
+| 1. Connect and authorize | An invited member installs one client, grants scoped access, reconnects, and revokes it. Browser and agent map to the same member. Invalid/expired tokens, wrong audience, revoked grants, and cross-project access are denied. |
+| 2. Deliver an artifact | Through the installed client, submit a brief, answer a question, refine the work, and receive a real artifact and revision-specific preview. Disconnect/restart and a lost submission response produce neither lost work nor a duplicate build. |
+| 3. Collaborate across agents | Two members in different clients discuss the same thread and edit a shared document. Attribution and versions survive a conflict and one member switching clients. Private invocations and unrelated projects stay inaccessible. |
+| 4. Approve and verify | An authorized member reviews and approves exact content from the agent. Stale approval and failed checks block promotion. Real deployment, smoke verification, failure, and recovery appear consistently in System and the client. |
+| 5. Qualify and distribute | Every advertised client passes its own installed-plugin workflow. Publish setup instructions, supported capabilities, limitations, and compatible package/component versions. |
+
+Implement regression tests before behavior changes. Include unit tests for
+state/retry/review rules, integration tests for authorization and owning APIs,
+and end-to-end tests in actual host clients; meet the repository's 80% coverage
+requirement for changed code. Synthetic tool calls cannot replace installed
+client acceptance. Capture failures and actual receipts without committing
+credentials or private transcripts.
+
+Release changed components through their owning repositories, then qualify the
+compatible pinned artifacts in System. Passing these milestones does not
+waive any [production-readiness gate](readiness.md). Update the companion
+website's claims only from demonstrated capability evidence.
