@@ -15,3 +15,9 @@
 .list-display-popup .page-tabs:last-child { margin-bottom: 0; }
 .thread-list-group h2 { font-size: 13px; font-weight: 500; color: var(--muted-foreground); padding: 16px 0 8px; }
 @media (max-width: 600px) { .list-panel-toolbar-right { flex-wrap: nowrap; } .list-panel-toolbar-right .search-input { flex: 1; min-width: 0; } }
+.list-panel-tools { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.list-panel-toolbar-right .list-panel-tools { margin-left: auto; }
+@media (max-width: 800px) {
+  .list-panel-toolbar-right { flex-wrap: wrap; }
+  .list-panel-toolbar-right .list-panel-tools { flex: 1 1 260px; }
+}

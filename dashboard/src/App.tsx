@@ -34,6 +34,7 @@ import { WorkspaceNavigation } from "./components/WorkspaceNavigation";
 import { PageShell } from "./components/PageShell";
 import { PageHeader } from "./components/PageHeader";
 import { PageContent } from "./components/PageContent";
+import { PageTabs } from "./components/PageTabs";
 import { ListDisplay } from "./components/ListDisplay";
 import { SearchInput } from "./components/SearchInput";
 import { threads, filterThreads } from "./threads.mjs";
@@ -446,9 +447,11 @@ export default function App() {
               />
             }
             filters={
-              <ListDisplay filter={filter} onFilter={setFilter}
-                filters={["All", "Needs you", "Working", "Done"].map(value => ({ value, label: value }))}
-                group={group} onGroup={setGroup}
+              <PageTabs ariaLabel="Filter threads" value={filter} onChange={setFilter}
+                items={["Needs you", "All", "Working", "Done"].map(value => ({ value, label: value }))} />
+            }
+            toolbarActions={
+              <ListDisplay group={group} onGroup={setGroup}
                 groups={["None", "Status", "Type"].map(value => ({ value, label: value }))} />
             }
           >
