@@ -1,3 +1,4 @@
+import { DividedList } from "./DividedList";
 import { FileText } from "lucide-react";
 import { ListRow } from "./ListRow";
 import "./file-list.css";
@@ -12,7 +13,7 @@ export function FileList({
   onOpen: (id: string) => void;
 }) {
   return (
-    <ul className={`file-list file-list-${view}`} aria-label="Artifacts">
+    <DividedList divided={view === "list"} className={`file-list file-list-${view}`} aria-label="Artifacts">
       {files.map((file) => (
         <li key={file.id}>
           <ListRow
@@ -22,6 +23,6 @@ export function FileList({
           />
         </li>
       ))}
-    </ul>
+    </DividedList>
   );
 }
