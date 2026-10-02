@@ -1,18 +1,2 @@
 .lifecycle-panel { min-width: 0; }
 .lifecycle-section { margin-top: 28px; }
-.lifecycle-section .panel-content-header { margin-bottom: 12px; }
-.lifecycle-section .panel-content-header h2 { font-size: 16px; }
-.lifecycle-item, .lifecycle-check { display: flex; gap: 12px; align-items: flex-start; padding: 14px 0; font-size: 13px; line-height: 1.6; }
-.lifecycle-item > svg, .lifecycle-check > svg { flex: 0 0 auto; margin-top: 3px; color: var(--text-muted); }
-.lifecycle-item-body { min-width: 0; flex: 1; }
-.lifecycle-item-body p { margin: 0 0 8px; overflow-wrap: anywhere; }
-.lifecycle-meta { color: var(--text-muted); font-size: 12px; }
-.lifecycle-item details, .lifecycle-check details { color: var(--text-secondary); margin: 6px 0; }
-.lifecycle-item summary, .lifecycle-check summary { cursor: pointer; }
-.lifecycle-item form { display: grid; justify-items: start; gap: 8px; margin-top: 12px; }
-.lifecycle-item textarea { width: 100%; resize: vertical; padding: 10px 12px; border: 1px solid var(--stroke-default); border-radius: 14px; background: var(--surface-control); font: inherit; }
-.lifecycle-release-line { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
-.lifecycle-options { display: flex; flex-direction: column; gap: 4px; padding: 6px; border-radius: 20px; background: var(--surface-control); border: 1px solid var(--stroke-default); box-shadow: 0 8px 24px #0000000a; }
-.lifecycle-options button { border-radius: 999px; }
-.lifecycle-check > .lifecycle-meta { margin-left: auto; white-space: nowrap; }
-.prototype-preview-status { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 13px; padding: 12px 0; }

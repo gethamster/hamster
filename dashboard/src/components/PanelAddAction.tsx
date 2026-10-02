@@ -9,8 +9,10 @@ export function PanelAddAction({
   open,
   onToggle,
   compact = false,
+  disabled = false,
 }: {
   compact?: boolean;
+  disabled?: boolean;
   label: string;
   open: boolean;
   onToggle: () => void;
@@ -22,6 +24,7 @@ export function PanelAddAction({
     >
       <Button
         type="button"
+        disabled={disabled}
         size={compact ? "icon-sm" : "sm"}
         variant={compact ? "ghost" : "secondary"}
         aria-label={open ? "Cancel" : label}

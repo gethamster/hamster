@@ -1,0 +1,3 @@
+.pill-picker-positioner { z-index: 60; max-width: calc(100vw - 24px); }
+.pill-picker-popup { display: flex; flex-direction: column; gap: 4px; padding: 4px; border: 1px solid var(--stroke-default); border-radius: 20px; background: var(--surface-control); color: var(--text-primary); max-height: min(360px, 70dvh); overflow: auto; }
+.pill-picker-popup button { justify-content: space-between; gap: 16px; }
