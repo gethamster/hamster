@@ -192,3 +192,11 @@
     --navigation-top: 48px;
   }
 }
+.workspace-nav .nav-content-compact .nav-title-row { min-width: 0; }
+.workspace-nav .nav-content-compact .system-navigation > button,
+.workspace-nav .nav-content-compact .nav-threads {
+  width: 40px;
+  flex: 0 0 40px;
+  padding: 0;
+  justify-content: center;
+}

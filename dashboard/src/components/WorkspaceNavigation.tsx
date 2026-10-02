@@ -111,10 +111,12 @@ export function WorkspaceNavigation({
       setStorageError(true);
     }
   }
-  const navigationContent = (
-    <div className="nav-content">
+  const navigationContent = (compact = false) => (
+    <div className={`nav-content${compact ? " nav-content-compact" : ""}`}>
       <nav aria-label="System" className="system-navigation">
         <Button
+          aria-label="System"
+          title={compact ? "System" : undefined}
           variant={systemActive ? "secondary" : "ghost"}
           aria-current={systemActive ? "page" : undefined}
           onClick={() => {
@@ -122,19 +124,22 @@ export function WorkspaceNavigation({
           }}
         >
           <MessageCircle size={17} />
-          System
+          {!compact && "System"}
         </Button>
       </nav>
       <nav aria-label="Threads" className="nav-title-row">
         <Button
+          aria-label="Threads"
+          title={compact ? "Threads" : undefined}
           className="nav-threads"
           variant={threadsActive ? "secondary" : "ghost"}
           aria-current={threadsActive ? "page" : undefined}
           onClick={() => navigate(onThreads)}
         >
           <MessagesSquare size={17} aria-hidden="true" />
-          Threads
+          {!compact && "Threads"}
         </Button>
+        {!compact && (
         <Button
           variant={creating ? "secondary" : "ghost"}
           size="icon"
@@ -147,8 +152,9 @@ export function WorkspaceNavigation({
         >
           <Plus size={17} />
         </Button>
+        )}
       </nav>
-      <nav aria-label="Workspace">
+      {!compact && <nav aria-label="Workspace">
         {pins.map(({ target, title, description, active }) => (
           <PinnedNavigationItem
             key={pinKey(target)}
@@ -160,7 +166,7 @@ export function WorkspaceNavigation({
             onUnpin={() => onUnpin(target)}
           />
         ))}
-      </nav>
+      </nav>}
     </div>
   );
   return (
@@ -214,7 +220,7 @@ export function WorkspaceNavigation({
                 <X size={20} />
               </Dialog.Close>
             </div>
-            {navigationContent}
+            {navigationContent()}
           </Dialog.Popup>
         </Dialog.Portal>
       </Dialog.Root>
@@ -241,7 +247,7 @@ export function WorkspaceNavigation({
             <span>Foundry</span>
           </div>
         )}
-        {showContent && navigationContent}
+        {navigationContent(!showContent)}
       </div>
       {storageError && (
         <span className="sr-only" role="status">
