@@ -11,10 +11,9 @@
 .release-signal-list li + li { border-top: 1px solid var(--stroke-default); }
 .release-signal-list p { font-size: 15px; line-height: 1.65; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .release-signal-meta { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-top: 8px; color: var(--text-muted); font-size: 12px; }
-.release-details { border-top: 1px solid var(--stroke-default); padding-top: 20px; }
-.release-details > summary { cursor: pointer; font-size: 14px; font-weight: 500; }
-.release-details[open] > summary { margin-bottom: 20px; }
-.release-details .release-approval-pills { margin-bottom: 20px; }
 
 .release-summary { margin-bottom: 24px; }
 .release-summary .release-brief { margin-bottom: 0; }
+
+.release-artifacts { padding-top: 20px; }
+.release-header-actions { justify-content: flex-end; }
