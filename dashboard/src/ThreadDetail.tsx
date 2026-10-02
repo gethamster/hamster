@@ -18,8 +18,6 @@ import {
   AppWindow,
   Rocket,
   PanelRightOpen,
-  Copy,
-  Check,
   History,
 } from "lucide-react";
 import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
@@ -334,19 +332,6 @@ export function Detail({
                   nodes={conversations}
                   onOpen={onOpenThread}
                 />
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="Copy prompt"
-                  title={copied === "Prompt copied." ? copied : "Copy prompt"}
-                  onClick={copy}
-                >
-                  {copied === "Prompt copied." ? (
-                    <Check size={17} />
-                  ) : (
-                    <Copy size={17} />
-                  )}
-                </Button>
                 <PinButton pinned={pinned} onClick={togglePin} />
                 {view === "conversation" && (
                   <Button
@@ -362,9 +347,6 @@ export function Detail({
               </>
             }
           />
-          <span className="sr-only" role="status">
-            {copied}
-          </span>
           <section className="conversation" aria-label="Conversation">
             <div ref={scrollRef} className="messages">
               {conversation.handoff && (
