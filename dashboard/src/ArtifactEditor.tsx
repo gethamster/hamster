@@ -1,3 +1,4 @@
+import { EditorChoiceMenu } from "./components/EditorChoiceMenu";
 import { useEffect, useRef, useState } from "react";
 import {
   EditorContent,
@@ -186,7 +187,7 @@ function EditorToolbar({ editor }: { editor: Editor }) {
       className="artifact-editor-floating"
       appendTo={menuHost}
       updateDelay={0}
-      shouldShow={({ editor: current, view, state, element }) =>
+      shouldShow={({ editor: current, view, state }) =>
         current.isEditable &&
         ((!state.selection.empty &&
           !!state.doc
@@ -194,7 +195,7 @@ function EditorToolbar({ editor }: { editor: Editor }) {
             .trim()) ||
           current.isActive("table") ||
           !!tableCommandRange(state)) &&
-        (view.hasFocus() || element.contains(window.document.activeElement))
+        (view.hasFocus() || menuHost.contains(window.document.activeElement))
       }
       options={{
         strategy: "fixed",
@@ -241,11 +242,10 @@ function EditorToolbar({ editor }: { editor: Editor }) {
           role="group"
           aria-label="Document formatting"
         >
-          <select
-            aria-label="Text style"
+          <EditorChoiceMenu container={menuHost}
+            label="Text style"
             value={style}
-            onChange={(event) => {
-              const value = event.target.value;
+            onChange={(value) => {
               const chain = editor.chain().focus().clearNodes();
               if (value === "bulletList") chain.toggleBulletList().run();
               else if (value === "orderedList") chain.toggleOrderedList().run();
@@ -259,17 +259,8 @@ function EditorToolbar({ editor }: { editor: Editor }) {
                   .setHeading({ level: Number(value) as 1 | 2 | 3 })
                   .run();
             }}
-          >
-            <option value={0}>Text</option>
-            <option value={1}>Heading 1</option>
-            <option value={2}>Heading 2</option>
-            <option value={3}>Heading 3</option>
-            <option value="bulletList">Bullets</option>
-            <option value="orderedList">Numbered list</option>
-            <option value="taskList">Checklist</option>
-            <option value="blockquote">Quote</option>
-            <option value="codeBlock">Code</option>
-          </select>
+            options={[['0','Text'],['1','Heading 1'],['2','Heading 2'],['3','Heading 3'],['bulletList','Bullets'],['orderedList','Numbered list'],['taskList','Checklist'],['blockquote','Quote'],['codeBlock','Code']].map(([value,label]) => ({value,label}))}
+          />
           {actions.map((action) => (
             <EditorAction key={action.label} {...action} />
           ))}
@@ -286,12 +277,13 @@ function EditorToolbar({ editor }: { editor: Editor }) {
         </div>
       )}
       {editor.isActive("table") && !selectedText && (
-        <select
-          aria-label="Table actions"
+        <EditorChoiceMenu container={menuHost}
+          label="Table actions"
+          placeholder="Table"
           value=""
-          onChange={(event) => {
+          onChange={(value) => {
             const chain = editor.chain().focus();
-            switch (event.target.value) {
+            switch (value) {
               case "row":
                 chain.addRowAfter().run();
                 break;
@@ -309,16 +301,8 @@ function EditorToolbar({ editor }: { editor: Editor }) {
                 break;
             }
           }}
-        >
-          <option value="" disabled>
-            Table
-          </option>
-          <option value="row">Add row</option>
-          <option value="column">Add column</option>
-          <option value="deleteRow">Delete row</option>
-          <option value="deleteColumn">Delete column</option>
-          <option value="deleteTable">Delete table</option>
-        </select>
+          options={[["row","Add row"],["column","Add column"],["deleteRow","Delete row"],["deleteColumn","Delete column"],["deleteTable","Delete table"]].map(([value,label]) => ({value,label}))}
+        />
       )}
       {linkOpen && (
         <div
