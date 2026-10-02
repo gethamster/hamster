@@ -1,3 +1,4 @@
+import { PanelContentHeader } from "./components/PanelContentHeader";
 import { ReleaseLifecycle } from "./ReleaseLifecycle";
 import { FileList } from "./components/FileList";
 import { currentUserId } from "./approval-identity.mjs";
@@ -90,11 +91,11 @@ export function ContextPanel({ thread, update, onError }: Props) {
   const links = jobsFor(thread).context;
   return (
     <section className="work-panel-ui">
-      <PanelAddAction
+      <PanelContentHeader title="Links" actions={<PanelAddAction
         label="Add link"
         open={adding}
         onToggle={() => setAdding(!adding)}
-      />
+      />} />
       {adding && (
         <form
           className="wp-link-form"
@@ -163,6 +164,7 @@ export function BuildSetup({
     [kind, setKind] = useState(thread.previewKind || "calculator");
   return (
     <section className="job-form">
+      <PanelContentHeader title="Build setup" />
       <p className="brief-copy">{thread.brief}</p>
       <form
         onSubmit={(e) => {
@@ -463,6 +465,7 @@ export function ThreadArtifacts({
           onOpenRecord={onOpenRecord}
         />
       ) : (
+        <><PanelContentHeader title="Artifacts" />
         <FileList
           files={documents.map((document) => ({
             ...document,
@@ -473,7 +476,7 @@ export function ThreadArtifacts({
             setSelectedId(id);
             onOpenRecord?.(id);
           }}
-        />
+        /></>
       )}
     </section>
   );
