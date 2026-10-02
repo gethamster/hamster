@@ -98,7 +98,7 @@ export function artifactReviews(artifact) {
 }
 const reviewStatus = (reviews) => {
   const active = reviews.filter((r) => r.status !== "cancelled");
-  return active.some((r) => r.status === "pending") ? "pending" : active.length ? "approved" : "draft";
+  return active.some((r) => r.status !== "approved") ? "pending" : active.length ? "approved" : "draft";
 };
 function updateArtifactReviews(t, id, update) {
   const jobs = jobsFor(t);
@@ -129,14 +129,29 @@ export function cancelArtifactReview(t, id, reviewerId) {
       ? { ...r, status: "cancelled", cancelledAt: new Date().toISOString() } : r);
   });
 }
-export function approveArtifact(t, id, actor) {
+export function setArtifactReview(t, id, actor, status, comment = "") {
+  if (!["approved", "changes_requested", "pending"].includes(status) ||
+      typeof comment !== "string" || comment.length > 5000)
+    throw new Error("Choose a review decision and a comment of up to 5,000 characters.");
   return updateArtifactReviews(t, id, (reviews) => {
     if (!t.members.some((m) => m.id === actor) ||
-        !reviews.some((r) => r.reviewerId === actor && r.status === "pending"))
-      throw new Error("Only the requested approver can approve this artifact.");
-    return reviews.map((r) => r.reviewerId === actor && r.status === "pending"
-      ? { ...r, status: "approved", approvedAt: new Date().toISOString() } : r);
+        !reviews.some((r) => r.reviewerId === actor && r.status !== "cancelled"))
+      throw new Error("Only the requested reviewer can change their decision.");
+    const decidedAt = new Date().toISOString();
+    return reviews.map((r) => {
+      if (r.reviewerId !== actor || r.status === "cancelled") return r;
+      const { approvedAt: _approvedAt, decidedAt: _decidedAt, ...rest } = r;
+      return { ...rest, status, comment: comment.trim(),
+        ...(status !== "pending" ? { decidedAt } : {}),
+        ...(status === "approved" ? { approvedAt: decidedAt } : {}) };
+    });
   });
+}
+export function approveArtifact(t, id, actor) {
+  const artifact = jobsFor(t).artifacts.find((a) => a.id === id);
+  if (!artifact || !artifactReviews(artifact).some((r) => r.reviewerId === actor && r.status === "pending"))
+    throw new Error("Only the requested approver can approve this artifact.");
+  return setArtifactReview(t, id, actor, "approved");
 }
 export function setSecondApprover(t, id) {
   const jobs = jobsFor(t);
@@ -211,7 +226,10 @@ function validReviews(a, member) {
   if (!Array.isArray(reviews) || !reviews.length || reviews.length > 100) return false;
   const active = reviews.filter((r) => r && r.status !== "cancelled");
   return reviews.every((r) => r && member(r.reviewerId) && timestamp(r.at) &&
-    ["pending", "approved", "cancelled"].includes(r.status) &&
+    ["pending", "approved", "changes_requested", "cancelled"].includes(r.status) &&
+    (r.comment === undefined || (typeof r.comment === "string" && r.comment.length <= 5000)) &&
+    (r.status === "changes_requested" ? timestamp(r.decidedAt) :
+      r.status === "approved" ? (r.decidedAt === undefined || timestamp(r.decidedAt)) : r.decidedAt === undefined) &&
     (r.status === "approved" ? timestamp(r.approvedAt) : r.approvedAt === undefined) &&
     (r.status === "cancelled" ? timestamp(r.cancelledAt) : r.cancelledAt === undefined)) &&
     new Set(active.map((r) => r.reviewerId)).size === active.length &&
