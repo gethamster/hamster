@@ -26,7 +26,7 @@ export function FileBrowser({ files, onOpen }: {
       search={<SearchInput label="Search artifacts" value={query} onChange={setQuery} />}
       actions={<ListDisplay label="" ariaLabel="Artifact view" group={view}
         onGroup={value => setView(value === "cloud" ? "cloud" : value === "list" ? "list" : "grid")}
-        groups={[{ value: "grid", label: "Grid" }, { value: "list", label: "List" }, { value: "cloud", label: "Pills" }]} />}
+        groups={[{ value: "grid", label: "Icons" }, { value: "list", label: "List" }, { value: "cloud", label: "Pills" }]} />}
     />
     <FileList view={view} files={visible} onOpen={onOpen} />
     {!visible.length && <p className="file-browser-empty">No artifacts found</p>}
