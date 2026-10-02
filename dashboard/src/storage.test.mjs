@@ -43,7 +43,7 @@ test("all legacy phases preserve user threads and exact raw backup", () => {
       if (t.phase === phase) break;
       t = transition(t, action, "owner");
     }
-    const { records, previewKind, ...legacy } = t;
+    const { records: _records, previewKind: _previewKind, ...legacy } = t;
     const raw = JSON.stringify({ version: 2, threads: [legacy] });
     const storage = fake(raw);
     const result = loadWorkspace(storage, () => []);

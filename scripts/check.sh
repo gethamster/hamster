@@ -4,9 +4,10 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
-npm --prefix dashboard ci --no-audit --no-fund
-npm --prefix dashboard test
-npm --prefix dashboard run build
+bun install --cwd dashboard --frozen-lockfile
+bun run --cwd dashboard lint
+bun run --cwd dashboard test
+bun run --cwd dashboard build
 
 cargo fmt --all --check
 for project in hello calculator notes; do

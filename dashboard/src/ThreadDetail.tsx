@@ -135,7 +135,7 @@ export function Detail({
       setRecordId(selectedRecordId);
       setView(defaultView);
     }
-  }, [selectedRecordId]);
+  }, [selectedRecordId, defaultView, setRecordId, setView]);
   const [artifactBrowsing, setArtifactBrowsing] = useState(false);
   const [artifactToolbar, setArtifactToolbar] = useState<HTMLDivElement | null>(null);
   useEffect(() => {

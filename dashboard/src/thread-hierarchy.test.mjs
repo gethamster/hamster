@@ -37,7 +37,7 @@ test('schema 3 migration adds organization defaults while preserving owned artif
   const original = createThread('Original scope','old');
   const artifactId = primaryArtifacts(original)[0].id;
   const edited = saveArtifactDraft(original,artifactId,{title:'Purpose',body:'Revised scope',document:{type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'Revised scope'}]}]}});
-  const {threadKind: ignoredKind,parentThreadIds: ignoredParents,parentThreadId: ignoredParent,...legacy} = edited;
+  const {threadKind: _ignoredKind,parentThreadIds: _ignoredParents,parentThreadId: _ignoredParent,...legacy} = edited;
   const restored = decode(JSON.stringify({version:3,threads:[legacy]}));
   assert.equal(threadKind(restored[0]),'work');
   assert.equal(parentThreadId(restored[0]),null);

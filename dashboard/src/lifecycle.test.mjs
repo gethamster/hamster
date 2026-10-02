@@ -142,7 +142,7 @@ test('failed release can retry without colliding with prior receipt ids',()=>{
  t=advanceLocalLifecycle(t); assert.equal(t.lifecycle.release.status,'verified');
 });
 test('lifecycle workspace survives reload and malformed lifecycle cannot replace saved work', async () => {
- const {createThread,transition,encode,decode}=await import('./workflow.mjs');
+ const {createThread,encode,decode}=await import('./workflow.mjs');
  const t=updateLifecycle(createThread('Test lifecycle','roundtrip'),{type:'question/add',text:'Confirm outcome?'});
  const restored=decode(encode([t]));
  assert.deepEqual(restored[0].lifecycle,JSON.parse(JSON.stringify(t.lifecycle)));

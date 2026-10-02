@@ -5,6 +5,7 @@ import {
   Fragment,
   cloneElement,
   isValidElement,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -157,7 +158,7 @@ export function ReorderablePanels({
   const [target, setTarget] = useState<Side | null>(null);
   const [resizing, setResizing] = useState(false);
   const [announcement, setAnnouncement] = useState("");
-  function cancel() {
+  const cancel = useCallback(() => {
     if (resize.current) setSaved({ scope, layout: finishResize(resize.current, true) });
     drag.current = null;
     keyboard.current = null;
@@ -165,7 +166,7 @@ export function ReorderablePanels({
     setActiveId(null);
     setTarget(null);
     setResizing(false);
-  }
+  }, [scope]);
   useEffect(() => {
     const media = window.matchMedia("(max-width: 700px)");
     const update = () => setNarrow(media.matches);
@@ -174,7 +175,7 @@ export function ReorderablePanels({
   }, []);
   useEffect(() => {
     cancel();
-  }, [scope, orientation]);
+  }, [cancel, orientation]);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
       if (
@@ -188,7 +189,7 @@ export function ReorderablePanels({
     };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
-  }, [scope]);
+  }, [cancel]);
   function commit(next: Layout, message: string) {
     setSaved({ scope, layout: next });
     const success = persist(scope, next);

@@ -2,13 +2,16 @@
 
 To follow threads and see what each needs next, run the [dashboard proof of concept](dashboard/README.md).
 It uses simulated data and runs locally without connecting to the installed services.
+Bun runs frontend development and checks; production assets are served by the
+`system-web` Rust binary, with no JavaScript runtime in its deployment image.
 
 This repository installs Discover, Deliver, Sandboxes, Release, and Signals as one
 versioned stack. Discover is implemented in the Adam repository; Deliver is
 implemented in the Horde repository. Each product remains independently built
 and operated in its own repository. `system` owns deployment composition, pinned image references,
-cross-service contracts, and whole-stack readiness checks. It does not contain
-product source code. It may provision shared datastore servers; each module
+cross-service contracts, and whole-stack readiness checks. It also contains the
+dashboard prototype and its Rust static host; module implementations remain in
+their own repositories. It may provision shared datastore servers; each module
 owns a separate logical database and credentials.
 
 The immediate target is two scoped Docker Compose installations on native ARM64:

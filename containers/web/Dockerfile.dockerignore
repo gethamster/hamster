@@ -1,0 +1,16 @@
+**
+!Cargo.toml
+!Cargo.lock
+!src/
+!src/**
+!catalogs/
+!catalogs/**
+!compose/
+!compose/compose.template.json
+!images.lock.example.json
+!dashboard/
+!dashboard/**
+dashboard/node_modules
+dashboard/dist
+dashboard/*.local.*
+dashboard/.env*

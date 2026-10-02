@@ -6,7 +6,6 @@ import { PillPicker } from "./components/PillPicker";
 import { ListRow } from "./components/ListRow";
 import { DividedList } from "./components/DividedList";
 import { SubmitField } from "./components/SubmitField";
-import { PageTabs } from "./components/PageTabs";
 import { FileList } from "./components/FileList";
 import { formatHistoryDate } from "./history-timeline.mjs";
 import { PageContent } from "./components/PageContent";
@@ -31,7 +30,7 @@ import { createPortal } from "react-dom";
 import { ArtifactReviewPill, type ArtifactReview } from "./components/ArtifactReviewPill";
 import { ArtifactApprovalAction } from "./components/ArtifactApprovalAction";
 import { Button } from "@/components/ui/button";
-import { FileText, Link2 } from "lucide-react";
+import { Link2 } from "lucide-react";
 import "./WorkPanels.css";
 import { Input } from "@/components/ui/input";
 import {

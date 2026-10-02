@@ -104,6 +104,9 @@ impl Mock {
                         Err(error) => panic!("mock accept failed: {error}"),
                     }
                 };
+                // Accepted sockets inherit nonblocking mode on macOS; restore
+                // blocking reads so the existing timeout waits for request bytes.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(2)))
                     .unwrap();
