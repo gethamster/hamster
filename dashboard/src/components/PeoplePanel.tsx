@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { PanelAddAction } from "./PanelAddAction";
-import { AtSign } from "lucide-react";
+import { UserPlus, Check, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import "./people-panel.css";
@@ -12,7 +12,6 @@ export function PeoplePanel({
   name,
   onNameChange,
   onAdd,
-  onMention,
   initiallyAdding = false,
 }: {
   members: Member[];
@@ -20,17 +19,18 @@ export function PeoplePanel({
   name: string;
   onNameChange: (name: string) => void;
   onAdd: () => boolean;
-  onMention: (member: Member) => void;
   initiallyAdding?: boolean;
 }) {
   const [adding, setAdding] = useState(initiallyAdding);
   return (
     <section className="people-directory" aria-label="Thread participants">
-      <PanelAddAction
+      <div className="people-heading"><h2>People</h2>
+      {!adding && <PanelAddAction
         label="Add person"
         open={adding}
         onToggle={() => setAdding(!adding)}
-      />
+      />}
+      </div>
       {adding && (
         <form
           className="people-add-form"
@@ -39,20 +39,22 @@ export function PeoplePanel({
             if (onAdd()) setAdding(false);
           }}
         >
-          <label htmlFor="member-name">Name</label>
+          <span className="person-avatar" aria-hidden="true"><UserPlus size={16} /></span>
           <div>
             <Input
               id="member-name"
               autoFocus
-              placeholder="Name"
+              aria-label="Person’s name"
+              placeholder="Add someone by name…"
               maxLength={80}
               value={name}
               onChange={(event) => onNameChange(event.target.value)}
               required
             />
-            <Button type="submit" disabled={!name.trim()}>
-              Add
+            <Button type="submit" size="icon" aria-label="Add person to thread" title="Add person" disabled={!name.trim()}>
+              <Check size={16} />
             </Button>
+            <Button type="button" variant="ghost" size="icon" aria-label="Cancel adding person" onClick={() => { setAdding(false); onNameChange(""); }}><X size={16} /></Button>
           </div>
         </form>
       )}
@@ -74,19 +76,11 @@ export function PeoplePanel({
                   ? "Thread owner"
                   : member.role === "reviewer"
                     ? "Release reviewer"
-                    : "Member"}
+                    : "Participant"}
                 {secondApprover === member.id && " · Second approver"}
               </span>
             </div>
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label={`Mention ${member.name}`}
-              title={`Mention ${member.name}`}
-              onClick={() => onMention(member)}
-            >
-              <AtSign size={16} />
-            </Button>
+
           </li>
         ))}
       </ul>

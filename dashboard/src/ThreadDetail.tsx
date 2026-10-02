@@ -711,23 +711,7 @@ export function Detail({
               onAdd={invite}
               key={peopleAddRequest}
               initiallyAdding={!!pendingMention.current}
-              onMention={(member) => {
-                const base = draft + (draft && !/\s$/.test(draft) ? " " : "");
-                const next = insertMention(
-                  base,
-                  { start: base.length, end: base.length, query: "" },
-                  member.name,
-                );
-                if (next.text.length > 4000) {
-                  setError("The message is too long to add this mention.");
-                  return;
-                }
-                setDraft(next.text);
-                setCursor(next.cursor);
-                pendingCaret.current = next.cursor;
-                navigate("conversation");
-                setMentionDismissed(true);
-              }}
+
             />
             </PageContent>
           )}

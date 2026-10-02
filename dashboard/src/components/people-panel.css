@@ -5,5 +5,10 @@
 .person-details { display: grid; gap: 3px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .person-details strong { font-weight: 550; }
 .person-details > span { color: var(--text-muted); font-size: 12px; }
-.people-add-form { padding: 0 0 18px; display: grid; gap: 8px; }
-.people-add-form > div { display: flex; gap: 8px; }
+.people-add-form { padding: 16px 0; display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--stroke-default); }
+.people-add-form > div { display: flex; gap: 6px; flex: 1; min-width: 0; }
+.people-add-form input { min-width: 0; flex: 1; border-radius: 999px; }
+.people-add-form button { border-radius: 999px; }
+.people-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.people-heading h2 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -.5px; }
+.people-heading .panel-add-action { margin: 0; }
