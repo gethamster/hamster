@@ -40,7 +40,8 @@
   width: 28px;
   height: 28px;
   padding: 0;
-  margin-inline: 4px 8px;
+  margin-inline: 4px;
+  align-self: center;
   justify-content: center;
 }
 .workspace-nav nav.system-navigation {

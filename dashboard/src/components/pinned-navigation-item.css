@@ -9,20 +9,20 @@
   height: 28px;
   padding: 0;
   justify-content: center;
-  background: var(--surface-hover);
+  background: var(--surface-control);
   opacity: 0;
   pointer-events: none;
   transition: opacity 120ms ease;
 }
 .pinned-nav-item[data-active="true"] .pinned-nav-unpin {
-  background: var(--secondary);
+  background: var(--surface-control);
 }
 .pinned-nav-item:hover .pinned-nav-unpin,
 .pinned-nav-item:focus-within .pinned-nav-unpin {
   opacity: 1;
   pointer-events: auto;
 }
-.workspace-nav nav .pinned-nav-unpin:hover { background: var(--muted); }
+.workspace-nav nav .pinned-nav-unpin:hover { background: var(--surface-control); }
 @media (max-width: 800px) {
   .pinned-nav-item { flex-shrink: 0; }
 }
