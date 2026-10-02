@@ -2,6 +2,11 @@
 .file-list-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr)); gap: 16px; }
 .file-list-grid .list-row { flex-direction: column; justify-content: flex-start; text-align: center; height: 100%; min-height: 140px; padding: 20px 12px; gap: 14px; }
 .file-list-grid .list-row-icon { width: 48px; height: 48px; display: grid; place-items: center; }
-.file-list-grid .list-row-icon svg { width: 32px; height: 32px; }
+.file-list-grid .list-row-icon svg { width: 36px; height: 36px; color: var(--text-muted); }
 .file-list-grid .list-row-content { flex: none; width: 100%; }
 .file-list-grid .list-row-title { white-space: normal; overflow-wrap: anywhere; }
+
+.file-browser-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
+.file-browser-tools .page-tabs { flex-wrap: wrap; }
+.file-browser-tools .search-input { margin-left: auto; width: min(100%, 240px); }
+.file-browser-empty { color: var(--text-muted); font-size: 14px; padding: 24px 0; }

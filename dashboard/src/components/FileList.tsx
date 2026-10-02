@@ -16,7 +16,7 @@ export function FileList({
       {files.map((file) => (
         <li key={file.id}>
           <ListRow
-            icon={<FileText size={20} aria-hidden="true" />}
+            icon={<FileText size={20} strokeWidth={view === "grid" ? 1 : 1.5} aria-hidden="true" />}
             title={file.title}
             onClick={() => onOpen(file.id)}
           />
