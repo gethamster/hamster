@@ -1,3 +1,4 @@
+import { ListToolbar } from "./ListToolbar";
 import type { ComponentProps, ReactNode } from "react";
 import { PageContent } from "./PageContent";
 import { PageHeader } from "./PageHeader";
@@ -17,10 +18,7 @@ export function ListPanel({ toolbarAlign = "left", toolbarActions, filters, sear
     <PageContent className={`list-panel ${className}`} aria-label={header.title}>
       <PageHeader {...header} />
       {(filters || search || toolbarActions) && (
-        <div className={`list-panel-toolbar list-panel-toolbar-${toolbarAlign}`}>
-          {filters}
-          <div className="list-panel-tools">{search}{toolbarActions}</div>
-        </div>
+        <ListToolbar align={toolbarAlign} filters={filters} search={search} actions={toolbarActions} />
       )}
       <div className="list-panel-items">{children}</div>
     </PageContent>
