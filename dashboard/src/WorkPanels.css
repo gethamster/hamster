@@ -338,3 +338,5 @@
 }
 .artifact-review-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .artifact-review-details button { border-radius: 999px; }
+
+.artifact-reviewer-static { height: 32px; font-size: 12px; font-weight: 500; line-height: 18px; }

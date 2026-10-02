@@ -23,6 +23,9 @@ export function ArtifactReviewPill({ review, name, own, editable, cancellable = 
   const [open, setOpen] = useState(false);
   const [comment, setComment] = useState(review.comment || "");
   const decision = review.status === "approved" ? "Approved" : review.status === "changes_requested" ? "Changes requested" : "Awaiting review";
+  const hasActions = editable && (own || (cancellable && review.status === "pending"));
+  const content = <>{review.status === "approved" && <Check size={13} aria-hidden="true"/>}{review.status === "changes_requested" && <X size={13} aria-hidden="true"/>}{name}</>;
+  if (!hasActions && !review.comment?.trim()) return <span className="artifact-reviewer-badge artifact-reviewer-static" aria-label={`${name}: ${decision}`}>{content}</span>;
   return <Popover.Root open={open} onOpenChange={(next) => {
     setOpen(next);
     if (next) setComment(review.comment || "");
@@ -36,7 +39,6 @@ export function ArtifactReviewPill({ review, name, own, editable, cancellable = 
     <Popover.Portal>
       <Popover.Positioner sideOffset={6} align="end" className="artifact-approver-positioner">
         <Popover.Popup className="artifact-review-details">
-          <span className="artifact-review-decision">{decision}</span>
           {own && editable ? <>
             <textarea aria-label="Review comment" placeholder="Add a comment…" maxLength={5000}
               value={comment} onChange={(event) => setComment(event.target.value)} />
