@@ -690,6 +690,7 @@ export function Detail({
           {view === "release" && (
             <PageContent spacing="responsive">
             <ReleaseReview
+              onOpenArtifact={(id) => { setArtifactBrowsing(false); onOpenRecord("artifact", id); }}
               onFollowUp={(text) =>
                 onCreateChild(
                   text.slice(0, 85),

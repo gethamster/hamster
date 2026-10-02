@@ -1,3 +1,5 @@
+import { PanelContentHeader } from "./components/PanelContentHeader";
+import { formatHistoryDate } from "./history-timeline.mjs";
 import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { PanelAddAction } from "./components/PanelAddAction";
@@ -20,7 +22,7 @@ export function ReleaseLifecycle({
 }) {
   const [adding, setAdding] = useState(false);
   const [text, setText] = useState("");
-  const signals = releaseSignalsFor(thread).filter((signal: { revision: number }) => signal.revision === thread.revision);
+  const signals = releaseSignalsFor(thread).filter((signal: { revision: number }) => signal.revision === thread.revision).slice().sort((a: { at: string }, b: { at: string }) => Date.parse(b.at) - Date.parse(a.at));
   function save(event: FormEvent) {
     event.preventDefault();
     try {
@@ -34,23 +36,19 @@ export function ReleaseLifecycle({
   }
   return (
     <section className="wp-release-section release-signals" aria-label="Signals">
-      <div className="release-signals-heading">
-        <h4>Signals</h4>
-        <PanelAddAction
-          label="Add observation"
-          open={adding}
-          onToggle={() => setAdding(!adding)}
-        />
-      </div>
-      {adding && (
+      <PanelContentHeader title="Signals" actions={
+        signals.length > 0 ? <PanelAddAction label="Add observation" open={adding} onToggle={() => setAdding(!adding)} /> : undefined
+      } />
+      {(adding || !signals.length) && (
         <form className="wp-form" onSubmit={save}>
           <label>
             Observation
             <textarea
-              autoFocus
+              autoFocus={adding}
               value={text}
               onChange={(event) => setText(event.target.value)}
               maxLength={4000}
+              placeholder="What are you noticing since release?"
               rows={3}
               required
             />
@@ -67,10 +65,7 @@ export function ReleaseLifecycle({
               <p>{signal.text}</p>
               <div className="release-signal-meta">
                 <time dateTime={signal.at}>
-                  {new Date(signal.at).toLocaleDateString(undefined, {
-                    month: "short",
-                    day: "numeric",
-                  })}
+                  {formatHistoryDate(signal.at)}
                 </time>
                 {onFollowUp && (
                   <Button size="sm" variant="ghost" onClick={() => onFollowUp(signal.text)}>
