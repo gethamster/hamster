@@ -1,3 +1,4 @@
+import type { ThreadHierarchyControl } from "./components/ThreadNavigation";
 import { primaryArtifacts } from "./primary-artifacts.mjs";
 import { PrimaryArtifactNavigation } from "./components/PrimaryArtifactNavigation";
 import { useActionFeedback } from "./components/ActionFeedback";
@@ -77,7 +78,11 @@ export function Detail({
   onSend,
   onMessage,
   onOpenRecord,
+  hierarchy,
+  navigationNodes,
 }: {
+  hierarchy?: ThreadHierarchyControl;
+  navigationNodes: { id: string; title: string; parentId: string | null }[];
   navigationKey: number;
   selectedRecordId?: string;
   conversation: {
@@ -323,8 +328,8 @@ export function Detail({
             titleRef={heading}
             leading={
               <ThreadBackButton
-                current={conversation}
-                nodes={conversations}
+                current={navigationNodes.find(node => node.id === conversation.id) || conversation}
+                nodes={navigationNodes}
                 onOpen={onOpenThread}
                 flush
               />
@@ -332,8 +337,9 @@ export function Detail({
             actions={
               <>
                 <ThreadNavigation
-                  current={conversation}
-                  nodes={conversations}
+                  current={navigationNodes.find(node => node.id === conversation.id) || conversation}
+                  nodes={navigationNodes}
+                  hierarchy={hierarchy}
                   onOpen={onOpenThread}
                 />
                 <PinButton pinned={pinned} onClick={togglePin} />

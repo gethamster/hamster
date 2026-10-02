@@ -5,6 +5,13 @@ import { ArrowLeft, Network, Send, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ChatComposer } from "./ChatComposer";
 import "./thread-navigation.css";
+import { ThreadHierarchyFields, type ThreadKind, type HierarchyChoice } from "./ThreadHierarchyFields";
+
+export type ThreadHierarchyControl = {
+  kind: string; parentId: string | null; parents: HierarchyChoice[]; ancestors: HierarchyChoice[];
+  onKind: (kind: ThreadKind) => void; onParent: (id: string | null) => void;
+  onCreate: (() => void) | null;
+};
 
 type ThreadNode = { id: string; title: string; parentId: string | null };
 type Result = void | Promise<void>;
@@ -43,28 +50,33 @@ export function ThreadNavigation({
   current,
   nodes,
   onOpen,
+  hierarchy,
 }: {
   current: ThreadNode;
   nodes: ThreadNode[];
   onOpen: (id: string) => void;
+  hierarchy?: ThreadHierarchyControl;
 }) {
   const [open, setOpen] = useState(false);
   const children = nodes.filter((node) => node.parentId === current.id);
   useEffect(() => { setOpen(false); }, [current.id]);
   return (
-    <Popover.Root open={open && children.length > 0} onOpenChange={setOpen}>
+    <Popover.Root open={open && (!!hierarchy || children.length > 0)} onOpenChange={setOpen}>
       <Popover.Trigger
         render={<Button variant="ghost" size="icon-sm" />}
-        title="Sub-threads"
-        aria-label="Sub-threads"
-        disabled={!children.length}
+        title={hierarchy ? "Thread structure" : "Sub-threads"}
+        aria-label={hierarchy ? "Thread structure" : "Sub-threads"}
+        disabled={!hierarchy && !children.length}
       >
         <Network aria-hidden="true" />
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner sideOffset={6} align="end" className="thread-navigation-positioner">
-          <Popover.Popup className="thread-navigation-popover" aria-label="Sub-threads">
+          <Popover.Popup className="thread-navigation-popover" aria-label={hierarchy ? "Thread structure" : "Sub-threads"}>
+            {hierarchy && <ThreadHierarchyFields kind={hierarchy.kind} parentId={hierarchy.parentId}
+              parents={hierarchy.parents} onKind={hierarchy.onKind} onParent={hierarchy.onParent} />}
             <div className="thread-navigation-children">
+              {hierarchy?.ancestors.map(parent => <button key={parent.id} type="button" onClick={() => { setOpen(false); onOpen(parent.id); }}><ArrowLeft size={14} aria-hidden="true" /> {parent.title}</button>)}
               {children.map((child) => (
                 <button key={child.id} type="button" onClick={() => {
                   setOpen(false);
@@ -72,6 +84,7 @@ export function ThreadNavigation({
                 }}>{child.title}</button>
               ))}
             </div>
+            {hierarchy?.onCreate && <Button variant="ghost" size="sm" onClick={() => { setOpen(false); hierarchy.onCreate?.(); }}>Create {hierarchy.kind === "goal" ? "initiative" : "brief"}</Button>}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>

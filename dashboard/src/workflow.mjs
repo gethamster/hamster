@@ -1,3 +1,4 @@
+import { threadKinds, threadKind, parentThreadId, validThreadHierarchy } from "./thread-hierarchy.mjs";
 import { withPrimaryBrief, primaryArtifacts, currentBrief } from "./primary-artifacts.mjs";
 import { saveArtifactDraft } from "./artifact-edits.mjs";
 import { validateLifecycle, updateLifecycle } from "./lifecycle.mjs";
@@ -18,11 +19,17 @@ const stages = {
 };
 const clean = (value) =>
   typeof value === "string" && value.trim().length > 0 && value.length <= 4000;
-export function createThread(idea, id) {
+export function createThread(idea, id, options = {}) {
+  const kind = options.threadKind ?? "work";
+  const parentId = options.parentThreadId ?? null;
+  if (!threadKinds.includes(kind) || (parentId !== null && (!clean(parentId) || parentId === id || kind === "goal")))
+    throw new Error("Invalid thread grouping.");
   if (!clean(idea) || !clean(id))
     throw new Error("Add an idea to start a thread.");
   return describe(withPrimaryBrief({
     id,
+    threadKind: kind,
+    parentThreadId: parentId,
     title: idea.trim().slice(0, 85),
     brief: idea.trim(),
     members: [{ id: "owner", name: "You", role: "owner" }],
@@ -248,7 +255,8 @@ export function decode(raw) {
         : t,
     );
     if (!restored.every((t) => validRecords(t) && validJobs(t) && (t.lifecycle === undefined || validateLifecycle(t.lifecycle)))) return null;
-    return restored.map(withPrimaryBrief).map(describe);
+    if (!validThreadHierarchy(restored)) return null;
+    return restored.map(t => ({ ...t, threadKind: threadKind(t), parentThreadId: parentThreadId(t) })).map(withPrimaryBrief).map(describe);
   } catch {
     return null;
   }

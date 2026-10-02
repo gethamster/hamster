@@ -1,3 +1,7 @@
+import { hierarchyNavigation, threadTypeGroup } from "./thread-hierarchy-navigation.mjs";
+import { useActionFeedback } from "./components/ActionFeedback";
+import { threadKind, parentThreadId, hierarchyParentCandidates, threadAncestors, updateThreadHierarchy } from "./thread-hierarchy.mjs";
+import type { ThreadKind } from "./components/ThreadHierarchyFields";
 import { SettingsPanel } from "./SettingsPanel";
 import { advanceLocalLifecycle } from "./lifecycle.mjs";
 import {
@@ -190,6 +194,9 @@ export default function App() {
   );
   const [creating, setCreating] = useState(false);
   const [idea, setIdea] = useState("");
+  const [newKind, setNewKind] = useState<ThreadKind>("work");
+  const [newParent, setNewParent] = useState<string | null>(null);
+  const hierarchyFeedback = useActionFeedback();
   const [pinState] = useState(() => {
     try {
       return loadPins(localStorage);
@@ -269,6 +276,12 @@ export default function App() {
   const thread = items.find(
     (item) => item.id === (conversation?.ownerId || selected),
   );
+  const navigationNodes = hierarchyNavigation(conversations, items);
+  function changeHierarchy(patch: { threadKind?: string; parentThreadId?: string | null }) {
+    if (!thread) return;
+    try { applyItems(updateThreadHierarchy(items, thread.id, patch)); hierarchyFeedback(""); }
+    catch (error) { hierarchyFeedback((error as Error).message); }
+  }
   const listItems = conversationRows(conversations, items).map((row: Thread & { ownerId: string; parentId: string | null; object?: { kind: string } }) => ({
     ...row,
     pinned: pins.some(pin => pin.section === "Threads" && pin.threadId === row.id),
@@ -281,11 +294,13 @@ export default function App() {
   const visible = filterThreads(listItems, filter, query);
   const grouped: Map<string, typeof visible> = visible.reduce((result: Map<string, typeof visible>, item: typeof visible[number]) => {
     const label = group === "Status" ? item.status : group === "Type"
-      ? (({ artifact: "Artifacts", prototype: "Prototypes", release: "Releases" } as Record<string, string>)[item.object?.kind as string] || "Threads") : "";
+      ? threadTypeGroup(item) : "";
     result.set(label, [...(result.get(label) || []), item]);
     return result;
   }, new Map<string, typeof visible>());
-  function startThread() {
+  function startThread(kind: ThreadKind = "work", parent: string | null = null) {
+    setNewKind(kind);
+    setNewParent(parent);
     history.replaceState(null, "", window.location.pathname);
     setSection("Threads");
     setCreating(true);
@@ -328,7 +343,7 @@ export default function App() {
     try {
       if (items.length >= 100)
         throw new Error("This local demo supports up to 100 threads.");
-      const t = createThread(idea, `TH-${crypto.randomUUID().slice(0, 8)}`);
+      const t = createThread(idea, `TH-${crypto.randomUUID().slice(0, 8)}`, { threadKind: newKind, parentThreadId: newParent });
       applyItems([t, ...items]);
       openThread(t.id);
       setQuery("");
@@ -336,7 +351,7 @@ export default function App() {
       setCreating(false);
       setIdea("");
     } catch (e) {
-      setNotice((e as Error).message);
+      hierarchyFeedback((e as Error).message);
     }
   }
   return (
@@ -359,7 +374,7 @@ export default function App() {
             active: !creating && section === "Threads" && selected === target.id,
           };
         })}
-        onNewThread={startThread}
+        onNewThread={() => startThread()}
         onSystem={() => {
           window.location.hash = "system";
           setSection("System");
@@ -457,7 +472,7 @@ export default function App() {
             className="thread-inbox"
             toolbarAlign="right"
             title="Threads"
-            actions={<Button variant="ghost" size="icon" aria-label="New thread" onClick={startThread}><Plus size={18} /></Button>}
+            actions={<Button variant="ghost" size="icon" aria-label="New thread" onClick={() => startThread()}><Plus size={18} /></Button>}
             search={
               <SearchInput
                 label="Search threads"
@@ -515,6 +530,9 @@ export default function App() {
           <section className="detail-pane">
             {creating ? (
               <NewThreadPage
+                kind={newKind} parentId={newParent}
+                parents={hierarchyParentCandidates(items, "__new_thread__", newKind)}
+                onKind={kind => { setNewKind(kind); setNewParent(null); }} onParent={setNewParent}
                 value={idea}
                 onChange={setIdea}
                 onSubmit={create}
@@ -530,6 +548,14 @@ export default function App() {
                 navigationKey={navigationKey}
                 conversation={conversation!}
                 conversations={conversations}
+                navigationNodes={navigationNodes}
+                hierarchy={conversation!.id === thread.id ? {
+                  kind: threadKind(thread), parentId: parentThreadId(thread),
+                  parents: hierarchyParentCandidates(items, thread.id), ancestors: threadAncestors(items, thread.id),
+                  onKind: kind => changeHierarchy({ threadKind: kind, parentThreadId: null }),
+                  onParent: parent => changeHierarchy({ parentThreadId: parent }),
+                  onCreate: threadKind(thread) === "work" ? null : () => startThread(threadKind(thread) === "goal" ? "initiative" : "work", thread.id),
+                } : undefined}
                 onOpenThread={openThread}
                 onOpenRecord={(kind, id, updated) =>
                   openRecord(thread.id, kind, id, updated)
