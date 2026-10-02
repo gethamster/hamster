@@ -12,3 +12,7 @@
   flex-direction: column;
   justify-content: center;
 }
+.page-content[data-spacing="responsive"] {
+  padding-block: clamp(24px, 5vh, 72px);
+  padding-inline: clamp(0px, 2cqi, 32px);
+}
