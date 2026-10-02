@@ -254,6 +254,7 @@ export default function App() {
   );
   const listItems = conversationRows(conversations, items).map((row: Thread & { ownerId: string; parentId: string | null; object?: { kind: string } }) => ({
     ...row,
+    pinned: pins.some(pin => pin.section === "Threads" && pin.threadId === row.id),
     ...threadListPresentation(
       row,
       conversations.find((node) => node.id === row.id)!,
@@ -448,7 +449,7 @@ export default function App() {
             }
             filters={
               <PageTabs ariaLabel="Filter threads" value={filter} onChange={setFilter}
-                items={["Needs you", "All", "Working", "Done"].map(value => ({ value, label: value }))} />
+                items={["Needs you", "All", "Pinned", "Working", "Done"].map(value => ({ value, label: value }))} />
             }
             toolbarActions={
               <ListDisplay group={group} onGroup={setGroup}
