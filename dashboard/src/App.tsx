@@ -34,7 +34,7 @@ import { WorkspaceNavigation } from "./components/WorkspaceNavigation";
 import { PageShell } from "./components/PageShell";
 import { PageHeader } from "./components/PageHeader";
 import { PageContent } from "./components/PageContent";
-import { PageTabs } from "./components/PageTabs";
+import { ListDisplay } from "./components/ListDisplay";
 import { SearchInput } from "./components/SearchInput";
 import { threads, filterThreads } from "./threads.mjs";
 import {
@@ -166,6 +166,7 @@ export default function App() {
   const [storageBlocked, setStorageBlocked] = useState(loaded.blocked);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("Needs you");
+  const [group, setGroup] = useState("None");
   const [selected, setSelected] = useState<string | null>(() =>
     new URLSearchParams(window.location.hash.slice(1)).get("thread"),
   );
@@ -259,6 +260,12 @@ export default function App() {
     ),
   }));
   const visible = filterThreads(listItems, filter, query);
+  const grouped: Map<string, typeof visible> = visible.reduce((result: Map<string, typeof visible>, item: typeof visible[number]) => {
+    const label = group === "Status" ? item.status : group === "Type"
+      ? (({ artifact: "Artifacts", prototype: "Prototypes", release: "Releases" } as Record<string, string>)[item.object?.kind as string] || "Threads") : "";
+    result.set(label, [...(result.get(label) || []), item]);
+    return result;
+  }, new Map<string, typeof visible>());
   function startThread() {
     history.replaceState(null, "", window.location.pathname);
     setSection("Threads");
@@ -427,6 +434,7 @@ export default function App() {
         {!storageBlocked && section === "Threads" && !creating && !thread && (
           <ListPanel
             className="thread-inbox"
+            toolbarAlign="right"
             title="Threads"
             actions={<Button variant="ghost" size="icon" aria-label="New thread" onClick={startThread}><Plus size={18} /></Button>}
             search={
@@ -438,19 +446,16 @@ export default function App() {
               />
             }
             filters={
-              <PageTabs
-                ariaLabel="Filter threads"
-                value={filter}
-                onChange={setFilter}
-                items={["All", "Needs you", "Working", "Done"].map((value) => ({
-                  value,
-                  label: value,
-                }))}
-              />
+              <ListDisplay filter={filter} onFilter={setFilter}
+                filters={["All", "Needs you", "Working", "Done"].map(value => ({ value, label: value }))}
+                group={group} onGroup={setGroup}
+                groups={["None", "Status", "Type"].map(value => ({ value, label: value }))} />
             }
           >
             <div className="thread-list">
-              {visible.map((t: Thread & { parentId: string | null; object?: { kind: string }; description: string; status: string }) => {
+              {Array.from(grouped.entries()).map(([label, rows]) => <section key={label} className="thread-list-group">
+              {label && <h2>{label}</h2>}
+              {rows.map((t: Thread & { parentId: string | null; object?: { kind: string }; description: string; status: string }) => {
                 const kind = t.object?.kind;
                 const Icon = kind === "artifact" ? FileText : kind === "prototype" ? AppWindow : kind === "release" ? Rocket : MessageCircle;
                 return (
@@ -464,6 +469,7 @@ export default function App() {
                   />
                 );
               })}
+              </section>)}
               {!visible.length && (
                 <div className="empty-list">
                   <p>No matching threads.</p>
@@ -472,6 +478,7 @@ export default function App() {
                     onClick={() => {
                       setQuery("");
                       setFilter("All");
+                      setGroup("None");
                     }}
                   >
                     Reset filters
