@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import "./panel-content-header.css";
 
-export function PanelContentHeader({ title, actions }: { title: string; actions?: ReactNode }) {
-  return <header className="panel-content-header"><h2 className="panel-title-typography">{title}</h2>{actions}</header>;
+export function PanelContentHeader({ title, titleAccessory, actions }: { title: ReactNode; titleAccessory?: ReactNode; actions?: ReactNode }) {
+  return <header className="panel-content-header"><div className="panel-content-heading" style={typeof title === "string" ? undefined : { flex: 1 }}>{typeof title === "string" ? <h2 className="panel-title-typography">{title}</h2> : title}{titleAccessory}</div>{actions}</header>;
 }

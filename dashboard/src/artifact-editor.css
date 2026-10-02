@@ -191,13 +191,13 @@
 .artifact-document-title {
   width: 100%;
   height: auto;
-  min-height: 32px;
+  min-height: 0;
   border: 0;
   border-radius: 0;
   box-shadow: none;
   background: transparent;
   padding: 0;
-  margin: 0 0 16px;
+  margin: 0;
 }
 .artifact-document .artifact-document-title:focus,
 .artifact-document .artifact-document-title:focus-visible {
