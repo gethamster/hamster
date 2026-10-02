@@ -1,6 +1,6 @@
 # Work brief: bring your own agent to System
 
-Status: implementation and local qualification in progress. Baseline reviewed October 2, 2026. This brief and the
+Status: Foundry connection and authorization implementation merged; installed-client qualification in progress. Baseline reviewed October 2, 2026. This brief and the
 [marketing website brief](marketing-website.md) define coordinated work; their
 publication does not complete the implementation milestones below.
 
@@ -29,6 +29,8 @@ Add external-agent consent and credential records to Foundry's existing identity
 The external MCP transport remains at the authenticated Adam boundary. Its protected-resource metadata names Foundry's configured authorization server. Adam verifies the delegated credential through a private Foundry adapter and invokes narrowly scoped owning operations with verified member/grant context; it never forwards browser cookies. Foundry and all downstream product APIs remain private behind the established ingress composition. Changing the authorization authority does not authorize adding a second public ingress or bypassing the existing edge policy.
 
 Earlier local experiments on the historical dashboard are unpublished salvage only. Their tests do not qualify the current Foundry application or any installed client. Implement and validate against the current Foundry source and an isolated candidate before changing the running application.
+
+[Foundry PR #8](https://github.com/gethamster/foundry/pull/8) merged connection settings, scoped grants and OAuth consent, the private owner-backed adapter, atomic document operations, and revision-bound review controls into the current application. Its repository checks and isolated PostgreSQL/browser qualification passed. Source publication does not update the running application; adoption is coordinated with the native System agent implementation.
 
 ## Required experience
 
@@ -131,13 +133,12 @@ processing local: explain which selected context leaves the instance.
 
 ## Client qualification matrix
 
-The following evidence supports investigation, not a claim that System has
-passed an installed-client test. Recheck host documentation during implementation.
+Qualify each named host independently. The October 2 installed-client canaries used Claude Code 2.1.263 with the System skill/plugin and manually issued credentials for two fixture members. Alice edited a shared document and replayed the same operation without another revision. Bob read Alice's edit, refined it, and read back the saved result with his existing restricted permissions. This proves two people using the same installed client; registered-client OAuth, embedded presentation, different-client teamwork, and delivery through a verified release remain unqualified.
 
 | Client family | Documented foundation | System qualification |
 | --- | --- | --- |
-| Claude | [Remote connectors and authorization](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) | Planned; verify each advertised Claude surface and plugin installation separately. |
-| OpenAI | [MCP-backed plugin UI](https://developers.openai.com/plugins/build/chatgpt-ui) | Planned; verify the advertised ChatGPT, Codex, and primary-agent/dot surfaces separately rather than assuming interchangeability. |
+| Claude | [Remote connectors and authorization](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) | Claude Code 2.1.263: installed tools, plugin instructions, shared-document edits, restricted member identity, and idempotent replay verified locally. Claude remote connectors and embedded UI remain unqualified. |
+| OpenAI | [MCP-backed plugin UI](https://developers.openai.com/plugins/build/chatgpt-ui) | Codex CLI 0.153.4 rejected the requested GPT-6.1 Sol model for this account before the tool test. No model fallback was used. ChatGPT, Codex, and primary-agent/dot surfaces remain independently unqualified. |
 | Grok | [Custom MCP connectors](https://docs.x.ai/grok/connectors) | Planned; qualify the exact Grok/Grokbot host, presentation, and account requirements. |
 | Other MCP clients | Adam's authenticated Streamable HTTP contract | Planned; qualify a named reference client, including a local/open-weight configuration. |
 
@@ -146,6 +147,8 @@ instance and component versions, test date, and evidence for connection,
 delegation, collaboration, documents, previews, approval, progress recovery,
 and revocation. Label each capability verified, unsupported, or unverified;
 do not infer rich UI, notification, or login parity from tool discovery.
+
+The installed Claude canary exposed a wire compatibility error: Adam advertised a newer MCP revision while returning older list shapes, so the client connected without loading tools. The corrected transport advertises implemented revisions through `2025-11-25`, negotiates a supported revision, and rejects unsupported subsequent headers and per-request envelopes before dispatch. Tests and the installed client verify the corrected tool path; newer protocol support must be implemented and qualified before being advertised.
 
 ## Milestones and acceptance
 
