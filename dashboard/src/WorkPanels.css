@@ -246,6 +246,7 @@
 .workspace-panes .docked-page-heading {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-rows: minmax(32px, auto);
   align-items: center;
 }
 .docked-page-heading > [role="group"] {
