@@ -18,13 +18,13 @@ test('creation links belong to their matching event even at identical timestamps
 test('custom and unmatched migrated files retain creation events in date order', () => {
   const rows = historyTimeline([], artifacts, [{ id: 'custom', title: 'Checklist', at: '2026-10-02T12:00:00Z' }]);
   assert.deepEqual(rows.map(row => row.files[0].id), ['custom', 'code', 'brief']);
-  assert.equal(rows[0].title, 'Artifact created');
+  assert.equal(rows[0].title, 'Checklist created');
 });
 test('same-time unrelated events do not acquire files and revision must match', () => {
   const rows = historyTimeline([...events, { title: 'Approval requested · v1', revision: 1, at }], [...artifacts, { ...artifacts[1], id: 'v2', revision: 2 }]);
   assert.equal(rows.flatMap(row => row.files).length, 3);
   assert.deepEqual(rows.find(row => row.title.startsWith('Approval')).files, []);
-  assert.deepEqual(rows.find(row => row.title === 'Artifact created').files.map(file => file.id), ['v2']);
+  assert.deepEqual(rows.find(row => row.title === 'Implementation created').files.map(file => file.id), ['v2']);
 });
 test('source records are unchanged and empty history is empty', () => {
   const before = JSON.stringify({ events, artifacts });

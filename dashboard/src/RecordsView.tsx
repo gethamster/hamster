@@ -399,10 +399,14 @@ export function Journey({ thread, onOpenArtifact }: {
         {events.map(event => (
           <li key={event.id}>
             <span className="journey-dot" />
-            <div>
-              <strong>{event.title}</strong>
-              <p>{new Date(event.at).toLocaleString()}</p>
-              <ArtifactMessageLinks files={event.files} onOpen={onOpenArtifact} />
+            <div className="journey-event-content">
+              <div className="journey-event-heading">
+                {event.id.startsWith("artifact:") ? (
+                  <button className="journey-artifact-title" onClick={() => onOpenArtifact(event.files[0].id)}>{event.title}</button>
+                ) : <strong>{event.title}</strong>}
+                <time dateTime={event.at}>{new Date(event.at).toLocaleString()}</time>
+              </div>
+              {!event.id.startsWith("artifact:") && <ArtifactMessageLinks files={event.files} onOpen={onOpenArtifact} />}
             </div>
           </li>
         ))}

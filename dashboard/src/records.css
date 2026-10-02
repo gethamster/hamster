@@ -431,3 +431,8 @@
     padding-top: 112px;
   }
 }
+.journey-event-content { flex: 1; min-width: 0; }
+.journey-event-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 24px; }
+.journey-event-heading time { font-size: 12px; color: var(--text-muted); white-space: nowrap; }
+.journey-artifact-title { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-size: 14px; font-weight: 500; text-align: left; cursor: pointer; }
+.journey-artifact-title:hover { text-decoration: underline; }
