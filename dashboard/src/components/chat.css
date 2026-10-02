@@ -54,9 +54,6 @@
   padding: var(--composer-inset);
   background: var(--surface-control);
 }
-.chat-composer-bar:focus-within {
-  border-color: var(--stroke-strong);
-}
 .chat-composer textarea {
   display: block;
   flex: 1;
