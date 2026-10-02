@@ -7,7 +7,7 @@ export function FileList({
   onOpen,
   view = "list",
 }: {
-  view?: "list" | "grid";
+  view?: "list" | "grid" | "cloud";
   files: { id: string; title: string }[];
   onOpen: (id: string) => void;
 }) {

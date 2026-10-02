@@ -11,3 +11,11 @@
 .file-browser-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; max-width: 100%; }
 .file-browser-actions .search-input { width: 240px; min-width: 0; }
 .file-browser-empty { color: var(--text-muted); font-size: 14px; padding: 24px 0; }
+
+.file-list-cloud { display: flex; flex-wrap: wrap; gap: 8px; }
+.file-list-cloud > li { max-width: 100%; min-width: 0; }
+.file-list-cloud .list-row { max-width: 100%; width: auto; min-height: 32px; height: auto; padding: 6px 12px; gap: 7px; border-radius: 999px; background: var(--surface-hover); }
+.file-list-cloud .list-row:hover { background: var(--surface-control); }
+.file-list-cloud .list-row-icon { flex: 0 0 16px; display: flex; width: 16px; height: 16px; }
+.file-list-cloud .list-row-icon svg { width: 16px; height: 16px; color: var(--text-muted); }
+.file-list-cloud .list-row-title { font-size: 13px; font-weight: 400; white-space: normal; overflow-wrap: anywhere; }
