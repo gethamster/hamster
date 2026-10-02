@@ -158,6 +158,11 @@ unknown fields, duplicate project IDs or slugs within an installation, and
 invalid identities or image digests. Workers cannot select a different authority
 file through a request or environment variable.
 
+The protected-mount smoke test is separate from portable repository checks. In
+the provisioned Linux worker fixture, run
+`SYSTEM_TEST_PUBLICATION_AUTHORITY=1 cargo test --locked provisioned_linux_authority_matches_only_its_tuple -- --ignored`.
+The flag enables only this test; it cannot change the publisher's authority path.
+
 The versioned file declares only trusted publication tuples:
 
 ```json

@@ -155,6 +155,16 @@ mod tests {
     #[test]
     #[ignore = "requires an operator-provisioned Linux read-only authority mount"]
     fn provisioned_linux_authority_matches_only_its_tuple() {
+        // The repository gate includes every ignored test. This fixture also needs
+        // an explicit operator mount, so only its dedicated Linux gate opts in.
+        if std::env::var_os("SYSTEM_TEST_PUBLICATION_AUTHORITY").as_deref()
+            != Some(std::ffi::OsStr::new("1"))
+        {
+            eprintln!(
+                "Linux publication authority fixture not provisioned; run with SYSTEM_TEST_PUBLICATION_AUTHORITY=1 on the protected read-only mount."
+            );
+            return;
+        }
         let policy = parse(&std::fs::read(AUTHORITY).unwrap()).unwrap();
         let project = &policy.projects[0];
         let selected = super::super::Request {
