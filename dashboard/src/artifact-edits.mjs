@@ -209,6 +209,8 @@ export function validArtifactDrafts(thread, drafts) {
 export function saveArtifactDraft(thread, id, input) {
   if (!artifactsFor(thread).some((a) => a.id === id) || !validDraft(input))
     throw new Error("Enter a document title and valid content.");
+  const unreviewed = thread.jobs?.artifacts.find(a => a.id === id && a.status === "draft" && a.reviews?.length === 0);
+  if (unreviewed) return { ...thread, jobs: { ...jobsFor(thread), artifacts: thread.jobs.artifacts.map(a => a.id === id ? { ...a, title: input.title.trim(), body: input.body, document: structuredClone(input.document) } : a) } };
   const jobs = jobsFor(thread),
     existing = jobs.documentDrafts || [];
   if (!existing.some((d) => d.artifactId === id) && existing.length >= 500)

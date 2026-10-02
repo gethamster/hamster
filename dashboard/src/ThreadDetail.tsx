@@ -36,7 +36,7 @@ import {
   ThreadArtifacts,
   ReleaseReview,
 } from "./ThreadJobs";
-import { jobsFor, handoffContext } from "./jobs.mjs";
+import { jobsFor, handoffContext, createDraftArtifact } from "./jobs.mjs";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { createThread, addMember, transition } from "./workflow.mjs";
@@ -127,10 +127,8 @@ export function Detail({
   }, [selectedRecordId]);
   const [artifactBrowsing, setArtifactBrowsing] = useState(false);
   const [artifactToolbar, setArtifactToolbar] = useState<HTMLDivElement | null>(null);
-  const [creatingArtifact, setCreatingArtifact] = useState(false);
   useEffect(() => {
     setArtifactBrowsing(false);
-    setCreatingArtifact(false);
   }, [navigationKey]);
   const [actor, setActor] = useState("owner");
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -183,7 +181,6 @@ export function Detail({
     } else heading.current?.focus({ preventScroll: true });
   }, [view]);
   function navigate(next: View) {
-    setCreatingArtifact(false);
     if (next === "conversation") {
       setActor("owner");
       if (pendingMention.current) {
@@ -595,10 +592,19 @@ export function Detail({
             <div className="panel-toolbar-actions">
               {view === "artifacts" && (
                 <PanelAddAction
-                  compact={!creatingArtifact}
+                  compact
                   label="Create artifact"
-                  open={creatingArtifact}
-                  onToggle={() => setCreatingArtifact(!creatingArtifact)}
+                  open={false}
+                  onToggle={() => {
+                    try {
+                      const next = createDraftArtifact(thread);
+                      const id = jobsFor(next).artifacts.at(-1)!.id;
+                      setArtifactBrowsing(false);
+                      update(next);
+                      onOpenRecord("artifact", id, next);
+                      setError("");
+                    } catch (error) { setError((error as Error).message); }
+                  }}
                 />
               )}
               <Button
@@ -636,8 +642,6 @@ export function Detail({
                   ? recordId || conversation.object.recordId
                   : undefined
               }
-              creating={creatingArtifact}
-              onCreatingChange={setCreatingArtifact}
               onOpenRecord={(id, updated) => {
                 setArtifactBrowsing(false);
                 onOpenRecord("artifact", id, updated);

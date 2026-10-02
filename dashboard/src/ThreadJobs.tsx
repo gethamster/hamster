@@ -20,7 +20,7 @@ import {
   submitArtifactDraft,
 } from "./artifact-edits.mjs";
 import { PanelAddAction } from "./components/PanelAddAction";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { createPortal } from "react-dom";
 import { ArtifactReviewPill, type ArtifactReview } from "./components/ArtifactReviewPill";
 import { ArtifactApprovalAction } from "./components/ArtifactApprovalAction";
@@ -32,7 +32,6 @@ import {
   jobsFor,
   addContext,
   configureBuild,
-  createArtifact,
   setArtifactReview,
   artifactReviews,
   requestArtifactReview,
@@ -283,7 +282,7 @@ function ArtifactDocument({
           aria-label="Document title"
           value={title}
           maxLength={120}
-          onChange={(event) => setTitle(event.target.value)}
+          onChange={(event) => { setTitle(event.target.value); save(latestContent, event.target.value); }}
           onBlur={() => {
             const nextTitle = title.trim();
             if (!nextTitle) {
@@ -333,7 +332,10 @@ function ArtifactDocument({
             onAddReviewer={onAddReviewer}
             onRequest={(approver) => {
               try {
-                if (hasEdits || !record.status) {
+                if (record.status === "draft" && artifactReviews(record).length === 0) {
+                  update(requestArtifactReview(thread, record.id, approver));
+                  setContentEdited(false);
+                } else if (hasEdits || !record.status) {
                   const saved = saveArtifactDraft(thread, record.id, {
                     title: title.trim() || current.title, ...latestContent,
                   });
@@ -356,8 +358,6 @@ export function ThreadArtifacts({
   thread,
   update,
   onError,
-  creating,
-  onCreatingChange,
   selectedRecordId,
   onOpenRecord,
   browsing = false,
@@ -366,18 +366,10 @@ export function ThreadArtifacts({
 }: Props & {
   toolbar: HTMLElement | null;
   onAddReviewer: () => void;
-  creating: boolean;
-  onCreatingChange: (creating: boolean) => void;
   browsing?: boolean;
   selectedRecordId?: string;
   onOpenRecord?: (id: string, updated?: Thread) => void;
 }) {
-  const formRef = useRef<HTMLFormElement>(null);
-  const [title, setTitle] = useState("");
-  const [content, setContent] = useState<ArtifactEditorValue>({
-    body: "",
-    document: { type: "doc", content: [{ type: "paragraph" }] },
-  });
   const [selectedId, setSelectedId] = useState("");
   const documents: DocumentRecord[] = [
     ...jobsFor(thread).artifacts,
@@ -388,66 +380,9 @@ export function ThreadArtifacts({
     documents.find(
       (document) => document.id === (selectedRecordId || selectedId),
     );
-  const requestApproval = (approver: string) => {
-    if (!formRef.current?.reportValidity()) return;
-    try {
-      const next = createArtifact(
-        thread,
-        title,
-        content.body,
-        approver,
-        content.document,
-      );
-      const id = jobsFor(next).artifacts.at(-1)!.id;
-      setSelectedId(id);
-      update(next);
-      onOpenRecord?.(id, next);
-      onCreatingChange(false);
-      setTitle("");
-      setContent({
-        body: "",
-        document: { type: "doc", content: [{ type: "paragraph" }] },
-      });
-      onError("");
-    } catch (error) {
-      onError((error as Error).message);
-    }
-  };
   return (
     <section className="work-panel-ui artifact-workspace">
-      {creating ? (
-        <form
-          ref={formRef}
-          className="artifact-document"
-          onSubmit={(event) => event.preventDefault()}
-        >
-          <div className="artifact-document-scroll">
-            <Input
-              autoFocus
-              className="artifact-document-title"
-              aria-label="Document title"
-              placeholder="Untitled"
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              maxLength={120}
-              required
-            />
-            <ArtifactEditor
-              key="new-artifact"
-              {...content}
-              onChange={setContent}
-            />
-          </div>
-          {toolbar && createPortal(
-            <ArtifactApprovalAction
-              members={thread.members}
-              currentUserId={currentUserId}
-              onAddReviewer={onAddReviewer}
-              onRequest={requestApproval}
-            />, toolbar
-          )}
-        </form>
-      ) : selected ? (
+      {selected ? (
         <ArtifactDocument
           key={selected.id}
           toolbar={toolbar}

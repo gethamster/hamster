@@ -63,6 +63,15 @@ export function configureBuild(t, mode, app, repository, kind) {
     previewKind: kind,
   };
 }
+export function createDraftArtifact(t) {
+  const jobs = jobsFor(t);
+  if (jobs.artifacts.length >= 30) throw new Error("This thread supports up to 30 custom artifacts.");
+  return withJobs(t, { artifacts: [...jobs.artifacts, {
+    id: `${t.id}:custom:${jobs.artifacts.length + 1}`, title: "Untitled", body: "",
+    document: { type: "doc", content: [{ type: "paragraph" }] },
+    approverId: "owner", status: "draft", reviews: [], at: new Date().toISOString(),
+  }] });
+}
 export function createArtifact(t, title, body, approverId, document) {
   const jobs = jobsFor(t);
   if (
@@ -112,6 +121,8 @@ function updateArtifactReviews(t, id, update) {
   return withJobs(t, { artifacts: jobs.artifacts.map((a) => a.id === id ? next : a) });
 }
 export function requestArtifactReview(t, id, reviewerId) {
+  const artifact = jobsFor(t).artifacts.find(a => a.id === id);
+  if (artifact && !text(artifact.body, 100000)) throw new Error("Add content before requesting approval.");
   if (reviewerId === "owner" || !t.members.some((m) => m.id === reviewerId))
     throw new Error("Choose a teammate to review this artifact.");
   return updateArtifactReviews(t, id, (reviews) => {
@@ -223,7 +234,7 @@ function validContext(items) {
 function validReviews(a, member) {
   if (a.reviews === undefined) return ["pending", "approved"].includes(a.status);
   const reviews = a.reviews;
-  if (!Array.isArray(reviews) || !reviews.length || reviews.length > 100) return false;
+  if (!Array.isArray(reviews) || reviews.length > 100) return false;
   const active = reviews.filter((r) => r && r.status !== "cancelled");
   return reviews.every((r) => r && member(r.reviewerId) && timestamp(r.at) &&
     ["pending", "approved", "changes_requested", "cancelled"].includes(r.status) &&
@@ -244,7 +255,7 @@ function validArtifacts(items, member) {
         a &&
         text(a.id) &&
         text(a.title, 120) &&
-        text(a.body, 100000) &&
+        (text(a.body, 100000) || (a.status === "draft" && typeof a.body === "string" && a.body.length <= 100000)) &&
         (a.document === undefined || validArtifactDocument(a.document)) &&
         member(a.approverId) &&
         validReviews(a, member) &&
