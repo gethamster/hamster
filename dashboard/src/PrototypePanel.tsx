@@ -1,5 +1,6 @@
+import { PageContent } from "./components/PageContent";
 import { useState } from "react";
-import { ChevronRight, FileCode2, RotateCw } from "lucide-react";
+import { ChevronRight, FileCode2, RotateCw, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageTabs } from "./components/PageTabs";
 import { Preview } from "./Preview";
@@ -33,7 +34,7 @@ export function PrototypePanel({
   const info = prototypeInfo(thread.previewKind, thread.feedback);
   const repository = jobsFor(thread).build.repository;
   return (
-    <section className="prototype-panel" aria-label="Prototype workspace">
+    <PageContent spacing="responsive" className="prototype-panel" aria-label="Prototype workspace">
       <div className="prototype-toolbar">
         <div className="prototype-view-controls">
           <span className="prototype-version">v{thread.revision}</span>
@@ -48,6 +49,10 @@ export function PrototypePanel({
           />
         </div>
         <div className="prototype-toolbar-actions">
+          <Button nativeButton={false} variant="ghost" size="icon-sm" aria-label="Open preview in new tab" title="Open preview in new tab"
+            render={<a href={`?preview=${encodeURIComponent(thread.id)}`} target="_blank" rel="noopener noreferrer" />}>
+            <ExternalLink size={15} aria-hidden="true" />
+          </Button>
           <Button
             variant="ghost"
             size="icon-sm"
@@ -100,7 +105,7 @@ export function PrototypePanel({
       <span className="sr-only" role="status">
         {notice}
       </span>
-    </section>
+    </PageContent>
   );
 }
 

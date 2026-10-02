@@ -136,3 +136,5 @@
     padding: 14px;
   }
 }
+.standalone-preview .app-preview-canvas { min-height: 100dvh; border-radius: 0; }
+.standalone-preview-unavailable { padding: 32px; }
