@@ -1,6 +1,6 @@
 .pinned-nav-item { position: relative; min-width: 0; }
 .workspace-nav nav .pinned-nav-open { width: 100%; }
-.workspace-nav nav .pinned-nav-unpin {
+.workspace-nav .pinned-nav-unpin {
   position: absolute;
   right: 4px;
   top: 50%;
@@ -22,16 +22,16 @@
   opacity: 1;
   pointer-events: auto;
 }
-.workspace-nav nav .pinned-nav-unpin:hover { background: var(--surface-control); }
+.workspace-nav .pinned-nav-unpin:hover { background: var(--surface-control); }
 @media (max-width: 800px) {
   .pinned-nav-item { flex-shrink: 0; }
 }
 @media (hover: none), (pointer: coarse) {
-  .workspace-nav nav .pinned-nav-unpin { opacity: 1; pointer-events: auto; }
+  .workspace-nav .pinned-nav-unpin { opacity: 1; pointer-events: auto; }
   .workspace-nav nav .pinned-nav-open { padding-right: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .workspace-nav nav .pinned-nav-unpin { transition: none; }
+  .workspace-nav .pinned-nav-unpin { transition: none; }
 }
 
 .pinned-nav-item:hover, .pinned-nav-item:focus-within { background: var(--surface-hover); }

@@ -1,7 +1,9 @@
+import { NavigationHoverAction } from "./NavigationHoverAction";
 import { PinnedNavigationItem } from "./PinnedNavigationItem";
 import { ResizeHandle } from "./ResizeHandle";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
+  Settings,
   Layers2,
   Menu,
   X,
@@ -33,6 +35,7 @@ export function WorkspaceNavigation({
   onThreads,
   onOpenPin,
   onUnpin,
+  onSettings,
 }: {
   creating: boolean;
   systemActive: boolean;
@@ -43,6 +46,7 @@ export function WorkspaceNavigation({
     description: string;
     active: boolean;
   }[];
+  onSettings: () => void;
   onNewThread: () => void;
   onSystem: () => void;
   onThreads: () => void;
@@ -169,6 +173,7 @@ export function WorkspaceNavigation({
       </nav>}
     </div>
   );
+  const settingsAction = <NavigationHoverAction label="Settings" onClick={() => navigate(onSettings)}><Settings size={16} aria-hidden="true" /></NavigationHoverAction>;
   return (
     <aside
       ref={navigation}
@@ -189,9 +194,9 @@ export function WorkspaceNavigation({
         >
           <Menu size={20} />
         </Button>
-        <div className="nav-brand">
+        <div className="nav-brand pinned-nav-item nav-brand-settings">
           <Layers2 size={21} aria-hidden="true" />
-          <span>Foundry</span>
+          <span>Foundry</span>{settingsAction}
         </div>
         <Button
           variant={creating ? "secondary" : "ghost"}
@@ -220,12 +225,14 @@ export function WorkspaceNavigation({
                 <X size={20} />
               </Dialog.Close>
             </div>
+            <nav aria-label="Settings"><Button variant="ghost" onClick={() => navigate(onSettings)}><Settings size={17} />Appearance</Button></nav>
             {navigationContent()}
           </Dialog.Popup>
         </Dialog.Portal>
       </Dialog.Root>
       <div className="desktop-navigation">
         {!showContent ? (
+          <div className="pinned-nav-item nav-brand-settings nav-brand-compact">
           <Button
             className="nav-expand"
             variant="ghost"
@@ -241,10 +248,11 @@ export function WorkspaceNavigation({
               aria-hidden="true"
             />
           </Button>
+          {settingsAction}</div>
         ) : (
-          <div className="nav-brand">
+          <div className="nav-brand pinned-nav-item nav-brand-settings">
             <Layers2 size={21} aria-hidden="true" />
-            <span>Foundry</span>
+            <span>Foundry</span>{settingsAction}
           </div>
         )}
         {navigationContent(!showContent)}

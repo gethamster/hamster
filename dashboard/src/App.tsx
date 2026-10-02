@@ -1,3 +1,4 @@
+import { SettingsPanel } from "./SettingsPanel";
 import { advanceLocalLifecycle } from "./lifecycle.mjs";
 import {
   conversationRows,
@@ -92,6 +93,7 @@ function initial() {
   }
 }
 export default function App() {
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [section, setSection] = useState<Section | "System">(
     window.location.hash === "#system" ? "System" : "Threads",
   );
@@ -339,7 +341,9 @@ export default function App() {
   }
   return (
     <div className="app-shell has-navigation">
+      <SettingsPanel open={settingsOpen} onOpenChange={setSettingsOpen} />
       <WorkspaceNavigation
+        onSettings={() => setSettingsOpen(true)}
         creating={creating}
         systemActive={section === "System"}
         threadsActive={section === "Threads" && !selected && !creating}

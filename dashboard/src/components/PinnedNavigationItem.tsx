@@ -1,3 +1,4 @@
+import { NavigationHoverAction } from "./NavigationHoverAction";
 import { PinOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import "./pinned-navigation-item.css";
@@ -21,10 +22,9 @@ export function PinnedNavigationItem({ title, description, tooltip, active, onOp
           {description && <span className="pin-description">{description}</span>}
         </span>
       </Button>
-      <Button variant="ghost" size="icon-sm" className="pinned-nav-unpin"
-        aria-label={`Unpin ${title}`} onClick={onUnpin}>
+      <NavigationHoverAction label={`Unpin ${title}`} onClick={onUnpin}>
         <PinOff size={16} aria-hidden="true" />
-      </Button>
+      </NavigationHoverAction>
     </div>
   );
 }
