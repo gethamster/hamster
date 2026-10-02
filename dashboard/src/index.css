@@ -119,6 +119,7 @@
   --surface-panel: var(--card);
   --surface-control: var(--popover);
   --surface-hover: var(--hover-solid);
+  --surface-subtle: color-mix(in oklch, var(--surface-panel) 65%, var(--surface-hover));
   --surface-selected: var(--secondary);
   --control-hover: var(--hover-solid);
   --text-primary: var(--foreground);
@@ -184,6 +185,7 @@
   --surface-panel: var(--card);
   --surface-control: var(--popover);
   --surface-hover: var(--hover-solid);
+  --surface-subtle: color-mix(in oklch, var(--surface-panel) 65%, var(--surface-hover));
   --surface-selected: var(--secondary);
   --control-hover: var(--hover-solid);
   --text-primary: var(--foreground);
