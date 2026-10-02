@@ -1,15 +1,19 @@
 import { Popover } from "@base-ui/react/popover";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Network, Send, X } from "lucide-react";
+import { ArrowLeft, Ellipsis, Network, Send, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ChatComposer } from "./ChatComposer";
 import "./thread-navigation.css";
-import { ThreadHierarchyFields, type ThreadKind, type HierarchyChoice } from "./ThreadHierarchyFields";
+import { PillPicker } from "./PillPicker";
+import { ListRow } from "./ListRow";
 
+type HierarchyChoice = { id: string; title: string };
 export type ThreadHierarchyControl = {
-  kind: string; parentId: string | null; parents: HierarchyChoice[]; ancestors: HierarchyChoice[];
-  onKind: (kind: ThreadKind) => void; onParent: (id: string | null) => void;
+  kind: string; parents: HierarchyChoice[]; children: HierarchyChoice[];
+  availableChildren: HierarchyChoice[]; moveTargets: HierarchyChoice[];
+  onAdd: (childId: string) => void; onRemove: (childId: string) => void;
+  onMove: (childId: string, parentId: string) => void;
   onCreate: (() => void) | null;
 };
 
@@ -58,8 +62,9 @@ export function ThreadNavigation({
   hierarchy?: ThreadHierarchyControl;
 }) {
   const [open, setOpen] = useState(false);
+  const [managing, setManaging] = useState<string | null>(null);
   const children = nodes.filter((node) => node.parentId === current.id);
-  useEffect(() => { setOpen(false); }, [current.id]);
+  useEffect(() => { setOpen(false); setManaging(null); }, [current.id]);
   return (
     <Popover.Root open={open && (!!hierarchy || children.length > 0)} onOpenChange={setOpen}>
       <Popover.Trigger
@@ -73,17 +78,33 @@ export function ThreadNavigation({
       <Popover.Portal>
         <Popover.Positioner sideOffset={6} align="end" className="thread-navigation-positioner">
           <Popover.Popup className="thread-navigation-popover" aria-label={hierarchy ? "Thread structure" : "Sub-threads"}>
-            {hierarchy && <ThreadHierarchyFields kind={hierarchy.kind} parentId={hierarchy.parentId}
-              parents={hierarchy.parents} onKind={hierarchy.onKind} onParent={hierarchy.onParent} />}
-            <div className="thread-navigation-children">
-              {hierarchy?.ancestors.map(parent => <button key={parent.id} type="button" onClick={() => { setOpen(false); onOpen(parent.id); }}><ArrowLeft size={14} aria-hidden="true" /> {parent.title}</button>)}
-              {children.map((child) => (
-                <button key={child.id} type="button" onClick={() => {
-                  setOpen(false);
-                  onOpen(child.id);
-                }}>{child.title}</button>
-              ))}
-            </div>
+            {hierarchy?.parents.length ? <div className="thread-navigation-children">
+              <div className="thread-navigation-label">Parents</div>
+              {hierarchy.parents.map(parent => <ListRow key={parent.id} icon={<ArrowLeft size={14} />} title={parent.title}
+                onClick={() => { setOpen(false); onOpen(parent.id); }} />)}
+            </div> : null}
+            {hierarchy && <>
+              {hierarchy.children.length > 0 && <div className="thread-navigation-children">
+                <div className="thread-navigation-label">{hierarchy.kind === "goal" ? "Initiatives" : "Briefs"}</div>
+                {hierarchy.children.map(child => <div key={child.id}>
+                  <div className="thread-membership-row">
+                    <ListRow icon={<Network size={16} />} title={child.title} onClick={() => { setOpen(false); onOpen(child.id); }} />
+                    <Button size="icon-sm" variant="ghost" aria-label={`Manage ${child.title}`} onClick={() => setManaging(managing === child.id ? null : child.id)}><Ellipsis size={14} /></Button>
+                  </div>
+                  {managing === child.id && <div className="thread-membership-actions">
+                    {hierarchy.moveTargets.length > 0 && <PillPicker ariaLabel={`Move ${child.title}`} value="" options={[{value: "", label: "Move to…"}, ...hierarchy.moveTargets.map(target => ({value: target.id, label: target.title}))]} onChange={id => { if (id) { hierarchy.onMove(child.id, id); setManaging(null); } }} />}
+                    <Button size="sm" variant="ghost" onClick={() => { hierarchy.onRemove(child.id); setManaging(null); }}>Remove from {hierarchy.kind === "goal" ? "goal" : "initiative"}</Button>
+                  </div>}
+                </div>)}
+              </div>}
+              {hierarchy.availableChildren.length > 0 && <PillPicker ariaLabel="Add existing thread" value=""
+                options={[{value: "", label: "Add existing…"}, ...hierarchy.availableChildren.map(child => ({value: child.id, label: child.title}))]}
+                onChange={id => { if (id) hierarchy.onAdd(id); }} />}
+            </>}
+            {children.filter(child => !hierarchy?.children.some(member => member.id === child.id)).length > 0 && <div className="thread-navigation-children">
+              {hierarchy && <div className="thread-navigation-label">Conversations</div>}
+              {children.filter(child => !hierarchy?.children.some(member => member.id === child.id)).map(child => <ListRow key={child.id} icon={<Network size={16} />} title={child.title} onClick={() => { setOpen(false); onOpen(child.id); }} />)}
+            </div>}
             {hierarchy?.onCreate && <Button variant="ghost" size="sm" onClick={() => { setOpen(false); hierarchy.onCreate?.(); }}>Create {hierarchy.kind === "goal" ? "initiative" : "brief"}</Button>}
           </Popover.Popup>
         </Popover.Positioner>
@@ -167,24 +188,11 @@ export function ThreadMessageAction({
                   <X aria-hidden="true" />
                 </Button>
               </div>
-              <label htmlFor={`${id}-destination`}>Thread</label>
-              <select
-                id={`${id}-destination`}
-                value={destination}
-                onChange={(event) => setDestination(event.target.value)}
-                disabled={busy}
-                autoFocus
-              >
-                <option value="">Choose a thread</option>
-                {targets.map((node) => (
-                  <option key={node.id} value={node.id}>
-                    {node.title}
-                    {node.parentId
-                      ? ` · ${nodes.find((parent) => parent.id === node.parentId)?.title ?? "Sub-thread"}`
-                      : ""}
-                  </option>
-                ))}
-              </select>
+              <PillPicker ariaLabel="Thread" value={destination} onChange={setDestination}
+                disabled={busy} autoFocus portalContainer={dialog}
+                options={[{value: "", label: "Choose a thread"}, ...targets.map(node => ({
+                  value: node.id, label: node.title + (node.parentId ? ` · ${nodes.find(parent => parent.id === node.parentId)?.title ?? "Sub-thread"}` : ""),
+                }))]} />
               {!targets.length && (
                 <div className="thread-navigation-empty">
                   Create another thread to send a message.

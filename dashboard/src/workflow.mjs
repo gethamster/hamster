@@ -1,4 +1,4 @@
-import { threadKinds, threadKind, parentThreadId, validThreadHierarchy } from "./thread-hierarchy.mjs";
+import { threadKinds, parentThreadIds, normalizeThreadHierarchy, validThreadHierarchy } from "./thread-hierarchy.mjs";
 import { withPrimaryBrief, primaryArtifacts, currentBrief } from "./primary-artifacts.mjs";
 import { saveArtifactDraft } from "./artifact-edits.mjs";
 import { validateLifecycle, updateLifecycle } from "./lifecycle.mjs";
@@ -21,15 +21,15 @@ const clean = (value) =>
   typeof value === "string" && value.trim().length > 0 && value.length <= 4000;
 export function createThread(idea, id, options = {}) {
   const kind = options.threadKind ?? "work";
-  const parentId = options.parentThreadId ?? null;
-  if (!threadKinds.includes(kind) || (parentId !== null && (!clean(parentId) || parentId === id || kind === "goal")))
+  const parents = parentThreadIds(options);
+  if (!threadKinds.includes(kind) || (!Array.isArray(parents) || new Set(parents).size !== parents.length || parents.some(parent => !clean(parent) || parent === id) || (kind === "goal" && parents.length) || (kind === "initiative" && parents.length > 1)))
     throw new Error("Invalid thread grouping.");
   if (!clean(idea) || !clean(id))
     throw new Error("Add an idea to start a thread.");
   return describe(withPrimaryBrief({
     id,
     threadKind: kind,
-    parentThreadId: parentId,
+    parentThreadIds: [...parents],
     title: idea.trim().slice(0, 85),
     brief: idea.trim(),
     members: [{ id: "owner", name: "You", role: "owner" }],
@@ -256,7 +256,7 @@ export function decode(raw) {
     );
     if (!restored.every((t) => validRecords(t) && validJobs(t) && (t.lifecycle === undefined || validateLifecycle(t.lifecycle)))) return null;
     if (!validThreadHierarchy(restored)) return null;
-    return restored.map(t => ({ ...t, threadKind: threadKind(t), parentThreadId: parentThreadId(t) })).map(withPrimaryBrief).map(describe);
+    return restored.map(normalizeThreadHierarchy).map(withPrimaryBrief).map(describe);
   } catch {
     return null;
   }

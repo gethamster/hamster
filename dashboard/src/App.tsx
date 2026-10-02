@@ -1,7 +1,10 @@
 import { hierarchyNavigation, threadTypeGroup } from "./thread-hierarchy-navigation.mjs";
 import { useActionFeedback } from "./components/ActionFeedback";
-import { threadKind, parentThreadId, hierarchyParentCandidates, threadAncestors, updateThreadHierarchy } from "./thread-hierarchy.mjs";
-import type { ThreadKind } from "./components/ThreadHierarchyFields";
+import { threadKind, threadParents, threadChildren, hierarchyChildCandidates, addThreadMembership, removeThreadMembership, moveThreadMembership } from "./thread-hierarchy.mjs";
+import { parseThreadCommand } from "./thread-command.mjs";
+import { projectThreadList, readThreadListPreference, saveThreadListPreference, THREAD_LIST_PREFERENCE_KEY } from "./thread-list-view.mjs";
+import { PillPicker } from "./components/PillPicker";
+type ThreadKind = "goal" | "initiative" | "work";
 import { SettingsPanel } from "./SettingsPanel";
 import { advanceLocalLifecycle } from "./lifecycle.mjs";
 import {
@@ -194,7 +197,16 @@ export default function App() {
   );
   const [creating, setCreating] = useState(false);
   const [idea, setIdea] = useState("");
-  const [newKind, setNewKind] = useState<ThreadKind>("work");
+  const [listPreference, setListPreference] = useState(() => readThreadListPreference(() => localStorage));
+  function changeListPreference(patch: {view?: string; type?: string}) {
+    const next = {...listPreference, ...patch}; setListPreference(next);
+    if (!saveThreadListPreference(() => localStorage,next)) hierarchyFeedback("Display preferences could not be saved.");
+  }
+  useEffect(() => {
+    const sync = (event: StorageEvent) => { if (event.key === THREAD_LIST_PREFERENCE_KEY || event.key === null) setListPreference(readThreadListPreference(() => localStorage)); };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
   const [newParent, setNewParent] = useState<string | null>(null);
   const hierarchyFeedback = useActionFeedback();
   const [pinState] = useState(() => {
@@ -277,9 +289,8 @@ export default function App() {
     (item) => item.id === (conversation?.ownerId || selected),
   );
   const navigationNodes = hierarchyNavigation(conversations, items);
-  function changeHierarchy(patch: { threadKind?: string; parentThreadId?: string | null }) {
-    if (!thread) return;
-    try { applyItems(updateThreadHierarchy(items, thread.id, patch)); hierarchyFeedback(""); }
+  function changeMembership(action: () => Thread[]) {
+    try { applyItems(action()); hierarchyFeedback(""); }
     catch (error) { hierarchyFeedback((error as Error).message); }
   }
   const listItems = conversationRows(conversations, items).map((row: Thread & { ownerId: string; parentId: string | null; object?: { kind: string } }) => ({
@@ -291,7 +302,8 @@ export default function App() {
       items.find((item) => item.id === row.ownerId)!,
     ),
   }));
-  const visible = filterThreads(listItems, filter, query);
+  const matchingIds = new Set<string>(filterThreads(listItems, filter, query).map((row: Thread) => row.id));
+  const visible = projectThreadList(listItems, "list", listPreference.type, matchingIds).map((entry: {row: Thread}) => entry.row);
   const grouped: Map<string, typeof visible> = visible.reduce((result: Map<string, typeof visible>, item: typeof visible[number]) => {
     const label = group === "Status" ? item.status : group === "Type"
       ? threadTypeGroup(item) : "";
@@ -299,7 +311,7 @@ export default function App() {
     return result;
   }, new Map<string, typeof visible>());
   function startThread(kind: ThreadKind = "work", parent: string | null = null) {
-    setNewKind(kind);
+    setIdea(kind === "work" && !parent ? "" : `/${kind === "work" ? "brief" : kind} `);
     setNewParent(parent);
     history.replaceState(null, "", window.location.pathname);
     setSection("Threads");
@@ -343,7 +355,11 @@ export default function App() {
     try {
       if (items.length >= 100)
         throw new Error("This local demo supports up to 100 threads.");
-      const t = createThread(idea, `TH-${crypto.randomUUID().slice(0, 8)}`, { threadKind: newKind, parentThreadId: newParent });
+      const parsed = parseThreadCommand(idea);
+      const parent = items.find(item => item.id === newParent);
+      if (parent && (threadKind(parent) === "goal" ? parsed.threadKind !== "initiative" : parsed.threadKind !== "work"))
+        throw new Error("Use /initiative under a goal or /brief under an initiative.");
+      const t = createThread(parsed.idea, `TH-${crypto.randomUUID().slice(0, 8)}`, { threadKind: parsed.threadKind, parentThreadIds: newParent ? [newParent] : [] });
       applyItems([t, ...items]);
       openThread(t.id);
       setQuery("");
@@ -486,25 +502,24 @@ export default function App() {
                 items={["Needs you", "All", "Pinned", "Working", "Done"].map(value => ({ value, label: value }))} />
             }
             toolbarActions={
-              <ListDisplay group={group} onGroup={setGroup}
-                groups={["None", "Status", "Type"].map(value => ({ value, label: value }))} />
+              <><PillPicker ariaLabel="Filter thread type" value={listPreference.type} onChange={type => changeListPreference({type})} options={[{value:"all",label:"All types"},{value:"goal",label:"Goals"},{value:"initiative",label:"Initiatives"},{value:"work",label:"Briefs"}]} /><ListDisplay view={listPreference.view} onView={view => changeListPreference({view})} group={group} onGroup={setGroup}
+                groups={["None", "Status", "Type"].map(value => ({ value, label: value }))} /></>
             }
           >
             <div className="thread-list">
-              {Array.from(grouped.entries()).map(([label, rows]) => <section key={label} className="thread-list-group">
+              {(listPreference.view === "tree" ? [["", visible]] as [string, typeof visible][] : Array.from(grouped.entries())).map(([label, rows]) => <section key={label} className="thread-list-group">
               {label && <h2>{label}</h2>}
-              {rows.map((t: Thread & { parentId: string | null; object?: { kind: string }; description: string; status: string }) => {
+              {projectThreadList(listPreference.view === "tree" ? listItems : rows, listPreference.view, listPreference.type, matchingIds).map(({row: t, depth, key}: {row: Thread & { parentId: string | null; object?: { kind: string }; description: string; status: string }; depth: number; key: string}) => {
                 const kind = t.object?.kind;
                 const Icon = kind === "artifact" ? FileText : kind === "prototype" ? AppWindow : kind === "release" ? Rocket : MessageCircle;
                 return (
-                  <ListRow
-                    key={t.id}
+                  <div key={key} style={{paddingInlineStart: `${Math.min(depth, 5) * 20}px`}}><ListRow
                     icon={<Icon size={20} aria-hidden="true" />}
                     title={t.title}
                     subtitle={t.description}
                     trailing={t.status}
                     onClick={() => openThread(t.id)}
-                  />
+                  /></div>
                 );
               })}
               </section>)}
@@ -517,6 +532,7 @@ export default function App() {
                       setQuery("");
                       setFilter("All");
                       setGroup("None");
+                      changeListPreference({type: "all"});
                     }}
                   >
                     Reset filters
@@ -530,9 +546,6 @@ export default function App() {
           <section className="detail-pane">
             {creating ? (
               <NewThreadPage
-                kind={newKind} parentId={newParent}
-                parents={hierarchyParentCandidates(items, "__new_thread__", newKind)}
-                onKind={kind => { setNewKind(kind); setNewParent(null); }} onParent={setNewParent}
                 value={idea}
                 onChange={setIdea}
                 onSubmit={create}
@@ -550,10 +563,12 @@ export default function App() {
                 conversations={conversations}
                 navigationNodes={navigationNodes}
                 hierarchy={conversation!.id === thread.id ? {
-                  kind: threadKind(thread), parentId: parentThreadId(thread),
-                  parents: hierarchyParentCandidates(items, thread.id), ancestors: threadAncestors(items, thread.id),
-                  onKind: kind => changeHierarchy({ threadKind: kind, parentThreadId: null }),
-                  onParent: parent => changeHierarchy({ parentThreadId: parent }),
+                  kind: threadKind(thread), parents: threadParents(items, thread.id), children: threadChildren(items, thread.id),
+                  availableChildren: hierarchyChildCandidates(items, thread.id),
+                  moveTargets: items.filter(item => item.id !== thread.id && threadKind(item) === threadKind(thread)),
+                  onAdd: id => changeMembership(() => addThreadMembership(items, thread.id, id)),
+                  onRemove: id => changeMembership(() => removeThreadMembership(items, thread.id, id)),
+                  onMove: (id, parent) => changeMembership(() => moveThreadMembership(items, thread.id, parent, id)),
                   onCreate: threadKind(thread) === "work" ? null : () => startThread(threadKind(thread) === "goal" ? "initiative" : "work", thread.id),
                 } : undefined}
                 onOpenThread={openThread}

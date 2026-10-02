@@ -59,8 +59,16 @@ When fork/merge services are connected, carry source thread, artifact, and exact
 
 ## Shared thread hierarchy
 
-Organizational grouping is Goal → Initiative → Brief/work. Every node is a thread with its own discussion and workflow/artifact ownership. There is no project container or separate strategy level. Any kind can remain standalone; a goal can parent initiatives, and an initiative can parent work threads. Changing type or parent must preserve a valid hierarchy and reject missing parents, self-parenting, and cycles.
+Organizational grouping is Goal → Initiative → Brief/work. Create a type through `/goal`, `/initiative`, or `/brief` in the shared composer; plain text creates a Brief. Type is fixed after creation. Each node retains its own discussion and artifact ownership. Any kind can remain standalone. An initiative can belong to one goal, and a Brief can belong to multiple initiatives.
 
-The workflow thread stores its organizational type and parent thread identity separately from the contextual conversation graph. That graph's `ownerId` and `parentId` continue to represent a workflow owner's artifact/prototype/release discussions. Grouping a work thread never rewrites those addresses or moves its Brief, Spec, Plan, drafts, reviews, or versions. Navigation combines these relationships for up/down movement, without persisting the combined view as ownership data.
+Manage membership from the parent: add an existing child, remove its membership, or move that membership to another eligible parent. Moving one membership preserves other initiative memberships. Every occurrence opens the same thread and artifact identities. Reject missing parents, invalid type combinations, self-parenting, and cycles. Repeated membership additions are idempotent.
 
-Type and parent choices are workspace data, not personal list preferences. The local frontend persists them with the workspace snapshot and includes them in its backup; this does not provide server-backed team synchronization. Integration must enforce the same constraints centrally and authorize workspace-wide reparenting. Older snapshots without hierarchy metadata restore as standalone work threads.
+The workflow stores `threadKind` and `parentThreadIds` separately from the contextual conversation graph. Its `ownerId` and `parentId` still represent the workflow owner's artifact/prototype/release discussions. Organizational membership never moves the Brief, Spec, Plan, drafts, reviews, or versions. Old scalar parent identities migrate to the membership array; missing metadata restores as a standalone Brief.
+
+The thread list filters by Goal, Initiative, or Brief. Display offers List and Tree. List shows each underlying conversation once; Tree repeats a shared Brief under each initiative with stable occurrence keys and the same navigation identity. Filtered trees retain ancestor context. Standalone threads remain visible. View preference is browser-local and separate from artifact layout preference; memberships are workspace data included in workspace persistence and backup.
+
+Backend integration must authorize membership changes centrally and enforce immutable type and membership constraints. Browser-local persistence does not provide team synchronization.
+
+## Unsent lifecycle drafts
+
+Revision requests, question answers, finding resolutions, signal observations, and review comments use the shared browser draft store. Keys include the owning thread, contextual action, version, and question/finding/reviewer identity where applicable. Refresh, navigation, and cancel retain text; successful submission clears the unsent draft. Existing saved review comments remain the fallback when reopening a decision. Concurrent panels and browser tabs synchronize the same draft key. Storage failures report through shared action feedback while retaining the current in-memory text. These drafts remain browser-local and are not backend records.
