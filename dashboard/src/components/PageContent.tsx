@@ -2,11 +2,12 @@ import type { ComponentPropsWithoutRef } from "react";
 import "./page-content.css";
 
 type PageContentProps = ComponentPropsWithoutRef<"section"> & {
+  align?: "center" | "start";
   width?: "standard" | "wide" | "full";
   centered?: boolean;
   spacing?: "default" | "responsive";
 };
 
-export function PageContent({ width = "standard", spacing = "default", centered = false, className = "", ...props }: PageContentProps) {
-  return <section {...props} className={`page-content ${className}`} data-width={width} data-spacing={spacing} data-centered={centered || undefined} />;
+export function PageContent({ width = "standard", align = "center", spacing = "default", centered = false, className = "", ...props }: PageContentProps) {
+  return <section {...props} className={`page-content ${className}`} data-align={align} data-width={width} data-spacing={spacing} data-centered={centered || undefined} />;
 }
