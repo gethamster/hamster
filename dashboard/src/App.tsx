@@ -451,7 +451,7 @@ export default function App() {
           </PageContent>
         )}
 
-        <SystemConversation active={section === "System"} />
+        <SystemConversation active={section === "System"} threads={items} onOpenThread={openThread} />
         {!storageBlocked && section === "Threads" && !creating && !thread && (
           <ListPanel
             className="thread-inbox"

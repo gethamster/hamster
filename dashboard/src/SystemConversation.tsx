@@ -1,3 +1,6 @@
+import { MessagesSquare } from "lucide-react";
+import { ArtifactMessageLinks } from "./components/ArtifactMessageLinks";
+import { createThread } from "./workflow.mjs";
 import { useEffect, useRef, useState } from "react";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
@@ -7,10 +10,15 @@ import {
   initialConversation,
   loadConversation,
   saveConversation,
+  seedCalculatorExchange,
 } from "./system-conversation.mjs";
 import "./system-conversation.css";
 
-export function SystemConversation({ active }: { active: boolean }) {
+export function SystemConversation({ active, threads, onOpenThread }: {
+  active: boolean;
+  threads: ReturnType<typeof createThread>[];
+  onOpenThread: (id: string) => void;
+}) {
   const [loaded] = useState(() => {
     try {
       return loadConversation(localStorage);
@@ -22,6 +30,9 @@ export function SystemConversation({ active }: { active: boolean }) {
   const [blocked, setBlocked] = useState(loaded.blocked);
   const [error, setError] = useState("");
   const messages = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (active && !blocked) setConversation((previous: ReturnType<typeof initialConversation>) => seedCalculatorExchange(previous, threads));
+  }, [active, blocked, threads]);
   useEffect(() => {
     if (blocked) return;
     try {
@@ -37,7 +48,7 @@ export function SystemConversation({ active }: { active: boolean }) {
   }, [active, conversation.messages.length]);
   return (
     <PageContent
-      style={{ maxWidth: "65rem" }}
+      width="conversation"
       className="system-conversation"
       hidden={!active}
       aria-label="Chief conversation"
@@ -59,13 +70,15 @@ export function SystemConversation({ active }: { active: boolean }) {
           <p className="system-empty">What’s on your mind?</p>
         )}
         {conversation.messages.map(
-          (message: { role: string; text: string }, index: number) => (
+          (message: { role: string; text: string; thread?: {id: string; title: string} }, index: number) => (
             <MessageBubble
               author={message.role === "user" ? "You" : "Chief"}
               outgoing={message.role === "user"}
               key={index}
             >
               {message.text}
+              {message.thread && threads.some(thread => thread.id === message.thread!.id) &&
+                <ArtifactMessageLinks files={[message.thread]} icon={MessagesSquare} onOpen={onOpenThread} />}
             </MessageBubble>
           ),
         )}
