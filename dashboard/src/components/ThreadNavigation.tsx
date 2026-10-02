@@ -1,3 +1,4 @@
+import { Popover } from "@base-ui/react/popover";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Network, Send, X } from "lucide-react";
@@ -48,72 +49,33 @@ export function ThreadNavigation({
   onOpen: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const id = useId();
   const children = nodes.filter((node) => node.parentId === current.id);
-  useEffect(() => {
-    setOpen(false);
-  }, [current.id]);
-  useEffect(() => {
-    if (!open) return;
-    const outside = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpen(false);
-        trigger.current?.focus();
-      }
-    };
-    document.addEventListener("pointerdown", outside);
-    document.addEventListener("keydown", escape);
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("keydown", escape);
-    };
-  }, [open]);
+  useEffect(() => { setOpen(false); }, [current.id]);
   return (
-    <div className="thread-navigation" ref={root}>
-      <Button
-        ref={trigger}
-        type="button"
-        variant="ghost"
-        size="icon-sm"
+    <Popover.Root open={open && children.length > 0} onOpenChange={setOpen}>
+      <Popover.Trigger
+        render={<Button variant="ghost" size="icon-sm" />}
         title="Sub-threads"
         aria-label="Sub-threads"
-        aria-expanded={open && children.length > 0}
-        aria-controls={id}
         disabled={!children.length}
-        onClick={() => setOpen((value) => !value)}
       >
         <Network aria-hidden="true" />
-      </Button>
-      {open && children.length > 0 && (
-        <div
-          id={id}
-          className="thread-navigation-popover"
-          role="region"
-          aria-label="Sub-threads"
-        >
-          <div className="thread-navigation-children">
-            {children.map((child) => (
-              <button
-                key={child.id}
-                type="button"
-                onClick={() => {
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner sideOffset={6} align="end" className="thread-navigation-positioner">
+          <Popover.Popup className="thread-navigation-popover" aria-label="Sub-threads">
+            <div className="thread-navigation-children">
+              {children.map((child) => (
+                <button key={child.id} type="button" onClick={() => {
                   setOpen(false);
                   onOpen(child.id);
-                }}
-              >
-                {child.title}
-              </button>
-            ))}
-          </div>
-
-        </div>
-      )}
-    </div>
+                }}>{child.title}</button>
+              ))}
+            </div>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }
 

@@ -1,14 +1,5 @@
-.thread-navigation {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
+.thread-navigation-positioner { z-index: 100; }
 .thread-navigation-popover {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 6px);
-  z-index: 50;
   width: min(280px, calc(100vw - 32px));
   padding: 8px;
   border: 1px solid var(--stroke-default);
