@@ -2,7 +2,8 @@ import { lifecycleFor } from "./lifecycle.mjs";
 import { DividedList } from "./components/DividedList";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { formatHistoryDate } from "./history-timeline.mjs";
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
+import { ChatComposer } from "./components/ChatComposer";
 import { Button } from "@/components/ui/button";
 import { PanelAddAction } from "./components/PanelAddAction";
 import { addReleaseSignal, releaseSignalsFor } from "./release-signals.mjs";
@@ -25,8 +26,7 @@ export function ReleaseLifecycle({
   const [adding, setAdding] = useState(false);
   const [text, setText] = useState("");
   const signals = releaseSignalsFor(thread).filter((signal: { revision: number }) => signal.revision === lifecycleFor(thread).versions.find((v: any) => v.id === lifecycleFor(thread).currentVersionId)?.number).slice().sort((a: { at: string }, b: { at: string }) => Date.parse(b.at) - Date.parse(a.at));
-  function save(event: FormEvent) {
-    event.preventDefault();
+  function save() {
     try {
       update(addReleaseSignal(thread, text));
       setText("");
@@ -42,23 +42,17 @@ export function ReleaseLifecycle({
         signals.length > 0 ? <PanelAddAction label="Add observation" open={adding} onToggle={() => setAdding(!adding)} /> : undefined
       } />
       {(adding || !signals.length) && (
-        <form className="wp-form" onSubmit={save}>
-          <label>
-            Observation
-            <textarea
-              autoFocus={adding}
-              value={text}
-              onChange={(event) => setText(event.target.value)}
-              maxLength={4000}
-              placeholder="What are you noticing since release?"
-              rows={3}
-              required
-            />
-          </label>
-          <Button type="submit" size="sm" disabled={!text.trim()}>
-            Save
-          </Button>
-        </form>
+        <ChatComposer
+          label="Observation"
+          value={text}
+          submitLabel="Save observation"
+          onSubmit={save}
+          textareaProps={{
+            autoFocus: adding,
+            onChange: event => setText(event.target.value),
+            placeholder: "What are you noticing?",
+          }}
+        />
       )}
       {signals.length > 0 && (
         <DividedList className="release-signal-list">
