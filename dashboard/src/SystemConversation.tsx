@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
 import { PageContent } from "./components/PageContent";
-import { PageHeader } from "./components/PageHeader";
 import {
   appendExchange,
   initialConversation,
@@ -38,14 +37,11 @@ export function SystemConversation({ active }: { active: boolean }) {
   }, [active, conversation.messages.length]);
   return (
     <PageContent
-      width="wide"
+      style={{ maxWidth: "65rem" }}
       className="system-conversation"
       hidden={!active}
-      aria-label="System conversation"
+      aria-label="Chief conversation"
     >
-      <PageHeader
-        title="System"
-      />
       {blocked && (
         <p role="alert" className="system-save-error">
           This conversation couldn’t be loaded or saved. Existing data is
@@ -65,7 +61,7 @@ export function SystemConversation({ active }: { active: boolean }) {
         {conversation.messages.map(
           (message: { role: string; text: string }, index: number) => (
             <MessageBubble
-              author={message.role === "user" ? "You" : "System"}
+              author={message.role === "user" ? "You" : "Chief"}
               outgoing={message.role === "user"}
               key={index}
             >
@@ -76,12 +72,12 @@ export function SystemConversation({ active }: { active: boolean }) {
       </div>
       <ChatComposer
         sticky
-        label="Message System"
+        label="Message Chief"
         value={conversation.draft}
         error={error}
         textareaProps={{
           id: "system-message",
-          placeholder: "Message System…",
+          placeholder: "Message Chief…",
           onChange: (event) =>
             setConversation({ ...conversation, draft: event.target.value }),
         }}

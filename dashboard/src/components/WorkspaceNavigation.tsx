@@ -113,10 +113,10 @@ export function WorkspaceNavigation({
   }
   const navigationContent = (compact = false) => (
     <div className={`nav-content${compact ? " nav-content-compact" : ""}`}>
-      <nav aria-label="System" className="system-navigation">
+      <nav aria-label="Chief" className="system-navigation">
         <Button
-          aria-label="System"
-          title={compact ? "System" : undefined}
+          aria-label="Chief"
+          title={compact ? "Chief" : undefined}
           variant={systemActive ? "secondary" : "ghost"}
           aria-current={systemActive ? "page" : undefined}
           onClick={() => {
@@ -124,7 +124,7 @@ export function WorkspaceNavigation({
           }}
         >
           <MessageCircle size={17} />
-          {!compact && "System"}
+          {!compact && "Chief"}
         </Button>
       </nav>
       <nav aria-label="Threads" className="nav-title-row">
