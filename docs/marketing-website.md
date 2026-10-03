@@ -1,10 +1,10 @@
 # Work brief: System early marketing website
 
 Status: local implementation complete; public launch deferred at the owner's
-request. Reviewed October 2, 2026. The dedicated `system-website` repository
-contains the site and its own intake service. This brief is coordinated with
+request. Reviewed October 3, 2026. The dedicated `system-website` repository
+contains the site and its own intake service at local commit `51ca35d`. This brief is coordinated with
 [agent integrations](agent-integrations.md); neither the site nor its signup
-service has been deployed publicly.
+service has been deployed publicly. Implementation code has not been pushed; public launch remains outside the requested local build.
 
 ## Local delivery
 
@@ -15,7 +15,7 @@ local SQLite database and explicitly says they have not been sent to the System
 team. The repository's intake CLI can list, export, and delete those records.
 
 Local verification passed 17 backend tests and 10 browser tests, including
-desktop and mobile accessibility checks. A manual browser submission was
+desktop and mobile accessibility checks at widths of 1440 and 390 pixels, with zero axe violations. Backend line coverage was 96.56%, and the dependency audit found no vulnerabilities. A manual browser submission was
 verified in storage and the disposable test record was deleted. Public signup
 delivery, domain/hosting selection, the receiving owner, and a public retention
 policy remain launch requirements. The remaining acceptance criteria describe
@@ -95,7 +95,7 @@ promise migration of private host chat history or the host agent's memory.
 Use actual product views or explicitly labeled prototypes. A staged walkthrough
 must not resemble evidence of a completed live build or deployment. The
 [integration matrix](agent-integrations.md#client-qualification-matrix) supplies
-client support claims; [readiness](readiness.md) and component release evidence
+client support claims. Its latest installed Claude canary completed local delivery continuation through acceptance, verified release, and coherent recovered thread readback after the projection repair. Human decisions used authenticated browser links; production sign-in, embedded host controls, and other hosts require separate qualification. Keep the local website's availability labels tied to those demonstrated capabilities. [Readiness](readiness.md) and component release evidence
 supply deployment claims. Marketing publication does not change those gates.
 
 ## Repository, interfaces, and delivery ownership
