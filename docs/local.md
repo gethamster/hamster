@@ -4,8 +4,19 @@ Foundry builds system checkpoints and promotes their existing images into Local.
 Local builds Hello, Calculator, and Notes on durable Git branches. Cloud remains
 a later target.
 
-Both installations use `compose/compose.template.json`, embedded in the Rust
-`system` CLI. `system local init` generates private configuration
+Studio is the human application in [`apps/studio`](../apps/studio/README.md);
+Foundry remains an installation scope. Its `foundry` executable and `FOUNDRY_*`
+configuration retain their existing identities. Use
+[Studio's runtime runbook](../apps/studio/docs/local-runtime.md) to qualify an
+isolated application candidate. Source consolidation does not replace a running
+Studio or native-agent installation, migrate its state, or refresh its image pins.
+
+Both installations use the assembled `compose/compose.template.json`, embedded in the Rust
+`system` CLI. The editable service fragments live in `discovery`, `delivery`,
+`releases`, `signals`, `sandboxes`, and `foundations`; shared inputs and the
+assembly manifest live in `distribution`. Keep the rendered service, network,
+volume, and installation identities unchanged when reorganizing these sources.
+`system local init` generates private configuration
 outside this checkout; `system local render` renders the digest-pinned Compose
 manifest. Configuration changes take effect on the next deployment; deployment
 never builds or pulls an image. Bind-mounted settings are fingerprinted so
@@ -38,7 +49,7 @@ Every runtime and dependency needs a digest. The required keys are `discover`,
 `clickstack` and `mongo` together to make the optional UI profile available.
 The example above shows the shape, not a complete usable lock.
 
-Install the CLI with `cargo install --locked --path .`, then initialize each installation once:
+Install the CLI with `cargo install --locked --path packages/system --bin system`, then initialize each installation once:
 
 ```sh
 system local init foundry "$HOME/.local/share/hamster-system/foundry"
@@ -54,7 +65,7 @@ authorized model-provider settings in the private
 installer never reads cloud secrets or copies login sessions.
 
 Package the native worker helper with Delivery using the System-owned
-`containers/delivery-tools/Dockerfile`. The explicit publisher request supplies
+`delivery/containers/delivery-tools/Dockerfile`. The explicit publisher request supplies
 `DELIVERY_IMAGE` as a previously verified digest; the overlay preserves Delivery's
 runtime user and entrypoint. Acceptance publication invokes `system-worker`
 inside this image. A plain Delivery image supplies the setup API but does not
@@ -64,7 +75,7 @@ After the publisher has supplied and made the locked images available to the
 host Docker daemon, start and inspect an installation:
 
 ```sh
-cargo install --locked --path .
+cargo install --locked --path packages/system --bin system
 system local up local "$HOME/.local/share/hamster-system/local"
 system local status local "$HOME/.local/share/hamster-system/local"
 ```
@@ -87,7 +98,7 @@ system setup git local "$HOME/.local/share/hamster-system/local"
 
 ## Apply Delivery setup through its API
 
-Install the Rust CLI from this checkout with `cargo install --locked --path .`.
+Install the Rust CLI from this checkout with `cargo install --locked --path packages/system --bin system`.
 The pinned Delivery image must be built from Horde 0.6.19 or later and include
 `horde setup-serve`; older images cannot
 serve these operations. Publish and select that image before starting the

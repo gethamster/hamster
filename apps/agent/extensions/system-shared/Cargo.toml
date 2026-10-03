@@ -1,0 +1,17 @@
+[package]
+name = "system-shared"
+version = "0.1.0"
+edition = "2024"
+publish = false
+links = "system-shared"
+
+[package.metadata.adam.extension]
+source = "extension"
+dist = "extension"
+
+[dependencies]
+adam = { git = "https://github.com/gethamster/adam.git", rev = "a642f5ee561619ab6c04a79c8e020bdaffb02eb6", default-features = false }
+
+[build-dependencies]
+adam-build = { git = "https://github.com/gethamster/adam.git", rev = "a642f5ee561619ab6c04a79c8e020bdaffb02eb6" }
+adam-extension = { git = "https://github.com/gethamster/adam.git", rev = "a642f5ee561619ab6c04a79c8e020bdaffb02eb6" }

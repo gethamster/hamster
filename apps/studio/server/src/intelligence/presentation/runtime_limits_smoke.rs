@@ -1,0 +1,352 @@
+//! Owning input capture against PostgreSQL and a mocked committed SDK stream; no callback/model.
+use super::super::runtime_limits;
+use super::super::snapshot_valid;
+use super::*;
+
+pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow::Result<()> {
+    let id = Uuid::new_v4();
+    let source = Uuid::new_v4();
+    let work = Uuid::new_v4();
+    let target = Uuid::new_v4();
+    let outsider = Uuid::new_v4();
+    let session = "wrun_runtime_limit_smoke";
+    let request = json!({"requestId":format!("{session}:limit:input:100"),"kind":"session-limit","prompt":"Continue?","action":{"kind":"tool-call","toolName":"session_limit_continuation","callId":format!("{session}:limit:input:100"),"input":{"kind":"input","limit":99,"usedTokens":100}},"display":"confirmation","allowFreeform":false,"options":[{"description":"Grant a fresh token budget","id":"continue","label":"Approve","style":"primary"},{"description":"Stop now","id":"stop","label":"Stop","style":"danger"}]});
+    // An actual internal callback emits only at/id, without any human delivery IDs.
+    let event = json!({"type":"input.requested","meta":{"at":"2026-10-03T00:00:00Z","id":"runtime-limit-event"},"data":{"requests":[request.clone()]}});
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let prior = std::env::var("FOUNDRY_ADAM_URL").ok();
+    unsafe { std::env::set_var("FOUNDRY_ADAM_URL", &origin) };
+    let peer = axum::Router::new().route(
+        "/eve/v1/session/{id}/stream",
+        axum::routing::get(move || {
+            let body = format!("{event}\n");
+            async move { body }
+        }),
+    );
+    let serving = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Unrelated actor')")
+        .bind(outsider)
+        .execute(&state.pool)
+        .await?;
+    for (resource, kind) in [
+        (id, "conversation"),
+        (source, "knowledge"),
+        (work, "thread"),
+        (target, "thread"),
+    ] {
+        sqlx::query(
+            "INSERT INTO resources(id,org_id,parent_id,kind,creator_id) VALUES($1,$2,$2,$3,$4)",
+        )
+        .bind(resource)
+        .bind(org)
+        .bind(kind)
+        .bind(actor)
+        .execute(&state.pool)
+        .await?;
+    }
+    sqlx::query(
+        "INSERT INTO intelligence_records(resource_id,title,body) VALUES($1,'Evidence','Fixture')",
+    )
+    .bind(source)
+    .execute(&state.pool)
+    .await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,creator_id,creation_operation,adam_session_id,application_id,runtime_url,application_revision,execution_tenant,execution_project) VALUES($1,$2,$6,$3,'runtime-limit-smoke',$4,'system-agent',$5,'smoke-revision','broker-smoke','chief')")
+        .bind(id).bind(org).bind(actor).bind(session).bind(&origin).bind(target).execute(&state.pool).await?;
+    let mut context = browser_context(state, actor, org, Some(target)).await?;
+    context.conversation_id = Some(id);
+    for captured in [source, work] {
+        sqlx::query("INSERT INTO intelligence_context_sources(org_id,conversation_id,source_id,source_version,actor_id,policy_revision) VALUES($1,$2,$3,1,$4,$5)").bind(org).bind(id).bind(captured).bind(actor).bind(context.policy_revision).execute(&state.pool).await?;
+    }
+    sqlx::query("UPDATE resources SET version=2 WHERE id=$1")
+        .bind(work)
+        .execute(&state.pool)
+        .await?;
+    let target_version: i64 = sqlx::query_scalar("SELECT version FROM resources WHERE id=$1")
+        .bind(target)
+        .fetch_one(&state.pool)
+        .await?;
+    let proof = json!({"authority":"emitting-step","scope":{"organizationId":org,"conversationId":id,"sessionId":session},"eventId":"runtime-limit-event","inputRequestIds":[request["requestId"]],"respondentId":actor,"targetId":target,"targetVersion":target_version,"policyRevision":context.policy_revision,"audience":context.audience});
+    assert!(
+        matches!(
+            native_inputs(state, actor, id).await,
+            Err(AppError::Unavailable(_))
+        ),
+        "An internal callback with no committed emitting proof has no human delivery authority"
+    );
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM intelligence_native_inputs WHERE conversation_id=$1",
+    )
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await?;
+    assert_eq!(count, 0);
+    sqlx::query("INSERT INTO intelligence_events(id,org_id,resource_id,producer,operation_id,direction,kind,payload_hash,payload,state,context) VALUES($1,$2,$3,'system-agent:committed-runtime','runtime-limit-event','observe','input.requested','fixture','{}','complete',$4)")
+        .bind(Uuid::new_v4()).bind(org).bind(id).bind(&proof).execute(&state.pool).await?;
+    // A new review may capture this exact ordinary budget request after policy advances,
+    // without rewriting its original emitting-step witness or approving changed artifacts.
+    sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
+        .bind(org)
+        .execute(&state.pool)
+        .await?;
+    context = browser_context(state, actor, org, Some(target)).await?;
+    context.conversation_id = Some(id);
+    assert_ne!(proof["policyRevision"], context.policy_revision);
+    let conversation = conversations::load(state, actor, id, "read").await?;
+    let mut generic = request.clone();
+    generic["kind"] = json!("tool-approval");
+    let generic_event = json!({"type":"input.requested","meta":{"id":"runtime-limit-event"},"data":{"requests":[generic.clone()]}});
+    assert!(
+        matches!(
+            native_respondent(
+                state,
+                &conversation,
+                &[generic_event],
+                generic["requestId"].as_str().unwrap(),
+                &generic
+            )
+            .await,
+            Err(AppError::Conflict(_))
+        ),
+        "An old emitting policy never rebinds a business approval"
+    );
+    let mut changed = request.clone();
+    changed["action"]["input"]["limit"] = json!(98);
+    let recorded = json!({"type":"input.requested","meta":{"id":"runtime-limit-event"},"data":{"requests":[request.clone()]}});
+    assert!(
+        matches!(
+            native_respondent(
+                state,
+                &conversation,
+                &[recorded],
+                request["requestId"].as_str().unwrap(),
+                &changed
+            )
+            .await,
+            Err(AppError::Conflict(_))
+        ),
+        "Review must retain the exact original native request, not only its ID"
+    );
+    let mut tx = state.pool.begin().await?;
+    for revision in [
+        json!(0),
+        json!(context.policy_revision + 1),
+        json!("old-policy"),
+    ] {
+        let mut wrong = proof.clone();
+        wrong["policyRevision"] = revision;
+        assert!(
+            !runtime_limits::rebind_initial_review(
+                state,
+                &mut tx,
+                &context,
+                &conversation,
+                &request,
+                &wrong
+            )
+            .await?
+        );
+    }
+    tx.rollback().await?;
+    // Reproduce the pre-0025 failure only in this disposable fixture schema.
+    sqlx::query("ALTER TABLE intelligence_native_inputs DROP CONSTRAINT intelligence_native_inputs_delivery_ids_check")
+        .execute(&state.pool).await?;
+    sqlx::query("ALTER TABLE intelligence_native_inputs ADD CONSTRAINT intelligence_native_inputs_delivery_ids_check CHECK(cardinality(delivery_ids) BETWEEN 1 AND 100)")
+        .execute(&state.pool).await?;
+    match native_inputs(state, actor, id).await {
+        Err(AppError::Database(error)) => assert_eq!(
+            error
+                .as_database_error()
+                .and_then(|error| error.constraint()),
+            Some("intelligence_native_inputs_delivery_ids_check")
+        ),
+        other => anyhow::bail!(
+            "The legacy delivery constraint must reject internal callback capture: {other:?}"
+        ),
+    }
+    sqlx::query("ALTER TABLE intelligence_native_inputs DROP CONSTRAINT intelligence_native_inputs_delivery_ids_check")
+        .execute(&state.pool).await?;
+    sqlx::query("ALTER TABLE intelligence_native_inputs ADD CONSTRAINT intelligence_native_inputs_delivery_ids_check CHECK(cardinality(delivery_ids) BETWEEN 0 AND 100)")
+        .execute(&state.pool).await?;
+    let cards = native_inputs(state, actor, id).await?;
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["canReply"], true);
+    let row = sqlx::query("SELECT * FROM intelligence_native_inputs WHERE conversation_id=$1")
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await?;
+    assert!(row.get::<Vec<String>, _>("delivery_ids").is_empty());
+    assert_eq!(
+        row.get::<i64, _>("policy_revision"),
+        context.policy_revision
+    );
+    let retained: Value = sqlx::query_scalar("SELECT context FROM intelligence_events WHERE org_id=$1 AND resource_id=$2 AND operation_id='runtime-limit-event'")
+        .bind(org).bind(id).fetch_one(&state.pool).await?;
+    assert_eq!(
+        retained, proof,
+        "The original native witness must remain unchanged"
+    );
+    let snapshot: Value = row.get("source_snapshot");
+    assert_eq!(snapshot.as_array().unwrap().len(), 2);
+    assert!(
+        snapshot
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["sourceId"] == work.to_string() && entry["sourceVersion"] == 1)
+    );
+    assert_eq!(
+        snapshot[0]["sourceVersion"], 1,
+        "Never claim the unseen current version2"
+    );
+    let conversation = conversations::load(state, actor, id, "read").await?;
+    let mut tx = state.pool.begin().await?;
+    assert!(
+        !snapshot_valid(state, &mut tx, &context, &snapshot).await?,
+        "Generic product approvals remain version-bound"
+    );
+    assert!(
+        runtime_limits::valid(state, &mut tx, &context, &conversation, &request, &snapshot).await?
+    );
+    for (key, value) in [
+        ("kind", json!("tool-approval")),
+        ("requestId", json!("another-root:limit:input:100")),
+        ("allowFreeform", json!(true)),
+    ] {
+        let mut wrong = request.clone();
+        wrong[key] = value;
+        assert!(
+            !runtime_limits::valid(state, &mut tx, &context, &conversation, &wrong, &snapshot)
+                .await?
+        );
+    }
+    let mut bounded = context.clone();
+    bounded.automation_grant_id = Some(Uuid::new_v4());
+    assert!(
+        !runtime_limits::valid(state, &mut tx, &bounded, &conversation, &request, &snapshot)
+            .await?
+    );
+    assert!(
+        !runtime_limits::rebind_initial_review(
+            state,
+            &mut tx,
+            &bounded,
+            &conversation,
+            &request,
+            &proof
+        )
+        .await?
+    );
+    let mut external = context.clone();
+    external.external_grant_id = Some(Uuid::new_v4());
+    assert!(
+        !runtime_limits::valid(
+            state,
+            &mut tx,
+            &external,
+            &conversation,
+            &request,
+            &snapshot
+        )
+        .await?
+    );
+    assert!(
+        !runtime_limits::rebind_initial_review(
+            state,
+            &mut tx,
+            &external,
+            &conversation,
+            &request,
+            &proof
+        )
+        .await?
+    );
+    let mut other = context.clone();
+    other.actor_id = outsider;
+    assert!(
+        input_reason_in_connection(state, &mut tx, &other, &conversation, &row)
+            .await?
+            .is_some()
+    );
+    let mut stale = context.clone();
+    stale.policy_revision -= 1;
+    assert_eq!(
+        input_reason_in_connection(state, &mut tx, &stale, &conversation, &row).await?,
+        Some("The session or authority changed.")
+    );
+    let mut audience = context.clone();
+    audience.audience.push(outsider);
+    assert!(
+        !runtime_limits::valid(
+            state,
+            &mut tx,
+            &audience,
+            &conversation,
+            &request,
+            &snapshot
+        )
+        .await?
+    );
+    sqlx::query("UPDATE intelligence_records SET tombstoned_at=now() WHERE resource_id=$1")
+        .bind(source)
+        .execute(&mut *tx)
+        .await?;
+    assert!(
+        !runtime_limits::valid(state, &mut tx, &context, &conversation, &request, &snapshot)
+            .await?
+    );
+    assert!(
+        runtime_limits::rebind_initial_review(
+            state,
+            &mut tx,
+            &context,
+            &conversation,
+            &request,
+            &proof
+        )
+        .await
+        .is_err(),
+        "Lost source access refuses a fresh budget review too"
+    );
+    tx.rollback().await?;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+        .bind(Uuid::new_v4()).bind(org).bind(source).bind(actor).execute(&mut *tx).await?;
+    assert!(
+        !runtime_limits::valid(state, &mut tx, &context, &conversation, &request, &snapshot)
+            .await?
+    );
+    assert!(
+        runtime_limits::rebind_initial_review(
+            state,
+            &mut tx,
+            &context,
+            &conversation,
+            &request,
+            &proof
+        )
+        .await
+        .is_err()
+    );
+    tx.rollback().await?;
+    assert!(native_inputs(state, outsider, id).await.is_err());
+    sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
+        .bind(org)
+        .execute(&state.pool)
+        .await?;
+    let later = native_inputs(state, actor, id).await?;
+    assert_eq!(later.len(), 1);
+    assert_eq!(
+        later[0]["canReply"], false,
+        "A captured review never auto-refreshes its policy"
+    );
+    assert_eq!(later[0]["policyRevision"], context.policy_revision);
+    unsafe {
+        match prior {
+            Some(value) => std::env::set_var("FOUNDRY_ADAM_URL", value),
+            None => std::env::remove_var("FOUNDRY_ADAM_URL"),
+        }
+    };
+    serving.abort();
+    Ok(())
+}

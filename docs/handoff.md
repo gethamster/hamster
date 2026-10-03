@@ -43,7 +43,7 @@ follow the standing tested PR, merge, and established release workflow.
 | Signals | `/Users/andrew/code/signals` | `625035f4935333263f3b9accac24c759845f393e` |
 
 Fetch `main` in each repository before use. The
-[example image lock](../images.lock.example.json) pins published digests, not
+[example image lock](../distribution/images.lock.example.json) pins published digests, not
 necessarily each repository's newest commit. Adam's pin precedes a merged test
 isolation change; Signals' pin precedes a documentation-only change. Keep an
 image's source revision tied to the image that was actually published.
@@ -121,7 +121,7 @@ send cross-service contract changes to the system integrator immediately.
 1. **Horde and AX:** Preserve the working private canary and recheck `ax-5`
    authenticated capability readiness before using it. Enrollment, scheduled
    Docker build, Compose HTTP test, Git commit, and result retrieval passed.
-   The command fixture is `tests/fixtures/ax-docker`; use simulated executors
+   The command fixture is `packages/system/tests/fixtures/ax-docker`; use simulated executors
    for infrastructure checks. Complete two-tenant subscription grants and
    budgets, critical process suspension, cooperative agent cleanup, worker loss,
    uncertain reservations, and durable Run branch reconciliation. The 30 GiB
@@ -214,7 +214,7 @@ A private `clickstack-canary` Helm release is running in
 `hamster-observability` with HyperDX 2.39.1 and MongoDB 8.0.32. The operator MCP
 canary passed authentication, scoped query, second-tenant row exclusion, unknown
 source denial, and key rotation. See the [receipt](observability.md) and
-[chart instructions](../charts/clickstack/README.md). No worker grants exist.
+[chart instructions](../signals/charts/clickstack/README.md). No worker grants exist.
 Finish second-team valid-source denial, enforced tool restrictions, private TLS,
 and hardened Adam/Horde worker client checks before expanding access. The existing
 ClickHouse policy has an additional narrow `clickhouse-clickstack-canary`
@@ -322,7 +322,7 @@ The public installation currently runs Adam 0.1.3 from
 `c4fe4c9102b0a7b07612aacf822534e9a5f90683`. GCP build
 `db56b9f7-030a-4a1f-bbc5-42c5929a7afb` succeeded; source labels, image smoke
 tests, StatefulSet/pod identity, retained PVCs, and public HTTP probes passed.
-The two Adam pins in `images.lock.example.json` match those live digests.
+The two Adam pins in `distribution/images.lock.example.json` match those live digests.
 StatefulSet revision `adam-8ff89fc5` has two ready containers with no restarts.
 An initial rollout timeout cleared after the retained RWO disks attached to
 its new node. The safe deployment receipt is `deployment-0.1.3-receipt.json`

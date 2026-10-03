@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "compose": {
+    "shared": "distribution/compose/studio-candidate-shared.json",
+    "fragments": [
+      {
+        "owner": "discovery",
+        "path": "discovery/compose/studio-candidate.json"
+      },
+      {
+        "owner": "delivery",
+        "path": "delivery/compose/studio-candidate.json"
+      },
+      {
+        "owner": "releases",
+        "path": "releases/compose/studio-candidate.json"
+      },
+      {
+        "owner": "signals",
+        "path": "signals/compose/studio-candidate.json"
+      },
+      {
+        "owner": "sandboxes",
+        "path": "sandboxes/compose/studio-candidate.json"
+      },
+      {
+        "owner": "foundations",
+        "path": "foundations/compose/studio-candidate.json"
+      }
+    ]
+  },
+  "helm": {
+    "chartRoot": "distribution/helm/system",
+    "files": [
+      {
+        "owner": "discovery",
+        "source": "discovery/helm/adam-backend-config.yaml",
+        "target": "templates/adam-backend-config.yaml"
+      },
+      {
+        "owner": "discovery",
+        "source": "discovery/helm/adam-ingress.yaml",
+        "target": "templates/adam-ingress.yaml"
+      },
+      {
+        "owner": "discovery",
+        "source": "discovery/helm/adam-managed-certificate.yaml",
+        "target": "templates/adam-managed-certificate.yaml"
+      },
+      {
+        "owner": "discovery",
+        "source": "discovery/helm/adam-network-policy.yaml",
+        "target": "templates/adam-network-policy.yaml"
+      },
+      {
+        "owner": "delivery",
+        "source": "delivery/helm/bridge-network-policy.yaml",
+        "target": "templates/bridge-network-policy.yaml"
+      },
+      {
+        "owner": "delivery",
+        "source": "delivery/helm/bridge-service.yaml",
+        "target": "templates/bridge-service.yaml"
+      },
+      {
+        "owner": "releases",
+        "source": "releases/helm/releases-network-policy.yaml",
+        "target": "templates/releases-network-policy.yaml"
+      },
+      {
+        "owner": "releases",
+        "source": "releases/helm/releases-serviceaccount.yaml",
+        "target": "templates/releases-serviceaccount.yaml"
+      },
+      {
+        "owner": "sandboxes",
+        "source": "sandboxes/helm/ax-tunnels.yaml",
+        "target": "templates/ax-tunnels.yaml"
+      },
+      {
+        "owner": "foundations",
+        "source": "foundations/helm/walgit-network-policy.yaml",
+        "target": "templates/walgit-network-policy.yaml"
+      },
+      {
+        "owner": "foundations",
+        "source": "foundations/helm/walgit.yaml",
+        "target": "templates/walgit.yaml"
+      },
+      {
+        "owner": "distribution",
+        "source": "distribution/helm/system/templates/_helpers.tpl",
+        "target": "templates/_helpers.tpl"
+      },
+      {
+        "owner": "distribution",
+        "source": "distribution/helm/system/templates/services.yaml",
+        "target": "templates/services.yaml"
+      },
+      {
+        "owner": "distribution",
+        "source": "distribution/helm/system/templates/statefulsets.yaml",
+        "target": "templates/statefulsets.yaml"
+      }
+    ]
+  }
+}

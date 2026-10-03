@@ -1,0 +1,13 @@
+.git
+**/.git
+**/target
+**/node_modules
+**/dist
+**/.adam
+**/.env*
+**/*.db
+**/*.sqlite*
+**/__pycache__
+**/.terraform
+**/*.tfstate*
+**/*.tfvars

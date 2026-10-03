@@ -1,0 +1,398 @@
+import { hierarchyNavigation, threadTypeGroup } from "./thread-hierarchy-navigation.mjs";
+import { useActionFeedback } from "./components/ActionFeedback";
+import { threadKind, threadParents, threadChildren, hierarchyChildCandidates } from "./thread-hierarchy.mjs";
+import { parseThreadCommand } from "./thread-command.mjs";
+import { projectThreadList, readThreadListPreference, saveThreadListPreference } from "./thread-list-view.mjs";
+import { PillPicker } from "./components/PillPicker";
+import { SettingsPanel, type SettingsPage } from "./SettingsPanel";
+import { conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
+import { threadListPresentation } from "./thread-list-presentation.mjs";
+import { ListRow } from "./components/ListRow";
+import { ListPanel } from "./components/ListPanel";
+import { NewThreadPage } from "./NewThreadPage";
+import { type Section } from "./RecordsView";
+import { type PinTarget } from "./PinButton";
+import "./records.css";
+import { SystemConversation } from "./SystemConversation";
+import { Detail } from "./ThreadDetail";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { FileText, MessageCircle, AppWindow, Rocket, Plus } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { WorkspaceNavigation } from "./components/WorkspaceNavigation";
+import { PageShell } from "./components/PageShell";
+import { PageContent } from "./components/PageContent";
+import { PageTabs } from "./components/PageTabs";
+import { ListDisplay } from "./components/ListDisplay";
+import { SearchInput } from "./components/SearchInput";
+import { filterThreads } from "./threads.mjs";
+import { request, post, command as apiCommand, operationId } from "./api";
+import { useAuth } from "./auth/AuthBoundary";
+import { SharedDocument } from "./SharedDocument";
+import { DecisionRequest } from "./DecisionRequest";
+import { useIntelligence } from "./agent-intelligence";
+import { IntelligenceInbox } from "./IntelligenceInbox";
+import { IntelligenceRecordView, intelligenceRecordIcon } from "./IntelligenceRecords";
+type Thread = any;
+type ThreadKind = "goal" | "initiative" | "work";
+
+function conversationResource(node: any): string {
+  if (!node) throw new Error("This thread is no longer available.");
+  if (node.object?.kind === "artifact") return node.object.recordId;
+  if (node.object) return node.ownerId;
+  return node.id;
+}
+
+export default function App() {
+  const [documentId, setDocumentId] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("document"));
+  const [decisionId, setDecisionId] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("decision"));
+  useEffect(() => {
+    const route = () => {
+      const parameters = new URLSearchParams(window.location.hash.slice(1));
+      setDocumentId(parameters.get("document"));
+      setDecisionId(parameters.get("decision"));
+    };
+    window.addEventListener("hashchange", route);
+    return () => window.removeEventListener("hashchange", route);
+  }, []);
+  if (decisionId !== null) return <DecisionRequest key={decisionId} decisionId={decisionId} />;
+  return documentId === null ? <WorkspaceApp /> : <SharedDocument key={documentId} documentId={documentId} />;
+}
+
+function WorkspaceApp() {
+  const { session } = useAuth();
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>();
+  const [section,setSection] = useState<Section | "System">(window.location.hash === "#system" ? "System" : "Threads");
+  const [orgId,setOrgId] = useState(session?.organizations[0]?.id || "");
+  const organizationGeneration = useRef(0);
+  const [items,setItems] = useState<Thread[]>([]);
+  const itemsRef = useRef(items); itemsRef.current = items;
+  const [loading,setLoading] = useState(true);
+  const [pending,setPending] = useState(false);
+  const [notice,setNotice] = useState("");
+  const [navigationKey,setNavigationKey] = useState(0);
+  const [query,setQuery] = useState("");
+  const [filter,setFilter] = useState("All");
+  const [group,setGroup] = useState("None");
+  const [selected,setSelected] = useState<string|null>(()=>new URLSearchParams(window.location.hash.slice(1)).get("thread"));
+  const [creating,setCreating] = useState(false);
+  const [nativeRecordId,setNativeRecordId]=useState<string|null>(()=>new URLSearchParams(window.location.hash.slice(1)).get("record"));
+  const intelligence=useIntelligence(orgId);
+  const [idea,setIdea] = useState("");
+  const [projectId,setProjectId]=useState(session.projects.find(project=>project.orgId===orgId)?.id||"");
+  useEffect(()=>setProjectId(session.projects.find(project=>project.orgId===orgId)?.id||""),[orgId,session.projects]);
+  const [newParent,setNewParent] = useState<string|null>(null);
+  const [recordTarget,setRecordTarget] = useState<PinTarget|null>(null);
+  const hierarchyFeedback = useActionFeedback();
+  const userStorage={getItem:(key:string)=>localStorage.getItem(`foundry:${session!.user.id}:${key}`),setItem:(key:string,value:string)=>localStorage.setItem(`foundry:${session!.user.id}:${key}`,value)};
+  const [listPreference,setListPreference] = useState(()=>readThreadListPreference(()=>userStorage));
+
+  function changeListPreference(patch:{view?:string;type?:string}) {
+    const next={...listPreference,...patch};setListPreference(next);
+    if(!saveThreadListPreference(()=>userStorage,next)) hierarchyFeedback("Display preferences could not be saved.");
+  }
+  useEffect(()=>{
+    let disposed=false;
+    setItems([]);setLoading(true);
+    const refresh=async()=>{
+      if(!orgId){setLoading(false);return;}
+      try {
+        const response=await request(`/api/v1/threads?orgId=${encodeURIComponent(orgId)}`);
+        if(!disposed){setItems(previous=>{const incoming=Array.isArray(response)?response:response.threads||[];return incoming.map((item:any)=>{const current=previous.find(value=>value.id===item.id);return current&&current.version>item.version?current:item;});});setLoading(false);}
+      } catch(error){if(!disposed){setNotice((error as Error).message);setLoading(false);}}
+    };
+    void refresh();
+    const timer=window.setInterval(()=>{if(!document.hidden)void refresh();},3000);
+    return ()=>{disposed=true;window.clearInterval(timer);};
+  },[orgId]);
+  useEffect(()=>{
+    const route=()=>{setNativeRecordId(new URLSearchParams(window.location.hash.slice(1)).get("record"));setSelected(new URLSearchParams(window.location.hash.slice(1)).get("thread"));setSection(window.location.hash === "#system"?"System":"Threads");setCreating(false);};
+    window.addEventListener("hashchange",route);return()=>window.removeEventListener("hashchange",route);
+  },[]);
+  const conversations = useMemo(()=>{
+    const graph:any[]=reconcileConversations([],items);
+    for(const node of graph){
+      const owner=items.find(item=>item.id===node.ownerId);
+      if(node.object){const record=[...(owner?.records?.artifacts||[]),...(owner?.jobs?.artifacts||[])].find(record=>record.id===node.object.recordId);node.messages=node.object.kind==="artifact"?record?.messages||[]:owner?.messages||[];}
+    }
+    for(const item of items)for(const discussion of item.discussions||[]) graph.push({...discussion,ownerId:item.id,parentId:graph.find(node=>node.object?.recordId===discussion.parentId)?.id||discussion.parentId||item.id,object:null,recordIds:[],handoff:discussion.handoff||"",messages:discussion.messages||[]});
+    return graph;
+  },[items]);
+  const conversation=conversations.find(node=>node.id===selected);
+  const thread=items.find(item=>item.id===(conversation?.ownerId||selected));
+  const nativeRecord=intelligence.records.find(record=>record.id===nativeRecordId);
+  const actualConversationId=conversation?.conversationId || (conversation?.object?.kind==="artifact" ? thread?.records?.artifacts?.find((record:any)=>record.id===conversation.object.recordId)?.conversationId : conversation?.id===thread?.id ? thread?.conversationId : undefined);
+  const contextResource=conversation?conversationResource(conversation):undefined;
+  const workIntelligence=useIntelligence(orgId,contextResource,actualConversationId,section==="Threads"&&!!thread);
+  const visibleNativeRecords=intelligence.records.filter(record=>{
+    const type=listPreference.type;
+    if(type!=="all"&&!(type==="goal"&&["goal","measure"].includes(record.kind))&&!(type==="initiative"&&record.kind==="initiative"))return false;
+    if(filter==="Pinned")return false;
+    if(filter==="Needs you"&&!intelligence.decisions.some(decision=>decision.targetId===record.id&&decision.respondentId===session.user.id&&decision.state==="pending"))return false;
+    if(filter==="Working"&&record.data?.state!=="active")return false;
+    if(filter==="Done"&&!["achieved","abandoned"].includes(record.data?.state))return false;
+    return `${record.title} ${record.body||""}`.toLowerCase().includes(query.toLowerCase());
+  });
+  function openNativeRecord(id:string){setNativeRecordId(id);setSelected(null);setCreating(false);setSection("Threads");window.location.hash=new URLSearchParams({record:id}).toString();}
+  function backToThreads(){setNativeRecordId(null);setSelected(null);setCreating(false);setSection("Threads");history.replaceState(null,"",window.location.pathname);}
+  function openIntelligenceSource(id:string){
+    if(intelligence.records.some(record=>record.id===id)){openNativeRecord(id);return;}
+    const owner=items.find(item=>item.id===id||item.records.artifacts.some((record:any)=>record.id===id||record.documentId===id));
+    if(owner){const artifact=owner.records.artifacts.find((record:any)=>record.id===id||record.documentId===id);if(artifact)openRecord(owner.id,"artifact",artifact.id);else openThread(owner.id);}
+    else window.location.hash=new URLSearchParams({document:id}).toString();
+  }
+  const navigationNodes=hierarchyNavigation(conversations,items);
+  const pins:PinTarget[]=items.flatMap(item=>[
+    ...(item.pinned?[{section:"Threads" as const,threadId:item.id,id:item.id,title:item.title}]:[]),
+    ...(item.records.artifacts||[]).filter((record:any)=>record.pinned).map((record:any)=>record.id).flatMap((id:string)=>{const node=conversations.find(node=>node.ownerId===item.id&&node.object?.recordId===id);return node?[{section:"Threads" as const,threadId:item.id,id:node.id,title:node.title}]:[]})
+    ,...(item.discussions||[]).filter((discussion:any)=>discussion.pinned).map((discussion:any)=>({section:"Threads" as const,threadId:item.id,id:discussion.id,title:discussion.title}))
+  ]);
+  const availablePins=pins.filter(target=>target.section==="Threads"&&conversations.some(node=>node.id===target.id));
+  const navigationGeneration = organizationGeneration.current;
+  function openThread(id:string){if(navigationGeneration !== organizationGeneration.current)return;setNativeRecordId(null);setNavigationKey(value=>value+1);setSection("Threads");setCreating(false);setSelected(id);setRecordTarget(null);window.location.hash=new URLSearchParams({thread:id}).toString();}
+  function openRecord(ownerId:string,kind:string,id:string,_updated?:Thread){
+    const node=conversationForRecord(conversations,ownerId,kind,id);
+    if(!node){setNotice("This object is not available.");return;}
+    openThread(node.id);setRecordTarget({section:kind==="artifact"?"Artifacts":kind==="prototype"?"Prototypes":"Releases",threadId:ownerId,id,title:node.title});
+  }
+  async function pin(target:PinTarget){
+    const node=conversations.find(node=>node.id===target.id);
+    const id=node?.ownerId||target.threadId;
+    try{await dispatch(id,pins.some(pin=>pin.id===target.id)?"unpin":"pin",node && conversationResource(node)!==id?{resourceId:conversationResource(node)}:{});}
+    catch(error){setNotice((error as Error).message);}
+  }
+  function openPin(target:PinTarget){if(target.section==="Threads")openThread(target.id);else openRecord(target.threadId,target.section==="Artifacts"?"artifact":target.section==="Prototypes"?"prototype":"release",target.id);}
+  async function dispatch(id:string,action:string,payload:Record<string,unknown>={}){
+    const current=itemsRef.current.find(item=>item.id===id);
+    try{
+      const next=await apiCommand(id,current?.version,action,payload);
+      itemsRef.current=itemsRef.current.map(item=>item.id===next.id?next:item);
+      setItems(itemsRef.current);return next;
+    }catch(error){
+      if((error as any).status===409){const latest=await request(`/api/v1/threads/${id}`);setItems(previous=>previous.map(item=>item.id===id?latest:item));}
+      throw error;
+    }
+  }
+  async function changeMembership(action:string,payload:Record<string,unknown>){try{await dispatch(thread.id,action,payload);hierarchyFeedback("");}catch(error){hierarchyFeedback((error as Error).message);}}
+  const listItems:any[]=conversationRows(conversations,items,session.user.id).map((row:any)=>({...row,pinned:pins.some(pin=>pin.id===row.id),...threadListPresentation(row,conversations.find(node=>node.id===row.id)!,items.find(item=>item.id===row.ownerId)!)}));
+  const matchingIds=new Set<string>(filterThreads(listItems,filter,query).map((row:any)=>row.id));
+  const visible:any[]=projectThreadList(listItems,"list",listPreference.type,matchingIds).map((entry:any)=>entry.row);
+  const grouped:Map<string,any[]>=visible.reduce((result:Map<string,any[]>,item:any)=>{const label=group==="Status"?item.status:group==="Type"?threadTypeGroup(item):"";result.set(label,[...(result.get(label)||[]),item]);return result;},new Map());
+  function startThread(kind:ThreadKind="work",parent:string|null=null){setNativeRecordId(null);setIdea(kind==="work"&&!parent?"":`/${kind==="work"?"brief":kind} `);setNewParent(parent);history.replaceState(null,"",window.location.pathname);setSection("Threads");setCreating(true);setSelected(null);setRecordTarget(null);}
+  async function create(){
+    if(pending)return;setPending(true);
+    const generation = organizationGeneration.current;
+    try{const parsed=parseThreadCommand(idea);const next=await post("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,parentThreadIds:newParent?[newParent]:[],operationId:operationId()});if(generation !== organizationGeneration.current)return;setItems(previous=>[next,...previous]);openThread(next.id);setQuery("");setFilter("All");setIdea("");}
+    catch(error){if(generation === organizationGeneration.current)hierarchyFeedback((error as Error).message);}finally{if(generation === organizationGeneration.current)setPending(false);}
+  }
+  return (
+    <div className="app-shell has-navigation">
+      <SettingsPanel orgId={orgId} open={settingsOpen} onOpenChange={open => { setSettingsOpen(open); if (!open) setSettingsInitialPage(undefined); }} initialPage={settingsInitialPage} />
+      <WorkspaceNavigation
+        orgId={orgId}
+        onOrganizationChange={id => {
+          if (!session.organizations.some(org => org.id === id) || id === orgId) return;
+          organizationGeneration.current += 1;
+          setPending(false);
+          setOrgId(id);
+          setItems([]);
+          setLoading(true);
+          setSelected(null);
+          setNativeRecordId(null);
+          setCreating(false);
+          setRecordTarget(null);
+          setNewParent(null);
+          setIdea("");
+          setNotice("");
+          setQuery("");
+          setSection("Threads");
+          history.replaceState(null, "", window.location.pathname);
+        }}
+        onSettings={() => setSettingsOpen(true)}
+        creating={creating}
+        systemActive={section === "System"}
+        threadsActive={section === "Threads" && !selected && !creating && !nativeRecordId}
+        pins={availablePins.map((target) => {
+          const node = conversations.find((node) => node.id === target.id);
+          const thread = items.find(
+            (item) => item.id === (node?.ownerId || target.threadId),
+          )!;
+          return {
+            target,
+            title: node?.title || thread.title,
+            description: "",
+            active: !creating && section === "Threads" && selected === target.id,
+          };
+        })}
+        onNewThread={() => startThread()}
+        onSystem={() => {
+          window.location.hash = "system";
+          setSection("System");
+          setSelected(null);
+          setNativeRecordId(null);
+          setCreating(false);
+          setRecordTarget(null);
+        }}
+        onThreads={() => {
+          history.replaceState(null, "", window.location.pathname);
+          setSection("Threads");
+          setSelected(null);
+          setNativeRecordId(null);
+          setCreating(false);
+          setRecordTarget(null);
+        }}
+        onOpenPin={openPin}
+        onUnpin={pin}
+      />
+      {notice && (
+        <div className="storage-notice" role="status">
+          {notice}
+          <Button variant="ghost" size="sm" onClick={() => setNotice("")}>
+            Dismiss
+          </Button>
+        </div>
+      )}
+      <PageShell
+        screenKey={`${section}:${creating ? "new" : nativeRecordId || selected || "list"}:${recordTarget?.id || ""}`}
+      >
+        <SystemConversation key={orgId} active={section === "System"} orgId={orgId} threads={items} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} />
+        {section === "Threads" && !creating && !thread && !nativeRecordId && (
+          <ListPanel
+            className="thread-inbox"
+            toolbarAlign="right"
+            title="Threads"
+            actions={<><Button variant="ghost" size="icon" aria-label="New thread" onClick={() => startThread()} disabled={!orgId}><Plus size={18} /></Button></>}
+            search={
+              <SearchInput
+                label="Search threads"
+                placeholder="Search threads…"
+                value={query}
+                onChange={setQuery}
+              />
+            }
+            filters={
+              <PageTabs ariaLabel="Filter threads" value={filter} onChange={setFilter}
+                items={["Needs you", "All", "Pinned", "Working", "Done"].map(value => ({ value, label: value }))} />
+            }
+            toolbarActions={
+              <><PillPicker ariaLabel="Filter thread type" value={listPreference.type} onChange={type => changeListPreference({type})} options={[{value:"all",label:"All types"},{value:"goal",label:"Goals"},{value:"initiative",label:"Initiatives"},{value:"work",label:"Briefs"}]} /><ListDisplay view={listPreference.view} onView={view => changeListPreference({view})} group={group} onGroup={setGroup}
+                groups={["None", "Status", "Type"].map(value => ({ value, label: value }))} /></>
+            }
+          >
+            <div className="thread-list">
+              {(listPreference.view === "tree" ? [["", visible]] as [string, typeof visible][] : Array.from(grouped.entries())).map(([label, rows]) => <section key={label} className="thread-list-group">
+              {label && <h2>{label}</h2>}
+              {projectThreadList(listPreference.view === "tree" ? listItems : rows, listPreference.view, listPreference.type, matchingIds).map(({row: t, depth, key}: {row: Thread & { parentId: string | null; object?: { kind: string }; description: string; status: string }; depth: number; key: string}) => {
+                const kind = t.object?.kind;
+                const Icon = kind === "artifact" ? FileText : kind === "prototype" ? AppWindow : kind === "release" ? Rocket : MessageCircle;
+                return (
+                  <div key={key} style={{paddingInlineStart: `${Math.min(depth, 5) * 20}px`}}><ListRow
+                    icon={<Icon size={20} aria-hidden="true" />}
+                    title={t.title}
+                    subtitle={t.description}
+                    trailing={t.status}
+                    onClick={() => openThread(t.id)}
+                  /></div>
+                );
+              })}
+              </section>)}
+              {visibleNativeRecords.map(record=><ListRow key={record.id} icon={intelligenceRecordIcon(record.kind)} title={record.title} subtitle={record.body?.split("\n")[0]} trailing={record.data?.state} onClick={()=>openNativeRecord(record.id)}/>)}
+              {intelligence.error&&<p role="alert">{intelligence.error}</p>}
+              {loading && <p role="status">Loading threads…</p>}
+              {!loading && !visible.length && !visibleNativeRecords.length && (
+                <div className="empty-list">
+                  <p>No matching threads.</p>
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      setQuery("");
+                      setFilter("All");
+                      setGroup("None");
+                      changeListPreference({type: "all"});
+                    }}
+                  >
+                    Reset filters
+                  </Button>
+                </div>
+              )}
+            </div>
+          </ListPanel>
+        )}
+        {section==="Threads"&&nativeRecordId&&(nativeRecord?<>
+          {(intelligence.decisions.some(decision=>decision.targetId===nativeRecord.id&&decision.state==="pending")||intelligence.automation.some(request=>request.targetId===nativeRecord.id))&&<PageContent><IntelligenceInbox orgId={orgId} decisions={intelligence.decisions.filter(decision=>decision.targetId===nativeRecord.id)} automation={intelligence.automation.filter(request=>request.targetId===nativeRecord.id)} onReplied={intelligence.refresh}/></PageContent>}
+          <IntelligenceRecordView orgId={orgId} record={nativeRecord} onBack={backToThreads} onOpen={openIntelligenceSource}/>
+        </>:<PageContent><p role="status">This record is unavailable.</p><Button variant="ghost" onClick={backToThreads}>Back to threads</Button></PageContent>)}
+        {section === "Threads" && (creating || thread) && (
+          <section className="detail-pane">
+            {creating ? (
+              <NewThreadPage
+                projects={session.projects.filter(project=>project.orgId===orgId)}
+                projectId={projectId}
+                onProjectChange={setProjectId}
+                value={idea}
+                onChange={setIdea}
+                onSubmit={() => void create()}
+                disabled={pending || !orgId}
+              />
+            ) : thread ? (
+              <>
+              {(workIntelligence.decisions.some(decision=>decision.state==="pending")||workIntelligence.inputs.length>0||workIntelligence.automation.length>0)&&<PageContent width="conversation"><IntelligenceInbox orgId={orgId} conversationId={actualConversationId} decisions={workIntelligence.decisions} inputs={workIntelligence.inputs} automation={workIntelligence.automation} onReplied={workIntelligence.refresh}/></PageContent>}
+              <Detail
+                key={conversation!.id}
+                selectedRecordId={
+                  conversation!.recordIds.includes(recordTarget?.id)
+                    ? recordTarget?.id
+                    : undefined
+                }
+                navigationKey={navigationKey}
+                conversation={conversation!}
+                conversations={conversations}
+                navigationNodes={navigationNodes}
+                hierarchy={conversation!.id === thread.id ? {
+                  kind: threadKind(thread), parents: threadParents(items, thread.id), children: threadChildren(items, thread.id),
+                  availableChildren: hierarchyChildCandidates(items, thread.id),
+                  moveTargets: items.filter(item => item.id !== thread.id && threadKind(item) === threadKind(thread)),
+                  onAdd: id => void changeMembership("membership_add", {childId:id}),
+                  onRemove: id => void changeMembership("membership_remove", {childId:id}),
+                  onMove: (id, parent) => void changeMembership("membership_move", {childId:id,parentId:parent}),
+                  onCreate: threadKind(thread) === "work" ? null : () => startThread(threadKind(thread) === "goal" ? "initiative" : "work", thread.id),
+                } : undefined}
+                onOpenThread={openThread}
+                onOpenRecord={(kind, id, updated) =>
+                  openRecord(thread.id, kind, id, updated)
+                }
+                onCreateChild={async (title, handoff) => {
+                  const next = await dispatch(thread.id, "create_discussion", {title,handoff,parentId:conversationResource(conversation)});
+                  const discussion = next.discussions?.at(-1);
+                  if (discussion) openThread(discussion.id);
+                }}
+                onMessage={async text => { await dispatch(thread.id,"message", {text,resourceId:conversationResource(conversation)!==thread.id?conversationResource(conversation):undefined}); }}
+                onSend={async (destinationId, text) => { await dispatch(conversations.find(node=>node.id===destinationId)?.ownerId||thread.id,"forward_message", {destinationId:conversationResource(conversations.find(node=>node.id===destinationId)),text,sourceId:conversationResource(conversation)}); }}
+                currentUserId={session!.user.id}
+                projects={session!.projects.filter(project=>project.orgId===orgId)}
+                thread={thread}
+                pinned={pins.some(
+                  (p) => p.section === "Threads" && p.id === (conversation!.object && conversation!.object.kind!=="artifact"?thread.id:conversation!.id),
+                )}
+                togglePin={() =>
+                  pin({
+                    section: "Threads",
+                    threadId: conversation!.id,
+                    id: conversation!.object && conversation!.object.kind!=="artifact"?thread.id:conversation!.id,
+                    title: conversation!.object && conversation!.object.kind!=="artifact"?thread.title:conversation!.title,
+                  })
+                }
+                command={(action,payload) => dispatch(thread.id,action,payload)}
+              />
+              </>
+            ) : (
+              <div className="empty-detail">
+                Choose a thread or start something new.
+              </div>
+            )}
+          </section>
+        )}
+      </PageShell>
+    </div>
+  );
+}

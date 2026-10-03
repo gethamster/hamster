@@ -1,0 +1,73 @@
+import { useLocalDraft } from "./components/useLocalDraft";
+import { useVersionSelection } from "./components/useVersionSelection";
+import { VersionPicker } from "./components/VersionPicker";
+import { LifecyclePanel, CheckEvidenceRow } from "./LifecyclePanel";
+import { DividedList } from "./components/DividedList";
+import { ChatComposer } from "./components/ChatComposer";
+import { lifecycleFor } from "./lifecycle.mjs";
+import { PanelContentHeader } from "./components/PanelContentHeader";
+import { PageContent } from "./components/PageContent";
+import { useState } from "react";
+import { ChevronRight, FileCode2, RotateCw, ExternalLink } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { PageTabs } from "./components/PageTabs";
+import { jobsFor } from "./jobs.mjs";
+import type { ThreadCommand } from "./api";
+import "./prototype-panel.css";
+
+export function PrototypePanel({thread,command,currentUserId}:{thread:any;command?:ThreadCommand;currentUserId:string}) {
+  const [view,setView]=useState<"preview"|"changes">("preview");
+  const [refresh,setRefresh]=useState(0);
+  const [revising,setRevising]=useState(false);
+  const [error,setError]=useState("");
+  const [pending,setPending]=useState(false);
+  const lifecycle=lifecycleFor(thread);
+  const [selectedVersion,setSelectedVersion]=useVersionSelection(`${thread.id}:prototype`,"");
+  const version:any=lifecycle.versions.find((v:any)=>v.id===selectedVersion)||lifecycle.versions.find((v:any)=>v.id===lifecycle.currentVersionId);
+  const [revisionText,setRevisionText,clearRevision]=useLocalDraft([thread.id,"prototype",version?.id||"none","revision"]);
+  const repository=jobsFor(thread).build.repository;
+  const record=thread.records.prototypes.find((p:any)=>p.revision===version?.number);
+  const previewUrl=record?.url || record?.previewUrl || version?.preview?.url;
+  const validUrl=isolatedPreviewUrl(previewUrl);
+  const changes=record?.changes || version?.changes || [];
+  const currentSelection=version?.id===lifecycle.currentVersionId;
+  const exactPreview=!!(version?.commit&&version?.id&&version?.previewId&&version?.artifactDigest);
+  const executionReady=!thread.backend?.inputsPending&&thread.backend?.checkpoint?.payload?.validation_id===lifecycle.currentVersionId&&!["running","queued","waiting"].includes(thread.backend?.summary?.status);
+  const currentExecution=currentSelection&&executionReady&&thread.backend?.checkpoint?.payload?.commit_sha===version?.commit;
+  const activePreview=currentExecution&&exactPreview&&thread.backend?.preview?.state==="ready"&&thread.backend?.preview?.validation_id===version?.id&&thread.backend?.preview?.commit_sha===version?.commit&&thread.backend?.preview?.preview_id===version?.previewId&&thread.backend?.preview?.artifact_digest===version?.artifactDigest&&isolatedPreviewUrl(thread.backend?.preview?.url)===validUrl;
+  const activeUrl=activePreview?validUrl:null;
+  const acceptedPreview=thread.backend?.acceptanceEligible===true&&thread.backend?.acceptance?.payload?.validation_id===version?.id&&thread.backend?.acceptance?.payload?.commit_sha===version?.commit&&thread.backend?.acceptance?.payload?.preview_id===version?.previewId&&thread.backend?.acceptance?.payload?.artifact_digest===version?.artifactDigest;
+  if(!version)return <PageContent spacing="responsive"><PanelContentHeader title="Prototype"/><p role="status">No preview is available.</p></PageContent>;
+  return <PageContent spacing="responsive" className="prototype-panel" aria-label="Prototype workspace">
+    <PanelContentHeader title="Prototype" titleAccessory={<VersionPicker value={version.id} onChange={setSelectedVersion} versions={lifecycle.versions.map((v:any)=>({value:v.id,label:`v${v.number}${v.id===lifecycle.currentVersionId&&executionReady?" · Current":""}`}))}/>} actions={command&&<Button size="sm" variant="ghost" disabled={!currentExecution} onClick={()=>setRevising(!revising)}>{revising?"Cancel":"Revise"}</Button>}/>
+    {revising&&<ChatComposer value={revisionText} label="Describe the revision" submitLabel="Revise prototype" error={error} disabled={pending} textareaProps={{placeholder:"What should change?",onChange:event=>setRevisionText(event.target.value),maxLength:4000}} onSubmit={async()=>{
+      if(!command||pending)return;setPending(true);
+      try{await command("feedback",{text:revisionText,commit:version.commit});clearRevision();setError("");setRevising(false);setSelectedVersion("");}catch(cause){setError((cause as Error).message);}finally{setPending(false);}
+    }}/>}
+    <div className="prototype-toolbar"><div className="prototype-view-controls"><PageTabs ariaLabel="Prototype view" value={view} onChange={setView} items={[{value:"preview",label:"Preview"},{value:"changes",label:"Changes"}]}/></div>
+      <div className="prototype-toolbar-actions panel-muted-actions">
+        {activeUrl&&<Button nativeButton={false} variant="ghost" size="icon-sm" aria-label="Open preview in new tab" render={<a href={activeUrl} target="_blank" rel="noopener noreferrer"/>}><ExternalLink size={15}/></Button>}
+        <Button variant="ghost" size="icon-sm" aria-label="Refresh preview" disabled={!activeUrl} onClick={()=>setRefresh(value=>value+1)}><RotateCw size={15}/></Button>
+      </div>
+    </div>
+    <div hidden={view!=="preview"} className="prototype-running">
+      {activeUrl ? <iframe key={`${version.id}:${refresh}`} src={activeUrl} title={`Preview version ${version.number}`} referrerPolicy="no-referrer" sandbox="allow-scripts allow-forms allow-same-origin allow-popups" style={{width:"100%",minHeight:520,border:0}}/> : <p className="prototype-summary" role="status">{version.preview?.status === "failed" ? "Preview failed." : "This version’s preview is unavailable."}</p>}
+      {(version.preview?.checks||[]).length>0&&<section className="lifecycle-section" aria-label="Acceptance checks"><PanelContentHeader title="Acceptance checks"/><DividedList>{version.preview.checks.map((check:any)=><CheckEvidenceRow key={check.id} label={check.label||check.name} status={check.status} evidence={check.evidence}/>)}</DividedList></section>}
+    </div>
+    <section hidden={view!=="changes"} className="prototype-changes" aria-label="Prototype changes">
+      {record?.commit&&<p className="prototype-summary">Commit {record.commit}</p>}
+      {repository&&<p className="prototype-summary"><a href={repository} target="_blank" rel="noreferrer">Source repository</a></p>}
+      {changes.length===0 ? <p className="prototype-summary">Changes are unavailable for this version.</p> : <div className="prototype-change-list">{changes.map((change:any,index:number)=><article className="prototype-change" key={change.id||index}><h3>{change.title||change.path}</h3>{change.summary&&<p>{change.summary}</p>}{change.diff&&<SourceFile filename={change.path||change.title} source={change.diff}/>} {(change.files||[]).map((file:any)=><SourceFile key={file.path} filename={file.path} source={file.diff||file.content||""}/>)}</article>)}</div>}
+    </section>
+    {validUrl && command && thread.permissions?.approve && <Button disabled={pending||!activePreview||acceptedPreview} onClick={async()=>{setPending(true);try{await command("accept",{commit:version.commit,validationId:version.id,previewId:version.previewId,artifactDigest:version.artifactDigest});setError("");}catch(cause){setError((cause as Error).message);}finally{setPending(false);}}}>{acceptedPreview?"Accepted":"Accept preview"}</Button>}
+    {error&&!revising&&<p role="alert">{error}</p>}
+    <LifecyclePanel thread={thread} command={command} currentUserId={currentUserId} versionId={version.id}/>
+  </PageContent>;
+}
+function SourceFile({filename,source}:{filename:string;source:string}) {
+ return <details className="prototype-source-file"><summary><ChevronRight size={13} className="prototype-file-chevron"/><FileCode2 size={14}/><span>{filename}</span></summary><div className="prototype-code" role="region" aria-label={`${filename} changes`} tabIndex={0}><pre><code>{source}</code></pre></div></details>;
+}
+
+function isolatedPreviewUrl(value:unknown):string|null {
+ try{if(typeof value!=="string")return null;const url=new URL(value);return ["https:","http:"].includes(url.protocol)&&!url.username&&!url.password&&url.origin!==window.location.origin?url.href:null;}catch{return null;}
+}

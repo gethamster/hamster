@@ -1,0 +1,65 @@
+import { useState } from "react";
+import { Menu } from "@base-ui/react/menu";
+import { Building2, Check, LogOut, Settings } from "lucide-react";
+import { useAuth } from "../auth/AuthBoundary";
+import { Button } from "./ui/button";
+import { ActionMenuContent } from "./ActionMenuContent";
+import "./account-menu.css";
+
+export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
+  orgId: string;
+  onOrganizationChange: (id: string) => void;
+  onSettings: () => void;
+}) {
+  const { session, logout } = useAuth();
+  const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const name = session.user.name || session.user.email || "Account";
+  const initials = name.trim().split(/\s+/).map(part => Array.from(part)[0]).slice(0, 2).join("").toUpperCase();
+
+  async function signOut() {
+    setPending(true);
+    setError("");
+    try { await logout(); }
+    catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not sign out. Try again.");
+      setPending(false);
+    }
+  }
+
+  return <div className="account-menu-anchor">
+    <Menu.Root open={open} onOpenChange={next => { if (!pending) setOpen(next); }}>
+      <Menu.Trigger render={<Button variant="ghost" size="icon" className="account-menu-trigger" />}
+        aria-label={`Account menu for ${name}`} title={name}>
+        <span className="account-avatar" aria-hidden="true">{initials}</span>
+      </Menu.Trigger>
+      <ActionMenuContent label="Account" className="account-menu">
+        <div className="account-menu-identity">
+          <strong>{name}</strong>
+          {session.user.email && <span>{session.user.email}</span>}
+        </div>
+        {session.organizations.length > 0 && <>
+          <Menu.Separator className="action-menu-separator" />
+          <Menu.RadioGroup aria-label="Organization" value={orgId} disabled={pending}
+            onValueChange={id => { if (id !== orgId) onOrganizationChange(id); }}>
+            {session.organizations.map(org => <Menu.RadioItem key={org.id} value={org.id}
+              className="action-menu-item account-organization" closeOnClick>
+              <Building2 size={16} aria-hidden="true" />
+              <span>{org.name}</span>
+              <Menu.RadioItemIndicator><Check size={16} aria-hidden="true" /></Menu.RadioItemIndicator>
+            </Menu.RadioItem>)}
+          </Menu.RadioGroup>
+        </>}
+        <Menu.Separator className="action-menu-separator" />
+        <Menu.Item className="action-menu-item" disabled={pending} onClick={onSettings}>
+          <Settings size={16} aria-hidden="true" />Settings
+        </Menu.Item>
+        <Menu.Item className="action-menu-item" disabled={pending} closeOnClick={false} onClick={() => void signOut()}>
+          <LogOut size={16} aria-hidden="true" />{pending ? "Signing out…" : "Sign out"}
+        </Menu.Item>
+        {error && <p className="account-menu-error" role="alert">{error}</p>}
+      </ActionMenuContent>
+    </Menu.Root>
+  </div>;
+}

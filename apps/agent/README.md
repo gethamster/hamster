@@ -1,0 +1,49 @@
+# System agent
+
+Chief is System's conversational coordinator, implemented as an ordinary native
+Adam application. Six declared specialists share task-focused skills with explicit
+role scopes. Studio owns identity, permissions, workspace data, knowledge and
+continuing work; Horde executes coding; Releases verifies promotion; Signals
+supplies findings. This application has no direct access to those products' databases.
+
+System is the sole development source for this application, under `apps/agent`.
+From this directory, build and validate with `./scripts/check.sh`. Start the generated native binary
+with `target/debug/system-agent serve --port 17511` after configuring its private
+Studio connection and model execution profile. Use Adam's normal durable runtime
+storage; a model session has no unrestricted shell or file-writing tools.
+
+Configuration is operator supplied, never model selected. `SYSTEM_AGENT_PROFILE`
+is `foundry` or `local`; `SYSTEM_AGENT_MODEL_PROVIDER` and `SYSTEM_AGENT_MODEL_ID`
+select the execution profile independently of user and connector identity.
+`ADAM_FOUNDRY_TOOLS_URL` points to Studio's private owning adapter and
+`ADAM_FOUNDRY_SERVICE_SECRET` is a separate service credential. Studio and the
+application must agree on organization execution routes and application revision.
+Set `SYSTEM_AGENT_NATIVE_BUDGETS=1` to enable approved continuing model work.
+Studio reserves each call durably and enforces its deadline and input/observed
+output byte bounds. These byte bounds do not cap provider billing or hidden
+generation. Strict token budgets require a qualified provider supporting exact
+input counting and an enforced output ceiling; unsupported providers fail closed.
+
+See [configuration](deploy/runtime.env.example) for variable names and
+[contracts](docs/contracts.md) for authority and operation boundaries.
+
+Slack and email are optional organization connections. Studio must configure
+their verified connection, member and thread mappings before the native adapter
+admits work. Email requires authenticated TLS IMAP/SMTP, a readable Sent mailbox,
+and a trusted receiving MTA that strips forged authentication evidence and
+validates aligned DMARC. A sender address cannot authorize a protected decision.
+Uncertain outbound results are reconciled against their original identity.
+
+Keep `SYSTEM_OBSERVATION_SPOOL` on a private persistent host volume: native hooks
+record bounded metadata there before attempting Studio delivery. This spool
+contains no conversation text and does not replace Studio's durable work records.
+
+Local completion is tracked in [qualification](docs/qualification.md). Builds and
+mocked boundary checks do not prove real model, provider or delivery journeys.
+Cloud deployment is outside this implementation.
+
+Build an installable native archive with `./scripts/package.sh` from the reviewed
+clean source. The package includes its executable, authored and frozen compiler
+snapshots, exact SDK/source/platform identities and a hash-verifying launcher.
+See [native packaging](docs/native-package.md) for qualification, private runtime
+state and owning application revision requirements.

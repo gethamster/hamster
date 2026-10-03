@@ -17,7 +17,7 @@ not include that cache.
 On a new cluster, install the retained GKE Persistent Disk snapshot class once:
 
 ```bash
-kubectl --context "${GKE_CONTEXT}" apply -f infra/gcp/volume-snapshot-class.yaml
+kubectl --context "${GKE_CONTEXT}" apply -f foundations/infra/gcp/volume-snapshot-class.yaml
 ```
 
 Check the class points to `pd.csi.storage.gke.io` with `Retain`. Then render

@@ -1,0 +1,240 @@
+{
+  "services": {
+    "walgit": {
+      "image": "$IMAGE:walgit",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "networks": [
+        "control"
+      ],
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "env_file": [
+        {
+          "path": "$STATE/config/store.env"
+        }
+      ],
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "walgit-cache",
+          "target": "/data"
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/walgit.toml",
+          "target": "/config/walgit.toml",
+          "read_only": true
+        }
+      ],
+      "ports": [
+        "127.0.0.1:$PORT:5:8080"
+      ],
+      "command": [
+        "--config",
+        "/config/walgit.toml"
+      ],
+      "depends_on": {
+        "create-bucket": {
+          "condition": "service_completed_successfully"
+        },
+        "init-data": {
+          "condition": "service_completed_successfully"
+        }
+      },
+      "user": "10001:10001",
+      "entrypoint": [
+        "tini",
+        "--",
+        "walgit-server"
+      ],
+      "environment": {
+        "WALGIT__CACHE__DIR": "/data/cache"
+      }
+    },
+    "registry": {
+      "image": "$IMAGE:registry",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "networks": [
+        "execution",
+        "deployment"
+      ],
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "registry-data",
+          "target": "/var/lib/registry"
+        }
+      ],
+      "ports": [
+        "127.0.0.1:$PORT:50:5000"
+      ],
+      "environment": {
+        "REGISTRY_STORAGE_DELETE_ENABLED": "true"
+      }
+    },
+    "rustfs": {
+      "image": "$IMAGE:rustfs",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "networks": [
+        "control"
+      ],
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "env_file": [
+        {
+          "path": "$STATE/config/store.env"
+        }
+      ],
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "object-data",
+          "target": "/data"
+        }
+      ],
+      "environment": {
+        "RUSTFS_ADDRESS": "0.0.0.0:9000",
+        "RUSTFS_CONSOLE_ADDRESS": "0.0.0.0:9001",
+        "RUSTFS_VOLUMES": "/data"
+      },
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "curl",
+          "-sf",
+          "http://localhost:9000/minio/health/live"
+        ],
+        "interval": "5s",
+        "timeout": "3s",
+        "retries": 20
+      }
+    },
+    "create-bucket": {
+      "image": "$IMAGE:aws-cli",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "no",
+      "networks": [
+        "control"
+      ],
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "env_file": [
+        {
+          "path": "$STATE/config/store.env"
+        }
+      ],
+      "entrypoint": [
+        "/bin/sh",
+        "-ec"
+      ],
+      "command": [
+        "aws --endpoint-url http://rustfs:9000 s3api head-bucket --bucket walgit 2>/dev/null || aws --endpoint-url http://rustfs:9000 s3api create-bucket --bucket walgit"
+      ],
+      "depends_on": {
+        "rustfs": {
+          "condition": "service_healthy"
+        }
+      }
+    },
+    "init-data": {
+      "image": "$IMAGE:sandbox-docker",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "no",
+      "network_mode": "none",
+      "user": "0:0",
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "discover-data",
+          "target": "/bootstrap/discover-data"
+        },
+        {
+          "type": "volume",
+          "source": "runs-data",
+          "target": "/bootstrap/runs-data"
+        },
+        {
+          "type": "volume",
+          "source": "deliver-data",
+          "target": "/bootstrap/deliver-data"
+        },
+        {
+          "type": "volume",
+          "source": "workspaces",
+          "target": "/bootstrap/workspaces"
+        },
+        {
+          "type": "volume",
+          "source": "cargo-cache",
+          "target": "/bootstrap/cargo-cache"
+        },
+        {
+          "type": "volume",
+          "source": "target-cache",
+          "target": "/bootstrap/target-cache"
+        },
+        {
+          "type": "volume",
+          "source": "release-data",
+          "target": "/bootstrap/release-data"
+        },
+        {
+          "type": "volume",
+          "source": "signals-data",
+          "target": "/bootstrap/signals-data"
+        },
+        {
+          "type": "volume",
+          "source": "walgit-cache",
+          "target": "/bootstrap/walgit-cache"
+        },
+        {
+          "type": "volume",
+          "source": "admission-data",
+          "target": "/bootstrap/admission-data"
+        },
+        {
+          "type": "volume",
+          "source": "deliver-telemetry",
+          "target": "/bootstrap/deliver-telemetry"
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/signals-deliver-token",
+          "target": "/private/signals-deliver-token",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/operational-exporter.json",
+          "target": "/private/operational-exporter.json",
+          "read_only": true
+        }
+      ],
+      "entrypoint": [
+        "/bin/sh",
+        "-ec"
+      ],
+      "command": [
+        "chown 10001:10001 /bootstrap/discover-data; chown 10001:10001 /bootstrap/runs-data; chown 10001:10001 /bootstrap/deliver-data; chown 10001:10001 /bootstrap/workspaces; chown 10001:10001 /bootstrap/cargo-cache; chown 10001:10001 /bootstrap/target-cache; chown 10001:10001 /bootstrap/release-data; chown 65532:65532 /bootstrap/signals-data; chown 10001:10001 /bootstrap/walgit-cache; chown 10001:10001 /bootstrap/admission-data; chmod 700 /bootstrap/deliver-telemetry; chown 10001:10001 /bootstrap/deliver-telemetry; cp /private/signals-deliver-token /bootstrap/deliver-telemetry/token.next; chmod 600 /bootstrap/deliver-telemetry/token.next; chown 10001:10001 /bootstrap/deliver-telemetry/token.next; mv /bootstrap/deliver-telemetry/token.next /bootstrap/deliver-telemetry/token; cp /private/operational-exporter.json /bootstrap/deliver-telemetry/exporter.next; chmod 600 /bootstrap/deliver-telemetry/exporter.next; chown 10001:10001 /bootstrap/deliver-telemetry/exporter.next; mv /bootstrap/deliver-telemetry/exporter.next /bootstrap/deliver-telemetry/exporter.json"
+      ],
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      }
+    }
+  }
+}

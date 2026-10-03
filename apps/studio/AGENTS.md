@@ -1,0 +1,4 @@
+# Foundry
+Own the human workspace, Google authentication, PostgreSQL state and Casbin authorization. Adam is headless agent execution/history; Horde, Releases and Signals own their domains. Use existing React components and quiet-product-ui. Never commit secrets or private runtime state. Use only Google Cloud CLI, explicit project/context; user performs expired login.
+
+Andrew's task-specific instruction: prioritize real local smoke tests and browser end-to-end flows. Coverage expansion and exhaustive unit tests are deferred. Do not add simulated success or bypass authorization to make a smoke pass. Work in parallel with bounded file ownership. Do not revert others' work. Parent owns shared manifests, migration numbering, public contracts and assembly. Commit/PR after local behavior is proven.

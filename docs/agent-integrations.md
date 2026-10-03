@@ -20,21 +20,42 @@ they are not inferred from MCP support or from a successful local deployment.
 
 ## Current implementation and ownership baseline
 
-The human application is Foundry; the initial audited baseline is [Foundry at `0d2aab1`](https://github.com/gethamster/foundry/tree/0d2aab157574e03dde1866ad7ce3118ef84e8477). Foundry owns Google authentication, PostgreSQL product state, Casbin resource authorization, shared threads, Yjs/yrs documents and immutable checkpoints, durable command receipts, and the existing backend delivery interface. Its [implementation contract](https://github.com/gethamster/foundry/blob/0d2aab157574e03dde1866ad7ce3118ef84e8477/docs/implementation.md) and [local runtime runbook](https://github.com/gethamster/foundry/blob/0d2aab157574e03dde1866ad7ce3118ef84e8477/docs/local-runtime.md) establish the integration baseline; later native-agent changes are owned and published separately. Preserve the application's existing settings, workspace, review, preview, release flows, and accumulated work when adopting a candidate.
+The human application is Studio, developed in [`apps/studio`](../apps/studio/README.md).
+Its browser source lives in `apps/studio/web` and its owning Rust API in
+`apps/studio/server`. Studio owns Google authentication, PostgreSQL product
+state, Casbin resource authorization, shared threads, Yjs/yrs documents and
+immutable checkpoints, durable command receipts, and the backend delivery
+interface. The [implementation contract](../apps/studio/docs/implementation.md)
+and [local runtime runbook](../apps/studio/docs/local-runtime.md) document those
+boundaries. The native application is developed in
+[`apps/agent`](../apps/agent/README.md) and retains its separate package and
+execution identity; both applications now belong to System's source repository.
+
+Studio imports Foundry main at `6a7f76f2fb5d143ec1d36aa9a6c1d3ead63a4962`;
+the [import record](../apps/studio/source-import.json) records source paths,
+reviewed additions, and content hashes. The native application's
+[import record](../apps/agent/source-import.json) records its corresponding
+source history. Existing `foundry` installation scopes, executable and
+`FOUNDRY_*` configuration remain compatible. References to Foundry in the
+qualification history below identify the application and source revisions
+actually tested; renaming its product surface does not extend that evidence.
+Source consolidation does not cut over a running installation. Preserve its
+settings, shared work, preview/release records, and accumulated state when
+qualifying an imported candidate.
 
 Adam remains headless agent execution and history. Its authenticated MCP channel exposes `agent_start`, `agent_get`, `agent_update`, and `agent_cancel`; accepted work survives a disconnected client. Private invocations remain owned by their authenticated principal. Generic durable submission and MCP presentation improvements belong in Adam; organization identity, grants, shared objects, and review authority do not move there.
 
-Add external-agent consent and credential records to Foundry's existing identity and PostgreSQL authority. Every delegated operation must use current Casbin checks and the same owning commands, Yjs edits/checkpoints, and v2 acceptance path that its frontend uses. Do not create parallel shared-thread/document stores or a replacement login in Adam Runs or the old System dashboard.
+External-agent consent and credential records belong to Studio's existing identity and PostgreSQL authority. Every delegated operation must use current Casbin checks and the same owning commands, Yjs edits/checkpoints, and v2 acceptance path that its frontend uses. Do not create parallel shared-thread/document stores or a replacement login in Adam Runs or the old System dashboard.
 
-The external MCP transport remains at the authenticated Adam boundary. Its protected-resource metadata names Foundry's configured authorization server. Adam verifies the delegated credential through a private Foundry adapter and invokes narrowly scoped owning operations with verified member/grant context; it never forwards browser cookies. Foundry and all downstream product APIs remain private behind the established ingress composition. Changing the authorization authority does not authorize adding a second public ingress or bypassing the existing edge policy.
+The external MCP transport remains at the authenticated Adam boundary. Its protected-resource metadata names Studio's configured authorization server. Adam verifies the delegated credential through Studio's private adapter and invokes narrowly scoped owning operations with verified member/grant context; it never forwards browser cookies. Studio and all downstream product APIs remain private behind the established ingress composition. Changing the authorization authority does not authorize adding a second public ingress or bypassing the existing edge policy.
 
-Earlier local experiments on the historical dashboard are unpublished salvage only. Their tests do not qualify the current Foundry application or any installed client. Implement and validate against the current Foundry source and an isolated candidate before changing the running application.
+The historical System dashboard and `system-web` host are retired. Their tests do not qualify Studio or any installed client. Implement and validate against `apps/studio` and an isolated candidate before changing the running application.
 
 [Foundry PR #8](https://github.com/gethamster/foundry/pull/8) merged connection settings, scoped grants and OAuth consent, the private owner-backed adapter, atomic document operations, and revision-bound review controls into the current application. Its repository checks and isolated PostgreSQL/browser qualification passed. Source publication does not update the running application; adoption is coordinated with the native System agent implementation.
 
 [Adam PR #214](https://github.com/gethamster/adam/pull/214) merged the authenticated owner-backed MCP tools, recoverable durable submission, native client package adapter, correlated admission rejections, and receiving-session restoration for specialist lifecycle hooks. The SDK source is tagged [`v0.1.12`](https://github.com/gethamster/adam/tree/v0.1.12) at `b21578d389def6e353440380839c0d3acc1a7ef8`. All nine repository CI jobs passed, including the full workspace, PostgreSQL, lint/documentation, and six end-to-end shards; post-merge CI also passed. The [published CLI release](https://github.com/gethamster/adam/releases/tag/v0.1.12) passed checksums, archive-content and architecture checks for all four platforms. Its native macOS arm64 binary reports `0.1.12`, and a fresh generated consumer with an imported `memory/file` module compiled against the exact tagged SDK commit. This verification made no model calls.
 
-The native System agent also completed an actual `codex/gpt-6.1-sol` Chief → Researcher → Chief journey against this SDK runtime. Persisted history recorded `subagent.called`, `subagent.completed`, tool-backed document reads, and the resumed root turn completing without a session failure. That canary used synthetic loopback identity with real model and Foundry services; it does not qualify production sign-in, background automation budgets, or the full artifact-to-release workflow. The native application remains owned and released separately; the branch-agent example is a compatibility fixture.
+The native System agent also completed an actual `codex/gpt-6.1-sol` Chief → Researcher → Chief journey against this SDK runtime. Persisted history recorded `subagent.called`, `subagent.completed`, tool-backed document reads, and the resumed root turn completing without a session failure. That canary used synthetic loopback identity with real model and Foundry services; it does not qualify production sign-in, background automation budgets, or the full artifact-to-release workflow. The native application retains its own package and execution identity under `apps/agent`; the upstream branch-agent example is a compatibility fixture.
 
 [Adam PR #215](https://github.com/gethamster/adam/pull/215) subsequently published SDK/CLI [`v0.1.13`](https://github.com/gethamster/adam/releases/tag/v0.1.13) from `a642f5ee561619ab6c04a79c8e020bdaffb02eb6`. All nine source CI jobs and six release jobs passed. The owning team verified checksums, archive contents, platform architecture, and CLI execution for all four published archives. Native adoption uses this exact SDK revision. [Adam PR #216](https://github.com/gethamster/adam/pull/216) then merged the external-decision gateway definitions and plugin instructions at `96122f1a4c61c917578263c8e7ae8e257bcb521e` after all nine current-head CI jobs passed. The merged example and SDK files match the tested head; this example-only change leaves the published SDK unchanged. All nine post-merge CI jobs also passed. The official System plugin remains version `0.1.0`; its source revision and the SDK/CLI version are separate compatibility records.
 
@@ -93,17 +114,17 @@ not cancel accepted work or imply that a later notification is guaranteed.
 
 | Owner | Required work |
 | --- | --- |
-| Adam / Discovery | Own the authenticated external MCP transport, headless execution/history, and adapters to Foundry and the other owning APIs. Reuse durable invocations without creating shared product state. |
-| Foundry | Own the current human frontend, Google identity, external-agent consent/grants, PostgreSQL objects, Casbin checks, Yjs document/checkpoint operations, command receipts, and v2 acceptance. |
-| System | Own installation/ingress composition, compatible component configuration, integration qualification, and coordination of plugin distribution. Connection UX is implemented in the current Foundry frontend. |
+| Adam upstream / Discovery integration | Own the authenticated external MCP transport, headless execution/history, and adapters to Foundry and the other owning APIs. Reuse durable invocations without creating shared product state. |
+| Studio (`apps/studio`) | Own the current human frontend, Google identity, external-agent consent/grants, PostgreSQL objects, Casbin checks, Yjs document/checkpoint operations, command receipts, and v2 acceptance. |
+| System | Own Studio and native agent source, installation/ingress composition, compatible component configuration, integration qualification, and coordination of plugin distribution. Connection UX is implemented in Studio. |
 | Horde / Delivery and Sandboxes | Own durable Runs, build execution, revision-specific artifacts/previews, delivery questions, and progress evidence. |
 | Releases | Own acceptance verification and promotion of the approved immutable commit and image digest. |
 | Signals | Own findings and verification evidence exposed to the shared workflow. |
-| Foundry authorization server and configured identity provider | Foundry binds external-client registration, consent, token issuance, and grant lifecycle to its existing member identity; the configured provider continues to authenticate the person. |
+| Studio authorization server and configured identity provider | Studio binds external-client registration, consent, token issuance, and grant lifecycle to its existing member identity; the configured provider continues to authenticate the person. |
 
 Expose project discovery, shared collaboration, artifact/preview retrieval,
 review, release-status, and finding operations through versioned owning APIs
-and equivalent MCP adapters. The Foundry frontend and plugins must use those same
+and equivalent MCP adapters. The Studio frontend and plugins must use those same
 authoritative operations rather than separate copies of product state.
 Keep product-specific plugin adapters with their owning implementation; System
 records their compatible versions and installation requirements.

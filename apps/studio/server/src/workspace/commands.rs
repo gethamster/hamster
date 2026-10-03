@@ -1,0 +1,898 @@
+use super::*;
+use axum::extract::{Path, State};
+use serde::Deserialize;
+use sqlx::{Postgres, Row, Transaction};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Command {
+    pub operation_id: String,
+    pub expected_version: Option<i64>,
+    pub action: String,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+pub(crate) async fn command(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<Command>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(
+        execute_as(&state, user.user_id, id, input, CommandOrigin::BrowserHuman).await?,
+    ))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommandOrigin {
+    Agent,
+    BrowserHuman,
+}
+
+pub async fn execute(state: &AppState, actor: Uuid, id: Uuid, input: Command) -> AppResult<Value> {
+    execute_agent(state, actor, id, input).await
+}
+pub(crate) async fn execute_agent(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    input: Command,
+) -> AppResult<Value> {
+    execute_as(state, actor, id, input, CommandOrigin::Agent).await
+}
+async fn execute_as(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    input: Command,
+    origin: CommandOrigin,
+) -> AppResult<Value> {
+    if (origin == CommandOrigin::Agent || state.authz.external_grant_id().is_some())
+        && protected_human_action(&input.action)
+    {
+        return Err(AppError::Invalid(
+            "Request an authenticated Studio review or acceptance decision for this exact version."
+                .into(),
+        ));
+    }
+    let action = permission(&input.action)?;
+    let mut tx = state.pool.begin().await?;
+    let org: Uuid =
+        sqlx::query_scalar("SELECT org_id FROM resources WHERE id=$1 AND kind='thread'")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    state
+        .authz
+        .check_in_tx(&mut tx, actor, org, id, action)
+        .await?;
+    if input.action == "answer_question" && origin == CommandOrigin::Agent {
+        state
+            .authz
+            .check_in_tx(&mut tx, actor, org, id, "execute")
+            .await?;
+    }
+    let resource = sqlx::query(
+        "SELECT org_id,version FROM resources WHERE id=$1 AND kind='thread' FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let mut request = json!({"threadId":id,"action":input.action,"payload":input.payload,"expectedVersion":input.expected_version});
+    if input.action == "answer_question" {
+        request["answerOrigin"] = json!(if origin == CommandOrigin::BrowserHuman {
+            "browser_human"
+        } else {
+            "agent"
+        });
+    }
+    let kind = if is_external(&input.action) {
+        format!("external:{}", input.action)
+    } else {
+        input.action.clone()
+    };
+    let receipt =
+        claim_operation(&mut tx, org, actor, &input.operation_id, &kind, &request).await?;
+    let replaying = receipt
+        .as_ref()
+        .is_some_and(|value| value["__pending"] == true);
+    if receipt.is_some() && !replaying {
+        tx.commit().await?;
+        return Ok(project_thread(state, actor, id).await?);
+    }
+    if !replaying
+        && input
+            .expected_version
+            .is_some_and(|v| v != resource.get::<i64, _>("version"))
+    {
+        return Err(AppError::Conflict(
+            "This thread changed. Refresh it before applying your change.".into(),
+        ));
+    }
+    if is_external(&input.action) {
+        // Reserve before I/O. Service reconciliation retains this operation identity.
+        let dispatched_payload = if input.action == "forward_message" {
+            forward_payload(
+                &state,
+                &mut tx,
+                actor,
+                org,
+                id,
+                &input.payload,
+                &input.operation_id,
+            )
+            .await?
+        } else {
+            let mut payload = input.payload.clone();
+            if let Some(object) = payload.as_object_mut() {
+                object.remove("provenance");
+            }
+            payload
+        };
+        if input.action == "message" || input.action == "forward_message" {
+            let message = Command {
+                action: "message".into(),
+                operation_id: input.operation_id.clone(),
+                expected_version: input.expected_version,
+                payload: dispatched_payload.clone(),
+            };
+            store_message(&state, &mut tx, actor, org, id, &message).await?;
+        }
+        if input.action == "answer_question" {
+            validate_answer(&mut tx, actor, id, &input.payload).await?;
+        }
+        if input.action == "release" || input.action == "accept" {
+            super::reviews::validate_release_reviews(&mut tx, id).await?;
+        }
+        audit(
+            &mut tx,
+            org,
+            actor,
+            id,
+            &input.action,
+            json!({"operationId":input.operation_id,"state":"pending","resourceId":input.payload.get("resourceId")}),
+        )
+        .await?;
+        tx.commit().await?;
+        let thread = project_thread(&state, actor, id).await?;
+        let dispatched_action = if input.action == "forward_message" {
+            "message"
+        } else {
+            input.action.as_str()
+        };
+        let patch = if origin == CommandOrigin::BrowserHuman {
+            crate::integrations::dispatch_human(
+                &state,
+                actor,
+                &thread,
+                dispatched_action,
+                &dispatched_payload,
+                &input.operation_id,
+            )
+            .await?
+        } else {
+            crate::integrations::dispatch(
+                &state,
+                actor,
+                &thread,
+                dispatched_action,
+                &dispatched_payload,
+                &input.operation_id,
+            )
+            .await?
+        };
+        projection::record_backend_state(&state.pool, id, &patch).await?;
+        let mut tx = state.pool.begin().await?;
+        finish_operation(&mut tx, org, actor, &input.operation_id, &patch).await?;
+        audit(
+            &mut tx,
+            org,
+            actor,
+            id,
+            &input.action,
+            json!({"operationId":input.operation_id,"state":"confirmed","resourceId":input.payload.get("resourceId")}),
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(project_thread(state, actor, id).await?);
+    }
+    mutate(&state, &mut tx, actor, org, id, &input).await?;
+    if !matches!(input.action.as_str(), "pin" | "unpin") {
+        sqlx::query("UPDATE resources SET version=version+1,updated_at=now() WHERE id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        audit(
+            &mut tx,
+            org,
+            actor,
+            id,
+            &input.action,
+            json!({"operationId":input.operation_id,"artifactId":input.payload.get("artifactId"),"resourceId":input.payload.get("resourceId")}),
+        )
+        .await?;
+    }
+    finish_operation(&mut tx, org, actor, &input.operation_id, &json!({"id":id})).await?;
+    tx.commit().await?;
+    Ok(project_thread(state, actor, id).await?)
+}
+
+fn permission(action: &str) -> AppResult<&'static str> {
+    Ok(match action {
+        "message" | "forward_message" | "add_link" | "remove_link" | "answer_question" => "comment",
+        "pin" | "unpin" | "artifact_metadata" | "request_review" | "review" | "withdraw_review" => {
+            "read"
+        }
+        "metadata" | "membership_add" | "membership_remove" | "membership_move"
+        | "create_artifact" | "create_discussion" | "assign_question" => "edit",
+        "add_participant" | "remove_participant" | "release_policy" => "manage_access",
+        "accept" => "approve",
+        "build" | "feedback" | "stop" | "retry" | "finding" | "resolve_finding" => "execute",
+        "release" => "release",
+        _ => return Err(AppError::Invalid("This command is not supported.".into())),
+    })
+}
+fn is_external(action: &str) -> bool {
+    matches!(
+        action,
+        "message"
+            | "forward_message"
+            | "build"
+            | "feedback"
+            | "stop"
+            | "accept"
+            | "release"
+            | "retry"
+            | "answer_question"
+            | "finding"
+            | "resolve_finding"
+    )
+}
+fn text<'a>(p: &'a Value, key: &str, max: usize) -> AppResult<&'a str> {
+    let value = p[key]
+        .as_str()
+        .ok_or_else(|| AppError::Invalid(format!("Provide {key}.")))?;
+    validate_text(
+        value,
+        max,
+        &format!("Provide {key} of up to {max} characters."),
+    )?;
+    Ok(value.trim())
+}
+async fn mutate(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    actor: Uuid,
+    org: Uuid,
+    id: Uuid,
+    c: &Command,
+) -> AppResult<()> {
+    let p = &c.payload;
+    match c.action.as_str() {
+        "assign_question" => {
+            let question = payload_id(p, "questionId")?;
+            let assignee = payload_id(p, "assigneeId")?;
+            state
+                .authz
+                .check_in_tx(&mut **tx, assignee, org, id, "read")
+                .await?;
+            state
+                .authz
+                .check_in_tx(&mut **tx, assignee, org, id, "comment")
+                .await?;
+            let changed=sqlx::query("UPDATE workspace_questions SET assignee_id=$3 WHERE id=$1 AND thread_id=$2 AND status='open'").bind(question).bind(id).bind(assignee).execute(&mut **tx).await?.rows_affected();
+            if changed != 1 {
+                return Err(AppError::Conflict(
+                    "This question is unavailable or already answered.".into(),
+                ));
+            }
+        }
+        "create_discussion" => {
+            let title = text(p, "title", 120)?;
+            let handoff = p["handoff"].as_str().unwrap_or("");
+            if handoff.len() > 20000 {
+                return Err(AppError::Invalid(
+                    "The discussion handoff is too long.".into(),
+                ));
+            }
+            let parent = p
+                .get("parentId")
+                .filter(|v| !v.is_null())
+                .map(|_| payload_id(p, "parentId"))
+                .transpose()?
+                .unwrap_or(id);
+            if parent != id {
+                let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_artifacts WHERE thread_id=$1 AND document_id=$2) OR EXISTS(SELECT 1 FROM workspace_discussions WHERE thread_id=$1 AND id=$2)").bind(id).bind(parent).fetch_one(&mut **tx).await?;
+                if !exists {
+                    return Err(AppError::NotFound);
+                }
+                state
+                    .authz
+                    .check_in_tx(&mut **tx, actor, org, parent, "comment")
+                    .await?;
+            }
+            let discussion = Uuid::new_v4();
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) SELECT $1,org_id,project_id,$2,'conversation',$3 FROM resources WHERE id=$2 AND org_id=$4").bind(discussion).bind(parent).bind(actor).bind(org).execute(&mut **tx).await?;
+            sqlx::query(
+                "INSERT INTO workspace_discussions(id,thread_id,title,handoff) VALUES($1,$2,$3,$4)",
+            )
+            .bind(discussion)
+            .bind(id)
+            .bind(title)
+            .bind(handoff)
+            .execute(&mut **tx)
+            .await?;
+        }
+        "pin" | "unpin" => {
+            let resource = p
+                .get("resourceId")
+                .map(|_| payload_id(p, "resourceId"))
+                .transpose()?
+                .unwrap_or(id);
+            if resource != id {
+                let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_artifacts WHERE thread_id=$1 AND document_id=$2) OR EXISTS(SELECT 1 FROM workspace_discussions WHERE thread_id=$1 AND id=$2)").bind(id).bind(resource).fetch_one(&mut **tx).await?;
+                if !exists {
+                    return Err(AppError::NotFound);
+                }
+                state
+                    .authz
+                    .check_in_tx(&mut **tx, actor, org, resource, "read")
+                    .await?;
+            }
+            if c.action == "pin" {
+                sqlx::query("INSERT INTO workspace_pins(user_id,resource_id,thread_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING").bind(actor).bind(resource).bind(id).execute(&mut **tx).await?;
+            } else {
+                sqlx::query("DELETE FROM workspace_pins WHERE user_id=$1 AND resource_id=$2")
+                    .bind(actor)
+                    .bind(resource)
+                    .execute(&mut **tx)
+                    .await?;
+            }
+        }
+        "metadata" => {
+            if p.get("projectId").is_some() {
+                let project = payload_id(p, "projectId")?;
+                state
+                    .authz
+                    .require_delegation_in_tx(
+                        &mut **tx,
+                        actor,
+                        org,
+                        id,
+                        &[
+                            "read".into(),
+                            "comment".into(),
+                            "edit".into(),
+                            "execute".into(),
+                        ],
+                    )
+                    .await?;
+                state
+                    .authz
+                    .check_in_tx(&mut **tx, actor, org, project, "read")
+                    .await?;
+                state
+                    .authz
+                    .check_in_tx(&mut **tx, actor, org, project, "create")
+                    .await?;
+                let matches: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2)",
+                )
+                .bind(project)
+                .bind(org)
+                .fetch_one(&mut **tx)
+                .await?;
+                if !matches {
+                    return Err(AppError::NotFound);
+                }
+                let existing: Option<Uuid> =
+                    sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
+                        .bind(id)
+                        .fetch_one(&mut **tx)
+                        .await?;
+                if existing != Some(project) {
+                    let active:bool=sqlx::query_scalar("WITH RECURSIVE tree AS (SELECT id FROM resources WHERE id=$1 UNION ALL SELECT r.id FROM resources r JOIN tree t ON r.parent_id=t.id WHERE r.org_id=$2) SELECT EXISTS(SELECT 1 FROM backend_runs WHERE thread_id=$1) OR EXISTS(SELECT 1 FROM agent_conversations c JOIN tree t ON t.id=c.id)").bind(id).bind(org).fetch_one(&mut **tx).await?;
+                    if active {
+                        return Err(AppError::Conflict("This thread already has backend work bound to its project. Create a new thread to use another project.".into()));
+                    }
+                    sqlx::query("WITH RECURSIVE tree AS (SELECT id FROM resources WHERE id=$1 UNION ALL SELECT r.id FROM resources r JOIN tree t ON r.parent_id=t.id WHERE r.org_id=$2) UPDATE resources SET project_id=$3 WHERE id IN(SELECT id FROM tree)").bind(id).bind(org).bind(project).execute(&mut **tx).await?;
+                    sqlx::query("UPDATE resources SET parent_id=$2 WHERE id=$1")
+                        .bind(id)
+                        .bind(project)
+                        .execute(&mut **tx)
+                        .await?;
+                    crate::authz::Authorization::bump_in_tx(
+                        &mut **tx,
+                        org,
+                        actor,
+                        id,
+                        "project.assign",
+                        json!({"projectId":project}),
+                    )
+                    .await?;
+                }
+            }
+            if let Some(title) = p.get("title") {
+                let title = title
+                    .as_str()
+                    .ok_or_else(|| AppError::Invalid("Provide a title.".into()))?;
+                validate_text(title, 120, "Provide a title up to 120 characters.")?;
+                sqlx::query("UPDATE workspace_threads SET title=$2 WHERE id=$1")
+                    .bind(id)
+                    .bind(title.trim())
+                    .execute(&mut **tx)
+                    .await?;
+            }
+            if p.get("brief").is_some() {
+                return Err(AppError::Invalid(
+                    "Edit the Brief document to change its content.".into(),
+                ));
+            }
+        }
+        "add_participant" => {
+            let target = payload_id(p, "userId")?;
+            let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.user_id=$2 AND m.active AND u.active)").bind(org).bind(target).fetch_one(&mut **tx).await?;
+            if !exists {
+                return Err(AppError::Invalid(
+                    "Invite this person to the organization first.".into(),
+                ));
+            }
+            let role = p["role"].as_str().unwrap_or("member");
+            if !["member", "reviewer"].contains(&role) {
+                return Err(AppError::Invalid(
+                    "Select a member or reviewer role.".into(),
+                ));
+            }
+            // Replacing a participant role must revoke the former role's grants.
+            state
+                .authz
+                .grant_participant(tx, org, id, actor, target, true)
+                .await?;
+            state
+                .authz
+                .grant_participant(tx, org, id, actor, target, false)
+                .await?;
+            if role == "reviewer" {
+                state
+                    .authz
+                    .grant_participant_role_in_tx(&mut **tx, org, id, actor, target, "Reviewer")
+                    .await?;
+            }
+            sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,$3) ON CONFLICT(thread_id,user_id) DO UPDATE SET role=CASE WHEN workspace_thread_members.role='owner' THEN 'owner' ELSE excluded.role END").bind(id).bind(target).bind(role).execute(&mut **tx).await?;
+        }
+        "remove_participant" => {
+            let target = payload_id(p, "userId")?;
+            let role: Option<String> = sqlx::query_scalar(
+                "SELECT role FROM workspace_thread_members WHERE thread_id=$1 AND user_id=$2",
+            )
+            .bind(id)
+            .bind(target)
+            .fetch_optional(&mut **tx)
+            .await?;
+            if role.as_deref() == Some("owner") {
+                return Err(AppError::Invalid(
+                    "The thread owner cannot be removed.".into(),
+                ));
+            }
+            state
+                .authz
+                .grant_participant(tx, org, id, actor, target, true)
+                .await?;
+            sqlx::query("DELETE FROM workspace_thread_members WHERE thread_id=$1 AND user_id=$2")
+                .bind(id)
+                .bind(target)
+                .execute(&mut **tx)
+                .await?;
+        }
+        "add_link" => {
+            let label = text(p, "label", 120)?;
+            let url = text(p, "url", 2000)?;
+            let parsed = url::Url::parse(url)
+                .map_err(|_| AppError::Invalid("Add a valid HTTP or HTTPS link.".into()))?;
+            if !["http", "https"].contains(&parsed.scheme())
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+            {
+                return Err(AppError::Invalid("Add a valid HTTP or HTTPS link.".into()));
+            }
+            sqlx::query("INSERT INTO workspace_links(id,thread_id,label,url) VALUES($1,$2,$3,$4)")
+                .bind(Uuid::new_v4())
+                .bind(id)
+                .bind(label)
+                .bind(url)
+                .execute(&mut **tx)
+                .await?;
+        }
+        "remove_link" => {
+            sqlx::query("DELETE FROM workspace_links WHERE id=$1 AND thread_id=$2")
+                .bind(payload_id(p, "id")?)
+                .bind(id)
+                .execute(&mut **tx)
+                .await?;
+        }
+        "membership_add" | "membership_remove" | "membership_move" => {
+            let child = payload_id(p, "childId")?;
+            state
+                .authz
+                .check_in_tx(&mut **tx, actor, org, child, "edit")
+                .await?;
+            let kind: String =
+                sqlx::query_scalar("SELECT thread_kind FROM workspace_threads WHERE id=$1")
+                    .bind(child)
+                    .fetch_optional(&mut **tx)
+                    .await?
+                    .ok_or(AppError::NotFound)?;
+            let mut parents = sqlx::query_scalar::<_, Uuid>(
+                "SELECT parent_id FROM workspace_thread_parents WHERE child_id=$1",
+            )
+            .bind(child)
+            .fetch_all(&mut **tx)
+            .await?;
+            match c.action.as_str() {
+                "membership_add" => {
+                    if !parents.contains(&id) {
+                        parents.push(id)
+                    }
+                }
+                "membership_remove" => parents.retain(|p| *p != id),
+                _ => {
+                    let target = payload_id(p, "parentId")?;
+                    parents.retain(|p| *p != id);
+                    if !parents.contains(&target) {
+                        parents.push(target)
+                    }
+                }
+            }
+            set_parents(state, tx, actor, org, child, &kind, &parents).await?;
+            sqlx::query(
+                "UPDATE resources SET version=version+1,updated_at=now() WHERE id=$1 AND id<>$2",
+            )
+            .bind(child)
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+        }
+        "create_artifact" => {
+            let title = p["title"].as_str().unwrap_or("Untitled");
+            validate_text(title, 120, "Provide a title up to 120 characters.")?;
+            let body = p["body"].as_str().unwrap_or("");
+            if body.len() > 100_000 {
+                return Err(AppError::Invalid("The document is too large.".into()));
+            }
+            let kind = p["kind"].as_str().unwrap_or("document");
+            if !["brief", "criteria", "plan", "document"].contains(&kind) {
+                return Err(AppError::Invalid("Unsupported artifact type.".into()));
+            }
+            if ["brief", "criteria", "plan"].contains(&kind) {
+                let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_artifacts WHERE thread_id=$1 AND kind=$2)").bind(id).bind(kind).fetch_one(&mut **tx).await?;
+                if exists {
+                    return Err(AppError::Conflict(
+                        "This primary artifact already exists.".into(),
+                    ));
+                }
+            }
+            let doc =
+                crate::documents::create_in_transaction(tx, actor, org, id, title, body).await?;
+            sqlx::query(
+                "INSERT INTO workspace_artifacts(document_id,thread_id,kind) VALUES($1,$2,$3)",
+            )
+            .bind(doc)
+            .bind(id)
+            .bind(kind)
+            .execute(&mut **tx)
+            .await?;
+        }
+        "artifact_metadata" => {
+            let document = artifact(state, tx, actor, org, id, p, "edit").await?;
+            if p.get("body").is_some() || p.get("document").is_some() {
+                return Err(AppError::Conflict(
+                    "Document content must be edited through its collaborative connection.".into(),
+                ));
+            }
+            let title = text(p, "title", 120)?;
+            sqlx::query("UPDATE resources SET data=jsonb_set(data,'{title}',to_jsonb($2::text)),version=version+1,updated_at=now() WHERE id=$1").bind(document).bind(title).execute(&mut **tx).await?;
+        }
+        "request_review" => {
+            let document = artifact(state, tx, actor, org, id, p, "edit").await?;
+            let reviewer = payload_id(p, "reviewerId")?;
+            state
+                .authz
+                .check_in_tx(&mut **tx, reviewer, org, document, "approve")
+                .await?;
+            let before: i64 =
+                sqlx::query_scalar("SELECT version FROM resources WHERE id=$1 FOR UPDATE")
+                    .bind(document)
+                    .fetch_one(&mut **tx)
+                    .await?;
+            if p["version"]
+                .as_i64()
+                .is_some_and(|version| version != before)
+            {
+                return Err(AppError::Conflict(
+                    "The document changed. Refresh it before requesting review.".into(),
+                ));
+            }
+            let checkpoint =
+                crate::documents::checkpoint_in_transaction(tx, document, actor).await?;
+            let version: i64 =
+                sqlx::query_scalar("SELECT version FROM resources WHERE id=$1 FOR UPDATE")
+                    .bind(document)
+                    .fetch_one(&mut **tx)
+                    .await?;
+            let existing:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_reviews WHERE document_id=$1 AND document_version=$2 AND reviewer_id=$3 AND status<>'cancelled')").bind(document).bind(version).bind(reviewer).fetch_one(&mut **tx).await?;
+            if existing {
+                return Err(AppError::Conflict(
+                    "This person already has a review for this document version.".into(),
+                ));
+            }
+            sqlx::query("INSERT INTO workspace_reviews(id,thread_id,document_id,checkpoint_id,document_version,reviewer_id,requested_by) VALUES($1,$2,$3,$4,$5,$6,$7)").bind(Uuid::new_v4()).bind(id).bind(document).bind(checkpoint).bind(version).bind(reviewer).bind(actor).execute(&mut **tx).await?;
+        }
+        "review" | "withdraw_review" => {
+            super::reviews::review(state, tx, actor, org, id, &c.action, &c.payload).await?
+        }
+        "release_policy" => {
+            let mode = text(p, "mode", 10)?;
+            if !["auto", "hold", "manual"].contains(&mode) {
+                return Err(AppError::Invalid("Select auto, hold, or manual.".into()));
+            }
+            state
+                .authz
+                .check_in_tx(&mut **tx, actor, org, id, "release")
+                .await?;
+            sqlx::query("UPDATE workspace_threads SET release_policy=$2 WHERE id=$1")
+                .bind(id)
+                .bind(mode)
+                .execute(&mut **tx)
+                .await?;
+        }
+        _ => return Err(AppError::Invalid("Unsupported local command.".into())),
+    }
+    Ok(())
+}
+
+pub(super) async fn artifact(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+    p: &Value,
+    action: &str,
+) -> AppResult<Uuid> {
+    let id = payload_id(p, "artifactId")?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM workspace_artifacts WHERE thread_id=$1 AND document_id=$2)",
+    )
+    .bind(thread)
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !exists {
+        return Err(AppError::NotFound);
+    }
+    state
+        .authz
+        .check_in_tx(&mut **tx, actor, org, id, action)
+        .await?;
+    Ok(id)
+}
+async fn store_message(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+    c: &Command,
+) -> AppResult<()> {
+    let content = text(&c.payload, "text", 32000)?;
+    let context = c
+        .payload
+        .get("resourceId")
+        .map(|_| payload_id(&c.payload, "resourceId"))
+        .transpose()?;
+    if let Some(id) = context {
+        let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_artifacts WHERE thread_id=$1 AND document_id=$2) OR EXISTS(SELECT 1 FROM workspace_discussions WHERE thread_id=$1 AND id=$2)").bind(thread).bind(id).fetch_one(&mut **tx).await?;
+        if !exists {
+            return Err(AppError::NotFound);
+        }
+        state
+            .authz
+            .check_in_tx(&mut **tx, actor, org, id, "comment")
+            .await?;
+    }
+    sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id,context_id,provenance) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(thread_id,author_id,operation_id) DO NOTHING").bind(Uuid::new_v4()).bind(thread).bind(actor).bind(content).bind(&c.operation_id).bind(context).bind(c.payload.get("provenance").cloned().unwrap_or_else(||json!({}))).execute(&mut **tx).await?;
+    Ok(())
+}
+async fn forward_payload(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+    p: &Value,
+    operation: &str,
+) -> AppResult<Value> {
+    let source = payload_id(p, "sourceId")?;
+    let destination = payload_id(p, "destinationId")?;
+    if source == destination {
+        return Err(AppError::Invalid("Choose another discussion.".into()));
+    }
+    state
+        .authz
+        .check_in_tx(&mut **tx, actor, org, source, "read")
+        .await?;
+    state
+        .authz
+        .check_in_tx(&mut **tx, actor, org, destination, "comment")
+        .await?;
+    state
+        .authz
+        .ensure_audience_subset_in_tx(&mut **tx, org, source, destination)
+        .await?;
+    if destination != thread {
+        let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_artifacts WHERE thread_id=$1 AND document_id=$2) OR EXISTS(SELECT 1 FROM workspace_discussions WHERE thread_id=$1 AND id=$2)").bind(thread).bind(destination).fetch_one(&mut **tx).await?;
+        if !exists {
+            return Err(AppError::Invalid(
+                "The destination belongs to another thread.".into(),
+            ));
+        }
+    }
+    let content = text(p, "text", 32000)?;
+    let mut payload = json!({"text":content,"provenance":{"sourceId":source,"destinationId":destination,"deliveryId":operation}});
+    if destination != thread {
+        payload["resourceId"] = json!(destination)
+    }
+    Ok(payload)
+}
+async fn validate_answer(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: Uuid,
+    thread: Uuid,
+    p: &Value,
+) -> AppResult<()> {
+    let question = payload_id(p, "questionId")?;
+    text(p, "answer", 10000)?;
+    let row=sqlx::query("SELECT assignee_id,status,answer FROM workspace_questions WHERE thread_id=$1 AND id=$2 FOR UPDATE").bind(thread).bind(question).fetch_optional(&mut **tx).await?.ok_or(AppError::NotFound)?;
+    if row.get::<Option<Uuid>, _>("assignee_id") != Some(actor) {
+        return Err(AppError::Forbidden);
+    }
+    if row.get::<String, _>("status") != "open"
+        && row.get::<Option<String>, _>("answer").as_deref() != p["answer"].as_str()
+    {
+        return Err(AppError::Conflict(
+            "This question was already answered.".into(),
+        ));
+    }
+    Ok(())
+}
+pub(super) async fn set_parents(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    actor: Uuid,
+    org: Uuid,
+    id: Uuid,
+    kind: &str,
+    parents: &[Uuid],
+) -> AppResult<()> {
+    if parents.len() > 100
+        || kind == "goal" && !parents.is_empty()
+        || kind == "initiative" && parents.len() > 1
+        || parents
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            != parents.len()
+    {
+        return Err(AppError::Invalid(
+            "Group initiatives under one goal and briefs under initiatives.".into(),
+        ));
+    }
+    let required = match kind {
+        "initiative" => "goal",
+        "work" => "initiative",
+        _ => "",
+    };
+    for parent in parents {
+        state
+            .authz
+            .check_in_tx(&mut **tx, actor, org, *parent, "edit")
+            .await?;
+        let parent_kind:Option<String>=sqlx::query_scalar("SELECT t.thread_kind FROM workspace_threads t JOIN resources r ON r.id=t.id WHERE t.id=$1 AND r.org_id=$2").bind(parent).bind(org).fetch_optional(&mut **tx).await?;
+        if parent_kind.as_deref() != Some(required) || *parent == id {
+            return Err(AppError::Invalid("Invalid thread hierarchy.".into()));
+        }
+    }
+    sqlx::query("DELETE FROM workspace_thread_parents WHERE child_id=$1")
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    for parent in parents {
+        sqlx::query("INSERT INTO workspace_thread_parents(child_id,parent_id) VALUES($1,$2)")
+            .bind(id)
+            .bind(parent)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
+fn protected_human_action(action: &str) -> bool {
+    matches!(
+        action,
+        "review" | "withdraw_review" | "accept" | "release" | "release_policy"
+    )
+}
+#[cfg(test)]
+mod external_human_tests {
+    #[test]
+    fn external_permission_never_records_human_approval() {
+        for action in [
+            "review",
+            "withdraw_review",
+            "accept",
+            "release",
+            "release_policy",
+        ] {
+            assert!(super::protected_human_action(action));
+        }
+        assert!(!super::protected_human_action("request_review"));
+        assert!(!super::protected_human_action("build"));
+    }
+}
+
+/// Execute an already authenticated human review using the caller's proof transaction.
+/// External agent commands continue to use execute_agent and its protected-action gate.
+pub(crate) async fn review_in_transaction(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    human: CurrentUser,
+    org: Uuid,
+    thread: Uuid,
+    expected_version: i64,
+    operation: &str,
+    payload: &Value,
+) -> AppResult<Value> {
+    crate::integrations::operations::validate_operation(operation)?;
+    state
+        .authz
+        .check_in_tx(&mut **tx, human.user_id, org, thread, "read")
+        .await?;
+    let request = json!({"threadId":thread,"action":"review","payload":payload,"expectedVersion":expected_version});
+    if let Some(receipt) =
+        claim_operation(tx, org, human.user_id, operation, "review", &request).await?
+    {
+        return Ok(receipt);
+    }
+    let version: i64 = sqlx::query_scalar(
+        "SELECT version FROM resources WHERE id=$1 AND org_id=$2 AND kind='thread' FOR UPDATE",
+    )
+    .bind(thread)
+    .bind(org)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    if version != expected_version {
+        return Err(AppError::Conflict(
+            "The proposed review thread changed.".into(),
+        ));
+    }
+    super::reviews::review(state, tx, human.user_id, org, thread, "review", payload).await?;
+    let version:i64=sqlx::query_scalar("UPDATE resources SET version=version+1,updated_at=now() WHERE id=$1 AND org_id=$2 RETURNING version").bind(thread).bind(org).fetch_one(&mut **tx).await?;
+    let document = payload_id(payload, "artifactId")?;
+    let review=sqlx::query("SELECT id,document_version,status,comment FROM workspace_reviews WHERE thread_id=$1 AND document_id=$2 AND document_version=$3 AND reviewer_id=$4 AND status<>'cancelled' ORDER BY created_at DESC LIMIT 1").bind(thread).bind(document).bind(payload["version"].as_i64()).bind(human.user_id).fetch_one(&mut **tx).await?;
+    let receipt = json!({"id":thread,"version":version,"operationId":operation,"reviewId":review.get::<Uuid,_>("id"),"artifactId":document,"documentVersion":review.get::<i64,_>("document_version"),"decision":review.get::<String,_>("status"),"comment":review.get::<String,_>("comment")});
+    audit(
+        tx,
+        org,
+        human.user_id,
+        thread,
+        "review",
+        json!({"operationId":operation,"artifactId":document}),
+    )
+    .await?;
+    finish_operation(tx, org, human.user_id, operation, &receipt).await?;
+    Ok(receipt)
+}

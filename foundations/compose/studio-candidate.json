@@ -1,0 +1,25 @@
+{
+  "services": {
+    "postgres": {
+      "image": "postgres@sha256:5a5a84b19854a9ffaa54082c166ff4ec27473a361e496e5ea167f298f2da9722",
+      "container_name": "hamster-foundry-workspace-${CANDIDATE}-postgres",
+      "env_file": "${CANDIDATE_RUNTIME_ROOT:?Set private candidate configuration root}/postgres.env",
+      "ports": [
+        "127.0.0.1:${CANDIDATE_POSTGRES_PORT:?Set candidate PostgreSQL port}:5432"
+      ],
+      "volumes": [
+        "postgres-data:/var/lib/postgresql"
+      ],
+      "restart": "unless-stopped",
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"
+        ],
+        "interval": "3s",
+        "timeout": "3s",
+        "retries": 20
+      }
+    }
+  }
+}

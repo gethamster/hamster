@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "System native application package",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["formatVersion", "application", "source", "adamSdk", "platform", "build", "artifacts", "files"],
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "inventory": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 4096,
+      "propertyNames": {"pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\\\]+$"},
+      "additionalProperties": {"$ref": "#/$defs/sha256"}
+    }
+  },
+  "properties": {
+    "formatVersion": {"const": 1},
+    "application": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "version", "revision"],
+      "properties": {
+        "id": {"const": "system-agent"},
+        "version": {"type": "string", "minLength": 1},
+        "revision": {"type": "string", "pattern": "^source:[0-9a-f]{64}$"}
+      }
+    },
+    "source": {
+      "type": "object", "additionalProperties": false,
+      "required": ["gitCommit", "dirty", "sha256", "files", "packagedFiles"],
+      "properties": {
+        "gitCommit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "dirty": {"type": "boolean"},
+        "sha256": {"$ref": "#/$defs/sha256"},
+        "files": {"$ref": "#/$defs/inventory"},
+        "packagedFiles": {"$ref": "#/$defs/inventory"}
+      }
+    },
+    "adamSdk": {
+      "type": "object", "additionalProperties": false,
+      "required": ["repository", "gitRevision", "version"],
+      "properties": {
+        "repository": {"const": "https://github.com/gethamster/adam.git"},
+        "gitRevision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "version": {"type": "string", "minLength": 1}
+      }
+    },
+    "platform": {
+      "type": "object", "additionalProperties": false,
+      "required": ["rustTarget", "os", "architecture"],
+      "properties": {
+        "rustTarget": {"type": "string", "minLength": 1},
+        "os": {"enum": ["Darwin", "Linux"]},
+        "architecture": {"enum": ["x86_64", "arm64", "aarch64"]}
+      }
+    },
+    "build": {
+      "type": "object", "additionalProperties": false,
+      "required": ["profile", "rustc", "execution"],
+      "properties": {
+        "profile": {"enum": ["release", "dev"]},
+        "rustc": {"type": "string", "minLength": 1},
+        "execution": {
+          "type": "object", "additionalProperties": false,
+          "required": ["profile", "modelProvider", "modelId", "contextWindowTokens"],
+          "properties": {
+            "profile": {"enum": ["foundry", "local"]},
+            "modelProvider": {"enum": ["chatgpt", "openai"]},
+            "modelId": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}$"},
+            "contextWindowTokens": {"type": "integer", "minimum": 4096, "maximum": 2000000}
+          }
+        }
+      }
+    },
+    "artifacts": {
+      "type": "object", "additionalProperties": false,
+      "required": ["binarySha256", "compiledManifestSha256", "sourceGraphSha256", "nativeDeploymentId"],
+      "properties": {
+        "binarySha256": {"$ref": "#/$defs/sha256"},
+        "compiledManifestSha256": {"$ref": "#/$defs/sha256"},
+        "sourceGraphSha256": {"$ref": "#/$defs/sha256"},
+        "nativeDeploymentId": {"type": "string", "pattern": "^build:[0-9a-f]{32}$"}
+      }
+    },
+    "files": {"$ref": "#/$defs/inventory"}
+  }
+}

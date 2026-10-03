@@ -1,0 +1,98 @@
+import { useLocalDraft } from "./components/useLocalDraft";
+import { useState } from "react";
+import { CircleCheck, Check, Clock, AlertCircle, MessageCircle, Activity } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { DividedList } from "./components/DividedList";
+import { PanelContentHeader } from "./components/PanelContentHeader";
+import { PanelAddAction } from "./components/PanelAddAction";
+import { ChatComposer } from "./components/ChatComposer";
+import { DetailRow } from "./components/DetailRow";
+import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
+import { PillPicker } from "./components/PillPicker";
+import { StatusPill } from "./components/StatusPill";
+import { lifecycleFor, updateLifecycle } from "./lifecycle.mjs";
+import type { ThreadCommand } from "./api";
+import "./lifecycle-panel.css";
+
+type Thread = Parameters<typeof lifecycleFor>[0];
+type Action = Parameters<typeof updateLifecycle>[1];
+type Apply = (action: Action) => Promise<boolean>;
+type Props = { thread: Thread; command?: ThreadCommand; currentUserId: string; context?: "prototype" | "release"; versionId?: string };
+export const releaseStateLabels: Record<string, string> = {
+  "awaiting-approval": "Awaiting approval", held: "Held", ready: "Ready to release", deploying: "Deploying", verifying: "Verifying", verified: "Verified", "recovery-required": "Recovery required",
+};
+
+export function CheckEvidenceRow({ label, status, evidence }: { label: string; status: string; evidence?: string }) {
+  const Icon = ["passed", "ready", "resolved", "verified"].includes(status) ? CircleCheck : ["failed", "recovery-required"].includes(status) ? AlertCircle : Clock;
+  return <DetailRow icon={<Icon size={16} />} title={<>{label}<span className="sr-only">: {status.replaceAll("-", " ")}</span></>}>
+    {evidence && <p>{evidence}</p>}
+  </DetailRow>;
+}
+
+export function LifecyclePanel({ thread, command, currentUserId, context = "prototype", versionId }: Props) {
+  const lifecycle = lifecycleFor(thread);
+  const selected = versionId || lifecycle.currentVersionId;
+  const currentSelection=selected===lifecycle.currentVersionId;
+  const currentVersion=lifecycle.versions.find((version:any)=>version.id===lifecycle.currentVersionId);
+  const [error, setError] = useState("");
+  const questions = lifecycle.questions.filter((q: any) => q.versionId === selected);
+  const findings = lifecycle.findings.filter((f: any) => f.versionId === selected);
+  async function apply(action: Action) {
+    if(!command)return false;
+    try{const [name,payload]=lifecycleCommand(action);
+      if(name === "release" && !currentSelection)throw new Error("Select the current preview to release.");
+      const finding=name === "feedback" ? lifecycle.findings.find((item:any)=>item.id===(action as any).id) : undefined;
+      const boundPayload=name === "release" ? {...payload,acceptanceOperationId:(thread as any).acceptanceOperationId} : name === "feedback" ? {...payload,commit:currentVersion?.commit,text:[finding?.title,finding?.evidence].filter(Boolean).join("\n\n")} : payload;
+      await command(name,boundPayload);setError("");return true;}
+    catch(error){setError((error as Error).message);return false;}
+  }
+  return <div className="lifecycle-panel">
+    {context === "release" && <section aria-label="Release progress" className="lifecycle-section">
+      <PanelContentHeader title={releaseStateLabels[lifecycle.release.status]} actions={<PillPicker value={lifecycle.release.policy} ariaLabel="Release policy" disabled={!command} onChange={policy => apply({type:"release/policy",policy})} options={[{value:"auto",label:"Automatic"},{value:"hold",label:"Hold"},{value:"manual",label:"Release manually"}]} />}/>
+      {lifecycle.release.status === "ready" && <Button size="sm" disabled={!command || !currentSelection} onClick={() => apply({type:"release/start"})}>Release</Button>}
+      {lifecycle.release.status === "recovery-required" && <DividedList><DetailRow icon={<AlertCircle size={16}/>} title={lifecycle.release.evidence || "Smoke checks failed."} actions={<Button size="sm" variant="secondary" disabled={!command || !currentSelection || lifecycle.release.policy === "hold"} onClick={() => apply({type:"release/start"})}>Retry release</Button>}/></DividedList>}
+      {lifecycle.release.status === "verified" && lifecycle.release.evidence && <StatusPill><Check size={14} aria-hidden="true"/>Smoke checks passed</StatusPill>}
+    </section>}
+    {questions.length > 0 && <section className="lifecycle-section" aria-label="Delivery questions"><PanelContentHeader title="Questions"/><DividedList>{questions.map((q: any) => <Question key={q.id} threadId={thread.id} question={q} members={thread.members} currentUserId={currentUserId} apply={apply} enabled={!!command}/>)}</DividedList></section>}
+    {findings.length > 0 && <section className="lifecycle-section" aria-label="Lifecycle signals"><PanelContentHeader title="Signals"/><DividedList>{findings.map((finding: any) => <Finding key={finding.id} threadId={thread.id} finding={finding} apply={apply} enabled={!!command}/>)}</DividedList></section>}
+    {error && <p role="alert">{error}</p>}
+  </div>;
+}
+function Question({threadId,question:q,members,currentUserId,apply,enabled}:{threadId:string;question:any;members:any[];currentUserId:string;apply:Apply;enabled:boolean}) {
+  const [answer,setAnswer,clearAnswer]=useLocalDraft([threadId,"question",q.versionId,q.id,currentUserId,"answer"]);
+  const assignee = members.find(m=>m.id===q.assigneeId)?.name || q.assigneeId;
+  return <DetailRow icon={<MessageCircle size={16}/>} title={q.text} meta={q.status === "answered" ? `Answered by ${assignee}` : undefined} actions={q.status !== "answered" && <PillPicker value={q.assigneeId} ariaLabel="Assign question" disabled={!enabled} onChange={assigneeId=>apply({type:"question/reassign",id:q.id,assigneeId})} options={members.map(m=>({value:m.id,label:m.name}))}/>}>
+    {q.evidence && <EvidenceDisclosure label="Context"><p>{q.evidence}</p></EvidenceDisclosure>}
+    {q.status === "answered" ? <p>{q.answer}</p> : q.assigneeId === currentUserId && enabled && <ChatComposer label="Answer" value={answer} submitLabel="Answer" textareaProps={{placeholder:"Your answer…",onChange:e=>setAnswer(e.target.value)}} onSubmit={async ()=>{if(await apply({type:"question/answer",id:q.id,actorId:currentUserId,answer})) clearAnswer();}}/>}
+  </DetailRow>;
+}
+function Finding({threadId,finding:f,apply,enabled}:{threadId:string;finding:any;apply:Apply;enabled:boolean}) {
+  const [editing,setEditing]=useState(false);
+  const [resolution,setResolution,clearResolution]=useLocalDraft([threadId,"finding",f.versionId,f.id,"resolution"]);
+  return <DetailRow icon={<Activity size={16}/>} title={f.title} meta={`${f.stage} · ${f.status}${f.remediationVersionId ? ` · Fix in ${f.remediationVersionId}` : ""}`} actions={<>
+    {f.status !== "resolved" && f.scope === "agreed" && !f.remediationVersionId && enabled && <Button size="sm" variant="secondary" onClick={()=>apply({type:"finding/fix",id:f.id})}>Fix in scope</Button>}
+    {f.status !== "resolved" && enabled && <PanelAddAction label="Record resolution" open={editing} onToggle={()=>setEditing(!editing)}/>}
+  </>}>
+    <EvidenceDisclosure><p>{f.evidence}</p>{f.resolution && <p>{f.resolution}</p>}</EvidenceDisclosure>
+    {editing && <ChatComposer label="Resolution evidence" value={resolution} submitLabel="Save resolution" textareaProps={{placeholder:"What changed and how was it checked?",onChange:e=>setResolution(e.target.value)}} onSubmit={async ()=>{if(await apply({type:"finding/resolve",id:f.id,resolution})){setEditing(false);clearResolution();}}}/>}
+  </DetailRow>;
+}
+
+export function LifecycleQuestions({thread,command,currentUserId}:{thread:Thread;command:ThreadCommand;currentUserId:string}) {
+ const [error,setError]=useState("");
+ const questions=lifecycleFor(thread).questions.filter((q:any)=>q.status === "open");
+ if(!questions.length)return null;
+ async function apply(action:Action){try{const [name,payload]=lifecycleCommand(action);await command(name,name === "release" ? {...payload,acceptanceOperationId:(thread as any).acceptanceOperationId}:payload);setError("");return true;}catch(error){setError((error as Error).message);return false;}}
+ return <section className="lifecycle-panel" aria-label="Delivery questions"><DividedList>{questions.map((q:any)=><Question key={q.id} threadId={thread.id} question={q} members={thread.members} currentUserId={currentUserId} apply={apply} enabled />)}</DividedList>{error&&<p role="alert">{error}</p>}</section>;
+}
+function lifecycleCommand(action:any):[string,Record<string,unknown>]{
+ switch(action.type){
+  case "release/policy":return ["release_policy",{mode:action.policy}];
+  case "release/start":return ["release",{}];
+  case "question/answer":return ["answer_question",{questionId:action.id,answer:action.answer}];
+  case "question/reassign":return ["assign_question",{questionId:action.id,assigneeId:action.assigneeId}];
+  case "finding/fix":return ["feedback",{findingId:action.id}];
+  case "finding/resolve":return ["resolve_finding",{findingId:action.id,summary:action.resolution}];
+  default:throw new Error("This operation is unavailable.");
+ }
+}

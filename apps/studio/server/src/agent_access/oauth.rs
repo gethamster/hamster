@@ -1,0 +1,212 @@
+use super::*;
+use crate::auth::CurrentUser;
+use axum::{
+    Form,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use serde_json::{Value, json};
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AuthorizationRequest {
+    pub response_type: String,
+    pub client_id: String,
+    pub redirect_uri: String,
+    pub code_challenge: String,
+    pub code_challenge_method: String,
+    pub state: Option<String>,
+    pub scope: Option<String>,
+    pub resource: Option<String>,
+}
+impl AuthorizationRequest {
+    pub(super) fn validate<'a>(&self, state: &'a AppState) -> AppResult<&'a OAuthClient> {
+        let client = state
+            .config
+            .agent_oauth_clients
+            .iter()
+            .find(|c| c.client_id == self.client_id)
+            .ok_or_else(|| AppError::Invalid("Unknown agent OAuth client.".into()))?;
+        if self.response_type != "code"
+            || self.code_challenge_method != "S256"
+            || self.code_challenge.len() != 43
+            || URL_SAFE_NO_PAD.decode(&self.code_challenge).is_err()
+            || !client.redirect_uris.contains(&self.redirect_uri)
+            || self.state.as_ref().is_some_and(|s| s.len() > 2048)
+            || self.scope.as_deref().is_some_and(|s| s != "system:access")
+            || self
+                .resource
+                .as_ref()
+                .is_some_and(|r| Some(r) != state.config.agent_mcp_url.as_ref())
+        {
+            return Err(AppError::Invalid(
+                "Invalid agent authorization request.".into(),
+            ));
+        }
+        if state.config.agent_mcp_url.is_none() {
+            return Err(AppError::Unavailable(
+                "The agent gateway is not configured.".into(),
+            ));
+        }
+        Ok(client)
+    }
+    fn redirect(&self, key: &str, value: &str) -> AppResult<String> {
+        let mut url = url::Url::parse(&self.redirect_uri)
+            .map_err(|_| AppError::Invalid("Invalid redirect.".into()))?;
+        url.query_pairs_mut().append_pair(key, value);
+        if let Some(state) = &self.state {
+            url.query_pairs_mut().append_pair("state", state);
+        }
+        Ok(url.to_string())
+    }
+}
+pub(super) async fn metadata(State(state): State<AppState>) -> AppResult<Response> {
+    if state.config.agent_mcp_url.is_none() {
+        return Err(AppError::NotFound);
+    }
+    let origin = &state.config.public_origin;
+    Ok(([(header::ACCESS_CONTROL_ALLOW_ORIGIN,"*")],Json(json!({
+        "issuer":origin,"authorization_endpoint":format!("{origin}/oauth/authorize"),
+        "token_endpoint":format!("{origin}/oauth/token"),"response_types_supported":["code"],
+        "grant_types_supported":["authorization_code"],"code_challenge_methods_supported":["S256"],
+        "token_endpoint_auth_methods_supported":["none"],"scopes_supported":["system:access"]
+    }))).into_response())
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Consent {
+    pub request: AuthorizationRequest,
+    pub project_id: Option<Uuid>,
+    pub approve: bool,
+}
+pub(super) async fn authorize(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(input): Json<Consent>,
+) -> AppResult<Json<Value>> {
+    let client = input.request.validate(&state)?;
+    if !input.approve {
+        return Ok(Json(
+            json!({"redirectUrl":input.request.redirect("error","access_denied")?}),
+        ));
+    }
+    let project_id = input
+        .project_id
+        .ok_or_else(|| AppError::Invalid("Choose a project.".into()))?;
+    let org_id = project(&state, user.user_id, project_id).await?;
+    let grant = Grant {
+        id: Uuid::new_v4(),
+        actor_id: user.user_id,
+        org_id,
+        project_id,
+        client_id: client.client_id.clone(),
+    };
+    let code = random()?;
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(
+            &mut tx,
+            grant.actor_id,
+            grant.org_id,
+            grant.project_id,
+            "read",
+        )
+        .await?;
+    connections::insert(&mut tx, &grant, &client.name, None).await?;
+    sqlx::query("DELETE FROM agent_authorization_codes WHERE expires_at<=now()")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO agent_authorization_codes(code_hash,connection_id,client_id,redirect_uri,resource,code_challenge) VALUES($1,$2,$3,$4,$5,$6)")
+        .bind(hash(&code)).bind(grant.id).bind(&client.client_id).bind(&input.request.redirect_uri)
+        .bind(&state.config.agent_mcp_url).bind(&input.request.code_challenge).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({"redirectUrl":input.request.redirect("code",&code)?}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TokenRequest {
+    grant_type: String,
+    client_id: String,
+    redirect_uri: String,
+    code: String,
+    code_verifier: String,
+    resource: Option<String>,
+}
+fn oauth_error(code: &str) -> Response {
+    (StatusCode::BAD_REQUEST, Json(json!({"error":code}))).into_response()
+}
+pub(super) async fn token(
+    State(state): State<AppState>,
+    Form(input): Form<TokenRequest>,
+) -> AppResult<Response> {
+    if input.grant_type != "authorization_code" {
+        return Ok(oauth_error("unsupported_grant_type"));
+    }
+    let client = state
+        .config
+        .agent_oauth_clients
+        .iter()
+        .find(|c| c.client_id == input.client_id);
+    if client.is_none_or(|c| !c.redirect_uris.contains(&input.redirect_uri)) {
+        return Ok(oauth_error("invalid_client"));
+    }
+    if input.code.len() != 43
+        || !(43..=128).contains(&input.code_verifier.len())
+        || !input
+            .code_verifier
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+        || input
+            .resource
+            .as_ref()
+            .is_some_and(|r| Some(r) != state.config.agent_mcp_url.as_ref())
+    {
+        return Ok(oauth_error("invalid_grant"));
+    }
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(input.code_verifier.as_bytes()));
+    // Acquire the grant lock before a workspace transaction: waiting for another
+    // operation must never consume all application pool connections.
+    let id: Option<Uuid> = sqlx::query_scalar("SELECT connection_id FROM agent_authorization_codes WHERE code_hash=$1 AND client_id=$2 AND redirect_uri=$3 AND code_challenge=$4 AND resource=$5 AND expires_at>now()")
+        .bind(hash(&input.code)).bind(&input.client_id).bind(&input.redirect_uri).bind(&challenge)
+        .bind(&state.config.agent_mcp_url).fetch_optional(&state.pool).await?;
+    let Some(id) = id else {
+        return Ok(oauth_error("invalid_grant"));
+    };
+    let guard = connection_guard(&state, id, false).await?;
+    let mut tx = state.pool.begin().await?;
+    let deleted = sqlx::query("DELETE FROM agent_authorization_codes WHERE code_hash=$1 AND connection_id=$2 AND expires_at>now()")
+        .bind(hash(&input.code)).bind(id).execute(&mut *tx).await?;
+    if deleted.rows_affected() != 1 {
+        return Ok(oauth_error("invalid_grant"));
+    }
+    let grant=sqlx::query_as::<_,Grant>("SELECT c.id,c.actor_id,c.org_id,c.project_id,c.client_id FROM agent_connections c JOIN users u ON u.id=c.actor_id WHERE c.id=$1 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NULL AND u.active AND (u.google_subject IS NULL OR u.google_subject NOT LIKE 'smoke:%' OR $2)")
+        .bind(id).bind(state.config.smoke_token.is_some()).fetch_optional(&mut *tx).await?;
+    let Some(grant) = grant else {
+        return Ok(oauth_error("invalid_grant"));
+    };
+    if let Err(err) = state
+        .authz
+        .check_in_tx(
+            &mut tx,
+            grant.actor_id,
+            grant.org_id,
+            grant.project_id,
+            "read",
+        )
+        .await
+    {
+        return match err {
+            AppError::Forbidden | AppError::Unauthorized => Ok(oauth_error("invalid_grant")),
+            other => Err(other),
+        };
+    }
+    let credential = random()?;
+    let remaining:i64=sqlx::query_scalar("UPDATE agent_connections SET token_hash=$2 WHERE id=$1 AND revoked_at IS NULL AND expires_at>now() AND token_hash IS NULL RETURNING floor(extract(epoch FROM expires_at-now()))::bigint")
+        .bind(id).bind(hash(&credential)).fetch_optional(&mut *tx).await?.ok_or(AppError::Unauthorized)?;
+    tx.commit().await?;
+    guard.commit().await?;
+    Ok(Json(json!({"access_token":credential,"token_type":"Bearer","expires_in":remaining,"scope":"system:access"})).into_response())
+}

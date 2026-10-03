@@ -9,10 +9,10 @@ access remains gated as described below and in
 
 Create the `hamster-observability` namespace and an existing Secret named
 `clickhouse-auth` with a `password` key. Keep the password outside Git. Install
-the pinned image from `images.lock.example.json`:
+the pinned image from `distribution/images.lock.example.json`:
 
 ```bash
-helm upgrade --install clickhouse charts/clickhouse \
+helm upgrade --install clickhouse signals/charts/clickhouse \
   --kube-context gke_horde-fleet_us-central1-a_horde-workers \
   --namespace hamster-observability --create-namespace \
   --wait --timeout 10m
@@ -36,7 +36,7 @@ still needs the full system configuration and tenant credentials.
 
 ## ClickStack operator canary, 2026-09-26
 
-The opt-in [ClickStack chart](../charts/clickstack/README.md) deploys HyperDX
+The opt-in [ClickStack chart](../signals/charts/clickstack/README.md) deploys HyperDX
 2.39.1 and MongoDB 8.0.32 beside the existing ClickHouse. Both images are pinned
 by digest. Release `clickstack-canary` in `hamster-observability` has one ready
 application and one ready MongoDB pod, private ClusterIP Services, no public
@@ -58,7 +58,7 @@ column introspection exceeded the initial 1,000-row cap; MCP search itself uses
 `maxResults: 10`. Signals' writer credentials were never given to ClickStack.
 
 Through a loopback Kubernetes port-forward, the
-[canary CLI](../src/clickstack/mod.rs) verified:
+[canary CLI](../packages/system/src/clickstack/mod.rs) verified:
 
 - A personal key authenticated MCP initialization and tool discovery; missing
   and invalid keys returned 401 even with an operator session cookie.
@@ -108,7 +108,7 @@ work request was exercised. ClickStack worker access retains its separate gates.
 
 ## Go MCP client probe, 2026-09-27 UTC
 
-The opt-in [operator SDK canary](../scripts/clickstack-sdk-canary/README.md)
+The opt-in [operator SDK canary](../signals/probes/clickstack-sdk-canary/README.md)
 reproduces the bounded read with an operator-supplied private key file; its
 mocked tests are separate evidence from the live receipt below.
 

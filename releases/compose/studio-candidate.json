@@ -1,0 +1,21 @@
+{
+  "services": {
+    "releases": {
+      "image": "${CANDIDATE_RELEASES_IMAGE:?Set qualified digest-pinned Releases image}",
+      "container_name": "hamster-foundry-workspace-${CANDIDATE}-releases",
+      "env_file": "${CANDIDATE_RUNTIME_ROOT}/releases.env",
+      "ports": [
+        "127.0.0.1:${CANDIDATE_RELEASES_PORT:?Set candidate Releases port}:8082"
+      ],
+      "volumes": [
+        "releases-data:/data",
+        "${CANDIDATE_RUNTIME_ROOT}/release.json:/config/release.json:ro"
+      ],
+      "networks": [
+        "control",
+        "deployment"
+      ],
+      "restart": "unless-stopped"
+    }
+  }
+}

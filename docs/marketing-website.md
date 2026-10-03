@@ -21,6 +21,15 @@ delivery, domain/hosting selection, the receiving owner, and a public retention
 policy remain launch requirements. The remaining acceptance criteria describe
 that later public launch, not authorization to publish the local preview.
 
+## Product naming and source scope
+
+Use Studio for the human application. System remains the working platform name;
+its final brand, repository visibility, and public marketing launch remain
+deferred. Studio and the native agent are developed in this repository, while
+Adam, Horde, Releases, and Signals remain upstream components. This source
+organization does not establish public availability or change the local
+website's launch status. The website remains a separate repository and deployment.
+
 ## Audience and outcome
 
 Lead with founders and product teams who want to turn conversations into
@@ -102,7 +111,7 @@ supply deployment claims. Marketing publication does not change those gates.
 
 The website's new repository owns page content, assets, form presentation,
 signup integration, accessibility checks, and deployment configuration. Keep
-website code out of System's dashboard and out of an existing unrelated
+website code out of Studio (`apps/studio`) and out of an existing unrelated
 marketing repository. Its release must not depend on deploying the product
 stack, and it must not duplicate product identity, build, or release APIs.
 
