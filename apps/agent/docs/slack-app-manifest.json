@@ -1,0 +1,11 @@
+{
+  "display_information": {"name": "System Local", "description": "System's local conversational assistant", "background_color": "#20232a"},
+  "features": {"bot_user": {"display_name": "System", "always_online": false}},
+  "oauth_config": {"scopes": {"bot": ["app_mentions:read", "chat:write", "im:read", "im:history", "im:write", "users:read", "groups:read", "groups:history", "mpim:read", "mpim:history"]}},
+  "settings": {
+    "event_subscriptions": {"request_url": "https://system-slack.example.invalid/eve/v1/slack", "bot_events": ["app_mention", "message.im", "message.groups", "message.mpim"]},
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": false,
+    "token_rotation_enabled": false
+  }
+}

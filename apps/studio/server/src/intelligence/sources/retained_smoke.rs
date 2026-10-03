@@ -1,0 +1,381 @@
+//! Isolated owning Pg + mocked native history; no model/provider or Run effects.
+use super::*;
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode},
+    routing::get,
+};
+use serde_json::json;
+use std::{
+    str::FromStr,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+use tower::ServiceExt;
+
+struct Environment(Vec<(&'static str, Option<String>)>);
+impl Drop for Environment {
+    fn drop(&mut self) {
+        for (key, value) in &self.0 {
+            unsafe {
+                match value {
+                    Some(v) => std::env::set_var(key, v),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+}
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; owning Pg/native callback with mocked history, zero models"]
+async fn postgres_retained_derived_history_preserves_acl_and_strict_freshness() -> anyhow::Result<()>
+{
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    let admin = sqlx::PgPool::connect(&url).await?;
+    let schema = format!("retained_sources_{}", Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        .execute(&admin)
+        .await?;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(8)
+        .connect_with(
+            sqlx::postgres::PgConnectOptions::from_str(&url)?
+                .options([("search_path", schema.as_str())]),
+        )
+        .await?;
+    let result = exercise(pool.clone()).await;
+    pool.close().await;
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await?;
+    result
+}
+async fn callback(state: &AppState, ctx: &ExecutionContext) -> anyhow::Result<StatusCode> {
+    let now = chrono::Utc::now().timestamp();
+    let id = ctx.conversation_id.unwrap();
+    let secret = std::env::var("FOUNDRY_ADAM_SERVICE_SECRET")?;
+    let token = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &json!({
+            "iss":"adam","aud":"foundry-tools","iat":now,"exp":now+60,
+            "sub":format!("foundry:{}:{id}",ctx.organization_id),"organization_id":ctx.organization_id,
+            "conversation_id":id,"actor_id":ctx.actor_id,"session_id":"retained-history-session"
+        }),
+        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
+    )?;
+    let response = super::super::router()
+        .with_state(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/internal/agent/conversations/{id}/operations"))
+                .header("content-type", "application/json")
+                .header("x-adam-tool-assertion", token)
+                .body(Body::from(
+                    json!({"capability":"context","arguments":{}}).to_string(),
+                ))?,
+        )
+        .await?;
+    let status = response.status();
+    if status == StatusCode::OK {
+        let value: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await?)?;
+        assert_eq!(value["conversationId"], id.to_string());
+    }
+    Ok(status)
+}
+async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _environment = Environment(
+        [
+            "FOUNDRY_ORGANIZATION_EXECUTION_JSON",
+            "FOUNDRY_ADAM_SERVICE_SECRET",
+            "FOUNDRY_ADAM_URL",
+        ]
+        .into_iter()
+        .map(|k| (k, std::env::var(k).ok()))
+        .collect(),
+    );
+    sqlx::migrate!().run(&pool).await?;
+    let state = AppState {
+        pool: pool.clone(),
+        authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
+        config: Arc::new(crate::config::Config {
+            bind: "127.0.0.1:0".parse()?,
+            database_url: String::new(),
+            public_origin: "http://localhost".into(),
+            web_dir: "web/dist".into(),
+            google_client_id: None,
+            google_client_secret: None,
+            bootstrap_subject: None,
+            installation: "retained-sources-smoke".into(),
+            smoke_token: None,
+            agent_mcp_url: None,
+            agent_oauth_clients: vec![],
+            adam_service_secret: None,
+        }),
+    };
+    let actor = Uuid::new_v4();
+    let teammate = Uuid::new_v4();
+    let work = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    for id in [actor, teammate] {
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Retained synthetic member')")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(org)
+        .bind(teammate)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO resources(id,org_id,parent_id,kind,creator_id) VALUES($1,$2,$2,'thread',$3)",
+    )
+    .bind(work)
+    .bind(org)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await?;
+    state
+        .authz
+        .grant_owner_in_tx(&mut tx, org, work, actor)
+        .await?;
+    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Retained synthetic work','Draft before authoring')").bind(work).execute(&mut *tx).await?;
+    tx.commit().await?;
+    let reads = Arc::new(AtomicUsize::new(0));
+    let count = reads.clone();
+    let app=Router::new().route("/eve/v1/session/{id}/stream",get(move ||{let count=count.clone();async move {
+        count.fetch_add(1,Ordering::SeqCst);"{\"type\":\"message.completed\",\"data\":{\"message\":\"Synthetic retained history\"}}\n"
+    }}));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let runtime = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    unsafe {
+        std::env::set_var(
+            "FOUNDRY_ADAM_SERVICE_SECRET",
+            Uuid::new_v4().to_string().repeat(2),
+        );
+        std::env::set_var("FOUNDRY_ADAM_URL", &runtime);
+        std::env::set_var(
+            "FOUNDRY_ORGANIZATION_EXECUTION_JSON",
+            json!({org.to_string():{
+            "tenantId":"retained-namespace","projectId":"retained-profile","runtimeUrl":runtime,
+            "applicationId":"system-agent","revision":"retained-revision"}})
+            .to_string(),
+        );
+    }
+    let conversation = crate::integrations::conversations::ensure_isolated(
+        &state,
+        actor,
+        org,
+        Some(org),
+        None,
+        "retained-history-create",
+    )
+    .await?;
+    sqlx::query(
+        "UPDATE agent_conversations SET adam_session_id='retained-history-session' WHERE id=$1",
+    )
+    .bind(conversation)
+    .execute(&pool)
+    .await?;
+    let mut ctx = super::super::browser_context(&state, actor, org, Some(org)).await?;
+    ctx.conversation_id = Some(conversation);
+    let goal=super::super::goals::execute(&state,&ctx,"goals.put",json!({"operationId":"retained-goal-create",
+        "kind":"goal","parentId":org,"title":"Explicit synthetic goal","body":"Recorded from initial work",
+        "sourceResourceId":work,"sourceVersion":1})).await?;
+    let goal_id = knowledge::id(&goal, "id")?;
+    ctx = super::super::browser_context(&state, actor, org, Some(org)).await?;
+    ctx.conversation_id = Some(conversation);
+    capture(&state, &ctx, &goal).await?;
+    crate::integrations::conversations::history_as(&state, actor, conversation).await?;
+    assert_eq!(callback(&state, &ctx).await?, StatusCode::OK);
+    super::super::workspace::execute(&state,&ctx,"workspace.command",json!({"threadId":work,
+        "operationId":"retained-draft-authoring","expectedVersion":1,"action":"create_artifact",
+        "payload":{"title":"Spec","kind":"criteria","body":"Real synthetic authored requirements"}})).await?;
+    let version: i64 = sqlx::query_scalar("SELECT version FROM resources WHERE id=$1")
+        .bind(work)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(version, 2);
+    ctx = super::super::browser_context(&state, actor, org, Some(org)).await?;
+    ctx.conversation_id = Some(conversation);
+    let retained =
+        crate::integrations::conversations::history_as(&state, actor, conversation).await;
+    assert!(
+        retained.is_ok(),
+        "ordinary history must survive provenance version advance: {:?}",
+        retained.err()
+    );
+    assert_eq!(
+        callback(&state, &ctx).await?,
+        StatusCode::OK,
+        "ordinary observed context remains readable"
+    );
+    let mut tx = pool.begin().await?;
+    assert!(
+        !knowledge::valid_source(&state, &mut tx, &ctx, goal_id).await?,
+        "stale goal cannot become fresh knowledge"
+    );
+    assert!(
+        !super::super::presentation::snapshot_valid(
+            &state,
+            &mut tx,
+            &ctx,
+            &json!([{"sourceId":goal_id,"sourceVersion":1}])
+        )
+        .await?,
+        "protected snapshot remains strict"
+    );
+    tx.commit().await?;
+    assert!(
+        super::super::goals::execute(&state, &ctx, "goals.get", json!({"id":goal_id}))
+            .await
+            .is_err()
+    );
+    let provenance: i64 =
+        sqlx::query_scalar("SELECT source_version FROM intelligence_records WHERE resource_id=$1")
+            .bind(goal_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(provenance, 1);
+    for automation in [true, false] {
+        let mut restricted = ctx.clone();
+        if automation {
+            restricted.automation_grant_id = Some(Uuid::new_v4());
+        } else {
+            restricted.external_grant_id = Some(Uuid::new_v4());
+        }
+        assert!(
+            revalidate(&state, &restricted).await.is_err(),
+            "nonordinary context remains strict"
+        );
+    }
+    // A browser context omits grant attributes: persisted owner identity must still be strict.
+    let persisted_grant = Uuid::new_v4();
+    sqlx::query("INSERT INTO intelligence_automation_grants(id,org_id,issuer_id,executor_id,target_id,action,audience,policy_revision,expires_at,max_invocations,token_budget,max_attempts,operation_id,request_hash) VALUES($1,$2,$3,$3,$2,'agent.invoke',ARRAY[$3],$4,now()+interval '1 hour',1,1000,1,'retained-owner-boundary','synthetic')")
+        .bind(persisted_grant).bind(org).bind(actor).bind(ctx.policy_revision).execute(&pool).await?;
+    sqlx::query("UPDATE agent_conversations SET automation_grant_id=$2 WHERE id=$1")
+        .bind(conversation)
+        .bind(persisted_grant)
+        .execute(&pool)
+        .await?;
+    assert!(
+        revalidate(&state, &ctx).await.is_err(),
+        "stored grant prevents ordinary-browser freshness bypass"
+    );
+    sqlx::query("UPDATE agent_conversations SET automation_grant_id=NULL WHERE id=$1")
+        .bind(conversation)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE intelligence_records SET source_version=3 WHERE resource_id=$1")
+        .bind(goal_id)
+        .execute(&pool)
+        .await?;
+    assert!(
+        crate::integrations::conversations::history_as(&state, actor, conversation)
+            .await
+            .is_err(),
+        "unobserved future provenance is not history"
+    );
+    assert_eq!(callback(&state, &ctx).await?, StatusCode::FORBIDDEN);
+    sqlx::query("UPDATE intelligence_records SET source_version=1 WHERE resource_id=$1")
+        .bind(goal_id)
+        .execute(&pool)
+        .await?;
+    // A diamond must not skip a different expected version or be mistaken for a cycle.
+    let ancestor = Uuid::new_v4();
+    let newer = Uuid::new_v4();
+    sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,creator_id) VALUES($1,$3,$3,'goal',$4),($2,$3,$3,'goal',$4)")
+        .bind(ancestor).bind(newer).bind(org).bind(actor).execute(&pool).await?;
+    sqlx::query("INSERT INTO intelligence_records(resource_id,title,body,source_resource_id,source_version) VALUES($1,'Synthetic ancestor','Private provenance',$2,3)")
+        .bind(ancestor).bind(work).execute(&pool).await?;
+    sqlx::query("INSERT INTO intelligence_records(resource_id,title,body,source_resource_id,source_version,supersedes_id) VALUES($1,'Synthetic successor','Private provenance',$2,1,$3)")
+        .bind(newer).bind(work).bind(ancestor).execute(&pool).await?;
+    let mut proof = pool.begin().await?;
+    assert!(
+        !retained::readable(&state, &mut proof, &ctx, newer).await?,
+        "diamond cannot hide future provenance"
+    );
+    proof.commit().await?;
+    sqlx::query("UPDATE intelligence_records SET source_version=1 WHERE resource_id=$1")
+        .bind(ancestor)
+        .execute(&pool)
+        .await?;
+    let mut proof = pool.begin().await?;
+    assert!(
+        retained::readable(&state, &mut proof, &ctx, newer).await?,
+        "legitimate shared ancestor stays readable"
+    );
+    proof.commit().await?;
+    sqlx::query("UPDATE intelligence_records SET source_resource_id=$2 WHERE resource_id=$1")
+        .bind(ancestor)
+        .bind(newer)
+        .execute(&pool)
+        .await?;
+    let mut proof = pool.begin().await?;
+    assert!(
+        !retained::readable(&state, &mut proof, &ctx, newer).await?,
+        "provenance cycle is refused"
+    );
+    proof.commit().await?;
+    let mut changed_audience = ctx.clone();
+    changed_audience.audience.push(teammate);
+    assert!(
+        revalidate(&state, &changed_audience).await.is_err(),
+        "private source cannot enter expanded audience"
+    );
+    let role = Uuid::new_v4();
+    let deny = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Synthetic source denial',ARRAY['read'])").bind(role).bind(org).execute(&pool).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,source) VALUES($1,$2,$3,'user',$4,$5,'deny',false,'manual')").bind(deny).bind(org).bind(work).bind(actor).bind(role).execute(&pool).await?;
+    assert_eq!(callback(&state, &ctx).await?, StatusCode::FORBIDDEN);
+    let before = reads.load(Ordering::SeqCst);
+    assert!(
+        crate::integrations::conversations::history_as(&state, actor, conversation)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        before,
+        "revoked provenance denied before history transport"
+    );
+    sqlx::query("DELETE FROM authz_grants WHERE id=$1")
+        .bind(deny)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE intelligence_records SET tombstoned_at=now() WHERE resource_id=$1")
+        .bind(goal_id)
+        .execute(&pool)
+        .await?;
+    assert!(
+        crate::integrations::conversations::history_as(&state, actor, conversation)
+            .await
+            .is_err()
+    );
+    sqlx::query("UPDATE intelligence_records SET tombstoned_at=NULL WHERE resource_id=$1")
+        .bind(goal_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
+        .bind(org)
+        .bind(actor)
+        .execute(&pool)
+        .await?;
+    assert!(
+        crate::integrations::conversations::history_as(&state, actor, conversation)
+            .await
+            .is_err()
+    );
+    server.abort();
+    Ok(())
+}

@@ -123,7 +123,7 @@ command recorded commit `b4aac58`; result retrieval produced snapshot
 in a separate checkout with the verified receipt. Result retrieval materializes
 a snapshot and does not preserve the worker's Git history.
 
-The repeatable command fixture is in `tests/fixtures/ax-docker`. Copy it into a
+The repeatable command fixture is in `packages/system/tests/fixtures/ax-docker`. Copy it into a
 new temporary repository, commit it, register that repository with the canary
 project, and validate `ax-canary` before submitting it to the AX worker. Use a
 command-only template and a simulated executor to avoid provider usage.
@@ -151,7 +151,7 @@ After cache removal, the same queued task succeeded without a daemon restart.
 Result retrieval retained `storage-proof.json`; snapshot identity was
 `2db14e2a8cc2098628f7b98ee30128b6e8df9f4d4fc36e58a269f5c7b95f6f22`.
 
-The repeatable fixture is `tests/fixtures/ax-storage`. It requires Linux AX,
+The repeatable fixture is `packages/system/tests/fixtures/ax-storage`. It requires Linux AX,
 `/workspace`, the native `system` CLI, and at least 64 GiB free. It consumes 30 GiB temporarily
 and removes only its own disposable cache and daemon directory. It makes no
 model-provider calls. This proves warning admission, cleanup, and resumption;

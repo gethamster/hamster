@@ -1,0 +1,14 @@
+export type DecisionResponse = { operationId: string; decision: 'approve' | 'decline' };
+export type DecisionView = { id: string; respondentId: string; action: 'review'|'accept'|'release'; state: 'pending'|'approved'|'admitted'|'completed'|'declined'|'expired'|'rejected'; payload: Record<string, any>; canRespond: boolean; receipt: Record<string, unknown>|null; canResume?: boolean; responseOperationId?: string|null; humanDecision?: 'approve'|'decline'|null; canonicalEvidence?: DecisionEvidence; threadId?: string; expiresAt?: string };
+export function validDecisionId(value: unknown): boolean;
+export function parseDecisionRequest(value: unknown, id: string): DecisionView;
+export function decisionDetails(value: DecisionView): string[][];
+export function mayRespond(value: DecisionView, userId: string): boolean;
+export function responseIdentity(existing: DecisionResponse|null, decision: 'approve'|'decline', createId: ()=>string): DecisionResponse;
+export function responseFinished(view: DecisionView): boolean;
+export function approvalLabel(view: DecisionView): string;
+export function reconcileResponse(send: ()=>Promise<unknown>, read: ()=>Promise<unknown>): Promise<{value: unknown; failure: unknown}>;
+export type DecisionEvidence = { revision?: {commit: string; validationId: string; previewId: string; artifactDigest: string; expectedMainHead?: string; validatedTreeSha?: string}; document?: {id: string; title: string; version: number; body: string} };
+export function approvalEvidence(view: DecisionView): {ready: boolean; details: string[][]; document: {id:string;title:string;version:number;body:string}|null};
+export function validResponseOperation(value: unknown): boolean;
+export function resumeResponse(view: DecisionView,userId:string,saved:DecisionResponse|null): DecisionResponse|null;

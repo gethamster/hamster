@@ -1,0 +1,19 @@
+# One declarative forwarder per Releases preview/deployment port. Launch each
+# with a distinct Compose project; never publish an entire port range.
+services:
+  forwarder:
+    image: ${PREVIEW_FORWARDER_IMAGE:?Set qualified digest-pinned socat image}
+    entrypoint: ["socat"]
+    command:
+      - "TCP-LISTEN:8080,fork,reuseaddr"
+      - "TCP:deploy-docker:${PREVIEW_FORWARDER_PORT:?Set exact Releases host port}"
+    ports:
+      - "127.0.0.1:${PREVIEW_FORWARDER_PORT}:8080"
+    networks: [deployment]
+    restart: unless-stopped
+    labels:
+      foundry.owner: candidate-preview-forwarder
+networks:
+  deployment:
+    external: true
+    name: ${PREVIEW_FORWARDER_NETWORK:?Set existing installation deployment network}

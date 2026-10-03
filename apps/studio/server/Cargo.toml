@@ -1,0 +1,38 @@
+[package]
+name = "foundry"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+cap-std = "4"
+anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws", "macros"] }
+base64 = "0.22"
+casbin = { version = "2", default-features = false, features = ["runtime-tokio", "logging"] }
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+futures = "0.3"
+getrandom = "0.3"
+hex = "0.4"
+hmac = "0.12"
+jsonwebtoken = "9"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
+subtle = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs", "trace", "limit", "request-id"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+yrs = { version = "0.25", features = ["sync"] }
+
+[dev-dependencies]
+tempfile = "3"

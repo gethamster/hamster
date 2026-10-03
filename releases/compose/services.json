@@ -1,0 +1,46 @@
+{
+  "services": {
+    "release": {
+      "image": "$IMAGE:release",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "networks": [
+        "control",
+        "deployment"
+      ],
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "env_file": [
+        {
+          "path": "$STATE/config/release.env"
+        }
+      ],
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "release-data",
+          "target": "/data"
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/release.json",
+          "target": "/config/release.json",
+          "read_only": true
+        }
+      ],
+      "ports": [
+        "127.0.0.1:$PORT:3:8082"
+      ],
+      "depends_on": {
+        "init-data": {
+          "condition": "service_completed_successfully"
+        },
+        "deploy-docker": {
+          "condition": "service_healthy"
+        }
+      }
+    }
+  }
+}

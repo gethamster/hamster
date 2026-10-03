@@ -1,0 +1,12 @@
+/server/target/
+/web/node_modules/
+/web/dist/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.db
+/playwright-report/
+/test-results/

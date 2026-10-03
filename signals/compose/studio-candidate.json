@@ -1,0 +1,19 @@
+{
+  "services": {
+    "signals": {
+      "image": "${CANDIDATE_SIGNALS_IMAGE:?Set qualified digest-pinned Signals image}",
+      "container_name": "hamster-foundry-workspace-${CANDIDATE}-signals",
+      "env_file": "${CANDIDATE_RUNTIME_ROOT}/signals.env",
+      "ports": [
+        "127.0.0.1:${CANDIDATE_SIGNALS_PORT:?Set candidate Signals port}:8080"
+      ],
+      "volumes": [
+        "signals-data:/data"
+      ],
+      "networks": [
+        "control"
+      ],
+      "restart": "unless-stopped"
+    }
+  }
+}

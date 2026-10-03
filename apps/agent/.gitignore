@@ -1,0 +1,7 @@
+/target/
+.env
+*.db
+*.sqlite*
+/local/
+/evals/evidence/private/
+/.adam/

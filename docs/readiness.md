@@ -3,6 +3,12 @@
 The Kubernetes install is only one layer of readiness. The stack is not ready
 for public use until every gate below is demonstrated on the pinned images.
 
+Studio and the native agent now have source locations under `apps/studio` and
+`apps/agent`. The source import, Studio naming, and composition-directory changes
+do not qualify new application artifacts or constitute an installed cutover.
+Preserve the exact source/image and identity boundaries attached to each receipt
+below; production sign-in and end-to-end gates remain required.
+
 ## Current blockers
 
 The Foundry/Local browser milestone is complete under

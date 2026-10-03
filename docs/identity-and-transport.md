@@ -1,5 +1,13 @@
 # Identity, transport, and the first ClickStack connection
 
+The current application source is Studio in `apps/studio`, with native agent
+behavior in `apps/agent`. Studio owns member identity, shared objects and review
+authority; upstream Adam owns headless execution and history. See the
+[current integration baseline](agent-integrations.md#current-implementation-and-ownership-baseline).
+The deployment observations below retain their actual installed identifiers and
+versions. Importing application source into System does not update those
+installations or broaden their qualification.
+
 The agreed architecture uses Google sign-in for people entering Discover
 (Adam), with explicit invitations and project grants. Discover, Deliver
 (Horde), Release, and Signals use scoped service credentials for module APIs.
@@ -8,7 +16,7 @@ and Deliver retains its existing mTLS worker protocol. Discover 0.1.4 is deploye
 sign-in, replies, remembered context after reload, sign-out, and sign-in again
 passed. Whole-system readiness remains false. See [readiness](readiness.md)
 for the remaining integration and isolation gates. Existing technical identifiers
-retain the Adam and Horde names; the [module map](../README.md#modules-and-the-work-cycle)
+retain the Adam and Horde names; the [module map](../README.md#source-ownership)
 defines product responsibilities.
 
 ## Current interfaces

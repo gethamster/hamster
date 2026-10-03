@@ -1,0 +1,80 @@
+{
+  "services": {
+    "discover": {
+      "image": "$IMAGE:discover",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "networks": {
+        "control": {
+          "aliases": [
+            "discover-runs"
+          ]
+        }
+      },
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "env_file": [
+        {
+          "path": "$STATE/config/discover.env"
+        },
+        {
+          "path": "$STATE/config/discover-provider.env"
+        }
+      ],
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "discover-data",
+          "target": "/data"
+        }
+      ],
+      "ports": [
+        "127.0.0.1:$PORT:0:3000",
+        "127.0.0.1:$PORT:1:8080"
+      ],
+      "command": [
+        "branch-agent",
+        "serve",
+        "--bind",
+        "0.0.0.0:3000"
+      ],
+      "depends_on": {
+        "init-data": {
+          "condition": "service_completed_successfully"
+        }
+      }
+    },
+    "discover-runs": {
+      "image": "$IMAGE:discover-runs",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "env_file": [
+        {
+          "path": "$STATE/config/discover-runs.env"
+        }
+      ],
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "runs-data",
+          "target": "/runs"
+        }
+      ],
+      "network_mode": "service:discover",
+      "depends_on": {
+        "discover": {
+          "condition": "service_started"
+        },
+        "init-data": {
+          "condition": "service_completed_successfully"
+        }
+      }
+    }
+  }
+}

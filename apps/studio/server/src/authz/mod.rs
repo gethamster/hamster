@@ -1,0 +1,745 @@
+//! Fresh, transaction-bound policy snapshots. No long-lived authorization cache.
+mod admin;
+mod admin_policy;
+use crate::error::{AppError, AppResult};
+pub use admin::router;
+pub(crate) use admin::{
+    ProjectInput, RenameInput, UnitInput, create_project_in_tx, create_unit_in_tx, rename_in_tx,
+};
+use casbin::{CoreApi, DefaultModel, Enforcer, MemoryAdapter, MgmtApi};
+use serde_json::{Value, json};
+use sqlx::{PgConnection, PgPool, Row};
+use uuid::Uuid;
+
+pub const ACTIONS: &[&str] = &[
+    "read",
+    "create",
+    "comment",
+    "edit",
+    "review",
+    "approve",
+    "execute",
+    "release",
+    "manage_access",
+    "manage_org",
+    "delegate",
+];
+pub const RESOURCE_KINDS: &[&str] = &[
+    "organization",
+    "business_unit",
+    "project",
+    "thread",
+    "document",
+    "conversation",
+    "attachment",
+    "run",
+    "preview",
+    "release",
+    "finding",
+    "knowledge",
+    "goal",
+    "initiative",
+    "measure",
+    "memory",
+    "skill",
+];
+const MODEL: &str = include_str!("model.conf");
+#[derive(Clone)]
+pub struct Authorization {
+    pool: PgPool,
+    project_scope: Option<(Uuid, Uuid)>,
+    external_grant: Option<Uuid>,
+    resource_scope: Option<(Uuid, Uuid)>,
+    approved_read_sources: Option<(Uuid, Vec<(Uuid, i64)>)>,
+}
+impl Authorization {
+    pub async fn new(pool: PgPool) -> AppResult<Self> {
+        DefaultModel::from_str(MODEL)
+            .await
+            .map_err(|e| AppError::Internal(anyhow::anyhow!(e)))?;
+        Ok(Self {
+            pool,
+            project_scope: None,
+            external_grant: None,
+            resource_scope: None,
+            approved_read_sources: None,
+        })
+    }
+    /// An external grant narrows every owning API's policy checks, including
+    /// projections and checks performed again under mutation locks.
+    pub fn within_project(&self, org: Uuid, project: Uuid, grant: Uuid) -> Self {
+        Self {
+            pool: self.pool.clone(),
+            project_scope: Some((org, project)),
+            external_grant: Some(grant),
+            resource_scope: self.resource_scope,
+            approved_read_sources: self.approved_read_sources.clone(),
+        }
+    }
+    /// A durable automation grant cannot escape its named resource subtree.
+    pub fn within_resource(&self, org: Uuid, resource: Uuid) -> Self {
+        Self {
+            resource_scope: Some((org, resource)),
+            approved_read_sources: None,
+            ..self.clone()
+        }
+    }
+    /// Owning APIs must prove this immutable evidence list before mounting it.
+    /// Exact current-version reads only; project scopes and ordinary ACLs still apply.
+    pub fn within_approved_read_sources(
+        &self,
+        org: Uuid,
+        mut sources: Vec<(Uuid, i64)>,
+    ) -> AppResult<Self> {
+        if sources.len() > 500 || sources.iter().any(|(_, version)| *version < 1) {
+            return Err(AppError::Invalid(
+                "Approved source scope exceeds its bounds.".into(),
+            ));
+        }
+        sources.sort_unstable();
+        sources.dedup();
+        Ok(Self {
+            approved_read_sources: Some((org, sources)),
+            ..self.clone()
+        })
+    }
+    fn query_scopes(
+        &self,
+        org: Uuid,
+        action: &str,
+    ) -> AppResult<(Option<Uuid>, Option<Uuid>, Vec<Uuid>, Vec<i64>)> {
+        if self.project_scope.is_some_and(|(scope, _)| scope != org)
+            || self.resource_scope.is_some_and(|(scope, _)| scope != org)
+            || self
+                .approved_read_sources
+                .as_ref()
+                .is_some_and(|(scope, _)| *scope != org)
+        {
+            return Err(AppError::Forbidden);
+        }
+        let sources = if action == "read" {
+            self.approved_read_sources
+                .as_ref()
+                .map(|(_, sources)| sources.as_slice())
+                .unwrap_or_default()
+        } else {
+            &[]
+        };
+        Ok((
+            self.project_scope.map(|(_, id)| id),
+            self.resource_scope.map(|(_, id)| id),
+            sources.iter().map(|(id, _)| *id).collect(),
+            sources.iter().map(|(_, version)| *version).collect(),
+        ))
+    }
+    pub fn external_grant_id(&self) -> Option<Uuid> {
+        self.external_grant
+    }
+    pub async fn check(
+        &self,
+        actor: Uuid,
+        org: Uuid,
+        resource: Uuid,
+        action: &str,
+    ) -> AppResult<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await?;
+        self.evaluate(&mut tx, actor, org, resource, action, false)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    pub async fn check_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        actor: Uuid,
+        org: Uuid,
+        resource: Uuid,
+        action: &str,
+    ) -> AppResult<()> {
+        // Hold the revision row until commit, making revocation and guarded mutations linearizable.
+        sqlx::query("SELECT auth_revision FROM organizations WHERE id=$1 FOR UPDATE")
+            .bind(org)
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or(AppError::Forbidden)?;
+        self.evaluate(conn, actor, org, resource, action, false)
+            .await
+    }
+    async fn evaluate(
+        &self,
+        conn: &mut PgConnection,
+        actor: Uuid,
+        org: Uuid,
+        resource: Uuid,
+        action: &str,
+        delegation: bool,
+    ) -> AppResult<()> {
+        if let Some((scope_org, scope)) = self.resource_scope {
+            if org != scope_org {
+                return Err(AppError::Forbidden);
+            }
+            let within:bool=sqlx::query_scalar("WITH RECURSIVE ancestors AS (SELECT id,parent_id,ARRAY[id] AS seen FROM resources WHERE id=$1 AND org_id=$2 UNION ALL SELECT r.id,r.parent_id,a.seen||r.id FROM resources r JOIN ancestors a ON r.id=a.parent_id WHERE r.org_id=$2 AND NOT r.id=ANY(a.seen) AND cardinality(a.seen)<128) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=$3)").bind(resource).bind(org).bind(scope).fetch_one(&mut *conn).await?;
+            if !within {
+                let approved = if action == "read" && !delegation {
+                    self.approved_read_sources
+                        .as_ref()
+                        .filter(|(scope, _)| *scope == org)
+                        .and_then(|(_, sources)| sources.iter().find(|(id, _)| *id == resource))
+                        .map(|(_, version)| *version)
+                } else {
+                    None
+                };
+                let current: Option<i64> =
+                    sqlx::query_scalar("SELECT version FROM resources WHERE id=$1 AND org_id=$2")
+                        .bind(resource)
+                        .bind(org)
+                        .fetch_optional(&mut *conn)
+                        .await?;
+                if approved.is_none() || approved != current {
+                    return Err(AppError::Forbidden);
+                }
+            }
+        }
+        if let Some((scope_org, project)) = self.project_scope {
+            if org != scope_org {
+                return Err(AppError::Forbidden);
+            }
+            let matches: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resources WHERE org_id=$1 AND id=$2 AND (project_id=$3 OR (id=$3 AND kind='project')))")
+                .bind(org).bind(resource).bind(project).fetch_one(&mut *conn).await?;
+            if !matches {
+                return Err(AppError::Forbidden);
+            }
+        }
+        if !ACTIONS.contains(&action) {
+            return Err(AppError::Forbidden);
+        }
+        let revision:Option<i64>=sqlx::query_scalar("SELECT o.auth_revision FROM organizations o JOIN memberships m ON m.org_id=o.id JOIN users u ON u.id=m.user_id WHERE o.id=$1 AND m.user_id=$2 AND m.active AND u.active AND authz_member_valid(o.id,u.id)").bind(org).bind(actor).fetch_optional(&mut *conn).await?;
+        if revision.is_none() {
+            return Err(AppError::Forbidden);
+        }
+        let kind: Option<String> =
+            sqlx::query_scalar("SELECT kind FROM resources WHERE org_id=$1 AND id=$2")
+                .bind(org)
+                .bind(resource)
+                .fetch_optional(&mut *conn)
+                .await?;
+        if !kind.as_deref().is_some_and(|k| RESOURCE_KINDS.contains(&k))
+            || (action == "manage_org" && kind.as_deref() != Some("organization"))
+        {
+            return Err(AppError::Forbidden);
+        }
+        let guest: bool = sqlx::query_scalar(
+            "SELECT kind='guest' FROM memberships WHERE org_id=$1 AND user_id=$2",
+        )
+        .bind(org)
+        .bind(actor)
+        .fetch_one(&mut *conn)
+        .await?;
+        if guest
+            && (kind
+                .as_deref()
+                .is_some_and(|k| ["organization", "business_unit", "project"].contains(&k))
+                || !["read", "comment", "edit", "create", "review", "approve"].contains(&action))
+        {
+            return Err(AppError::Forbidden);
+        }
+        let rows=sqlx::query(r#"WITH RECURSIVE actor_grants AS MATERIALIZED (
+   SELECT g.* FROM authz_grants g WHERE g.org_id=$1 AND g.subject_type='user' AND g.subject_id=$3 AND g.resource_id IN (SELECT id FROM ancestors UNION SELECT $1)
+   UNION ALL SELECT g.* FROM authz_group_members gm JOIN authz_grants g ON g.org_id=gm.org_id AND g.subject_type='group' AND g.subject_id=gm.group_id
+   WHERE gm.org_id=$1 AND gm.user_id=$3 AND g.resource_id IN (SELECT id FROM ancestors UNION SELECT $1) AND EXISTS(SELECT 1 FROM memberships m WHERE m.org_id=$1 AND m.user_id=$3 AND m.kind<>'guest')
+  ), ancestors AS (
+   SELECT id,parent_id,private,0 AS depth,FALSE AS blocked,ARRAY[id] AS seen FROM resources WHERE org_id=$1 AND id=$2
+   UNION ALL SELECT p.id,p.parent_id,p.private,a.depth+1,a.blocked OR a.private,a.seen||p.id
+   FROM resources p JOIN ancestors a ON p.id=a.parent_id WHERE p.org_id=$1 AND NOT p.id=ANY(a.seen) AND a.depth<128
+  ), policy_scopes AS (
+   SELECT id,blocked FROM ancestors
+   UNION SELECT $1,TRUE
+  ) SELECT DISTINCT g.effect FROM policy_scopes a JOIN actor_grants g ON g.org_id=$1 AND g.resource_id=a.id JOIN authz_roles role ON role.org_id=g.org_id AND role.id=g.role_id
+  WHERE $4=ANY(role.actions) AND (g.expires_at IS NULL OR g.expires_at>now()) AND authz_grant_valid(g.id,$4,ARRAY[]::uuid[])
+   AND ((g.subject_type='user' AND g.subject_id=$3) OR (g.subject_type='group' AND EXISTS(SELECT 1 FROM memberships gm_member WHERE gm_member.org_id=$1 AND gm_member.user_id=$3 AND gm_member.kind<>'guest') AND EXISTS(SELECT 1 FROM authz_group_members gm WHERE gm.org_id=$1 AND gm.group_id=g.subject_id AND gm.user_id=$3)))
+   AND (g.effect='deny' OR (NOT a.blocked AND (NOT $5 OR g.delegable)))
+  UNION SELECT 'deny' WHERE EXISTS(SELECT 1 FROM ancestors WHERE depth=128 AND parent_id IS NOT NULL)"#)
+   .bind(org).bind(resource).bind(actor).bind(action).bind(delegation).fetch_all(&mut *conn).await?;
+        let model = DefaultModel::from_str(MODEL)
+            .await
+            .map_err(|e| AppError::Internal(anyhow::anyhow!(e)))?;
+        let mut enforcer = Enforcer::new(model, MemoryAdapter::default())
+            .await
+            .map_err(|e| AppError::Internal(anyhow::anyhow!(e)))?;
+        enforcer.enable_auto_save(false);
+        for row in rows {
+            enforcer
+                .add_policy(vec![
+                    actor.to_string(),
+                    org.to_string(),
+                    resource.to_string(),
+                    action.to_owned(),
+                    row.get::<String, _>("effect"),
+                ])
+                .await
+                .map_err(|e| AppError::Internal(anyhow::anyhow!(e)))?;
+        }
+        let allowed = enforcer
+            .enforce((
+                actor.to_string(),
+                org.to_string(),
+                resource.to_string(),
+                action.to_owned(),
+            ))
+            .map_err(|e| AppError::Internal(anyhow::anyhow!(e)))?;
+        if allowed {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden)
+        }
+    }
+    pub async fn require_delegation_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        actor: Uuid,
+        org: Uuid,
+        resource: Uuid,
+        actions: &[String],
+    ) -> AppResult<()> {
+        self.check_in_tx(conn, actor, org, resource, "manage_access")
+            .await?;
+        self.evaluate(conn, actor, org, resource, "delegate", true)
+            .await?;
+        for action in actions {
+            self.evaluate(conn, actor, org, resource, action, true)
+                .await?;
+        }
+        Ok(())
+    }
+    pub async fn filter_visible(
+        &self,
+        actor: Uuid,
+        org: Uuid,
+        ids: Vec<Uuid>,
+        action: &str,
+    ) -> AppResult<Vec<Uuid>> {
+        let mut conn = self.pool.acquire().await?;
+        self.filter_visible_in_tx(&mut conn, actor, org, ids, action)
+            .await
+    }
+    pub async fn filter_visible_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        actor: Uuid,
+        org: Uuid,
+        ids: Vec<Uuid>,
+        action: &str,
+    ) -> AppResult<Vec<Uuid>> {
+        if ids.len() > 500 {
+            return Err(AppError::Invalid(
+                "Authorization batches are limited to 500 resources.".into(),
+            ));
+        }
+        if !ACTIONS.contains(&action) {
+            return Err(AppError::Forbidden);
+        }
+        let (project, scope, sources, versions) = self.query_scopes(org, action)?;
+        let visible:Vec<Uuid>=sqlx::query_scalar("WITH requested AS MATERIALIZED (SELECT r.id FROM resources r WHERE r.org_id=$1 AND r.id=ANY($2) AND r.kind=ANY($5) AND ($6::uuid IS NULL OR r.project_id=$6 OR (r.id=$6 AND r.kind='project')) AND ($7::uuid IS NULL OR EXISTS(SELECT 1 FROM unnest($8::uuid[],$9::bigint[]) s(id,version) WHERE s.id=r.id AND s.version=r.version) OR EXISTS(WITH RECURSIVE a AS (SELECT r.id,r.parent_id,ARRAY[r.id] seen UNION ALL SELECT p.id,p.parent_id,a.seen||p.id FROM resources p JOIN a ON p.id=a.parent_id WHERE p.org_id=$1 AND NOT p.id=ANY(a.seen) AND cardinality(a.seen)<128) SELECT 1 FROM a WHERE a.id=$7))) SELECT r.id FROM requested r WHERE authz_permission_valid($1,$3,r.id,$4,false,ARRAY[]::uuid[])").bind(org).bind(&ids).bind(actor).bind(action).bind(RESOURCE_KINDS).bind(project).bind(scope).bind(sources).bind(versions).fetch_all(&mut *conn).await?;
+        let visible: std::collections::HashSet<Uuid> = visible.into_iter().collect();
+        Ok(ids.into_iter().filter(|id| visible.contains(id)).collect())
+    }
+    pub async fn ensure_audience_subset_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        org: Uuid,
+        source: Uuid,
+        destination: Uuid,
+    ) -> AppResult<()> {
+        let unsafe_audience:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memberships m WHERE m.org_id=$1 AND m.active AND authz_permission_valid($1,m.user_id,$3,'read',false,ARRAY[]::uuid[]) AND NOT authz_permission_valid($1,m.user_id,$2,'read',false,ARRAY[]::uuid[]))").bind(org).bind(source).bind(destination).fetch_one(&mut *conn).await?;
+        if unsafe_audience {
+            Err(AppError::Conflict(
+                "The destination includes people without access to this source.".into(),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+    pub async fn accessible_resource_ids(
+        &self,
+        actor: Uuid,
+        org: Uuid,
+        kind: &str,
+        limit: i64,
+    ) -> AppResult<Vec<Uuid>> {
+        self.accessible_resource_ids_filtered(actor, org, kind, None, limit)
+            .await
+    }
+    pub async fn accessible_resource_ids_filtered(
+        &self,
+        actor: Uuid,
+        org: Uuid,
+        kind: &str,
+        project: Option<Uuid>,
+        limit: i64,
+    ) -> AppResult<Vec<Uuid>> {
+        if !RESOURCE_KINDS.contains(&kind) || !(1..=500).contains(&limit) {
+            return Err(AppError::Invalid("Invalid resource query.".into()));
+        }
+        let (project_scope, scope, sources, versions) = self.query_scopes(org, "read")?;
+        let ids=sqlx::query_scalar("SELECT r.id FROM resources r WHERE r.org_id=$1 AND r.kind=$3 AND ($5::uuid IS NULL OR r.project_id=$5) AND ($6::uuid IS NULL OR r.project_id=$6 OR (r.id=$6 AND r.kind='project')) AND ($7::uuid IS NULL OR EXISTS(SELECT 1 FROM unnest($8::uuid[],$9::bigint[]) s(id,version) WHERE s.id=r.id AND s.version=r.version) OR EXISTS(WITH RECURSIVE a AS (SELECT r.id,r.parent_id,ARRAY[r.id] seen UNION ALL SELECT p.id,p.parent_id,a.seen||p.id FROM resources p JOIN a ON p.id=a.parent_id WHERE p.org_id=$1 AND NOT p.id=ANY(a.seen) AND cardinality(a.seen)<128) SELECT 1 FROM a WHERE a.id=$7)) AND authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) ORDER BY r.updated_at DESC,r.id LIMIT $4").bind(org).bind(actor).bind(kind).bind(limit).bind(project).bind(project_scope).bind(scope).bind(sources).bind(versions).fetch_all(&self.pool).await?;
+        Ok(ids)
+    }
+    pub async fn bump_in_tx(
+        conn: &mut PgConnection,
+        org: Uuid,
+        actor: Uuid,
+        resource: Uuid,
+        action: &str,
+        data: Value,
+    ) -> AppResult<()> {
+        let revision:i64=sqlx::query_scalar("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1 RETURNING auth_revision").bind(org).fetch_one(&mut *conn).await?;
+        sqlx::query("INSERT INTO authz_invalidation_outbox(org_id,revision) VALUES($1,$2)")
+            .bind(org)
+            .bind(revision)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,$4,$5)").bind(org).bind(actor).bind(resource).bind(action).bind(data).execute(&mut *conn).await?;
+        Ok(())
+    }
+    pub async fn grant_owner_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        org: Uuid,
+        resource: Uuid,
+        creator: Uuid,
+    ) -> AppResult<()> {
+        if resource == org {
+            return self
+                .internal_grant(
+                    conn,
+                    org,
+                    resource,
+                    creator,
+                    "Content steward",
+                    "owner",
+                    true,
+                )
+                .await;
+        }
+        let parent: Option<Uuid> =
+            sqlx::query_scalar("SELECT parent_id FROM resources WHERE org_id=$1 AND id=$2")
+                .bind(org)
+                .bind(resource)
+                .fetch_one(&mut *conn)
+                .await?;
+        let parent = parent.unwrap_or(org);
+        sqlx::query("SELECT auth_revision FROM organizations WHERE id=$1 FOR UPDATE")
+            .bind(org)
+            .fetch_one(&mut *conn)
+            .await?;
+        let valid: bool = sqlx::query_scalar("SELECT authz_member_valid($1,$2)")
+            .bind(org)
+            .bind(creator)
+            .fetch_one(&mut *conn)
+            .await?;
+        if !valid {
+            return Err(AppError::Forbidden);
+        }
+        let fixed: Vec<String> = ACTIONS
+            .iter()
+            .filter(|a| **a != "manage_org")
+            .map(|a| a.to_string())
+            .collect();
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions,builtin) SELECT md5($1::text||':owner-role:'||a)::uuid,$1,'Owner: '||a,ARRAY[a],true FROM unnest($2::text[]) a ON CONFLICT(org_id,name) DO NOTHING").bind(org).bind(fixed).execute(&mut *conn).await?;
+        for action in ACTIONS.iter().filter(|a| **a != "manage_org") {
+            let role = format!("Owner: {action}");
+            if ["read", "comment", "edit", "create"].contains(action) {
+                self.internal_grant(conn, org, resource, creator, &role, "owner_authored", false)
+                    .await?;
+            } else if self
+                .evaluate(conn, creator, org, parent, action, false)
+                .await
+                .is_ok()
+            {
+                self.linked_owner_grant(conn, org, resource, creator, parent, &role, action, false)
+                    .await?;
+            }
+            if self
+                .evaluate(conn, creator, org, parent, "delegate", true)
+                .await
+                .is_ok()
+                && self
+                    .evaluate(conn, creator, org, parent, action, true)
+                    .await
+                    .is_ok()
+            {
+                self.linked_owner_grant(conn, org, resource, creator, parent, &role, action, true)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+    async fn linked_owner_grant(
+        &self,
+        conn: &mut PgConnection,
+        org: Uuid,
+        resource: Uuid,
+        creator: Uuid,
+        parent: Uuid,
+        role: &str,
+        action: &str,
+        delegable: bool,
+    ) -> AppResult<()> {
+        let source = if delegable {
+            "owner_delegate"
+        } else {
+            "owner_cap"
+        };
+        let id:Uuid=sqlx::query_scalar("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,source) SELECT $1,$2,$3,'user',$4,id,'allow',$6,$7 FROM authz_roles WHERE org_id=$2 AND name=$5 ON CONFLICT(org_id,resource_id,subject_type,subject_id,role_id,effect,source) DO UPDATE SET delegable=excluded.delegable RETURNING id").bind(Uuid::new_v4()).bind(org).bind(resource).bind(creator).bind(role).bind(delegable).bind(source).fetch_one(&mut *conn).await?;
+        let actions = if delegable {
+            vec![action.to_string(), "delegate".into()]
+        } else {
+            vec![action.to_string()]
+        };
+        sqlx::query("INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions,require_delegable,require_manage_access) VALUES($1,$2,$3,$4,$5,$6,false) ON CONFLICT(grant_id) DO NOTHING").bind(id).bind(org).bind(creator).bind(parent).bind(actions).bind(delegable).execute(&mut *conn).await?;
+        Self::bump_in_tx(
+            conn,
+            org,
+            creator,
+            resource,
+            "access.owner_cap",
+            json!({"action":action,"parentId":parent}),
+        )
+        .await
+    }
+    pub async fn grant_participant_role_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        org: Uuid,
+        resource: Uuid,
+        actor: Uuid,
+        target: Uuid,
+        role: &str,
+    ) -> AppResult<()> {
+        if !["Editor", "Reviewer"].contains(&role) {
+            return Err(AppError::Invalid(
+                "Select a supported participant role.".into(),
+            ));
+        }
+        let actions: Vec<String> =
+            sqlx::query_scalar("SELECT actions FROM authz_roles WHERE org_id=$1 AND name=$2")
+                .bind(org)
+                .bind(role)
+                .fetch_one(&mut *conn)
+                .await?;
+        self.require_delegation_in_tx(conn, actor, org, resource, &actions)
+            .await?;
+        let valid: bool = sqlx::query_scalar("SELECT authz_member_valid($1,$2)")
+            .bind(org)
+            .bind(target)
+            .fetch_one(&mut *conn)
+            .await?;
+        if !valid {
+            return Err(AppError::Forbidden);
+        }
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$3,'user',$4,id,'allow','participant' FROM authz_roles WHERE org_id=$2 AND name=$5 ON CONFLICT DO NOTHING").bind(Uuid::new_v4()).bind(org).bind(resource).bind(target).bind(role).execute(&mut *conn).await?;
+        let id:Uuid=sqlx::query_scalar("SELECT g.id FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id AND r.org_id=g.org_id WHERE g.org_id=$1 AND g.resource_id=$2 AND g.subject_type='user' AND g.subject_id=$3 AND r.name=$4 AND g.source='participant'").bind(org).bind(resource).bind(target).bind(role).fetch_one(&mut *conn).await?;
+        let mut requirements = actions;
+        requirements.push("delegate".into());
+        sqlx::query("INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions) VALUES($1,$2,$3,$4,$5) ON CONFLICT(grant_id) DO UPDATE SET issuer_id=excluded.issuer_id,authority_resource_id=excluded.authority_resource_id,required_actions=excluded.required_actions").bind(id).bind(org).bind(actor).bind(resource).bind(requirements).execute(&mut *conn).await?;
+        Self::bump_in_tx(
+            conn,
+            org,
+            actor,
+            resource,
+            "access.participant",
+            json!({"subjectId":target,"role":role}),
+        )
+        .await?;
+        Ok(())
+    }
+    async fn internal_grant(
+        &self,
+        conn: &mut PgConnection,
+        org: Uuid,
+        resource: Uuid,
+        user: Uuid,
+        role: &str,
+        source: &str,
+        delegable: bool,
+    ) -> AppResult<()> {
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM memberships WHERE org_id=$1 AND user_id=$2 AND active)",
+        )
+        .bind(org)
+        .bind(user)
+        .fetch_one(&mut *conn)
+        .await?;
+        if !active {
+            return Err(AppError::Forbidden);
+        }
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,source) SELECT $1,$2,$3,'user',$4,id,'allow',$6,$7 FROM authz_roles WHERE org_id=$2 AND name=$5 ON CONFLICT DO NOTHING").bind(Uuid::new_v4()).bind(org).bind(resource).bind(user).bind(role).bind(delegable).bind(source).execute(&mut *conn).await?;
+        Self::bump_in_tx(
+            conn,
+            org,
+            user,
+            resource,
+            "access.grant",
+            json!({"source":source}),
+        )
+        .await
+    }
+    async fn remove_participant_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        org: Uuid,
+        resource: Uuid,
+        user: Uuid,
+        actor: Uuid,
+    ) -> AppResult<()> {
+        sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND resource_id=$2 AND subject_type='user' AND subject_id=$3 AND source='participant'").bind(org).bind(resource).bind(user).execute(&mut *conn).await?;
+        Self::bump_in_tx(
+            conn,
+            org,
+            actor,
+            resource,
+            "access.remove_participant",
+            json!({}),
+        )
+        .await
+    }
+    pub async fn grant_participant(
+        &self,
+        tx: &mut PgConnection,
+        org: Uuid,
+        resource: Uuid,
+        actor: Uuid,
+        target: Uuid,
+        remove: bool,
+    ) -> AppResult<()> {
+        self.require_delegation_in_tx(
+            tx,
+            actor,
+            org,
+            resource,
+            &[
+                "read".into(),
+                "comment".into(),
+                "edit".into(),
+                "create".into(),
+            ],
+        )
+        .await?;
+        if remove {
+            let roles=sqlx::query_scalar::<_,Vec<String>>("SELECT r.actions FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND g.resource_id=$2 AND g.subject_type='user' AND g.subject_id=$3 AND g.source='participant'").bind(org).bind(resource).bind(target).fetch_all(&mut *tx).await?;
+            for actions in roles {
+                self.require_delegation_in_tx(tx, actor, org, resource, &actions)
+                    .await?;
+            }
+            self.remove_participant_in_tx(tx, org, resource, target, actor)
+                .await
+        } else {
+            self.grant_participant_role_in_tx(tx, org, resource, actor, target, "Editor")
+                .await
+        }
+    }
+    pub async fn bootstrap(&self, user: Uuid) -> AppResult<Uuid> {
+        self.bootstrap_org(user).await
+    }
+    pub async fn bootstrap_org(&self, user: Uuid) -> AppResult<Uuid> {
+        let mut tx = self.pool.begin().await?;
+        let org = self.bootstrap_org_in_tx(&mut tx, user).await?;
+        tx.commit().await?;
+        Ok(org)
+    }
+    pub async fn bootstrap_org_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        user: Uuid,
+    ) -> AppResult<Uuid> {
+        sqlx::query("SELECT pg_advisory_xact_lock(731001)")
+            .execute(&mut *conn)
+            .await?;
+        let org = if let Some(id) =
+            sqlx::query_scalar::<_, Uuid>("SELECT id FROM organizations WHERE slug='workspace'")
+                .fetch_optional(&mut *conn)
+                .await?
+        {
+            id
+        } else {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO organizations(id,name,slug) VALUES($1,'Workspace','workspace')",
+            )
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+            id
+        };
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT(org_id,user_id) DO UPDATE SET active=true").bind(org).bind(user).execute(&mut *conn).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2) ON CONFLICT DO NOTHING").bind(org).bind(user).execute(&mut *conn).await?;
+        seed_roles(&mut *conn, org).await?;
+        self.internal_grant(
+            &mut *conn,
+            org,
+            org,
+            user,
+            "Organization administrator",
+            "bootstrap",
+            true,
+        )
+        .await?;
+        self.internal_grant(
+            &mut *conn,
+            org,
+            org,
+            user,
+            "Content steward",
+            "bootstrap",
+            true,
+        )
+        .await?;
+        Ok(org)
+    }
+    pub async fn accessible_organizations(&self, user: Uuid) -> AppResult<Vec<Value>> {
+        let rows=sqlx::query("SELECT o.id,o.name,m.kind FROM organizations o JOIN memberships m ON m.org_id=o.id WHERE m.user_id=$1 AND m.active AND authz_member_valid(o.id,m.user_id) ORDER BY o.name").bind(user).fetch_all(&self.pool).await?;
+        Ok(rows.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"name":r.get::<String,_>("name"),"membershipKind":r.get::<String,_>("kind")})).collect())
+    }
+    pub async fn accessible_projects(&self, user: Uuid) -> AppResult<Vec<Value>> {
+        let rows=sqlx::query("SELECT p.id,p.org_id,p.name,p.backend_project_id FROM projects p JOIN memberships m ON m.org_id=p.org_id WHERE m.user_id=$1 AND m.active AND authz_member_valid(p.org_id,m.user_id) AND authz_permission_valid(p.org_id,m.user_id,p.id,'read',false,ARRAY[]::uuid[]) ORDER BY p.name LIMIT 500").bind(user).fetch_all(&self.pool).await?;
+        let mut values = Vec::new();
+        for r in rows {
+            let id = r.get::<Uuid, _>("id");
+            let org = r.get::<Uuid, _>("org_id");
+            if self.check(user, org, id, "read").await.is_ok() {
+                let backend_project: Option<String> = r.get("backend_project_id");
+                values.push(json!({"id":id,"orgId":org,"name":r.get::<String,_>("name"),"executionConfigured":backend_project.is_some(),"backendProjectId":backend_project}))
+            }
+        }
+        Ok(values)
+    }
+}
+async fn seed_roles(conn: &mut PgConnection, org: Uuid) -> AppResult<()> {
+    let templates: Vec<(&str, Vec<&str>)> = vec![
+        ("Organization administrator", vec!["manage_org"]),
+        (
+            "Content steward",
+            ACTIONS
+                .iter()
+                .copied()
+                .filter(|a| *a != "manage_org")
+                .collect(),
+        ),
+        ("Viewer", vec!["read"]),
+        ("Commenter", vec!["read", "comment"]),
+        ("Editor", vec!["read", "comment", "edit", "create"]),
+        ("Reviewer", vec!["read", "comment", "review", "approve"]),
+        ("Executor", vec!["read", "execute"]),
+        ("Release manager", vec!["read", "release"]),
+    ];
+    for (name, actions) in templates {
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions,builtin) VALUES($1,$2,$3,$4,true) ON CONFLICT(org_id,name) DO NOTHING").bind(Uuid::new_v4()).bind(org).bind(name).bind(actions).execute(&mut *conn).await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod smoke;

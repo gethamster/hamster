@@ -1,0 +1,186 @@
+{
+  "name": "hamster-foundry-workspace-${CANDIDATE:?Set candidate installation name}",
+  "services": {
+    "postgres": {
+      "image": "postgres@sha256:5a5a84b19854a9ffaa54082c166ff4ec27473a361e496e5ea167f298f2da9722",
+      "container_name": "hamster-foundry-workspace-${CANDIDATE}-postgres",
+      "env_file": "${CANDIDATE_RUNTIME_ROOT:?Set private candidate configuration root}/postgres.env",
+      "ports": [
+        "127.0.0.1:${CANDIDATE_POSTGRES_PORT:?Set candidate PostgreSQL port}:5432"
+      ],
+      "volumes": [
+        "postgres-data:/var/lib/postgresql"
+      ],
+      "restart": "unless-stopped",
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"
+        ],
+        "interval": "3s",
+        "timeout": "3s",
+        "retries": 20
+      }
+    },
+    "adam": {
+      "image": "${CANDIDATE_ADAM_IMAGE:?Set qualified digest-pinned Adam image}",
+      "container_name": "hamster-foundry-workspace-${CANDIDATE}-adam",
+      "command": [
+        "branch-agent",
+        "serve",
+        "--bind",
+        "0.0.0.0:3000"
+      ],
+      "env_file": "${CANDIDATE_RUNTIME_ROOT}/adam.env",
+      "ports": [
+        "127.0.0.1:${CANDIDATE_ADAM_PORT:?Set candidate Adam port}:3000"
+      ],
+      "volumes": [
+        "adam-data:/data",
+        "adam-access:/run/foundry:ro"
+      ],
+      "networks": [
+        "control"
+      ],
+      "restart": "unless-stopped"
+    },
+    "horde": {
+      "image": "${CANDIDATE_HORDE_IMAGE:?Set qualified digest-pinned Horde image}",
+      "container_name": "hamster-foundry-workspace-${CANDIDATE}-horde",
+      "command": [
+        "--data-dir",
+        "/data/horde",
+        "daemon"
+      ],
+      "env_file": "${CANDIDATE_RUNTIME_ROOT}/horde.env",
+      "volumes": [
+        "horde-data:/data",
+        "workspaces:/workspace",
+        "cargo-cache:/home/horde/.cargo",
+        "target-cache:/cache/target",
+        "build-socket:/var/run",
+        "${CANDIDATE_SYSTEM_CONFIG_ROOT:?Set private existing system configuration root}/registry-admission-token:/run/system/admission-token:ro"
+      ],
+      "networks": [
+        "control",
+        "execution",
+        "admission"
+      ],
+      "restart": "unless-stopped"
+    },
+    "bridge": {
+      "image": "${CANDIDATE_BRIDGE_IMAGE:?Set qualified digest-pinned bridge image}",
+      "container_name": "hamster-foundry-workspace-${CANDIDATE}-bridge",
+      "env_file": "${CANDIDATE_RUNTIME_ROOT}/bridge.env",
+      "ports": [
+        "127.0.0.1:${CANDIDATE_BRIDGE_PORT:?Set candidate bridge port}:8090"
+      ],
+      "volumes": [
+        "horde-data:/data",
+        "${CANDIDATE_SYSTEM_CONFIG_ROOT}/bridge.json:/config/bridge.json:ro",
+        "${CANDIDATE_SYSTEM_CONFIG_ROOT}/git-proxy.json:/config/git-proxy.json:ro"
+      ],
+      "networks": [
+        "control"
+      ],
+      "depends_on": {
+        "horde": {
+          "condition": "service_started"
+        }
+      },
+      "restart": "unless-stopped"
+    },
+    "releases": {
+      "image": "${CANDIDATE_RELEASES_IMAGE:?Set qualified digest-pinned Releases image}",
+      "container_name": "hamster-foundry-workspace-${CANDIDATE}-releases",
+      "env_file": "${CANDIDATE_RUNTIME_ROOT}/releases.env",
+      "ports": [
+        "127.0.0.1:${CANDIDATE_RELEASES_PORT:?Set candidate Releases port}:8082"
+      ],
+      "volumes": [
+        "releases-data:/data",
+        "${CANDIDATE_RUNTIME_ROOT}/release.json:/config/release.json:ro"
+      ],
+      "networks": [
+        "control",
+        "deployment"
+      ],
+      "restart": "unless-stopped"
+    },
+    "signals": {
+      "image": "${CANDIDATE_SIGNALS_IMAGE:?Set qualified digest-pinned Signals image}",
+      "container_name": "hamster-foundry-workspace-${CANDIDATE}-signals",
+      "env_file": "${CANDIDATE_RUNTIME_ROOT}/signals.env",
+      "ports": [
+        "127.0.0.1:${CANDIDATE_SIGNALS_PORT:?Set candidate Signals port}:8080"
+      ],
+      "volumes": [
+        "signals-data:/data"
+      ],
+      "networks": [
+        "control"
+      ],
+      "restart": "unless-stopped"
+    }
+  },
+  "networks": {
+    "control": {
+      "external": true,
+      "name": "${CANDIDATE_CONTROL_NETWORK:?Set existing control network}"
+    },
+    "execution": {
+      "external": true,
+      "name": "${CANDIDATE_EXECUTION_NETWORK:?Set existing execution network}"
+    },
+    "admission": {
+      "external": true,
+      "name": "${CANDIDATE_ADMISSION_NETWORK:?Set existing admission network}"
+    },
+    "deployment": {
+      "external": true,
+      "name": "${CANDIDATE_DEPLOYMENT_NETWORK:?Set existing deployment network}"
+    }
+  },
+  "volumes": {
+    "postgres-data": {
+      "external": true,
+      "name": "hamster-foundry-workspace-${CANDIDATE}-postgres-data"
+    },
+    "adam-data": {
+      "external": true,
+      "name": "hamster-foundry-workspace-${CANDIDATE}-adam-data"
+    },
+    "horde-data": {
+      "external": true,
+      "name": "hamster-foundry-workspace-${CANDIDATE}-horde-data"
+    },
+    "workspaces": {
+      "external": true,
+      "name": "hamster-foundry-workspace-${CANDIDATE}-workspaces"
+    },
+    "releases-data": {
+      "external": true,
+      "name": "hamster-foundry-workspace-${CANDIDATE}-releases-data"
+    },
+    "signals-data": {
+      "external": true,
+      "name": "hamster-foundry-workspace-${CANDIDATE}-signals-data"
+    },
+    "adam-access": {
+      "external": true,
+      "name": "${CANDIDATE_ADAM_ACCESS_VOLUME:?Set access-only shared volume}"
+    },
+    "cargo-cache": {
+      "external": true,
+      "name": "${CANDIDATE_CARGO_CACHE_VOLUME:?Set existing cargo cache}"
+    },
+    "target-cache": {
+      "external": true,
+      "name": "${CANDIDATE_TARGET_CACHE_VOLUME:?Set existing target cache}"
+    },
+    "build-socket": {
+      "external": true,
+      "name": "${CANDIDATE_BUILD_SOCKET_VOLUME:?Set existing build socket volume}"
+    }
+  }
+}

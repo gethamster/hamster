@@ -1,0 +1,63 @@
+import { setCurrentUserId } from "./approval-identity.mjs";
+export type Session = {
+  user: { id: string; name: string; email: string | null };
+  csrfToken: string;
+  organizations: { id: string; name: string }[];
+  projects: { id: string; name: string; orgId: string; backendProjectId?: string | null; executionConfigured?: boolean }[];
+};
+export type ThreadCommand = (action: string, payload?: Record<string, unknown>) => Promise<any>;
+let session: Session | null = null;
+export function setApiSession(value: Session | null) { session = value; setCurrentUserId(value?.user.id); }
+export function apiSession() { return session; }
+export class ApiError extends Error {
+  constructor(message: string, public status: number) { super(message); }
+}
+export async function request<T = any>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers = new Headers(options.headers);
+  if (options.body) headers.set('Content-Type', 'application/json');
+  if (options.method && options.method !== 'GET') headers.set('X-Foundry-CSRF', session?.csrfToken || '');
+  const response = await fetch(path, { ...options, headers, credentials: 'same-origin' });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    if (response.status === 401) window.dispatchEvent(new Event('foundry-session-expired'));
+    throw new ApiError(error.error || `Request failed (${response.status})`, response.status);
+  }
+  if (response.status === 204) return undefined as T;
+  return response.json();
+}
+export const operationId = () => crypto.randomUUID();
+export function post<T = any>(path: string, body: unknown) {
+  return request<T>(path, { method: 'POST', body: JSON.stringify(body) });
+}
+const pendingCommands = new Map<string,{operationId:string;expectedVersion?:number;action:string;payload:Record<string,unknown>}>();
+export async function command(id: string, version: number | undefined, action: string, payload: Record<string, unknown> = {}) {
+  const key=JSON.stringify([session?.user.id,id,action,payload]);
+  const storageKey=`foundry:${session?.user.id}:pending:${key}`;
+  let body=pendingCommands.get(key);
+  if(!body){try{body=JSON.parse(sessionStorage.getItem(storageKey)||"null")||undefined;}catch{}}
+  if(!body){body={operationId:operationId(),expectedVersion:version,action,payload};}
+  pendingCommands.set(key,body);try{sessionStorage.setItem(storageKey,JSON.stringify(body));}catch{}
+  try{
+    const result=await post(`/api/v1/threads/${encodeURIComponent(id)}/commands`,body);
+    pendingCommands.delete(key);try{sessionStorage.removeItem(storageKey);}catch{}return result;
+  }catch(error){
+    // Retry uncertain outcomes with the same content and operation identity.
+    if(error instanceof ApiError && error.status<500){pendingCommands.delete(key);try{sessionStorage.removeItem(storageKey);}catch{}}
+    throw error;
+  }
+}
+export async function consumeNdjson(path: string, onEvent: (event: any) => void, signal: AbortSignal) {
+  const response = await fetch(path, { credentials: 'same-origin', signal });
+  if (!response.ok) throw new ApiError(`Agent stream unavailable (${response.status})`, response.status);
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  const decoder = new TextDecoder();
+  let pending = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    pending += decoder.decode(value, { stream: !done });
+    const lines = pending.split('\n'); pending = lines.pop() || '';
+    for (const line of lines) if (line.trim()) onEvent(JSON.parse(line));
+    if (done) { if (pending.trim()) onEvent(JSON.parse(pending)); break; }
+  }
+}

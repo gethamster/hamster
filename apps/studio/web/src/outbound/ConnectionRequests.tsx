@@ -1,0 +1,53 @@
+import { useEffect, useState } from "react";
+import { Plug } from "lucide-react";
+import { post, request } from "../api";
+import { DetailRow } from "../components/DetailRow";
+import { DividedList } from "../components/DividedList";
+import { Button } from "../components/ui/button";
+
+type Connection = { id: string; label: string; credentialOwnerId: string; state: string; verified: boolean; challengeUrl: string };
+function owningChallenge(value: Connection): string | undefined {
+  try {
+    const url = new URL(value.challengeUrl, window.location.origin);
+    if (url.origin !== window.location.origin || url.pathname !== `/api/v1/outbound-connections/${value.id}/challenge` || url.search || url.hash || url.username || url.password) return;
+    return url.href;
+  } catch { return; }
+}
+export function ConnectionRequests({ conversationId, active }: { conversationId?: string; active: boolean }) {
+  const [connections, setConnections] = useState<Connection[]>([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState<string>();
+  useEffect(() => {
+    setConnections([]); setError("");
+    if (!active || !conversationId) return;
+    const abort = new AbortController();
+    const load = async () => {
+      try {
+        const value = await request<{ requests: Connection[] }>(`/api/v1/conversations/${encodeURIComponent(conversationId)}/outbound-connections`, { signal: abort.signal });
+        if (!abort.signal.aborted) { setConnections(value.requests.filter(item => owningChallenge(item))); setError(""); }
+      } catch (cause) {
+        if (!abort.signal.aborted) { setConnections([]); setError((cause as Error).message); }
+      }
+    };
+    void load(); const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 3000);
+    return () => { abort.abort(); window.clearInterval(timer); };
+  }, [conversationId, active]);
+  const revoke = async (connection: Connection) => {
+    if (busy) return;
+    setBusy(connection.id); setError("");
+    const key = `foundry:outbound:${connection.credentialOwnerId}:${connection.id}:revoke`;
+    try {
+      let operationId = sessionStorage.getItem(key);
+      if (!operationId) { operationId = crypto.randomUUID(); sessionStorage.setItem(key, operationId); }
+      await post(`/api/v1/outbound-connections/${encodeURIComponent(connection.id)}/challenge`, { operationId, decision: "revoke" });
+      setConnections(values => values.filter(value => value.id !== connection.id));
+      sessionStorage.removeItem(key);
+    } catch (cause) { setError((cause as Error).message); }
+    finally { setBusy(undefined); }
+  };
+  if (!connections.length && !error) return null;
+  return <DividedList aria-label="Connection requests">
+    {connections.map(connection => <DetailRow key={connection.id} icon={<Plug size={17} />} title={connection.label} actions={connection.verified ? <Button size="sm" disabled={!!busy} onClick={() => void revoke(connection)}>Revoke</Button> : <Button size="sm" render={<a href={owningChallenge(connection)} target="_blank" rel="noopener noreferrer" />}>Connect {connection.label}</Button>} />)}
+    {error && <p role="alert">{error}</p>}
+  </DividedList>;
+}

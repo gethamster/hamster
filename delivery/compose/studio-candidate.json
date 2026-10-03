@@ -1,0 +1,50 @@
+{
+  "services": {
+    "horde": {
+      "image": "${CANDIDATE_HORDE_IMAGE:?Set qualified digest-pinned Horde image}",
+      "container_name": "hamster-foundry-workspace-${CANDIDATE}-horde",
+      "command": [
+        "--data-dir",
+        "/data/horde",
+        "daemon"
+      ],
+      "env_file": "${CANDIDATE_RUNTIME_ROOT}/horde.env",
+      "volumes": [
+        "horde-data:/data",
+        "workspaces:/workspace",
+        "cargo-cache:/home/horde/.cargo",
+        "target-cache:/cache/target",
+        "build-socket:/var/run",
+        "${CANDIDATE_SYSTEM_CONFIG_ROOT:?Set private existing system configuration root}/registry-admission-token:/run/system/admission-token:ro"
+      ],
+      "networks": [
+        "control",
+        "execution",
+        "admission"
+      ],
+      "restart": "unless-stopped"
+    },
+    "bridge": {
+      "image": "${CANDIDATE_BRIDGE_IMAGE:?Set qualified digest-pinned bridge image}",
+      "container_name": "hamster-foundry-workspace-${CANDIDATE}-bridge",
+      "env_file": "${CANDIDATE_RUNTIME_ROOT}/bridge.env",
+      "ports": [
+        "127.0.0.1:${CANDIDATE_BRIDGE_PORT:?Set candidate bridge port}:8090"
+      ],
+      "volumes": [
+        "horde-data:/data",
+        "${CANDIDATE_SYSTEM_CONFIG_ROOT}/bridge.json:/config/bridge.json:ro",
+        "${CANDIDATE_SYSTEM_CONFIG_ROOT}/git-proxy.json:/config/git-proxy.json:ro"
+      ],
+      "networks": [
+        "control"
+      ],
+      "depends_on": {
+        "horde": {
+          "condition": "service_started"
+        }
+      },
+      "restart": "unless-stopped"
+    }
+  }
+}

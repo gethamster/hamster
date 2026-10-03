@@ -1,0 +1,11 @@
+.git
+**/node_modules
+**/dist
+**/target
+.env
+.env.*
+*.pem
+*.key
+*.db
+**/test-results
+**/playwright-report

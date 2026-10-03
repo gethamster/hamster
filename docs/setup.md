@@ -5,6 +5,23 @@ owns the changes to its database, accounts, and runtime files. Deployment
 manifests create volumes, listeners, and the initial administrator credential.
 They do not implement component setup by editing another service's database.
 
+## Source and state ownership
+
+The CLI entrypoint is in `apps/cli`, with its orchestration library in
+`packages/system`. Install it from the repository root with
+`cargo install --locked --path packages/system --bin system`.
+Studio (`apps/studio`) owns shared product state and authorization; the native
+agent (`apps/agent`) calls those APIs. Adam, Horde, Releases, and Signals remain
+upstream services with their own state. The six component directories and
+`distribution` declare how the services are composed; they do not grant access
+to another component's database.
+
+`foundry` and `local` remain installation scopes. Studio's executable and
+`FOUNDRY_*` environment variables keep their compatibility names. A source move
+does not replace stored project bindings, credentials, volumes, or receipts.
+Keep all private installation data outside the complete System checkout,
+including outside sibling application directories.
+
 ## Delivery API
 
 The Rust `system` CLI uses Delivery's dedicated authenticated administration
@@ -236,7 +253,7 @@ failed host require separate evidence.
 
 ## Explicit component registration
 
-The native binary embeds `catalogs/component-catalog.v1.json` and validates it
+The native binary embeds `distribution/catalogs/component-catalog.v1.json` and validates it
 against the independent packaged `legacy-bindings.v1.json`. There is no catalog
 file or environment override. The catalog separates owning repository identity,
 source subdirectory, Delivery repository slug, and WALGIT namespace/name.

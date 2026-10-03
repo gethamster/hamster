@@ -1,0 +1,130 @@
+{
+  "services": {
+    "signals": {
+      "image": "$IMAGE:signals",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "networks": [
+        "control",
+        "telemetry"
+      ],
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "env_file": [
+        {
+          "path": "$STATE/config/signals.env"
+        }
+      ],
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "signals-data",
+          "target": "/data"
+        }
+      ],
+      "ports": [
+        "127.0.0.1:$PORT:4:8080"
+      ],
+      "depends_on": {
+        "clickhouse": {
+          "condition": "service_healthy"
+        },
+        "init-data": {
+          "condition": "service_completed_successfully"
+        }
+      }
+    },
+    "clickhouse": {
+      "image": "$IMAGE:clickhouse",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "networks": [
+        "control"
+      ],
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "clickhouse-data",
+          "target": "/var/lib/clickhouse"
+        }
+      ],
+      "ports": [
+        "127.0.0.1:$PORT:6:8123"
+      ],
+      "environment": {
+        "CLICKHOUSE_SKIP_USER_SETUP": "1"
+      },
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "clickhouse-client",
+          "--query",
+          "SELECT 1"
+        ],
+        "interval": "5s",
+        "timeout": "3s",
+        "retries": 20
+      }
+    },
+    "clickstack": {
+      "image": "$IMAGE:clickstack",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "networks": [
+        "control"
+      ],
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "ports": [
+        "127.0.0.1:$PORT:8:8080"
+      ],
+      "profiles": [
+        "clickstack"
+      ],
+      "environment": {
+        "HYPERDX_API_PORT": "8000",
+        "HYPERDX_APP_PORT": "8080",
+        "MONGO_URI": "mongodb://mongo:27017/hyperdx",
+        "CLICKHOUSE_SERVER_URL": "http://clickhouse:8123"
+      },
+      "depends_on": {
+        "mongo": {
+          "condition": "service_started"
+        },
+        "clickhouse": {
+          "condition": "service_healthy"
+        }
+      }
+    },
+    "mongo": {
+      "image": "$IMAGE:mongo",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "networks": [
+        "control"
+      ],
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "mongo-data",
+          "target": "/data/db"
+        }
+      ],
+      "profiles": [
+        "clickstack"
+      ]
+    }
+  }
+}

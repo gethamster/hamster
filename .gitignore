@@ -12,3 +12,13 @@ __pycache__/
 /target/
 
 !tests/fixtures/cluster/stack.json
+
+**/target/
+**/node_modules/
+**/dist/
+**/.env*
+**/*.db
+**/*.sqlite*
+**/.adam/
+!**/*.env.example
+!packages/system/tests/fixtures/cluster/stack.json

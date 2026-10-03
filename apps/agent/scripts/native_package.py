@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+"""Build, verify and launch System's credential-free native release package."""
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import platform
+import re
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+APPLICATION = "system-agent"
+SOURCE_ROOTS = ("src", "agent", "extensions", "evals")
+SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs")
+# Reviewed qualification source participates in the same authored identity as
+# Rust and native agent sources; this is not a general Python payload allowance.
+QUALIFICATION_SOURCE_FILES = frozenset({"evals/fixtures/synthetic_oauth_provider.py"})
+HASH = re.compile(r"^[0-9a-f]{64}$")
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def digest(path):
+    require(path.is_file() and not path.is_symlink(), "Expected a regular package file")
+    with path.open("rb") as stream:
+        hasher = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(65536), b""):
+            hasher.update(chunk)
+        return hasher.hexdigest()
+
+
+def json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, "Duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def read_json(path):
+    require(path.stat().st_size <= 8 * 1024 * 1024, "JSON artifact exceeds bound")
+    return json.loads(path.read_text(), object_pairs_hook=json_object)
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+
+def source_files(root, generated=False):
+    paths = [root / name for name in SOURCE_FILES]
+    for name in SOURCE_ROOTS:
+        for path in sorted((root / name).rglob("*")):
+            require(not path.is_symlink(), "Authored source must not contain symlinks")
+            if path.is_file():
+                require("private" not in path.relative_to(root).parts,
+                        "Private state cannot enter authored snapshot")
+                derived = name == "extensions" and path.name in ("_manifest.json", "discovery-manifest.json")
+                if derived and not generated:
+                    continue
+                require(path.suffix in (".rs", ".md", ".toml") or path.name == ".gitignore"
+                        or path.relative_to(root).as_posix() in QUALIFICATION_SOURCE_FILES
+                        or (derived and generated), "Unrecognized authored source file")
+                paths.append(path)
+    require(all(path.is_file() for path in paths), "Required application source missing")
+    return {path.relative_to(root).as_posix(): digest(path) for path in sorted(paths)}
+
+
+def source_digest(files):
+    return hashlib.sha256(canonical(files)).hexdigest()
+
+
+def valid_model_id(value):
+    # Match the application's current ExecutionConfig boundary; preserve the
+    # exact operator-configured identifier instead of inferring a replacement.
+    return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value))
+
+
+def clean_environment():
+    # In particular: no dotenv, provider credentials, Foundry config, RUSTFLAGS or
+    # CARGO_ENCODED_RUSTFLAGS from the running candidate enters a build/compile.
+    names = ("PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME", "TMPDIR", "SDKROOT",
+             "MACOSX_DEPLOYMENT_TARGET", "SYSTEMROOT", "TEMP", "TMP")
+    return {name: os.environ[name] for name in names if name in os.environ}
+
+
+def run(arguments, **kwargs):
+    return subprocess.run(arguments, check=True, **kwargs)
+
+
+def sdk_identity(root):
+    # Cargo.lock is authoritative for the resolved dependency, not a release label.
+    text = (root / "Cargo.lock").read_text()
+    blocks = [block for block in text.split("[[package]]")
+              if re.search(r'^name = "adam"$', block, re.M)]
+    require(len(blocks) == 1, "Exactly one resolved Adam SDK is required")
+    block = blocks[0]
+    version = re.search(r'^version = "([^"\n]+)"$', block, re.M)
+    source = re.search(r'^source = "git\+https://github.com/gethamster/adam.git\?rev=([0-9a-f]{40})#([0-9a-f]{40})"$', block, re.M)
+    require(version and source and source[1] == source[2], "Adam SDK must resolve to its exact pinned revision")
+    return {"repository": "https://github.com/gethamster/adam.git",
+            "gitRevision": source[2], "version": version[1]}
+
+
+def compiler_identity(app):
+    metadata = read_json(app / ".adam/compile/compile-metadata.json")
+    require(metadata["status"] == "ready" and metadata["discovery"]["summary"]["errors"] == 0,
+            "Only successful compiler snapshots can be packaged")
+    for group, names in (("compile", ("manifest", "moduleMap")),
+                         ("discovery", ("manifest", "diagnostics"))):
+        for name in names:
+            record = metadata[group][name]
+            path = safe_path(app, record["path"])
+            require(digest(path) == record["sha256"], "Compiler snapshot hash mismatch")
+    parts = [metadata["compile"]["manifest"]["sha256"],
+             metadata["discovery"]["manifest"]["sha256"],
+             metadata["discovery"]["diagnostics"]["sha256"],
+             metadata["compile"]["moduleMap"]["sha256"]]
+    graph = hashlib.sha256(":".join(parts).encode()).hexdigest()
+    require(graph == metadata["discovery"]["sourceGraphHash"], "Compiler source graph mismatch")
+    return metadata
+
+
+def safe_path(root, name):
+    require(isinstance(name, str) and name, "Invalid package path")
+    path = pathlib.PurePosixPath(name)
+    require(not path.is_absolute() and ".." not in path.parts and str(path) == name,
+            "Package paths must be canonical and relative")
+    result = root
+    for component in path.parts:
+        result = result / component
+        require(not result.is_symlink(), "Package paths must not traverse symlinks")
+    return result
+
+
+def inventory(root):
+    result = {}
+    for path in sorted(root.rglob("*")):
+        require(not path.is_symlink(), "Package must not contain symlinks")
+        if path.is_file() and path != root / "manifest.json":
+            result[path.relative_to(root).as_posix()] = digest(path)
+    return result
+
+
+def deployment_identity(source_graph_hash, binary_hash):
+    return "build:" + hashlib.sha256((source_graph_hash + ":" + binary_hash).encode()).hexdigest()[:32]
+
+
+def compiler_deployment_identity(metadata, binary_hash):
+    # Pinned Adam serve::deployment_id prefers the validated compiler source
+    # graph, which covers discovery/diagnostics/module map as well as manifest.
+    return deployment_identity(metadata["discovery"]["sourceGraphHash"], binary_hash)
+
+
+def binary_platform(path):
+    with path.open("rb") as binary:
+        header = binary.read(64)
+    if header[:4] == b"\x7fELF":
+        require(header[5] in (1, 2), "Invalid ELF executable")
+        machine = struct.unpack(("<" if header[5] == 1 else ">") + "H", header[18:20])[0]
+        return "Linux", {62: "x86_64", 183: "aarch64"}.get(machine)
+    if header[:4] == b"\xcf\xfa\xed\xfe":
+        machine = struct.unpack("<I", header[4:8])[0]
+        return "Darwin", {0x01000007: "x86_64", 0x0100000c: "arm64"}.get(machine)
+    raise ValueError("Only native Linux ELF and macOS Mach-O packages are supported")
+
+
+def build(args):
+    root = pathlib.Path(__file__).resolve().parent.parent
+    files = source_files(root)
+    source_hash = source_digest(files)
+    commit = run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
+    dirty = bool(run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True).stdout)
+    require(not dirty or args.allow_dirty, "Release packaging requires a clean checkout; candidates require --allow-dirty")
+    env = clean_environment()
+    env.update({"SYSTEM_AGENT_PROFILE": args.execution_profile,
+                "SYSTEM_AGENT_MODEL_PROVIDER": args.model_provider,
+                "SYSTEM_AGENT_MODEL_ID": args.model_id,
+                "SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS": str(args.context_window)})
+    target = run(["rustc", "-vV"], env=env, capture_output=True, text=True).stdout
+    rust_target = next(line.split(": ", 1)[1] for line in target.splitlines() if line.startswith("host: "))
+    sdk = sdk_identity(root)
+    version = re.search(r'^version = "([^"\n]+)"$', (root / "Cargo.toml").read_text(), re.M)[1]
+    out = pathlib.Path(args.output).resolve()
+    require(not out.is_relative_to(root / ".adam"), "Output must not be runtime state")
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="system-native-package-") as temporary:
+        # Cargo canonicalizes CARGO_MANIFEST_DIR. Adam's filesystem-backed
+        # bindings must name that same root (macOS /var aliases /private/var).
+        stage = pathlib.Path(temporary).resolve() / f"system-agent-{version}-{rust_target}"
+        app = stage / "app"
+        for name in files:
+            destination = app / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(root / name, destination)
+        # No Adam CLI build helper: it would import development env files.
+        cache = pathlib.Path(args.target_dir).resolve() if args.target_dir else root / "target"
+        run(["cargo", "build", "--locked", "--profile", args.profile, "--bin", APPLICATION,
+             "--target-dir", str(cache)], cwd=app, env=env)
+        binary = cache / ("debug" if args.profile == "dev" else "release") / APPLICATION
+        (stage / "bin").mkdir()
+        shutil.copyfile(binary, stage / "bin/system-agent")
+        (stage / "bin/system-agent").chmod(0o555)
+        run([str(stage / "bin/system-agent"), "adam-compile", str(app)], cwd=app,
+            env=env, stdout=subprocess.DEVNULL)
+        metadata = compiler_identity(app)
+        require(metadata["generator"]["version"] == sdk["version"], "Compiler and linked SDK versions disagree")
+        require(source_files(root) == files, "Application sources changed while packaging")
+        # Extension build helpers may write derived Rust sources. Record those too.
+        packaged_source = source_files(app, generated=True)
+        require(all(packaged_source.get(name) == sha for name, sha in files.items()),
+                "Authored snapshot changed during build")
+        require({p.name for p in (app / ".adam").iterdir()} == {"compile", "discovery"},
+                "Compiler output contains unexpected runtime state")
+        helper = stage / "bin/native_package.py"
+        shutil.copyfile(pathlib.Path(__file__), helper)
+        helper.chmod(0o555)
+        shutil.copyfile(root / "docs/native-package.schema.json", stage / "manifest.schema.json")
+        require(binary_platform(stage / "bin/system-agent") == (platform.system(), platform.machine()),
+                "Built executable does not match the native host platform")
+        binary_hash = digest(stage / "bin/system-agent")
+        manifest_hash = metadata["compile"]["manifest"]["sha256"]
+        manifest = {"formatVersion": 1,
+                    "application": {"id": APPLICATION, "version": version,
+                                    "revision": "source:" + source_hash},
+                    "source": {"gitCommit": commit, "dirty": dirty, "sha256": source_hash,
+                               "files": files, "packagedFiles": packaged_source},
+                    "adamSdk": sdk,
+                    "platform": {"rustTarget": rust_target, "os": platform.system(),
+                                 "architecture": platform.machine()},
+                    "build": {"profile": args.profile, "rustc": target.splitlines()[0],
+                              "execution": {"profile": args.execution_profile,
+                                            "modelProvider": args.model_provider,
+                                            "modelId": args.model_id, "contextWindowTokens": args.context_window}},
+                    "artifacts": {"binarySha256": binary_hash, "compiledManifestSha256": manifest_hash,
+                                  "sourceGraphSha256": metadata["discovery"]["sourceGraphHash"],
+                                  "nativeDeploymentId": compiler_deployment_identity(metadata, binary_hash)},
+                    "files": inventory(stage)}
+        (stage / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
+        for path in stage.rglob("*"):
+            if path.is_file():
+                path.chmod(0o555 if path.parent == stage / "bin" else 0o444)
+        (stage / "manifest.json").chmod(0o444)
+        verify(stage)
+        archive = out / (stage.name + ".tar.gz")
+        require(not archive.exists(), "Refuse to replace an existing package")
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(stage, arcname=stage.name)
+        checksum = digest(archive)
+        archive.with_suffix(archive.suffix + ".sha256").write_text(checksum + "  " + archive.name + "\n")
+        print(json.dumps({"archive": str(archive), "sha256": checksum,
+                          "applicationRevision": manifest["application"]["revision"],
+                          "nativeDeploymentId": manifest["artifacts"]["nativeDeploymentId"]}))
+
+
+def verify(root, expected_manifest=None):
+    require(root.is_dir() and not root.is_symlink(), "Package root must be a directory")
+    if expected_manifest:
+        require(HASH.fullmatch(expected_manifest) and digest(root / "manifest.json") == expected_manifest,
+                "Trusted manifest checksum disagrees")
+    manifest = read_json(root / "manifest.json")
+    require(set(manifest) == {"formatVersion", "application", "source", "adamSdk", "platform", "build", "artifacts", "files"},
+            "Unknown package manifest contract")
+    require(manifest["formatVersion"] == 1 and manifest["application"]["id"] == APPLICATION,
+            "Unknown application package")
+    keys = {"application": {"id", "version", "revision"},
+            "source": {"gitCommit", "dirty", "sha256", "files", "packagedFiles"},
+            "adamSdk": {"repository", "gitRevision", "version"},
+            "platform": {"rustTarget", "os", "architecture"},
+            "build": {"profile", "rustc", "execution"},
+            "artifacts": {"binarySha256", "compiledManifestSha256", "sourceGraphSha256", "nativeDeploymentId"}}
+    require(all(isinstance(manifest[name], dict) and set(manifest[name]) == fields
+                for name, fields in keys.items()), "Unknown package identity fields")
+    execution = manifest["build"]["execution"]
+    require(set(execution) == {"profile", "modelProvider", "modelId", "contextWindowTokens"}
+            and execution["profile"] in ("foundry", "local")
+            and execution["modelProvider"] in ("chatgpt", "openai")
+            and valid_model_id(execution["modelId"])
+            and type(execution["contextWindowTokens"]) is int
+            and 4096 <= execution["contextWindowTokens"] <= 2_000_000,
+            "Invalid packaged model execution identity")
+    require(isinstance(manifest["files"], dict) and 1 <= len(manifest["files"]) <= 4096,
+            "Invalid package inventory")
+    for name, sha in manifest["files"].items():
+        require(isinstance(sha, str) and HASH.fullmatch(sha), "Invalid package hash")
+        require(digest(safe_path(root, name)) == sha, "Package file hash mismatch: " + name)
+    require(inventory(root) == manifest["files"], "Package contains missing or unlisted files")
+    app = root / "app"
+    sources = manifest["source"]
+    allowed = {"bin/system-agent", "bin/native_package.py", "manifest.schema.json"}
+    allowed.update("app/" + name for name in sources["packagedFiles"])
+    for name in manifest["files"]:
+        require(name in allowed or name.startswith(("app/.adam/compile/", "app/.adam/discovery/")),
+                "Unrecognized package payload")
+        require(pathlib.PurePosixPath(name).name not in (".env", "auth.json", "oauth.secret")
+                and not name.endswith((".db", ".sqlite", ".sqlite3", ".env")),
+                "Private runtime material cannot enter a package")
+    require(source_digest(sources["files"]) == sources["sha256"], "Authored source identity disagrees")
+    require(source_files(app, generated=True) == sources["packagedFiles"], "Packaged authored snapshot disagrees")
+    require(all(sources["packagedFiles"].get(name) == sha for name, sha in sources["files"].items()),
+            "Original and packaged authored sources disagree")
+    require(manifest["application"]["revision"] == "source:" + sources["sha256"], "Application revision disagrees")
+    require(sdk_identity(app) == manifest["adamSdk"], "Resolved SDK identity disagrees")
+    metadata = compiler_identity(app)
+    artifacts = manifest["artifacts"]
+    require(binary_platform(root / "bin/system-agent") == (manifest["platform"]["os"], manifest["platform"]["architecture"]),
+            "Native binary platform disagrees")
+    require(digest(root / "bin/system-agent") == artifacts["binarySha256"], "Native binary identity disagrees")
+    require(metadata["compile"]["manifest"]["sha256"] == artifacts["compiledManifestSha256"]
+            and metadata["discovery"]["sourceGraphHash"] == artifacts["sourceGraphSha256"], "Frozen compiler identity disagrees")
+    require(metadata["generator"]["version"] == manifest["adamSdk"]["version"], "Compiler SDK identity disagrees")
+    require(compiler_deployment_identity(metadata, artifacts["binarySha256"])
+            == artifacts["nativeDeploymentId"], "Native deployment identity disagrees")
+    return manifest
+
+
+def validate_private_path(path, install, helper=None):
+    require(path.is_absolute(), "Private state path must be absolute")
+    resolved = path.resolve()
+    require(not resolved.is_relative_to(install.resolve()),
+            "Private state must be outside immutable install")
+    # Source launchers may live in a nested application or a Git worktree.
+    # Packaged launchers discover their own location, never a former build path.
+    for anchor in (install, helper or pathlib.Path(__file__)):
+        for parent in (anchor.resolve(), *anchor.resolve().parents):
+            if (parent / ".git").exists():
+                require(not resolved.is_relative_to(parent), "Private state must be outside checkout")
+                break
+
+
+def private_directory(path):
+    require(path.is_absolute(), "State directory must be absolute")
+    require(path == path.resolve(), "State directory must be canonical")
+    for component in (path, *path.parents):
+        require(not component.is_symlink(), "Private state must not traverse symlinks")
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    require(stat.S_IMODE(path.stat().st_mode) & 0o077 == 0, "State directory must be private (0700)")
+
+
+def runtime_snapshot(root, state, manifest):
+    private_directory(state)
+    app = safe_path(state, "applications/" + manifest["artifacts"]["nativeDeploymentId"] + "/app")
+    if not app.exists():
+        app.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        temporary = app.parent / "app.pending"
+        require(not temporary.exists(), "Interrupted state installation requires reconciliation")
+        shutil.copytree(root / "app", temporary)
+        # Frozen files remain read-only. Only runtime-owned .adam state directories
+        # are writable; no OAuth vault or native runs are migrated automatically.
+        for directory in [temporary, *[p for p in temporary.rglob("*") if p.is_dir()]]:
+            directory.chmod(0o700)
+        temporary.rename(app)
+    require(not app.is_symlink(), "Runtime application must not be a symlink")
+    require(source_files(app, generated=True) == manifest["source"]["packagedFiles"],
+            "Private authored snapshot disagrees")
+    for name, sha in manifest["files"].items():
+        if name.startswith("app/"):
+            require(digest(safe_path(app, name[4:])) == sha, "Runtime snapshot hash disagrees")
+    for name in ("compile", "discovery"):
+        expected = {p[4:]: h for p, h in manifest["files"].items() if p.startswith("app/.adam/" + name + "/")}
+        actual = {p.relative_to(app).as_posix(): digest(p) for p in (app / ".adam" / name).rglob("*") if p.is_file()}
+        require(expected == actual, "Runtime compiler snapshot contains unlisted files")
+    return app
+
+
+def launch(args):
+    root = pathlib.Path(args.package).absolute()
+    manifest = verify(root, args.manifest_sha256)
+    require(manifest["platform"]["os"] == platform.system()
+            and manifest["platform"]["architecture"] == platform.machine(), "Package platform does not match this host")
+    env = os.environ.copy()
+    execution = manifest["build"]["execution"]
+    for key, value in {"SYSTEM_AGENT_PROFILE": execution["profile"],
+                       "SYSTEM_AGENT_MODEL_PROVIDER": execution["modelProvider"],
+                       "SYSTEM_AGENT_MODEL_ID": execution["modelId"],
+                       "SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS": str(execution["contextWindowTokens"])}.items():
+        require(key not in env or env[key] == value, "Runtime execution configuration disagrees: " + key)
+        env[key] = value
+    raw = env.get("ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON", "")
+    require(0 < len(raw) <= 64 * 1024, "Owning organization revision configuration required")
+    routes = json.loads(raw, object_pairs_hook=json_object)
+    require(isinstance(routes, dict) and routes, "Owning organization revision configuration required")
+    require(all(isinstance(value, dict) and value.get("applicationId") == APPLICATION
+                and value.get("revision") == manifest["application"]["revision"] for value in routes.values()),
+            "Owning application revision disagrees with package")
+    state = pathlib.Path(env.get("SYSTEM_AGENT_STATE_DIR", ""))
+    validate_private_path(state, root)
+    app = runtime_snapshot(root, state, manifest)
+    for key, value in {"ADAM_FROZEN_ARTIFACTS": "1", "ADAM_APP_ROOT": str(app)}.items():
+        require(key not in env or env[key] == value, "Frozen runtime configuration disagrees: " + key)
+        env[key] = value
+    env.setdefault("ADAM_DB", str(state / "native-adam.db"))
+    database = pathlib.Path(env["ADAM_DB"])
+    validate_private_path(database, root)
+    spool = pathlib.Path(env.get("SYSTEM_OBSERVATION_SPOOL", ""))
+    validate_private_path(spool, root)
+    tail = args.arguments[1:] if args.arguments[:1] == ["--"] else args.arguments
+    require(not any(arg in ("--app-root", "--cwd", "--dev", "--development") or arg.startswith(("--app-root=", "--cwd=")) for arg in tail),
+            "Launcher owns frozen application root and production deployment identity")
+    exec_native(root, app, tail, env)
+
+
+def exec_native(root, app, tail, env):
+    # Bundled SDK sandbox sessions fall back to current_dir for their cache.
+    # The launcher must keep those runtime writes outside the immutable install.
+    os.chdir(app)
+    os.execve(root / "bin/system-agent", [str(root / "bin/system-agent"), "serve", *tail, "--app-root", str(app)], env)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    package = commands.add_parser("build")
+    package.add_argument("--output", default="target/packages")
+    package.add_argument("--target-dir")
+    package.add_argument("--profile", choices=("release", "dev"), default="release")
+    package.add_argument("--allow-dirty", action="store_true")
+    package.add_argument("--execution-profile", choices=("foundry", "local"), default="foundry")
+    package.add_argument("--model-provider", choices=("openai", "chatgpt"), default="chatgpt")
+    package.add_argument("--model-id", default="gpt-6.1-sol")
+    package.add_argument("--context-window", type=int, default=32768)
+    for command in ("verify", "launch"):
+        sub = commands.add_parser(command)
+        sub.add_argument("--package", required=True)
+        sub.add_argument("--manifest-sha256")
+        if command == "launch":
+            sub.add_argument("arguments", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    if args.command == "build":
+        require(4096 <= args.context_window <= 2_000_000, "Invalid model context window")
+        require(valid_model_id(args.model_id), "Invalid configured model identifier")
+        build(args)
+    elif args.command == "launch":
+        launch(args)
+    else:
+        manifest = verify(pathlib.Path(args.package).absolute(), args.manifest_sha256)
+        print(json.dumps({"verified": True, "applicationRevision": manifest["application"]["revision"],
+                          "nativeDeploymentId": manifest["artifacts"]["nativeDeploymentId"]}))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, TypeError, KeyError, OSError, subprocess.CalledProcessError):
+        # Never dump environment, credential contents, subprocess output or a
+        # private runtime configuration in package diagnostics.
+        print("Native package operation failed; verify identities, paths and required configuration.", file=sys.stderr)
+        sys.exit(2)

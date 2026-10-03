@@ -1,0 +1,60 @@
+name: Check
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  system:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: azure/setup-helm@v4.3.1
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: ./tests/installed-resources.sh target/debug/system
+      - run: python3 distribution/check_modules.py
+      - run: go test -mod=readonly ./...
+        working-directory: delivery/bridge
+  studio:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/studio/web/package-lock.json
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/studio/server
+      - run: ./apps/studio/scripts/check.sh
+  agent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: python3 -B scripts/native_package_test.py
+        working-directory: apps/agent
+      - run: cargo fmt --all --check
+        working-directory: apps/agent

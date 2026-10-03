@@ -1,0 +1,111 @@
+{
+  "services": {
+    "sandbox-docker": {
+      "image": "$IMAGE:sandbox-docker",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "networks": [
+        "execution"
+      ],
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "build-docker-data",
+          "target": "/var/lib/docker"
+        },
+        {
+          "type": "volume",
+          "source": "build-socket",
+          "target": "/var/run"
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/builder-daemon.json",
+          "target": "/etc/docker/daemon.json",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "workspaces",
+          "target": "/workspace"
+        }
+      ],
+      "ports": [
+        "127.0.0.1:$PORT:51:2375"
+      ],
+      "privileged": true,
+      "environment": {
+        "DOCKER_TLS_CERTDIR": ""
+      },
+      "command": [
+        "grep -q '^sandbox:' /etc/group || addgroup -g 10001 sandbox; exec dockerd-entrypoint.sh dockerd --group=sandbox --host=unix:///var/run/docker.sock --host=tcp://0.0.0.0:2375 --insecure-registry=registry:5000"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "docker",
+          "info"
+        ],
+        "interval": "5s",
+        "timeout": "3s",
+        "retries": 20
+      },
+      "entrypoint": [
+        "/bin/sh",
+        "-ec"
+      ]
+    },
+    "deploy-docker": {
+      "image": "$IMAGE:sandbox-docker",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "networks": [
+        "deployment"
+      ],
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "deploy-docker-data",
+          "target": "/var/lib/docker"
+        }
+      ],
+      "ports": [
+        "127.0.0.1:$PORT:20:$PORT:20",
+        "127.0.0.1:$PORT:21:$PORT:21",
+        "127.0.0.1:$PORT:22:$PORT:22",
+        "127.0.0.1:$PORT:30:$PORT:30",
+        "127.0.0.1:$PORT:31:$PORT:31",
+        "127.0.0.1:$PORT:32:$PORT:32"
+      ],
+      "privileged": true,
+      "environment": {
+        "DOCKER_TLS_CERTDIR": ""
+      },
+      "command": [
+        "grep -q '^sandbox:' /etc/group || addgroup -g 10001 sandbox; exec dockerd-entrypoint.sh dockerd --group=sandbox --host=unix:///var/run/docker.sock --host=tcp://0.0.0.0:2375 --insecure-registry=registry:5000"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "docker",
+          "info"
+        ],
+        "interval": "5s",
+        "timeout": "3s",
+        "retries": 20
+      },
+      "entrypoint": [
+        "/bin/sh",
+        "-ec"
+      ]
+    }
+  }
+}

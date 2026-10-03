@@ -1,0 +1,306 @@
+{
+  "services": {
+    "deliver": {
+      "environment": [
+        "HORDE_TRUSTED_LOCAL_RECOVERY=1",
+        "HORDE_TRUSTED_DOCKER_CODEX=1",
+        "HORDE_EXECUTION_WORKSPACE_ROOT=/workspace",
+        "HORDE_EXECUTION_HOME=/home/horde"
+      ],
+      "image": "$IMAGE:deliver",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "networks": [
+        "control",
+        "execution",
+        "admission"
+      ],
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "env_file": [
+        {
+          "path": "$STATE/config/deliver.env"
+        }
+      ],
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "deliver-data",
+          "target": "/data"
+        },
+        {
+          "type": "volume",
+          "source": "workspaces",
+          "target": "/workspace"
+        },
+        {
+          "type": "volume",
+          "source": "cargo-cache",
+          "target": "/home/horde/.cargo"
+        },
+        {
+          "type": "volume",
+          "source": "target-cache",
+          "target": "/cache/target"
+        },
+        {
+          "type": "volume",
+          "source": "build-socket",
+          "target": "/var/run"
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/registry-admission-token",
+          "target": "/run/system/admission-token",
+          "read_only": true
+        }
+      ],
+      "command": [
+        "--data-dir",
+        "/data/horde",
+        "daemon"
+      ],
+      "user": "10001:10001",
+      "depends_on": {
+        "init-data": {
+          "condition": "service_completed_successfully"
+        },
+        "sandbox-docker": {
+          "condition": "service_healthy"
+        }
+      },
+      "security_opt": [
+        "seccomp=unconfined"
+      ],
+      "entrypoint": [
+        "/usr/local/bin/horde-local"
+      ]
+    },
+    "deliver-bridge": {
+      "image": "$IMAGE:deliver-bridge",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "networks": [
+        "control"
+      ],
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "deliver-data",
+          "target": "/data"
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/bridge.json",
+          "target": "/config/bridge.json",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/git-proxy.json",
+          "target": "/config/git-proxy.json",
+          "read_only": true
+        }
+      ],
+      "ports": [
+        "127.0.0.1:$PORT:2:8090"
+      ],
+      "environment": {
+        "HORDE_BRIDGE_DATA_DIR": "/data/horde",
+        "HORDE_BRIDGE_CONFIG": "/config/bridge.json",
+        "HORDE_BRIDGE_LISTEN": "0.0.0.0:8090",
+        "HORDE_BRIDGE_GIT_CONFIG": "/config/git-proxy.json",
+        "HORDE_TRUSTED_LOCAL_RECOVERY": "1"
+      },
+      "depends_on": {
+        "deliver": {
+          "condition": "service_started"
+        }
+      }
+    },
+    "deliver-setup": {
+      "image": "$IMAGE:deliver",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "user": "10001:10001",
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "networks": [
+        "setup"
+      ],
+      "ports": [
+        "127.0.0.1:$PORT:7:8091"
+      ],
+      "entrypoint": [
+        "/usr/local/bin/horde-local"
+      ],
+      "command": [
+        "--data-dir",
+        "/data/horde",
+        "setup-serve",
+        "--listen",
+        "0.0.0.0:8091"
+      ],
+      "environment": {
+        "HORDE_SETUP_ADMIN_TOKEN_FILE": "/run/secrets/delivery-admin-token",
+        "HORDE_EXECUTION_WORKSPACE_ROOT": "/workspace",
+        "HOME": "/home/horde",
+        "CARGO_HOME": "/home/horde/.cargo",
+        "CARGO_TARGET_DIR": "/cache/target"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "deliver-data",
+          "target": "/data"
+        },
+        {
+          "type": "volume",
+          "source": "workspaces",
+          "target": "/workspace"
+        },
+        {
+          "type": "volume",
+          "source": "cargo-cache",
+          "target": "/home/horde/.cargo"
+        },
+        {
+          "type": "volume",
+          "source": "target-cache",
+          "target": "/cache/target"
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/delivery-admin-token",
+          "target": "/run/secrets/delivery-admin-token",
+          "read_only": true
+        }
+      ],
+      "depends_on": {
+        "init-data": {
+          "condition": "service_completed_successfully"
+        }
+      }
+    },
+    "registry-admission": {
+      "image": "$IMAGE:deliver",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "user": "10001:10001",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp:size=16m,mode=1777"
+      ],
+      "networks": [
+        "admission"
+      ],
+      "entrypoint": [
+        "/usr/local/bin/system-admission"
+      ],
+      "command": [
+        "serve",
+        "--config",
+        "/run/system/admission.json"
+      ],
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "registry-data",
+          "target": "/registry",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "admission-data",
+          "target": "/data/admission"
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/registry-admission-token",
+          "target": "/run/system/admission-token",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/registry-admission.json",
+          "target": "/run/system/admission.json",
+          "read_only": true
+        }
+      ],
+      "depends_on": {
+        "init-data": {
+          "condition": "service_completed_successfully"
+        },
+        "registry": {
+          "condition": "service_started"
+        }
+      }
+    },
+    "deliver-observations": {
+      "image": "$IMAGE:deliver",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "networks": [
+        "telemetry"
+      ],
+      "user": "10001:10001",
+      "entrypoint": [
+        "/usr/local/bin/horde"
+      ],
+      "command": [
+        "--data-dir",
+        "/data/horde",
+        "observations-export",
+        "--config",
+        "/run/system/telemetry/exporter.json"
+      ],
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "deliver-data",
+          "target": "/data"
+        },
+        {
+          "type": "volume",
+          "source": "deliver-telemetry",
+          "target": "/run/system/telemetry",
+          "read_only": true
+        }
+      ],
+      "depends_on": {
+        "init-data": {
+          "condition": "service_completed_successfully"
+        }
+      },
+      "read_only": true,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      }
+    }
+  }
+}

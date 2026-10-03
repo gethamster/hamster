@@ -1,165 +1,139 @@
 # System
 
-To follow threads and see what each needs next, run the [dashboard proof of concept](dashboard/README.md).
-It uses simulated data and runs locally without connecting to the installed services.
-Bun runs frontend development and checks; production assets are served by the
-`system-web` Rust binary, with no JavaScript runtime in its deployment image.
+System brings a team's workspace, agents, delivery, releases, and operational
+findings into one composed installation. The human application is
+[Studio](apps/studio/README.md); its React frontend and Rust server own shared
+threads, documents, identity, permissions, and review decisions. The
+[native agent](apps/agent/README.md) coordinates work through those owning APIs.
+Adam supplies its execution runtime, and Horde runs delivery jobs. Adam, Horde,
+Releases, and Signals remain independently maintained upstream repositories.
 
-This repository installs Discover, Deliver, Sandboxes, Release, and Signals as one
-versioned stack. Discover is implemented in the Adam repository; Deliver is
-implemented in the Horde repository. Each product remains independently built
-and operated in its own repository. `system` owns deployment composition, pinned image references,
-cross-service contracts, and whole-stack readiness checks. It also contains the
-dashboard prototype and its Rust static host; module implementations remain in
-their own repositories. It may provision shared datastore servers; each module
-owns a separate logical database and credentials.
+This repository owns Studio, the native agent application, the `system` CLI,
+component integration, digest-pinned distribution, cross-service contracts, and
+whole-system qualification. The source import preserves application history and
+dependency locks. It does not update an installed application or qualify a new
+release. The final product brand, repository visibility, and public marketing
+launch remain deferred.
 
-The immediate target is two scoped Docker Compose installations on native ARM64:
-Foundry builds system components and promotes accepted artifacts into Local;
-Local builds Hello, Calculator, and Notes through branch-based agent iteration.
-Deployment uses pinned images and never builds. Cloud, including the existing
-GKE installation, follows after local acceptance. Start with the [local runbook](docs/local.md)
-and [running implementation plan](docs/local-progress.md).
+Start with the [local runbook](docs/local.md) for installation or
+[Studio's local runtime runbook](apps/studio/docs/local-runtime.md) for an isolated
+application candidate. The former dashboard prototype and `system-web` host are
+retired; Studio uses its owning APIs and durable product state. No desktop shell
+is included. A future desktop application can reuse Studio after its own design
+and qualification.
 
-Both local installations are running. Authenticated conversation and service
-health checks passed; the complete agent, preview, and promotion acceptance is
-still in progress. The [GCP handoff](docs/handoff.md), [readiness gates](docs/readiness.md),
-and [identity and transport decisions](docs/identity-and-transport.md) preserve
-the hosted installation's separate status.
+## Source ownership
 
-## Modules and the work cycle
+| Location | Responsibility |
+| --- | --- |
+| `apps/studio/web`, `apps/studio/server` | Browser application and owning API, identity, PostgreSQL product state, permissions, and reviews |
+| `apps/agent` | Native application, agents, skills, product tools, and package verification; depends on the pinned Adam SDK |
+| `apps/cli` | `system` command entrypoint |
+| `packages/system` | Shared installation, setup, acceptance, build, and promotion orchestration |
+| `discovery` | Discovery composition and authenticated agent ingress integration |
+| `delivery` | Horde composition, private bridge, worker helpers, and delivery image overlay |
+| `releases` | Composition and configuration for the upstream promotion service |
+| `signals` | Signals composition, ClickHouse/ClickStack charts, and observability probes |
+| `sandboxes` | Execution and deployment sandbox composition and AX integration |
+| `foundations` | Source/object storage, registry, and shared infrastructure composition |
+| `distribution` | Assembly inputs, component catalogs, stack examples, and image lock examples |
+| `contracts` | Versioned cross-service schemas and conformance fixtures |
 
-System's next product work makes each person's preferred agent an interface to
-organization-owned delivery. The coordinated work briefs cover
-[first-class agent integrations](docs/agent-integrations.md) and an
-[early marketing website](docs/marketing-website.md) in a separate repository.
-These are planned capabilities, not evidence that the integrations have shipped.
+The six component directories hold integration and deployment sources; they do
+not vendor the upstream products. Studio and the native agent are System-owned
+applications. Keeping their source together does not merge their processes,
+databases, credentials, or authority. Studio owns organization and shared-work
+state; Adam owns execution history; Horde owns Runs; Releases owns preview and
+promotion records; Signals owns findings. Each service retains its storage
+boundary, including separate logical databases and credentials on shared servers.
 
-| Module | Responsibility | Repository and runtime identifier |
-| --- | --- | --- |
-| Discover | Conversations, Threads, Briefs, Goals, and feedback throughout a Run | `adam` |
-| Deliver | Branch-based Runs, scheduling, coordination, and shared subscription capacity | `horde` |
-| Sandboxes | Agent execution, nested Docker, workspaces, and sandbox lifecycle | Docker locally; AX and Agent Substrate later |
-| Release | Accepted checkpoint verification and promotion of an existing immutable artifact | `releases` |
-| Signals | Telemetry, incidents, bugs, and maintenance findings that inform further work | `signals` |
+A Thread connects the work cycle: discuss and refine a Brief, run branch-based
+work, inspect a preview, approve an exact checkpoint, promote its existing image,
+and verify the release. Findings can start follow-up work under explicit policy.
+The [agent integration brief](docs/agent-integrations.md) records the supported
+interfaces and qualification evidence. The [marketing brief](docs/marketing-website.md)
+owns the separate website's scope and deferred public launch.
 
-A Thread connects the cycle. Discover turns an idea or finding into a Brief
-with a Goal. Deliver keeps one branch open through work, feedback, and previews.
-Release promotes an accepted checkpoint and its reviewed image digest; a
-verified release closes the Run. Signals can feed another Brief into the same
-Thread under explicit policy. Discover remains the conversational home during
-work and release.
+## Develop and assemble
 
-These module names describe responsibilities. Existing repository names, API
-paths, environment variables, Kubernetes resources, image references, and the
-`adam.horde.sh` hostname retain their current identifiers. The `system`
-repository composes these runtime groups. Foundations groups the backing
-datastores and source/object-storage services, including WALGIT; it is a
-deployment category, not another monolithic service or repository. ClickStack
-provides the observability UI alongside Signals.
+Run `./scripts/check.sh` from the repository root before a PR. The root Cargo
+workspace contains `packages/system`; Studio's server and the native agent keep
+independent Cargo manifests and lockfiles. Their application checks are available
+at `apps/studio/scripts/check.sh` and `apps/agent/scripts/check.sh`.
 
-Sandboxes names the execution layer. Reserve Run for the work
-being coordinated, rather than an in-cluster runtime name. A branch-based Run
-may use several sandboxes. This naming change does not relocate existing
-Discover Runs or Deliver metadata. Choose storage per module to reduce
-operating complexity; natural SQLite use does not require a rewrite. See the
-[storage direction](docs/identity-and-transport.md#storage-direction).
+Install the CLI from the repository root:
 
-Release is an independent Rust HTTP service and CLI in its own repository.
-It owns preview/release records and the authority to verify and promote an
-accepted checkpoint. Release runs locally with a Docker Compose target; live
-promotion acceptance remains in progress.
+```sh
+cargo install --locked --path packages/system --bin system
+```
+
+The assembly manifest in `distribution/assembly.v1.json` joins the six
+component Compose fragments and shared configuration, and collects their Helm
+templates during the Rust build. Run `cargo run --locked --bin system -- resources export /tmp/system-resources` to export the embedded deployment bundle. Edit module or distribution inputs and run `./scripts/check.sh`; do not hand-edit exported resources.
+The separate observability charts live under `signals/charts` and the GCP
+infrastructure under `foundations/infra/gcp`.
+
+The source paths and the Studio name do not rename installed resources. Existing
+`foundry` and `local` scopes, `foundry` server executable, `FOUNDRY_*` settings,
+API routes, project IDs, image references, ports, volumes, and Kubernetes names
+remain compatible. Keep runtime configuration, credentials, databases, private
+image locks, and transcripts outside the checkout. Consult the
+[setup boundaries](docs/setup.md) before changing component configuration.
 
 ## Foundry and Local
 
-The immediate target is two scoped Docker Compose installations. Foundry builds
-and promotes the system into Local; Local builds three small Rust web projects.
-Cloud is deferred. Deployment consumes existing image digests and never builds.
-See the [local runbook](docs/local.md) and [running implementation plan](docs/local-progress.md).
-Product and agent acceptance is still in progress.
+Foundry and Local are the two scoped Docker Compose installations on native
+ARM64. Foundry builds system components and promotes accepted artifacts into
+Local; Local builds Hello, Calculator, and Notes. These installation names are
+independent of the Studio application name. Deployment consumes pinned images
+and never builds. Cloud, including the existing GKE installation, follows the
+local acceptance gates.
 
-Delivery runtime setup is owned by Delivery's authenticated API. Install the
-Rust client with `cargo install --locked --path .`, then use `system setup`
-for plans, application, and receipt status. See [setup boundaries](docs/setup.md)
-for supported operations and the remaining bootstrap migration.
+The [local progress record](docs/local-progress.md) and
+[readiness gates](docs/readiness.md) describe actual installed qualification.
+An imported source tree, a passing build, and healthy services do not establish
+production sign-in or a verified end-to-end delivery. The
+[GCP handoff](docs/handoff.md) preserves the hosted installation's separate status.
 
 ## Install on GCP
 
-1. The first integration uses the existing private
-   `gke_horde-fleet_us-central1-a_horde-workers` cluster and its explicit
-   `horde-fleet` project. For a separate installation, create an operator-owned
-   GCP project and, from `infra/gcp`, run `tofu init`,
-   `tofu plan -var-file=production.tfvars`, and
-   `tofu apply -var-file=production.tfvars` after reviewing the plan. The module
-   creates a private cluster, separate system and AX node pools, Artifact
-   Registry, and storage buckets. Never commit tfvars or state.
-2. Install AX and Agent Substrate at the pinned revisions in
-   [AX prerequisites](docs/ax.md), including the Docker-enabled gVisor runner.
-   Keep their APIs private. Prove Docker build and Compose inside an actor before
-   admitting Docker-dependent Runs.
-3. Configure bundled WALGIT using its [private GCS and OIDC setup](docs/walgit.md).
-   The chart installs WALGIT by digest and retains its bounded cache PVC; the
-   GCS bucket holds Git data. Install the private, single-replica ClickHouse
-   chart described in [observability](docs/observability.md). The installer
-   checks its ClusterIP identity, ready endpoints, and exact pod image against
-   the lock. The full ClickStack UI is not required for Signals ingestion.
-4. Copy `stack.example.json` and `images.lock.example.json` outside this Git
-   checkout. Supply real component image digests, source revisions, existing
-   Kubernetes Secret names, the exact non-AX system node pool, OIDC settings,
-   and the full Adam host contract. Set `image_pull_secret` if the pinned images
-   are in a private registry.
-   No credentials go in either JSON file.
-   Configure the Release Workload Identity and each tenant's Cloud Run, GAR,
-   and build identities using [Release target setup](docs/releases.md).
-5. Configure `gcloud` and `kubectl` for the target private cluster. Then run:
+Production installation remains blocked until [readiness](docs/readiness.md)
+passes. Use only the Google Cloud CLI, with an explicit project and exact kube
+context; if authentication expires, run `gcloud auth login` in your own terminal.
 
-   ```bash
+1. The existing integration uses the private
+   `gke_horde-fleet_us-central1-a_horde-workers` context and `horde-fleet`
+   project. For a separate installation, provision an operator-owned project
+   through `foundations/infra/gcp` with reviewed OpenTofu configuration. Never
+   commit tfvars or state.
+2. Follow [AX prerequisites](docs/ax.md), [WALGIT setup](docs/walgit.md),
+   [observability](docs/observability.md), and [Release target setup](docs/releases.md).
+   Keep their APIs private and qualify Docker builds and Compose in a sandbox
+   before admitting Docker-dependent Runs.
+3. Copy `distribution/stack.example.json` and
+   `distribution/images.lock.example.json` outside the checkout. Supply verified
+   image digests and full source revisions, exact infrastructure identifiers,
+   existing Secret references, and the full OIDC-protected Adam host contract.
+   No credentials belong in either JSON file; unverified image entries must be
+   completed before deployment.
+4. Run the preflight, installation, and status commands against those private inputs:
+
+   ```sh
    system cluster preflight --stack /secure/stack.json --images /secure/images.lock.json
    system cluster install --stack /secure/stack.json --images /secure/images.lock.json
    system cluster status --stack /secure/stack.json --images /secure/images.lock.json
    ```
 
-   `install` performs the same preflight, renders the pinned Helm values, waits
-   for workload readiness, and runs `status`. It never builds or retags images.
-   A failing preflight makes no cluster changes. `status` checks Kubernetes
-   readiness and the private AX control plane; it does not assert that a model
-   subscription or tenant deployment works. Preflight also checks that Adam and
-   Release share the acceptance key, Horde and Release share the checkpoint
-   key, and Adam's project tokens match the bridge's stored token hashes. It
-   reports mismatches without printing secret values.
+Installation repeats preflight, renders pinned Helm values, waits for workloads,
+and checks status. A failed preflight makes no cluster changes. Checks include
+shared acceptance/checkpoint keys and project-token consistency without printing
+secrets. Cluster readiness does not establish model access or tenant delivery.
 
-The installer uses only the Google Cloud CLI for GCP inspection. It does not
-start login flows. If `gcloud` credentials expire, run `gcloud auth login` in
-your own terminal, then retry. A deployment that has not passed the end-to-end
-checks in [readiness](docs/readiness.md) is not a production-ready system.
+The chart preserves the private Runs API and all private downstream services;
+only the full authenticated Adam host may receive public ingress. Retained PVCs
+preserve service data across ordinary pod replacement. This installation has no
+high-availability or storage-recovery requirement.
 
-## Structure
-
-- `images.lock.example.json` records the published bootstrap digests for the
-  `horde-fleet` registry and leaves unverified components blank. Copy it to a
-  private installation lock and complete every entry before deployment. The
-  deployer accepts only OCI references with a SHA-256 digest and a full source
-  revision for each product.
-- `stack.example.json` documents cluster identity, existing Secret references,
-  per-service ports and health paths, and the public Adam authorization gate.
-- `charts/system` places Adam conversation and Runs API containers in one
-  StatefulSet, with separate retained PVCs and Services. The Runs API Service
-  is private. Horde,
-  Release, and Signals each have their own private StatefulSet, Service, and
-  PVC. WALGIT has a private StatefulSet and disposable cache PVC.
-  A private Horde bridge sidecar shares the Horde Unix socket and accepts only
-  Adam requests with per-project tokens. The optional conversational Adam
-  ingress is gated by production preflight.
-- `charts/clickhouse` installs one private ClickHouse pod for Signals, with no
-  public Service or high-availability machinery.
-- `infra/gcp` creates the shared GCP substrate; it does not install product
-  workloads or read secrets.
-- `contracts` contains versioned cross-service schemas and conformance checks.
-
-The source repository can be WALGIT or an external Git remote. Release selects
-an immutable commit and artifact digest, verifies the expected `main` head,
-and promotes without depending on a GitHub event. The system installer does not
-change branch protection or bypass source policy.
-
-Retained PVCs preserve service data across ordinary pod replacement. This
-installation has no high-availability or storage-recovery requirement.
+Releases promotes an accepted immutable checkpoint and artifact through its API.
+Source may live in WALGIT or an external Git remote. Promotion does not depend on
+a GitHub event, change branch protections, or bypass source policy.

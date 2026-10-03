@@ -1,0 +1,26 @@
+{
+  "services": {
+    "adam": {
+      "image": "${CANDIDATE_ADAM_IMAGE:?Set qualified digest-pinned Adam image}",
+      "container_name": "hamster-foundry-workspace-${CANDIDATE}-adam",
+      "command": [
+        "branch-agent",
+        "serve",
+        "--bind",
+        "0.0.0.0:3000"
+      ],
+      "env_file": "${CANDIDATE_RUNTIME_ROOT}/adam.env",
+      "ports": [
+        "127.0.0.1:${CANDIDATE_ADAM_PORT:?Set candidate Adam port}:3000"
+      ],
+      "volumes": [
+        "adam-data:/data",
+        "adam-access:/run/foundry:ro"
+      ],
+      "networks": [
+        "control"
+      ],
+      "restart": "unless-stopped"
+    }
+  }
+}

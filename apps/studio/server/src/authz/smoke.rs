@@ -1,0 +1,545 @@
+//! Real database regression smoke; rolls all fixtures back.
+use super::*;
+#[tokio::test]
+#[ignore = "requires a migrated PostgreSQL candidate and TEST_DATABASE_URL"]
+async fn postgres_policy_smoke() -> anyhow::Result<()> {
+    let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL")?).await?;
+    let authz = Authorization::new(pool.clone()).await?;
+    let mut tx = pool.begin().await?;
+    let owner = Uuid::new_v4();
+    let member = Uuid::new_v4();
+    let outsider = Uuid::new_v4();
+    let org = Uuid::new_v4();
+    for user in [owner, member, outsider] {
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Authorization smoke')")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Authorization smoke',$2)")
+        .bind(org)
+        .bind(format!("smoke-{org}"))
+        .execute(&mut *tx)
+        .await?;
+    for user in [owner, member] {
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org)
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2)")
+        .bind(org)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    seed_roles(&mut tx, org).await?;
+    authz.grant_owner_in_tx(&mut tx, org, org, owner).await?;
+    let private = Uuid::new_v4();
+    let doc = Uuid::new_v4();
+    sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,private,creator_id) VALUES($1,$2,$2,'thread',true,$3),($4,$2,$1,'document',false,$3)").bind(private).bind(org).bind(owner).bind(doc).execute(&mut *tx).await?;
+    assert!(
+        matches!(
+            authz.check_in_tx(&mut tx, owner, org, doc, "read").await,
+            Err(AppError::Forbidden)
+        ),
+        "private blocks inherited owner allows"
+    );
+    authz
+        .grant_owner_in_tx(&mut tx, org, private, owner)
+        .await?;
+    authz
+        .grant_participant(&mut tx, org, private, owner, member, false)
+        .await?;
+    authz.check_in_tx(&mut tx, member, org, doc, "edit").await?;
+    assert!(matches!(
+        authz
+            .check_in_tx(&mut tx, member, org, doc, "release")
+            .await,
+        Err(AppError::Forbidden)
+    ));
+    assert!(matches!(
+        authz.check_in_tx(&mut tx, outsider, org, doc, "read").await,
+        Err(AppError::Forbidden)
+    ));
+    assert!(matches!(
+        authz
+            .check_in_tx(&mut tx, member, Uuid::new_v4(), doc, "read")
+            .await,
+        Err(AppError::Forbidden)
+    ));
+    assert!(matches!(
+        authz
+            .require_delegation_in_tx(&mut tx, member, org, doc, &["read".into()])
+            .await,
+        Err(AppError::Forbidden)
+    ));
+    let candidates = vec![org, private, doc];
+    assert_eq!(
+        authz
+            .filter_visible_in_tx(&mut tx, member, org, candidates.clone(), "read")
+            .await?,
+        vec![private, doc]
+    );
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Viewer'").bind(Uuid::new_v4()).bind(org).bind(member).execute(&mut *tx).await?;
+    assert!(
+        matches!(
+            authz.check_in_tx(&mut tx, member, org, doc, "read").await,
+            Err(AppError::Forbidden)
+        ),
+        "ancestor deny crosses privacy break"
+    );
+    assert!(
+        authz
+            .filter_visible_in_tx(&mut tx, member, org, candidates, "read")
+            .await?
+            .is_empty()
+    );
+    let group = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_groups(id,org_id,name) VALUES($1,$2,'Readers')")
+        .bind(group)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO authz_group_members(org_id,group_id,user_id) VALUES($1,$2,$3)")
+        .bind(org)
+        .bind(group)
+        .bind(member)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND effect='deny'")
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    authz
+        .remove_participant_in_tx(&mut tx, org, private, member, owner)
+        .await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'group',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Viewer'").bind(Uuid::new_v4()).bind(org).bind(doc).bind(group).execute(&mut *tx).await?;
+    authz.check_in_tx(&mut tx, member, org, doc, "read").await?;
+    assert_eq!(
+        authz
+            .filter_visible_in_tx(&mut tx, member, org, vec![private, doc], "read")
+            .await?,
+        vec![doc]
+    );
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Viewer'").bind(Uuid::new_v4()).bind(org).bind(member).execute(&mut *tx).await?;
+    sqlx::query("UPDATE resources SET parent_id=NULL WHERE id=$1")
+        .bind(doc)
+        .execute(&mut *tx)
+        .await?;
+    assert!(
+        matches!(
+            authz.check_in_tx(&mut tx, member, org, doc, "read").await,
+            Err(AppError::Forbidden)
+        ),
+        "mandatory organization deny survives an orphan resource"
+    );
+    assert!(
+        authz
+            .filter_visible_in_tx(&mut tx, member, org, vec![doc], "read")
+            .await?
+            .is_empty()
+    );
+    sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND effect='deny'")
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE resources SET parent_id=$2 WHERE id=$1")
+        .bind(doc)
+        .bind(private)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
+        .bind(org)
+        .bind(member)
+        .execute(&mut *tx)
+        .await?;
+    assert!(matches!(
+        authz.check_in_tx(&mut tx, member, org, doc, "read").await,
+        Err(AppError::Forbidden)
+    ));
+    sqlx::query("SAVEPOINT cycle").execute(&mut *tx).await?;
+    assert!(
+        sqlx::query("UPDATE resources SET parent_id=$2 WHERE id=$1")
+            .bind(private)
+            .bind(doc)
+            .execute(&mut *tx)
+            .await
+            .is_err(),
+        "parent cycle rejected by database"
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT cycle")
+        .execute(&mut *tx)
+        .await?;
+    tx.rollback().await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "optional real PostgreSQL scale qualification; fixtures roll back"]
+async fn postgres_policy_scale() -> anyhow::Result<()> {
+    let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL")?).await?;
+    let authz = Authorization::new(pool.clone()).await?;
+    let mut tx = pool.begin().await?;
+    let org = Uuid::new_v4();
+    let owner = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Scale fixture owner')")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Scale fixture',$2)")
+        .bind(org)
+        .bind(format!("scale-{org}"))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2)")
+        .bind(org)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    seed_roles(&mut tx, org).await?;
+    sqlx::query("SET LOCAL session_replication_role=replica")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO users(id,name) SELECT md5($1 || ':user:' || i::text)::uuid,'Scale user ' || i FROM generate_series(1,10000) i").bind(org.to_string()).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) SELECT $1,md5($2 || ':user:' || i::text)::uuid FROM generate_series(1,10000) i").bind(org).bind(org.to_string()).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,creator_id) SELECT md5($2 || ':resource:' || i::text)::uuid,$1,$1,'document',$3 FROM generate_series(1,1000000) i").bind(org).bind(org.to_string()).bind(owner).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT md5($2 || ':grant:' || i::text)::uuid,$1,md5($2 || ':resource:' || i::text)::uuid,'user',md5($2 || ':user:' || ((i-1)%10000+1)::text)::uuid,r.id,'allow' FROM generate_series(1,100000) i CROSS JOIN authz_roles r WHERE r.org_id=$1 AND r.name='Viewer'").bind(org).bind(org.to_string()).execute(&mut *tx).await?;
+    sqlx::query("SET LOCAL session_replication_role=origin")
+        .execute(&mut *tx)
+        .await?;
+    // Fresh bulk fixtures need realistic planner statistics before timing.
+    sqlx::query("ANALYZE users, memberships, resources, authz_grants, authz_roles, authz_groups, authz_group_members").execute(&mut *tx).await?;
+
+    let ids = sqlx::query_scalar::<_, Uuid>(
+        "SELECT md5($1 || ':resource:' || i::text)::uuid FROM generate_series(1,500) i",
+    )
+    .bind(org.to_string())
+    .fetch_all(&mut *tx)
+    .await?;
+    let actor: Uuid = sqlx::query_scalar("SELECT md5($1 || ':user:1')::uuid")
+        .bind(org.to_string())
+        .fetch_one(&mut *tx)
+        .await?;
+    let start = std::time::Instant::now();
+    authz
+        .check_in_tx(&mut tx, actor, org, ids[0], "read")
+        .await?;
+    let point = start.elapsed();
+    println!("Scale point check: {point:?}");
+    let start = std::time::Instant::now();
+    let filtered = authz
+        .filter_visible_in_tx(&mut tx, actor, org, ids.clone(), "read")
+        .await?;
+    let batch = start.elapsed();
+    assert_eq!(filtered, vec![ids[0]]);
+    println!(
+        "PostgreSQL authorization scale: 10,000 users / 1,000,000 resources / 100,000 grants; point={point:?}; 500-resource batch={batch:?}"
+    );
+    tx.rollback().await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires migrated0007 PostgreSQL candidate; all fixtures roll back"]
+async fn postgres_policy_boundaries() -> anyhow::Result<()> {
+    let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL")?).await?;
+    let authz = Authorization::new(pool.clone()).await?;
+    let mut tx = pool.begin().await?;
+    let org = Uuid::new_v4();
+    let other_org = Uuid::new_v4();
+    let owner = Uuid::new_v4();
+    let editor = Uuid::new_v4();
+    let issuer = Uuid::new_v4();
+    let recipient = Uuid::new_v4();
+    let guest = Uuid::new_v4();
+    for user in [owner, editor, issuer, recipient, guest] {
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Policy boundary smoke')")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let subject = format!("policy-smoke:{issuer}");
+    sqlx::query("UPDATE users SET google_subject=$2 WHERE id=$1")
+        .bind(issuer)
+        .bind(&subject)
+        .execute(&mut *tx)
+        .await?;
+    for o in [org, other_org] {
+        sqlx::query(
+            "INSERT INTO organizations(id,name,slug) VALUES($1,'Policy boundary smoke',$2)",
+        )
+        .bind(o)
+        .bind(format!("boundaries-{o}"))
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2)",
+        )
+        .bind(o)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+        seed_roles(&mut tx, o).await?;
+    }
+    for user in [owner, editor, issuer, recipient, guest] {
+        sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,$3)")
+            .bind(org)
+            .bind(user)
+            .bind(if user == guest { "guest" } else { "member" })
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(other_org)
+        .bind(issuer)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO browser_invitations(id,google_subject,org_id) VALUES($1,$2,$3)")
+        .bind(Uuid::new_v4())
+        .bind(&subject)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    authz.grant_owner_in_tx(&mut tx, org, org, owner).await?;
+    authz
+        .internal_grant(&mut tx, org, org, editor, "Editor", "explicit", false)
+        .await?;
+    authz
+        .internal_grant(
+            &mut tx,
+            other_org,
+            other_org,
+            issuer,
+            "Content steward",
+            "explicit",
+            true,
+        )
+        .await?;
+    assert!(
+        matches!(
+            authz
+                .check_in_tx(&mut tx, issuer, other_org, other_org, "read")
+                .await,
+            Err(AppError::Forbidden)
+        ),
+        "invitation in one organization does not authorize another membership"
+    );
+    let private = Uuid::new_v4();
+    let doc = Uuid::new_v4();
+    sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,private,creator_id) VALUES($1,$2,$2,'thread',true,$3),($4,$2,$2,'document',false,$5)").bind(private).bind(org).bind(editor).bind(doc).bind(owner).execute(&mut *tx).await?;
+    authz
+        .grant_owner_in_tx(&mut tx, org, private, editor)
+        .await?;
+    authz
+        .check_in_tx(&mut tx, editor, org, private, "edit")
+        .await?;
+    for action in ["execute", "release", "approve", "delegate", "manage_access"] {
+        assert!(
+            matches!(
+                authz
+                    .check_in_tx(&mut tx, editor, org, private, action)
+                    .await,
+                Err(AppError::Forbidden)
+            ),
+            "create/edit never mints {action}"
+        );
+    }
+    let authority = Uuid::new_v4();
+    let expiry = chrono::Utc::now() + chrono::Duration::minutes(1);
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,expires_at) SELECT $1,$2,$2,'user',$3,id,'allow',true,$4 FROM authz_roles WHERE org_id=$2 AND name='Content steward'").bind(authority).bind(org).bind(issuer).bind(expiry).execute(&mut *tx).await?;
+    let delegated = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Viewer'").bind(delegated).bind(org).bind(doc).bind(recipient).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions) VALUES($1,$2,$3,$4,ARRAY['read','delegate'])").bind(delegated).bind(org).bind(issuer).bind(doc).execute(&mut *tx).await?;
+    authz
+        .check_in_tx(&mut tx, recipient, org, doc, "read")
+        .await?;
+    let ceiling: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT authz_grant_expiry($1,'read',ARRAY[]::uuid[])")
+            .bind(delegated)
+            .fetch_one(&mut *tx)
+            .await?;
+    assert!(
+        (ceiling - expiry).num_milliseconds().abs() < 10,
+        "child authority expires with its source"
+    );
+    sqlx::query(
+        "UPDATE browser_invitations SET revoked_at=now() WHERE google_subject=$1 AND org_id=$2",
+    )
+    .bind(&subject)
+    .bind(org)
+    .execute(&mut *tx)
+    .await?;
+    assert!(
+        matches!(
+            authz
+                .check_in_tx(&mut tx, recipient, org, doc, "read")
+                .await,
+            Err(AppError::Forbidden)
+        ),
+        "issuer invitation revocation invalidates delegation"
+    );
+    sqlx::query(
+        "UPDATE browser_invitations SET revoked_at=NULL WHERE google_subject=$1 AND org_id=$2",
+    )
+    .bind(&subject)
+    .bind(org)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM authz_grants WHERE id=$1")
+        .bind(authority)
+        .execute(&mut *tx)
+        .await?;
+    assert!(
+        matches!(
+            authz
+                .check_in_tx(&mut tx, recipient, org, doc, "read")
+                .await,
+            Err(AppError::Forbidden)
+        ),
+        "source revocation invalidates delegation"
+    );
+    let group = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_groups(id,org_id,name) VALUES($1,$2,'Delegation authority')")
+        .bind(group)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO authz_group_members(org_id,group_id,user_id) VALUES($1,$2,$3)")
+        .bind(org)
+        .bind(group)
+        .bind(issuer)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable) SELECT $1,$2,$2,'group',$3,id,'allow',true FROM authz_roles WHERE org_id=$2 AND name='Content steward'").bind(Uuid::new_v4()).bind(org).bind(group).execute(&mut *tx).await?;
+    authz
+        .check_in_tx(&mut tx, recipient, org, doc, "read")
+        .await?;
+    sqlx::query("DELETE FROM authz_group_members WHERE org_id=$1 AND group_id=$2 AND user_id=$3")
+        .bind(org)
+        .bind(group)
+        .bind(issuer)
+        .execute(&mut *tx)
+        .await?;
+    assert!(
+        matches!(
+            authz
+                .check_in_tx(&mut tx, recipient, org, doc, "read")
+                .await,
+            Err(AppError::Forbidden)
+        ),
+        "group membership revocation invalidates dependent delegation"
+    );
+    for (subject, delegator) in [(issuer, recipient), (recipient, issuer)] {
+        let grant = Uuid::new_v4();
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable) SELECT $1,$2,$2,'user',$3,id,'allow',true FROM authz_roles WHERE org_id=$2 AND name='Content steward'").bind(grant).bind(org).bind(subject).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions) VALUES($1,$2,$3,$2,ARRAY['read','delegate'])").bind(grant).bind(org).bind(delegator).execute(&mut *tx).await?;
+    }
+    assert!(
+        matches!(
+            authz
+                .check_in_tx(&mut tx, recipient, org, org, "read")
+                .await,
+            Err(AppError::Forbidden)
+        ),
+        "mutual grants cannot preserve authority after their original source is revoked"
+    );
+    authz
+        .internal_grant(
+            &mut tx,
+            org,
+            org,
+            guest,
+            "Content steward",
+            "explicit",
+            true,
+        )
+        .await?;
+    assert!(
+        matches!(
+            authz.check_in_tx(&mut tx, guest, org, org, "read").await,
+            Err(AppError::Forbidden)
+        ),
+        "guest cannot browse organization via broad grant"
+    );
+    authz
+        .internal_grant(&mut tx, org, private, guest, "Viewer", "explicit", false)
+        .await?;
+    authz
+        .check_in_tx(&mut tx, guest, org, private, "read")
+        .await?;
+    assert!(matches!(
+        authz
+            .check_in_tx(&mut tx, guest, org, private, "execute")
+            .await,
+        Err(AppError::Forbidden)
+    ));
+    tx.rollback().await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL; fixtures roll back"]
+async fn postgres_role_expansion_ceiling() -> anyhow::Result<()> {
+    let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL")?).await?;
+    let authz = Authorization::new(pool.clone()).await?;
+    let mut tx = pool.begin().await?;
+    let org = Uuid::new_v4();
+    let alice = Uuid::new_v4();
+    let bob = Uuid::new_v4();
+    let role = Uuid::new_v4();
+    for user in [alice, bob] {
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Role expansion smoke')")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Role expansion smoke',$2)")
+        .bind(org)
+        .bind(format!("role-expansion-{org}"))
+        .execute(&mut *tx)
+        .await?;
+    for user in [alice, bob] {
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org)
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2)")
+        .bind(org)
+        .bind(alice)
+        .execute(&mut *tx)
+        .await?;
+    seed_roles(&mut tx, org).await?;
+    authz.grant_owner_in_tx(&mut tx, org, org, alice).await?;
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Delegated reader',ARRAY['read'])").bind(role).bind(org).execute(&mut *tx).await?;
+    let grant = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$2,'user',$3,$4,'allow')").bind(grant).bind(org).bind(bob).bind(role).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions) VALUES($1,$2,$3,$2,ARRAY['read','delegate'])").bind(grant).bind(org).bind(alice).execute(&mut *tx).await?;
+    authz.check_in_tx(&mut tx, bob, org, org, "read").await?;
+    let old = vec!["read".to_owned()];
+    let expanded = vec!["read".to_owned(), "execute".to_owned()];
+    assert!(matches!(
+        admin_policy::ensure_role_change_in_tx(&mut tx, org, role, &old, &expanded).await,
+        Err(AppError::Conflict(_))
+    ));
+    let actual: Vec<String> = sqlx::query_scalar("SELECT actions FROM authz_roles WHERE id=$1")
+        .bind(role)
+        .fetch_one(&mut *tx)
+        .await?;
+    assert_eq!(actual, old);
+    assert!(matches!(
+        authz.check_in_tx(&mut tx, bob, org, org, "execute").await,
+        Err(AppError::Forbidden)
+    ));
+    admin_policy::ensure_role_change_in_tx(&mut tx, org, role, &old, &old).await?;
+    // Unassigned roles can expand; new grants will bind the full action ceiling.
+    sqlx::query("DELETE FROM authz_grants WHERE id=$1")
+        .bind(grant)
+        .execute(&mut *tx)
+        .await?;
+    admin_policy::ensure_role_change_in_tx(&mut tx, org, role, &old, &expanded).await?;
+    tx.rollback().await?;
+    Ok(())
+}
