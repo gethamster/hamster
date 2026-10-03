@@ -140,6 +140,66 @@ approve everything autonomously. Respect explicit user decisions and configured
 delegation policy. Required approvals and checks continue to gate automatic
 promotion through Releases; add no GitHub-triggered promotion path.
 
+### Human decisions requested from an external agent
+
+The native candidate reserves review, acceptance, promotion, and release-policy
+decisions for authenticated human handlers. A member's external-agent grant,
+host tool approval, model prose, or local approval file cannot satisfy a required
+human review. Preserve that boundary while adding a first-class decision request
+and receipt flow; do not expose private native invocations to collaborators.
+
+Implement proposed `decisions.request` and `decisions.get` operations through the
+authenticated Adam adapter and Foundry's shared project authority. Foundry owns
+a standalone challenge record because native intelligence decisions require an
+existing private invocation; do not create a synthetic invocation for approval.
+The external integration owner owns the new module and additive schema, with
+coordinated adapters to the existing human command handlers and frontend.
+
+Request creation must enforce the current grant's operation ceiling, project
+scope, proposing member's permissions, and the assigned respondent's authority.
+Use a persisted operation ID and canonical request hash; identical retries
+recover one challenge, while changed requests conflict. Freeze the action,
+target/version, policy revision, bounded expiry, and exact source evidence.
+Scope submission identity to organization, project, member, and operation rather
+than the rotating client grant. Reconnect may recover the original challenge or
+receipt; it cannot replace the originating grant or extend the frozen expiry.
+Keep document review, immutable acceptance, and release as separate actions;
+requesting release cannot create missing document reviews or change policy.
+
+Return a safe revision summary, opaque request ID, status, and a Foundry-generated
+authenticated decision URL. The URL grants no authority and carries no bearer
+token or caller-selected redirect. Only the assigned, currently authorized human
+may approve or decline through the owning authenticated interface, with CSRF
+protection. The external credential has no human-response endpoint.
+Show the frozen document content or accepted commit, validation, preview, and
+artifact digest before enabling approval. An opaque acceptance ID is insufficient.
+
+At response and admission, recheck membership, the originating grant, respondent,
+permissions, policy, expiry, thread version, and frozen document or preview
+evidence. Serialize with the existing owning command path. Persist the human
+decision and stable owning operation before dispatch; an uncertain outcome
+reconciles that same operation. Return the canonical receipt through authorized
+polling. Revocation blocks unadmitted work without erasing committed receipts.
+Provide authenticated recovery of the original human response and owning operation
+after an interrupted dispatch. Recover already committed acceptance or promotion
+before considering a fresh action; report blocked automatic promotion separately
+from an acceptance that already committed.
+Reuse the existing review quorum, acceptance signing, and Releases promotion
+checks rather than introducing a second approval implementation.
+
+Qualify a host's authenticated embedded human controls before claiming decisions
+complete inside it. A client that opens Foundry's authenticated decision surface
+can request and observe the decision, but that browser fallback remains partial
+host qualification against the requested primary-interface workflow. Ordinary
+MCP approval prompts do not establish vendor-signed human-action evidence.
+
+Before shipping, test creation replay/conflicts, unauthorized polling, forged
+scope or human authority, wrong respondent, CSRF, revoked and expired grants,
+stale source/policy/preview evidence, concurrent responses, lost receipts, and
+duplicate acceptance/promotion. Prove the actual human controls and MCP receipt
+readback against the same published owning implementation. The installed-client
+artifact-to-release milestone remains open until these boundaries pass.
+
 Preserve the [identity and transport boundaries](identity-and-transport.md):
 authenticated external access enters through Adam, while Horde, the bridge,
 Releases, Signals, AX, ClickStack, and WALGIT remain private. Hosted clients need
