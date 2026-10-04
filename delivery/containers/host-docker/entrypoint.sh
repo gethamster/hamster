@@ -1,8 +1,17 @@
 #!/bin/sh
 set -eu
 if [ "$(id -u)" = 0 ]; then
-    mkdir -p /data /home/horde/.cargo /cache/target /data/admission
+    mkdir -p /data /home/horde/.cargo /cache/target /data/admission /run/system/telemetry
     chown 10001:10001 /data /home/horde/.cargo /cache/target /data/admission
+    chmod 700 /run/system/telemetry
+    chown 10001:10001 /run/system/telemetry
+    # Populate the same scoped files formerly written by the init-data job.
+    cp /private/signals-deliver-token /run/system/telemetry/token.next
+    cp /private/operational-exporter.json /run/system/telemetry/exporter.next
+    chmod 600 /run/system/telemetry/token.next /run/system/telemetry/exporter.next
+    chown 10001:10001 /run/system/telemetry/token.next /run/system/telemetry/exporter.next
+    mv /run/system/telemetry/token.next /run/system/telemetry/token
+    mv /run/system/telemetry/exporter.next /run/system/telemetry/exporter.json
     socket_group=$(stat -c %g /var/run/docker.sock)
     exec setpriv --reuid=10001 --regid=10001 --groups="$socket_group" "$0"
 fi

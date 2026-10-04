@@ -142,7 +142,18 @@
         {
           "type": "volume",
           "source": "deliver-telemetry",
-          "target": "/run/system/telemetry",
+          "target": "/run/system/telemetry"
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/signals-deliver-token",
+          "target": "/private/signals-deliver-token",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/operational-exporter.json",
+          "target": "/private/operational-exporter.json",
           "read_only": true
         }
       ],

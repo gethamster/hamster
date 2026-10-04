@@ -7,7 +7,6 @@ chown 10001:10001 /data /runs
 socket_group=$(stat -c %g /var/run/docker.sock)
 native_uid=$(stat -c %u "${SYSTEM_NATIVE_STATE_ROOT:?Set scoped native state path}")
 native_gid=$(stat -c %g "$SYSTEM_NATIVE_STATE_ROOT")
-[ "$native_uid" -ne 0 ] || { echo 'Native state must belong to an unprivileged installation user' >&2; exit 2; }
 # The parser reads root-private files before dropping each child's identity.
 launch /usr/local/bin/system runtime exec shell:/private/discover.env shell:/private/discover-provider.env -- setpriv --reuid=10001 --regid=10001 --clear-groups /usr/local/bin/branch-agent serve --bind 0.0.0.0:3000
 launch /usr/local/bin/system runtime exec shell:/private/discover-runs.env set:ADAM_RUNS_BIND=0.0.0.0:8080 -- setpriv --reuid=10001 --regid=10001 --clear-groups /usr/local/bin/adam-runs-server

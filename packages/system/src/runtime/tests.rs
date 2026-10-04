@@ -392,3 +392,184 @@ fn runtime_dispatch_and_options_fail_before_external_effects_for_invalid_request
         assert!(scoped_environment(&[source.into()], &ambient).is_err());
     }
 }
+
+#[test]
+fn linux_packaging_rejects_non_scoped_profile_and_existing_outputs() {
+    let root = tempfile::tempdir().unwrap();
+    let args = |profile: &str| {
+        vec![
+            "--repository".into(),
+            root.path().display().to_string(),
+            "--sdk-repository".into(),
+            root.path().display().to_string(),
+            "--execution-profile".into(),
+            profile.into(),
+            "--output".into(),
+            root.path().display().to_string(),
+        ]
+    };
+    assert!(super::native::package(&args("production")).is_err());
+    assert!(super::native::package(&args("foundry")).is_err());
+}
+
+#[test]
+fn linux_packaging_binds_real_bundle_commands_and_verifies_exported_identity() {
+    use super::build::Backend;
+    use std::{ffi::OsString, fs};
+    struct Fixture {
+        commit: String,
+        sdk: String,
+        stage: &'static str,
+    }
+    impl Backend for Fixture {
+        fn call(&self, program: &str, args: &[OsString], stream: bool) -> anyhow::Result<String> {
+            let args: Vec<_> = args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            if program == "git" {
+                assert!(!stream);
+                return match args[2].as_str() {
+                    "status" => Ok(if self.stage == "dirty" {
+                        " M authored.rs"
+                    } else {
+                        ""
+                    }
+                    .into()),
+                    "rev-parse" => Ok(if args[3] == "HEAD" {
+                        self.commit.clone()
+                    } else {
+                        self.sdk.clone()
+                    }),
+                    "bundle" => {
+                        assert_eq!(args[3], "create");
+                        fs::write(&args[4], "synthetic test bundle")?;
+                        Ok(String::new())
+                    }
+                    _ => panic!("unexpected Git command"),
+                };
+            }
+            if program == "docker" {
+                assert!(stream);
+                anyhow::ensure!(self.stage != "build", "synthetic build failure");
+                let platform = if self.stage == "amd64" {
+                    "linux/amd64"
+                } else {
+                    "linux/arm64"
+                };
+                assert!(args.windows(2).any(|p| p == ["--platform", platform]));
+                assert!(args.contains(&format!("SYSTEM_SOURCE_COMMIT={}", self.commit)));
+                let out = args
+                    .iter()
+                    .find_map(|a| a.strip_prefix("type=local,dest="))
+                    .unwrap();
+                let package = std::path::Path::new(out).join("system-agent-qualified");
+                fs::create_dir_all(&package)?;
+                let architecture = if self.stage == "amd64" {
+                    "x86_64"
+                } else {
+                    "aarch64"
+                };
+                let sandbox = match self.stage {
+                    "process" => "process",
+                    "ax" => "ax",
+                    _ => "docker",
+                };
+                assert!(args.contains(&format!("SANDBOX_BACKEND={sandbox}")));
+                let manifest = json!({"source":{"gitCommit":self.commit,"dirty":false},"platform":{"os":"Linux","architecture":architecture},"build":{"execution":{"profile":if self.stage == "profile" {"local"} else {"foundry"},"sandboxBackend":if self.stage == "backend" {"process"} else {sandbox}}},"artifacts":{"nativeDeploymentId":format!("build:{}", "c".repeat(32))}});
+                fs::write(
+                    package.join("manifest.json"),
+                    serde_json::to_vec(&manifest)?,
+                )?;
+                return Ok(String::new());
+            }
+            assert_eq!(program, "python3");
+            assert_eq!(args[1], "verify");
+            assert_eq!(args[4], "--manifest-sha256");
+            assert_eq!(args[5].len(), 64);
+            anyhow::ensure!(
+                self.stage != "verify",
+                "synthetic package verification failure"
+            );
+            Ok(String::new())
+        }
+    }
+    for stage in [
+        "ready", "amd64", "process", "ax", "backend", "dirty", "build", "profile", "verify",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("source");
+        fs::create_dir_all(root.join("discovery/containers/native-package")).unwrap();
+        fs::write(
+            root.join("discovery/containers/native-package/Dockerfile"),
+            "declared recipe",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("apps/agent")).unwrap();
+        let sdk = "b".repeat(40);
+        fs::write(root.join("apps/agent/Cargo.lock"), format!("[[package]]\nname='adam'\nsource='git+https://github.com/gethamster/adam.git?rev={sdk}#{sdk}'\n")).unwrap();
+        let args = vec![
+            "--repository".into(),
+            root.display().to_string(),
+            "--sdk-repository".into(),
+            root.display().to_string(),
+            "--execution-profile".into(),
+            "foundry".into(),
+            "--output".into(),
+            dir.path().join("output").display().to_string(),
+        ];
+        let args = if stage == "amd64" {
+            [args, vec!["--platform".into(), "linux/amd64".into()]].concat()
+        } else {
+            args
+        };
+        let args = if matches!(stage, "process" | "ax") {
+            [args, vec!["--sandbox-backend".into(), stage.into()]].concat()
+        } else {
+            args
+        };
+        let result = super::native::build_with(
+            &args,
+            &Fixture {
+                commit: "a".repeat(40),
+                sdk,
+                stage,
+            },
+        );
+        assert_eq!(
+            result.is_ok(),
+            matches!(stage, "ready" | "amd64" | "process" | "ax"),
+            "{stage}"
+        );
+        if let Ok(receipt) = result {
+            assert_eq!(
+                receipt["nativeDeploymentId"],
+                format!("build:{}", "c".repeat(32))
+            );
+        }
+    }
+}
+
+#[test]
+fn linux_packaging_rejects_checkout_outputs_and_unsafe_export_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("source");
+    std::fs::create_dir(&root).unwrap();
+    for output in [
+        root.join("candidate"),
+        dir.path().join("candidate,unexpected=true"),
+    ] {
+        let args = vec![
+            "--repository".into(),
+            root.display().to_string(),
+            "--sdk-repository".into(),
+            root.display().to_string(),
+            "--execution-profile".into(),
+            "foundry".into(),
+            "--output".into(),
+            output.display().to_string(),
+        ];
+        assert!(super::native::package(&args).is_err());
+        assert!(!output.exists());
+    }
+}

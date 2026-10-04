@@ -2,6 +2,7 @@
 mod build;
 mod environment;
 mod images;
+mod native;
 use anyhow::{Result, bail};
 use serde_json::Value;
 
@@ -13,6 +14,10 @@ pub fn run(arguments: &[String]) -> Result<()> {
         "exec" => environment::exec(tail),
         "build-images" => {
             println!("{}", build_candidate(tail)?);
+            Ok(())
+        }
+        "build-native" => {
+            println!("{}", native::package(tail)?);
             Ok(())
         }
         "verify-native" => {

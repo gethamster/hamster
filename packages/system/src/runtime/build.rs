@@ -13,7 +13,7 @@ use std::{
 pub(super) trait Backend {
     fn call(&self, program: &str, arguments: &[OsString], stream: bool) -> Result<String>;
 }
-struct Local;
+pub(super) struct Local;
 impl Backend for Local {
     fn call(&self, program: &str, arguments: &[OsString], stream: bool) -> Result<String> {
         let mut command = Command::new(program);
