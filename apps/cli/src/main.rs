@@ -25,9 +25,18 @@ fn run() -> Result<()> {
         println!("system {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    // Arguments after the runtime exec separator belong to the child process.
+    if args.first().map(String::as_str) == Some("runtime")
+        && args.get(1).map(String::as_str) == Some("exec")
+    {
+        return system_setup::runtime::run(&args[1..]);
+    }
     if args.is_empty() || args.iter().any(|s| s == "--help" || s == "-h") {
         print!("{}", include_str!("help.txt"));
         return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("runtime") {
+        return system_setup::runtime::run(&args[1..]);
     }
     if args
         .first()

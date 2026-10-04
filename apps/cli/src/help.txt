@@ -26,6 +26,16 @@ Artifacts:
   system build cloud <request.json>
   system promote <request.json>
 
+Docker composition candidates:
+  system runtime build-images --repository <checkout> --inputs <images.json>
+         --native-package <directory> --output <new-file.json>
+  system runtime exec <raw:path|shell:path|set:KEY=VALUE> ... -- <command> [arguments]
+  system runtime verify-native --package <directory> --manifest-sha256 <sha256>
+         --source-commit <commit>
+
+Runtime commands build verified candidates or exec one process with an isolated
+environment. They do not publish artifacts or supervise services.
+
 Acceptance:
   system acceptance <local|foundry> <operation> --state-dir <path> --key <id> [options]
   system acceptance local <attach|preview|feedback|release|status|verify-suite> --scenario browser-local-v2 --state-dir <path> --key <id> --project <slug> [options]

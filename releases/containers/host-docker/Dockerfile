@@ -5,7 +5,7 @@ FROM ${RELEASES_IMAGE} AS releases
 FROM ${REGISTRY_IMAGE} AS registry
 FROM ${RELEASES_IMAGE} AS runtime
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libgcc-s1 curl python3 util-linux \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libgcc-s1 curl util-linux \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=registry /bin/registry /usr/local/bin/registry
 COPY distribution/runtime/children.sh /usr/local/lib/system/children.sh

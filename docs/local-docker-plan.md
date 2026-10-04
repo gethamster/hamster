@@ -34,7 +34,8 @@ runtime to retain Node and its native dependencies. Its entrypoint calls the
 actual API, frontend, and alert commands directly; it does not start upstream
 ClickHouse or MongoDB inside that container.
 
-`python3 distribution/runtime/build-images.py --help` describes the build entrypoint.
+`system runtime build-images --repository <checkout> --inputs <images.json>
+--native-package <directory> --output <new-file.json>` is the Rust build entrypoint.
 Supply qualified Linux ARM64 upstream image IDs and a verified Linux ARM64
 native-agent package from a clean Linux System checkout. The package must retain
 its authored snapshots, manifest, source identity, compiler graph, binary hash,
@@ -48,14 +49,18 @@ creates a build transport tag containing that full ID, and checks the tag again
 before passing it to Docker. Those tags are not distribution pins. Candidate
 output records actual aggregate image IDs, source commits, recipes, input IDs,
 and the qualified native deployment identity. Normal publication binds those
-identities into the reviewed private distribution; this script does not publish,
+identities into the reviewed private distribution; this command does not publish,
 change versions, or update installations.
 
 ## Runtime boundaries
 
 Small shell entrypoints start the essential processes, forward TERM/INT, reap
 children, and exit when any essential process exits. There is no added supervisor
-package or Rust process manager. Discovery reads each child's private environment
+package or Rust process manager. The Rust CLI owns artifact verification,
+configuration, image builds, and installation lifecycle. Existing native package
+verification and compiled-snapshot packaging utilities retain their authored
+implementation; they are not the installation control plane. Discovery uses
+`system runtime exec` to read each child's private environment
 separately with a non-evaluating parser, because Adam and the native agent both own
 `ADAM_DB` and application-root settings. Legacy quoted environment files are parsed
 as literals; new Studio/native/PostgreSQL environment files use raw values so

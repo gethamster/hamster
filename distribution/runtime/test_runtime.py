@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-"""Regression checks for grouped process lifetime and child environment isolation."""
-import importlib.util
-import json
+"""Test-only harness for thin shell entrypoints; production runtime is Rust."""
 import os
 from pathlib import Path
 import signal
@@ -11,9 +9,6 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-loader = importlib.util.spec_from_file_location("child_environment", ROOT / "distribution/runtime/environment.py")
-environment = importlib.util.module_from_spec(loader)
-loader.loader.exec_module(environment)
 
 
 class RuntimeTests(unittest.TestCase):
@@ -58,38 +53,6 @@ class RuntimeTests(unittest.TestCase):
                 if process.poll() is None:
                     process.kill()
                     process.wait()
-
-    def test_environment_preserves_json_dollars_and_different_database_owners(self):
-        with tempfile.TemporaryDirectory() as directory:
-            a, b = Path(directory) / "adam.env", Path(directory) / "native.env"
-            a.write_text("ADAM_DB='/data/adam.db'\nGRANTS='" + json.dumps({"token": "$opaque'quote"}).replace("'", "'\\''") + "'\nMODE='loopback-compose'\n")
-            b.write_text('ADAM_DB=/data/native.db\nGRANTS={"token":"$opaque\\\"quote"}\n')
-            self.assertEqual(environment.read_environment(a)["MODE"], "loopback-compose")
-            self.assertEqual(json.loads(environment.read_environment(a)["GRANTS"])["token"], "$opaque'quote")
-            self.assertEqual(environment.read_environment(b, raw=True)["ADAM_DB"], "/data/native.db")
-            script = ROOT / "distribution/runtime/environment.py"
-            result = subprocess.check_output(["python3", str(script), f"shell:{a}", "--", "python3", "-c", "import os,json;print(json.dumps(dict(os.environ)))"], env={"PATH": os.environ["PATH"], "ADAM_DB": "foreign", "SYSTEM_SECRET": "do-not-forward"}, text=True)
-            child = json.loads(result)
-            self.assertEqual(child["ADAM_DB"], "/data/adam.db")
-            self.assertNotIn("SYSTEM_SECRET", child)
-
-    def test_raw_environment_preserves_exact_value_bytes(self):
-        with tempfile.TemporaryDirectory() as directory:
-            file = Path(directory) / "raw.env"
-            file.write_text('KEY=  "quoted $opaque"  \nEMPTY=\n  # ignored comment\n')
-            values = environment.read_environment(file, raw=True)
-            self.assertEqual(values["KEY"], '  "quoted $opaque"  ')
-            self.assertEqual(values["EMPTY"], "")
-
-    def test_environment_rejects_shell_execution_and_invalid_records(self):
-        with tempfile.TemporaryDirectory() as directory:
-            file = Path(directory) / "config.env"
-            file.write_text('KEY=$(touch /never-execute)\n')
-            self.assertEqual(environment.read_environment(file)["KEY"], "$(touch /never-execute)")
-            file.write_text('INVALID-KEY=x\n')
-            with self.assertRaises(ValueError):
-                environment.read_environment(file)
-
 
 if __name__ == "__main__":
     unittest.main()

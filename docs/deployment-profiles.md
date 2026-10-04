@@ -24,6 +24,19 @@ retain their recorded composition. The native and cloud profiles must also
 complete their own gates before they become supported installation choices;
 the installer must not silently fall back to another runtime.
 
+The existing Rust `system` CLI owns all three profiles: artifact acquisition and
+verification, configuration, state paths, and install/start/status/stop behavior.
+Bash is limited to thin container entrypoints that start their owning module's
+processes and forward signals. New installation machinery belongs in the Rust
+package, not a parallel Python runner. This does not change the implementation
+languages of the upstream services or existing packaging and test utilities.
+
+The planned supported interface is `system install --profile docker|native|cloud`
+with profile-specific private configuration. Lifecycle commands read the recorded
+profile from installation state. These selectors are a target, not currently
+available installation options. Each candidate documents its executable commands
+and remaining qualification gates separately.
+
 The native plan follows the useful parts of
 [Supabase's native runtime](https://supabase.com/docs/guides/local-development/docker-and-native-runtimes):
 verified platform-specific service archives, a reusable download cache, and an

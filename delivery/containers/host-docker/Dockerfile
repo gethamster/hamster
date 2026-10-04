@@ -20,7 +20,7 @@ COPY examples ./examples
 RUN cargo build --locked --release --bin system-worker --bin system-admission
 FROM ${DELIVERY_IMAGE} AS runtime
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libgcc-s1 curl python3 util-linux \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libgcc-s1 curl util-linux \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=helper_build /build/target/release/system-worker /usr/local/bin/system-worker
 COPY --from=helper_build /build/target/release/system-admission /usr/local/bin/system-admission
