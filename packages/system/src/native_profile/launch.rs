@@ -5,12 +5,11 @@ use std::{collections::BTreeMap, path::Path, process::Command};
 fn expand(value: &str, artifact: &Path, state: &Path, service: &Service) -> Result<String> {
     let mut result = String::new();
     let mut remaining = value;
-    while let Some(start) = remaining.find('{') {
+    let tokens = regex::Regex::new(r"\{(?:artifact|state|port:[a-z0-9_-]+)\}")?;
+    while let Some(token) = tokens.find(remaining) {
+        let start = token.start();
+        let end = token.end() - 1;
         result.push_str(&remaining[..start]);
-        let end = remaining[start..]
-            .find('}')
-            .ok_or_else(|| anyhow::anyhow!("unterminated native launch substitution"))?
-            + start;
         let key = &remaining[start + 1..end];
         let replacement = match key {
             "artifact" => artifact.to_string_lossy().into_owned(),
@@ -27,7 +26,7 @@ fn expand(value: &str, artifact: &Path, state: &Path, service: &Service) -> Resu
     result.push_str(remaining);
     Ok(result)
 }
-pub(super) fn command(profile: &Profile, name: &str, state: &Path) -> Result<Command> {
+pub(crate) fn command(profile: &Profile, name: &str, state: &Path) -> Result<Command> {
     let service = profile
         .services
         .get(name)

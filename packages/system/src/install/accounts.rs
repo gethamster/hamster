@@ -5,9 +5,47 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use std::fs;
 
+pub(crate) trait Backend {
+    fn call(&self, method: &str, payload: &Value) -> Result<Value>;
+    fn private_file(&self, arguments: &[&str], content: &[u8]) -> Result<()>;
+    fn configuration(&self, project: &str) -> Result<Option<String>>;
+}
+struct DockerBackend<'a>(&'a PreparedInstall);
+impl Backend for DockerBackend<'_> {
+    fn call(&self, method: &str, payload: &Value) -> Result<Value> {
+        provision::call(self.0, method, payload)
+    }
+    fn private_file(&self, arguments: &[&str], content: &[u8]) -> Result<()> {
+        provision::private_file_operation(self.0, arguments, content)
+    }
+    fn configuration(&self, project: &str) -> Result<Option<String>> {
+        let path = format!("/data/horde/projects/{project}/config.toml");
+        let text = super::core::compose(
+            self.0,
+            &[
+                "exec",
+                "-T",
+                "deliver",
+                "sh",
+                "-c",
+                "if [ -f \"$1\" ]; then cat \"$1\"; fi",
+                "--",
+                &path,
+            ],
+        )?;
+        Ok((!text.is_empty()).then_some(text))
+    }
+}
 pub fn configure(p: &PreparedInstall, projects: &[(String, String)]) -> Result<()> {
+    configure_with(p, projects, &DockerBackend(p))
+}
+pub(crate) fn configure_with(
+    p: &PreparedInstall,
+    projects: &[(String, String)],
+    backend: &impl Backend,
+) -> Result<()> {
     let owner = &projects[0].1;
-    let accounts = provision::call(p, "account_list", &json!({"project":owner}))?;
+    let accounts = backend.call("account_list", &json!({"project":owner}))?;
     let existing = accounts["accounts"].as_array().and_then(|accounts| {
         accounts
             .iter()
@@ -23,8 +61,7 @@ pub fn configure(p: &PreparedInstall, projects: &[(String, String)]) -> Result<(
         } else {
             "api"
         };
-        provision::call(
-            p,
+        backend.call(
             "account_create",
             &json!({"project":owner,"name":"system-install-codex","provider":"codex","auth_mode":mode,"base_url":"https://api.openai.com/v1","concurrency":1}),
         )?
@@ -49,33 +86,19 @@ pub fn configure(p: &PreparedInstall, projects: &[(String, String)]) -> Result<(
                 })?;
                 json!({"kind":"api_key","secret":key,"metadata":{}})
             };
-        provision::private_file_operation(
-            p,
+        backend.private_file(
             &["--project", owner, "account", "credential-set", id],
             &serde_json::to_vec(&credential)?,
         )?;
     }
     for (_, project) in projects.iter().skip(1) {
-        provision::call(p, "account_grant", &json!({"account":id,"project":project}))?;
+        backend.call("account_grant", &json!({"account":id,"project":project}))?;
     }
     let model = p.manifest["applications"]["agent"][&p.options.scope]["execution"]["modelId"]
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("missing qualified execution model"))?;
     for (_, project) in projects {
-        let path = format!("/data/horde/projects/{project}/config.toml");
-        let existing = super::core::compose(
-            p,
-            &[
-                "exec",
-                "-T",
-                "deliver",
-                "sh",
-                "-c",
-                "if [ -f \"$1\" ]; then cat \"$1\"; fi",
-                "--",
-                &path,
-            ],
-        )?;
+        let existing = backend.configuration(project)?;
         let mode = if p.manifest["applications"]["agent"][&p.options.scope]["execution"]["modelProvider"]
             == "chatgpt"
         {
@@ -91,11 +114,8 @@ pub fn configure(p: &PreparedInstall, projects: &[(String, String)]) -> Result<(
                 "[executors.{role}]\nprovider = \"codex\"\naccount = {id:?}\n"
             ));
         }
-        if let Some(updated) =
-            configuration_update((!existing.is_empty()).then_some(existing.as_str()), &config)
-        {
-            provision::private_file_operation(
-                p,
+        if let Some(updated) = configuration_update(existing.as_deref(), &config) {
+            backend.private_file(
                 &["project", "configure", project, "--file"],
                 updated.as_bytes(),
             )?;

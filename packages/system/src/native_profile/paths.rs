@@ -5,7 +5,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-pub(super) fn relative(value: &str) -> Result<()> {
+pub(crate) fn relative(value: &str) -> Result<()> {
     let path = Path::new(value);
     ensure!(
         !value.is_empty()
@@ -37,19 +37,19 @@ fn no_symlinks(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn under(root: &Path, value: &str) -> Result<PathBuf> {
+pub(crate) fn under(root: &Path, value: &str) -> Result<PathBuf> {
     relative(value)?;
     let path = root.join(value);
     no_symlinks(&path)?;
     Ok(path)
 }
-pub(super) fn private_directory(path: &Path) -> Result<()> {
+pub(crate) fn private_directory(path: &Path) -> Result<()> {
     no_symlinks(path)?;
     fs::create_dir_all(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     Ok(())
 }
-pub(super) fn state(path: &Path, create: bool) -> Result<PathBuf> {
+pub(crate) fn state(path: &Path, create: bool) -> Result<PathBuf> {
     let path = std::path::absolute(path)?;
     ensure!(
         path.components()

@@ -137,6 +137,9 @@
               "pattern": "^[A-Z][A-Z0-9_]*$"
             },
             "uniqueItems": true
+          },
+          "runtimeExecutable": {
+            "type": "string"
           }
         },
         "required": [

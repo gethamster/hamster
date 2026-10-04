@@ -1,7 +1,7 @@
 //! Verified native archive preparation and foreground execution; no supervisor or Docker.
 mod archive;
-mod launch;
-mod paths;
+pub(crate) mod launch;
+pub(crate) mod paths;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,8 +14,8 @@ use std::{
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Artifact {
-    archive: String,
-    sha256: String,
+    pub(crate) archive: String,
+    pub(crate) sha256: String,
     bytes: u64,
     platform: Platform,
     source_commit: String,
@@ -26,25 +26,27 @@ struct Platform {
     os: String,
     architecture: String,
 }
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Profile {
     schema_version: u32,
     name: String,
-    artifacts: BTreeMap<String, Artifact>,
-    services: BTreeMap<String, Service>,
+    pub(crate) artifacts: BTreeMap<String, Artifact>,
+    pub(crate) services: BTreeMap<String, Service>,
 }
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Service {
-    artifact: String,
+pub(crate) struct Service {
+    pub(crate) artifact: String,
     role: String,
-    executable: String,
+    pub(crate) executable: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) runtime_executable: Option<String>,
     interpreter: Option<String>,
-    arguments: Vec<String>,
-    ports: BTreeMap<String, u16>,
+    pub(crate) arguments: Vec<String>,
+    pub(crate) ports: BTreeMap<String, u16>,
     state_directories: Vec<String>,
-    environment: BTreeMap<String, String>,
+    pub(crate) environment: BTreeMap<String, String>,
     inherit_environment: Vec<String>,
 }
 fn identifier(value: &str) -> bool {
@@ -84,7 +86,7 @@ fn environment_name(value: &str) -> bool {
         && value != "ADAM_SANDBOX_NETWORK_BEST_EFFORT"
 }
 impl Profile {
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         ensure!(
             self.schema_version == 1 && identifier(&self.name),
             "unsupported native profile"
@@ -120,6 +122,9 @@ impl Profile {
                 "unsupported native service role"
             );
             paths::relative(&service.executable)?;
+            if let Some(path) = &service.runtime_executable {
+                paths::relative(path)?;
+            }
             ensure!(
                 service
                     .interpreter
@@ -165,7 +170,7 @@ impl Profile {
         Ok(())
     }
 }
-fn read_profile(path: &Path) -> Result<Profile> {
+pub(crate) fn read_profile(path: &Path) -> Result<Profile> {
     ensure!(
         fs::metadata(path)?.len() <= 1024 * 1024,
         "native profile exceeds size limit"
