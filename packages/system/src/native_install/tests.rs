@@ -50,6 +50,20 @@ fn installs_reconciles_and_stops_verified_native_services() -> Result<()> {
         fs::read_to_string(options.state.join("config/test"))?,
         "retained"
     );
+    // A later catalog may retain its asset filename while changing verified archive bytes.
+    let mut revised = archive.clone();
+    revised[4] ^= 1; // Valid gzip timestamp change; extracted service bytes stay identical.
+    fs::write(source.path().join("service.tar.gz"), &revised)?;
+    let path = source.path().join("native.json");
+    let mut next: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    next["profile"]["artifacts"]["service"]["sha256"] =
+        json!(format!("{:x}", Sha256::digest(&revised)));
+    fs::write(path, serde_json::to_vec(&next)?)?;
+    assert_eq!(run("install", &options)?["ready"], true);
+    assert_eq!(
+        fs::read_to_string(options.state.join("config/test"))?,
+        "retained"
+    );
     assert_eq!(run("stop", &options)?["stopped"], true);
     assert_eq!(run("status", &options)?["ready"], false);
     Ok(())

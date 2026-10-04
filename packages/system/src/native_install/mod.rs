@@ -259,7 +259,10 @@ fn install(options: &InstallOptions, state: &Path) -> Result<Catalog> {
     let mut catalog: Catalog =
         serde_json::from_slice(&fs::read(&source)?).context("invalid native catalog")?;
     validate(&catalog)?;
-    let cache = paths::under(state, "catalog")?;
+    use sha2::{Digest, Sha256};
+    // Separate catalog identities may legitimately reuse asset filenames.
+    let identity = format!("{:x}", Sha256::digest(fs::read(&source)?));
+    let cache = paths::under(state, &format!("catalog/{identity}"))?;
     paths::private_directory(&cache)?;
     let parent = source
         .parent()

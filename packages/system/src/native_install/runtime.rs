@@ -12,16 +12,68 @@ struct Process {
     signature: String,
     launch_digest: String,
 }
-fn signature(pid: u32) -> Option<String> {
+fn executable(pid: u32) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        fs::read_link(format!("/proc/{pid}/exe")).ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut buffer = [0u8; 4096];
+        let bytes = unsafe {
+            libc::proc_pidpath(
+                pid.try_into().ok()?,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as u32,
+            )
+        };
+        if bytes <= 0 {
+            return None;
+        }
+        let end = buffer.iter().position(|byte| *byte == 0)?;
+        use std::os::unix::ffi::OsStrExt;
+        Some(PathBuf::from(std::ffi::OsStr::from_bytes(&buffer[..end])))
+    }
+}
+fn started(pid: u32) -> Option<String> {
     let output = Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "lstart=", "-o", "command="])
+        .args(["-p", &pid.to_string(), "-o", "lstart="])
         .output()
         .ok()?;
     let line = String::from_utf8(output.stdout).ok()?;
-    (output.status.success() && line.trim().len() > 24).then(|| line.trim().into())
+    (output.status.success() && !line.trim().is_empty()).then(|| line.trim().into())
+}
+fn signature(pid: u32) -> Option<String> {
+    Some(format!("{}|{}", started(pid)?, executable(pid)?.display()))
+}
+fn launched_as(pid: u32, expected: &Path) -> bool {
+    if executable(pid).as_deref() == Some(expected) {
+        return true;
+    }
+    let Ok(output) = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "command="])
+        .output()
+    else {
+        return false;
+    };
+    output.status.success()
+        && String::from_utf8_lossy(&output.stdout).contains(expected.to_string_lossy().as_ref())
 }
 fn alive(p: &Process) -> bool {
-    signature(p.pid).is_some_and(|actual| actual == p.signature)
+    if signature(p.pid).is_some_and(|actual| actual == p.signature) {
+        return true;
+    }
+    // Early unpublished receipts recorded command titles. Accept only the same birth and
+    // exact kernel executable recorded as their first command word; titles may change.
+    let Some(start) = started(p.pid) else {
+        return false;
+    };
+    let Some(exe) = executable(p.pid) else {
+        return false;
+    };
+    p.signature
+        .strip_prefix(&start)
+        .is_some_and(|command| command.split_whitespace().next() == exe.to_str())
 }
 fn read(state: &Path) -> Result<BTreeMap<String, Process>> {
     let path = paths::under(state, "processes.json")?;
@@ -161,7 +213,7 @@ pub(super) fn start(catalog: &Catalog, state: &Path) -> Result<Value> {
                     "native {name} exited during startup; inspect private log"
                 );
                 if let Some(value) = signature(pid)
-                    && value.contains(expected.to_string_lossy().as_ref())
+                    && launched_as(pid, &expected)
                 {
                     break value;
                 }
@@ -241,4 +293,38 @@ fn stop_process(process: &Process) -> Result<()> {
         thread::sleep(Duration::from_millis(100));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    #[test]
+    fn native_ownership_binds_birth_and_kernel_executable() -> Result<()> {
+        let pid = std::process::id();
+        let identity = signature(pid).context("own kernel identity unavailable")?;
+        let process = Process {
+            pid,
+            signature: identity.clone(),
+            launch_digest: "test".into(),
+        };
+        assert!(alive(&process));
+        assert!(!alive(&Process {
+            signature: format!("wrong|{}", executable(pid).context("executable")?.display()),
+            ..process.clone()
+        }));
+        assert!(!alive(&Process {
+            signature: format!("{}|/unrelated/executable", started(pid).context("birth")?),
+            ..process.clone()
+        }));
+        let old = Process {
+            signature: format!(
+                "{}     {} original-title",
+                started(pid).context("birth")?,
+                executable(pid).context("exe")?.display()
+            ),
+            ..process
+        };
+        assert!(alive(&old));
+        Ok(())
+    }
 }
