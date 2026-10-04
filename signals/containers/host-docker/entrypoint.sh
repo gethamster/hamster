@@ -9,7 +9,7 @@ fi
 launch /signals
 if [ "${SYSTEM_CLICKSTACK_ENABLED:-0}" = 1 ]; then
     export NODE_ENV=production IS_LOCAL_APP_MODE=REQUIRED_AUTH
-    export HYPERDX_API_PORT=8000 HYPERDX_APP_PORT=8081
+    export HYPERDX_API_PORT=8000 HYPERDX_APP_PORT=8081 OPAMP_PORT=4320 HYPERDX_IMAGE=hyperdx
     export FRONTEND_URL="${HYPERDX_APP_URL:?Set authenticated ClickStack frontend URL}"
     export SERVER_URL=http://127.0.0.1:8000
     cd /app
