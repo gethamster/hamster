@@ -1,0 +1,123 @@
+# Private cloud application profile
+
+This profile adds private Studio and an AX-backed native runtime to the
+existing assembled GKE chart. It does not clear [production readiness](../../docs/readiness.md).
+See [the delivery plan](../../docs/cloud-deployment-plan.md) for the native
+SDK/AX transport gate and complete rollout order.
+
+Start with `../stack.example.json` and `../images.lock.example.json`. Supply the
+actual cluster/project/context, required component Secrets and accepted image
+identities. Add this object to the stack:
+
+```json
+{
+  "applications": {
+    "studio": {
+      "enabled": true,
+      "existing_secret": "studio-environment",
+      "database_secret": "studio-database",
+      "public_origin": "https://studio.private.example",
+      "native_origin": "http://native-agent.hamster-system.svc.cluster.local:8080",
+      "installation": "cloud"
+    }
+  }
+}
+```
+
+Add `applications.studio.image` and `applications.studio.source_revision` to the
+image lock, using the actual accepted Studio image `REGISTRY/studio@sha256:DIGEST`
+and its complete 40-character System commit. Build from `apps/studio` using its
+Dockerfile; record the real managed Artifact Registry receipt. Placeholders are
+not deployable pins. Omit `applications` entirely to preserve the old profile.
+
+Studio runs on port 8080, serves its own web assets from `/app/web`, uses only a
+bounded `/tmp` emptyDir, and has no local metadata PVC. Its existing migrations
+run against the externally provisioned PostgreSQL database. The distinct
+`studio-database` Secret must contain `DATABASE_URL`, a PostgreSQL URL with
+`sslmode=require`, `verify-ca`, or `verify-full`. Use a private database endpoint
+and independently verify its server identity and restore policy. Consumers own
+their logical databases, migrations and credentials; this profile does not
+create or migrate shared databases.
+
+The environment Secret must contain:
+
+| Key | Owner/input |
+| --- | --- |
+| `FOUNDRY_GOOGLE_CLIENT_ID`, `FOUNDRY_GOOGLE_CLIENT_SECRET` | Real Google web client registered for the private HTTPS origin and `/auth/callback` |
+| `FOUNDRY_BOOTSTRAP_SUBJECT` | Explicit invited owner Google subject; actual first Google login creates the owner |
+| `FOUNDRY_ADAM_SERVICE_SECRET` | Matching native callback/service secret, at least 32 bytes |
+| `FOUNDRY_ADAM_URL` | Qualified private branch-agent endpoint for retained legacy conversations; never the Runs API |
+| `FOUNDRY_BACKEND_CREDENTIALS_JSON` | Existing organization/project/repository credentials and exact module tokens; each destination still authorizes them |
+| `FOUNDRY_ORGANIZATION_EXECUTION_JSON` | Existing organization UUID routes with `tenantId`, `projectId`, `runtimeUrl`, `applicationId: system-agent`, and actual native `revision` |
+
+Every organization route must use the declared private `native_origin` in the
+selected Kubernetes namespace. The application still validates identities and
+permissions. Keep existing UUIDs, real deployment revisions, session history
+and explicit compatibility grants when moving an existing installation.
+`FOUNDRY_BOOTSTRAP_ORGANIZATION_ID` remains an optional existing application
+setting for a new chosen organization; it is not synthetic user creation.
+`FOUNDRY_SMOKE_TOKEN` is rejected in the cloud profile. Do not commit Secret
+values or model credentials.
+
+The chart sets private module URLs for the Horde bridge, Releases and
+Signals; credentials and the legacy Adam session endpoint come from the environment Secret.
+The legacy endpoint must already support Studio's native session API and
+`x-foundry-assertion` authentication. Existing public OIDC Adam qualification
+alone does not prove that contract. Keep each retained conversation's original
+runtime binding; do not route it to Runs or a different application. Studio can access only
+the bridge HTTP port on the Horde pod, never its mTLS control port. No public
+Studio Ingress is installed. Operators supply a private HTTPS gateway in the
+same namespace and label only its pods `system.horde.sh/studio-client=true`.
+Native callback pods use `app.kubernetes.io/part-of=hamster-system` and
+`app.kubernetes.io/name=native-agent`. These selectors grant network reachability,
+not Studio authorization. The native Service must already enforce its own
+private ingress and scoped authentication. The existing full OIDC-protected
+Adam host remains the only public ingress.
+
+Use the existing explicit `system cluster render`, `preflight`, `install` and
+`status` commands with the private stack and image lock. Render performs no
+network calls; preflight checks existing Secret contracts without printing
+values. Status checks Studio rollout and private Service type along with the
+existing modules. No cloud resources are changed by this repository candidate.
+Helm readiness is not a sign-in, tenant isolation, native sandbox, Cloud Run or
+end-to-end qualification receipt.
+
+
+## Native application and cloud lifecycle
+
+Add `applications.agent` to the stack with `enabled: true`, `existing_secret`,
+`owner_secret`, `atespace`, and `storage_gib`. Enable `ax_management_tunnels` with
+exact `api_pod` and `router_pod`; access is limited to those pods. The private
+native origin must be `http://native-agent.NAMESPACE.svc.cluster.local:8080`.
+The full cloud installation profile requires both applications.
+
+Pin `images.applications.agent` with `image`, `source_revision`,
+`application_revision` (`source:` plus the actual authored SHA256),
+`native_deployment_id` (`build:` plus the actual SDK deployment hash), and
+`sandbox_backend: ax`. Pin `images.dependencies.native_actor` with `image`,
+`source_revision`, and `ax_revision` equal to the supported AX revision. Build
+`discovery/native-cloud/Dockerfile` from the verified Linux AX package via the
+`native-package` named context, and the actor image from
+`sandboxes/ax-native/Dockerfile` using that package as `ax-native-actor`. The
+package owns `bin/system-ax-sandbox` and its `sandboxActorSha256`; never copy an
+unlisted binary or substitute deployment identities.
+
+The native environment Secret contains `SYSTEM_AGENT_AX_TOKEN_SECRET`,
+`SYSTEM_AGENT_INTERNAL_SECRET` and `ADAM_OAUTH_SECRET` (each at least 32 bytes),
+matching `ADAM_FOUNDRY_SERVICE_SECRET`, and the same explicit
+`ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON` as Studio. Its route revisions must
+match the selected package, and optional assertion audiences must match Studio. The model owner Secret contains `access.json`, the
+explicit access-only ChatGPT owner file; refresh credentials remain with the
+owner. The init container copies it to a 0600 memory-backed file. Updating owner
+access requires a scoped pod restart; the agent never performs owner refresh.
+The chart sets private callback/tunnel origins, selected AX image, native state,
+and expected deployment identity. Native history remains on one RWO PVC.
+
+The unified Rust dispatcher accepts a private 0600 JSON configuration containing
+`schemaVersion: 1`, `profile: cloud`, `stack`, and `images`. Its receipt supports
+start/status/stop without rereading an unpublished checkout or deleting cloud
+infrastructure. It saves candidate metadata before effects for recovery, then
+records successful installation. Existing cluster rendering and production
+readiness checks are reused. Managed registry/GCS/AX/PostgreSQL and legitimate
+Secret identities are prerequisites; the installer does not bypass tenant
+qualification or create a public Studio ingress.

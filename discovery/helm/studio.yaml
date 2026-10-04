@@ -1,0 +1,161 @@
+{{- $applications := .Values.applications | default dict }}
+{{- $studio := $applications.studio | default dict }}
+{{- if $studio.enabled }}
+{{- if not (regexMatch "^[^@]+@sha256:[a-f0-9]{64}$" ($studio.image | default "")) }}
+{{- fail "Studio requires an immutable image digest" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: studio
+  labels:
+    {{- include "system.labels" . | nindent 4 }}
+    app.kubernetes.io/name: studio
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/part-of: hamster-system
+      app.kubernetes.io/name: studio
+  template:
+    metadata:
+      labels:
+        {{- include "system.labels" . | nindent 8 }}
+        app.kubernetes.io/name: studio
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        cloud.google.com/gke-nodepool: {{ .Values.global.systemNodePool | quote }}
+      {{- if .Values.global.imagePullSecret }}
+      imagePullSecrets:
+        - name: {{ .Values.global.imagePullSecret | quote }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: studio
+          image: {{ $studio.image | quote }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - secretRef:
+                name: {{ required "Studio environment Secret required" $studio.existingSecret | quote }}
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "Studio PostgreSQL Secret required" $studio.databaseSecret | quote }}
+                  key: DATABASE_URL
+            - name: FOUNDRY_BIND
+              value: "0.0.0.0:8080"
+            - name: FOUNDRY_WEB_DIR
+              value: "/app/web"
+            - name: FOUNDRY_PUBLIC_ORIGIN
+              value: {{ required "Studio private HTTPS origin required" $studio.publicOrigin | quote }}
+            - name: FOUNDRY_INSTALLATION
+              value: {{ $studio.installation | quote }}
+            - name: FOUNDRY_HORDE_URL
+              value: "http://horde-bridge.{{ .Values.global.namespace }}.svc.cluster.local:{{ .Values.bridge.port }}"
+            - name: FOUNDRY_RELEASES_URL
+              value: "http://releases.{{ .Values.global.namespace }}.svc.cluster.local:{{ .Values.components.releases.port }}"
+            - name: FOUNDRY_SIGNALS_URL
+              value: "http://signals.{{ .Values.global.namespace }}.svc.cluster.local:{{ .Values.components.signals.port }}"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          resources:
+            requests: {cpu: 250m, memory: 256Mi}
+            limits: {memory: 1Gi}
+          volumeMounts:
+            - name: temporary
+              mountPath: /tmp
+      volumes:
+        - name: temporary
+          emptyDir: {sizeLimit: 256Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: studio
+  labels:
+    {{- include "system.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/part-of: hamster-system
+    app.kubernetes.io/name: studio
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: studio
+  labels:
+    {{- include "system.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: hamster-system
+      app.kubernetes.io/name: studio
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              system.horde.sh/studio-client: "true"
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: hamster-system
+              app.kubernetes.io/name: native-agent
+      ports:
+        - protocol: TCP
+          port: 8080
+{{- range $target := list (dict "name" "horde" "port" $.Values.bridge.port) (dict "name" "releases" "port" ($.Values.components.releases | default dict).port) (dict "name" "adam" "port" (index $.Values.components "adam-runs" | default dict).port) }}
+{{- if $target.port }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: studio-to-{{ $target.name }}
+  labels:
+    {{- include "system.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: hamster-system
+      app.kubernetes.io/name: {{ $target.name }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: hamster-system
+              app.kubernetes.io/name: studio
+      ports:
+        - protocol: TCP
+          port: {{ $target.port }}
+        {{- if eq $target.name "adam" }}
+        - protocol: TCP
+          port: {{ $.Values.components.adam.port }}
+        {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

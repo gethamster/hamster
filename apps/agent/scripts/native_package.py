@@ -181,7 +181,8 @@ def build(args):
     dirty = bool(run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True).stdout)
     require(not dirty or args.allow_dirty, "Release packaging requires a clean checkout; candidates require --allow-dirty")
     env = clean_environment()
-    env.update({"SYSTEM_AGENT_PROFILE": args.execution_profile,
+    env.update({"SYSTEM_AGENT_SANDBOX_BACKEND": args.sandbox_backend,
+                "SYSTEM_AGENT_PROFILE": args.execution_profile,
                 "SYSTEM_AGENT_MODEL_PROVIDER": args.model_provider,
                 "SYSTEM_AGENT_MODEL_ID": args.model_id,
                 "SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS": str(args.context_window)})
@@ -203,12 +204,21 @@ def build(args):
             shutil.copyfile(root / name, destination)
         # No Adam CLI build helper: it would import development env files.
         cache = pathlib.Path(args.target_dir).resolve() if args.target_dir else root / "target"
-        run(["cargo", "build", "--locked", "--profile", args.profile, "--bin", APPLICATION,
+        binaries = ["--bin", APPLICATION]
+        if args.sandbox_backend == "ax":
+            binaries += ["--bin", "system-ax-sandbox"]
+        run(["cargo", "build", "--locked", "--profile", args.profile, *binaries,
              "--target-dir", str(cache)], cwd=app, env=env)
         binary = cache / ("debug" if args.profile == "dev" else "release") / APPLICATION
         (stage / "bin").mkdir()
         shutil.copyfile(binary, stage / "bin/system-agent")
         (stage / "bin/system-agent").chmod(0o555)
+        if args.sandbox_backend == "ax":
+            actor = binary.parent / "system-ax-sandbox"
+            require(binary_platform(actor) == (platform.system(), platform.machine()),
+                    "AX actor binary platform disagrees")
+            shutil.copyfile(actor, stage / "bin/system-ax-sandbox")
+            (stage / "bin/system-ax-sandbox").chmod(0o555)
         run([str(stage / "bin/system-agent"), "adam-compile", str(app)], cwd=app,
             env=env, stdout=subprocess.DEVNULL)
         metadata = compiler_identity(app)
@@ -237,12 +247,13 @@ def build(args):
                     "platform": {"rustTarget": rust_target, "os": platform.system(),
                                  "architecture": platform.machine()},
                     "build": {"profile": args.profile, "rustc": target.splitlines()[0],
-                              "execution": {"profile": args.execution_profile,
+                              "execution": {"sandboxBackend": args.sandbox_backend, "profile": args.execution_profile,
                                             "modelProvider": args.model_provider,
                                             "modelId": args.model_id, "contextWindowTokens": args.context_window}},
                     "artifacts": {"binarySha256": binary_hash, "compiledManifestSha256": manifest_hash,
                                   "sourceGraphSha256": metadata["discovery"]["sourceGraphHash"],
-                                  "nativeDeploymentId": compiler_deployment_identity(metadata, binary_hash)},
+                                  "nativeDeploymentId": compiler_deployment_identity(metadata, binary_hash),
+                                  **({"sandboxActorSha256": digest(stage / "bin/system-ax-sandbox")} if args.sandbox_backend == "ax" else {})},
                     "files": inventory(stage)}
         (stage / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
         for path in stage.rglob("*"):
@@ -277,10 +288,13 @@ def verify(root, expected_manifest=None):
             "platform": {"rustTarget", "os", "architecture"},
             "build": {"profile", "rustc", "execution"},
             "artifacts": {"binarySha256", "compiledManifestSha256", "sourceGraphSha256", "nativeDeploymentId"}}
+    if manifest["build"]["execution"].get("sandboxBackend") == "ax":
+        keys["artifacts"] = keys["artifacts"] | {"sandboxActorSha256"}
     require(all(isinstance(manifest[name], dict) and set(manifest[name]) == fields
                 for name, fields in keys.items()), "Unknown package identity fields")
     execution = manifest["build"]["execution"]
-    require(set(execution) == {"profile", "modelProvider", "modelId", "contextWindowTokens"}
+    require(set(execution) in ({"profile", "modelProvider", "modelId", "contextWindowTokens"}, {"sandboxBackend", "profile", "modelProvider", "modelId", "contextWindowTokens"})
+            and execution.get("sandboxBackend", "docker") in ("docker", "process", "ax")
             and execution["profile"] in ("foundry", "local")
             and execution["modelProvider"] in ("chatgpt", "openai")
             and valid_model_id(execution["modelId"])
@@ -296,6 +310,8 @@ def verify(root, expected_manifest=None):
     app = root / "app"
     sources = manifest["source"]
     allowed = {"bin/system-agent", "bin/native_package.py", "manifest.schema.json"}
+    if execution.get("sandboxBackend") == "ax":
+        allowed.add("bin/system-ax-sandbox")
     allowed.update("app/" + name for name in sources["packagedFiles"])
     for name in manifest["files"]:
         require(name in allowed or name.startswith(("app/.adam/compile/", "app/.adam/discovery/")),
@@ -314,6 +330,10 @@ def verify(root, expected_manifest=None):
     require(binary_platform(root / "bin/system-agent") == (manifest["platform"]["os"], manifest["platform"]["architecture"]),
             "Native binary platform disagrees")
     require(digest(root / "bin/system-agent") == artifacts["binarySha256"], "Native binary identity disagrees")
+    if execution.get("sandboxBackend") == "ax":
+        require(binary_platform(root / "bin/system-ax-sandbox") == (manifest["platform"]["os"], manifest["platform"]["architecture"])
+                and digest(root / "bin/system-ax-sandbox") == artifacts["sandboxActorSha256"],
+                "AX actor binary platform or identity disagrees")
     require(metadata["compile"]["manifest"]["sha256"] == artifacts["compiledManifestSha256"]
             and metadata["discovery"]["sourceGraphHash"] == artifacts["sourceGraphSha256"], "Frozen compiler identity disagrees")
     require(metadata["generator"]["version"] == manifest["adamSdk"]["version"], "Compiler SDK identity disagrees")
@@ -371,19 +391,34 @@ def runtime_snapshot(root, state, manifest):
     return app
 
 
+def execution_environment(execution):
+    """Freeze compiled backend identity; legacy packages retain Docker semantics."""
+    return {"SYSTEM_AGENT_SANDBOX_BACKEND": execution.get("sandboxBackend", "docker"),
+            "SYSTEM_AGENT_PROFILE": execution["profile"],
+            "SYSTEM_AGENT_MODEL_PROVIDER": execution["modelProvider"],
+            "SYSTEM_AGENT_MODEL_ID": execution["modelId"],
+            "SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS": str(execution["contextWindowTokens"])}
+
+
 def launch(args):
     root = pathlib.Path(args.package).absolute()
     manifest = verify(root, args.manifest_sha256)
     require(manifest["platform"]["os"] == platform.system()
             and manifest["platform"]["architecture"] == platform.machine(), "Package platform does not match this host")
     env = os.environ.copy()
+    require("SYSTEM_AGENT_EXPECTED_DEPLOYMENT_ID" not in env
+            or env["SYSTEM_AGENT_EXPECTED_DEPLOYMENT_ID"] == manifest["artifacts"]["nativeDeploymentId"],
+            "Selected native deployment identity disagrees with package")
     execution = manifest["build"]["execution"]
-    for key, value in {"SYSTEM_AGENT_PROFILE": execution["profile"],
-                       "SYSTEM_AGENT_MODEL_PROVIDER": execution["modelProvider"],
-                       "SYSTEM_AGENT_MODEL_ID": execution["modelId"],
-                       "SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS": str(execution["contextWindowTokens"])}.items():
+    for key, value in execution_environment(execution).items():
         require(key not in env or env[key] == value, "Runtime execution configuration disagrees: " + key)
         env[key] = value
+    if "sandboxBackend" in execution:
+        backend = execution["sandboxBackend"]
+        require("ADAM_SANDBOX" not in env or env["ADAM_SANDBOX"] == backend,
+                "Runtime SDK backend disagrees with compiled package")
+        if backend != "ax":
+            env["ADAM_SANDBOX"] = backend
     raw = env.get("ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON", "")
     require(0 < len(raw) <= 64 * 1024, "Owning organization revision configuration required")
     routes = json.loads(raw, object_pairs_hook=json_object)
@@ -423,6 +458,7 @@ def main():
     package.add_argument("--target-dir")
     package.add_argument("--profile", choices=("release", "dev"), default="release")
     package.add_argument("--allow-dirty", action="store_true")
+    package.add_argument("--sandbox-backend", choices=("docker", "process", "ax"), default="docker")
     package.add_argument("--execution-profile", choices=("foundry", "local"), default="foundry")
     package.add_argument("--model-provider", choices=("openai", "chatgpt"), default="chatgpt")
     package.add_argument("--model-id", default="gpt-6.1-sol")

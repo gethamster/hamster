@@ -8,6 +8,13 @@ Discovery connects Studio and the native System agent to conversational executio
 
 `compose/studio-candidate.json` owns this module's resources in the existing Studio workspace installation profile. Its shared networks and volumes live under `../distribution/compose/studio-candidate-shared.json`; the distribution assembler preserves the same scoped runtime identities.
 
+`helm/studio.yaml` owns the optional private Studio application and its narrow
+module access policies. The [cloud profile](../distribution/cloud/README.md)
+binds an external PostgreSQL Secret and explicitly qualified private native and
+legacy conversation endpoints; no public Studio ingress is added. The
+[native AX transport gate](../docs/cloud-deployment-plan.md#native-execution-gate)
+remains required before a complete cloud native installation.
+
 ## APIs and state
 
 Studio owns authentication, organizations, workspace records, documents, decisions, and their database migrations. The native agent owns its authored agent deployment and sessions. Adam owns conversational execution and its runtime state. Connections use the existing versioned HTTP and agent APIs; System does not read or modify another component's database as an integration mechanism.

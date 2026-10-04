@@ -149,13 +149,33 @@ pub fn cluster(stack: &Value) -> Result<()> {
     }
     Ok(())
 }
-pub fn secret_checks(stack: &Value) -> Result<()> {
+pub fn secret_checks(stack: &Value, images: &Value) -> Result<()> {
     let (_, ns) = target(stack)?;
     let pull = stack["cluster"]["image_pull_secret"].as_str().unwrap_or("");
     if !pull.is_empty()
         && get(stack, ns, "secret", pull)?["type"] != "kubernetes.io/dockerconfigjson"
     {
         bail!("invalid image pull Secret type");
+    }
+    if super::cloud::enabled(stack) {
+        let cfg = &stack["applications"]["studio"];
+        let env = secrets::environment(&get(stack, ns, "secret", text(cfg, "existing_secret")?)?)?;
+        let database =
+            secrets::environment(&get(stack, ns, "secret", text(cfg, "database_secret")?)?)?;
+        super::cloud::secrets(stack, &env, &database)?;
+    }
+    if super::cloud_agent::enabled(stack) {
+        let cfg = &stack["applications"]["agent"];
+        let native =
+            secrets::environment(&get(stack, ns, "secret", text(cfg, "existing_secret")?)?)?;
+        let owner = secrets::environment(&get(stack, ns, "secret", text(cfg, "owner_secret")?)?)?;
+        let studio = secrets::environment(&get(
+            stack,
+            ns,
+            "secret",
+            text(&stack["applications"]["studio"], "existing_secret")?,
+        )?)?;
+        super::cloud_agent::secrets(stack, images, &native, &studio, &owner)?;
     }
     let mut envs = json!({});
     for component in validate::COMPONENTS {
@@ -376,6 +396,31 @@ pub fn status(stack: &Value, images: &Value) -> Result<()> {
             None,
         )?;
     }
+    if super::cloud::enabled(stack) {
+        kube(
+            stack,
+            &["rollout", "status", "deployment/studio", "--timeout=120s"],
+            None,
+        )?;
+        if get(stack, ns, "service", "studio")?["spec"]["type"] != "ClusterIP" {
+            bail!("Studio service must stay private");
+        }
+    }
+    if super::cloud_agent::enabled(stack) {
+        kube(
+            stack,
+            &[
+                "rollout",
+                "status",
+                "statefulset/native-agent",
+                "--timeout=120s",
+            ],
+            None,
+        )?;
+        if get(stack, ns, "service", "native-agent")?["spec"]["type"] != "ClusterIP" {
+            bail!("native service must stay private");
+        }
+    }
     for name in validate::COMPONENTS.into_iter().chain(["horde-bridge"]) {
         if get(stack, ns, "service", name)?["spec"]["type"] != "ClusterIP" {
             bail!("component service must stay private");
@@ -431,7 +476,7 @@ pub fn run(action: &str, stack: &Value, images: &Value) -> Result<Value> {
         status(stack, images)?;
         return Ok(json!({"ready":true,"end_to_end_verified":false}));
     }
-    secret_checks(stack)?;
+    secret_checks(stack, images)?;
     ax(stack, images)?;
     dependencies(stack, images, true)?;
     if action == "preflight" {

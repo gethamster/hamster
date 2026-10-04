@@ -64,6 +64,7 @@
           "type": "object", "additionalProperties": false,
           "required": ["profile", "modelProvider", "modelId", "contextWindowTokens"],
           "properties": {
+            "sandboxBackend": {"enum": ["docker", "process", "ax"]},
             "profile": {"enum": ["foundry", "local"]},
             "modelProvider": {"enum": ["chatgpt", "openai"]},
             "modelId": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}$"},
@@ -77,6 +78,7 @@
       "required": ["binarySha256", "compiledManifestSha256", "sourceGraphSha256", "nativeDeploymentId"],
       "properties": {
         "binarySha256": {"$ref": "#/$defs/sha256"},
+        "sandboxActorSha256": {"$ref": "#/$defs/sha256"},
         "compiledManifestSha256": {"$ref": "#/$defs/sha256"},
         "sourceGraphSha256": {"$ref": "#/$defs/sha256"},
         "nativeDeploymentId": {"type": "string", "pattern": "^build:[0-9a-f]{32}$"}

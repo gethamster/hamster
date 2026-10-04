@@ -1,4 +1,6 @@
 //! Explicit-target Kubernetes bootstrap and inspection. Never uses default GCP targets.
+pub mod cloud;
+pub mod cloud_agent;
 pub mod runtime;
 pub mod secrets;
 pub mod validate;
@@ -178,7 +180,7 @@ mod workflow_tests;
 type CommandHook = Box<dyn Fn(&str, &[&str], Option<&str>) -> Result<String>>;
 #[cfg(test)]
 thread_local! {
-    static COMMAND_HOOK: std::cell::RefCell<Option<CommandHook>> = std::cell::RefCell::new(None);
+    pub(crate) static COMMAND_HOOK: std::cell::RefCell<Option<CommandHook>> = std::cell::RefCell::new(None);
     static RESOLVED_ADDRESSES: std::cell::RefCell<Option<BTreeSet<IpAddr>>> = const { std::cell::RefCell::new(None) };
     static FORWARD_ORIGIN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
