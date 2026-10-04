@@ -265,7 +265,8 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
         serde_json::from_slice(&fs::read(p.options.state.join("credentials.json"))?)?;
     let password = secret();
     let service_secret = secret();
-    let project_credentials = project_credentials(&p.options.scope, &org, &credentials)?;
+    let mut project_credentials = project_credentials(&p.options.scope, &org, &credentials)?;
+    repository_paths(p, &mut project_credentials, native);
     let mut studio_env = Environment::from([
         (
             "DATABASE_URL".into(),
@@ -453,13 +454,7 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
     }
     let mut credentials: Value =
         serde_json::from_str(&r.studio_env["FOUNDRY_BACKEND_CREDENTIALS_JSON"])?;
-    for (slug, project) in canonical_projects(&p.options.scope) {
-        if let Some(grant) = credentials.get_mut(*project).and_then(Value::as_object_mut)
-            && grant.get("repo").is_none_or(Value::is_null)
-        {
-            grant.insert("repo".into(), json!(format!("/workspace/{slug}")));
-        }
-    }
+    repository_paths(p, &mut credentials, native);
     r.studio_env.insert(
         "FOUNDRY_BACKEND_CREDENTIALS_JSON".into(),
         credentials.to_string(),
@@ -473,6 +468,28 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
         p.studio_root.join("web").to_string_lossy().into_owned(),
     );
     Ok(())
+}
+fn repository_paths(p: &PreparedInstall, credentials: &mut Value, native: bool) {
+    for (slug, project) in canonical_projects(&p.options.scope) {
+        let legacy = format!("/workspace/{slug}");
+        if let Some(grant) = credentials.get_mut(*project).and_then(Value::as_object_mut)
+            && grant
+                .get("repo")
+                .is_none_or(|repo| repo.is_null() || (native && repo.as_str() == Some(&legacy)))
+        {
+            let path = if native {
+                p.options
+                    .state
+                    .join("workspaces")
+                    .join(slug)
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                legacy
+            };
+            grant.insert("repo".into(), json!(path));
+        }
+    }
 }
 fn canonical_projects(scope: &str) -> &'static [(&'static str, &'static str)] {
     if scope == "foundry" {

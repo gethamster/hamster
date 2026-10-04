@@ -178,6 +178,23 @@ fn native_configuration_retry_preserves_identity_without_docker_image_metadata()
     let mut p = candidate(temp.path());
     p.manifest.as_object_mut().unwrap().remove("images");
     let first = configure_native(&p).unwrap();
+    let grants: Value = serde_json::from_str(
+        first["studio"]["FOUNDRY_BACKEND_CREDENTIALS_JSON"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    for (slug, id) in canonical_projects("local") {
+        assert_eq!(
+            grants[*id]["repo"],
+            p.options
+                .state
+                .join("workspaces")
+                .join(slug)
+                .to_string_lossy()
+                .as_ref()
+        );
+    }
     let runtime_bytes = fs::read(runtime_path(&p)).unwrap();
     let postgres_bytes = fs::read(directory(&p).join("postgres-env.json")).unwrap();
     let second = configure_native(&p).unwrap();
@@ -188,4 +205,32 @@ fn native_configuration_retry_preserves_identity_without_docker_image_metadata()
         fs::read(directory(&p).join("postgres-env.json")).unwrap()
     );
     assert!(read(&p).unwrap().postgres_image.is_empty());
+    let mut runtime = read(&p).unwrap();
+    let mut grants: Value =
+        serde_json::from_str(&runtime.studio_env["FOUNDRY_BACKEND_CREDENTIALS_JSON"]).unwrap();
+    let projects = canonical_projects("local");
+    grants[projects[0].1]["repo"] = json!("/private/custom-repository");
+    grants[projects[1].1]["repo"] = json!("/workspace/calculator");
+    runtime.studio_env.insert(
+        "FOUNDRY_BACKEND_CREDENTIALS_JSON".into(),
+        grants.to_string(),
+    );
+    write(&p, &runtime).unwrap();
+    let refreshed = configure_native(&p).unwrap();
+    let grants: Value = serde_json::from_str(
+        refreshed["studio"]["FOUNDRY_BACKEND_CREDENTIALS_JSON"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(grants[projects[0].1]["repo"], "/private/custom-repository");
+    assert_eq!(
+        grants[projects[1].1]["repo"],
+        p.options
+            .state
+            .join("workspaces/calculator")
+            .to_string_lossy()
+            .as_ref()
+    );
+    assert_eq!(refreshed["organizationId"], first["organizationId"]);
 }

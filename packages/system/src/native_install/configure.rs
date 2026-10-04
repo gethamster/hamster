@@ -133,7 +133,10 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
             )
         }
         let prepared = crate::install::PreparedInstall {
-            options: options.clone(),
+            options: crate::install::InstallOptions {
+                state: state.to_owned(),
+                ..options.clone()
+            },
             manifest: applications.manifest.clone(),
             release_root: state.join("catalog"),
             resources_root: state.join("catalog/resources"),
