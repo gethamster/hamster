@@ -181,7 +181,8 @@ def build(args):
     dirty = bool(run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True).stdout)
     require(not dirty or args.allow_dirty, "Release packaging requires a clean checkout; candidates require --allow-dirty")
     env = clean_environment()
-    env.update({"SYSTEM_AGENT_PROFILE": args.execution_profile,
+    env.update({"SYSTEM_AGENT_SANDBOX_BACKEND": args.sandbox_backend,
+                "SYSTEM_AGENT_PROFILE": args.execution_profile,
                 "SYSTEM_AGENT_MODEL_PROVIDER": args.model_provider,
                 "SYSTEM_AGENT_MODEL_ID": args.model_id,
                 "SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS": str(args.context_window)})
@@ -237,7 +238,7 @@ def build(args):
                     "platform": {"rustTarget": rust_target, "os": platform.system(),
                                  "architecture": platform.machine()},
                     "build": {"profile": args.profile, "rustc": target.splitlines()[0],
-                              "execution": {"profile": args.execution_profile,
+                              "execution": {"sandboxBackend": args.sandbox_backend, "profile": args.execution_profile,
                                             "modelProvider": args.model_provider,
                                             "modelId": args.model_id, "contextWindowTokens": args.context_window}},
                     "artifacts": {"binarySha256": binary_hash, "compiledManifestSha256": manifest_hash,
@@ -280,7 +281,8 @@ def verify(root, expected_manifest=None):
     require(all(isinstance(manifest[name], dict) and set(manifest[name]) == fields
                 for name, fields in keys.items()), "Unknown package identity fields")
     execution = manifest["build"]["execution"]
-    require(set(execution) == {"profile", "modelProvider", "modelId", "contextWindowTokens"}
+    require(set(execution) in ({"profile", "modelProvider", "modelId", "contextWindowTokens"}, {"sandboxBackend", "profile", "modelProvider", "modelId", "contextWindowTokens"})
+            and execution.get("sandboxBackend", "docker") in ("docker", "ax")
             and execution["profile"] in ("foundry", "local")
             and execution["modelProvider"] in ("chatgpt", "openai")
             and valid_model_id(execution["modelId"])
@@ -371,6 +373,15 @@ def runtime_snapshot(root, state, manifest):
     return app
 
 
+def execution_environment(execution):
+    """Freeze compiled backend identity; legacy packages retain Docker semantics."""
+    return {"SYSTEM_AGENT_SANDBOX_BACKEND": execution.get("sandboxBackend", "docker"),
+            "SYSTEM_AGENT_PROFILE": execution["profile"],
+            "SYSTEM_AGENT_MODEL_PROVIDER": execution["modelProvider"],
+            "SYSTEM_AGENT_MODEL_ID": execution["modelId"],
+            "SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS": str(execution["contextWindowTokens"])}
+
+
 def launch(args):
     root = pathlib.Path(args.package).absolute()
     manifest = verify(root, args.manifest_sha256)
@@ -378,10 +389,7 @@ def launch(args):
             and manifest["platform"]["architecture"] == platform.machine(), "Package platform does not match this host")
     env = os.environ.copy()
     execution = manifest["build"]["execution"]
-    for key, value in {"SYSTEM_AGENT_PROFILE": execution["profile"],
-                       "SYSTEM_AGENT_MODEL_PROVIDER": execution["modelProvider"],
-                       "SYSTEM_AGENT_MODEL_ID": execution["modelId"],
-                       "SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS": str(execution["contextWindowTokens"])}.items():
+    for key, value in execution_environment(execution).items():
         require(key not in env or env[key] == value, "Runtime execution configuration disagrees: " + key)
         env[key] = value
     raw = env.get("ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON", "")
@@ -423,6 +431,7 @@ def main():
     package.add_argument("--target-dir")
     package.add_argument("--profile", choices=("release", "dev"), default="release")
     package.add_argument("--allow-dirty", action="store_true")
+    package.add_argument("--sandbox-backend", choices=("docker", "ax"), default="docker")
     package.add_argument("--execution-profile", choices=("foundry", "local"), default="foundry")
     package.add_argument("--model-provider", choices=("openai", "chatgpt"), default="chatgpt")
     package.add_argument("--model-id", default="gpt-6.1-sol")

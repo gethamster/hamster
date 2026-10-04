@@ -56,6 +56,12 @@ impl ExecutionConfig {
     }
 
     pub fn from_env() -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            read_env("SYSTEM_AGENT_SANDBOX_BACKEND")?
+                .as_deref()
+                .is_none_or(|backend| matches!(backend, "docker" | "ax")),
+            "SYSTEM_AGENT_SANDBOX_BACKEND must be docker or ax"
+        );
         let profile = read_env("SYSTEM_AGENT_PROFILE")?.unwrap_or_else(|| "foundry".into());
         let provider =
             read_env("SYSTEM_AGENT_MODEL_PROVIDER")?.unwrap_or_else(|| "anthropic".into());
@@ -120,6 +126,11 @@ pub fn definition(description: &str, specialist: bool) -> AgentDefinition {
 
 pub fn sandbox() -> Export {
     let definition = adam_sandbox::define_sandbox(adam_sandbox::DefineSandboxInput {
+        backend: (std::env::var("SYSTEM_AGENT_SANDBOX_BACKEND")
+            .ok()
+            .as_deref()
+            == Some("ax"))
+        .then(|| adam::SandboxBackendSource::Factory(Arc::new(|| Arc::new(crate::ax::AxBackend)))),
         description: Some(
             "Isolated skill resources; System actions use authorized Foundry tools.".into(),
         ),

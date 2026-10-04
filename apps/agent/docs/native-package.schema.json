@@ -64,6 +64,7 @@
           "type": "object", "additionalProperties": false,
           "required": ["profile", "modelProvider", "modelId", "contextWindowTokens"],
           "properties": {
+            "sandboxBackend": {"enum": ["docker", "ax"]},
             "profile": {"enum": ["foundry", "local"]},
             "modelProvider": {"enum": ["chatgpt", "openai"]},
             "modelId": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}$"},
