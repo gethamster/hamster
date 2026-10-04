@@ -22,7 +22,7 @@ pub(super) fn compose_stdin(p: &PreparedInstall, action: &[&str], stdin: Stdio) 
     args.extend(action.iter().map(|item| (*item).into()));
     runtime::process_stdin(
         "docker",
-        &args,
+        &super::container::docker_arguments(p, args),
         Duration::from_secs(600),
         stdin,
         1024 * 1024,
@@ -31,11 +31,14 @@ pub(super) fn compose_stdin(p: &PreparedInstall, action: &[&str], stdin: Stdio) 
 pub fn start(p: &PreparedInstall) -> Result<()> {
     let platform = runtime::process(
         "docker",
-        &[
-            "info".into(),
-            "--format".into(),
-            "{{.OSType}}/{{.Architecture}}".into(),
-        ],
+        &super::container::docker_arguments(
+            p,
+            vec![
+                "info".into(),
+                "--format".into(),
+                "{{.OSType}}/{{.Architecture}}".into(),
+            ],
+        ),
         Duration::from_secs(30),
     )?;
     ensure!(

@@ -16,6 +16,8 @@ release. The final product brand, repository visibility, and public marketing
 launch remain deferred.
 
 Install the complete local product with `system install`; the [installation guide](docs/install.md) covers prerequisites, credentials, and lifecycle commands.
+The [deployment profiles](docs/deployment-profiles.md) separate the reduced local
+Docker composition, native agent-sandbox runtime, and cloud deployment plans.
 Use the [local runbook](docs/local.md) for lower-level service operations or
 [Studio's local runtime runbook](apps/studio/docs/local-runtime.md) for an isolated
 application candidate. The former dashboard prototype and `system-web` host are

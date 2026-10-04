@@ -180,10 +180,19 @@ fn origin(base: u16, offset: u16) -> Result<String> {
 pub fn configure(p: &PreparedInstall) -> Result<()> {
     if runtime_path(p).exists() {
         let mut runtime = read(p)?;
+        if super::container::enabled(p) {
+            ensure!(
+                runtime.processes.values().all(|process| !alive(process)),
+                "stop the recorded host applications before changing composition"
+            );
+        }
         let previous = serde_json::to_value(&runtime)?;
         refresh(p, &mut runtime)?;
         if previous != serde_json::to_value(&runtime)? {
             write(p, &runtime)?;
+        }
+        if super::container::enabled(p) {
+            super::container::configure(p, &runtime.studio_env, &runtime.native_env)?;
         }
         return Ok(());
     }
@@ -363,7 +372,11 @@ pub fn configure(p: &PreparedInstall) -> Result<()> {
             native_env,
             processes: BTreeMap::new(),
         },
-    )
+    )?;
+    if super::container::enabled(p) {
+        super::container::configure(p, &read(p)?.studio_env, &read(p)?.native_env)?;
+    }
+    Ok(())
 }
 fn deployment_id(p: &PreparedInstall) -> Result<&str> {
     p.manifest["applications"]["agent"][&p.options.scope]["nativeDeploymentId"]
@@ -371,7 +384,12 @@ fn deployment_id(p: &PreparedInstall) -> Result<&str> {
         .context("release is missing native deployment identity")
 }
 fn postgres_image(p: &PreparedInstall) -> Result<String> {
-    let image = p.manifest["images"][format!("{}/workspace/postgres", p.options.scope)]["imageId"]
+    let group = if super::container::enabled(p) {
+        "core"
+    } else {
+        "workspace"
+    };
+    let image = p.manifest["images"][format!("{}/{group}/postgres", p.options.scope)]["imageId"]
         .as_str()
         .context("distribution does not contain a verified Studio PostgreSQL image ID")?;
     ensure!(
@@ -692,6 +710,11 @@ fn ready(url: &str, path: &str) -> Result<()> {
 }
 pub fn start(p: &PreparedInstall) -> Result<Value> {
     let mut r = read(p)?;
+    if super::container::enabled(p) {
+        ready(&r.studio_url, "/healthz")?;
+        ready(&r.native_url, "/")?;
+        return status(p);
+    }
     let base = base(p)?;
     for (name, offset) in [("studio", 10), ("native", 16)] {
         if !r.processes.get(name).is_some_and(alive) {
@@ -726,6 +749,9 @@ pub fn start(p: &PreparedInstall) -> Result<Value> {
 }
 pub fn status(p: &PreparedInstall) -> Result<Value> {
     let r = read(p)?;
+    if super::container::enabled(p) {
+        return super::container::status(&r.studio_url, &r.native_url, &r.organization_id);
+    }
     let studio = r.processes.get("studio").is_some_and(alive);
     let native = r.processes.get("native").is_some_and(alive);
     Ok(
@@ -733,6 +759,9 @@ pub fn status(p: &PreparedInstall) -> Result<Value> {
     )
 }
 pub fn stop(p: &PreparedInstall) -> Result<Value> {
+    if super::container::enabled(p) {
+        return Ok(json!({"managedBy":"compose"}));
+    }
     let mut r = read(p)?;
     for process in r.processes.values() {
         stop_owned(process)?;

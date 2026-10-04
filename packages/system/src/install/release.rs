@@ -224,7 +224,12 @@ pub(super) fn required_images(manifest: &Value, scope: &str) -> Result<BTreeMap<
         "missing qualified native sandbox dependency identity"
     );
     result.insert("native-sandbox".into(), image_id(sandbox)?);
-    let postgres = format!("{scope}/workspace/postgres");
+    let group = if manifest["compositionProfile"] == "host-docker" {
+        "core"
+    } else {
+        "workspace"
+    };
+    let postgres = format!("{scope}/{group}/postgres");
     result.insert(
         "studio-postgres".into(),
         image_id(&manifest["images"][&postgres])?,
@@ -304,7 +309,7 @@ pub(super) fn selected_assets(
 pub(super) fn ensure_images(p: &PreparedInstall) -> Result<Value> {
     let required = required_images(&p.manifest, &p.options.scope)?;
     for id in required.values() {
-        if inspect_image(id).is_ok() {
+        if inspect_image(p, id).is_ok() {
             continue;
         }
         let archives = p.manifest["imageArchives"]
@@ -321,49 +326,66 @@ pub(super) fn ensure_images(p: &PreparedInstall) -> Result<Value> {
         let asset = binding["asset"].as_str().expect("validated image archive");
         runtime::process(
             "docker",
-            &[
-                "image".into(),
-                "load".into(),
-                "--input".into(),
-                p.release_root.join(asset).to_string_lossy().into(),
-            ],
+            &super::container::docker_arguments(
+                p,
+                vec![
+                    "image".into(),
+                    "load".into(),
+                    "--input".into(),
+                    p.release_root.join(asset).to_string_lossy().into(),
+                ],
+            ),
             Duration::from_secs(1800),
         )?;
-        inspect_image(id)?;
+        inspect_image(p, id)?;
     }
     let sandbox = &required["native-sandbox"];
     // The retained SDK names this alias; bind it only to the verified distribution image.
     runtime::process(
         "docker",
-        &[
-            "image".into(),
-            "tag".into(),
-            sandbox.clone(),
-            "adam-sandbox-base:latest".into(),
-        ],
+        &super::container::docker_arguments(
+            p,
+            vec![
+                "image".into(),
+                "tag".into(),
+                sandbox.clone(),
+                "adam-sandbox-base:latest".into(),
+            ],
+        ),
         Duration::from_secs(30),
     )?;
-    inspect_image_as("adam-sandbox-base:latest", sandbox)?;
+    inspect_image_as(p, "adam-sandbox-base:latest", sandbox)?;
     let images: serde_json::Map<String, Value> = required
         .into_iter()
         .filter(|(key, _)| !["studio-postgres", "native-sandbox"].contains(&key.as_str()))
         .map(|(key, value)| (key, json!(value)))
         .collect();
-    Ok(json!({"schema_version":1,"platform":"linux/arm64","images":images}))
+    let mut lock = json!({"schema_version":1,"platform":"linux/arm64","images":images});
+    if super::container::enabled(p) {
+        let workspace = p.options.state.join("workspaces");
+        archive::private_directory(&workspace)?;
+        lock["composition_profile"] = json!("host-docker");
+        lock["docker"] = json!({"socket":"/var/run/docker.sock","workspace_root":workspace});
+        lock["features"] = json!({"clickstack":lock["images"].get("mongo").is_some()});
+    }
+    Ok(lock)
 }
-fn inspect_image(id: &str) -> Result<()> {
-    inspect_image_as(id, id)
+fn inspect_image(p: &PreparedInstall, id: &str) -> Result<()> {
+    inspect_image_as(p, id, id)
 }
-fn inspect_image_as(reference: &str, id: &str) -> Result<()> {
+fn inspect_image_as(p: &PreparedInstall, reference: &str, id: &str) -> Result<()> {
     let output = runtime::process(
         "docker",
-        &[
-            "image".into(),
-            "inspect".into(),
-            "--format".into(),
-            "{{.Id}} {{.Os}}/{{.Architecture}}".into(),
-            reference.into(),
-        ],
+        &super::container::docker_arguments(
+            p,
+            vec![
+                "image".into(),
+                "inspect".into(),
+                "--format".into(),
+                "{{.Id}} {{.Os}}/{{.Architecture}}".into(),
+                reference.into(),
+            ],
+        ),
         Duration::from_secs(30),
     )?;
     ensure!(

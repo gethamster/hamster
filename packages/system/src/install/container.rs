@@ -1,0 +1,180 @@
+//! Private application configuration for the explicit host-Docker candidate.
+use super::{PreparedInstall, archive};
+use anyhow::{Result, ensure};
+use serde_json::Value;
+use std::{collections::BTreeMap, fs};
+
+type Environment = BTreeMap<String, String>;
+
+pub(super) fn status(studio_url: &str, native_url: &str, organization: &str) -> Result<Value> {
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()?;
+    let healthy = |url: String| {
+        client
+            .get(url)
+            .send()
+            .is_ok_and(|response| response.status().is_success())
+    };
+    let studio = healthy(format!("{studio_url}/healthz"));
+    let native = healthy(format!("{native_url}/"));
+    Ok(
+        serde_json::json!({"studioUrl":studio_url,"organizationId":organization,"studioRunning":studio,"nativeRunning":native,"ready":studio&&native,"managedBy":"compose"}),
+    )
+}
+
+pub(super) fn enabled(p: &PreparedInstall) -> bool {
+    p.manifest["compositionProfile"] == "host-docker"
+}
+
+pub(super) fn docker_arguments(p: &PreparedInstall, arguments: Vec<String>) -> Vec<String> {
+    if enabled(p) {
+        [
+            vec!["--host".into(), "unix:///var/run/docker.sock".into()],
+            arguments,
+        ]
+        .concat()
+    } else {
+        arguments
+    }
+}
+
+pub(super) fn studio_environment(input: &Environment) -> Result<Environment> {
+    let mut result = input.clone();
+    let mut database = url::Url::parse(
+        input
+            .get("DATABASE_URL")
+            .ok_or_else(|| anyhow::anyhow!("missing Studio database URL"))?,
+    )?;
+    database.set_host(Some("postgres"))?;
+    database
+        .set_port(Some(5432))
+        .map_err(|_| anyhow::anyhow!("invalid Studio database URL"))?;
+    result.insert("DATABASE_URL".into(), database.to_string());
+    for (key, value) in [
+        (
+            "FOUNDRY_ADAM_URL",
+            "http://discover.system.svc.cluster.local:3000/",
+        ),
+        (
+            "FOUNDRY_HORDE_URL",
+            "http://deliver.system.svc.cluster.local:8090/",
+        ),
+        (
+            "FOUNDRY_RELEASES_URL",
+            "http://release.system.svc.cluster.local:8082/",
+        ),
+        (
+            "FOUNDRY_SIGNALS_URL",
+            "http://signals.system.svc.cluster.local:8080/",
+        ),
+        ("FOUNDRY_WEB_DIR", "/app/web"),
+        ("FOUNDRY_BIND", "0.0.0.0:8080"),
+    ] {
+        result.insert(key.into(), value.into());
+    }
+    rewrite_routes(&mut result, "FOUNDRY_ORGANIZATION_EXECUTION_JSON")?;
+    Ok(result)
+}
+
+fn rewrite_routes(values: &mut Environment, key: &str) -> Result<()> {
+    let mut routes: Value = serde_json::from_str(
+        values
+            .get(key)
+            .ok_or_else(|| anyhow::anyhow!("missing organization execution routes"))?,
+    )?;
+    let organizations = routes
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("invalid organization execution routes"))?;
+    for route in organizations.values_mut() {
+        ensure!(route.is_object(), "invalid organization execution route");
+        route["runtimeUrl"] =
+            Value::String("http://discover.system.svc.cluster.local:17510/".into());
+    }
+    values.insert(key.into(), routes.to_string());
+    Ok(())
+}
+
+pub(super) fn raw_environment(values: &Environment) -> Result<String> {
+    let mut text = String::new();
+    for (key, value) in values {
+        ensure!(
+            !key.is_empty()
+                && key.bytes().enumerate().all(|(index, byte)| byte == b'_'
+                    || byte.is_ascii_alphabetic()
+                    || (index > 0 && byte.is_ascii_digit())),
+            "invalid application environment key"
+        );
+        ensure!(
+            !value.contains(['\n', '\r', '\0']),
+            "application environment cannot contain line breaks or NUL"
+        );
+        text.push_str(&format!("{key}={value}\n"));
+    }
+    Ok(text)
+}
+
+pub(super) fn configure(
+    p: &PreparedInstall,
+    studio: &Environment,
+    native: &Environment,
+) -> Result<()> {
+    let studio = studio_environment(studio)?;
+    let mut native = native.clone();
+    let home = p.options.state.join("apps/native/home");
+    archive::private_directory(&home)?;
+    native.insert("HOME".into(), home.to_string_lossy().into_owned());
+    // Docker resolves SDK bind sources in the host's filesystem namespace.
+    for (key, path) in [
+        ("SYSTEM_AGENT_STATE_DIR", "native"),
+        ("SYSTEM_OBSERVATION_SPOOL", "observations"),
+    ] {
+        native.insert(
+            key.into(),
+            p.options
+                .state
+                .join("apps")
+                .join(path)
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    native.insert(
+        "ADAM_FOUNDRY_TOOLS_URL".into(),
+        "http://studio.system.svc.cluster.local:8080".into(),
+    );
+    rewrite_routes(&mut native, "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON")?;
+    if let Some(owner) = native.get("SYSTEM_AGENT_CHATGPT_ACCESS_FILE") {
+        let metadata = fs::symlink_metadata(owner)?;
+        use std::os::unix::fs::PermissionsExt;
+        ensure!(
+            metadata.is_file() && metadata.permissions().mode() & 0o077 == 0,
+            "ChatGPT access owner must be a private regular file"
+        );
+        archive::private_write(
+            &p.options.state.join("apps/chatgpt-access.json"),
+            &fs::read(owner)?,
+        )?;
+        native.insert(
+            "SYSTEM_AGENT_CHATGPT_ACCESS_FILE".into(),
+            "/config/chatgpt-access.json".into(),
+        );
+    } else {
+        // The fixed read-only mount also exists for the explicit API-key profile.
+        archive::private_write(&p.options.state.join("apps/chatgpt-access.json"), b"{}\n")?;
+    }
+    let postgres: Environment =
+        serde_json::from_slice(&fs::read(p.options.state.join("apps/postgres-env.json"))?)?;
+    for (name, values) in [
+        ("studio", studio),
+        ("native-agent", native),
+        ("postgres", postgres),
+    ] {
+        archive::private_write(
+            &p.options.state.join(format!("config/{name}.env")),
+            raw_environment(&values)?.as_bytes(),
+        )?;
+    }
+    Ok(())
+}

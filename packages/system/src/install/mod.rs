@@ -8,6 +8,9 @@ use std::{
 mod accounts;
 pub mod apps;
 mod archive;
+mod container;
+#[cfg(test)]
+mod container_tests;
 mod core;
 mod preview;
 mod provision;

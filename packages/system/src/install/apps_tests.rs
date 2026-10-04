@@ -171,3 +171,74 @@ fn studio_and_native_readiness_use_their_supported_http_paths() {
     ready(&origin, "/").unwrap();
     server.join().unwrap();
 }
+
+#[test]
+fn host_profile_exports_private_child_configuration_without_changing_host_records() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut p = candidate(temp.path());
+    fs::create_dir(temp.path().join("config")).unwrap();
+    p.manifest["compositionProfile"] = json!("host-docker");
+    p.manifest["images"]["local/core/postgres"] =
+        p.manifest["images"]["local/workspace/postgres"].clone();
+    configure(&p).unwrap();
+    let recorded = read(&p).unwrap();
+    let text = fs::read_to_string(temp.path().join("config/studio.env")).unwrap();
+    assert!(text.contains("@postgres:5432/studio"));
+    assert!(text.contains("FOUNDRY_WEB_DIR=/app/web\n"));
+    assert!(text.contains("FOUNDRY_PUBLIC_ORIGIN=http://127.0.0.1:18410\n"));
+    assert!(text.contains("http://discover.system.svc.cluster.local:17510/"));
+    assert!(recorded.studio_env["DATABASE_URL"].contains("@127.0.0.1:18413/studio"));
+    assert_eq!(recorded.native_deployment_id, "build:fixture");
+    for name in ["studio", "native-agent", "postgres"] {
+        assert_eq!(
+            fs::metadata(temp.path().join(format!("config/{name}.env")))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+    let before = fs::read(temp.path().join("config/native-agent.env")).unwrap();
+    configure(&p).unwrap();
+    assert_eq!(
+        before,
+        fs::read(temp.path().join("config/native-agent.env")).unwrap()
+    );
+}
+
+#[test]
+fn host_profile_maps_only_explicit_owner_credential_and_preserves_its_bytes() {
+    let temp = tempfile::tempdir().unwrap();
+    let owner = tempfile::tempdir().unwrap();
+    let credential = owner.path().join("access.json");
+    private_json(&credential, &json!({"access_token":"fixture-access"})).unwrap();
+    let mut p = candidate(temp.path());
+    fs::create_dir(temp.path().join("config")).unwrap();
+    p.manifest["compositionProfile"] = json!("host-docker");
+    p.manifest["images"]["local/core/postgres"] =
+        p.manifest["images"]["local/workspace/postgres"].clone();
+    p.manifest["applications"]["agent"]["local"]["execution"]["modelProvider"] = json!("chatgpt");
+    let mut values: Value =
+        serde_json::from_slice(&fs::read(p.options.config.as_ref().unwrap()).unwrap()).unwrap();
+    values["SYSTEM_AGENT_CHATGPT_ACCESS_FILE"] = json!(credential);
+    private_json(p.options.config.as_ref().unwrap(), &values).unwrap();
+    configure(&p).unwrap();
+    let copied = temp.path().join("apps/chatgpt-access.json");
+    assert_eq!(fs::read(&copied).unwrap(), fs::read(&credential).unwrap());
+    assert_eq!(
+        fs::metadata(&copied).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let native = fs::read_to_string(temp.path().join("config/native-agent.env")).unwrap();
+    assert!(native.contains("SYSTEM_AGENT_CHATGPT_ACCESS_FILE=/config/chatgpt-access.json\n"));
+    assert!(!native.contains(credential.to_str().unwrap()));
+    assert!(
+        read(&p).unwrap().native_env["SYSTEM_AGENT_CHATGPT_ACCESS_FILE"]
+            == credential.to_str().unwrap()
+    );
+    assert!(native.contains(&format!(
+        "SYSTEM_AGENT_STATE_DIR={}\n",
+        temp.path().join("apps/native").display()
+    )));
+}

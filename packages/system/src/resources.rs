@@ -35,6 +35,10 @@ pub fn export(output: &std::path::Path) -> Result<()> {
         include_bytes!(concat!(env!("OUT_DIR"), "/compose.template.json")),
     )?;
     std::fs::write(
+        output.join("host-docker.template.json"),
+        include_bytes!(concat!(env!("OUT_DIR"), "/host-docker.template.json")),
+    )?;
+    std::fs::write(
         output.join("studio-candidate.compose.json"),
         include_bytes!(concat!(env!("OUT_DIR"), "/studio-candidate.compose.json")),
     )?;

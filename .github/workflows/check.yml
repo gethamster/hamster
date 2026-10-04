@@ -26,6 +26,7 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: ./tests/installed-resources.sh target/debug/system
       - run: python3 distribution/check_modules.py
+      - run: python3 -W error distribution/runtime/test_runtime.py
       - run: go test -mod=readonly ./...
         working-directory: delivery/bridge
   studio:
