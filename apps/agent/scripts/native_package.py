@@ -406,6 +406,9 @@ def launch(args):
     require(manifest["platform"]["os"] == platform.system()
             and manifest["platform"]["architecture"] == platform.machine(), "Package platform does not match this host")
     env = os.environ.copy()
+    require("SYSTEM_AGENT_EXPECTED_DEPLOYMENT_ID" not in env
+            or env["SYSTEM_AGENT_EXPECTED_DEPLOYMENT_ID"] == manifest["artifacts"]["nativeDeploymentId"],
+            "Selected native deployment identity disagrees with package")
     execution = manifest["build"]["execution"]
     for key, value in execution_environment(execution).items():
         require(key not in env or env[key] == value, "Runtime execution configuration disagrees: " + key)

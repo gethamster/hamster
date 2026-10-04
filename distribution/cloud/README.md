@@ -1,7 +1,7 @@
 # Private cloud application profile
 
-This optional profile adds Studio to the existing assembled GKE chart. It does
-not provision a native cloud runtime or clear [production readiness](../../docs/readiness.md).
+This profile adds private Studio and an AX-backed native runtime to the
+existing assembled GKE chart. It does not clear [production readiness](../../docs/readiness.md).
 See [the delivery plan](../../docs/cloud-deployment-plan.md) for the native
 SDK/AX transport gate and complete rollout order.
 
@@ -81,3 +81,42 @@ values. Status checks Studio rollout and private Service type along with the
 existing modules. No cloud resources are changed by this repository candidate.
 Helm readiness is not a sign-in, tenant isolation, native sandbox, Cloud Run or
 end-to-end qualification receipt.
+
+
+## Native application and cloud lifecycle
+
+Add `applications.agent` to the stack with `enabled: true`, `existing_secret`,
+`owner_secret`, `atespace`, and `storage_gib`. Enable `ax_management_tunnels` with
+exact `api_pod` and `router_pod`; access is limited to those pods. The private
+native origin must be `http://native-agent.NAMESPACE.svc.cluster.local:8080`.
+The full cloud installation profile requires both applications.
+
+Pin `images.applications.agent` with `image`, `source_revision`,
+`application_revision` (`source:` plus the actual authored SHA256),
+`native_deployment_id` (`build:` plus the actual SDK deployment hash), and
+`sandbox_backend: ax`. Pin `images.dependencies.native_actor` with `image`,
+`source_revision`, and `ax_revision` equal to the supported AX revision. Build
+`discovery/native-cloud/Dockerfile` from the verified Linux AX package via the
+`native-package` named context, and the actor image from
+`sandboxes/ax-native/Dockerfile` using that package as `ax-native-actor`. The
+package owns `bin/system-ax-sandbox` and its `sandboxActorSha256`; never copy an
+unlisted binary or substitute deployment identities.
+
+The native environment Secret contains `SYSTEM_AGENT_AX_TOKEN_SECRET` (at least
+32 bytes), matching `ADAM_FOUNDRY_SERVICE_SECRET`, and the same explicit
+`ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON` as Studio. Its route revisions must
+match the selected package. The model owner Secret contains `access.json`, the
+explicit access-only ChatGPT owner file; refresh credentials remain with the
+owner. The init container copies it to a 0600 memory-backed file. Updating owner
+access requires a scoped pod restart; the agent never performs owner refresh.
+The chart sets private callback/tunnel origins, selected AX image, native state,
+and expected deployment identity. Native history remains on one RWO PVC.
+
+The unified Rust dispatcher accepts a private 0600 JSON configuration containing
+`schemaVersion: 1`, `profile: cloud`, `stack`, and `images`. Its receipt supports
+start/status/stop without rereading an unpublished checkout or deleting cloud
+infrastructure. It saves candidate metadata before effects for recovery, then
+records successful installation. Existing cluster rendering and production
+readiness checks are reused. Managed registry/GCS/AX/PostgreSQL and legitimate
+Secret identities are prerequisites; the installer does not bypass tenant
+qualification or create a public Studio ingress.

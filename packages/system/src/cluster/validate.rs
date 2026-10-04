@@ -156,8 +156,13 @@ pub fn validate(stack: &Value, images: &Value) -> Result<Value> {
     {
         bail!("invitations must be nonempty unique explicit subjects");
     }
+    let image_dependencies = if super::cloud_agent::enabled(stack) {
+        BTreeSet::from(["walgit", "clickhouse", "native_actor"])
+    } else {
+        BTreeSet::from(["walgit", "clickhouse"])
+    };
     if keys(&stack["dependencies"]) != BTreeSet::from(["walgit", "clickhouse"])
-        || keys(&images["dependencies"]) != keys(&stack["dependencies"])
+        || keys(&images["dependencies"]) != image_dependencies
     {
         bail!("private WALGIT and ClickHouse dependencies require pins");
     }

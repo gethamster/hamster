@@ -20,6 +20,10 @@ fn origin(raw: &str) -> Result<Url> {
     Ok(url)
 }
 pub fn values(stack: &Value, images: &Value) -> Result<Value> {
+    ensure!(
+        !super::cloud_agent::enabled(stack) || enabled(stack),
+        "cloud native agent requires Studio"
+    );
     let cfg = &stack["applications"]["studio"];
     if cfg.is_null() {
         return Ok(json!({"studio":{"enabled":false}}));
@@ -70,7 +74,7 @@ pub fn values(stack: &Value, images: &Value) -> Result<Value> {
         "enabled":true,"image":pin["image"],"existingSecret":secret,
         "databaseSecret":database,"publicOrigin":cfg["public_origin"],
         "installation":cfg["installation"]
-    }}))
+    }, "agent":super::cloud_agent::values(stack, images)?}))
 }
 pub fn secrets(stack: &Value, env: &Value, database: &Value) -> Result<()> {
     ensure!(

@@ -1,0 +1,160 @@
+{{- $applications := .Values.applications | default dict }}
+{{- $agent := $applications.agent | default dict }}
+{{- if $agent.enabled }}
+{{- if not (regexMatch "^[^@]+@sha256:[a-f0-9]{64}$" ($agent.image | default "")) }}
+{{- fail "Native agent requires a verified immutable image" }}
+{{- end }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: native-agent
+  labels:
+    {{- include "system.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  serviceName: native-agent
+  selector:
+    matchLabels:
+      app.kubernetes.io/part-of: hamster-system
+      app.kubernetes.io/name: native-agent
+  template:
+    metadata:
+      labels:
+        {{- include "system.labels" . | nindent 8 }}
+        app.kubernetes.io/name: native-agent
+    spec:
+      serviceAccountName: native-ax-tunnels
+      automountServiceAccountToken: false
+      nodeSelector:
+        cloud.google.com/gke-nodepool: {{ .Values.global.systemNodePool | quote }}
+      {{- if .Values.global.imagePullSecret }}
+      imagePullSecrets:
+        - name: {{ .Values.global.imagePullSecret | quote }}
+      {{- end }}
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001}
+      initContainers:
+        - name: model-owner-access
+          image: {{ $agent.image | quote }}
+          command: ["/bin/sh", "-ec", "umask 077; cp /owner/access.json /model/access.json; chmod 600 /model/access.json"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: model-owner, mountPath: /owner, readOnly: true}
+            - {name: model-access, mountPath: /model}
+      containers:
+        - name: native-agent
+          image: {{ $agent.image | quote }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          ports:
+            - {name: http, containerPort: 8080}
+          envFrom:
+            - secretRef: {name: {{ $agent.existingSecret | quote }}}
+          env:
+            - {name: SYSTEM_AGENT_SANDBOX_BACKEND, value: ax}
+            - {name: SYSTEM_AGENT_EXPECTED_DEPLOYMENT_ID, value: {{ $agent.nativeDeploymentId | quote }}}
+            - {name: SYSTEM_AGENT_STATE_DIR, value: /data/native}
+            - {name: ADAM_DB, value: /data/native/native-adam.db}
+            - {name: SYSTEM_OBSERVATION_SPOOL, value: /data/native/observations.jsonl}
+            - {name: SYSTEM_AGENT_CHATGPT_ACCESS_FILE, value: /model/access.json}
+            - {name: SYSTEM_AGENT_AX_API_URL, value: "http://127.0.0.1:9090"}
+            - {name: SYSTEM_AGENT_AX_ROUTER_URL, value: "http://127.0.0.1:8001"}
+            - {name: SYSTEM_AGENT_AX_REVISION, value: {{ $agent.axRevision | quote }}}
+            - {name: SYSTEM_AGENT_AX_ATESPACE, value: {{ $agent.atespace | quote }}}
+            - {name: SYSTEM_AGENT_AX_IMAGE, value: {{ $agent.actorImage | quote }}}
+            - {name: ADAM_FOUNDRY_TOOLS_URL, value: "http://studio.{{ .Values.global.namespace }}.svc.cluster.local:8080"}
+          readinessProbe:
+            httpGet: {path: /eve/v1/health, port: http}
+          livenessProbe:
+            httpGet: {path: /eve/v1/health, port: http}
+            initialDelaySeconds: 60
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {memory: 2Gi}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: model-access, mountPath: /model, readOnly: true}
+            - {name: temporary, mountPath: /tmp}
+        {{- range $target := list (dict "name" "api" "namespace" $.Values.global.axNamespace "pod" $.Values.axManagementTunnels.apiPod "port" "9090:8080") (dict "name" "router" "namespace" $.Values.global.ateNamespace "pod" $.Values.axManagementTunnels.routerPod "port" "8001:8080") }}
+        - name: ax-{{ $target.name }}-tunnel
+          image: {{ $.Values.axManagementTunnels.image | quote }}
+          command: ["/bin/kubectl"]
+          args:
+            - --kubeconfig=/etc/ax-tunnel/config
+            - --namespace={{ $target.namespace }}
+            - port-forward
+            - --address=127.0.0.1
+            - --pod-running-timeout=30s
+            - pod/{{ $target.pod }}
+            - {{ $target.port | quote }}
+          env: [{name: HOME, value: /tmp}]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 25m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: temporary, mountPath: /tmp}
+            - {name: ax-tunnel-config, mountPath: /etc/ax-tunnel, readOnly: true}
+            - {name: ax-tunnel-identity, mountPath: /var/run/ax-tunnel, readOnly: true}
+        {{- end }}
+      volumes:
+        - name: temporary
+          emptyDir: {sizeLimit: 256Mi}
+        - name: model-owner
+          secret:
+            secretName: {{ $agent.ownerSecret | quote }}
+            defaultMode: 0440
+            items: [{key: access.json, path: access.json}]
+        - name: model-access
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: ax-tunnel-config
+          configMap: {name: native-ax-tunnel-kubeconfig}
+        - name: ax-tunnel-identity
+          projected:
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 3600}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: "{{ $agent.storageGi }}Gi"}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: native-agent}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/part-of: hamster-system
+    app.kubernetes.io/name: native-agent
+  ports: [{name: http, port: 8080, targetPort: http}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: native-agent}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: hamster-system
+      app.kubernetes.io/name: native-agent
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: hamster-system
+              app.kubernetes.io/name: studio
+      ports: [{protocol: TCP, port: 8080}]
+{{- end }}

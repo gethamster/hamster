@@ -12,25 +12,25 @@ Rust cluster engine and explicit GCP CLI integration; no Python infrastructure
 runner or container supervisor is introduced. Upstream service languages remain
 unchanged. Declarative Helm and infrastructure inputs stay module-owned.
 
-The supported candidate interface remains `system cluster
-<render|preflight|install|status> --stack <path> --images <path>`. The planned
-`system install cloud` entrypoint will delegate to that engine after the full
-profile qualifies. Profile selection is positional: `system install` defaults
-to native services, while `system install docker` explicitly selects Docker.
-Lifecycle commands use the profile recorded in installation state. These are
-planned interfaces; the published installer still uses Docker until native
-qualifies, and cloud is not an available unified installer option yet.
+The Rust cloud installation engine implements install/start/status/stop and
+render/preflight, with a private receipt and explicit cluster target. The common
+CLI dispatcher exposes it through positional `system install cloud` in the
+integrated candidate. The currently published installer retains its existing
+interface until that candidate qualifies. The existing `system cluster
+<render|preflight|install|status> --stack <path> --images <path>` commands continue
+to use the same engine. Stop scales only the receipt-owned application workloads
+and preserves cloud infrastructure, Secrets, databases, PVCs, and AX workers.
 
 ## Current configuration and target
 
 | Responsibility | Current implementation | Target in this candidate |
 | --- | --- | --- |
-| Applications | Public OIDC-protected Adam with private Runs sidecar; Studio/native run locally | Optional private Studio Service and Deployment, connected to an explicitly supplied private native endpoint |
+| Applications | Public OIDC-protected Adam with private Runs sidecar; Studio/native run locally | Private Studio Deployment and native-agent StatefulSet, with exact application identities and shared organization routes |
 | Discovery | Adam and Runs SQLite volumes; explicit OIDC/project grants | Preserve those identities and grants; Studio keeps its Google sessions, organization permissions and PostgreSQL migrations |
 | Delivery | Horde and private bridge; mTLS AX enrollment | Preserve AX isolated workers and private bridge; no host Docker socket in application pods |
 | Releases | Private service, acceptance/checkpoint keys, Cloud Build/Cloud Run adapters | Keep explicit publication and digest-based promotion; target owners supply scoped identities and real canaries |
 | Signals | Private Signals and dedicated external ClickHouse | Preserve telemetry scope separation; permanent tenant/operator credentials remain a live gate |
-| Sandboxes | AX/Substrate on a separate worker pool | Retain isolation; native SDK-to-AX sandbox transport is an explicit remaining gate |
+| Sandboxes | AX/Substrate on a separate worker pool | Native SDK adapter and Rust actor implement commands/files, deny-all egress, persistent workspace and suspend/resume; live qualification remains required |
 | Foundations | Private GKE, managed Artifact Registry, versioned GCS WALGIT/backup/snapshot buckets | Reuse managed registry and bucket-scoped Workload Identity; Studio consumes an externally provisioned PostgreSQL database |
 
 Studio's container is built from `apps/studio/Dockerfile`; its release identity
@@ -61,19 +61,23 @@ chart access does not grant project access.
 
 ## Native execution gate
 
-The packaged native agent's authored sandbox definition uses the Adam SDK's
-Docker backend. Its current default requires `adam-sandbox-base:latest`; the
-qualified local distribution binds that SDK alias to a verified image. A pod
-that starts is not proof of cloud sandbox isolation. This candidate does not
-mount a node's Docker socket, disable sandboxing, or substitute an unverified
-image. Before cloud native deployment, implement and qualify the SDK/native
-transport to the existing isolated AX/Substrate execution pool (including
-sandbox creation, scoped image identity, mounts, denied network access,
-worker loss and session recovery). Rebuilding authored native configuration
-requires a new legitimate deployment identity and the existing session
-compatibility mechanism. Until that gate passes, supply only an independently
-qualified private native endpoint; do not describe this profile as a complete
-one-command cloud installation.
+The native agent now implements the Adam sandbox traits through the pinned AX
+API and private actor router. The Rust actor executes commands and files inside
+isolated Substrate guests. Its package includes and hashes the actor binary;
+`sandboxes/ax-native/Dockerfile` builds the image from that verified artifact.
+Cloud packages compile with `--sandbox-backend ax`, recording a new legitimate
+SDK deployment identity. Existing histories require the explicit compatibility
+mechanism and compatible sandbox state. Docker and process selection cannot
+silently override the compiled package.
+
+The cloud chart runs one native writer on an RWO PVC. Exact-pod tunnel RBAC and
+projected tokens are mounted only in tunnel containers, and model owner access
+is copied as a private 0600 file into memory. No host socket is mounted.
+Repository checks include real SDK/actor HTTP commands, files, stdin, deadlines,
+authentication, replay handling and more than 128 successive commands. Those
+checks establish the implementation contract; live qualification still must
+prove actor scheduling, denied egress, worker loss, suspend/resume and native
+history recovery on the selected cluster. Production readiness remains unchanged.
 
 ## Operator inputs and delivery order
 

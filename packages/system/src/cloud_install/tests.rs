@@ -8,6 +8,11 @@ fn configuration() -> Value {
         serde_json::from_str(include_str!("../../tests/fixtures/cluster/images.json")).unwrap();
     stack["applications"] = json!({"studio":{"enabled":true,"existing_secret":"studio-env","database_secret":"studio-db","public_origin":"https://studio.private.example","native_origin":"http://native-agent.hamster-system.svc.cluster.local:8080","installation":"cloud"}});
     images["applications"] = json!({"studio":{"image":format!("registry.example/studio@sha256:{}","a".repeat(64)),"source_revision":"b".repeat(40)}});
+    stack["applications"]["agent"] = json!({"enabled":true,"existing_secret":"native-env","owner_secret":"native-owner","atespace":"system-native-test","storage_gib":10});
+    stack["ax_management_tunnels"] =
+        json!({"enabled":true,"api_pod":"ax-server-test","router_pod":"atenet-router-test"});
+    images["applications"]["agent"] = json!({"image":format!("registry.example/native@sha256:{}","c".repeat(64)),"source_revision":"d".repeat(40),"application_revision":format!("source:{}","e".repeat(64)),"native_deployment_id":format!("build:{}","f".repeat(32)),"sandbox_backend":"ax"});
+    images["dependencies"]["native_actor"] = json!({"image":format!("registry.example/actor@sha256:{}","a".repeat(64)),"source_revision":"d".repeat(40),"ax_revision":"d8ed0fe38bceb7842d3c47817d53d16ccdfcb601"});
     json!({"schemaVersion":1,"profile":"cloud","stack":stack,"images":images})
 }
 #[test]
@@ -48,7 +53,7 @@ fn cloud_stop_checks_all_owners_before_scaling_and_preserves_infrastructure() {
         recorded.borrow_mut().push(args.join(" "));
         if args.contains(&"scale") {return Ok(String::new());}
         let name=args[5].split('/').nth(1).unwrap();
-        let image=if name=="studio" {&images["applications"]["studio"]["image"]} else if name=="walgit"{&images["dependencies"]["walgit"]["image"]}else{&images["components"][name]["image"]};
+        let image=if name=="native-agent" {&images["applications"]["agent"]["image"]} else if name=="studio" {&images["applications"]["studio"]["image"]} else if name=="walgit"{&images["dependencies"]["walgit"]["image"]}else{&images["components"][name]["image"]};
         Ok(json!({"metadata":{"namespace":namespace,"annotations":{"meta.helm.sh/release-name":"hamster-system"}},"spec":{"template":{"spec":{"containers":[{"image":image}]}}}}).to_string())
     })));
     let result = lifecycle::stop(stack, &configuration["images"]).unwrap();

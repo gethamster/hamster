@@ -21,6 +21,12 @@ pub(super) fn stop(stack: &Value, images: &Value) -> Result<Value> {
         "deployment/studio".into(),
         images["applications"]["studio"]["image"].clone(),
     ));
+    if cluster::cloud_agent::enabled(stack) {
+        resources.push((
+            "statefulset/native-agent".into(),
+            images["applications"]["agent"]["image"].clone(),
+        ));
+    }
     // Inspect every target before any effect; never scale a foreign workload.
     for (resource, image) in &resources {
         let raw = cluster::kube(stack, &["get", resource, "-o", "json"], None)?;

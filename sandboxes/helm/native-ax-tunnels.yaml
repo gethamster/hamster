@@ -1,0 +1,71 @@
+{{- $applications := .Values.applications | default dict }}
+{{- $agent := $applications.agent | default dict }}
+{{- if and $agent.enabled .Values.axManagementTunnels.enabled }}
+{{- $apiPod := required "AX tunnels need apiPod" .Values.axManagementTunnels.apiPod }}
+{{- $routerPod := required "AX tunnels need routerPod" .Values.axManagementTunnels.routerPod }}
+{{- if not (regexMatch "^.+@sha256:[a-f0-9]{64}$" .Values.axManagementTunnels.image) }}
+{{- fail "AX tunnel image must be pinned by digest" }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: native-ax-tunnels
+  namespace: {{ .Values.global.namespace }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: native-ax-tunnel-kubeconfig
+  namespace: {{ .Values.global.namespace }}
+data:
+  config: |
+    apiVersion: v1
+    kind: Config
+    clusters:
+      - name: cluster
+        cluster:
+          server: https://kubernetes.default.svc
+          certificate-authority: /var/run/ax-tunnel/ca.crt
+    users:
+      - name: tunnel
+        user:
+          tokenFile: /var/run/ax-tunnel/token
+    contexts:
+      - name: tunnel
+        context:
+          cluster: cluster
+          user: tunnel
+    current-context: tunnel
+{{- range $target := list (dict "name" "api" "namespace" .Values.global.axNamespace "pod" $apiPod) (dict "name" "router" "namespace" .Values.global.ateNamespace "pod" $routerPod) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: native-ax-tunnel-{{ $target.name }}
+  namespace: {{ $target.namespace }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    resourceNames: [{{ $target.pod | quote }}]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods/portforward"]
+    resourceNames: [{{ $target.pod | quote }}]
+    verbs: ["get", "create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: native-ax-tunnel-{{ $target.name }}
+  namespace: {{ $target.namespace }}
+subjects:
+  - kind: ServiceAccount
+    name: native-ax-tunnels
+    namespace: {{ $.Values.global.namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: native-ax-tunnel-{{ $target.name }}
+{{- end }}
+{{- end }}

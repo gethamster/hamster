@@ -16,7 +16,13 @@ pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
     lease
         .try_lock_exclusive()
         .map_err(|_| anyhow::anyhow!("cloud installation operation already running"))?;
-    let receipt_path = state.join("installation.json");
+    let installed_path = state.join("installation.json");
+    let pending_path = state.join("candidate.json");
+    let receipt_path = if installed_path.exists() {
+        installed_path.clone()
+    } else {
+        pending_path.clone()
+    };
     let config = if action == "install" || action == "render" || action == "preflight" {
         if let Some(path) = &options.config {
             state::read_json(path)?
@@ -30,17 +36,25 @@ pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
     if receipt_path.exists() {
         let previous = state::read_receipt(&receipt_path)?;
         ensure!(
-            previous["configuration"]["stack"]["cluster"] == stack["cluster"],
+            ["gcp_project", "name", "zone", "kube_context", "namespace"]
+                .iter()
+                .all(|key| previous["configuration"]["stack"]["cluster"][key]
+                    == stack["cluster"][key]),
             "cloud installation target changed; use a separate state directory for that target"
         );
     }
     let result = match action {
         "stop" => lifecycle::stop(stack, images),
         "start" | "install" => {
+            state::write_receipt(
+                &pending_path,
+                &json!({"schemaVersion":1,"profile":"cloud","configuration":config,"ready":false}),
+            )?;
             let result = cluster::runtime::run("install", stack, images)?;
             let receipt = json!({"schemaVersion":1,"profile":"cloud","configuration":config,
-                "studioUrl":stack["applications"]["studio"]["public_origin"]});
-            state::write_receipt(&receipt_path, &receipt)?;
+                "studioUrl":stack["applications"]["studio"]["public_origin"],"ready":true});
+            state::write_receipt(&installed_path, &receipt)?;
+            std::fs::remove_file(&pending_path)?;
             Ok(
                 json!({"profile":"cloud","installed":true,"studioUrl":receipt["studioUrl"],
                 "state":state,"cluster":result,"end_to_end_verified":false}),
@@ -67,6 +81,10 @@ pub fn validate(configuration: &Value) -> Result<(&Value, &Value)> {
     ensure!(
         cluster::cloud::enabled(stack),
         "cloud product profile requires Studio configuration"
+    );
+    ensure!(
+        cluster::cloud_agent::enabled(stack),
+        "cloud product profile requires the isolated AX native application"
     );
     Ok((stack, images))
 }
