@@ -158,15 +158,30 @@ pub(super) fn reconcile(catalog: &Catalog, options: &InstallOptions) -> Result<(
     for (slug, id) in &projects {
         let repository = paths::under(state, &format!("repositories/{slug}"))?;
         if !repository.join(".git").is_dir() {
-            ensure!(
-                options.scope == "local",
-                "Foundry native distribution must supply its actual source bundle"
-            );
-            crate::acceptance::source::seed_repository(
-                &repository,
-                &sources.path().join(slug),
-                &sources.path().join("build.Dockerfile"),
-            )?;
+            if options.scope == "local" {
+                crate::acceptance::source::seed_repository(
+                    &repository,
+                    &sources.path().join(slug),
+                    &sources.path().join("build.Dockerfile"),
+                )?;
+            } else {
+                let artifact = catalog
+                    .source_artifact
+                    .as_ref()
+                    .and_then(|name| catalog.profile.artifacts.get(name))
+                    .context("Foundry native source archive missing")?;
+                let root = paths::under(state, &format!("artifacts/{}", artifact.sha256))?;
+                let source = if let Some(path) = &catalog.source_path {
+                    paths::under(&root, path)?
+                } else {
+                    root
+                };
+                crate::acceptance::source::seed_repository(
+                    &repository,
+                    &source,
+                    &source.join("Dockerfile"),
+                )?;
+            }
         }
         let remote = format!("http://127.0.0.1:{port}/{}/{slug}.git", options.scope);
         let refs = crate::acceptance::source::git(
@@ -180,5 +195,65 @@ pub(super) fn reconcile(catalog: &Catalog, options: &InstallOptions) -> Result<(
         delivery.call("project_repo_add", &json!({"project":id,"path":repository}))?;
     }
     accounts::configure_with(&p, &projects, &delivery)?;
+    setup(catalog, options, &credentials, &projects)?;
+    Ok(())
+}
+
+fn setup(
+    catalog: &Catalog,
+    options: &InstallOptions,
+    credentials: &Value,
+    projects: &[(String, String)],
+) -> Result<()> {
+    use crate::{Client, Manifest, Operation};
+    let service = catalog
+        .profile
+        .services
+        .get("horde-setup")
+        .context("native Delivery setup service missing")?;
+    let port = service
+        .ports
+        .get("http")
+        .context("native setup port missing")?;
+    let execution = projects
+        .iter()
+        .map(|(slug, id)| {
+            let token = credentials["git_proxy"][slug]
+                .as_str()
+                .filter(|token| token.len() >= 32)
+                .context("execution Git credential missing")?;
+            Ok(json!({"id":id,"slug":slug,"git_proxy_token":token}))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut operations = vec![
+        Operation {
+            key: "workspaces".into(),
+            kind: "workspace".into(),
+            payload: json!({"projects":projects.iter().map(|(slug,id)| json!({"id":id,"slug":slug})).collect::<Vec<_>>()}),
+        },
+        Operation {
+            key: "execution".into(),
+            kind: "execution-profile".into(),
+            payload: json!({"scope":options.scope,"projects":execution}),
+        },
+    ];
+    if let Some(policy) = &catalog.preview_pipeline {
+        ensure!(
+            policy["scope"] == options.scope,
+            "native preview scope differs"
+        );
+        operations.push(Operation {
+            key: "preview-pipeline".into(),
+            kind: "preview-pipeline".into(),
+            payload: policy.clone(),
+        });
+    }
+    let manifest = Manifest {
+        installation_id: format!("hamster-{}-native-{}", options.scope, options.port_offset),
+        endpoint: format!("http://127.0.0.1:{port}"),
+        token_file: paths::under(&options.state, "config/delivery-admin-token")?,
+        operations,
+    };
+    Client::new(&manifest)?.apply(&manifest)?;
     Ok(())
 }

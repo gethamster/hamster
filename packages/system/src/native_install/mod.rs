@@ -26,6 +26,12 @@ struct Catalog {
     profile: Profile,
     #[serde(default)]
     applications: Option<ApplicationConfiguration>,
+    #[serde(default)]
+    source_artifact: Option<String>,
+    #[serde(default)]
+    source_path: Option<String>,
+    #[serde(default)]
+    preview_pipeline: Option<Value>,
     order: Vec<String>,
     #[serde(default)]
     files: Vec<Configuration>,
@@ -182,23 +188,26 @@ fn validate(c: &Catalog) -> Result<()> {
     );
     let expected: BTreeSet<_> = c.profile.services.keys().cloned().collect();
     if c.complete_system {
-        for required in [
-            "studio",
-            "agent",
-            "discovery",
-            "delivery",
-            "bridge",
-            "releases",
-            "signals",
-            "clickstack",
-            "walgit",
-            "rustfs",
-            "postgresql",
-            "clickhouse",
+        for alternatives in [
+            &["studio"][..],
+            &["agent"][..],
+            &["discovery"][..],
+            &["delivery", "horde"][..],
+            &["bridge"][..],
+            &["releases"][..],
+            &["signals"][..],
+            &["clickstack"][..],
+            &["walgit"][..],
+            &["rustfs"][..],
+            &["postgresql", "postgres"][..],
+            &["clickhouse"][..],
         ] {
             ensure!(
-                c.profile.services.contains_key(required),
-                "complete native catalog missing {required}"
+                alternatives
+                    .iter()
+                    .any(|name| c.profile.services.contains_key(*name)),
+                "complete native catalog missing {}",
+                alternatives[0]
             );
         }
     }
