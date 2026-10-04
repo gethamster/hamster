@@ -1,0 +1,92 @@
+{
+  "services": {
+    "walgit": {
+      "image": "$IMAGE:walgit",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "networks": {
+        "control": {
+          "aliases": [
+            "rustfs"
+          ]
+        }
+      },
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "env_file": [
+        {
+          "path": "$STATE/config/store.env"
+        }
+      ],
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "walgit-cache",
+          "target": "/data"
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/walgit.toml",
+          "target": "/config/walgit.toml",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "object-data",
+          "target": "/object-data"
+        }
+      ],
+      "ports": [
+        "127.0.0.1:$PORT:5:8080"
+      ],
+      "entrypoint": [
+        "/usr/local/bin/system-foundations"
+      ],
+      "environment": {
+        "WALGIT__CACHE__DIR": "/data/cache",
+        "RUSTFS_ADDRESS": "0.0.0.0:9000",
+        "RUSTFS_CONSOLE_ADDRESS": "0.0.0.0:9001",
+        "RUSTFS_VOLUMES": "/object-data"
+      }
+    },
+    "postgres": {
+      "image": "$IMAGE:postgres",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "networks": [
+        "control"
+      ],
+      "env_file": [
+        {
+          "path": "$STATE/config/postgres.env",
+          "format": "raw"
+        }
+      ],
+      "ports": [
+        "127.0.0.1:$PORT:13:5432"
+      ],
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "$STATE/apps/postgres",
+          "target": "/var/lib/postgresql"
+        }
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"
+        ],
+        "interval": "3s",
+        "timeout": "3s",
+        "retries": 20
+      }
+    }
+  }
+}
