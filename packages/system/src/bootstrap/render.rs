@@ -18,6 +18,18 @@ const REQUIRED_IMAGES: &[&str] = &[
     "sandbox-docker",
     "clickhouse",
 ];
+const HOST_IMAGES: &[&str] = &[
+    "studio",
+    "discover",
+    "deliver",
+    "release",
+    "signals",
+    "walgit",
+    "postgres",
+    "clickhouse",
+];
+const HOST_FOUNDATION_IMAGES: &[&str] = &["walgit", "postgres", "clickhouse"];
+const HOST_FOUNDATION_SERVICES: &[&str] = &["walgit", "postgres", "clickhouse"];
 const FOUNDATION_IMAGES: &[&str] = &["registry", "sandbox-docker"];
 const FOUNDATION_SERVICES: &[&str] = &["registry", "sandbox-docker", "deploy-docker"];
 const CONFIG_FILES: &[&str] = &[
@@ -39,6 +51,7 @@ const CONFIG_FILES: &[&str] = &[
     "signals-deliver-token",
     "operational-exporter.json",
 ];
+const HOST_TEMPLATE: &str = include_str!(concat!(env!("OUT_DIR"), "/host-docker.template.json"));
 const TEMPLATE: &str = include_str!(concat!(env!("OUT_DIR"), "/compose.template.json"));
 
 pub fn render(scope: &str, state: &Path, lock: &Value, foundations_only: bool) -> Result<Value> {
@@ -75,22 +88,102 @@ fn render_with_offset(
         .canonicalize()
         .map_err(|_| anyhow!("cannot resolve installation state directory"))?;
     validate_state(scope, &state)?;
-    let template: Value =
-        serde_json::from_str(TEMPLATE).map_err(|_| anyhow!("invalid embedded Compose template"))?;
-    let selected = select_services(&template, images, foundations_only)?;
+    let host = host_profile(lock)?;
+    let host_paths = if host {
+        Some(host_paths(lock, &state)?)
+    } else {
+        None
+    };
+    if host {
+        for name in ["studio.env", "native-agent.env", "postgres.env"] {
+            if !state.join("config").join(name).is_file() {
+                bail!("missing private configuration file: {name}");
+            }
+        }
+    }
+    let template: Value = serde_json::from_str(if host { HOST_TEMPLATE } else { TEMPLATE })
+        .map_err(|_| anyhow!("invalid embedded Compose template"))?;
+    let selected = select_services(&template, images, foundations_only, host, lock)?;
     let context = Expansion {
         images,
         scope,
         base,
         state: path_text(&state)?,
+        host_paths: host_paths.as_ref(),
+        clickstack: lock["features"]["clickstack"].as_bool().unwrap_or(false),
     };
     let mut expanded = context.expand(&selected)?;
+    if host {
+        for service in ["deliver", "release"] {
+            if expanded["services"].get(service).is_some() {
+                if expanded["services"][service].get("environment").is_none() {
+                    expanded["services"][service]["environment"] = json!({});
+                }
+                expanded["services"][service]["environment"]["DOCKER_HOST"] =
+                    json!("unix:///var/run/docker.sock");
+            }
+        }
+    }
     if port_offset != 0 {
         let name = format!("hamster-{scope}-install-{port_offset}");
         expanded["name"] = json!(name);
-        expanded["networks"]["setup"]["name"] = json!(format!("{name}-setup-api"));
+        if expanded["networks"].get("setup").is_some() {
+            expanded["networks"]["setup"]["name"] = json!(format!("{name}-setup-api"));
+        }
     }
-    fingerprint_services(expanded)
+    fingerprint_services(expanded, host)
+}
+
+pub(crate) fn host_profile(lock: &Value) -> Result<bool> {
+    match lock.get("composition_profile").and_then(Value::as_str) {
+        None if lock.get("composition_profile").is_none() => Ok(false),
+        Some("legacy") => Ok(false),
+        Some("host-docker") => Ok(true),
+        _ => bail!("unsupported composition profile"),
+    }
+}
+
+pub(crate) struct HostPaths {
+    pub socket: std::path::PathBuf,
+    pub workspace: std::path::PathBuf,
+}
+
+pub(crate) fn host_paths(lock: &Value, state: &Path) -> Result<HostPaths> {
+    use std::os::unix::fs::FileTypeExt;
+    let resolve = |key: &str| -> Result<std::path::PathBuf> {
+        let path = Path::new(
+            lock["docker"][key]
+                .as_str()
+                .ok_or_else(|| anyhow!("host Docker configuration is incomplete"))?,
+        );
+        if !path.is_absolute() {
+            bail!("host Docker paths must be absolute");
+        }
+        path.canonicalize()
+            .map_err(|_| anyhow!("host Docker path is unavailable"))
+    };
+    let resolved_socket = resolve("socket")?;
+    if !fs::metadata(&resolved_socket)?.file_type().is_socket() {
+        bail!("host Docker endpoint must be a Unix socket");
+    }
+    let workspace = resolve("workspace_root")?;
+    if path_text(&workspace)?
+        .bytes()
+        .any(|b| b == b',' || b.is_ascii_control())
+    {
+        bail!("host workspace path cannot contain mount separators or control characters");
+    }
+    let expected = state
+        .join("workspaces")
+        .canonicalize()
+        .map_err(|_| anyhow!("private workspace is unavailable"))?;
+    if workspace != expected || !workspace.is_dir() || !workspace.starts_with(state.canonicalize()?)
+    {
+        bail!("host workspace must be the private installation workspace");
+    }
+    let socket =
+        std::path::PathBuf::from(lock["docker"]["socket"].as_str().expect("validated socket"));
+    Ok(HostPaths { socket, workspace })
 }
 
 fn path_text(path: &Path) -> Result<&str> {
@@ -131,10 +224,12 @@ pub(crate) fn validate_lock(lock: &Value, foundations_only: bool) -> Result<&Map
         .get("images")
         .and_then(Value::as_object)
         .ok_or_else(|| anyhow!("local image lock is incomplete"))?;
-    let required = if foundations_only {
-        FOUNDATION_IMAGES
-    } else {
-        REQUIRED_IMAGES
+    let host = host_profile(lock)?;
+    let required = match (host, foundations_only) {
+        (true, true) => HOST_FOUNDATION_IMAGES,
+        (true, false) => HOST_IMAGES,
+        (false, true) => FOUNDATION_IMAGES,
+        (false, false) => REQUIRED_IMAGES,
     };
     if required.iter().any(|key| !images.contains_key(*key)) {
         bail!("local image lock is incomplete");
@@ -145,7 +240,12 @@ pub(crate) fn validate_lock(lock: &Value, foundations_only: bool) -> Result<&Map
     {
         bail!("every local image must be pinned by SHA-256 digest");
     }
-    if images.contains_key("clickstack") != images.contains_key("mongo") {
+    if host {
+        if lock["features"]["clickstack"].as_bool().unwrap_or(false) != images.contains_key("mongo")
+        {
+            bail!("host ClickStack feature and Mongo image must be supplied together");
+        }
+    } else if images.contains_key("clickstack") != images.contains_key("mongo") {
         bail!("ClickStack and Mongo must be supplied together");
     }
     Ok(images)
@@ -171,6 +271,8 @@ fn select_services(
     template: &Value,
     images: &Map<String, Value>,
     foundations_only: bool,
+    host: bool,
+    lock: &Value,
 ) -> Result<Value> {
     let services = template["services"]
         .as_object()
@@ -179,10 +281,18 @@ fn select_services(
         .iter()
         .filter(|(name, _)| {
             if foundations_only {
-                FOUNDATION_SERVICES.contains(&name.as_str())
+                (if host {
+                    HOST_FOUNDATION_SERVICES
+                } else {
+                    FOUNDATION_SERVICES
+                })
+                .contains(&name.as_str())
             } else {
-                images.contains_key("clickstack")
-                    || !["clickstack", "mongo"].contains(&name.as_str())
+                (if host {
+                    lock["features"]["clickstack"].as_bool().unwrap_or(false)
+                } else {
+                    images.contains_key("clickstack")
+                }) || !["clickstack", "mongo"].contains(&name.as_str())
             }
         })
         .map(|(name, service)| (name.clone(), service.clone()))
@@ -202,7 +312,7 @@ fn select_services(
             .as_object()
             .ok_or_else(|| anyhow!("Compose template has no volumes"))?
             .iter()
-            .filter(|(name, _)| images.contains_key("clickstack") || name.as_str() != "mongo-data")
+            .filter(|(name, _)| images.contains_key("mongo") || name.as_str() != "mongo-data")
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect()
     };
@@ -217,6 +327,8 @@ struct Expansion<'a> {
     scope: &'a str,
     state: &'a str,
     base: u16,
+    host_paths: Option<&'a HostPaths>,
+    clickstack: bool,
 }
 impl Expansion<'_> {
     fn expand(&self, value: &Value) -> Result<Value> {
@@ -244,10 +356,20 @@ impl Expansion<'_> {
                 .map(str::to_owned)
                 .ok_or_else(|| anyhow!("missing image required by Compose template"));
         }
+        let text = if let Some(paths) = self.host_paths {
+            text.replace("$HOST_DOCKER_SOCKET", path_text(&paths.socket)?)
+                .replace("$HOST_WORKSPACE_ROOT", path_text(&paths.workspace)?)
+        } else {
+            text.to_owned()
+        };
         let expanded = text
             .replace("$STATE", self.state)
             .replace("$SCOPE", self.scope)
-            .replace("$BASE", &self.base.to_string());
+            .replace("$BASE", &self.base.to_string())
+            .replace(
+                "$CLICKSTACK_ENABLED",
+                if self.clickstack { "1" } else { "0" },
+            );
         expand_ports(&expanded, self.base)
     }
 }
@@ -275,24 +397,32 @@ fn expand_ports(text: &str, base: u16) -> Result<String> {
     Ok(expanded)
 }
 
-fn fingerprint_services(mut stack: Value) -> Result<Value> {
+fn fingerprint_services(mut stack: Value, host: bool) -> Result<Value> {
     let services = stack["services"]
         .as_object()
         .ok_or_else(|| anyhow!("Compose template has no services"))?;
     let fingerprinted = services
         .iter()
-        .map(|(name, service)| Ok((name.clone(), fingerprint_service(service)?)))
+        .map(|(name, service)| Ok((name.clone(), fingerprint_service(service, host)?)))
         .collect::<Result<Map<_, _>>>()?;
     stack["services"] = Value::Object(fingerprinted);
     Ok(stack)
 }
 
-fn fingerprint_service(service: &Value) -> Result<Value> {
+fn fingerprint_service(service: &Value, host: bool) -> Result<Value> {
     let mut files: Vec<&str> = service["volumes"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|mount| mount["type"] == "bind")
+        .filter(|mount| {
+            let target = mount["target"].as_str().unwrap_or("");
+            !host
+                || (target != "/var/run/docker.sock"
+                    && !mount["source"]
+                        .as_str()
+                        .is_some_and(|source| Path::new(source).is_dir()))
+        })
         .filter_map(|mount| mount["source"].as_str())
         .collect();
     if files.is_empty() {
@@ -322,4 +452,113 @@ fn fingerprint_service(service: &Value) -> Result<Value> {
     }
     result["labels"]["sh.horde.config-sha256"] = json!(format!("{:x}", fingerprint.finalize()));
     Ok(result)
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn host_workspace_must_be_the_canonical_private_installation_workspace() {
+        let state = tempfile::tempdir().unwrap();
+        fs::create_dir(state.path().join("workspaces")).unwrap();
+        let socket = state.path().join("engine.sock");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        let lock = json!({"composition_profile":"host-docker", "docker":{
+            "socket":socket, "workspace_root":state.path().join("workspaces")}});
+        assert!(host_paths(&lock, state.path()).is_ok());
+        let other = tempfile::tempdir().unwrap();
+        let mut invalid = lock.clone();
+        invalid["docker"]["workspace_root"] = json!(other.path());
+        assert!(host_paths(&invalid, state.path()).is_err());
+        invalid["docker"]["workspace_root"] = json!("workspaces");
+        assert!(host_paths(&invalid, state.path()).is_err());
+    }
+
+    #[test]
+    fn host_profile_rejects_regular_file_as_daemon_socket() {
+        let state = tempfile::tempdir().unwrap();
+        fs::create_dir(state.path().join("workspaces")).unwrap();
+        fs::write(state.path().join("socket"), "not a socket").unwrap();
+        let lock = json!({"docker":{"socket":state.path().join("socket"),
+            "workspace_root":state.path().join("workspaces")}});
+        assert!(host_paths(&lock, state.path()).is_err());
+    }
+
+    #[test]
+    fn unknown_profile_never_silently_uses_development_socket_access() {
+        assert!(!host_profile(&json!({})).unwrap());
+        assert!(host_profile(&json!({"composition_profile":"host-docker"})).unwrap());
+        assert!(host_profile(&json!({"composition_profile":"production"})).is_err());
+    }
+    #[test]
+    fn host_render_preserves_persistent_scope_and_has_only_aggregate_services() {
+        let state = tempfile::tempdir().unwrap();
+        fs::create_dir(state.path().join("config")).unwrap();
+        fs::create_dir(state.path().join("apps")).unwrap();
+        fs::create_dir(state.path().join("workspaces")).unwrap();
+        for name in ["native", "observations", "postgres"] {
+            fs::create_dir(state.path().join("apps").join(name)).unwrap();
+        }
+        fs::write(state.path().join("apps/chatgpt-access.json"), "{}").unwrap();
+        fs::write(
+            state.path().join("credentials.json"),
+            r#"{"scope":"local"}"#,
+        )
+        .unwrap();
+        for name in CONFIG_FILES.iter().copied().chain([
+            "studio.env",
+            "native-agent.env",
+            "postgres.env",
+            "delivery-admin-token",
+        ]) {
+            fs::write(state.path().join("config").join(name), "private").unwrap();
+        }
+        let socket = state.path().join("engine.sock");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        let images: Map<String, Value> = HOST_IMAGES
+            .iter()
+            .map(|key| {
+                (
+                    key.to_string(),
+                    json!(format!("image@sha256:{}", "a".repeat(64))),
+                )
+            })
+            .collect();
+        let lock = json!({"schema_version":1,"platform":"linux/arm64","composition_profile":"host-docker",
+            "docker":{"socket":socket,"workspace_root":state.path().join("workspaces")},"images":images});
+        let rendered = render("local", state.path(), &lock, false).unwrap();
+        let services = rendered["services"].as_object().unwrap();
+        assert_eq!(services.len(), 8);
+        assert!(!services.contains_key("sandbox-docker"));
+        assert!(!services.contains_key("deploy-docker"));
+        assert_eq!(rendered["name"], "hamster-local");
+        assert_eq!(
+            services["deliver"]["environment"]["DOCKER_HOST"],
+            "unix:///var/run/docker.sock"
+        );
+        assert_eq!(
+            services["signals"]["environment"]["SYSTEM_CLICKSTACK_ENABLED"],
+            "0"
+        );
+        assert_eq!(services["studio"]["ports"][0], "127.0.0.1:17410:8080");
+        assert_eq!(
+            services["discover"]["ports"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap(),
+            "127.0.0.1:17416:17510"
+        );
+        let mut enabled = lock;
+        enabled["features"] = json!({"clickstack":true});
+        enabled["images"]["mongo"] = json!(format!("mongo@sha256:{}", "b".repeat(64)));
+        let optional = render("local", state.path(), &enabled, false).unwrap();
+        assert!(optional["services"].get("mongo").is_some());
+        assert_eq!(
+            optional["services"]["signals"]["environment"]["SYSTEM_CLICKSTACK_ENABLED"],
+            "1"
+        );
+    }
 }
