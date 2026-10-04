@@ -34,7 +34,7 @@ pub fn register(scope: &str, state: &Path) -> Result<Value> {
     register_at(scope, token, &format!("http://127.0.0.1:{port}"))
 }
 
-fn register_at(scope: &str, token: &str, endpoint: &str) -> Result<Value> {
+pub(crate) fn register_at(scope: &str, token: &str, endpoint: &str) -> Result<Value> {
     let projects: &[&str] = match scope {
         "foundry" => &["system"],
         "local" => &["hello", "calculator", "notes"],

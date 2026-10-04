@@ -1,0 +1,93 @@
+{
+  "local": {
+    "schema_version": 1,
+    "scope": "local",
+    "projects": [
+      {
+        "project_id": "4799c098-902d-5c45-b4b2-c92b1e283c8d",
+        "project_slug": "hello",
+        "enabled": true,
+        "publisher": "/usr/local/bin/system-worker",
+        "builder_image": "rust:1.98-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e",
+        "runtime_image": "debian:bookworm-slim@sha256:abd67ffcfa541b485a3dff59865ab629aa048a6c613e639d36e7456b0b229241",
+        "dockerfile": "Dockerfile",
+        "validation": [
+          "cargo",
+          "test",
+          "--locked"
+        ],
+        "review_step": "review",
+        "admission_url": "http://registry-admission:8092",
+        "admission_token_file": "/run/system/admission-token",
+        "estimated_publish_bytes": 536870912,
+        "timeout_seconds": 1800
+      },
+      {
+        "project_id": "cab20146-a0c4-5e58-9287-f89a94366a5a",
+        "project_slug": "calculator",
+        "enabled": true,
+        "publisher": "/usr/local/bin/system-worker",
+        "builder_image": "rust:1.98-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e",
+        "runtime_image": "debian:bookworm-slim@sha256:abd67ffcfa541b485a3dff59865ab629aa048a6c613e639d36e7456b0b229241",
+        "dockerfile": "Dockerfile",
+        "validation": [
+          "cargo",
+          "test",
+          "--locked"
+        ],
+        "review_step": "review",
+        "admission_url": "http://registry-admission:8092",
+        "admission_token_file": "/run/system/admission-token",
+        "estimated_publish_bytes": 536870912,
+        "timeout_seconds": 1800
+      },
+      {
+        "project_id": "89f7f1f2-e3d8-5800-a328-92ec7cf68673",
+        "project_slug": "notes",
+        "enabled": true,
+        "publisher": "/usr/local/bin/system-worker",
+        "builder_image": "rust:1.98-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e",
+        "runtime_image": "debian:bookworm-slim@sha256:abd67ffcfa541b485a3dff59865ab629aa048a6c613e639d36e7456b0b229241",
+        "dockerfile": "Dockerfile",
+        "validation": [
+          "cargo",
+          "test",
+          "--locked"
+        ],
+        "review_step": "review",
+        "admission_url": "http://registry-admission:8092",
+        "admission_token_file": "/run/system/admission-token",
+        "estimated_publish_bytes": 536870912,
+        "timeout_seconds": 1800
+      }
+    ]
+  },
+  "foundry": {
+    "schema_version": 1,
+    "scope": "foundry",
+    "projects": [
+      {
+        "project_id": "cf138992-6bec-59f7-bbe8-8218a9ed3312",
+        "project_slug": "system",
+        "enabled": true,
+        "publisher": "/usr/local/bin/system-worker",
+        "builder_image": "golang@sha256:8ac98ca534ac3f51e1f420a1dd2c15e74c75cfa0f23f3ad27eb5d7236c349a0c",
+        "runtime_image": "gcr.io/distroless/static-debian12@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab",
+        "dockerfile": "Dockerfile",
+        "validation": [
+          "docker",
+          "build",
+          "--target",
+          "checks",
+          "."
+        ],
+        "review_step": "review",
+        "admission_url": "http://registry-admission:8092",
+        "admission_token_file": "/run/system/admission-token",
+        "estimated_publish_bytes": 2147483648,
+        "timeout_seconds": 1800,
+        "component": "signals"
+      }
+    ]
+  }
+}

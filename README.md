@@ -15,7 +15,8 @@ dependency locks. It does not update an installed application or qualify a new
 release. The final product brand, repository visibility, and public marketing
 launch remain deferred.
 
-Start with the [local runbook](docs/local.md) for installation or
+Install the complete local product with `system install`; the [installation guide](docs/install.md) covers prerequisites, credentials, and lifecycle commands.
+Use the [local runbook](docs/local.md) for lower-level service operations or
 [Studio's local runtime runbook](apps/studio/docs/local-runtime.md) for an isolated
 application candidate. The former dashboard prototype and `system-web` host are
 retired; Studio uses its owning APIs and durable product state. No desktop shell

@@ -42,11 +42,34 @@ const CONFIG_FILES: &[&str] = &[
 const TEMPLATE: &str = include_str!(concat!(env!("OUT_DIR"), "/compose.template.json"));
 
 pub fn render(scope: &str, state: &Path, lock: &Value, foundations_only: bool) -> Result<Value> {
+    render_with_offset(scope, state, lock, foundations_only, 0)
+}
+
+/// Render a complete installation, optionally isolated alongside the default scope.
+pub fn render_for_install(
+    scope: &str,
+    state: &Path,
+    lock: &Value,
+    port_offset: u16,
+) -> Result<Value> {
+    render_with_offset(scope, state, lock, false, port_offset)
+}
+
+fn render_with_offset(
+    scope: &str,
+    state: &Path,
+    lock: &Value,
+    foundations_only: bool,
+    port_offset: u16,
+) -> Result<Value> {
     let base = match scope {
         "foundry" => 17300,
         "local" => 17400,
         _ => bail!("scope must be foundry or local"),
     };
+    let base = (base as u16)
+        .checked_add(port_offset)
+        .ok_or_else(|| anyhow!("installation port offset is out of range"))?;
     let images = validate_lock(lock, foundations_only)?;
     let state = state
         .canonicalize()
@@ -61,7 +84,12 @@ pub fn render(scope: &str, state: &Path, lock: &Value, foundations_only: bool) -
         base,
         state: path_text(&state)?,
     };
-    let expanded = context.expand(&selected)?;
+    let mut expanded = context.expand(&selected)?;
+    if port_offset != 0 {
+        let name = format!("hamster-{scope}-install-{port_offset}");
+        expanded["name"] = json!(name);
+        expanded["networks"]["setup"]["name"] = json!(format!("{name}-setup-api"));
+    }
     fingerprint_services(expanded)
 }
 
@@ -71,6 +99,12 @@ fn path_text(path: &Path) -> Result<&str> {
 }
 
 fn valid_image(image: &str) -> bool {
+    if let Some(digest) = image.strip_prefix("sha256:") {
+        return digest.len() == 64
+            && digest
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
+    }
     let Some((name, digest)) = image.split_once("@sha256:") else {
         return false;
     };

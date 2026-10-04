@@ -1,5 +1,7 @@
 # Foundry and Local
 
+For a complete product installation, use `system install` and follow [the installation guide](install.md). This runbook documents the existing lower-level service commands.
+
 Foundry builds system checkpoints and promotes their existing images into Local.
 Local builds Hello, Calculator, and Notes on durable Git branches. Cloud remains
 a later target.
