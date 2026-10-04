@@ -109,6 +109,8 @@ assert len(foundry_source) == 40 and all(c in '0123456789abcdef' for c in foundr
 bootstrap_asset = f'system-{metadata["version"]}-foundry-source.tar.gz'
 subprocess.run(['git', '-C', str(Path(args.foundry_source_repo).resolve()), 'archive', '--format=tar.gz', '--output', str(out / bootstrap_asset), foundry_source], check=True)
 bootstrap_sources = {'foundry': {'asset': bootstrap_asset, 'repository': 'gethamster/signals', 'sourceCommit': foundry_source}}
+studio_source = images['images']['studio']['sourceCommit']
+assert not run('git', 'diff', studio_source, 'HEAD', '--', 'apps/studio'), 'Qualified Studio authored source differs from this distribution'
 studio = out / f'studio-{metadata["version"]}-{platform}.tar.gz'
 with tarfile.open(studio, 'w:gz') as archive:
     archive.add(Path(args.studio_binary).resolve(), arcname='bin/foundry')
@@ -116,7 +118,7 @@ with tarfile.open(studio, 'w:gz') as archive:
     archive.add(ROOT / 'apps/studio/server/migrations', arcname='migrations')
 manifest = {'schemaVersion': 1, 'version': metadata['version'], 'repository': metadata['repository'], 'sourceCommit': source,
             'sourceTree': run('git', 'rev-parse', 'HEAD^{tree}'), 'platform': platform,
-            'applications': {'studio': {'asset': studio.name, 'sourceCommit': source, 'binarySha256': sha(Path(args.studio_binary)), 'importedSourceCommit': json.loads((ROOT / 'apps/studio/source-import.json').read_text())['sourceCommit']},
+            'applications': {'studio': {'asset': studio.name, 'sourceCommit': studio_source, 'binarySha256': sha(Path(args.studio_binary)), 'importedSourceCommit': json.loads((ROOT / 'apps/studio/source-import.json').read_text())['sourceCommit']},
                              'agent': native_packages}, **images, 'imageArchives': image_archives, 'bootstrapSources': bootstrap_sources,
             'assets': {f.name: {'sha256': sha(f), 'bytes': f.stat().st_size} for f in sorted(out.iterdir()) if f.is_file()}}
 (out / 'distribution-manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
