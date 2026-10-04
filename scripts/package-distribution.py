@@ -30,6 +30,7 @@ parser.add_argument('--agent-package', required=True, action='append', help='Qua
 parser.add_argument('--image-archive', action='append', default=[], help='Qualified changed image archive, retained for reproducible local installation')
 parser.add_argument('--studio-binary', required=True, help='Qualified native Studio backend for existing local installation')
 parser.add_argument('--foundry-source-repo', required=True, help='Signals checkout containing the qualified Foundry starter source commit')
+parser.add_argument('--native-catalog', action='append', default=[], help='Qualified scope=/path/catalog.json and adjacent verified native archives')
 parser.add_argument('--include-runtime-images', action='store_true', help='Bundle every pinned runtime image for a fresh offline installation')
 args = parser.parse_args()
 assert not run('git', 'status', '--porcelain'), 'Commit the integrated candidate before packaging'
@@ -116,8 +117,45 @@ with tarfile.open(studio, 'w:gz') as archive:
     archive.add(Path(args.studio_binary).resolve(), arcname='bin/foundry')
     archive.add(ROOT / 'apps/studio/web/dist', arcname='web')
     archive.add(ROOT / 'apps/studio/server/migrations', arcname='migrations')
+native_catalogs = {}
+assert args.native_catalog, 'The default native installation requires a qualified native catalog'
+for catalog_input in args.native_catalog:
+    scope, catalog_path = catalog_input.split('=', 1)
+    catalog_path = Path(catalog_path).resolve()
+    catalog = json.loads(catalog_path.read_text())
+    assert catalog['schemaVersion'] == 1 and catalog['completeSystem'] is True, 'Native catalog is not a qualified complete System'
+    profile = catalog['profile']
+    platforms = {artifact['platform']['os'] + '-' + artifact['platform']['architecture'] for artifact in profile['artifacts'].values()}
+    assert len(platforms) == 1, 'Native catalog mixes host platforms'
+    platform_key = platforms.pop()
+    assert scope in ('foundry', 'local') and platform_key in ('darwin-arm64', 'darwin-x86_64', 'linux-arm64', 'linux-x86_64'), 'Unsupported native catalog identity'
+    key = scope + '/' + platform_key
+    assert key not in native_catalogs, 'Duplicate native catalog'
+    for name, artifact in profile['artifacts'].items():
+        assert name and all(c.isalnum() or c in '_-' for c in name), 'Invalid native artifact name'
+        archive_path = Path(artifact['archive'])
+        assert not archive_path.is_absolute() and '..' not in archive_path.parts, 'Unsafe native archive path'
+        archive = catalog_path.parent / archive_path
+        assert archive.is_file() and not archive.is_symlink(), 'Native archive must be a regular file'
+        assert sha(archive) == artifact['sha256'] and archive.stat().st_size == artifact['bytes'], 'Native archive identity differs from catalog'
+        asset = f'system-native-{scope}-{platform_key}-{name}-{artifact["sha256"][:16]}.tar.gz'
+        if (out / asset).exists():
+            assert sha(out / asset) == artifact['sha256'], 'Native asset name collision'
+        else:
+            shutil.copy(archive, out / asset)
+        artifact['archive'] = asset
+    asset = f'system-native-{scope}-{platform_key}.json'
+    (out / asset).write_text(json.dumps(catalog, indent=2, sort_keys=True) + '\n')
+    native_catalogs[key] = {'asset': asset, 'sha256': sha(out / asset)}
+host_platforms = {
+    'aarch64-apple-darwin': 'darwin-arm64', 'x86_64-apple-darwin': 'darwin-x86_64',
+    'aarch64-unknown-linux-gnu': 'linux-arm64', 'x86_64-unknown-linux-gnu': 'linux-x86_64',
+    'aarch64-unknown-linux-musl': 'linux-arm64', 'x86_64-unknown-linux-musl': 'linux-x86_64',
+}
+assert platform in host_platforms, 'Unsupported native CLI host'
+assert 'local/' + host_platforms[platform] in native_catalogs, 'Missing default native host catalog'
 manifest = {'schemaVersion': 1, 'version': metadata['version'], 'repository': metadata['repository'], 'sourceCommit': source,
-            'sourceTree': run('git', 'rev-parse', 'HEAD^{tree}'), 'platform': platform,
+            'sourceTree': run('git', 'rev-parse', 'HEAD^{tree}'), 'platform': platform, 'nativeCatalogs': native_catalogs,
             'applications': {'studio': {'asset': studio.name, 'sourceCommit': studio_source, 'binarySha256': sha(Path(args.studio_binary)), 'importedSourceCommit': json.loads((ROOT / 'apps/studio/source-import.json').read_text())['sourceCommit']},
                              'agent': native_packages}, **images, 'imageArchives': image_archives, 'bootstrapSources': bootstrap_sources,
             'assets': {f.name: {'sha256': sha(f), 'bytes': f.stat().st_size} for f in sorted(out.iterdir()) if f.is_file()}}
