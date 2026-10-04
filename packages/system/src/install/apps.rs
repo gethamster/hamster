@@ -178,6 +178,23 @@ fn origin(base: u16, offset: u16) -> Result<String> {
 }
 
 pub fn configure(p: &PreparedInstall) -> Result<()> {
+    configure_environment(p, false)
+}
+
+/// Reuse application-owned auth, organization and session configuration for native services.
+/// This prepares environment files only; PostgreSQL and application lifecycle stay with the caller.
+pub fn configure_native(p: &PreparedInstall) -> Result<Value> {
+    configure_environment(p, true)?;
+    let runtime = read(p)?;
+    let postgres: Value =
+        serde_json::from_slice(&fs::read(directory(p).join("postgres-env.json"))?)?;
+    Ok(
+        json!({"studio":runtime.studio_env,"agent":runtime.native_env,"postgres":postgres,
+        "organizationId":runtime.organization_id,"studioUrl":runtime.studio_url}),
+    )
+}
+
+fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
     if runtime_path(p).exists() {
         let mut runtime = read(p)?;
         if super::container::enabled(p) {
@@ -354,7 +371,11 @@ pub fn configure(p: &PreparedInstall) -> Result<()> {
         "system-{}-{}-studio-postgres",
         p.options.scope, p.options.port_offset
     );
-    let image = postgres_image(p)?;
+    let image = if native {
+        String::new()
+    } else {
+        postgres_image(p)?
+    };
     private_json(
         &directory(p).join("postgres-env.json"),
         &json!({"POSTGRES_USER":"system","POSTGRES_DB":"studio","POSTGRES_PASSWORD":password}),
