@@ -101,6 +101,21 @@
         "owner": "distribution",
         "source": "distribution/helm/system/templates/statefulsets.yaml",
         "target": "templates/statefulsets.yaml"
+      },
+      {
+        "owner": "discovery",
+        "source": "discovery/helm/studio.yaml",
+        "target": "templates/studio.yaml"
+      },
+      {
+        "owner": "discovery",
+        "source": "discovery/helm/native-agent.yaml",
+        "target": "templates/native-agent.yaml"
+      },
+      {
+        "owner": "sandboxes",
+        "source": "sandboxes/helm/native-ax-tunnels.yaml",
+        "target": "templates/native-ax-tunnels.yaml"
       }
     ]
   }

@@ -192,12 +192,15 @@ fn migrated_helm_preserves_baseline_files_and_bytes() {
         .iter()
         .map(|(name, bytes)| (name.clone(), format!("{:x}", Sha256::digest(bytes))))
         .collect();
-    assert_eq!(hashes, baseline);
+    // New optional resources may be added; every pre-migration chart file stays byte-identical.
+    for (name, hash) in &baseline {
+        assert_eq!(hashes.get(name), Some(hash), "{name}");
+    }
     let embedded: std::collections::BTreeMap<_, _> = system_setup::resources::CHART_FILES
         .iter()
         .map(|(name, bytes)| (name.to_string(), format!("{:x}", Sha256::digest(bytes))))
         .collect();
-    assert_eq!(embedded, baseline);
+    assert_eq!(embedded, hashes);
 }
 
 #[test]
