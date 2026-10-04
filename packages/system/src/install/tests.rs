@@ -277,3 +277,45 @@ fn native_dependencies_do_not_replace_required_core_images() {
         .remove("local/core/registry");
     assert!(release::required_images(&fixture, "local").is_err());
 }
+
+#[test]
+fn canonical_execution_grants_preserve_existing_project_identity_on_retry() {
+    let projects = vec![
+        ("calculator".into(), "existing-id".into()),
+        ("notes".into(), "new-id".into()),
+    ];
+    let mut operations = Vec::new();
+    provision::register_projects_with("local", &projects, |method, payload| {
+        operations.push((method.to_owned(), payload.clone()));
+        Ok(if method == "project_list" {
+            json!([{"id":"existing-id","slug":"calculator","tenant_id":"local"}])
+        } else {
+            json!({})
+        })
+    })
+    .unwrap();
+    assert_eq!(
+        operations
+            .iter()
+            .filter(|(method, _)| method == "project_create")
+            .count(),
+        1
+    );
+    let grants = operations
+        .iter()
+        .filter(|(method, _)| method == "project_runtime_grant")
+        .map(|(_, payload)| payload.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        grants,
+        vec![
+            json!({"project":"existing-id","runtime":"local"}),
+            json!({"project":"new-id","runtime":"local"})
+        ]
+    );
+    let create = operations
+        .iter()
+        .position(|(method, _)| method == "project_create")
+        .unwrap();
+    assert_eq!(operations[create + 1].0, "project_runtime_grant");
+}

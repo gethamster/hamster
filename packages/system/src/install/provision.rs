@@ -189,23 +189,35 @@ pub(super) fn call(p: &PreparedInstall, method: &str, payload: &Value) -> Result
     Ok(serde_json::from_str(&output)?)
 }
 fn register_projects(p: &PreparedInstall, projects: &[(String, String)]) -> Result<()> {
-    let existing = call(p, "project_list", &json!({}))?;
+    register_projects_with(&p.options.scope, projects, |method, payload| {
+        call(p, method, payload)
+    })
+}
+pub(super) fn register_projects_with(
+    scope: &str,
+    projects: &[(String, String)],
+    mut invoke: impl FnMut(&str, &Value) -> Result<Value>,
+) -> Result<()> {
+    let existing = invoke("project_list", &json!({}))?;
     let existing = existing
         .as_array()
         .ok_or_else(|| anyhow::anyhow!("invalid Delivery project list"))?;
     for (slug, id) in projects {
         if let Some(project) = existing.iter().find(|project| project["id"] == *id) {
             ensure!(
-                project["slug"] == *slug && project["tenant_id"] == p.options.scope,
+                project["slug"] == *slug && project["tenant_id"] == scope,
                 "existing canonical Delivery project binding differs"
             );
         } else {
-            call(
-                p,
+            invoke(
                 "project_create",
-                &json!({"id":id,"slug":slug,"name":slug,"tenant_id":p.options.scope,"concurrency":1,"isolation":"native"}),
+                &json!({"id":id,"slug":slug,"name":slug,"tenant_id":scope,"concurrency":1,"isolation":"native"}),
             )?;
         }
+        invoke(
+            "project_runtime_grant",
+            &json!({"project":id,"runtime":"local"}),
+        )?;
     }
     Ok(())
 }
