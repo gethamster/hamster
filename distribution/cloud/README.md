@@ -102,10 +102,11 @@ Pin `images.applications.agent` with `image`, `source_revision`,
 package owns `bin/system-ax-sandbox` and its `sandboxActorSha256`; never copy an
 unlisted binary or substitute deployment identities.
 
-The native environment Secret contains `SYSTEM_AGENT_AX_TOKEN_SECRET` (at least
-32 bytes), matching `ADAM_FOUNDRY_SERVICE_SECRET`, and the same explicit
+The native environment Secret contains `SYSTEM_AGENT_AX_TOKEN_SECRET`,
+`SYSTEM_AGENT_INTERNAL_SECRET` and `ADAM_OAUTH_SECRET` (each at least 32 bytes),
+matching `ADAM_FOUNDRY_SERVICE_SECRET`, and the same explicit
 `ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON` as Studio. Its route revisions must
-match the selected package. The model owner Secret contains `access.json`, the
+match the selected package, and optional assertion audiences must match Studio. The model owner Secret contains `access.json`, the
 explicit access-only ChatGPT owner file; refresh credentials remain with the
 owner. The init container copies it to a 0600 memory-backed file. Updating owner
 access requires a scoped pod restart; the agent never performs owner refresh.

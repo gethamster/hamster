@@ -60,6 +60,7 @@ spec:
             - {name: SYSTEM_AGENT_EXPECTED_DEPLOYMENT_ID, value: {{ $agent.nativeDeploymentId | quote }}}
             - {name: SYSTEM_AGENT_STATE_DIR, value: /data/native}
             - {name: ADAM_DB, value: /data/native/native-adam.db}
+            - {name: ADAM_PUBLIC_URL, value: "http://native-agent.{{ .Values.global.namespace }}.svc.cluster.local:8080"}
             - {name: SYSTEM_OBSERVATION_SPOOL, value: /data/native/observations.jsonl}
             - {name: SYSTEM_AGENT_CHATGPT_ACCESS_FILE, value: /model/access.json}
             - {name: SYSTEM_AGENT_AX_API_URL, value: "http://127.0.0.1:9090"}

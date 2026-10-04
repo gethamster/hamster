@@ -72,6 +72,21 @@ pub fn secrets(
     studio: &Value,
     owner: &Value,
 ) -> Result<()> {
+    for key in ["SYSTEM_AGENT_INTERNAL_SECRET", "ADAM_OAUTH_SECRET"] {
+        ensure!(
+            text(native, key)?.len() >= 32,
+            "native persistent authentication secret required: {key}"
+        );
+    }
+    ensure!(
+        native["ADAM_FOUNDRY_SERVICE_AUDIENCE"]
+            .as_str()
+            .unwrap_or("adam-foundry")
+            == studio["FOUNDRY_ADAM_SERVICE_AUDIENCE"]
+                .as_str()
+                .unwrap_or("adam-foundry"),
+        "Studio/native assertion audience differs"
+    );
     ensure!(
         !text(native, "SYSTEM_AGENT_AX_TOKEN_SECRET")?
             .trim()
