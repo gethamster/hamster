@@ -352,3 +352,45 @@ fn network_reconciliation_changes_only_the_prior_generated_profile() {
         None
     );
 }
+
+#[test]
+fn delivery_repository_identity_can_commit_and_preserves_custom_identity() {
+    use std::process::Command;
+    let directory = tempfile::tempdir().unwrap();
+    let run = |arguments: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(directory.path())
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    run(&["init"]);
+    let configure = || {
+        assert!(
+            Command::new("sh")
+                .args(["-eu", "-c", provision::GIT_IDENTITY_SCRIPT, "--"])
+                .arg(directory.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    configure();
+    run(&["commit", "--allow-empty", "-m", "service merge identity"]);
+    assert_eq!(run(&["config", "--local", "user.name"]), "System Delivery");
+    assert_eq!(
+        run(&["config", "--local", "user.email"]),
+        "system-delivery@localhost"
+    );
+    run(&["config", "user.name", "Existing Author"]);
+    run(&["config", "user.email", "existing@example.test"]);
+    configure();
+    assert_eq!(run(&["config", "--local", "user.name"]), "Existing Author");
+    assert_eq!(
+        run(&["config", "--local", "user.email"]),
+        "existing@example.test"
+    );
+}

@@ -10,6 +10,7 @@ use std::{
     process::Stdio,
 };
 use uuid::Uuid;
+pub(super) const GIT_IDENTITY_SCRIPT: &str = r#"git -C "$1" config --local --get user.name >/dev/null 2>&1 || git -C "$1" config user.name 'System Delivery'; git -C "$1" config --local --get user.email >/dev/null 2>&1 || git -C "$1" config user.email 'system-delivery@localhost';"#;
 
 pub fn reconcile(p: &PreparedInstall) -> Result<()> {
     let scope = &p.options.scope;
@@ -65,7 +66,11 @@ pub fn reconcile(p: &PreparedInstall) -> Result<()> {
         }
         let directory = format!("/workspace/{slug}");
         let remote = format!("http://deliver-bridge:8090/git/{slug}");
-        let script = r#"set -eu; IFS= read -r credential; if [ -d "$1/.git" ]; then [ "$(git -C "$1" remote get-url origin)" = "$2" ]; else GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Bearer $credential" git clone "$2" "$1" >&2; fi; git -C "$1" rev-parse HEAD"#;
+        let script = [
+            r#"set -eu; IFS= read -r credential; if [ -d "$1/.git" ]; then [ "$(git -C "$1" remote get-url origin)" = "$2" ]; else GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Bearer $credential" git clone "$2" "$1" >&2; fi; "#,
+            GIT_IDENTITY_SCRIPT,
+            r#"git -C "$1" rev-parse HEAD"#,
+        ].join(" ");
         let mut input = tempfile::tempfile()?;
         let token = credentials["git_proxy"][slug]
             .as_str()
@@ -79,7 +84,7 @@ pub fn reconcile(p: &PreparedInstall) -> Result<()> {
         core::compose_stdin(
             p,
             &[
-                "exec", "-T", "deliver", "sh", "-c", script, "--", &directory, &remote,
+                "exec", "-T", "deliver", "sh", "-c", &script, "--", &directory, &remote,
             ],
             Stdio::from(input),
         )?;
