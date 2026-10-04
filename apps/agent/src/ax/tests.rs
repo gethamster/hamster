@@ -108,6 +108,33 @@ async fn real_actor_sdk_commands_files_auth_and_timeout() {
     .unwrap()
     .unwrap();
     assert_ne!(result.exit_code, 0);
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        session.run(SandboxRunOptions {
+            cmd: "/bin/sleep".into(),
+            args: vec!["10".into()],
+            stdin: Some(bytes::Bytes::from(vec![b'x'; 1024 * 1024])),
+            timeout_ms: Some(50),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_ne!(result.exit_code, 0);
+    for _ in 0..140 {
+        assert_eq!(
+            session
+                .run(SandboxRunOptions {
+                    cmd: "/usr/bin/true".into(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+                .exit_code,
+            0
+        );
+    }
     // A lost POST response can be retried with the same operation ID without executing twice.
     let id = uuid::Uuid::new_v4().to_string();
     let command = serde_json::json!({"cmd":"/bin/sh","args":["-c",format!("printf x >> '{}'",root.join("once").display())],"cwd":null,"env":{},"stdin":null,"timeoutMs":null});
@@ -119,6 +146,21 @@ async fn real_actor_sdk_commands_files_auth_and_timeout() {
             .unwrap();
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(std::fs::read(root.join("once")).unwrap(), b"x");
+    remote
+        .json(
+            reqwest::Method::DELETE,
+            &format!("/processes/{id}/release"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        remote
+            .json(reqwest::Method::POST, "/processes", Some(body.clone()))
+            .await
+            .is_err()
+    );
     assert_eq!(std::fs::read(root.join("once")).unwrap(), b"x");
     let mut changed = body;
     changed["command"]["cmd"] = "/bin/false".into();

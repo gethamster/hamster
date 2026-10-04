@@ -99,6 +99,7 @@ impl Actor {
         Router::new()
             .route("/processes", post(spawn))
             .route("/processes/{id}", delete(kill))
+            .route("/processes/{id}/release", delete(release))
             .route("/processes/{id}/stdout", get(stdout))
             .route("/processes/{id}/stderr", get(stderr))
             .route("/processes/{id}/wait", get(wait))
@@ -156,12 +157,21 @@ async fn spawn(State(actor): State<Actor>, Json(body): Json<Spawn>) -> Result<Js
     let digest = super::rpc::hex(&Sha256::digest(
         serde_json::to_vec(&body.command).map_err(|_| StatusCode::BAD_REQUEST)?,
     ));
+    let receipts = actor.root.join(".system-ax-process-receipts");
+    let receipt = receipts.join(&body.id);
     let mut processes = actor.processes.lock().await;
     if let Some(existing) = processes.get(&body.id) {
         if existing.digest != digest {
             return Err(StatusCode::CONFLICT);
         }
         return Ok(Json(json!({"id":body.id})));
+    }
+    if let Ok(previous) = tokio::fs::read_to_string(&receipt).await {
+        return Err(if previous == digest {
+            StatusCode::GONE
+        } else {
+            StatusCode::CONFLICT
+        });
     }
     if processes.len() >= 128 {
         return Err(StatusCode::TOO_MANY_REQUESTS);
@@ -186,7 +196,7 @@ async fn spawn(State(actor): State<Actor>, Json(body): Json<Spawn>) -> Result<Js
         .kill_on_drop(true);
     command.process_group(0);
     let mut child = command.spawn().map_err(|_| StatusCode::BAD_REQUEST)?;
-    let mut input = child
+    let input = child
         .stdin
         .take()
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -214,28 +224,45 @@ async fn spawn(State(actor): State<Actor>, Json(body): Json<Spawn>) -> Result<Js
             .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?,
         stderr.clone(),
     ));
-    if let Some(bytes) = &body.command.stdin {
-        input
-            .write_all(bytes)
-            .await
-            .map_err(|_| StatusCode::BAD_REQUEST)?;
-    }
     let process = Arc::new(Process {
         child: Mutex::new(child),
-        stdin: Mutex::new(if body.command.stdin.is_some() {
-            None
-        } else {
-            Some(input)
-        }),
+        stdin: Mutex::new(Some(input)),
         stdout,
         stderr,
         digest,
     });
     processes.insert(body.id.clone(), process.clone());
+    drop(processes);
+    if let Some(bytes) = body.command.stdin {
+        let writer = process.clone();
+        tokio::spawn(async move {
+            let mut stdin = writer.stdin.lock().await;
+            if let Some(mut input) = stdin.take() {
+                let _ = input.write_all(&bytes).await;
+            }
+        });
+    }
     if let Some(timeout) = body.command.timeout_ms {
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(timeout)).await;
-            let _ = kill_process(&process).await;
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout);
+            loop {
+                if process
+                    .child
+                    .lock()
+                    .await
+                    .try_wait()
+                    .ok()
+                    .flatten()
+                    .is_some()
+                {
+                    break;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    let _ = kill_process(&process).await;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
         });
     }
     Ok(Json(json!({"id":body.id})))
@@ -394,4 +421,21 @@ async fn remove(
         return Err(StatusCode::BAD_REQUEST);
     }
     Ok(Json(json!({"removed":true})))
+}
+
+async fn release(State(actor): State<Actor>, Path(id): Path<String>) -> Result<Json<Value>, Error> {
+    let mut processes = actor.processes.lock().await;
+    if let Some(process) = processes.get(&id) {
+        kill_process(process).await?;
+        let directory = actor.root.join(".system-ax-process-receipts");
+        tokio::fs::create_dir_all(&directory)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        // A tiny durable receipt prevents a retired operation from executing again.
+        tokio::fs::write(directory.join(&id), &process.digest)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        processes.remove(&id);
+    }
+    Ok(Json(json!({"released":true})))
 }

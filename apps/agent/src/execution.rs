@@ -59,8 +59,8 @@ impl ExecutionConfig {
         anyhow::ensure!(
             read_env("SYSTEM_AGENT_SANDBOX_BACKEND")?
                 .as_deref()
-                .is_none_or(|backend| matches!(backend, "docker" | "ax")),
-            "SYSTEM_AGENT_SANDBOX_BACKEND must be docker or ax"
+                .is_none_or(|backend| matches!(backend, "docker" | "process" | "ax")),
+            "SYSTEM_AGENT_SANDBOX_BACKEND must be docker, process or ax"
         );
         let profile = read_env("SYSTEM_AGENT_PROFILE")?.unwrap_or_else(|| "foundry".into());
         let provider =
@@ -126,11 +126,20 @@ pub fn definition(description: &str, specialist: bool) -> AgentDefinition {
 
 pub fn sandbox() -> Export {
     let definition = adam_sandbox::define_sandbox(adam_sandbox::DefineSandboxInput {
-        backend: (std::env::var("SYSTEM_AGENT_SANDBOX_BACKEND")
-            .ok()
+        backend: match read_env("SYSTEM_AGENT_SANDBOX_BACKEND")
+            .expect("Valid sandbox backend configuration")
             .as_deref()
-            == Some("ax"))
-        .then(|| adam::SandboxBackendSource::Factory(Arc::new(|| Arc::new(crate::ax::AxBackend)))),
+        {
+            Some("ax") => Some(adam::SandboxBackendSource::Factory(Arc::new(|| {
+                Arc::new(crate::ax::AxBackend)
+            }))),
+            Some(backend @ ("docker" | "process")) => Some(adam::SandboxBackendSource::Value(
+                adam_sandbox::find_backend(backend)
+                    .expect("Configured SDK sandbox backend must be linked"),
+            )),
+            None => None,
+            Some(_) => panic!("SYSTEM_AGENT_SANDBOX_BACKEND must be docker, process or ax"),
+        },
         description: Some(
             "Isolated skill resources; System actions use authorized Foundry tools.".into(),
         ),

@@ -15,8 +15,10 @@ immutable repository digest; a mutable tag is rejected.
 Build the native package with `scripts/native_package.py build --sandbox-backend
 ax` plus its real model execution settings. The compiled backend participates
 in the SDK source graph and actual native deployment identity. The launcher
-freezes that backend setting. Existing packages without a backend field retain
-Docker semantics. An AX package is a new authored deployment; retained sessions
+freezes that backend setting. The `process` backend explicitly selects the SDK host subprocess implementation
+for a native installation; it provides a scratch filesystem jail and fail-closed
+OS network restrictions, with lower isolation than AX. Existing packages without
+a backend field retain their original SDK selection semantics. An AX package is a new authored deployment; retained sessions
 need the existing explicit compatibility mechanism and compatible sandbox
 state. Never substitute an old deployment hash.
 
@@ -33,7 +35,8 @@ session data; commands and files require the derived per-actor bearer.
 The current System authored template has no bootstrap hook. Unsupported hooks
 fail explicitly. Files are bounded to 64 MiB and each process output stream to
 2 MiB; overflow reports an error. Cancellation and timeouts kill the owned
-process group. Repeated process IDs cannot execute changed commands, and template
+process group. The SDK releases completed process/output memory and retains a small durable
+operation digest; retired IDs cannot execute again. Repeated process IDs cannot execute changed commands, and template
 initialization can resume after interruption.
 
 Local SDK/actor integration tests exercise commands, stdin, files, timeouts,

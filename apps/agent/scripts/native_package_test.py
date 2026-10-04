@@ -105,6 +105,7 @@ class NativeDeploymentIdentityTests(unittest.TestCase):
     def test_compiled_backend_is_frozen_and_legacy_packages_remain_docker(self):
         execution = {"profile":"foundry", "modelProvider":"chatgpt", "modelId":"gpt-5.4", "contextWindowTokens":128000}
         self.assertEqual(package.execution_environment(execution)["SYSTEM_AGENT_SANDBOX_BACKEND"], "docker")
+        self.assertEqual(package.execution_environment({**execution, "sandboxBackend":"process"})["SYSTEM_AGENT_SANDBOX_BACKEND"], "process")
         self.assertEqual(package.execution_environment({**execution, "sandboxBackend":"ax"})["SYSTEM_AGENT_SANDBOX_BACKEND"], "ax")
 
     def test_package_identity_selects_sdk_source_graph_not_compiled_manifest(self):

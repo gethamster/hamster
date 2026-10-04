@@ -215,6 +215,13 @@ impl Drop for Process {
         if let Some(watcher) = &self.watcher {
             watcher.abort();
         }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let remote = self.remote.clone();
+            let path = self.path("release");
+            runtime.spawn(async move {
+                let _ = remote.json(reqwest::Method::DELETE, &path, None).await;
+            });
+        }
     }
 }
 impl Process {
