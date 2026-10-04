@@ -82,10 +82,15 @@ fn compile(root: &Path, language: &str, binary: &str, commit: &str) -> Result<Pa
         "go" => {
             let output = staging.join(binary);
             let mut command = Command::new("go");
+            let package = if root.join("cmd").join(binary).join("main.go").is_file() {
+                format!("./cmd/{binary}")
+            } else {
+                ".".into()
+            };
             command
                 .args(["build", "-trimpath", "-o"])
                 .arg(&output)
-                .arg(".");
+                .arg(package);
             command.env("CGO_ENABLED", "0");
             (command, output)
         }

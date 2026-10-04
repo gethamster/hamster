@@ -248,3 +248,49 @@ fn runtime_checkout_and_worktree_state_are_rejected_outside_build_root() {
         assert!(!state.exists());
     }
 }
+
+#[test]
+fn native_archive_drains_large_valid_tar_padding() {
+    let mut fixture = Fixture::new(b"print('native')\n", None);
+    let path = fixture.root.path().join("component.tar.gz");
+    let output = Command::new("gzip")
+        .args(["-dc"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let mut bytes = output.stdout;
+    bytes.resize(bytes.len() + 2 * 1024 * 1024, 0);
+    let file = fs::File::create(&path).unwrap();
+    let mut gzip = Command::new("gzip")
+        .arg("-c")
+        .stdin(Stdio::piped())
+        .stdout(file)
+        .spawn()
+        .unwrap();
+    gzip.stdin.take().unwrap().write_all(&bytes).unwrap();
+    assert!(gzip.wait().unwrap().success());
+    fixture.profile["artifacts"]["agent"]["sha256"] = json!(archive::digest(&path).unwrap());
+    fixture.profile["artifacts"]["agent"]["bytes"] = json!(fs::metadata(&path).unwrap().len());
+    fixture.write();
+    prepare(&fixture.manifest, &fixture.state).unwrap();
+    bytes.push(1);
+    let file = fs::File::create(&path).unwrap();
+    let mut gzip = Command::new("gzip")
+        .arg("-c")
+        .stdin(Stdio::piped())
+        .stdout(file)
+        .spawn()
+        .unwrap();
+    gzip.stdin.take().unwrap().write_all(&bytes).unwrap();
+    assert!(gzip.wait().unwrap().success());
+    fixture.profile["artifacts"]["agent"]["sha256"] = json!(archive::digest(&path).unwrap());
+    fixture.profile["artifacts"]["agent"]["bytes"] = json!(fs::metadata(&path).unwrap().len());
+    fixture.write();
+    assert!(
+        prepare(&fixture.manifest, &fixture.state)
+            .unwrap_err()
+            .to_string()
+            .contains("data after its tar end")
+    );
+}
