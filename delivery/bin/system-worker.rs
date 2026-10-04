@@ -4,6 +4,9 @@ use serde_json::Value;
 use std::io::Read;
 fn execute() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("native-build") {
+        return system_setup::native_build::run(&args[1..]);
+    }
     if args == ["--help"] {
         println!("Usage: system-worker publish (JSON request on stdin)");
         return Ok(());

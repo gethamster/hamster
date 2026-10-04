@@ -1,0 +1,167 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+    },
+    "artifacts": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "archive": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "platform": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "os": {
+                "enum": [
+                  "linux",
+                  "darwin"
+                ]
+              },
+              "architecture": {
+                "enum": [
+                  "arm64",
+                  "aarch64",
+                  "x86_64",
+                  "amd64"
+                ]
+              }
+            },
+            "required": [
+              "os",
+              "architecture"
+            ]
+          },
+          "sourceCommit": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          }
+        },
+        "required": [
+          "archive",
+          "sha256",
+          "bytes",
+          "platform",
+          "sourceCommit"
+        ]
+      }
+    },
+    "services": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "artifact": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+          },
+          "role": {
+            "enum": [
+              "agent",
+              "delivery",
+              "service"
+            ]
+          },
+          "executable": {
+            "type": "string"
+          },
+          "interpreter": {
+            "const": "python3"
+          },
+          "arguments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ports": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+            },
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 1024,
+              "maximum": 65535
+            }
+          },
+          "stateDirectories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "environment": {
+            "type": "object",
+            "propertyNames": {
+              "pattern": "^[A-Z][A-Z0-9_]*$"
+            },
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "inheritEnvironment": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9_]*$"
+            },
+            "uniqueItems": true
+          },
+          "runtimeExecutable": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact",
+          "role",
+          "executable",
+          "arguments",
+          "ports",
+          "stateDirectories",
+          "environment",
+          "inheritEnvironment"
+        ]
+      }
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "name",
+    "artifacts",
+    "services"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gethamster.github.io/system/native/profile.v1.schema.json",
+  "title": "Native service archive and foreground launch profile"
+}

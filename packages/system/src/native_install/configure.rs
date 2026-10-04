@@ -1,0 +1,272 @@
+use super::*;
+use std::os::unix::fs::OpenOptionsExt;
+fn substitute(input: &str, catalog: &Catalog, state: &Path, config: &Value) -> Result<String> {
+    let mut output = String::new();
+    let mut rest = input;
+    let tokens = regex::Regex::new(
+        r"\{(?:state|artifact:[a-z0-9_-]+|config:[A-Za-z0-9_.-]+|secret:[a-z0-9_-]+|uuid:[a-z0-9_-]+|credential:[a-z0-9_.-]+|port:[a-z0-9_/-]+)\}",
+    )?;
+    while let Some(token) = tokens.find(rest) {
+        let start = token.start();
+        let end = token.end() - 1;
+        output.push_str(&rest[..start]);
+        let key = &rest[start + 1..end];
+        let replacement = if key == "state" {
+            Some(state.to_string_lossy().into_owned())
+        } else if let Some(name) = key.strip_prefix("artifact:") {
+            let artifact = catalog
+                .profile
+                .artifacts
+                .get(name)
+                .context("configuration artifact missing")?;
+            Some(
+                paths::under(state, &format!("artifacts/{}", artifact.sha256))?
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        } else if let Some(key) = key.strip_prefix("secret:") {
+            Some(
+                config["generated"][key]
+                    .as_str()
+                    .context("generated native secret missing")?
+                    .to_owned(),
+            )
+        } else if let Some(key) = key.strip_prefix("uuid:") {
+            Some(
+                config["generated"][key]
+                    .as_str()
+                    .context("generated native identity missing")?
+                    .to_owned(),
+            )
+        } else if let Some(key) = key.strip_prefix("credential:") {
+            let value = config["credentials"]
+                .pointer(&format!("/{}", key.replace('.', "/")))
+                .context("canonical credential missing")?;
+            Some(
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value.to_string()),
+            )
+        } else if let Some(key) = key.strip_prefix("config:") {
+            let value = config
+                .pointer(&format!("/{}", key.replace('.', "/")))
+                .context("required native private configuration input missing")?;
+            Some(
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value.to_string()),
+            )
+        } else if let Some(key) = key.strip_prefix("port:") {
+            if let Some((service, port)) = key.split_once('/') {
+                Some(
+                    catalog
+                        .profile
+                        .services
+                        .get(service)
+                        .and_then(|s| s.ports.get(port))
+                        .context("configuration service port missing")?
+                        .to_string(),
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        output.push_str(&replacement.unwrap_or_else(|| rest[start..=end].into()));
+        rest = &rest[end + 1..];
+    }
+    output.push_str(rest);
+    Ok(output)
+}
+fn values(value: &mut Value, catalog: &Catalog, state: &Path, config: &Value) -> Result<()> {
+    match value {
+        Value::String(text) => *text = substitute(text, catalog, state, config)?,
+        Value::Array(values) => {
+            for value in values {
+                self::values(value, catalog, state, config)?;
+            }
+        }
+        Value::Object(values) => {
+            for value in values.values_mut() {
+                self::values(value, catalog, state, config)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Path) -> Result<()> {
+    for service in catalog.profile.services.values_mut() {
+        for port in service.ports.values_mut() {
+            *port = port
+                .checked_add(options.port_offset)
+                .context("native port offset overflow")?;
+        }
+    }
+    let mut config: Value = match &options.config {
+        Some(path) => serde_json::from_slice(&fs::read(path)?)?,
+        None => json!({}),
+    };
+    ensure!(
+        config.is_object(),
+        "native private configuration must be an object"
+    );
+    if let Some(applications) = &catalog.applications {
+        crate::bootstrap::init::initialize(&options.scope, state)?;
+        fn root(
+            catalog: &Catalog,
+            state: &Path,
+            artifact: &str,
+            path: &str,
+        ) -> Result<std::path::PathBuf> {
+            let binding = catalog
+                .profile
+                .artifacts
+                .get(artifact)
+                .context("application archive missing")?;
+            paths::under(
+                &paths::under(state, &format!("artifacts/{}", binding.sha256))?,
+                path,
+            )
+        }
+        let prepared = crate::install::PreparedInstall {
+            options: options.clone(),
+            manifest: applications.manifest.clone(),
+            release_root: state.join("catalog"),
+            resources_root: state.join("catalog/resources"),
+            studio_root: root(
+                catalog,
+                state,
+                &applications.studio_artifact,
+                &applications.studio_path,
+            )?,
+            agent_root: root(
+                catalog,
+                state,
+                &applications.agent_artifact,
+                &applications.agent_path,
+            )?,
+        };
+        let environments = crate::install::apps::configure_native(&prepared)?;
+        if let Some(discovery) = catalog.profile.services.get_mut("discovery") {
+            let execution =
+                &applications.manifest["applications"]["agent"][&options.scope]["execution"];
+            if execution["modelProvider"] == "chatgpt" {
+                let access = environments["agent"]["SYSTEM_AGENT_CHATGPT_ACCESS_FILE"]
+                    .as_str()
+                    .context("Discovery requires the selected explicit ChatGPT owner file")?;
+                discovery
+                    .environment
+                    .insert("ADAM_MODEL_PROVIDER".into(), "chatgpt".into());
+                discovery.environment.insert(
+                    "ADAM_MODEL_ID".into(),
+                    execution["modelId"]
+                        .as_str()
+                        .context("selected model identity missing")?
+                        .into(),
+                );
+                discovery
+                    .environment
+                    .insert("ADAM_CHATGPT_ACCESS_FILE".into(), access.into());
+            }
+        }
+        for name in ["studio", "agent", "postgres"] {
+            config[name] = environments[name].clone();
+            if let Some(service) = catalog.profile.services.get_mut(name) {
+                for (key, value) in environments[name]
+                    .as_object()
+                    .context("application environment missing")?
+                {
+                    service.environment.insert(
+                        key.clone(),
+                        value
+                            .as_str()
+                            .context("invalid application environment")?
+                            .into(),
+                    );
+                }
+            }
+        }
+    }
+    let mut value = serde_json::to_value(&catalog)?;
+    let generated_path = paths::under(state, "native-generated.json")?;
+    let mut generated: Value = if generated_path.exists() {
+        serde_json::from_slice(&fs::read(&generated_path)?)?
+    } else {
+        json!({})
+    };
+    fn generate(value: &Value, generated: &mut Value) -> Result<()> {
+        match value {
+            Value::String(text) => {
+                for token in text
+                    .split('{')
+                    .skip(1)
+                    .filter_map(|s| s.split_once('}').map(|(token, _)| token))
+                {
+                    if let Some((kind, key)) = token.split_once(':')
+                        && ["secret", "uuid"].contains(&kind)
+                    {
+                        ensure!(
+                            !key.is_empty()
+                                && key
+                                    .bytes()
+                                    .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'),
+                            "invalid generated key"
+                        );
+                        if generated.get(key).is_none() {
+                            let id = uuid::Uuid::new_v4();
+                            generated[key] = if kind == "uuid" {
+                                json!(id.to_string())
+                            } else {
+                                json!(format!("{}{}", id.simple(), uuid::Uuid::new_v4().simple()))
+                            };
+                        }
+                    }
+                }
+            }
+            Value::Array(values) => {
+                for value in values {
+                    generate(value, generated)?
+                }
+            }
+            Value::Object(values) => {
+                for value in values.values() {
+                    generate(value, generated)?
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    generate(&value, &mut generated)?;
+    write_json(&generated_path, &generated)?;
+    config["generated"] = generated;
+    if value.to_string().contains("{credential:") {
+        crate::bootstrap::init::initialize(&options.scope, state)?;
+        config["credentials"] = serde_json::from_slice(&fs::read(state.join("credentials.json"))?)?;
+    }
+    values(&mut value, catalog, state, &config)?;
+    *catalog = serde_json::from_value(value)?;
+    Ok(())
+}
+pub(super) fn write(catalog: &Catalog, state: &Path) -> Result<()> {
+    for file in &catalog.files {
+        let path = paths::under(state, &file.path)?;
+        paths::private_directory(path.parent().context("configuration parent missing")?)?;
+        if path.exists() && !file.overwrite {
+            continue;
+        }
+        use std::io::Write;
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)?;
+        output.write_all(file.content.as_bytes())?;
+    }
+    Ok(())
+}

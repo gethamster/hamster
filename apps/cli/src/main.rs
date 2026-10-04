@@ -29,6 +29,11 @@ fn run() -> Result<()> {
         print!("{}", include_str!("help.txt"));
         return Ok(());
     }
+    if args.first().map(String::as_str) == Some("native") {
+        let report = system_setup::native_profile::run(&args[1..])?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     if args
         .first()
         .is_some_and(|action| matches!(action.as_str(), "install" | "start" | "stop" | "status"))
