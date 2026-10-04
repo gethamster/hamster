@@ -1,4 +1,5 @@
 //! Explicit-target Kubernetes bootstrap and inspection. Never uses default GCP targets.
+pub mod cloud;
 pub mod runtime;
 pub mod secrets;
 pub mod validate;

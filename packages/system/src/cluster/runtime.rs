@@ -157,6 +157,13 @@ pub fn secret_checks(stack: &Value) -> Result<()> {
     {
         bail!("invalid image pull Secret type");
     }
+    if super::cloud::enabled(stack) {
+        let cfg = &stack["applications"]["studio"];
+        let env = secrets::environment(&get(stack, ns, "secret", text(cfg, "existing_secret")?)?)?;
+        let database =
+            secrets::environment(&get(stack, ns, "secret", text(cfg, "database_secret")?)?)?;
+        super::cloud::secrets(stack, &env, &database)?;
+    }
     let mut envs = json!({});
     for component in validate::COMPONENTS {
         let cfg = &stack["components"][component];
@@ -375,6 +382,16 @@ pub fn status(stack: &Value, images: &Value) -> Result<()> {
             ],
             None,
         )?;
+    }
+    if super::cloud::enabled(stack) {
+        kube(
+            stack,
+            &["rollout", "status", "deployment/studio", "--timeout=120s"],
+            None,
+        )?;
+        if get(stack, ns, "service", "studio")?["spec"]["type"] != "ClusterIP" {
+            bail!("Studio service must stay private");
+        }
     }
     for name in validate::COMPONENTS.into_iter().chain(["horde-bridge"]) {
         if get(stack, ns, "service", name)?["spec"]["type"] != "ClusterIP" {

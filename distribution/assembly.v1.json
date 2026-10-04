@@ -101,6 +101,11 @@
         "owner": "distribution",
         "source": "distribution/helm/system/templates/statefulsets.yaml",
         "target": "templates/statefulsets.yaml"
+      },
+      {
+        "owner": "discovery",
+        "source": "discovery/helm/studio.yaml",
+        "target": "templates/studio.yaml"
       }
     ]
   }

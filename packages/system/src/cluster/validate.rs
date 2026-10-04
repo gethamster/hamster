@@ -349,5 +349,6 @@ pub fn validate(stack: &Value, images: &Value) -> Result<Value> {
         bail!("bridge requires matching Horde image, valid port and Secret");
     }
     values["bridge"] = json!({"image":images["bridge"]["image"],"port":stack["bridge"]["port"],"configSecret":stack["bridge"]["config_secret"]});
+    values["applications"] = super::cloud::values(stack, images)?;
     Ok(values)
 }
