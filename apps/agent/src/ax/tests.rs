@@ -22,6 +22,30 @@ fn config(router: String, state: std::path::PathBuf) -> Config {
 
 #[tokio::test]
 async fn real_actor_sdk_commands_files_auth_and_timeout() {
+    let metadata = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let metadata_address = metadata.local_addr().unwrap();
+    let upstream = tokio::spawn(async move {
+        axum::serve(metadata, axum::Router::new().route("/readyz", axum::routing::get(
+            |query: axum::extract::Query<std::collections::BTreeMap<String, String>>| async move {
+                if query.get("check").map(String::as_str) == Some("workspace") {
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE
+                } else { axum::http::StatusCode::OK }
+            }))).await.unwrap();
+    });
+    assert_eq!(
+        super::actor::metadata_ready(&format!("http://{metadata_address}/readyz?check=workspace"))
+            .await,
+        503
+    );
+    assert_eq!(
+        super::actor::metadata_ready(&format!("http://{metadata_address}/readyz")).await,
+        200
+    );
+    upstream.abort();
+    assert_eq!(
+        super::actor::metadata_ready(&format!("http://{metadata_address}/readyz")).await,
+        503
+    );
     let root = std::env::temp_dir().join(format!("system-ax-test-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
