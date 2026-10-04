@@ -56,7 +56,7 @@ fn manifest() -> Value {
     let id = format!("sha256:{digest}");
     json!({"schemaVersion":1,"repository":"gethamster/system","platform":"aarch64-apple-darwin","version":"0.1.1",
  "applications":{"agent":{"local":{"asset":"native.tar.gz"}}},
- "images":{"local/core/registry":{"imageId":id},"local/workspace/postgres":{"imageId":id},"foundry/core/registry":{"imageId":format!("sha256:{}","b".repeat(64))}},
+ "images":{"shared/sandbox/native-base":{"imageId":id,"runtimeAlias":"adam-sandbox-base:latest","sourceCommit":"a642f5ee561619ab6c04a79c8e020bdaffb02eb6"},"local/core/registry":{"imageId":id},"local/workspace/postgres":{"imageId":id},"foundry/core/registry":{"imageId":format!("sha256:{}","b".repeat(64))}},
  "imageArchives":[{"asset":"runtime.tar.gz","imageIds":[id]}],
  "assets":{"studio-0.1.1-aarch64-apple-darwin.tar.gz":{"bytes":0,"sha256":digest},"system-0.1.1-resources.tar.gz":{"bytes":0,"sha256":digest},"native.tar.gz":{"bytes":0,"sha256":digest},"runtime.tar.gz":{"bytes":0,"sha256":digest}}})
 }
@@ -247,4 +247,33 @@ fn extracts_git_archive_with_global_commit_metadata() {
         "qualified source\n"
     );
     assert!(!installed.path().join("pax_global_header").exists());
+}
+
+#[test]
+fn required_images_include_the_verified_native_sandbox_dependency() {
+    let selected = release::required_images(&manifest(), "local").unwrap();
+    assert_eq!(
+        selected.get("native-sandbox"),
+        Some(&format!("sha256:{}", "a".repeat(64)))
+    );
+}
+#[test]
+fn rejects_unrecognized_native_sandbox_alias_or_source_identity() {
+    let mut fixture = manifest();
+    fixture["images"]["shared/sandbox/native-base"]["runtimeAlias"] = json!("arbitrary:latest");
+    assert!(release::required_images(&fixture, "local").is_err());
+    fixture["images"]["shared/sandbox/native-base"]["runtimeAlias"] =
+        json!("adam-sandbox-base:latest");
+    fixture["images"]["shared/sandbox/native-base"]["sourceCommit"] = json!("unverified");
+    assert!(release::required_images(&fixture, "local").is_err());
+}
+
+#[test]
+fn native_dependencies_do_not_replace_required_core_images() {
+    let mut fixture = manifest();
+    fixture["images"]
+        .as_object_mut()
+        .unwrap()
+        .remove("local/core/registry");
+    assert!(release::required_images(&fixture, "local").is_err());
 }

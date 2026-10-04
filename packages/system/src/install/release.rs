@@ -211,14 +211,23 @@ pub(super) fn required_images(manifest: &Value, scope: &str) -> Result<BTreeMap<
             result.insert(component.into(), image_id(value)?);
         }
     }
+    ensure!(
+        !result.is_empty(),
+        "distribution has no selected installation images"
+    );
+    let sandbox = &manifest["images"]["shared/sandbox/native-base"];
+    ensure!(
+        sandbox["runtimeAlias"] == "adam-sandbox-base:latest"
+            && sandbox["sourceCommit"].as_str().is_some_and(|commit| {
+                commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }),
+        "missing qualified native sandbox dependency identity"
+    );
+    result.insert("native-sandbox".into(), image_id(sandbox)?);
     let postgres = format!("{scope}/workspace/postgres");
     result.insert(
         "studio-postgres".into(),
         image_id(&manifest["images"][&postgres])?,
-    );
-    ensure!(
-        result.len() > 1,
-        "distribution has no selected installation images"
     );
     Ok(result)
 }
@@ -322,14 +331,30 @@ pub(super) fn ensure_images(p: &PreparedInstall) -> Result<Value> {
         )?;
         inspect_image(id)?;
     }
+    let sandbox = &required["native-sandbox"];
+    // The retained SDK names this alias; bind it only to the verified distribution image.
+    runtime::process(
+        "docker",
+        &[
+            "image".into(),
+            "tag".into(),
+            sandbox.clone(),
+            "adam-sandbox-base:latest".into(),
+        ],
+        Duration::from_secs(30),
+    )?;
+    inspect_image_as("adam-sandbox-base:latest", sandbox)?;
     let images: serde_json::Map<String, Value> = required
         .into_iter()
-        .filter(|(key, _)| key != "studio-postgres")
+        .filter(|(key, _)| !["studio-postgres", "native-sandbox"].contains(&key.as_str()))
         .map(|(key, value)| (key, json!(value)))
         .collect();
     Ok(json!({"schema_version":1,"platform":"linux/arm64","images":images}))
 }
 fn inspect_image(id: &str) -> Result<()> {
+    inspect_image_as(id, id)
+}
+fn inspect_image_as(reference: &str, id: &str) -> Result<()> {
     let output = runtime::process(
         "docker",
         &[
@@ -337,7 +362,7 @@ fn inspect_image(id: &str) -> Result<()> {
             "inspect".into(),
             "--format".into(),
             "{{.Id}} {{.Os}}/{{.Architecture}}".into(),
-            id.into(),
+            reference.into(),
         ],
         Duration::from_secs(30),
     )?;
