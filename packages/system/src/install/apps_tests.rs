@@ -149,3 +149,25 @@ fn canonical_projects_supply_repository_bindings_for_studio() {
         "/workspace/system"
     );
 }
+
+#[test]
+fn studio_and_native_readiness_use_their_supported_http_paths() {
+    use std::io::{BufRead, BufReader};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for expected in ["/healthz", "/"] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            BufReader::new(&mut socket).read_line(&mut request).unwrap();
+            assert_eq!(request, format!("GET {expected} HTTP/1.1\r\n"));
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+        }
+    });
+    let origin = format!("http://{address}");
+    ready(&origin, "/healthz").unwrap();
+    ready(&origin, "/").unwrap();
+    server.join().unwrap();
+}

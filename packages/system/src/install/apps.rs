@@ -668,14 +668,14 @@ fn launch(
     );
     write(p, r)
 }
-fn ready(url: &str) -> Result<()> {
+fn ready(url: &str, path: &str) -> Result<()> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(2))
         .build()?;
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if client
-            .get(format!("{url}/healthz"))
+            .get(format!("{url}{path}"))
             .send()
             .is_ok_and(|r| r.status().is_success())
         {
@@ -704,7 +704,7 @@ pub fn start(p: &PreparedInstall) -> Result<Value> {
     let mut cmd = Command::new(&executable);
     application_environment(&mut cmd, &r.studio_env);
     launch(p, &mut r, "studio", cmd, &executable)?;
-    ready(&r.studio_url)?;
+    ready(&r.studio_url, "/healthz")?;
     let executable = p.agent_root.join("bin/system-agent");
     let mut cmd = Command::new("python3");
     cmd.arg(p.agent_root.join("bin/native_package.py"))
@@ -719,7 +719,7 @@ pub fn start(p: &PreparedInstall) -> Result<Value> {
         ]);
     application_environment(&mut cmd, &r.native_env);
     launch(p, &mut r, "native", cmd, &executable)?;
-    ready(&r.native_url)?;
+    ready(&r.native_url, "/")?;
     status(p)
 }
 pub fn status(p: &PreparedInstall) -> Result<Value> {
