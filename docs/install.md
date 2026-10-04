@@ -51,6 +51,8 @@ with one execution slot. Installation does not copy ambient login sessions or
 invent credentials. The installer enables the existing review and preview publication policies for
 these starter projects; acceptance and release remain explicit user decisions.
 Studio creates the owning workspace on the first successful authorized sign-in.
+In Studio, add a project by selecting one of the installed repositories, then
+use Chief to plan and execute work.
 
 For an exact distribution or an already downloaded release:
 

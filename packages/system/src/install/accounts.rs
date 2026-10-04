@@ -71,14 +71,11 @@ pub fn configure(p: &PreparedInstall, projects: &[(String, String)]) -> Result<(
                 "deliver",
                 "sh",
                 "-c",
-                "if [ -f \"$1\" ]; then printf present; else printf absent; fi",
+                "if [ -f \"$1\" ]; then cat \"$1\"; fi",
                 "--",
                 &path,
             ],
         )?;
-        if existing == "present" {
-            continue;
-        }
         let mode = if p.manifest["applications"]["agent"][&p.options.scope]["execution"]["modelProvider"]
             == "chatgpt"
         {
@@ -87,20 +84,39 @@ pub fn configure(p: &PreparedInstall, projects: &[(String, String)]) -> Result<(
             "api"
         };
         let mut config = format!(
-            "concurrency = 1\nautonomy = true\nallow_commands = true\ndefault_template = \"local-implementation\"\n[providers.codex]\nkind = \"codex\"\nauth_mode = {mode:?}\nbase_url = \"https://api.openai.com/v1\"\nmodel = {model:?}\naccount = {id:?}\n"
+            "concurrency = 1\nautonomy = true\nallow_commands = true\ndefault_template = \"local-implementation\"\n[providers.codex]\nkind = \"codex\"\nnetwork = true\nauth_mode = {mode:?}\nbase_url = \"https://api.openai.com/v1\"\nmodel = {model:?}\naccount = {id:?}\n"
         );
         for role in ["planner", "worker", "reviewer", "native", "codex"] {
             config.push_str(&format!(
                 "[executors.{role}]\nprovider = \"codex\"\naccount = {id:?}\n"
             ));
         }
-        provision::private_file_operation(
-            p,
-            &["project", "configure", project, "--file"],
-            config.as_bytes(),
-        )?;
+        if let Some(updated) =
+            configuration_update((!existing.is_empty()).then_some(existing.as_str()), &config)
+        {
+            provision::private_file_operation(
+                p,
+                &["project", "configure", project, "--file"],
+                updated.as_bytes(),
+            )?;
+        }
     }
     Ok(())
+}
+pub(super) fn configuration_update<'a>(
+    existing: Option<&str>,
+    configured: &'a str,
+) -> Option<&'a str> {
+    // Correct only our exact prior generated profile; operator configuration stays untouched.
+    match existing {
+        None => Some(configured),
+        Some(prior)
+            if prior.trim_end() == configured.replacen("network = true\n", "", 1).trim_end() =>
+        {
+            Some(configured)
+        }
+        _ => None,
+    }
 }
 pub(super) fn credential(access: &Value) -> Result<Value> {
     let token = access["tokens"]["access_token"]

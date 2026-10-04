@@ -319,3 +319,36 @@ fn canonical_execution_grants_preserve_existing_project_identity_on_retry() {
         .unwrap();
     assert_eq!(operations[create + 1].0, "project_runtime_grant");
 }
+
+#[test]
+fn network_reconciliation_changes_only_the_prior_generated_profile() {
+    let configured =
+        "[providers.codex]\nkind = \"codex\"\nnetwork = true\naccount = \"owned-account\"\n";
+    let prior = configured.replace("network = true\n", "");
+    assert_eq!(
+        accounts::configuration_update(Some(&prior), configured),
+        Some(configured)
+    );
+    assert_eq!(
+        accounts::configuration_update(Some(prior.trim_end()), configured),
+        Some(configured)
+    );
+    assert_eq!(
+        accounts::configuration_update(None, configured),
+        Some(configured)
+    );
+    assert_eq!(
+        accounts::configuration_update(Some(configured), configured),
+        None
+    );
+    let custom = prior + "# operator customization\n";
+    assert_eq!(
+        accounts::configuration_update(Some(&custom), configured),
+        None
+    );
+    let restricted = configured.replace("network = true", "network = false");
+    assert_eq!(
+        accounts::configuration_update(Some(&restricted), configured),
+        None
+    );
+}
