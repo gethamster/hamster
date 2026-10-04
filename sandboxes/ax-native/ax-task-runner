@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+# Keep AX workspace metadata private; the authored actor serves the gateway on 80.
+exec /usr/local/libexec/ax-task-runner "$@" --port=8080
