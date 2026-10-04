@@ -86,3 +86,57 @@ fn installs_reconciles_and_stops_verified_native_services() -> Result<()> {
     assert_eq!(run("status", &options)?["ready"], false);
     Ok(())
 }
+
+#[test]
+fn native_git_proxy_uses_owning_credentials_and_declared_walgit_port() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let state = paths::state(&temporary.path().canonicalize()?, true)?;
+    crate::bootstrap::init::initialize("local", &state)?;
+    let original: Value = serde_json::from_slice(&fs::read(state.join("config/git-proxy.json"))?)?;
+    let service = json!({"artifact":"service","role":"service","executable":"service","arguments":[],"ports":{"http":19405},"stateDirectories":[],"environment":{},"inheritEnvironment":[]});
+    let mut catalog: Catalog = serde_json::from_value(
+        json!({"schemaVersion":1,"profile":{"schemaVersion":1,"name":"native-test","artifacts":{},"services":{"walgit":service,"bridge":service}},"order":["walgit","bridge"]}),
+    )?;
+    configure::git_proxy(&mut catalog, "local", &state)?;
+    let target = state.join("config/native-git-proxy.json");
+    assert_eq!(
+        catalog.profile.services["bridge"].environment["HORDE_BRIDGE_GIT_CONFIG"],
+        target.to_string_lossy()
+    );
+    let actual: Value = serde_json::from_slice(&fs::read(&target)?)?;
+    for (before, after) in original["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(actual["projects"].as_array().unwrap())
+    {
+        let mut expected = before.clone();
+        expected["upstream_url"] = json!(format!(
+            "http://127.0.0.1:19405/local/{}.git",
+            before["project_id"].as_str().unwrap()
+        ));
+        assert_eq!(&expected, after);
+    }
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(state.join("config/git-proxy.json"))?)?,
+        original
+    );
+    let bytes = fs::read(&target)?;
+    configure::git_proxy(&mut catalog, "local", &state)?;
+    assert_eq!(bytes, fs::read(&target)?);
+    let mut customized = original;
+    customized["projects"][0]["upstream_url"] =
+        json!("https://git.example.invalid/local/hello.git");
+    write_json(&state.join("config/git-proxy.json"), &customized)?;
+    catalog
+        .profile
+        .services
+        .get_mut("bridge")
+        .unwrap()
+        .environment
+        .remove("HORDE_BRIDGE_GIT_CONFIG");
+    configure::git_proxy(&mut catalog, "local", &state)?;
+    let actual: Value = serde_json::from_slice(&fs::read(&target)?)?;
+    assert_eq!(actual["projects"][0], customized["projects"][0]);
+    Ok(())
+}
