@@ -9,6 +9,7 @@ pub mod git_setup;
 pub mod install;
 pub mod native_install;
 pub mod native_profile;
+pub mod native_publish;
 pub mod promotion;
 pub mod registry_admission;
 
