@@ -203,3 +203,48 @@ fn explicit_borrowed_token_enrollment_discards_refresh_material() {
     );
     assert!(!credential.to_string().contains("never-copy"));
 }
+#[test]
+fn extracts_git_archive_with_global_commit_metadata() {
+    let repository = tempfile::tempdir().unwrap();
+    fs::write(repository.path().join("README.md"), "qualified source\n").unwrap();
+    for arguments in [
+        vec!["init", "-b", "main"],
+        vec!["add", "README.md"],
+        vec![
+            "-c",
+            "user.name=Archive test",
+            "-c",
+            "user.email=archive@system.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-m",
+            "fixture",
+        ],
+    ] {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repository.path())
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+    }
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repository.path())
+        .args(["archive", "--format=tar", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout[156], b'g');
+    let installed = tempfile::tempdir().unwrap();
+    archive::extract_tar(output.stdout.as_slice(), installed.path()).unwrap();
+    assert_eq!(
+        fs::read_to_string(installed.path().join("README.md")).unwrap(),
+        "qualified source\n"
+    );
+    assert!(!installed.path().join("pax_global_header").exists());
+}

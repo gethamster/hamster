@@ -82,6 +82,10 @@ pub fn extract_tar(reader: impl Read, destination: &Path) -> Result<()> {
     let mut archive = tar::Archive::new(reader);
     for entry in archive.entries()? {
         let mut entry = entry?;
+        // Git archives carry commit provenance in a PAX global metadata record.
+        if entry.header().entry_type().is_pax_global_extensions() {
+            continue;
+        }
         let path = entry.path()?.into_owned();
         ensure!(
             !path.as_os_str().is_empty()
