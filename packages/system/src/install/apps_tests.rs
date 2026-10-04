@@ -242,3 +242,21 @@ fn host_profile_maps_only_explicit_owner_credential_and_preserves_its_bytes() {
         temp.path().join("apps/native").display()
     )));
 }
+
+#[test]
+fn native_configuration_retry_preserves_identity_without_docker_image_metadata() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut p = candidate(temp.path());
+    p.manifest.as_object_mut().unwrap().remove("images");
+    let first = configure_native(&p).unwrap();
+    let runtime_bytes = fs::read(runtime_path(&p)).unwrap();
+    let postgres_bytes = fs::read(directory(&p).join("postgres-env.json")).unwrap();
+    let second = configure_native(&p).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(runtime_bytes, fs::read(runtime_path(&p)).unwrap());
+    assert_eq!(
+        postgres_bytes,
+        fs::read(directory(&p).join("postgres-env.json")).unwrap()
+    );
+    assert!(read(&p).unwrap().postgres_image.is_empty());
+}

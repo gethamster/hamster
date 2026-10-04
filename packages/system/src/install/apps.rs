@@ -204,7 +204,7 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
             );
         }
         let previous = serde_json::to_value(&runtime)?;
-        refresh(p, &mut runtime)?;
+        refresh(p, &mut runtime, native)?;
         if previous != serde_json::to_value(&runtime)? {
             write(p, &runtime)?;
         }
@@ -421,7 +421,7 @@ fn postgres_image(p: &PreparedInstall) -> Result<String> {
     );
     Ok(image.into())
 }
-fn refresh(p: &PreparedInstall, r: &mut Runtime) -> Result<()> {
+fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
     let values = input(p)?;
     let selected = deployment_id(p)?;
     if r.native_deployment_id.is_empty()
@@ -484,7 +484,9 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime) -> Result<()> {
         credentials.to_string(),
     );
     r.native_deployment_id = selected.into();
-    r.postgres_image = postgres_image(p)?;
+    if !native {
+        r.postgres_image = postgres_image(p)?;
+    }
     r.studio_env.insert(
         "FOUNDRY_WEB_DIR".into(),
         p.studio_root.join("web").to_string_lossy().into_owned(),
