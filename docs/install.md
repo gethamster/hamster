@@ -4,24 +4,27 @@ The `system install` command installs the complete local product: the composed
 services, Studio, and the native agent. It consumes a published private System
 distribution; it does not compile applications or require component checkouts.
 
-The current distribution supports Apple Silicon macOS, with Docker running native
-Linux ARM64 containers. Install the `system` CLI from the private GitHub release,
-and have Docker with Compose, Git, GitHub CLI, Python 3, and gzip available.
+The 0.1.2 candidate defaults to native services on Apple Silicon macOS. Docker
+is an explicit alternative using Linux ARM64 containers. Install the `system`
+CLI from the private GitHub release, with Git, GitHub CLI, Python 3, and gzip
+available. The Docker profile additionally requires Docker with Compose.
 Authenticate `gh` with access to `gethamster/system`. Other platforms need their
 own qualified application packages; the installer does not substitute binaries.
 
 ```sh
-system install
+system install          # Native services
+system install docker   # Eight core containers
+system install cloud    # Explicit cloud configuration
 ```
 
 The command uses the latest release and the Local scope by default. Runtime
 configuration and data live under `~/.local/share/hamster-system/local`, outside
-the source checkout. It verifies distribution assets, imports pinned runtime
-images, initializes service credentials, starts the stack and applications, and
+the source checkout. It verifies distribution assets, acquires the selected profile’s pinned
+artifacts, initializes service credentials, starts the services and applications, and
 creates the canonical repositories and execution workspaces, and reports the
 Studio URL. Local starts with Hello, Calculator, and Notes. Foundry preserves its
 existing System project identity and uses the qualified Signals source as its
-starter repository. The image bundles include upstream dependencies, so a
+starter repository. The distribution bundles include upstream dependencies, so a
 fresh machine does not need the publisher's local registry.
 
 Supply your Google OAuth client configuration and the authorized model access
@@ -57,7 +60,7 @@ use Chief to plan and execute work.
 For an exact distribution or an already downloaded release:
 
 ```sh
-system install --version 0.1.1 --config /private/path/system.json
+system install --version 0.1.2 --config /private/path/system.json
 system install --release-dir /private/path/release --config /private/path/system.json
 ```
 
@@ -83,3 +86,11 @@ separate state directory and `--port-offset 1000`; this also selects separate
 Compose resource names. Register the corresponding Studio callback URL before
 signing in. Existing lower-level `system local` and component setup commands
 remain available to operators.
+
+Cloud uses an explicit private configuration containing the stack and image lock;
+see [cloud setup](../distribution/cloud/README.md). Installation retains the
+existing production readiness gates. Existing installation receipts retain their
+Docker profile; selecting another profile requires a separate state directory.
+
+The 0.1.2 candidate is not published until its artifact and installation
+qualification completes. Published 0.1.1 retains its Docker behavior.

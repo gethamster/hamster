@@ -48,14 +48,24 @@ Introduce an additive artifact envelope across the owning repositories:
 {
   "kind": "native-archive",
   "digest": "sha256:<archive-content-sha256>",
+  "bytes": 12345,
   "platform": {"os": "linux", "architecture": "arm64"},
-  "entrypoint": "bin/application",
-  "buildId": "<verified-build-id>",
-  "source": {"commit": "<commit>", "tree": "<tree>", "recipeDigest": "sha256:<recipe>"}
+  "entrypoint": ["bin/application"],
+  "build_id": "<verified-build-id>",
+  "source": {"commit": "<commit>", "tree": "<tree>", "recipe_digest": "<sha256>"}
 }
 ```
 
-The envelope is a proposal, not a supported wire contract. The artifact store is installation-owned and addresses actual archive bytes by digest; it never treats an arbitrary model-supplied filesystem path as executable. Preserve existing OCI fields and verification for old clients. New checkpoints sign the tagged artifact envelope using a new explicitly negotiated payload version/domain, so old consumers reject unsupported native artifacts rather than interpreting them as image references. Do not change old payload hashes or fabricate OCI aliases for binaries.
+The implementation uses raw regular-file tar archives, a 256 MiB limit, an
+installation-owned digest-addressed artifact store, and executable platform
+validation. Native checkpoints negotiate version 1 and use the separate
+`horde-native-checkpoint-v1` signing domain. Existing OCI checkpoints retain
+their original domain and bytes. Horde independently verifies archive bytes;
+Releases verifies the signed source and preview binding before process launch.
+The System publisher builds only the verified committed tree and checks the
+live scoped admission lease around a fresh build. Cache probes never build.
+Component changes are tracked in Horde #116/#117, Releases #13/#14, and Adam
+#217; publication and the complete user journey remain qualification gates.
 
 1. **Horde PR:** add the tagged artifact/checkpoint capability, native publisher receipt validation, and recipe-defined host build/check commands in committed worktrees. Preserve immutable review binding and replay identity. Existing OCI publication remains unchanged.
 2. **Releases PR:** add a `native_process` target and verified archive-store adapter. Extract regular files, validate platform/content, allocate a loopback preview port, execute the declared entrypoint without a shell, retain owning PID/start identity, perform health/identity checks, and stop only owned processes. Keep immutable previews separate from accepted production directories. Promotion still requires signed acceptance and main-head verification.
