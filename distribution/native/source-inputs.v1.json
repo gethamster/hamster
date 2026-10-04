@@ -161,7 +161,14 @@
         "--bin",
         "horde"
       ],
-      "executable": "bin/horde"
+      "executable": "bin/horde",
+      "resources": [
+        {
+          "source": "skills",
+          "destination": "bin/skills",
+          "purpose": "Owning authored default skill pack loaded beside the native executable."
+        }
+      ]
     },
     "coreutils": {
       "version": "9.12",

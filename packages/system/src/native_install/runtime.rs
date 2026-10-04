@@ -156,7 +156,10 @@ pub(super) fn start(catalog: &Catalog, state: &Path) -> Result<Value> {
         use sha2::{Digest, Sha256};
         let launch_digest = format!(
             "{:x}",
-            Sha256::digest(serde_json::to_vec(&catalog.profile.services[name])?)
+            Sha256::digest(serde_json::to_vec(&(
+                &catalog.profile.services[name],
+                &catalog.profile.artifacts[&catalog.profile.services[name].artifact],
+            ))?)
         );
         if let Some(previous) = processes.get(name)
             && alive(previous)
@@ -207,15 +210,24 @@ pub(super) fn start(catalog: &Catalog, state: &Path) -> Result<Value> {
                     .unwrap_or(&service.executable),
             )?;
             ensure!(expected.is_file(), "native runtime executable missing");
+            let mut previous = None;
             let identity = loop {
                 ensure!(
                     child.try_wait()?.is_none(),
                     "native {name} exited during startup; inspect private log"
                 );
-                if let Some(value) = signature(pid)
-                    && launched_as(pid, &expected)
+                if (if service.runtime_executable.is_some() {
+                    executable(pid).as_deref() == Some(expected.as_path())
+                } else {
+                    launched_as(pid, &expected)
+                }) && let Some(value) = signature(pid)
                 {
-                    break value;
+                    // OS script launchers may exec their final interpreter immediately.
+                    // Bind the settled kernel executable, never a mutable process title.
+                    if previous.as_ref() == Some(&value) {
+                        break value;
+                    }
+                    previous = Some(value);
                 }
                 ensure!(
                     Instant::now() < deadline,

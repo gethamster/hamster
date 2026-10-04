@@ -151,6 +151,28 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
             )?,
         };
         let environments = crate::install::apps::configure_native(&prepared)?;
+        if let Some(discovery) = catalog.profile.services.get_mut("discovery") {
+            let execution =
+                &applications.manifest["applications"]["agent"][&options.scope]["execution"];
+            if execution["modelProvider"] == "chatgpt" {
+                let access = environments["agent"]["SYSTEM_AGENT_CHATGPT_ACCESS_FILE"]
+                    .as_str()
+                    .context("Discovery requires the selected explicit ChatGPT owner file")?;
+                discovery
+                    .environment
+                    .insert("ADAM_MODEL_PROVIDER".into(), "chatgpt".into());
+                discovery.environment.insert(
+                    "ADAM_MODEL_ID".into(),
+                    execution["modelId"]
+                        .as_str()
+                        .context("selected model identity missing")?
+                        .into(),
+                );
+                discovery
+                    .environment
+                    .insert("ADAM_CHATGPT_ACCESS_FILE".into(), access.into());
+            }
+        }
         for name in ["studio", "agent", "postgres"] {
             config[name] = environments[name].clone();
             if let Some(service) = catalog.profile.services.get_mut(name) {

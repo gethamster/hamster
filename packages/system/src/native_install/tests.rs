@@ -10,7 +10,22 @@ fn installs_reconciles_and_stops_verified_native_services() -> Result<()> {
     let tar = source.path().join("service.tar");
     let file = fs::File::create(&tar)?;
     let mut writer = tar::Builder::new(file);
-    let bytes = b"#!/bin/sh\ntrap 'exit 0' TERM\nwhile :; do sleep 1; done\n";
+    let code = source.path().join("service.rs");
+    fs::write(
+        &code,
+        "fn main() { loop { std::thread::sleep(std::time::Duration::from_secs(1)); } }",
+    )?;
+    let binary = source.path().join("compiled-service");
+    ensure!(
+        Command::new("rustc")
+            .arg(&code)
+            .arg("-o")
+            .arg(&binary)
+            .status()?
+            .success(),
+        "compile native fixture"
+    );
+    let bytes = fs::read(binary)?;
     let mut header = tar::Header::new_gnu();
     header.set_size(bytes.len() as u64);
     header.set_mode(0o700);
@@ -50,6 +65,7 @@ fn installs_reconciles_and_stops_verified_native_services() -> Result<()> {
         fs::read_to_string(options.state.join("config/test"))?,
         "retained"
     );
+    let before: Value = serde_json::from_slice(&fs::read(options.state.join("processes.json"))?)?;
     // A later catalog may retain its asset filename while changing verified archive bytes.
     let mut revised = archive.clone();
     revised[4] ^= 1; // Valid gzip timestamp change; extracted service bytes stay identical.
@@ -64,7 +80,9 @@ fn installs_reconciles_and_stops_verified_native_services() -> Result<()> {
         fs::read_to_string(options.state.join("config/test"))?,
         "retained"
     );
+    let after: Value = serde_json::from_slice(&fs::read(options.state.join("processes.json"))?)?;
     assert_eq!(run("stop", &options)?["stopped"], true);
+    assert_ne!(before["service"]["pid"], after["service"]["pid"]);
     assert_eq!(run("status", &options)?["ready"], false);
     Ok(())
 }
