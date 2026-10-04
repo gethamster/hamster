@@ -53,6 +53,7 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
             bootstrap_subject: None,
             installation: "postrelease".into(),
             smoke_token: None,
+            local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
             adam_service_secret: Some("f".repeat(32)),

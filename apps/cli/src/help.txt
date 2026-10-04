@@ -1,14 +1,15 @@
 system — installation and component API CLI
 
 Complete System installation:
-  system install [--config <private.env>] [--version <version> | --release-dir <directory>]
+  system install [native|docker|cloud] [--config <private.json>] [--version <version> | --release-dir <directory>]
                  [--scope <foundry|local>] [--state-dir <directory>] [--port-offset <number>]
   system <start|stop|status> [--scope <foundry|local>] [--state-dir <directory>]
 
-Install downloads the verified private distribution, imports its pinned runtime
-images, configures services, and starts Studio and the native agent. Defaults to
-Local and ~/.local/share/hamster-system/local. Credentials and data stay outside
-Git. See docs/install.md for prerequisites and first sign-in.
+Install defaults to native services. Use `system install docker` for the local
+container composition or `system install cloud` with an explicit cloud stack.
+Start, stop and status use the installation's recorded profile. Existing Docker
+installations retain their profile. Credentials and data stay outside Git;
+the default state is ~/.local/share/hamster-system/local. See docs/install.md.
 
 Local installations:
   system local init <foundry|local> <state-dir>
@@ -26,7 +27,10 @@ Artifacts:
   system build cloud <request.json>
   system promote <request.json>
 
-Docker composition candidates:
+Verified runtime candidates:
+  system runtime build-native --repository <checkout> --sdk-repository <adam-checkout>
+         --execution-profile <foundry|local> [--platform linux/arm64|linux/amd64]
+         [--sandbox-backend docker|process|ax] --output <new-directory>
   system runtime build-images --repository <checkout> --inputs <images.json>
          --native-package <directory> --output <new-file.json>
   system runtime exec <raw:path|shell:path|set:KEY=VALUE> ... -- <command> [arguments]

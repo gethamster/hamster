@@ -365,7 +365,15 @@ pub(super) fn ensure_images(p: &PreparedInstall) -> Result<Value> {
         let workspace = p.options.state.join("workspaces");
         archive::private_directory(&workspace)?;
         lock["composition_profile"] = json!("host-docker");
-        lock["docker"] = json!({"socket":"/var/run/docker.sock","workspace_root":workspace});
+        let socket = Path::new("/var/run/docker.sock")
+            .canonicalize()
+            .context("the local Docker socket is unavailable")?;
+        use std::os::unix::fs::FileTypeExt;
+        ensure!(
+            fs::metadata(&socket)?.file_type().is_socket(),
+            "local Docker endpoint must be a Unix socket"
+        );
+        lock["docker"] = json!({"socket":socket,"workspace_root":workspace});
         lock["features"] = json!({"clickstack":lock["images"].get("mongo").is_some()});
     }
     Ok(lock)

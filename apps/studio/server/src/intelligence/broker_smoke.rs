@@ -163,6 +163,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         bootstrap_subject: None,
         installation: "broker-smoke".into(),
         smoke_token: None,
+        local_container: false,
         agent_mcp_url: None,
         agent_oauth_clients: vec![],
         adam_service_secret: Some(secret.clone()),

@@ -95,6 +95,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             bootstrap_subject: None,
             installation: "outreach-regression".into(),
             smoke_token: None,
+            local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
             adam_service_secret: None,

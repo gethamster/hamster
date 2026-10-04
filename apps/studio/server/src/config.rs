@@ -11,6 +11,7 @@ pub struct Config {
     pub bootstrap_subject: Option<String>,
     pub installation: String,
     pub smoke_token: Option<String>,
+    pub local_container: bool,
     pub agent_mcp_url: Option<String>,
     pub agent_oauth_clients: Vec<crate::agent_access::OAuthClient>,
     pub adam_service_secret: Option<String>,
@@ -19,7 +20,12 @@ pub struct Config {
 impl Config {
     pub fn google_oauth_allowed(&self) -> bool {
         matches!(
-            origin_policy(&self.public_origin, self.bind, self.smoke_token.is_some()),
+            origin_policy_with_container(
+                &self.public_origin,
+                self.bind,
+                self.smoke_token.is_some(),
+                self.local_container
+            ),
             Ok(OriginPolicy::Https | OriginPolicy::LoopbackHttp)
         )
     }
@@ -40,6 +46,13 @@ impl Config {
             bootstrap_subject: env::var("FOUNDRY_BOOTSTRAP_SUBJECT").ok(),
             installation: env::var("FOUNDRY_INSTALLATION").unwrap_or_else(|_| "foundry".into()),
             smoke_token: env::var("FOUNDRY_SMOKE_TOKEN").ok(),
+            local_container: match env::var("FOUNDRY_LOCAL_MODE").as_deref() {
+                Err(env::VarError::NotPresent) | Ok("") => false,
+                Ok("loopback-compose") => true,
+                Err(env::VarError::NotUnicode(_)) | Ok(_) => {
+                    anyhow::bail!("unsupported Studio local mode")
+                }
+            },
             agent_mcp_url: env::var("FOUNDRY_AGENT_MCP_URL").ok(),
             agent_oauth_clients: serde_json::from_str(
                 &env::var("FOUNDRY_AGENT_OAUTH_CLIENTS_JSON").unwrap_or_else(|_| "[]".into()),
@@ -74,10 +87,11 @@ impl Config {
                 .is_none_or(|v| !v.trim().is_empty() && v.len() <= 255),
             "bootstrap subject must be a nonempty Google subject"
         );
-        origin_policy(
+        origin_policy_with_container(
             &config.public_origin,
             config.bind,
             config.smoke_token.is_some(),
+            config.local_container,
         )?;
         crate::agent_access::validate_config(&config)?;
         Ok(config)
@@ -91,10 +105,20 @@ enum OriginPolicy {
     SmokeHttp,
 }
 
+#[cfg(test)]
 fn origin_policy(
     origin: &str,
     bind: SocketAddr,
     smoke_enabled: bool,
+) -> anyhow::Result<OriginPolicy> {
+    origin_policy_with_container(origin, bind, smoke_enabled, false)
+}
+
+fn origin_policy_with_container(
+    origin: &str,
+    bind: SocketAddr,
+    smoke_enabled: bool,
+    local_container: bool,
 ) -> anyhow::Result<OriginPolicy> {
     let url = url::Url::parse(origin)?;
     anyhow::ensure!(
@@ -105,7 +129,8 @@ fn origin_policy(
         return Ok(OriginPolicy::Https);
     }
     anyhow::ensure!(
-        url.scheme() == "http" && bind.ip().is_loopback(),
+        url.scheme() == "http"
+            && (bind.ip().is_loopback() || (local_container && bind.ip().is_unspecified())),
         "public origin requires HTTPS outside a loopback listener"
     );
     let loopback_host = match url.host() {
@@ -118,7 +143,8 @@ fn origin_policy(
         return Ok(OriginPolicy::LoopbackHttp);
     }
     anyhow::ensure!(
-        smoke_enabled
+        !local_container
+            && smoke_enabled
             && matches!(url.host(), Some(url::Host::Domain(host)) if host.ends_with(".localhost")),
         "HTTP public origin must use localhost or a loopback IP; .localhost requires smoke mode"
     );
@@ -143,6 +169,11 @@ mod tests {
                 OriginPolicy::LoopbackHttp
             );
             assert!(origin_policy(origin, "0.0.0.0:17310".parse().unwrap(), true).is_err());
+            assert_eq!(
+                origin_policy_with_container(origin, "0.0.0.0:17310".parse().unwrap(), false, true)
+                    .unwrap(),
+                OriginPolicy::LoopbackHttp
+            );
         }
         assert_eq!(
             origin_policy(
@@ -163,6 +194,11 @@ mod tests {
             "http://127.1:17310",
         ] {
             assert!(origin_policy(origin, loopback, true).is_err(), "{origin}");
+            assert!(
+                origin_policy_with_container(origin, "0.0.0.0:17310".parse().unwrap(), false, true)
+                    .is_err(),
+                "{origin}"
+            );
         }
     }
 

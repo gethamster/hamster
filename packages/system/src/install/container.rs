@@ -71,6 +71,7 @@ pub(super) fn studio_environment(input: &Environment) -> Result<Environment> {
         ),
         ("FOUNDRY_WEB_DIR", "/app/web"),
         ("FOUNDRY_BIND", "0.0.0.0:8080"),
+        ("FOUNDRY_LOCAL_MODE", "loopback-compose"),
     ] {
         result.insert(key.into(), value.into());
     }
@@ -120,6 +121,16 @@ pub(super) fn configure(
     studio: &Environment,
     native: &Environment,
 ) -> Result<()> {
+    let postgres_state = p.options.state.join("apps/postgres");
+    if postgres_state.exists() || postgres_state.is_symlink() {
+        let metadata = fs::symlink_metadata(&postgres_state)?;
+        ensure!(
+            metadata.is_dir() && !metadata.file_type().is_symlink(),
+            "PostgreSQL state must be a regular directory"
+        );
+    } else {
+        archive::private_directory(&postgres_state)?;
+    }
     let studio = studio_environment(studio)?;
     let mut native = native.clone();
     let home = p.options.state.join("apps/native/home");
