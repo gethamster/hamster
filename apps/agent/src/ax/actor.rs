@@ -112,7 +112,30 @@ impl Actor {
             .layer(middleware::from_fn_with_state(self.clone(), authorize))
             .route("/", get(|| async { StatusCode::NO_CONTENT }))
             .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
+            .route(
+                "/readyz",
+                get(|| async {
+                    metadata_ready("http://127.0.0.1:8080/readyz?check=workspace").await
+                }),
+            )
             .with_state(self)
+    }
+}
+// AX owns workspace preparation. Its fixed task runner serves private metadata
+// on 8080; the actor exposes only its readiness status on the template's port 80.
+pub(super) async fn metadata_ready(url: &str) -> StatusCode {
+    let client = match reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(3))
+        .build()
+    {
+        Ok(client) => client,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE,
+    };
+    match client.get(url).send().await {
+        Ok(response) if response.status() == StatusCode::OK => StatusCode::OK,
+        _ => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
 async fn authorize(
