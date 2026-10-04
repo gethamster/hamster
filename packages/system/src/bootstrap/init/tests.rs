@@ -19,6 +19,23 @@ fn delivery_observation_credential_is_private_scoped_and_stable() {
             0o600
         );
         let signals = read_text(&state.path().join("config/signals.env")).unwrap();
+        let session_secret = credentials["clickstack_session"]
+            .as_str()
+            .expect("private ClickStack session credential");
+        assert!(session_secret.len() >= 32);
+        assert_ne!(credentials["signals"], credentials["clickstack_session"]);
+        assert_eq!(
+            env_value(&signals, "EXPRESS_SESSION_SECRET").unwrap(),
+            session_secret
+        );
+        assert_eq!(
+            fs::metadata(state.path().join("config/signals.env"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
         let grants: Value =
             serde_json::from_str(&env_value(&signals, "SERVICE_GRANTS_JSON").unwrap()).unwrap();
         assert_eq!(grants.as_array().unwrap().len(), 1);

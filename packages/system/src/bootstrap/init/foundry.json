@@ -69,7 +69,7 @@
   },
   "config/signals.env": {
     "mode": 384,
-    "content": "DATABASE_PATH='/data/signals.sqlite'\nLISTEN_ADDR=':8080'\nTENANT_TOKENS_JSON='{\"foundry\": \"@{signals}\"}'\nCLICKHOUSE_URL='http://clickhouse:8123'\nSERVICE_GRANTS_JSON='[{\"caller_id\":\"deliver-controller\",\"tenant_id\":\"foundry\",\"project_id\":\"system-operations\",\"token_sha256\":\"@{sha256:signals_delivery}\",\"allowed_operations\":[\"observations:create\"]}]'\n"
+    "content": "DATABASE_PATH='/data/signals.sqlite'\nLISTEN_ADDR=':8080'\nTENANT_TOKENS_JSON='{\"foundry\": \"@{signals}\"}'\nCLICKHOUSE_URL='http://clickhouse:8123'\nSERVICE_GRANTS_JSON='[{\"caller_id\":\"deliver-controller\",\"tenant_id\":\"foundry\",\"project_id\":\"system-operations\",\"token_sha256\":\"@{sha256:signals_delivery}\",\"allowed_operations\":[\"observations:create\"]}]'\nEXPRESS_SESSION_SECRET='@{clickstack_session}'\n"
   },
   "config/storage-policy.json": {
     "mode": 384,
