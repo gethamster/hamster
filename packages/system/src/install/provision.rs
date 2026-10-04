@@ -95,7 +95,7 @@ pub fn reconcile(p: &PreparedInstall) -> Result<()> {
     Client::new(&manifest)?.apply(&manifest)?;
     Ok(())
 }
-fn projects(scope: &str) -> Vec<(String, String)> {
+pub(crate) fn projects(scope: &str) -> Vec<(String, String)> {
     let slugs: &[&str] = if scope == "local" {
         &["hello", "calculator", "notes"]
     } else {
@@ -198,7 +198,7 @@ fn register_projects(p: &PreparedInstall, projects: &[(String, String)]) -> Resu
         call(p, method, payload)
     })
 }
-pub(super) fn register_projects_with(
+pub(crate) fn register_projects_with(
     scope: &str,
     projects: &[(String, String)],
     mut invoke: impl FnMut(&str, &Value) -> Result<Value>,

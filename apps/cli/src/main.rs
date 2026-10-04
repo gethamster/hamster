@@ -38,6 +38,11 @@ fn run() -> Result<()> {
     if args.first().map(String::as_str) == Some("runtime") {
         return system_setup::runtime::run(&args[1..]);
     }
+    if args.first().map(String::as_str) == Some("native") {
+        let report = system_setup::native_profile::run(&args[1..])?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     if args
         .first()
         .is_some_and(|action| matches!(action.as_str(), "install" | "start" | "stop" | "status"))

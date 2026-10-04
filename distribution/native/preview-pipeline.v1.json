@@ -1,0 +1,182 @@
+{
+  "local": {
+    "schema_version": 1,
+    "scope": "local",
+    "projects": [
+      {
+        "project_id": "4799c098-902d-5c45-b4b2-c92b1e283c8d",
+        "project_slug": "hello",
+        "enabled": true,
+        "publisher": "{artifact:system-helper}/bin/system-worker",
+        "native_recipe": {
+          "build": [
+            "{artifact:system-helper}/bin/system-worker",
+            "native-build",
+            "--language",
+            "rust",
+            "--binary",
+            "hello",
+            "--commit",
+            "{commit}",
+            "--entrypoint",
+            "bin/application",
+            "--archive",
+            "application.tar"
+          ],
+          "archive": "application.tar",
+          "platform": {
+            "os": "darwin",
+            "architecture": "arm64"
+          },
+          "entrypoint": [
+            "bin/application"
+          ]
+        },
+        "native_artifact_store": "{state}/native-artifacts",
+        "validation": [
+          "cargo",
+          "test",
+          "--locked"
+        ],
+        "review_step": "review",
+        "admission_url": "http://127.0.0.1:{port:admission/http}",
+        "admission_token_file": "{state}/config/registry-admission-token",
+        "estimated_publish_bytes": 268435456,
+        "timeout_seconds": 1800,
+        "component": null
+      },
+      {
+        "project_id": "cab20146-a0c4-5e58-9287-f89a94366a5a",
+        "project_slug": "calculator",
+        "enabled": true,
+        "publisher": "{artifact:system-helper}/bin/system-worker",
+        "native_recipe": {
+          "build": [
+            "{artifact:system-helper}/bin/system-worker",
+            "native-build",
+            "--language",
+            "rust",
+            "--binary",
+            "calculator",
+            "--commit",
+            "{commit}",
+            "--entrypoint",
+            "bin/application",
+            "--archive",
+            "application.tar"
+          ],
+          "archive": "application.tar",
+          "platform": {
+            "os": "darwin",
+            "architecture": "arm64"
+          },
+          "entrypoint": [
+            "bin/application"
+          ]
+        },
+        "native_artifact_store": "{state}/native-artifacts",
+        "validation": [
+          "cargo",
+          "test",
+          "--locked"
+        ],
+        "review_step": "review",
+        "admission_url": "http://127.0.0.1:{port:admission/http}",
+        "admission_token_file": "{state}/config/registry-admission-token",
+        "estimated_publish_bytes": 268435456,
+        "timeout_seconds": 1800,
+        "component": null
+      },
+      {
+        "project_id": "89f7f1f2-e3d8-5800-a328-92ec7cf68673",
+        "project_slug": "notes",
+        "enabled": true,
+        "publisher": "{artifact:system-helper}/bin/system-worker",
+        "native_recipe": {
+          "build": [
+            "{artifact:system-helper}/bin/system-worker",
+            "native-build",
+            "--language",
+            "rust",
+            "--binary",
+            "notes",
+            "--commit",
+            "{commit}",
+            "--entrypoint",
+            "bin/application",
+            "--archive",
+            "application.tar"
+          ],
+          "archive": "application.tar",
+          "platform": {
+            "os": "darwin",
+            "architecture": "arm64"
+          },
+          "entrypoint": [
+            "bin/application"
+          ]
+        },
+        "native_artifact_store": "{state}/native-artifacts",
+        "validation": [
+          "cargo",
+          "test",
+          "--locked"
+        ],
+        "review_step": "review",
+        "admission_url": "http://127.0.0.1:{port:admission/http}",
+        "admission_token_file": "{state}/config/registry-admission-token",
+        "estimated_publish_bytes": 268435456,
+        "timeout_seconds": 1800,
+        "component": null
+      }
+    ]
+  },
+  "foundry": {
+    "schema_version": 1,
+    "scope": "foundry",
+    "projects": [
+      {
+        "project_id": "cf138992-6bec-59f7-bbe8-8218a9ed3312",
+        "project_slug": "system",
+        "enabled": true,
+        "publisher": "{artifact:system-helper}/bin/system-worker",
+        "native_recipe": {
+          "build": [
+            "{artifact:system-helper}/bin/system-worker",
+            "native-build",
+            "--language",
+            "go",
+            "--binary",
+            "signals",
+            "--commit",
+            "{commit}",
+            "--entrypoint",
+            "bin/application",
+            "--archive",
+            "application.tar"
+          ],
+          "archive": "application.tar",
+          "platform": {
+            "os": "darwin",
+            "architecture": "arm64"
+          },
+          "entrypoint": [
+            "bin/application"
+          ]
+        },
+        "native_artifact_store": "{state}/native-artifacts",
+        "validation": [
+          "go",
+          "test",
+          "./..."
+        ],
+        "review_step": "review",
+        "admission_url": "http://127.0.0.1:{port:admission/http}",
+        "admission_token_file": "{state}/config/registry-admission-token",
+        "estimated_publish_bytes": 268435456,
+        "timeout_seconds": 1800,
+        "component": null
+      }
+    ]
+  }
+}

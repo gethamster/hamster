@@ -16,6 +16,7 @@ export SYSTEM_EXAMPLE_BIN_DIR="${CARGO_TARGET_DIR:-$repo_root/target}/examples/d
 cargo test --locked -- --include-ignored
 cargo clippy --locked --all-targets -- -D warnings
 ./tests/installed-resources.sh "${CARGO_TARGET_DIR:-$repo_root/target}/debug/system"
+node --test signals/tests/native_listeners.test.mjs
 python3 distribution/check_modules.py
 python3 -W error distribution/runtime/test_runtime.py
 (cd delivery/bridge && go test -mod=readonly ./... && go vet -mod=readonly ./...)

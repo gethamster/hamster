@@ -1,0 +1,329 @@
+//! Native System installation using verified archives and owned OS processes.
+use crate::{
+    install::{InstallOptions, ReleaseSource},
+    native_profile::{self, Profile, paths},
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
+mod configure;
+mod provision;
+mod runtime;
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Catalog {
+    schema_version: u32,
+    #[serde(default)]
+    complete_system: bool,
+    profile: Profile,
+    #[serde(default)]
+    applications: Option<ApplicationConfiguration>,
+    #[serde(default)]
+    source_artifact: Option<String>,
+    #[serde(default)]
+    source_path: Option<String>,
+    #[serde(default)]
+    preview_pipeline: Option<Value>,
+    order: Vec<String>,
+    #[serde(default)]
+    files: Vec<Configuration>,
+    #[serde(default)]
+    initialise: Vec<Initialise>,
+    #[serde(default)]
+    readiness: BTreeMap<String, Readiness>,
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ApplicationConfiguration {
+    studio_artifact: String,
+    studio_path: String,
+    agent_artifact: String,
+    agent_path: String,
+    manifest: Value,
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Configuration {
+    path: String,
+    content: String,
+    #[serde(default)]
+    overwrite: bool,
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Initialise {
+    service: String,
+    #[serde(default)]
+    artifact: Option<String>,
+    #[serde(default)]
+    environment: BTreeMap<String, String>,
+    #[serde(default)]
+    executable: Option<String>,
+    arguments: Vec<String>,
+    unless_exists: String,
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Readiness {
+    #[serde(default)]
+    tcp_port: Option<String>,
+    #[serde(default)]
+    http: Option<String>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Receipt {
+    schema_version: u32,
+    profile: String,
+    scope: String,
+    catalog: Catalog,
+}
+
+fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = paths::under(
+        path.parent().context("private file parent missing")?,
+        path.file_name()
+            .context("private file name missing")?
+            .to_str()
+            .context("private path encoding invalid")?,
+    )?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&path)?;
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    serde_json::to_writer_pretty(&mut file, value)?;
+    Ok(())
+}
+fn platform() -> String {
+    format!(
+        "{}-{}",
+        if cfg!(target_os = "macos") {
+            "darwin"
+        } else {
+            std::env::consts::OS
+        },
+        if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            std::env::consts::ARCH
+        }
+    )
+}
+fn acquire(options: &InstallOptions, state: &Path) -> Result<PathBuf> {
+    match &options.source {
+        ReleaseSource::Directory(root) => {
+            let path = root.join(format!("native/{}-{}.json", options.scope, platform()));
+            if path.is_file() {
+                Ok(path)
+            } else {
+                Ok(root.join("native.json"))
+            }
+        }
+        ReleaseSource::Github(version) => {
+            ensure!(
+                version == "latest"
+                    || (!version.starts_with('-')
+                        && version
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))),
+                "invalid native release version"
+            );
+            let root = paths::under(state, "download")?;
+            paths::private_directory(&root)?;
+            let staging = tempfile::tempdir_in(&root)?.keep();
+            let filename = format!("system-native-{}-{}.json", options.scope, platform());
+            download(version, &filename, &staging)?;
+            let path = staging.join(filename);
+            ensure!(
+                fs::metadata(&path)?.len() < 4 * 1024 * 1024,
+                "native catalog too large"
+            );
+            let catalog: Catalog = serde_json::from_slice(&fs::read(&path)?)?;
+            validate(&catalog)?;
+            for artifact in catalog.profile.artifacts.values() {
+                paths::relative(&artifact.archive)?;
+                ensure!(
+                    !artifact.archive.contains('/'),
+                    "published native assets must use flat archive names"
+                );
+                download(version, &artifact.archive, &staging)?;
+            }
+            Ok(path)
+        }
+    }
+}
+fn download(version: &str, asset: &str, root: &Path) -> Result<()> {
+    let mut cmd = std::process::Command::new("gh");
+    cmd.args(["release", "download"]);
+    if version != "latest" {
+        cmd.arg(version);
+    }
+    let output = cmd
+        .args(["--repo", "gethamster/system", "--pattern", asset, "--dir"])
+        .arg(root)
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "native distribution asset download failed; check release platform and gh authentication"
+    );
+    Ok(())
+}
+fn validate(c: &Catalog) -> Result<()> {
+    ensure!(
+        c.schema_version == 1,
+        "unsupported native installation catalog"
+    );
+    let expected: BTreeSet<_> = c.profile.services.keys().cloned().collect();
+    if c.complete_system {
+        for alternatives in [
+            &["studio"][..],
+            &["agent"][..],
+            &["discovery"][..],
+            &["delivery", "horde"][..],
+            &["bridge"][..],
+            &["releases"][..],
+            &["signals"][..],
+            &["clickstack"][..],
+            &["walgit"][..],
+            &["rustfs"][..],
+            &["postgresql", "postgres"][..],
+            &["clickhouse"][..],
+        ] {
+            ensure!(
+                alternatives
+                    .iter()
+                    .any(|name| c.profile.services.contains_key(*name)),
+                "complete native catalog missing {}",
+                alternatives[0]
+            );
+        }
+    }
+    let order: BTreeSet<_> = c.order.iter().cloned().collect();
+    ensure!(
+        expected == order && order.len() == c.order.len(),
+        "native service order must contain each service exactly once"
+    );
+    for file in &c.files {
+        paths::relative(&file.path)?;
+    }
+    for init in &c.initialise {
+        ensure!(
+            expected.contains(&init.service),
+            "native initializer service missing"
+        );
+        paths::relative(&init.unless_exists)?;
+        if let Some(artifact) = &init.artifact {
+            ensure!(
+                c.profile.artifacts.contains_key(artifact),
+                "initializer archive missing"
+            );
+        }
+        if let Some(executable) = &init.executable {
+            paths::relative(executable)?;
+        }
+    }
+    for (service, ready) in &c.readiness {
+        ensure!(expected.contains(service), "readiness service missing");
+        ensure!(
+            ready.tcp_port.is_some() ^ ready.http.is_some(),
+            "readiness requires exactly one check"
+        );
+        if let Some(port) = &ready.tcp_port {
+            ensure!(
+                c.profile.services[service].ports.contains_key(port),
+                "readiness port missing"
+            );
+        }
+    }
+    Ok(())
+}
+fn install(options: &InstallOptions, state: &Path) -> Result<Catalog> {
+    let source = acquire(options, state)?.canonicalize()?;
+    ensure!(
+        fs::metadata(&source)?.len() < 4 * 1024 * 1024,
+        "native catalog too large"
+    );
+    let mut catalog: Catalog =
+        serde_json::from_slice(&fs::read(&source)?).context("invalid native catalog")?;
+    validate(&catalog)?;
+    use sha2::{Digest, Sha256};
+    // Separate catalog identities may legitimately reuse asset filenames.
+    let identity = format!("{:x}", Sha256::digest(fs::read(&source)?));
+    let cache = paths::under(state, &format!("catalog/{identity}"))?;
+    paths::private_directory(&cache)?;
+    let parent = source
+        .parent()
+        .context("native catalog directory missing")?;
+    for artifact in catalog.profile.artifacts.values() {
+        let from = paths::under(parent, &artifact.archive)?;
+        let to = paths::under(&cache, &artifact.archive)?;
+        paths::private_directory(to.parent().context("archive parent missing")?)?;
+        if !to.exists() {
+            fs::copy(from, &to)?;
+        }
+    }
+    let manifest = cache.join("profile.json");
+    write_json(&manifest, &catalog.profile)?;
+    native_profile::prepare(&manifest, state)?;
+    configure::render(&mut catalog, options, state)?;
+    write_json(&manifest, &catalog.profile)?;
+    native_profile::read_profile(&manifest)?;
+    configure::write(&catalog, state)?;
+    write_json(
+        &state.join("installation.json"),
+        &Receipt {
+            schema_version: 1,
+            profile: "native".into(),
+            scope: options.scope.clone(),
+            catalog: catalog.clone(),
+        },
+    )?;
+    Ok(catalog)
+}
+/// Installation profile routing is owned by the root CLI; native paths never invoke Docker.
+pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
+    ensure!(
+        ["install", "start", "stop", "status"].contains(&action),
+        "unsupported native lifecycle action"
+    );
+    let state = paths::state(&options.state, action == "install")?;
+    let catalog = if action == "install" {
+        install(options, &state)?
+    } else {
+        let receipt: Receipt =
+            serde_json::from_slice(&fs::read(paths::under(&state, "installation.json")?)?)?;
+        ensure!(
+            receipt.schema_version == 1
+                && receipt.profile == "native"
+                && receipt.scope == options.scope,
+            "installation profile or scope mismatch"
+        );
+        validate(&receipt.catalog)?;
+        receipt.catalog
+    };
+    match action {
+        "install" | "start" => {
+            let status = runtime::start(&catalog, &state)?;
+            let mut options = options.clone();
+            options.state = state;
+            provision::reconcile(&catalog, &options)?;
+            Ok(status)
+        }
+        "stop" => runtime::stop(&catalog, &state),
+        "status" => runtime::status(&catalog, &state),
+        _ => bail!("unsupported action"),
+    }
+}

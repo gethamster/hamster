@@ -5,7 +5,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-mod accounts;
+pub(crate) mod accounts;
 pub mod apps;
 mod archive;
 mod container;
@@ -13,7 +13,7 @@ mod container;
 mod container_tests;
 mod core;
 mod preview;
-mod provision;
+pub(crate) mod provision;
 mod release;
 #[cfg(test)]
 mod tests;
@@ -40,6 +40,88 @@ pub struct PreparedInstall {
     pub resources_root: PathBuf,
 }
 pub fn run(args: &[String]) -> Result<Value> {
+    let mut args = args.to_vec();
+    let explicit = if args
+        .get(1)
+        .is_some_and(|v| ["native", "docker", "cloud"].contains(&v.as_str()))
+    {
+        Some(args.remove(1))
+    } else {
+        None
+    };
+    let (action, options) = parse(&args)?;
+    let state = crate::native_profile::paths::state(&options.state, action == "install")?;
+    let marker = crate::native_profile::paths::under(&state, "installation-profile.json")?;
+    let recorded = stored_profile(&state, &options.scope)?;
+    let profile = explicit
+        .or_else(|| recorded.clone())
+        .unwrap_or_else(|| "native".into());
+    anyhow::ensure!(
+        recorded
+            .as_ref()
+            .is_none_or(|existing| existing == &profile),
+        "installation already uses another runtime profile; choose a separate private state directory"
+    );
+    if action == "install" {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&marker)?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        serde_json::to_writer(file, &json!({"schemaVersion":1,"profile":profile}))?;
+    }
+    match profile.as_str() {
+        "native" => crate::native_install::run(&action, &options),
+        "docker" => run_docker(&args),
+        "cloud" => crate::cloud_install::run(&action, &options),
+        _ => bail!("unsupported installation profile"),
+    }
+}
+fn stored_profile(state: &Path, scope: &str) -> Result<Option<String>> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    for (filename, marker) in [
+        ("installation-profile.json", true),
+        ("installation.json", false),
+    ] {
+        let path = crate::native_profile::paths::under(state, filename)?;
+        if !path.exists() {
+            continue;
+        }
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)?;
+        let metadata = file.metadata()?;
+        anyhow::ensure!(
+            metadata.is_file()
+                && metadata.len() < 4 * 1024 * 1024
+                && metadata.permissions().mode() & 0o077 == 0,
+            "installation receipt must be a private regular file"
+        );
+        let value: Value = serde_json::from_reader(file)?;
+        anyhow::ensure!(
+            value["schemaVersion"] == 1,
+            "unsupported installation profile receipt"
+        );
+        if !marker {
+            anyhow::ensure!(value["scope"] == scope, "installation scope mismatch");
+        }
+        let profile = value["profile"]
+            .as_str()
+            .unwrap_or(if marker { "" } else { "docker" });
+        anyhow::ensure!(
+            ["native", "docker", "cloud"].contains(&profile),
+            "invalid recorded installation profile"
+        );
+        return Ok(Some(profile.into()));
+    }
+    Ok(None)
+}
+fn run_docker(args: &[String]) -> Result<Value> {
     let (action, options) = parse(args)?;
     if action == "install" {
         let prepared = release::prepare(options)?;
@@ -145,8 +227,10 @@ fn load_receipt(mut options: InstallOptions) -> Result<PreparedInstall> {
     {
         bail!("state must be outside the checkout");
     }
-    let receipt: Value =
-        serde_json::from_slice(&fs::read(options.state.join("installation.json"))?)?;
+    let receipt: Value = serde_json::from_slice(&fs::read(crate::native_profile::paths::under(
+        &options.state,
+        "installation.json",
+    )?)?)?;
     if receipt["schemaVersion"] != 1 || receipt["scope"] != options.scope {
         bail!("invalid installation receipt or mismatched scope");
     }
