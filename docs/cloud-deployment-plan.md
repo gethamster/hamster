@@ -14,9 +14,12 @@ unchanged. Declarative Helm and infrastructure inputs stay module-owned.
 
 The supported candidate interface remains `system cluster
 <render|preflight|install|status> --stack <path> --images <path>`. The planned
-`system install --profile cloud --config <private-config>` entrypoint will delegate
-to that engine after the full profile qualifies. It is not an available unified
-installer option yet.
+`system install cloud` entrypoint will delegate to that engine after the full
+profile qualifies. Profile selection is positional: `system install` defaults
+to native services, while `system install docker` explicitly selects Docker.
+Lifecycle commands use the profile recorded in installation state. These are
+planned interfaces; the published installer still uses Docker until native
+qualifies, and cloud is not an available unified installer option yet.
 
 ## Current configuration and target
 
