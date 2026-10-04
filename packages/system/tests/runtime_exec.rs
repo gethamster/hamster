@@ -47,7 +47,16 @@ fn scoped_exec_preserves_pid_argv_and_exit_status_without_ambient_secrets() {
 #[test]
 fn child_help_flag_is_forwarded_without_system_help_interception() {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_system"))
-        .args(["runtime", "exec", "--", "/bin/echo", "--help"])
+        .args([
+            "runtime",
+            "exec",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf '%s' \"$1\"",
+            "child",
+            "--help",
+        ])
         .output()
         .unwrap();
     assert!(output.status.success());
