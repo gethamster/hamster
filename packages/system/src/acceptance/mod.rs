@@ -10,7 +10,7 @@ mod probe_support;
 mod publication;
 mod review;
 mod revision;
-mod source;
+pub(crate) mod source;
 mod suite;
 
 pub use flow::run;

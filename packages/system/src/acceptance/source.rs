@@ -176,7 +176,7 @@ fn output(command: Command) -> Result<String> {
         .map(|text| text.trim().to_owned())
         .map_err(|_| anyhow::anyhow!("invalid source command output"))
 }
-fn git(repo: &Path, arguments: &[&str], token: Option<&str>) -> Result<String> {
+pub(crate) fn git(repo: &Path, arguments: &[&str], token: Option<&str>) -> Result<String> {
     let mut command = Command::new("git");
     command
         .arg("-C")
@@ -216,7 +216,7 @@ fn compose_command(driver: &Acceptance, arguments: &[&str]) -> Command {
         .args(arguments);
     command
 }
-fn seed_repository(destination: &Path, source: &Path, recipe: &Path) -> Result<String> {
+pub(crate) fn seed_repository(destination: &Path, source: &Path, recipe: &Path) -> Result<String> {
     if destination.exists() {
         ensure!(
             destination.join(".git").is_dir(),

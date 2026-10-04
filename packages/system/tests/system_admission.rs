@@ -6,7 +6,7 @@ fn native_admission_version_and_help_are_successful() {
     assert!(version.status.success());
     assert_eq!(
         String::from_utf8(version.stdout).unwrap().trim(),
-        "system-admission 0.1.0"
+        format!("system-admission {}", env!("CARGO_PKG_VERSION"))
     );
     let help = Command::new(binary).arg("--help").output().unwrap();
     assert!(help.status.success());

@@ -665,7 +665,8 @@ impl Authorization {
         {
             id
         } else {
-            let id = Uuid::new_v4();
+            let configured = std::env::var("FOUNDRY_BOOTSTRAP_ORGANIZATION_ID").ok();
+            let id = bootstrap_organization_id(None, configured.as_deref())?;
             sqlx::query(
                 "INSERT INTO organizations(id,name,slug) VALUES($1,'Workspace','workspace')",
             )
@@ -717,6 +718,24 @@ impl Authorization {
         Ok(values)
     }
 }
+// The installer may bind the first real user's workspace to a configured runtime.
+// An existing workspace is always authoritative and is never renamed or replaced.
+fn bootstrap_organization_id(existing: Option<Uuid>, configured: Option<&str>) -> AppResult<Uuid> {
+    if let Some(id) = existing {
+        return Ok(id);
+    }
+    match configured {
+        Some(value) => value
+            .parse::<Uuid>()
+            .ok()
+            .filter(|id| !id.is_nil())
+            .ok_or_else(|| {
+                AppError::Unavailable("Bootstrap organization configuration is invalid.".into())
+            }),
+        None => Ok(Uuid::new_v4()),
+    }
+}
+
 async fn seed_roles(conn: &mut PgConnection, org: Uuid) -> AppResult<()> {
     let templates: Vec<(&str, Vec<&str>)> = vec![
         ("Organization administrator", vec!["manage_org"]),
@@ -743,3 +762,25 @@ async fn seed_roles(conn: &mut PgConnection, org: Uuid) -> AppResult<()> {
 
 #[cfg(test)]
 mod smoke;
+
+#[cfg(test)]
+mod bootstrap_identity_tests {
+    use super::*;
+    #[test]
+    fn installer_identity_is_only_used_for_a_new_workspace() {
+        let existing = Uuid::new_v4();
+        let selected = Uuid::new_v4();
+        assert_eq!(
+            bootstrap_organization_id(Some(existing), Some(&selected.to_string())).unwrap(),
+            existing
+        );
+        assert_eq!(
+            bootstrap_organization_id(None, Some(&selected.to_string())).unwrap(),
+            selected
+        );
+        assert!(bootstrap_organization_id(None, Some("invalid")).is_err());
+        assert!(bootstrap_organization_id(None, Some(&Uuid::nil().to_string())).is_err());
+        assert!(bootstrap_organization_id(Some(existing), Some("invalid")).is_ok());
+        assert!(!bootstrap_organization_id(None, None).unwrap().is_nil());
+    }
+}

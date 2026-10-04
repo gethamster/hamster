@@ -29,6 +29,17 @@ fn run() -> Result<()> {
         print!("{}", include_str!("help.txt"));
         return Ok(());
     }
+    if args
+        .first()
+        .is_some_and(|action| matches!(action.as_str(), "install" | "start" | "stop" | "status"))
+    {
+        let report = system_setup::install::run(&args)?;
+        if let Some(url) = report.get("studioUrl").and_then(serde_json::Value::as_str) {
+            eprintln!("Studio: {url}");
+        }
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     if args.len() == 3 && args[0] == "resources" && args[1] == "export" {
         system_setup::resources::export(Path::new(&args[2]))?;
         return Ok(());

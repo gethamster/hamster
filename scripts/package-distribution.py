@@ -2,6 +2,7 @@
 """Assemble a private System release from a clean, reviewed source commit."""
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,11 @@ def run(*args, cwd=ROOT):
     return subprocess.check_output(args, cwd=cwd, text=True).strip()
 
 def sha(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    hasher = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            hasher.update(chunk)
+    return hasher.hexdigest()
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', required=True)
@@ -24,6 +29,8 @@ parser.add_argument('--images', required=True, help='Qualified image/source iden
 parser.add_argument('--agent-package', required=True, action='append', help='Qualified native archive for each execution profile, built from this clean source commit')
 parser.add_argument('--image-archive', action='append', default=[], help='Qualified changed image archive, retained for reproducible local installation')
 parser.add_argument('--studio-binary', required=True, help='Qualified native Studio backend for existing local installation')
+parser.add_argument('--foundry-source-repo', required=True, help='Signals checkout containing the qualified Foundry starter source commit')
+parser.add_argument('--include-runtime-images', action='store_true', help='Bundle every pinned runtime image for a fresh offline installation')
 args = parser.parse_args()
 assert not run('git', 'status', '--porcelain'), 'Commit the integrated candidate before packaging'
 source = run('git', 'rev-parse', 'HEAD')
@@ -64,16 +71,46 @@ for package in args.agent_package:
         assert len(roots) == 1 and roots[0].is_dir(), 'Native archive must have one application root'
         subprocess.run(['python3', str(ROOT / 'apps/agent/scripts/native_package.py'), 'verify', '--package', str(roots[0])], cwd='/tmp', check=True)
         native = json.loads((roots[0] / 'manifest.json').read_text())
-    assert native['source']['gitCommit'] == source and not native['source']['dirty'], 'Native package source differs from integrated commit'
+    assert not native['source']['dirty'], 'Native package source is not reviewed clean source'
+    # Unchanged applications retain their qualified artifacts and exact identities.
+    # Compare actual authored content, rather than invent an equivalent deployment.
+    spec = importlib.util.spec_from_file_location('native_package', ROOT / 'apps/agent/scripts/native_package.py')
+    native_verifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(native_verifier)
+    assert native['source']['files'] == native_verifier.source_files(ROOT / 'apps/agent'), 'Native package authored source differs from the distribution'
     profile = native['build']['execution']['profile']
     assert profile not in native_packages, 'Duplicate native execution profile'
     name = agent.name.replace('-' + native['platform']['rustTarget'], '-' + profile + '-' + native['platform']['rustTarget'])
     shutil.copy(agent, out / name)
-    native_packages[profile] = {'asset': name, **native['artifacts'], 'execution': native['build']['execution'], 'sourceRevision': native['application']['revision'], 'adamSdk': native['adamSdk']}
+    native_packages[profile] = {'asset': name, **native['artifacts'], 'execution': native['build']['execution'], 'sourceRevision': native['application']['revision'], 'sourceCommit': native['source']['gitCommit'], 'adamSdk': native['adamSdk']}
 for image_archive in args.image_archive:
     archive = Path(image_archive).resolve()
     assert archive.is_file(), 'Missing changed image archive'
     shutil.copy(archive, out / archive.name)
+image_archives = []
+if args.include_runtime_images:
+    for image_id in sorted({image['imageId'] for image in images['images'].values()}):
+        assert image_id.startswith('sha256:') and len(image_id) == 71, 'Invalid runtime image identity'
+        inspected = json.loads(run('docker', 'image', 'inspect', image_id))[0]
+        assert inspected['Id'] == image_id and inspected['Architecture'] == 'arm64', 'Runtime image identity/platform differs'
+        asset = f'system-{metadata["version"]}-image-{image_id[7:23]}.tar.gz'
+        # Explicitly supplied qualified archives can be reused across distributions.
+        if not (out / asset).exists():
+            with (out / asset).open('wb') as output:
+                save = subprocess.Popen(['docker', 'image', 'save', image_id], stdout=subprocess.PIPE)
+                gzip = subprocess.Popen(['gzip', '-c'], stdin=save.stdout, stdout=output)
+                save.stdout.close()
+                assert gzip.wait() == 0 and save.wait() == 0, 'Image export failed'
+        assert (out / asset).stat().st_size < 2_000_000_000, 'Runtime image archive exceeds release asset limit'
+        image_archives.append({'asset': asset, 'imageIds': [image_id]})
+foundry_source = images['images']['foundry/core/signals']['sourceCommit']
+assert run('docker', 'image', 'inspect', '--format', '{{ index .Config.Labels "org.opencontainers.image.revision" }}', images['images']['foundry/core/signals']['imageId']) == foundry_source, 'Signals source differs from its qualified image'
+assert len(foundry_source) == 40 and all(c in '0123456789abcdef' for c in foundry_source), 'Invalid qualified Signals source commit'
+bootstrap_asset = f'system-{metadata["version"]}-foundry-source.tar.gz'
+subprocess.run(['git', '-C', str(Path(args.foundry_source_repo).resolve()), 'archive', '--format=tar.gz', '--output', str(out / bootstrap_asset), foundry_source], check=True)
+bootstrap_sources = {'foundry': {'asset': bootstrap_asset, 'repository': 'gethamster/signals', 'sourceCommit': foundry_source}}
+studio_source = images['images']['studio']['sourceCommit']
+assert not run('git', 'diff', studio_source, 'HEAD', '--', 'apps/studio'), 'Qualified Studio authored source differs from this distribution'
 studio = out / f'studio-{metadata["version"]}-{platform}.tar.gz'
 with tarfile.open(studio, 'w:gz') as archive:
     archive.add(Path(args.studio_binary).resolve(), arcname='bin/foundry')
@@ -81,8 +118,8 @@ with tarfile.open(studio, 'w:gz') as archive:
     archive.add(ROOT / 'apps/studio/server/migrations', arcname='migrations')
 manifest = {'schemaVersion': 1, 'version': metadata['version'], 'repository': metadata['repository'], 'sourceCommit': source,
             'sourceTree': run('git', 'rev-parse', 'HEAD^{tree}'), 'platform': platform,
-            'applications': {'studio': json.loads((ROOT / 'apps/studio/source-import.json').read_text())['sourceCommit'],
-                             'agent': native_packages}, **images,
+            'applications': {'studio': {'asset': studio.name, 'sourceCommit': studio_source, 'binarySha256': sha(Path(args.studio_binary)), 'importedSourceCommit': json.loads((ROOT / 'apps/studio/source-import.json').read_text())['sourceCommit']},
+                             'agent': native_packages}, **images, 'imageArchives': image_archives, 'bootstrapSources': bootstrap_sources,
             'assets': {f.name: {'sha256': sha(f), 'bytes': f.stat().st_size} for f in sorted(out.iterdir()) if f.is_file()}}
 (out / 'distribution-manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
 print(json.dumps({'version': metadata['version'], 'source': source, 'assets': sorted(manifest['assets'])}))

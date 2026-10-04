@@ -1,5 +1,15 @@
 system — installation and component API CLI
 
+Complete System installation:
+  system install [--config <private.env>] [--version <version> | --release-dir <directory>]
+                 [--scope <foundry|local>] [--state-dir <directory>] [--port-offset <number>]
+  system <start|stop|status> [--scope <foundry|local>] [--state-dir <directory>]
+
+Install downloads the verified private distribution, imports its pinned runtime
+images, configures services, and starts Studio and the native agent. Defaults to
+Local and ~/.local/share/hamster-system/local. Credentials and data stay outside
+Git. See docs/install.md for prerequisites and first sign-in.
+
 Local installations:
   system local init <foundry|local> <state-dir>
   system local <render|up|foundations|status|down> <foundry|local> <state-dir> [minimum-free-gib]

@@ -1,0 +1,85 @@
+# Install System
+
+The `system install` command installs the complete local product: the composed
+services, Studio, and the native agent. It consumes a published private System
+distribution; it does not compile applications or require component checkouts.
+
+The current distribution supports Apple Silicon macOS, with Docker running native
+Linux ARM64 containers. Install the `system` CLI from the private GitHub release,
+and have Docker with Compose, Git, GitHub CLI, Python 3, and gzip available.
+Authenticate `gh` with access to `gethamster/system`. Other platforms need their
+own qualified application packages; the installer does not substitute binaries.
+
+```sh
+system install
+```
+
+The command uses the latest release and the Local scope by default. Runtime
+configuration and data live under `~/.local/share/hamster-system/local`, outside
+the source checkout. It verifies distribution assets, imports pinned runtime
+images, initializes service credentials, starts the stack and applications, and
+creates the canonical repositories and execution workspaces, and reports the
+Studio URL. Local starts with Hello, Calculator, and Notes. Foundry preserves its
+existing System project identity and uses the qualified Signals source as its
+starter repository. The image bundles include upstream dependencies, so a
+fresh machine does not need the publisher's local registry.
+
+Supply your Google OAuth client configuration and the authorized model access
+file when prompted, or provide a private configuration file:
+
+```sh
+system install --config /private/path/system.json
+```
+
+The configuration is a JSON object with string values and permissions `0600`:
+
+```json
+{
+  "FOUNDRY_GOOGLE_CLIENT_ID": "your-client-id",
+  "FOUNDRY_GOOGLE_CLIENT_SECRET": "your-client-secret",
+  "FOUNDRY_BOOTSTRAP_SUBJECT": "your-google-subject",
+  "SYSTEM_AGENT_CHATGPT_ACCESS_FILE": "/private/path/access-only.json"
+}
+```
+
+Google sign-in needs a client ID, client secret, and the bootstrap owner's Google
+subject. Register Studio's `/auth/callback` URL with that client. The current
+native packages use their declared ChatGPT execution profile and an explicitly
+supplied access-only credential file. That explicit credential also enrolls one
+Codex coding account through Horde and grants it to the installation’s projects
+with one execution slot. Installation does not copy ambient login sessions or
+invent credentials. The installer enables the existing review and preview publication policies for
+these starter projects; acceptance and release remain explicit user decisions.
+Studio creates the owning workspace on the first successful authorized sign-in.
+In Studio, add a project by selecting one of the installed repositories, then
+use Chief to plan and execute work.
+
+For an exact distribution or an already downloaded release:
+
+```sh
+system install --version 0.1.1 --config /private/path/system.json
+system install --release-dir /private/path/release --config /private/path/system.json
+```
+
+A release directory contains `distribution-manifest.json` and the assets it
+references. Asset hashes and native deployment identities are checked before
+use. Unchanged native packages keep their actual reviewed source and deployment
+identities; a distribution version does not manufacture a new agent identity.
+
+```sh
+system status
+system stop
+system start
+```
+
+Stop preserves persistent data. Start uses the recorded installation and existing
+private configuration. Repeating installation preserves generated credentials
+and workspace configuration. These commands manage only the selected
+installation's recorded resources and application processes.
+
+Use `--scope foundry` for Foundry. Use `--state-dir` to choose another private
+location. For a fresh installation alongside the default scope, select a
+separate state directory and `--port-offset 1000`; this also selects separate
+Compose resource names. Register the corresponding Studio callback URL before
+signing in. Existing lower-level `system local` and component setup commands
+remain available to operators.

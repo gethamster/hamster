@@ -8,6 +8,8 @@ Sandboxes owns the execution and deployment Docker daemons, workspace mounting a
 
 `compose/studio-candidate.json` owns this module's resources in the existing Studio workspace installation profile. Its shared networks and volumes live under `../distribution/compose/studio-candidate-shared.json`; the distribution assembler preserves the same scoped runtime identities.
 
+`native-agent/Dockerfile` builds the native agent's Docker sandbox base from Adam SDK commit `a642f5ee561619ab6c04a79c8e020bdaffb02eb6`, with its Debian base pinned to the qualified digest. The upstream Dockerfile SHA256 is `4972cedecb9482caa4e9becf8c1a0b4b1e8f0b9f0113f3e9a3319fa8d70cf6a6`. The distribution ships the verified image archive, so installation does not build it or need an Adam checkout. The installer binds the SDK-required `adam-sandbox-base:latest` alias to that verified image identity before starting the native agent.
+
 ## APIs and state
 
 Execution uses the existing Docker and AX/Substrate APIs. Delivery owns work and checkpoint records; Releases owns preview and promotion records. Sandboxes owns daemon storage and workspace mounts. Shared workspace/cache volume declarations are installation inputs, with consuming services declaring their mounts. Persistent data and credentials must remain outside the source checkout.

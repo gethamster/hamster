@@ -1,0 +1,173 @@
+use super::super::{InstallOptions, ReleaseSource};
+use super::*;
+fn candidate(root: &Path) -> PreparedInstall {
+    let config = root.join("input.json");
+    private_json(&config,&json!({"FOUNDRY_GOOGLE_CLIENT_ID":"fixture-client","FOUNDRY_GOOGLE_CLIENT_SECRET":"fixture-secret","FOUNDRY_BOOTSTRAP_SUBJECT":"fixture-owner","OPENAI_API_KEY":"fixture-model"})).unwrap();
+    private_json(&root.join("credentials.json"),&json!({"bridge":{"hello":"a","calculator":"b","notes":"c"},"release":"r","signals":"s","acceptance":"key"})).unwrap();
+    PreparedInstall {
+        options: InstallOptions {
+            scope: "local".into(),
+            state: root.into(),
+            source: ReleaseSource::Directory(root.into()),
+            port_offset: 1000,
+            config: Some(config),
+        },
+        manifest: json!({"applications":{"agent":{"local":{"execution":{"modelProvider":"openai"},"sourceRevision":"source:fixture","nativeDeploymentId":"build:fixture"}}},"images":{"local/workspace/postgres":{"imageId":format!("sha256:{}","a".repeat(64))}}}),
+        release_root: root.into(),
+        studio_root: root.join("studio"),
+        agent_root: root.join("agent"),
+        resources_root: root.join("resources"),
+    }
+}
+#[test]
+fn fresh_configuration_has_exact_organization_routes_and_preserves_identity_on_rerun() {
+    let temp = tempfile::tempdir().unwrap();
+    let p = candidate(temp.path());
+    configure(&p).unwrap();
+    let first = fs::read(runtime_path(&p)).unwrap();
+    let runtime = read(&p).unwrap();
+    assert_eq!(runtime.studio_url, "http://127.0.0.1:18410");
+    assert_eq!(runtime.native_url, "http://127.0.0.1:18416");
+    let routes: Value =
+        serde_json::from_str(&runtime.studio_env["FOUNDRY_ORGANIZATION_EXECUTION_JSON"]).unwrap();
+    assert_eq!(routes.as_object().unwrap().len(), 1);
+    assert_eq!(
+        routes[&runtime.organization_id]["revision"],
+        "source:fixture"
+    );
+    assert_eq!(
+        runtime.native_env["ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"],
+        routes.to_string()
+    );
+    assert!(runtime.studio_env["DATABASE_URL"].contains(":18413/"));
+    assert_eq!(
+        runtime.studio_env["FOUNDRY_BOOTSTRAP_ORGANIZATION_ID"],
+        runtime.organization_id
+    );
+    assert_eq!(
+        fs::metadata(runtime_path(&p)).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(directory(&p)).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    configure(&p).unwrap();
+    assert_eq!(first, fs::read(runtime_path(&p)).unwrap());
+    assert!(status(&p).unwrap()["ready"] == false);
+    assert!(
+        fs::read_dir(temp.path())
+            .unwrap()
+            .all(|entry| entry.unwrap().file_name() != "users")
+    );
+}
+#[test]
+fn rejects_public_credentials_before_writing_application_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let p = candidate(temp.path());
+    fs::set_permissions(
+        p.options.config.as_ref().unwrap(),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    assert!(configure(&p).is_err());
+    assert!(!runtime_path(&p).exists());
+    assert!(port(65530, 16).is_err());
+    assert!(project_credentials("foundry", "org", &json!({})).is_err());
+}
+#[test]
+fn receipt_does_not_treat_an_unrelated_process_as_owned() {
+    let pid = std::process::id();
+    let (started, _) = process_signature(pid).unwrap();
+    assert!(!alive(&Process {
+        pid,
+        started,
+        executable: "/unrelated/system-agent".into()
+    }));
+    assert!(process_signature(u32::MAX).is_none());
+}
+
+#[test]
+fn new_release_paths_preserve_workspace_and_require_real_native_compatibility() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut p = candidate(temp.path());
+    configure(&p).unwrap();
+    let previous = read(&p).unwrap();
+    p.studio_root = temp.path().join("new-release/studio");
+    p.agent_root = temp.path().join("new-release/native");
+    configure(&p).unwrap();
+    let updated = read(&p).unwrap();
+    assert_eq!(previous.organization_id, updated.organization_id);
+    assert_eq!(previous.native_env, updated.native_env);
+    assert_eq!(
+        previous.studio_env["DATABASE_URL"],
+        updated.studio_env["DATABASE_URL"]
+    );
+    assert_eq!(
+        updated.studio_env["FOUNDRY_WEB_DIR"],
+        p.studio_root.join("web").to_str().unwrap()
+    );
+    assert!(
+        !updated
+            .native_env
+            .contains_key("SYSTEM_AGENT_NATIVE_BUDGETS")
+    );
+    assert_eq!(updated.postgres_image, format!("sha256:{}", "a".repeat(64)));
+    p.manifest["applications"]["agent"]["local"]["nativeDeploymentId"] = json!("build:new-fixture");
+    assert!(configure(&p).is_err());
+    assert_eq!(read(&p).unwrap().native_deployment_id, "build:fixture");
+    let mut config: Value =
+        serde_json::from_slice(&fs::read(p.options.config.as_ref().unwrap()).unwrap()).unwrap();
+    config["ADAM_COMPATIBLE_DEPLOYMENTS_JSON"] = json!("[\"build:fixture\"]");
+    private_json(p.options.config.as_ref().unwrap(), &config).unwrap();
+    configure(&p).unwrap();
+    let compatible = read(&p).unwrap();
+    assert_eq!(compatible.native_deployment_id, "build:new-fixture");
+    assert_eq!(
+        compatible.native_env["ADAM_COMPATIBLE_DEPLOYMENTS_JSON"],
+        "[\"build:fixture\"]"
+    );
+}
+
+#[test]
+fn canonical_projects_supply_repository_bindings_for_studio() {
+    let core = json!({"bridge":{"hello":"a","calculator":"b","notes":"c","system":"d"},"release":"r","signals":"s"});
+    let local = project_credentials("local", "organization", &core).unwrap();
+    for (id, slug) in [
+        ("4799c098-902d-5c45-b4b2-c92b1e283c8d", "hello"),
+        ("cab20146-a0c4-5e58-9287-f89a94366a5a", "calculator"),
+        ("89f7f1f2-e3d8-5800-a328-92ec7cf68673", "notes"),
+    ] {
+        assert_eq!(local[id]["repo"], format!("/workspace/{slug}"));
+        assert_eq!(local[id]["organizationId"], "organization");
+        assert_eq!(local[id]["tenantId"], "local");
+        assert!(local[id]["hordeToken"].is_string());
+    }
+    let foundry = project_credentials("foundry", "organization", &core).unwrap();
+    assert_eq!(
+        foundry["cf138992-6bec-59f7-bbe8-8218a9ed3312"]["repo"],
+        "/workspace/system"
+    );
+}
+
+#[test]
+fn studio_and_native_readiness_use_their_supported_http_paths() {
+    use std::io::{BufRead, BufReader};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for expected in ["/healthz", "/"] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            BufReader::new(&mut socket).read_line(&mut request).unwrap();
+            assert_eq!(request, format!("GET {expected} HTTP/1.1\r\n"));
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+        }
+    });
+    let origin = format!("http://{address}");
+    ready(&origin, "/healthz").unwrap();
+    ready(&origin, "/").unwrap();
+    server.join().unwrap();
+}
