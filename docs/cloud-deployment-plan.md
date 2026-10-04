@@ -6,6 +6,18 @@ This profile is separate from the Docker and native installation profiles. It
 is a deployment candidate, not evidence that the complete cloud product is
 ready. The production gates in [readiness](readiness.md) remain in force.
 
+The Rust `system` CLI owns configuration validation, artifact verification,
+rendering, preflight, installation, and status. Cloud operations reuse the existing
+Rust cluster engine and explicit GCP CLI integration; no Python infrastructure
+runner or container supervisor is introduced. Upstream service languages remain
+unchanged. Declarative Helm and infrastructure inputs stay module-owned.
+
+The supported candidate interface remains `system cluster
+<render|preflight|install|status> --stack <path> --images <path>`. The planned
+`system install --profile cloud --config <private-config>` entrypoint will delegate
+to that engine after the full profile qualifies. It is not an available unified
+installer option yet.
+
 ## Current configuration and target
 
 | Responsibility | Current implementation | Target in this candidate |
