@@ -46,6 +46,7 @@ fn sanitized_environment(values: impl Iterator<Item = (String, String)>) -> Vec<
                 "HOME",
                 "TMPDIR",
                 "DOCKER_HOST",
+                "SYSTEM_REGISTRY_PUBLISH_ENDPOINT",
                 "DOCKER_CONFIG",
                 "DOCKER_BUILDKIT",
             ]
@@ -256,7 +257,8 @@ mod environment_tests {
     fn publisher_child_environment_excludes_controller_credentials() {
         let input = [
             ("PATH", "/bin"),
-            ("DOCKER_HOST", "tcp://sandbox-docker:2375"),
+            ("DOCKER_HOST", "unix:///var/run/docker.sock"),
+            ("SYSTEM_REGISTRY_PUBLISH_ENDPOINT", "127.0.0.1:17450"),
             ("ADMISSION_TOKEN", "secret"),
             ("HORDE_CHECKPOINT_SIGNING_KEY", "secret"),
             ("RELEASES_TOKEN", "secret"),
@@ -267,12 +269,16 @@ mod environment_tests {
                 .into_iter()
                 .map(|(key, value)| (key.into(), value.into())),
         );
-        assert_eq!(output.len(), 3);
-        assert!(
-            output
-                .iter()
-                .all(|(key, _)| ["PATH", "DOCKER_HOST", "HOME"].contains(&key.as_str()))
-        );
+        assert_eq!(output.len(), 4);
+        assert!(output.iter().all(|(key, _)| {
+            [
+                "PATH",
+                "DOCKER_HOST",
+                "SYSTEM_REGISTRY_PUBLISH_ENDPOINT",
+                "HOME",
+            ]
+            .contains(&key.as_str())
+        }));
     }
     #[test]
     fn sanitized_commands_and_archive_use_only_committed_sources() {

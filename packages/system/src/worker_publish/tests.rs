@@ -433,3 +433,38 @@ fn buildkit_mount_key_casing_and_csv_quoting_cannot_hide_foreign_image_sources()
         );
     }
 }
+
+#[test]
+fn host_publication_requires_an_explicit_scoped_loopback_transport() {
+    struct Host(Option<&'static str>);
+    impl Backend for Host {
+        fn docker_host(&self) -> Option<String> {
+            Some("unix:///var/run/docker.sock".into())
+        }
+        fn publish_endpoint(&self) -> Option<String> {
+            self.0.map(str::to_owned)
+        }
+    }
+    let (tag, _) = request().identity().unwrap();
+    assert!(transport_tag(&Host(None), &tag).is_err());
+    for endpoint in [
+        "registry:5000",
+        "127.0.0.1",
+        "127.0.0.1:0",
+        "127.0.0.1:65536",
+        "http://127.0.0.1:17450",
+        "127.0.0.1:17450/foreign",
+        "user@localhost:17450",
+        "localhost:17450?query",
+    ] {
+        assert!(
+            transport_tag(&Host(Some(endpoint)), &tag).is_err(),
+            "accepted {endpoint}"
+        );
+    }
+    let mapped = transport_tag(&Host(Some("127.0.0.1:17450")), &tag).unwrap();
+    assert_eq!(
+        mapped.strip_prefix("127.0.0.1:17450/"),
+        tag.strip_prefix("registry:5000/")
+    );
+}
