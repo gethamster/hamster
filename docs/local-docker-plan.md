@@ -6,6 +6,12 @@ one scoped installation with eight persistent containers. Enabling
 and published distribution locks remain compatible; this candidate does not
 silently replace either running installation.
 
+The planned installer defaults to native services with `system install`.
+`system install docker` explicitly selects this Docker profile, without a
+`--profile` flag. Subsequent `system start`, `system status`, and `system stop`
+use the recorded installation profile. This positional interface is planned;
+the published installer continues to use Docker until native qualifies.
+
 | Container | Essential processes | Persistent state |
 | --- | --- | --- |
 | Studio | Studio Rust server serving its compiled web assets | PostgreSQL owns application records |

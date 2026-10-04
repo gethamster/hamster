@@ -31,11 +31,23 @@ processes and forward signals. New installation machinery belongs in the Rust
 package, not a parallel Python runner. This does not change the implementation
 languages of the upstream services or existing packaging and test utilities.
 
-The planned supported interface is `system install --profile docker|native|cloud`
-with profile-specific private configuration. Lifecycle commands read the recorded
-profile from installation state. These selectors are a target, not currently
-available installation options. Each candidate documents its executable commands
-and remaining qualification gates separately.
+The planned supported interface defaults to native services:
+
+```sh
+system install          # Native services
+system install docker   # Local Docker composition
+system install cloud    # Cloud deployment
+system start
+system status
+system stop
+```
+
+Profile selection is positional; no `--profile` flag is required. Lifecycle
+commands read the recorded profile from installation state. The installer must
+not silently fall back from native to Docker. This default and these selectors
+are a target, not current installation behavior: the published installer still
+uses Docker until the native profile qualifies. Each candidate documents its
+executable commands and remaining qualification gates separately.
 
 The native plan follows the useful parts of
 [Supabase's native runtime](https://supabase.com/docs/guides/local-development/docker-and-native-runtimes):
