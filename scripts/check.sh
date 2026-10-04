@@ -15,7 +15,6 @@ cargo test --locked -- --include-ignored
 cargo clippy --locked --all-targets -- -D warnings
 ./tests/installed-resources.sh "${CARGO_TARGET_DIR:-$repo_root/target}/debug/system"
 python3 distribution/check_modules.py
-python3 -m unittest discover -s tests -p test_native_profile.py
 (cd delivery/bridge && go test -mod=readonly ./... && go vet -mod=readonly ./...)
 (cd signals/probes/clickstack-sdk-canary && go test -mod=readonly -race -cover ./... && go vet -mod=readonly ./...)
 helm lint signals/charts/clickhouse

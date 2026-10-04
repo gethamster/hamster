@@ -1,0 +1,226 @@
+//! Verified native archive preparation and foreground execution; no supervisor or Docker.
+mod archive;
+mod launch;
+mod paths;
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Artifact {
+    archive: String,
+    sha256: String,
+    bytes: u64,
+    platform: Platform,
+    source_commit: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Platform {
+    os: String,
+    architecture: String,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Profile {
+    schema_version: u32,
+    name: String,
+    artifacts: BTreeMap<String, Artifact>,
+    services: BTreeMap<String, Service>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Service {
+    artifact: String,
+    role: String,
+    executable: String,
+    interpreter: Option<String>,
+    arguments: Vec<String>,
+    ports: BTreeMap<String, u16>,
+    state_directories: Vec<String>,
+    environment: BTreeMap<String, String>,
+    inherit_environment: Vec<String>,
+}
+fn identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.as_bytes()[0].is_ascii_lowercase()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-".contains(&byte))
+}
+fn hexadecimal(value: &str, size: usize) -> bool {
+    value.len() == size
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+fn architecture(value: &str) -> &str {
+    match value {
+        "aarch64" => "arm64",
+        "amd64" => "x86_64",
+        other => other,
+    }
+}
+fn host_os() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "darwin",
+        other => other,
+    }
+}
+fn environment_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.as_bytes()[0].is_ascii_uppercase()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+        && !value.starts_with("DOCKER_")
+        && value != "ADAM_SANDBOX_NETWORK_BEST_EFFORT"
+}
+impl Profile {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.schema_version == 1 && identifier(&self.name),
+            "unsupported native profile"
+        );
+        ensure!(
+            !self.artifacts.is_empty() && !self.services.is_empty(),
+            "native archives and services are required"
+        );
+        for (name, artifact) in &self.artifacts {
+            ensure!(identifier(name), "invalid native artifact name");
+            paths::relative(&artifact.archive)?;
+            ensure!(
+                hexadecimal(&artifact.sha256, 64)
+                    && hexadecimal(&artifact.source_commit, 40)
+                    && artifact.bytes > 0,
+                "invalid native archive identity"
+            );
+            ensure!(
+                artifact.platform.os == host_os()
+                    && architecture(&artifact.platform.architecture)
+                        == architecture(std::env::consts::ARCH),
+                "native archive platform does not match this host"
+            );
+        }
+        let mut ports = std::collections::BTreeSet::new();
+        for (name, service) in &self.services {
+            ensure!(
+                identifier(name) && self.artifacts.contains_key(&service.artifact),
+                "native service archive is missing"
+            );
+            ensure!(
+                ["agent", "delivery", "service"].contains(&service.role.as_str()),
+                "unsupported native service role"
+            );
+            paths::relative(&service.executable)?;
+            ensure!(
+                service
+                    .interpreter
+                    .as_deref()
+                    .is_none_or(|value| value == "python3"),
+                "unsupported native interpreter"
+            );
+            for argument in &service.arguments {
+                ensure!(!argument.contains('\0'), "invalid native argument");
+            }
+            for (name, port) in &service.ports {
+                ensure!(
+                    identifier(name) && *port >= 1024 && ports.insert(*port),
+                    "invalid or duplicate native listening port"
+                );
+            }
+            for directory in &service.state_directories {
+                paths::relative(directory)?;
+            }
+            for name in service
+                .environment
+                .keys()
+                .chain(&service.inherit_environment)
+            {
+                ensure!(
+                    environment_name(name),
+                    "Docker and best-effort sandbox variables are not native inputs"
+                );
+            }
+            for value in service.environment.values() {
+                ensure!(!value.contains('\0'), "invalid native environment value");
+            }
+            if service.role == "agent" {
+                ensure!(
+                    service
+                        .environment
+                        .get("ADAM_SANDBOX")
+                        .is_none_or(|value| value == "process"),
+                    "native agents require the process backend"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+fn read_profile(path: &Path) -> Result<Profile> {
+    ensure!(
+        fs::metadata(path)?.len() <= 1024 * 1024,
+        "native profile exceeds size limit"
+    );
+    let profile: Profile = serde_json::from_slice(&fs::read(path)?)
+        .map_err(|_| anyhow::anyhow!("invalid native profile JSON"))?;
+    profile.validate()?;
+    Ok(profile)
+}
+pub fn prepare(manifest: &Path, state: &Path) -> Result<Value> {
+    let profile = read_profile(manifest)?;
+    let state = paths::state(state, true)?;
+    let parent = manifest
+        .canonicalize()?
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("native manifest parent missing"))?
+        .to_path_buf();
+    let mut prepared = BTreeMap::new();
+    for (name, artifact) in &profile.artifacts {
+        let source = paths::under(&parent, &artifact.archive)?;
+        let destination = paths::under(&state, &format!("artifacts/{}", artifact.sha256))?;
+        archive::prepare(&source, artifact, &state, &destination)?;
+        prepared.insert(name, destination);
+    }
+    Ok(json!({"profile":profile.name,"prepared":prepared,"completeSystem":false}))
+}
+pub fn execute(manifest: &Path, service: &str, state: &Path) -> Result<()> {
+    let profile = read_profile(manifest)?;
+    let state = paths::state(state, false)?;
+    let mut command = launch::command(&profile, service, &state)?;
+    use std::os::unix::process::CommandExt;
+    let error = command.exec();
+    Err(anyhow::anyhow!(
+        "native foreground service could not execute: {}",
+        error.kind()
+    ))
+}
+/// Arguments after `system native`; run replaces the calling process.
+pub fn run(args: &[String]) -> Result<Value> {
+    let action = args.first().map(String::as_str).unwrap_or("");
+    let expected = if action == "prepare" { 4 } else { 5 };
+    ensure!(
+        matches!(action, "prepare" | "run")
+            && args.len() == expected
+            && args[expected - 2] == "--state-dir",
+        "use system native prepare PROFILE --state-dir STATE or native run PROFILE SERVICE --state-dir STATE"
+    );
+    let manifest = PathBuf::from(&args[1]);
+    let state = PathBuf::from(&args[expected - 1]);
+    if action == "prepare" {
+        prepare(&manifest, &state)
+    } else {
+        execute(&manifest, &args[2], &state)?;
+        unreachable!("exec replaces this process")
+    }
+}
+#[cfg(test)]
+mod tests;

@@ -7,6 +7,7 @@ pub mod component_catalog;
 pub mod faults;
 pub mod git_setup;
 pub mod install;
+pub mod native_profile;
 pub mod promotion;
 pub mod registry_admission;
 
