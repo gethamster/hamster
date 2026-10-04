@@ -451,6 +451,9 @@ fn verify(request: &Request, image: &Value, recipe: &str) -> Result<()> {
 }
 
 pub fn run(value: Value) -> Result<Value> {
+    if value["schema_version"] == 2 && value["artifact_protocol_version"] == 1 {
+        return crate::native_publish::run(value);
+    }
     run_with(value, &Native)
 }
 fn run_with(value: Value, backend: &impl Backend) -> Result<Value> {
