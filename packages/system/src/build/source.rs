@@ -328,6 +328,9 @@ mod environment_tests {
                     "PATH",
                     "HOME",
                     "TMPDIR",
+                    "CARGO_HOME",
+                    "RUSTUP_HOME",
+                    "CARGO_TARGET_DIR",
                     "DOCKER_HOST",
                     "DOCKER_CONFIG",
                     "DOCKER_BUILDKIT"

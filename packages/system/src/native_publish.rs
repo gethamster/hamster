@@ -434,7 +434,14 @@ fn publish(request: &Request, workspace: &Path, store: &Path) -> Result<Value> {
         tree == request.tree_sha,
         "native publication source tree differs"
     );
-    let command = strings(&request.native_recipe["build"])?;
+    let command = strings(&request.native_recipe["build"])?
+        .into_iter()
+        .map(|argument| {
+            argument
+                .replace("{commit}", &request.built_commit)
+                .replace("{tree}", &request.tree_sha)
+        })
+        .collect::<Vec<_>>();
     source::command_sanitized(&command[0], &command[1..], Some(build.path()), true)?;
     let archive = build.path().join(
         request.native_recipe["archive"]
