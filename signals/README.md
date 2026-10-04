@@ -8,6 +8,8 @@ Signals composes the independently maintained Signals investigation service with
 
 `compose/studio-candidate.json` owns this module's resources in the existing Studio workspace installation profile. Its shared networks and volumes live under `../distribution/compose/studio-candidate-shared.json`; the distribution assembler preserves the same scoped runtime identities.
 
+`native/hyperdx-loopback.cjs` is the native HyperDX API composition adapter. It binds only the configured API and OpAMP TCP ports to loopback while retaining upstream listener behavior elsewhere. Native packaging includes the actual HyperDX production API, standalone web assets, pinned Node runtime, and MongoDB; `distribution/native/source-inputs.v1.json` records their owning revisions and build inputs.
+
 ## APIs and state
 
 Signals owns investigations and findings through its versioned API. Dedicated telemetry databases and ClickStack's application state belong to Signals. Studio and the native agent consume findings through existing adapters; they do not query downstream runtime databases as an integration mechanism. Authentication credentials and permissions belong to their consumers.
@@ -16,4 +18,4 @@ Signals depends on Discovery and Delivery telemetry and Foundations for shared s
 
 ## Verification
 
-Run `go test -race -cover ./...` in `probes/clickstack-sdk-canary/` for the telemetry client. The root `../scripts/check.sh` checks both observability charts and integrated Signals regressions. Live qualification verifies that a finding leads to a repair of the original Run and a new verified release.
+Run `node --test signals/tests/native_listeners.test.mjs` from the repository root to verify native private listeners, named pipes, and invalid configuration. Run `go test -race -cover ./...` in `probes/clickstack-sdk-canary/` for the telemetry client. The root `../scripts/check.sh` checks both observability charts and integrated Signals regressions. Live qualification verifies that a finding leads to a repair of the original Run and a new verified release.

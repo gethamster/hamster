@@ -4,6 +4,8 @@ This schema describes verified component archives and foreground processes. It i
 
 Supply normalized `.tar.gz` archives alongside a manifest matching `profile.schema.json`. Record their actual SHA-256, byte count, qualified source commit and host platform. Linux and macOS packages are separate inputs. Download private release assets beforehand through the authenticated GitHub CLI; the preparation tool does not store access tokens or fetch unverified URLs.
 
+[source-inputs.v1.json](source-inputs.v1.json) records owning source revisions, locked build commands and checksum-pinned upstream downloads. These are build inputs, not installed artifact receipts. A producer must measure the normalized output archive and bind its actual bytes, digest and platform in the release catalog. Downloaded Linux archives remain Linux inputs; successful macOS qualification does not qualify them. PostgreSQL packages include their recursively resolved runtime libraries and shared files, and must pass initialization and SQL checks after relocation. WALGIT includes its compiled web assets and requires its documented Git, Git LFS and GNU coreutils runtime tools.
+
 ```sh
 system native prepare /absolute/profile.json --state-dir /absolute/private/native-system
 system native run /absolute/profile.json agent --state-dir /absolute/private/native-system
