@@ -204,12 +204,21 @@ def build(args):
             shutil.copyfile(root / name, destination)
         # No Adam CLI build helper: it would import development env files.
         cache = pathlib.Path(args.target_dir).resolve() if args.target_dir else root / "target"
-        run(["cargo", "build", "--locked", "--profile", args.profile, "--bin", APPLICATION,
+        binaries = ["--bin", APPLICATION]
+        if args.sandbox_backend == "ax":
+            binaries += ["--bin", "system-ax-sandbox"]
+        run(["cargo", "build", "--locked", "--profile", args.profile, *binaries,
              "--target-dir", str(cache)], cwd=app, env=env)
         binary = cache / ("debug" if args.profile == "dev" else "release") / APPLICATION
         (stage / "bin").mkdir()
         shutil.copyfile(binary, stage / "bin/system-agent")
         (stage / "bin/system-agent").chmod(0o555)
+        if args.sandbox_backend == "ax":
+            actor = binary.parent / "system-ax-sandbox"
+            require(binary_platform(actor) == (platform.system(), platform.machine()),
+                    "AX actor binary platform disagrees")
+            shutil.copyfile(actor, stage / "bin/system-ax-sandbox")
+            (stage / "bin/system-ax-sandbox").chmod(0o555)
         run([str(stage / "bin/system-agent"), "adam-compile", str(app)], cwd=app,
             env=env, stdout=subprocess.DEVNULL)
         metadata = compiler_identity(app)
@@ -243,7 +252,8 @@ def build(args):
                                             "modelId": args.model_id, "contextWindowTokens": args.context_window}},
                     "artifacts": {"binarySha256": binary_hash, "compiledManifestSha256": manifest_hash,
                                   "sourceGraphSha256": metadata["discovery"]["sourceGraphHash"],
-                                  "nativeDeploymentId": compiler_deployment_identity(metadata, binary_hash)},
+                                  "nativeDeploymentId": compiler_deployment_identity(metadata, binary_hash),
+                                  **({"sandboxActorSha256": digest(stage / "bin/system-ax-sandbox")} if args.sandbox_backend == "ax" else {})},
                     "files": inventory(stage)}
         (stage / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
         for path in stage.rglob("*"):
@@ -278,6 +288,8 @@ def verify(root, expected_manifest=None):
             "platform": {"rustTarget", "os", "architecture"},
             "build": {"profile", "rustc", "execution"},
             "artifacts": {"binarySha256", "compiledManifestSha256", "sourceGraphSha256", "nativeDeploymentId"}}
+    if manifest["build"]["execution"].get("sandboxBackend") == "ax":
+        keys["artifacts"] = keys["artifacts"] | {"sandboxActorSha256"}
     require(all(isinstance(manifest[name], dict) and set(manifest[name]) == fields
                 for name, fields in keys.items()), "Unknown package identity fields")
     execution = manifest["build"]["execution"]
@@ -298,6 +310,8 @@ def verify(root, expected_manifest=None):
     app = root / "app"
     sources = manifest["source"]
     allowed = {"bin/system-agent", "bin/native_package.py", "manifest.schema.json"}
+    if execution.get("sandboxBackend") == "ax":
+        allowed.add("bin/system-ax-sandbox")
     allowed.update("app/" + name for name in sources["packagedFiles"])
     for name in manifest["files"]:
         require(name in allowed or name.startswith(("app/.adam/compile/", "app/.adam/discovery/")),
@@ -316,6 +330,10 @@ def verify(root, expected_manifest=None):
     require(binary_platform(root / "bin/system-agent") == (manifest["platform"]["os"], manifest["platform"]["architecture"]),
             "Native binary platform disagrees")
     require(digest(root / "bin/system-agent") == artifacts["binarySha256"], "Native binary identity disagrees")
+    if execution.get("sandboxBackend") == "ax":
+        require(binary_platform(root / "bin/system-ax-sandbox") == (manifest["platform"]["os"], manifest["platform"]["architecture"])
+                and digest(root / "bin/system-ax-sandbox") == artifacts["sandboxActorSha256"],
+                "AX actor binary platform or identity disagrees")
     require(metadata["compile"]["manifest"]["sha256"] == artifacts["compiledManifestSha256"]
             and metadata["discovery"]["sourceGraphHash"] == artifacts["sourceGraphSha256"], "Frozen compiler identity disagrees")
     require(metadata["generator"]["version"] == manifest["adamSdk"]["version"], "Compiler SDK identity disagrees")
