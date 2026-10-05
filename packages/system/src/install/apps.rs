@@ -200,9 +200,69 @@ pub fn configure_native(p: &PreparedInstall) -> Result<Value> {
     let postgres: Value =
         serde_json::from_slice(&fs::read(directory(p).join("postgres-env.json"))?)?;
     Ok(
-        json!({"studio":runtime.studio_env,"agent":runtime.native_env,"postgres":postgres,
+        json!({"releases":release_environment(&runtime.studio_env)?,"signals":signals_environment(&runtime.studio_env)?,
+        "studio":runtime.studio_env,"agent":runtime.native_env,"postgres":postgres,
         "organizationId":runtime.organization_id,"studioUrl":runtime.studio_url}),
     )
+}
+
+fn studio_project_bindings(studio: &Environment) -> Result<BTreeMap<String, Value>> {
+    let organization = studio
+        .get("FOUNDRY_BOOTSTRAP_ORGANIZATION_ID")
+        .context("Studio organization unavailable")?;
+    let projects: BTreeMap<String, Value> = serde_json::from_str(
+        studio
+            .get("FOUNDRY_BACKEND_CREDENTIALS_JSON")
+            .context("Studio project bindings unavailable")?,
+    )?;
+    for (project, binding) in &projects {
+        ensure!(
+            !project.is_empty()
+                && binding["organizationId"].as_str() == Some(organization)
+                && binding["tenantId"]
+                    .as_str()
+                    .is_some_and(|tenant| !tenant.is_empty()),
+            "invalid Studio project authority binding"
+        );
+    }
+    Ok(projects)
+}
+
+pub(crate) fn release_environment(studio: &Environment) -> Result<Environment> {
+    let projects = studio_project_bindings(studio)?;
+    let scopes: Vec<_> = projects
+        .iter()
+        .map(|(project, binding)| json!([binding["tenantId"], project]))
+        .collect();
+    Ok(Environment::from([
+        (
+            "RELEASES_FOUNDRY_ACCEPTANCE_KEY".into(),
+            studio
+                .get("FOUNDRY_ACCEPTANCE_KEY")
+                .context("Studio acceptance key unavailable")?
+                .clone(),
+        ),
+        (
+            "RELEASES_FOUNDRY_PROJECTS_JSON".into(),
+            serde_json::to_string(&scopes)?,
+        ),
+    ]))
+}
+
+pub(crate) fn signals_environment(studio: &Environment) -> Result<Environment> {
+    let projects = studio_project_bindings(studio)?;
+    let base_url = studio
+        .get("FOUNDRY_RELEASES_URL")
+        .context("Studio Releases endpoint unavailable")?;
+    let bindings = projects.iter().map(|(project, binding)| {
+        let token = binding["releasesToken"].as_str().filter(|token| !token.is_empty())
+            .context("Studio Releases credential unavailable")?;
+        Ok(json!({"tenant_id":binding["tenantId"],"project_id":project,"base_url":base_url,"token":token}))
+    }).collect::<Result<Vec<_>>>()?;
+    Ok(Environment::from([(
+        "RELEASES_RESOLUTION_PROJECTS_JSON".into(),
+        serde_json::to_string(&bindings)?,
+    )]))
 }
 
 fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {

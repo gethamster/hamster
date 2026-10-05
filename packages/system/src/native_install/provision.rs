@@ -265,19 +265,14 @@ fn setup(
         .ports
         .get("http")
         .context("native setup port missing")?;
-    use sha2::{Digest, Sha256};
-    let horde = &catalog.profile.services[Delivery {
+    let context = setup_context(
         catalog,
-        state: &options.state,
-    }
-    .service()?];
-    let context = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&(
-            horde,
-            &catalog.profile.artifacts[&horde.artifact]
-        ))?)
-    );
+        Delivery {
+            catalog,
+            state: &options.state,
+        }
+        .service()?,
+    )?;
     let execution = projects
         .iter()
         .map(|(slug, id)| {
@@ -315,6 +310,28 @@ fn setup(
     };
     Client::new(&manifest)?.apply(&manifest)?;
     Ok(())
+}
+
+pub(super) fn setup_context(catalog: &Catalog, delivery: &str) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let service = catalog
+        .profile
+        .services
+        .get(delivery)
+        .context("native Delivery service missing")?;
+    let artifact = catalog
+        .profile
+        .artifacts
+        .get(&service.artifact)
+        .context("native Delivery archive missing")?;
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&(
+            service,
+            artifact,
+            catalog.profile.artifacts.get("system-helper")
+        ))?)
+    ))
 }
 
 pub(super) fn preview_operation(context: &str, policy: &Value) -> crate::Operation {
