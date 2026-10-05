@@ -133,23 +133,17 @@ pub(super) fn configure(
     }
     let studio = studio_environment(studio)?;
     let mut native = native.clone();
-    let home = p.options.state.join("apps/native/home");
+    let state = native_state(p, &native, "SYSTEM_AGENT_STATE_DIR")?;
+    let observations = native_state(p, &native, "SYSTEM_OBSERVATION_SPOOL")?;
+    let home = state.join("home");
     archive::private_directory(&home)?;
     native.insert("HOME".into(), home.to_string_lossy().into_owned());
     // Docker resolves SDK bind sources in the host's filesystem namespace.
     for (key, path) in [
-        ("SYSTEM_AGENT_STATE_DIR", "native"),
-        ("SYSTEM_OBSERVATION_SPOOL", "observations"),
+        ("SYSTEM_AGENT_STATE_DIR", state),
+        ("SYSTEM_OBSERVATION_SPOOL", observations),
     ] {
-        native.insert(
-            key.into(),
-            p.options
-                .state
-                .join("apps")
-                .join(path)
-                .to_string_lossy()
-                .into_owned(),
-        );
+        native.insert(key.into(), path.to_string_lossy().into_owned());
     }
     native.insert(
         "ADAM_FOUNDRY_TOOLS_URL".into(),
@@ -188,4 +182,30 @@ pub(super) fn configure(
         )?;
     }
     Ok(())
+}
+
+fn native_state(
+    p: &PreparedInstall,
+    native: &Environment,
+    key: &str,
+) -> Result<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(
+        native
+            .get(key)
+            .ok_or_else(|| anyhow::anyhow!("missing native state directory"))?,
+    );
+    let resolved = path.canonicalize()?;
+    let relative = path.strip_prefix(&p.options.state)?;
+    let state = p.options.state.canonicalize()?;
+    ensure!(
+        path.is_absolute()
+            && relative
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+            && resolved == state.join(relative)
+            && resolved.is_dir()
+            && resolved.starts_with(state.join("apps")),
+        "native state must be a real directory inside the installation applications"
+    );
+    Ok(path)
 }

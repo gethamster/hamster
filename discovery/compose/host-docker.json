@@ -29,13 +29,13 @@
         },
         {
           "type": "bind",
-          "source": "$STATE/apps/native",
-          "target": "$STATE/apps/native"
+          "source": "$NATIVE_STATE_ROOT",
+          "target": "$NATIVE_STATE_ROOT"
         },
         {
           "type": "bind",
-          "source": "$STATE/apps/observations",
-          "target": "$STATE/apps/observations"
+          "source": "$NATIVE_OBSERVATION_ROOT",
+          "target": "$NATIVE_OBSERVATION_ROOT"
         },
         {
           "type": "bind",
@@ -76,14 +76,14 @@
       "ports": [
         "127.0.0.1:$PORT:0:3000",
         "127.0.0.1:$PORT:1:8080",
-        "127.0.0.1:$PORT:16:17510"
+        "127.0.0.1:$NATIVE_PORT:17510"
       ],
       "entrypoint": [
         "/usr/local/bin/system-discovery"
       ],
       "user": "0:0",
       "environment": {
-        "SYSTEM_NATIVE_STATE_ROOT": "$STATE/apps/native"
+        "SYSTEM_NATIVE_STATE_ROOT": "$NATIVE_STATE_ROOT"
       }
     },
     "studio": {

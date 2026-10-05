@@ -454,6 +454,7 @@ pub(super) fn ensure_images(p: &PreparedInstall) -> Result<Value> {
             "local Docker endpoint must be a Unix socket"
         );
         lock["docker"] = json!({"socket":socket,"workspace_root":workspace});
+        lock["application_runtime"] = super::apps::composition(p)?;
         lock["features"] = json!({"clickstack":lock["images"].get("mongo").is_some()});
     }
     Ok(lock)

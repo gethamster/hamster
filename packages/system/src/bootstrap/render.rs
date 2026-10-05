@@ -104,12 +104,18 @@ fn render_with_offset(
     let template: Value = serde_json::from_str(if host { HOST_TEMPLATE } else { TEMPLATE })
         .map_err(|_| anyhow!("invalid embedded Compose template"))?;
     let selected = select_services(&template, images, foundations_only, host, lock)?;
+    let native = if host {
+        Some(native_paths(lock, &state, base)?)
+    } else {
+        None
+    };
     let context = Expansion {
         images,
         scope,
         base,
         state: path_text(&state)?,
         host_paths: host_paths.as_ref(),
+        native: native.as_ref(),
         clickstack: lock["features"]["clickstack"].as_bool().unwrap_or(false),
     };
     let mut expanded = context.expand(&selected)?;
@@ -132,6 +138,50 @@ fn render_with_offset(
         }
     }
     fingerprint_services(expanded, host)
+}
+
+struct NativePaths {
+    state: std::path::PathBuf,
+    observations: std::path::PathBuf,
+    port: u16,
+}
+
+fn native_paths(lock: &Value, state: &Path, base: u16) -> Result<NativePaths> {
+    let Some(runtime) = lock.get("application_runtime") else {
+        return Ok(NativePaths {
+            state: state.join("apps/native"),
+            observations: state.join("apps/observations"),
+            port: base
+                .checked_add(16)
+                .ok_or_else(|| anyhow!("invalid native port"))?,
+        });
+    };
+    let resolve = |key: &str| -> Result<std::path::PathBuf> {
+        let path = Path::new(
+            runtime[key]
+                .as_str()
+                .ok_or_else(|| anyhow!("missing native state path"))?,
+        );
+        let resolved = path.canonicalize()?;
+        if !path.is_absolute()
+            || resolved != path
+            || !resolved.is_dir()
+            || !resolved.starts_with(state.join("apps"))
+        {
+            bail!("native state must be a real directory inside the installation applications");
+        }
+        Ok(resolved)
+    };
+    let port = runtime["native_port"]
+        .as_u64()
+        .and_then(|port| u16::try_from(port).ok())
+        .filter(|port| *port != 0)
+        .ok_or_else(|| anyhow!("invalid native port"))?;
+    Ok(NativePaths {
+        state: resolve("native_state_root")?,
+        observations: resolve("native_observation_root")?,
+        port,
+    })
 }
 
 pub(crate) fn host_profile(lock: &Value) -> Result<bool> {
@@ -336,6 +386,7 @@ struct Expansion<'a> {
     state: &'a str,
     base: u16,
     host_paths: Option<&'a HostPaths>,
+    native: Option<&'a NativePaths>,
     clickstack: bool,
 }
 impl Expansion<'_> {
@@ -369,6 +420,13 @@ impl Expansion<'_> {
                 .replace("$HOST_WORKSPACE_ROOT", path_text(&paths.workspace)?)
         } else {
             text.to_owned()
+        };
+        let text = if let Some(native) = self.native {
+            text.replace("$NATIVE_STATE_ROOT", path_text(&native.state)?)
+                .replace("$NATIVE_OBSERVATION_ROOT", path_text(&native.observations)?)
+                .replace("$NATIVE_PORT", &native.port.to_string())
+        } else {
+            text
         };
         let expanded = text
             .replace("$STATE", self.state)
@@ -559,6 +617,41 @@ mod host_tests {
                 .unwrap(),
             "127.0.0.1:17416:17510"
         );
+        let selected_state = state
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("apps/native-owner");
+        let selected_observations = state
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("apps/observations-owner");
+        fs::create_dir(&selected_state).unwrap();
+        fs::create_dir(&selected_observations).unwrap();
+        let mut retained = lock.clone();
+        retained["application_runtime"] = json!({"native_port":17417,
+            "native_state_root":selected_state,"native_observation_root":selected_observations});
+        let migrated = render("local", state.path(), &retained, false).unwrap();
+        assert_eq!(
+            migrated["services"]["discover"]["ports"][2],
+            "127.0.0.1:17417:17510"
+        );
+        assert_eq!(
+            migrated["services"]["discover"]["volumes"][2]["source"],
+            json!(selected_state)
+        );
+        assert_eq!(
+            migrated["services"]["discover"]["environment"]["SYSTEM_NATIVE_STATE_ROOT"],
+            json!(selected_state)
+        );
+        assert!(state.path().join("apps/native").is_dir());
+        retained["application_runtime"]["native_state_root"] =
+            json!(state.path().canonicalize().unwrap());
+        assert!(render("local", state.path(), &retained, false).is_err());
+        retained["application_runtime"]["native_state_root"] = json!(selected_state);
+        retained["application_runtime"]["native_port"] = json!(0);
+        assert!(render("local", state.path(), &retained, false).is_err());
         let mut enabled = lock;
         enabled["features"] = json!({"clickstack":true});
         enabled["images"]["mongo"] = json!(format!("mongo@sha256:{}", "b".repeat(64)));
