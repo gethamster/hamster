@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 if [ "$(id -u)" = 0 ]; then
+    . /usr/local/lib/system/workspace.sh
+    link_workspace "${HORDE_EXECUTION_WORKSPACE_ROOT:?missing persistent workspace root}" /workspace
     mkdir -p /data /home/horde/.cargo /cache/target /data/admission /run/system/telemetry
     chown 10001:10001 /data /home/horde/.cargo /cache/target /data/admission
     chmod 700 /run/system/telemetry

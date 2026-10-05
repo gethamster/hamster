@@ -26,6 +26,7 @@ COPY --from=helper_build /build/target/release/system-worker /usr/local/bin/syst
 COPY --from=helper_build /build/target/release/system-admission /usr/local/bin/system-admission
 COPY --from=bridge /usr/local/bin/horde-bridge /usr/local/bin/horde-bridge
 COPY distribution/runtime/children.sh /usr/local/lib/system/children.sh
+COPY delivery/containers/host-docker/workspace.sh /usr/local/lib/system/workspace.sh
 COPY delivery/containers/host-docker/entrypoint.sh /usr/local/bin/system-delivery
 RUN chmod 755 /usr/local/bin/system-delivery
 USER 0:0

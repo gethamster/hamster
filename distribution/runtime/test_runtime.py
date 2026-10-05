@@ -36,6 +36,35 @@ class RuntimeTests(unittest.TestCase):
                     except ProcessLookupError:
                         pass
 
+    def test_workspace_alias_preserves_existing_content_and_checks_target(self):
+        helper = ROOT / "delivery/containers/host-docker/workspace.sh"
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            root, alias = directory / "persistent", directory / "workspace"
+            root.mkdir()
+            alias.mkdir()
+            command = ["sh", "-c", '. "$1"; link_workspace "$2" "$3"', "test", str(helper), str(root), str(alias)]
+            self.assertEqual(subprocess.run(command).returncode, 0)
+            self.assertEqual(alias.readlink(), root)
+            self.assertEqual(subprocess.run(command).returncode, 0)
+            alias.unlink()
+            alias.mkdir()
+            authored = alias / "keep"
+            authored.write_text("existing")
+            self.assertNotEqual(subprocess.run(command, stderr=subprocess.DEVNULL).returncode, 0)
+            self.assertEqual(authored.read_text(), "existing")
+            authored.unlink()
+            alias.rmdir()
+            alias.symlink_to(directory / "other")
+            self.assertNotEqual(subprocess.run(command, stderr=subprocess.DEVNULL).returncode, 0)
+            self.assertEqual(alias.readlink(), directory / "other")
+            command[-2] = "relative"
+            self.assertNotEqual(subprocess.run(command, stderr=subprocess.DEVNULL).returncode, 0)
+            command[-2] = str(directory / "missing")
+            self.assertNotEqual(subprocess.run(command, stderr=subprocess.DEVNULL).returncode, 0)
+            command[-2:] = [str(root), str(root)]
+            self.assertEqual(subprocess.run(command).returncode, 0)
+
     def test_container_signal_reaches_each_child(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
