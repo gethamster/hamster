@@ -104,8 +104,16 @@ if args.include_runtime_images:
                 assert gzip.wait() == 0 and save.wait() == 0, 'Image export failed'
         assert (out / asset).stat().st_size < 2_000_000_000, 'Runtime image archive exceeds release asset limit'
         image_archives.append({'asset': asset, 'imageIds': [image_id]})
-foundry_source = images['images']['foundry/core/signals']['sourceCommit']
-assert run('docker', 'image', 'inspect', '--format', '{{ index .Config.Labels "org.opencontainers.image.revision" }}', images['images']['foundry/core/signals']['imageId']) == foundry_source, 'Signals source differs from its qualified image'
+bootstrap = images.get('bootstrapSources', {}).get('foundry')
+if bootstrap is not None:
+    assert bootstrap['repository'] == 'gethamster/signals', 'Invalid Foundry bootstrap source owner'
+    foundry_source = bootstrap['sourceCommit']
+    source_image = bootstrap['sourceImageId']
+else:
+    foundry_source = images['images']['foundry/core/signals']['sourceCommit']
+    source_image = images['images']['foundry/core/signals']['imageId']
+assert source_image.startswith('sha256:') and len(source_image) == 71, 'Invalid bootstrap image identity'
+assert run('docker', 'image', 'inspect', '--format', '{{ index .Config.Labels "org.opencontainers.image.revision" }}', source_image) == foundry_source, 'Signals bootstrap source differs from its qualified upstream image'
 assert len(foundry_source) == 40 and all(c in '0123456789abcdef' for c in foundry_source), 'Invalid qualified Signals source commit'
 bootstrap_asset = f'system-{metadata["version"]}-foundry-source.tar.gz'
 subprocess.run(['git', '-C', str(Path(args.foundry_source_repo).resolve()), 'archive', '--format=tar.gz', '--output', str(out / bootstrap_asset), foundry_source], check=True)
