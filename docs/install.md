@@ -52,6 +52,11 @@ Omit the setting for the default eight containers, or use `"0"` to disable it.
 Only the strings `"0"` and `"1"` are accepted. Start retains the recorded choice;
 this setting does not change the native or legacy Docker composition.
 
+Delivery uses `gpt-5.6-sol` for coding by default. Set
+`"SYSTEM_DELIVERY_CODEX_MODEL": "your-supported-model"` in the private
+configuration to select another model offered by your Codex account. Studio's
+conversation model remains the one declared by its agent package.
+
 Google sign-in needs a client ID, client secret, and the bootstrap owner's Google
 subject. Register Studio's `/auth/callback` URL with that client. The current
 native packages use their declared ChatGPT execution profile and an explicitly
