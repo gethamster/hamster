@@ -4,6 +4,25 @@ use sha2::{Digest, Sha256};
 use std::process::Command;
 
 #[test]
+fn preview_setup_reconciles_changed_delivery_without_replaying_old_receipts() -> Result<()> {
+    let policy = json!({"scope":"local","projects":[]});
+    let before = provision::preview_operation("previous-artifact", &policy);
+    let after = provision::preview_operation("current-artifact", &policy);
+    let repeated = provision::preview_operation("current-artifact", &policy);
+    let id = |operation: &crate::Operation| crate::operation_id("native-local", operation);
+    assert_ne!(id(&before)?, id(&after)?);
+    assert_eq!(id(&after)?, id(&repeated)?);
+    assert_eq!(after.payload, policy);
+    assert_eq!(after.kind, "preview-pipeline");
+    let revised = provision::preview_operation(
+        "current-artifact",
+        &json!({"scope":"local","projects":[{"enabled":false}]}),
+    );
+    assert_ne!(id(&after)?, id(&revised)?);
+    Ok(())
+}
+
+#[test]
 fn installs_reconciles_and_stops_verified_native_services() -> Result<()> {
     let source = tempfile::tempdir()?;
     let state = tempfile::tempdir()?;
