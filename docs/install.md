@@ -4,9 +4,10 @@ The `system install` command installs the complete local product: the composed
 services, Studio, and the native agent. It consumes a published private System
 distribution; it does not compile applications or require component checkouts.
 
-The 0.1.2 candidate defaults to native services on Apple Silicon macOS. Docker
+The 0.1.2 distribution defaults to native services on Apple Silicon macOS and
+Linux ARM64. Docker
 is an explicit alternative using Linux ARM64 containers. Install the `system`
-CLI from the private GitHub release, with Git, GitHub CLI, Python 3, and gzip
+CLI for your architecture from the private GitHub release, with Git, GitHub CLI, Python 3, and gzip
 available. The Docker profile additionally requires Docker with Compose.
 Authenticate `gh` with access to `gethamster/system`. Other platforms need their
 own qualified application packages; the installer does not substitute binaries.
@@ -91,6 +92,13 @@ Stop preserves persistent data. Start uses the recorded installation and existin
 private configuration. Repeating installation preserves generated credentials
 and workspace configuration. These commands manage only the selected
 installation's recorded resources and application processes.
+
+Docker upgrades preserve conversations owned by an older authored agent revision:
+the original verified package, listener, and state remain available, while new
+conversations use the selected revision. Studio changes the connection transport
+when reaching a retained host listener without changing its recorded owner or
+signed assertions. Native installations retain their authored revision during
+ordinary upgrades; changing that revision requires an explicit ownership migration.
 
 Use `--scope foundry` for Foundry. Use `--state-dir` to choose another private
 location. For a fresh installation alongside the default scope, select a

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import struct
 import tarfile
 import tempfile
 
@@ -126,6 +127,7 @@ with tarfile.open(studio, 'w:gz') as archive:
     archive.add(ROOT / 'apps/studio/web/dist', arcname='web')
     archive.add(ROOT / 'apps/studio/server/migrations', arcname='migrations')
 native_catalogs = {}
+cli_archives = {platform: {'asset': cli.name, 'sourceCommit': source}}
 assert args.native_catalog, 'The default native installation requires a qualified native catalog'
 for catalog_input in args.native_catalog:
     scope, catalog_path = catalog_input.split('=', 1)
@@ -146,6 +148,23 @@ for catalog_input in args.native_catalog:
         archive = catalog_path.parent / archive_path
         assert archive.is_file() and not archive.is_symlink(), 'Native archive must be a regular file'
         assert sha(archive) == artifact['sha256'] and archive.stat().st_size == artifact['bytes'], 'Native archive identity differs from catalog'
+        if name == 'system-helper' and platform_key in ('linux-arm64', 'linux-x86_64'):
+            # The qualified helper archive already contains the complete Linux CLI.
+            # Publish those exact bytes as the normal bootstrap asset as well.
+            cli_platform = {'linux-arm64': 'aarch64-unknown-linux-gnu', 'linux-x86_64': 'x86_64-unknown-linux-gnu'}[platform_key]
+            with tarfile.open(archive) as helper:
+                for binary in ('system', 'system-worker', 'system-admission'):
+                    member = helper.getmember('bin/' + binary)
+                    assert member.isfile() and member.mode & 0o111, 'Native CLI binary is missing or not executable'
+                    with helper.extractfile(member) as stream:
+                        header = stream.read(20)
+                    assert header[:6] == b'\x7fELF\x02\x01' and struct.unpack('<H', header[18:20])[0] == (183 if platform_key == 'linux-arm64' else 62), 'Native CLI platform differs from its catalog'
+            cli_asset = f'system-{metadata["version"]}-{cli_platform}.tar.gz'
+            if (out / cli_asset).exists():
+                assert sha(out / cli_asset) == artifact['sha256'], 'Native CLI platform archives disagree'
+            else:
+                shutil.copy(archive, out / cli_asset)
+            cli_archives[cli_platform] = {'asset': cli_asset, 'sourceCommit': artifact['sourceCommit']}
         asset = f'system-native-{scope}-{platform_key}-{name}-{artifact["sha256"][:16]}.tar.gz'
         if (out / asset).exists():
             assert sha(out / asset) == artifact['sha256'], 'Native asset name collision'
@@ -162,7 +181,7 @@ host_platforms = {
 }
 assert platform in host_platforms, 'Unsupported native CLI host'
 assert 'local/' + host_platforms[platform] in native_catalogs, 'Missing default native host catalog'
-manifest = {'schemaVersion': 1, 'version': metadata['version'], 'repository': metadata['repository'], 'sourceCommit': source,
+manifest = {'schemaVersion': 1, 'version': metadata['version'], 'repository': metadata['repository'], 'sourceCommit': source, 'cliPlatforms': cli_archives,
             'sourceTree': run('git', 'rev-parse', 'HEAD^{tree}'), 'platform': platform, 'nativeCatalogs': native_catalogs,
             'applications': {'studio': {'asset': studio.name, 'sourceCommit': studio_source, 'binarySha256': sha(Path(args.studio_binary)), 'importedSourceCommit': json.loads((ROOT / 'apps/studio/source-import.json').read_text())['sourceCommit']},
                              'agent': native_packages}, **images, 'imageArchives': image_archives, 'bootstrapSources': bootstrap_sources,

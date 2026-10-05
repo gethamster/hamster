@@ -31,7 +31,7 @@ processes and forward signals. New installation machinery belongs in the Rust
 package, not a parallel Python runner. This does not change the implementation
 languages of the upstream services or existing packaging and test utilities.
 
-The planned supported interface defaults to native services:
+The 0.1.2 interface defaults to native services:
 
 ```sh
 system install          # Native services
@@ -44,18 +44,17 @@ system stop
 
 Profile selection is positional; no `--profile` flag is required. Lifecycle
 commands read the recorded profile from installation state. The installer must
-not silently fall back from native to Docker. This default and these selectors
-are a target, not current installation behavior: the published installer still
-uses Docker until the native profile qualifies. Each candidate documents its
-executable commands and remaining qualification gates separately.
+not silently fall back from native to Docker. Published 0.1.1 retains its Docker
+behavior; 0.1.2 packages the native default and explicit selectors with verified
+artifacts. Each profile documents its qualification gates separately.
 
 The native plan follows the useful parts of
 [Supabase's native runtime](https://supabase.com/docs/guides/local-development/docker-and-native-runtimes):
 verified platform-specific service archives, a reusable download cache, and an
 explicit runtime choice. Supabase describes that runtime as experimental and
-continues to support Docker and Podman. System's native profile needs its own
-artifact and preview adapter because the current delivery checkpoint and
-Releases target contract require an immutable OCI image.
+continues to support Docker and Podman. System's native profile uses signed
+platform-specific archives and process previews. Docker and cloud use immutable
+OCI images through their existing target adapters.
 
 ## Delivery sequence
 

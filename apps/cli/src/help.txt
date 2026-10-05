@@ -19,14 +19,6 @@ Native preparation verifies host archives; run executes one foreground process.
 No Docker or new supervisor is used. See docs/native-sandbox-plan.md for pending
 native build, preview, release and dependency qualification.
 
-Staged native services (not a complete System installation):
-  system native prepare <profile.json> --state-dir <directory>
-  system native run <profile.json> <service> --state-dir <directory>
-
-Native preparation verifies host archives; run executes one foreground process.
-No Docker or new supervisor is used. See docs/native-sandbox-plan.md for pending
-native build, preview, release and dependency qualification.
-
 Local installations:
   system local init <foundry|local> <state-dir>
   system local <render|up|foundations|status|down> <foundry|local> <state-dir> [minimum-free-gib]
