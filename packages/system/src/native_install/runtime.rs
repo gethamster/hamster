@@ -176,6 +176,37 @@ fn initialize(catalog: &Catalog, state: &Path, name: &str) -> Result<()> {
     }
     Ok(())
 }
+fn check_listener_ports(catalog: &Catalog, name: &str) -> Result<()> {
+    let service = &catalog.profile.services[name];
+    let daemon = catalog.readiness.get(name).and_then(|ready| {
+        ready
+            .tcp_port
+            .as_ref()
+            .and_then(|key| service.ports.get(key).copied())
+            .or_else(|| {
+                let url = url::Url::parse(ready.http.as_ref()?).ok()?;
+                matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+                    .then(|| url.port_or_known_default())
+                    .flatten()
+            })
+    });
+    for (key, port) in &service.ports {
+        // Releases guards these application slots when deploying, retaining owned previews
+        // across controller restarts. Its daemon and all other shared listeners stay guarded.
+        if name == "releases"
+            && daemon.is_some_and(|daemon| {
+                daemon != *port && service.ports.values().any(|p| *p == daemon)
+            })
+            && (key.starts_with("app-") || key.starts_with("preview-"))
+        {
+            continue;
+        }
+        let listener = std::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], *port)))
+            .with_context(|| format!("native {name} listening port is already occupied"))?;
+        drop(listener);
+    }
+    Ok(())
+}
 pub(super) fn start(catalog: &Catalog, state: &Path) -> Result<Value> {
     let mut processes = read(state)?;
     for name in &catalog.order {
@@ -197,14 +228,7 @@ pub(super) fn start(catalog: &Catalog, state: &Path) -> Result<Value> {
             stop_process(previous)?;
         }
         if !processes.get(name).is_some_and(alive) {
-            for port in catalog.profile.services[name].ports.values() {
-                let listener =
-                    std::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], *port)))
-                        .with_context(|| {
-                            format!("native {name} listening port is already occupied")
-                        })?;
-                drop(listener);
-            }
+            check_listener_ports(catalog, name)?;
             let log = fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -339,6 +363,49 @@ fn stop_process(process: &Process) -> Result<()> {
 #[cfg(test)]
 mod identity_tests {
     use super::*;
+    #[test]
+    fn managed_release_targets_do_not_block_daemon_restart() -> Result<()> {
+        let child = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        let target = child.local_addr()?.port();
+        let daemon = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        let http = daemon.local_addr()?.port();
+        drop(daemon);
+        let mut catalog: Catalog = serde_json::from_value(json!({
+            "schemaVersion":1,"order":["releases"],
+            "profile":{"schemaVersion":1,"name":"test","artifacts":{},"services":{
+                "releases":{"artifact":"releases","role":"service","executable":"bin/releases",
+                "arguments":[],"ports":{"http":http,"preview-hello":target,"app-hello":target},
+                "stateDirectories":[],"environment":{},"inheritEnvironment":[]}}},
+            "readiness":{"releases":{"http":format!("http://127.0.0.1:{http}/healthz")}}
+        }))?;
+        // The existing managed application stays listening while its controller restarts.
+        check_listener_ports(&catalog, "releases")?;
+        let foreign_daemon = std::net::TcpListener::bind(("127.0.0.1", http))?;
+        assert!(check_listener_ports(&catalog, "releases").is_err());
+        drop(foreign_daemon);
+        catalog
+            .profile
+            .services
+            .get_mut("releases")
+            .unwrap()
+            .ports
+            .insert("shared".into(), target);
+        assert!(check_listener_ports(&catalog, "releases").is_err());
+        catalog
+            .profile
+            .services
+            .get_mut("releases")
+            .unwrap()
+            .ports
+            .remove("shared");
+        catalog.readiness.get_mut("releases").unwrap().http =
+            Some(format!("http://127.0.0.1:{target}/healthz"));
+        assert!(check_listener_ports(&catalog, "releases").is_err());
+        let service = catalog.profile.services["releases"].clone();
+        catalog.profile.services.insert("other".into(), service);
+        assert!(check_listener_ports(&catalog, "other").is_err());
+        Ok(())
+    }
     #[test]
     fn linux_birth_uses_boot_and_monotonic_ticks() {
         let boot = "9905972d-4d35-4a12-b0c2-f6391b28a12e";
