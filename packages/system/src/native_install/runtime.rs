@@ -207,6 +207,25 @@ fn check_listener_ports(catalog: &Catalog, name: &str) -> Result<()> {
     }
     Ok(())
 }
+fn after_owned_stop(catalog: &Catalog, name: &str) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        match check_listener_ports(catalog, name) {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|cause| cause.kind() == std::io::ErrorKind::AddrInUse)
+                    && Instant::now() < deadline =>
+            {
+                // A terminated Linux thread group can close its sockets after its
+                // leader's kernel identity disappears. Never bypass the bind guard.
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
 pub(super) fn start(catalog: &Catalog, state: &Path) -> Result<Value> {
     let mut processes = read(state)?;
     for name in &catalog.order {
@@ -221,14 +240,21 @@ pub(super) fn start(catalog: &Catalog, state: &Path) -> Result<Value> {
                 &catalog.profile.artifacts[&catalog.profile.services[name].artifact],
             ))?)
         );
-        if let Some(previous) = processes.get(name)
+        let replaced = if let Some(previous) = processes.get(name)
             && alive(previous)
             && previous.launch_digest != launch_digest
         {
             stop_process(previous)?;
-        }
+            true
+        } else {
+            false
+        };
         if !processes.get(name).is_some_and(alive) {
-            check_listener_ports(catalog, name)?;
+            if replaced {
+                after_owned_stop(catalog, name)?;
+            } else {
+                check_listener_ports(catalog, name)?;
+            }
             let log = fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -383,6 +409,21 @@ mod identity_tests {
         let foreign_daemon = std::net::TcpListener::bind(("127.0.0.1", http))?;
         assert!(check_listener_ports(&catalog, "releases").is_err());
         drop(foreign_daemon);
+        let closing = std::net::TcpListener::bind(("127.0.0.1", http))?;
+        let client = TcpStream::connect(("127.0.0.1", http))?;
+        let (accepted, _) = closing.accept()?;
+        let shutdown = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(75));
+            drop(accepted);
+            drop(closing);
+        });
+        // A verified shutdown can clear the process identity before its socket closes.
+        after_owned_stop(&catalog, "releases")?;
+        shutdown.join().unwrap();
+        drop(client);
+        let foreign = std::net::TcpListener::bind(("127.0.0.1", http))?;
+        assert!(after_owned_stop(&catalog, "releases").is_err());
+        drop(foreign);
         catalog
             .profile
             .services
