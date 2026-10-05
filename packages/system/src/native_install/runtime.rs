@@ -35,13 +35,42 @@ fn executable(pid: u32) -> Option<PathBuf> {
         Some(PathBuf::from(std::ffi::OsStr::from_bytes(&buffer[..end])))
     }
 }
+#[cfg(any(target_os = "linux", test))]
+fn linux_birth(stat: &str, boot: &str) -> Option<String> {
+    let boot = boot.trim();
+    if boot.len() != 36
+        || !boot.bytes().enumerate().all(|(index, byte)| {
+            if [8, 13, 18, 23].contains(&index) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+    {
+        return None;
+    }
+    // comm is parenthesized and may itself contain spaces or closing parentheses.
+    // Fields after its last closing parenthesis begin with field 3 (state).
+    let fields = stat.rsplit_once(')')?.1;
+    let ticks = fields.split_whitespace().nth(19)?.parse::<u64>().ok()?;
+    Some(format!("linux:{boot}:{ticks}"))
+}
 fn started(pid: u32) -> Option<String> {
-    let output = Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "lstart="])
-        .output()
-        .ok()?;
-    let line = String::from_utf8(output.stdout).ok()?;
-    (output.status.success() && !line.trim().is_empty()).then(|| line.trim().into())
+    #[cfg(target_os = "linux")]
+    {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+        linux_birth(&stat, &boot)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let output = Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "lstart="])
+            .output()
+            .ok()?;
+        let line = String::from_utf8(output.stdout).ok()?;
+        (output.status.success() && !line.trim().is_empty()).then(|| line.trim().into())
+    }
 }
 fn signature(pid: u32) -> Option<String> {
     Some(format!("{}|{}", started(pid)?, executable(pid)?.display()))
@@ -310,6 +339,24 @@ fn stop_process(process: &Process) -> Result<()> {
 #[cfg(test)]
 mod identity_tests {
     use super::*;
+    #[test]
+    fn linux_birth_uses_boot_and_monotonic_ticks() {
+        let boot = "9905972d-4d35-4a12-b0c2-f6391b28a12e";
+        let stat = "993 (bridge ) child) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 17861898 0";
+        assert_eq!(
+            linux_birth(stat, boot).as_deref(),
+            Some("linux:9905972d-4d35-4a12-b0c2-f6391b28a12e:17861898")
+        );
+        assert!(linux_birth("993 (incomplete) S", boot).is_none());
+        assert!(linux_birth(stat, "invalid-boot").is_none());
+        #[cfg(target_os = "linux")]
+        {
+            let pid = std::process::id();
+            let expected = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+            let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+            assert_eq!(started(pid), linux_birth(&expected, &boot));
+        }
+    }
     #[test]
     fn native_ownership_binds_birth_and_kernel_executable() -> Result<()> {
         let pid = std::process::id();
