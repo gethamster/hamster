@@ -64,7 +64,7 @@ pub fn reconcile(p: &PreparedInstall) -> Result<()> {
                 )?,
             )?;
         }
-        let directory = format!("/workspace/{slug}");
+        let directory = workspace_directory(p, slug);
         let remote = format!("http://deliver-bridge:8090/git/{slug}");
         let script = [
             r#"set -eu; IFS= read -r credential; if [ -d "$1/.git" ]; then [ "$(git -C "$1" remote get-url origin)" = "$2" ]; else GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Bearer $credential" git clone "$2" "$1" >&2; fi; "#,
@@ -94,6 +94,18 @@ pub fn reconcile(p: &PreparedInstall) -> Result<()> {
     let manifest = setup_manifest(p, &credentials, &projects)?;
     Client::new(&manifest)?.apply(&manifest)?;
     Ok(())
+}
+fn workspace_directory(p: &PreparedInstall, slug: &str) -> String {
+    if super::container::enabled(p) {
+        p.options
+            .state
+            .join("workspaces")
+            .join(slug)
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        format!("/workspace/{slug}")
+    }
 }
 pub(crate) fn projects(scope: &str) -> Vec<(String, String)> {
     let slugs: &[&str] = if scope == "local" {

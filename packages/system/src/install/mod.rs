@@ -8,9 +8,12 @@ use std::{
 pub(crate) mod accounts;
 pub mod apps;
 mod archive;
+mod container;
+#[cfg(test)]
+mod container_tests;
 mod core;
 mod preview;
-pub(crate) mod provision;
+pub mod provision;
 mod release;
 #[cfg(test)]
 mod tests;
@@ -74,7 +77,7 @@ pub fn run(args: &[String]) -> Result<Value> {
     match profile.as_str() {
         "native" => crate::native_install::run(&action, &options),
         "docker" => run_docker(&args),
-        "cloud" => bail!("cloud installation requires the cloud profile engine"),
+        "cloud" => crate::cloud_install::run(&action, &options),
         _ => bail!("unsupported installation profile"),
     }
 }

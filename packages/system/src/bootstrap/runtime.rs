@@ -230,14 +230,25 @@ fn write_manifest(state: &Path, value: &Value) -> Result<()> {
 }
 fn compose(scope: &str, state: &Path) -> Result<Vec<String>> {
     let file = state.join("compose.json");
-    Ok(args(&[
+    let mut command = Vec::new();
+    if state.join("images.json").is_file() {
+        let lock = read_json(&state.join("images.json"))?;
+        if super::render::host_profile(&lock)? {
+            let socket = lock["docker"]["socket"]
+                .as_str()
+                .ok_or_else(|| anyhow!("host Docker socket is missing"))?;
+            command.extend(args(&["--host", &format!("unix://{socket}")]));
+        }
+    }
+    command.extend(args(&[
         "compose",
         "--project-name",
         &format!("hamster-{scope}"),
         "--file",
         file.to_str()
             .ok_or_else(|| anyhow!("invalid state path encoding"))?,
-    ]))
+    ]));
+    Ok(command)
 }
 fn container(runner: &impl Runner, scope: &str, service: &str) -> Result<String> {
     let output = runner.run(&args(&[
@@ -266,7 +277,56 @@ fn filesystem_free(output: &str) -> Result<u64> {
         .and_then(|v| v.checked_mul(1024))
         .ok_or_else(|| anyhow!("invalid filesystem capacity response"))
 }
-fn docker_disk(runner: &impl Runner, scope: &str, minimum: u64) -> Result<()> {
+fn docker_disk(runner: &impl Runner, scope: &str, minimum: u64, lock: &Value) -> Result<()> {
+    if super::render::host_profile(lock)? {
+        let socket = lock["docker"]["socket"]
+            .as_str()
+            .ok_or_else(|| anyhow!("host Docker socket is missing"))?;
+        let host = format!("unix://{socket}");
+        let root = runner.run(&args(&[
+            "--host",
+            &host,
+            "info",
+            "--format",
+            "{{.DockerRootDir}}",
+        ]))?;
+        ensure!(
+            root.starts_with('/')
+                && root
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/_-.".contains(&b)),
+            "invalid Docker root directory"
+        );
+        let image = lock["images"]["deliver"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing Delivery probe image"))?;
+        let mount = format!("type=bind,source={root},target=/probe,readonly");
+        let free = filesystem_free(&runner.run(&args(&[
+            "--host",
+            &host,
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network",
+            "none",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--user",
+            "0:0",
+            "--entrypoint",
+            "sh",
+            "--mount",
+            &mount,
+            image,
+            "-c",
+            "df -Pk /probe",
+        ]))?)?;
+        ensure!(
+            free >= minimum,
+            "Docker disk admission held; no resources deleted"
+        );
+        return Ok(());
+    }
     for service in ["sandbox-docker", "deploy-docker"] {
         let id = container(runner, scope, service)?;
         let free =
@@ -277,6 +337,17 @@ fn docker_disk(runner: &impl Runner, scope: &str, minimum: u64) -> Result<()> {
         );
     }
     Ok(())
+}
+fn image_preflight(runner: &impl Runner, lock: &Value, command: &[String]) -> Result<String> {
+    let mut arguments = Vec::new();
+    if super::render::host_profile(lock)? {
+        let socket = lock["docker"]["socket"]
+            .as_str()
+            .ok_or_else(|| anyhow!("host Docker socket is missing"))?;
+        arguments.extend(args(&["--host", &format!("unix://{socket}")]));
+    }
+    arguments.extend_from_slice(command);
+    runner.run(&arguments)
 }
 pub fn run(action: &str, scope: &str, state: &Path, minimum_gib: u64) -> Result<Value> {
     let state = state_dir(scope, state)?;
@@ -319,12 +390,14 @@ fn run_with(
     if action != "render" {
         ensure!(free >= minimum, "disk admission held; no resources deleted");
         if !foundations {
-            docker_disk(runner, scope, minimum)?;
+            docker_disk(runner, scope, minimum, &lock)?;
             let image = lock["images"]["deliver"]
                 .as_str()
                 .ok_or_else(|| anyhow!("missing Delivery image"))?;
-            runner
-                .run(&args(&[
+            image_preflight(
+                runner,
+                &lock,
+                &args(&[
                     "run",
                     "--rm",
                     "--pull=never",
@@ -334,12 +407,13 @@ fn run_with(
                     image,
                     "setup-serve",
                     "--help",
-                ]))
-                .map_err(|_| {
-                    anyhow!("Delivery image lacks native setup support or cannot start")
-                })?;
-            runner
-                .run(&args(&[
+                ]),
+            )
+            .map_err(|_| anyhow!("Delivery image lacks native setup support or cannot start"))?;
+            image_preflight(
+                runner,
+                &lock,
+                &args(&[
                     "run",
                     "--rm",
                     "--pull=never",
@@ -348,10 +422,11 @@ fn run_with(
                     "/usr/local/bin/system-admission",
                     image,
                     "--version",
-                ]))
-                .map_err(|_| {
-                    anyhow!("Delivery overlay lacks registry admission support or cannot start")
-                })?;
+                ]),
+            )
+            .map_err(|_| {
+                anyhow!("Delivery overlay lacks registry admission support or cannot start")
+            })?;
         }
     }
     write_manifest(state, &manifest)?;
@@ -476,7 +551,7 @@ fn deploy_component_with(
         "rendered component differs from promoted image"
     );
     check_host_disk(state)?;
-    docker_disk(runner, "local", 4 * 1024 * 1024 * 1024)?;
+    docker_disk(runner, "local", 4 * 1024 * 1024 * 1024, &lock)?;
     write_manifest(state, &manifest)?;
     let mut command = compose("local", state)?;
     command.extend(args(&[

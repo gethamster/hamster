@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashMap, env, time::Duration};
 use uuid::Uuid;
+mod retained_transport;
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +24,7 @@ pub struct Clients {
     secret: String,
     audience: String,
     credentials: HashMap<String, Credentials>,
+    retained_transport: HashMap<String, url::Url>,
 }
 #[derive(Serialize)]
 struct Assertion {
@@ -79,6 +81,7 @@ impl Clients {
             audience: env::var("FOUNDRY_ADAM_SERVICE_AUDIENCE")
                 .unwrap_or_else(|_| "adam-foundry".into()),
             credentials,
+            retained_transport: retained_transport::configured()?,
         })
     }
     pub fn grant(&self, project: &str, tenant: &str) -> AppResult<&Credentials> {
@@ -184,12 +187,14 @@ impl Clients {
             &jsonwebtoken::EncodingKey::from_secret(self.secret.as_bytes()),
         )
         .map_err(|_| AppError::Unavailable("Agent authentication is unavailable.".into()))?;
+        let owner_url = base(&conversation.runtime_url)?;
+        let transport = self
+            .retained_transport
+            .get(owner_url.as_str())
+            .unwrap_or(&owner_url);
         Ok(self
             .http
-            .request(
-                method,
-                endpoint(&base(&conversation.runtime_url)?, segments)?,
-            )
+            .request(method, endpoint(transport, segments)?)
             .header("x-foundry-assertion", assertion)
             .header("x-adam-tenant", &conversation.tenant)
             .header("x-adam-project", &conversation.backend_project))

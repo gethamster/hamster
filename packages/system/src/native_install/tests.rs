@@ -4,6 +4,25 @@ use sha2::{Digest, Sha256};
 use std::process::Command;
 
 #[test]
+fn preview_setup_reconciles_changed_delivery_without_replaying_old_receipts() -> Result<()> {
+    let policy = json!({"scope":"local","projects":[]});
+    let before = provision::preview_operation("previous-artifact", &policy);
+    let after = provision::preview_operation("current-artifact", &policy);
+    let repeated = provision::preview_operation("current-artifact", &policy);
+    let id = |operation: &crate::Operation| crate::operation_id("native-local", operation);
+    assert_ne!(id(&before)?, id(&after)?);
+    assert_eq!(id(&after)?, id(&repeated)?);
+    assert_eq!(after.payload, policy);
+    assert_eq!(after.kind, "preview-pipeline");
+    let revised = provision::preview_operation(
+        "current-artifact",
+        &json!({"scope":"local","projects":[{"enabled":false}]}),
+    );
+    assert_ne!(id(&after)?, id(&revised)?);
+    Ok(())
+}
+
+#[test]
 fn installs_reconciles_and_stops_verified_native_services() -> Result<()> {
     let source = tempfile::tempdir()?;
     let state = tempfile::tempdir()?;
@@ -38,12 +57,17 @@ fn installs_reconciles_and_stops_verified_native_services() -> Result<()> {
     );
     let archive = fs::read(source.path().join("service.tar.gz"))?;
     let profile = json!({"schemaVersion":1,"name":"local","artifacts":{"service":{"archive":"service.tar.gz","sha256":format!("{:x}",Sha256::digest(&archive)),"bytes":archive.len(),"platform":{"os":if cfg!(target_os="macos") {"darwin"}else{"linux"},"architecture":std::env::consts::ARCH},"sourceCommit":"1111111111111111111111111111111111111111"}},"services":{"service":{"artifact":"service","role":"service","executable":"service","arguments":[],"ports":{},"stateDirectories":[],"environment":{},"inheritEnvironment":[]}}});
+    let published = source
+        .path()
+        .join(format!("system-native-local-{}.json", platform()));
     fs::write(
-        source.path().join("native.json"),
+        &published,
         serde_json::to_vec(
             &json!({"schemaVersion":1,"profile":profile,"order":["service"],"files":[{"path":"config/test","content":"private:{state}:{secret:password}:{uuid:org}","overwrite":false}],"initialise":[],"readiness":{}}),
         )?,
     )?;
+    // A downloaded release uses flat catalog assets; a legacy fallback must not shadow it.
+    fs::write(source.path().join("native.json"), b"{}").unwrap();
     let options = InstallOptions {
         scope: "local".into(),
         state: state.path().canonicalize()?.join("install"),
@@ -70,7 +94,7 @@ fn installs_reconciles_and_stops_verified_native_services() -> Result<()> {
     let mut revised = archive.clone();
     revised[4] ^= 1; // Valid gzip timestamp change; extracted service bytes stay identical.
     fs::write(source.path().join("service.tar.gz"), &revised)?;
-    let path = source.path().join("native.json");
+    let path = published;
     let mut next: Value = serde_json::from_slice(&fs::read(&path)?)?;
     next["profile"]["artifacts"]["service"]["sha256"] =
         json!(format!("{:x}", Sha256::digest(&revised)));

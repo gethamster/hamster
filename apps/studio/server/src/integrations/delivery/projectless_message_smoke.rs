@@ -139,6 +139,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             bootstrap_subject: None,
             installation: "projectless-message-smoke".into(),
             smoke_token: Some("synthetic-isolated-token".into()),
+            local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
             adam_service_secret: None,

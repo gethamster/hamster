@@ -41,6 +41,7 @@ impl Backend for Mock {
             });
         }
         match values[0].as_str() {
+            "image" if values[1] == "tag" => Ok(String::new()),
             "image" => self
                 .images
                 .borrow_mut()
@@ -79,13 +80,20 @@ impl Backend for Mock {
     }
     fn docker_host(&self) -> Option<String> {
         Some(
-            if self.fault == "daemon" {
+            if self.fault == "host" || self.fault == "host-mismatch" {
+                "unix:///var/run/docker.sock"
+            } else if self.fault == "daemon" {
                 "wrong"
             } else {
                 "tcp://sandbox-docker:2375"
             }
             .into(),
         )
+    }
+    fn publish_endpoint(&self) -> Option<String> {
+        ["host", "host-mismatch"]
+            .contains(&self.fault)
+            .then(|| "127.0.0.1:17450".into())
     }
     fn now(&self) -> Result<f64> {
         Ok(100.0)
@@ -530,4 +538,95 @@ fn unpublished_probe_binds_archived_tree_and_preserves_valid_probe_contract() {
         );
         server.join().unwrap();
     }
+}
+
+#[test]
+fn host_publication_verifies_transport_digest_but_retains_canonical_identity() {
+    let request = admitted();
+    let mut transport_image = image(&request, true);
+    transport_image["RepoDigests"] = json!([format!(
+        "127.0.0.1:17450/local/hello@sha256:{}",
+        "f".repeat(64)
+    )]);
+    let (mut mock, server) = fixture(
+        request.clone(),
+        vec![None, Some(image(&request, false)), Some(transport_image)],
+        vec![(404, None), (200, digest())],
+    );
+    mock.fault = "host";
+    let receipt = run_with(serde_json::to_value(request).unwrap(), &mock).unwrap();
+    assert_eq!(
+        receipt["image"],
+        format!("registry:5000/local/hello@sha256:{}", "f".repeat(64))
+    );
+    assert_eq!(
+        receipt["publication_image"],
+        format!("127.0.0.1:17450/local/hello@sha256:{}", "f".repeat(64))
+    );
+    assert!(
+        mock.calls
+            .borrow()
+            .iter()
+            .any(|call| call.get(1).is_some_and(|v| v == "push")
+                && call[2].starts_with("127.0.0.1:17450/local/hello:"))
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn host_publication_rejects_disagreement_between_registry_and_transport_digest() {
+    let request = admitted();
+    let mut transport_image = image(&request, true);
+    transport_image["RepoDigests"] = json!([format!(
+        "127.0.0.1:17450/local/hello@sha256:{}",
+        "e".repeat(64)
+    )]);
+    let (mut mock, server) = fixture(
+        request.clone(),
+        vec![None, Some(image(&request, false)), Some(transport_image)],
+        vec![(404, None), (200, digest())],
+    );
+    mock.fault = "host-mismatch";
+    assert!(
+        run_with(serde_json::to_value(request).unwrap(), &mock)
+            .unwrap_err()
+            .to_string()
+            .contains("published image does not match registry digest")
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn host_lost_push_response_recovers_actual_transport_identity_without_rebuilding() {
+    let request = admitted();
+    let mut published = image(&request, true);
+    published["RepoDigests"] = json!([format!(
+        "127.0.0.1:17450/local/hello@sha256:{}",
+        "f".repeat(64)
+    )]);
+    let (mut mock, server) = fixture(
+        request.clone(),
+        vec![
+            Some(image(&request, false)),
+            Some(published.clone()),
+            Some(published.clone()),
+            Some(published),
+        ],
+        vec![(200, digest()), (200, digest())],
+    );
+    mock.fault = "host";
+    let receipt = run_with(serde_json::to_value(request).unwrap(), &mock).unwrap();
+    assert_eq!(receipt["publication_reused"], true);
+    let calls = mock.calls.borrow();
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.get(1).is_some_and(|v| v == "pull")
+                && call[2].starts_with("127.0.0.1:17450/local/hello:"))
+    );
+    assert!(!calls.iter().any(|call| {
+        call.get(1)
+            .is_some_and(|v| ["buildx", "push"].contains(&v.as_str()))
+    }));
+    server.join().unwrap();
 }

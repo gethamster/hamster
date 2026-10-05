@@ -36,14 +36,24 @@ pub(super) fn reconcile_env(original: &str, expected: &str) -> Result<String> {
     } else {
         grants
     };
-    merge_env(
-        original,
-        &BTreeMap::from([(
-            "SERVICE_GRANTS_JSON".into(),
-            serde_json::to_string(&configured)?,
-        )]),
-        &[],
-    )
+    let mut values = BTreeMap::from([(
+        "SERVICE_GRANTS_JSON".into(),
+        serde_json::to_string(&configured)?,
+    )]);
+    if original
+        .lines()
+        .any(|line| line.starts_with("EXPRESS_SESSION_SECRET="))
+    {
+        if env_value(original, "EXPRESS_SESSION_SECRET")?.len() < 32 {
+            bail!("existing ClickStack session credential is too short");
+        }
+    } else {
+        values.insert(
+            "EXPRESS_SESSION_SECRET".into(),
+            env_value(expected, "EXPRESS_SESSION_SECRET")?,
+        );
+    }
+    merge_env(original, &values, &[])
 }
 
 #[cfg(test)]
@@ -53,12 +63,13 @@ mod tests {
 
     fn expected() -> String {
         format!(
-            "SERVICE_GRANTS_JSON='{}'\n",
+            "SERVICE_GRANTS_JSON='{}'\nEXPRESS_SESSION_SECRET='{}'\n",
             json!([{
                 "caller_id":"deliver-controller", "tenant_id":"foundry",
                 "project_id":"system-operations", "token_sha256":"a".repeat(64),
                 "allowed_operations":["observations:create"]
-            }])
+            }]),
+            "c".repeat(96)
         )
     }
 
@@ -69,6 +80,19 @@ mod tests {
         let once = reconcile_env(original, &expected()).unwrap();
         assert!(once.contains(original));
         assert_eq!(reconcile_env(&once, &expected()).unwrap(), once);
+        assert_eq!(
+            env_value(&once, "EXPRESS_SESSION_SECRET").unwrap(),
+            "c".repeat(96)
+        );
+        let custom = format!("{original}EXPRESS_SESSION_SECRET='{}'\n", "d".repeat(64));
+        assert_eq!(
+            env_value(
+                &reconcile_env(&custom, &expected()).unwrap(),
+                "EXPRESS_SESSION_SECRET"
+            )
+            .unwrap(),
+            "d".repeat(64)
+        );
         let other = json!([{"caller_id":"other","tenant_id":"foundry","project_id":"other","token_sha256":"b".repeat(64),"allowed_operations":["findings:create"]}]);
         let with_other = format!("SERVICE_GRANTS_JSON='{other}'\nCUSTOM='keep'\n");
         let merged = reconcile_env(&with_other, &expected()).unwrap();
@@ -80,6 +104,15 @@ mod tests {
 
     #[test]
     fn conflicting_or_ambiguous_managed_grants_fail_without_echoing_content() {
+        let short = "EXPRESS_SESSION_SECRET='short'\n";
+        assert!(reconcile_env(short, &expected()).is_err());
+        assert!(
+            reconcile_env(
+                &(expected() + "EXPRESS_SESSION_SECRET='duplicate'\n"),
+                &expected()
+            )
+            .is_err()
+        );
         let secret = "private-invalid-value";
         let malformed = format!("SERVICE_GRANTS_JSON='{secret}'\n");
         assert!(

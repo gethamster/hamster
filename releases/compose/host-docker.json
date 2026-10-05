@@ -1,0 +1,69 @@
+{
+  "services": {
+    "release": {
+      "image": "$IMAGE:release",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "networks": {
+        "control": {
+          "aliases": [
+            "registry",
+            "release.system.svc.cluster.local"
+          ]
+        },
+        "deployment": {
+          "aliases": [
+            "registry"
+          ]
+        },
+        "execution": {
+          "aliases": [
+            "registry"
+          ]
+        }
+      },
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "env_file": [
+        {
+          "path": "$STATE/config/release.env"
+        }
+      ],
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "release-data",
+          "target": "/data"
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/release.json",
+          "target": "/config/release.json",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "$HOST_DOCKER_SOCKET",
+          "target": "/var/run/docker.sock"
+        },
+        {
+          "type": "volume",
+          "source": "registry-data",
+          "target": "/var/lib/registry"
+        }
+      ],
+      "ports": [
+        "127.0.0.1:$PORT:3:8082",
+        "127.0.0.1:$PORT:50:5000"
+      ],
+      "entrypoint": [
+        "/usr/local/bin/system-releases"
+      ],
+      "environment": {
+        "DOCKER_HOST": "unix:///var/run/docker.sock"
+      }
+    }
+  }
+}

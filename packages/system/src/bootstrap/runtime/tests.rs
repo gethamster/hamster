@@ -441,3 +441,44 @@ fn process_stdin_retains_output_bound_and_input() {
         .is_err()
     );
 }
+
+#[test]
+fn host_engine_disk_admission_uses_disposable_read_only_capacity_probe() {
+    let runner = Mock::new(vec![Ok("/var/lib/docker".into()), Ok(DF.into())]);
+    let lock = json!({"composition_profile":"host-docker", "docker":{"socket":"/var/run/docker.sock"},
+        "images":{"deliver":format!("worker@sha256:{}", "a".repeat(64))}});
+    docker_disk(&runner, "local", GIB, &lock).unwrap();
+    let calls = runner.calls();
+    assert!(
+        calls
+            .iter()
+            .all(|a| !a.iter().any(|v| v == "exec" || v == "ps"))
+    );
+    assert_eq!(
+        &calls[0][..3],
+        &["--host", "unix:///var/run/docker.sock", "info"]
+    );
+    let probe = &calls[1];
+    assert!(probe.iter().any(|v| v == "--rm"));
+    assert!(
+        probe
+            .iter()
+            .any(|v| v == "type=bind,source=/var/lib/docker,target=/probe,readonly")
+    );
+    assert!(probe.windows(2).any(|p| p == ["--network", "none"]));
+}
+
+#[test]
+fn host_engine_low_space_holds_without_deleting_runtime_resources() {
+    let runner = Mock::new(vec![Ok("/var/lib/docker".into()), Ok(DF.into())]);
+    let lock = json!({"composition_profile":"host-docker", "docker":{"socket":"/var/run/docker.sock"},
+        "images":{"deliver":format!("worker@sha256:{}", "a".repeat(64))}});
+    assert!(docker_disk(&runner, "local", 20 * GIB, &lock).is_err());
+    assert!(
+        !runner
+            .calls()
+            .iter()
+            .flatten()
+            .any(|v| v == "prune" || v == "rm")
+    );
+}

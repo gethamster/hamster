@@ -40,6 +40,7 @@ async fn state(pool: PgPool) -> anyhow::Result<AppState> {
             bootstrap_subject: None,
             installation: "budget-smoke".into(),
             smoke_token: None,
+            local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
             adam_service_secret: None,

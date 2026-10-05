@@ -72,6 +72,7 @@ async fn state(pool: PgPool, url: &str, secret: &str) -> anyhow::Result<AppState
             bootstrap_subject: None,
             installation: "native-affinity-regression".into(),
             smoke_token: None,
+            local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
             adam_service_secret: Some(secret.into()),

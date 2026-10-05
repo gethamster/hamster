@@ -104,6 +104,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         bootstrap_subject: None,
         installation: "agent-smoke".into(),
         smoke_token: Some(smoke_secret.clone()),
+        local_container: false,
         agent_mcp_url: Some("http://localhost:18761/mcp".into()),
         adam_service_secret: Some(secret.clone()),
         agent_oauth_clients: vec![OAuthClient {
@@ -308,6 +309,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     let production_state = AppState {
         config: Arc::new(crate::config::Config {
             smoke_token: None,
+            local_container: false,
             ..(*state.config).clone()
         }),
         ..state.clone()

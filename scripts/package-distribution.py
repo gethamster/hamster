@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import struct
 import tarfile
 import tempfile
 
@@ -30,6 +31,7 @@ parser.add_argument('--agent-package', required=True, action='append', help='Qua
 parser.add_argument('--image-archive', action='append', default=[], help='Qualified changed image archive, retained for reproducible local installation')
 parser.add_argument('--studio-binary', required=True, help='Qualified native Studio backend for existing local installation')
 parser.add_argument('--foundry-source-repo', required=True, help='Signals checkout containing the qualified Foundry starter source commit')
+parser.add_argument('--native-catalog', action='append', default=[], help='Qualified scope=/path/catalog.json and adjacent verified native archives')
 parser.add_argument('--include-runtime-images', action='store_true', help='Bundle every pinned runtime image for a fresh offline installation')
 args = parser.parse_args()
 assert not run('git', 'status', '--porcelain'), 'Commit the integrated candidate before packaging'
@@ -103,8 +105,16 @@ if args.include_runtime_images:
                 assert gzip.wait() == 0 and save.wait() == 0, 'Image export failed'
         assert (out / asset).stat().st_size < 2_000_000_000, 'Runtime image archive exceeds release asset limit'
         image_archives.append({'asset': asset, 'imageIds': [image_id]})
-foundry_source = images['images']['foundry/core/signals']['sourceCommit']
-assert run('docker', 'image', 'inspect', '--format', '{{ index .Config.Labels "org.opencontainers.image.revision" }}', images['images']['foundry/core/signals']['imageId']) == foundry_source, 'Signals source differs from its qualified image'
+bootstrap = images.get('bootstrapSources', {}).get('foundry')
+if bootstrap is not None:
+    assert bootstrap['repository'] == 'gethamster/signals', 'Invalid Foundry bootstrap source owner'
+    foundry_source = bootstrap['sourceCommit']
+    source_image = bootstrap['sourceImageId']
+else:
+    foundry_source = images['images']['foundry/core/signals']['sourceCommit']
+    source_image = images['images']['foundry/core/signals']['imageId']
+assert source_image.startswith('sha256:') and len(source_image) == 71, 'Invalid bootstrap image identity'
+assert run('docker', 'image', 'inspect', '--format', '{{ index .Config.Labels "org.opencontainers.image.revision" }}', source_image) == foundry_source, 'Signals bootstrap source differs from its qualified upstream image'
 assert len(foundry_source) == 40 and all(c in '0123456789abcdef' for c in foundry_source), 'Invalid qualified Signals source commit'
 bootstrap_asset = f'system-{metadata["version"]}-foundry-source.tar.gz'
 subprocess.run(['git', '-C', str(Path(args.foundry_source_repo).resolve()), 'archive', '--format=tar.gz', '--output', str(out / bootstrap_asset), foundry_source], check=True)
@@ -116,8 +126,63 @@ with tarfile.open(studio, 'w:gz') as archive:
     archive.add(Path(args.studio_binary).resolve(), arcname='bin/foundry')
     archive.add(ROOT / 'apps/studio/web/dist', arcname='web')
     archive.add(ROOT / 'apps/studio/server/migrations', arcname='migrations')
-manifest = {'schemaVersion': 1, 'version': metadata['version'], 'repository': metadata['repository'], 'sourceCommit': source,
-            'sourceTree': run('git', 'rev-parse', 'HEAD^{tree}'), 'platform': platform,
+native_catalogs = {}
+cli_archives = {platform: {'asset': cli.name, 'sourceCommit': source}}
+assert args.native_catalog, 'The default native installation requires a qualified native catalog'
+for catalog_input in args.native_catalog:
+    scope, catalog_path = catalog_input.split('=', 1)
+    catalog_path = Path(catalog_path).resolve()
+    catalog = json.loads(catalog_path.read_text())
+    assert catalog['schemaVersion'] == 1 and catalog['completeSystem'] is True, 'Native catalog is not a qualified complete System'
+    profile = catalog['profile']
+    platforms = {artifact['platform']['os'] + '-' + artifact['platform']['architecture'] for artifact in profile['artifacts'].values()}
+    assert len(platforms) == 1, 'Native catalog mixes host platforms'
+    platform_key = platforms.pop()
+    assert scope in ('foundry', 'local') and platform_key in ('darwin-arm64', 'darwin-x86_64', 'linux-arm64', 'linux-x86_64'), 'Unsupported native catalog identity'
+    key = scope + '/' + platform_key
+    assert key not in native_catalogs, 'Duplicate native catalog'
+    for name, artifact in profile['artifacts'].items():
+        assert name and all(c.isalnum() or c in '_-' for c in name), 'Invalid native artifact name'
+        archive_path = Path(artifact['archive'])
+        assert not archive_path.is_absolute() and '..' not in archive_path.parts, 'Unsafe native archive path'
+        archive = catalog_path.parent / archive_path
+        assert archive.is_file() and not archive.is_symlink(), 'Native archive must be a regular file'
+        assert sha(archive) == artifact['sha256'] and archive.stat().st_size == artifact['bytes'], 'Native archive identity differs from catalog'
+        if name == 'system-helper' and platform_key in ('linux-arm64', 'linux-x86_64'):
+            # The qualified helper archive already contains the complete Linux CLI.
+            # Publish those exact bytes as the normal bootstrap asset as well.
+            cli_platform = {'linux-arm64': 'aarch64-unknown-linux-gnu', 'linux-x86_64': 'x86_64-unknown-linux-gnu'}[platform_key]
+            with tarfile.open(archive) as helper:
+                for binary in ('system', 'system-worker', 'system-admission'):
+                    member = helper.getmember('bin/' + binary)
+                    assert member.isfile() and member.mode & 0o111, 'Native CLI binary is missing or not executable'
+                    with helper.extractfile(member) as stream:
+                        header = stream.read(20)
+                    assert header[:6] == b'\x7fELF\x02\x01' and struct.unpack('<H', header[18:20])[0] == (183 if platform_key == 'linux-arm64' else 62), 'Native CLI platform differs from its catalog'
+            cli_asset = f'system-{metadata["version"]}-{cli_platform}.tar.gz'
+            if (out / cli_asset).exists():
+                assert sha(out / cli_asset) == artifact['sha256'], 'Native CLI platform archives disagree'
+            else:
+                shutil.copy(archive, out / cli_asset)
+            cli_archives[cli_platform] = {'asset': cli_asset, 'sourceCommit': artifact['sourceCommit']}
+        asset = f'system-native-{scope}-{platform_key}-{name}-{artifact["sha256"][:16]}.tar.gz'
+        if (out / asset).exists():
+            assert sha(out / asset) == artifact['sha256'], 'Native asset name collision'
+        else:
+            shutil.copy(archive, out / asset)
+        artifact['archive'] = asset
+    asset = f'system-native-{scope}-{platform_key}.json'
+    (out / asset).write_text(json.dumps(catalog, indent=2, sort_keys=True) + '\n')
+    native_catalogs[key] = {'asset': asset, 'sha256': sha(out / asset)}
+host_platforms = {
+    'aarch64-apple-darwin': 'darwin-arm64', 'x86_64-apple-darwin': 'darwin-x86_64',
+    'aarch64-unknown-linux-gnu': 'linux-arm64', 'x86_64-unknown-linux-gnu': 'linux-x86_64',
+    'aarch64-unknown-linux-musl': 'linux-arm64', 'x86_64-unknown-linux-musl': 'linux-x86_64',
+}
+assert platform in host_platforms, 'Unsupported native CLI host'
+assert 'local/' + host_platforms[platform] in native_catalogs, 'Missing default native host catalog'
+manifest = {'schemaVersion': 1, 'version': metadata['version'], 'repository': metadata['repository'], 'sourceCommit': source, 'cliPlatforms': cli_archives,
+            'sourceTree': run('git', 'rev-parse', 'HEAD^{tree}'), 'platform': platform, 'nativeCatalogs': native_catalogs,
             'applications': {'studio': {'asset': studio.name, 'sourceCommit': studio_source, 'binarySha256': sha(Path(args.studio_binary)), 'importedSourceCommit': json.loads((ROOT / 'apps/studio/source-import.json').read_text())['sourceCommit']},
                              'agent': native_packages}, **images, 'imageArchives': image_archives, 'bootstrapSources': bootstrap_sources,
             'assets': {f.name: {'sha256': sha(f), 'bytes': f.stat().st_size} for f in sorted(out.iterdir()) if f.is_file()}}

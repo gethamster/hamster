@@ -65,6 +65,86 @@ fn selects_only_scope_assets_and_deduplicates_images() {
     let assets = release::selected_assets(&manifest(), "local").unwrap();
     assert_eq!(assets.len(), 4);
     assert!(assets.contains_key("runtime.tar.gz"));
+    let mut optional = manifest();
+    optional["compositionProfile"] = json!("host-docker");
+    optional["images"]["local/core/postgres"] =
+        optional["images"]["local/workspace/postgres"].clone();
+    let mongo = format!("sha256:{}", "c".repeat(64));
+    optional["images"]["shared/signals/mongo"] = json!({"imageId":mongo});
+    optional["imageArchives"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"asset":"mongo.tar.gz","imageIds":[mongo]}));
+    optional["assets"]["mongo.tar.gz"] = json!({"bytes":0,"sha256":"c".repeat(64)});
+    let original = optional.clone();
+    assert!(
+        !release::selected_assets_for_features(&optional, "local", false)
+            .unwrap()
+            .contains_key("mongo.tar.gz")
+    );
+    assert!(
+        release::selected_assets_for_features(&optional, "local", true)
+            .unwrap()
+            .contains_key("mongo.tar.gz")
+    );
+    assert_eq!(
+        release::required_images_for_features(&optional, "local", true).unwrap()["mongo"],
+        mongo
+    );
+    assert_eq!(optional, original);
+    optional["compositionProfile"] = json!("legacy");
+    assert!(
+        !release::selected_assets_for_features(&optional, "local", true)
+            .unwrap()
+            .contains_key("mongo.tar.gz")
+    );
+    optional["compositionProfile"] = json!("host-docker");
+    optional["imageArchives"].as_array_mut().unwrap().pop();
+    assert!(release::selected_assets_for_features(&optional, "local", true).is_err());
+    assert!(release::selected_assets_for_features(&optional, "local", false).is_ok());
+    optional["images"]
+        .as_object_mut()
+        .unwrap()
+        .remove("shared/signals/mongo");
+    assert!(release::required_images_for_features(&optional, "local", true).is_err());
+    let state = tempfile::tempdir().unwrap();
+    let config = state.path().join("input.json");
+    let options = InstallOptions {
+        scope: "local".into(),
+        state: state.path().into(),
+        source: ReleaseSource::Directory(state.path().into()),
+        port_offset: 0,
+        config: Some(config.clone()),
+    };
+    for (value, expected) in [(json!("0"), false), (json!("1"), true)] {
+        archive::private_write(
+            &config,
+            &serde_json::to_vec(&json!({"SYSTEM_CLICKSTACK_ENABLED":value})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            release::clickstack_requested(&options, &optional).unwrap(),
+            expected
+        );
+    }
+    for value in [json!(true), json!("yes"), json!(""), json!(1)] {
+        archive::private_write(
+            &config,
+            &serde_json::to_vec(&json!({"SYSTEM_CLICKSTACK_ENABLED":value})).unwrap(),
+        )
+        .unwrap();
+        assert!(release::clickstack_requested(&options, &optional).is_err());
+    }
+    archive::private_write(&config, b"{}").unwrap();
+    assert!(!release::clickstack_requested(&options, &optional).unwrap());
+    archive::private_write(
+        &state.path().join("images.json"),
+        br#"{"features":{"clickstack":true}}"#,
+    )
+    .unwrap();
+    assert!(release::clickstack_requested(&options, &optional).unwrap());
+    archive::private_write(&config, br#"{"SYSTEM_CLICKSTACK_ENABLED":"0"}"#).unwrap();
+    assert!(!release::clickstack_requested(&options, &optional).unwrap());
 }
 #[test]
 fn rejects_image_with_no_portable_archive() {

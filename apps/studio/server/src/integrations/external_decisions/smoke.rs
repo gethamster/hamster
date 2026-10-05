@@ -238,6 +238,7 @@ pub(super) async fn fixture(pool: PgPool) -> anyhow::Result<Fixture> {
         bootstrap_subject: None,
         installation: "external-decision-smoke".into(),
         smoke_token: Some(smoke_secret.clone()),
+        local_container: false,
         agent_mcp_url: Some("http://localhost:18761/mcp".into()),
         agent_oauth_clients: vec![],
         adam_service_secret: Some(secret.clone()),

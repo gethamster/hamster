@@ -1,0 +1,127 @@
+{
+  "services": {
+    "discover": {
+      "image": "$IMAGE:discover",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "networks": {
+        "control": {
+          "aliases": [
+            "discover-runs",
+            "discover.system.svc.cluster.local"
+          ]
+        }
+      },
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "discover-data",
+          "target": "/data"
+        },
+        {
+          "type": "volume",
+          "source": "runs-data",
+          "target": "/runs"
+        },
+        {
+          "type": "bind",
+          "source": "$NATIVE_STATE_ROOT",
+          "target": "$NATIVE_STATE_ROOT"
+        },
+        {
+          "type": "bind",
+          "source": "$NATIVE_OBSERVATION_ROOT",
+          "target": "$NATIVE_OBSERVATION_ROOT"
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/apps/chatgpt-access.json",
+          "target": "/config/chatgpt-access.json",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/discover.env",
+          "target": "/private/discover.env",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/discover-provider.env",
+          "target": "/private/discover-provider.env",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/discover-runs.env",
+          "target": "/private/discover-runs.env",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/native-agent.env",
+          "target": "/private/native-agent.env",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "$HOST_DOCKER_SOCKET",
+          "target": "/var/run/docker.sock"
+        }
+      ],
+      "ports": [
+        "127.0.0.1:$PORT:0:3000",
+        "127.0.0.1:$PORT:1:8080",
+        "127.0.0.1:$NATIVE_PORT:17510"
+      ],
+      "entrypoint": [
+        "/usr/local/bin/system-discovery"
+      ],
+      "user": "0:0",
+      "environment": {
+        "SYSTEM_NATIVE_STATE_ROOT": "$NATIVE_STATE_ROOT"
+      }
+    },
+    "studio": {
+      "image": "$IMAGE:studio",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "networks": {
+        "control": {
+          "aliases": [
+            "studio.system.svc.cluster.local"
+          ]
+        }
+      },
+      "env_file": [
+        {
+          "path": "$STATE/config/studio.env",
+          "format": "raw"
+        }
+      ],
+      "environment": {
+        "FOUNDRY_BIND": "0.0.0.0:8080",
+        "FOUNDRY_WEB_DIR": "/app/web"
+      },
+      "ports": [
+        "127.0.0.1:$PORT:10:8080"
+      ],
+      "depends_on": {
+        "postgres": {
+          "condition": "service_healthy"
+        },
+        "discover": {
+          "condition": "service_started"
+        }
+      }
+    }
+  }
+}

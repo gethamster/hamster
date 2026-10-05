@@ -26,6 +26,7 @@ async fn postgres_versioned_guidance_scope_and_execution_pins() {
         bootstrap_subject: None,
         installation: "guidance-smoke".into(),
         smoke_token: None,
+        local_container: false,
         agent_mcp_url: None,
         agent_oauth_clients: vec![],
         adam_service_secret: None,

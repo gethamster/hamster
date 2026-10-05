@@ -1,0 +1,180 @@
+{
+  "services": {
+    "deliver": {
+      "environment": {
+        "HORDE_TRUSTED_LOCAL_RECOVERY": "1",
+        "HORDE_TRUSTED_DOCKER_CODEX": "1",
+        "HORDE_EXECUTION_WORKSPACE_ROOT": "$HOST_WORKSPACE_ROOT",
+        "HORDE_EXECUTION_HOME": "/home/horde",
+        "DOCKER_HOST": "unix:///var/run/docker.sock",
+        "SYSTEM_REGISTRY_PUBLISH_ENDPOINT": "127.0.0.1:$PORT:50",
+        "HORDE_BRIDGE_DATA_DIR": "/data/horde",
+        "HORDE_BRIDGE_CONFIG": "/config/bridge.json",
+        "HORDE_BRIDGE_LISTEN": "0.0.0.0:8090",
+        "HORDE_BRIDGE_GIT_CONFIG": "/config/git-proxy.json",
+        "HORDE_SETUP_ADMIN_TOKEN_FILE": "/run/secrets/delivery-admin-token",
+        "HOME": "/home/horde",
+        "CARGO_HOME": "/home/horde/.cargo",
+        "CARGO_TARGET_DIR": "/cache/target"
+      },
+      "image": "$IMAGE:deliver",
+      "platform": "linux/arm64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "networks": {
+        "control": {
+          "aliases": [
+            "deliver-bridge",
+            "deliver-setup",
+            "registry-admission",
+            "deliver-observations",
+            "deliver.system.svc.cluster.local"
+          ]
+        },
+        "execution": {
+          "aliases": [
+            "deliver-bridge",
+            "deliver-setup",
+            "registry-admission",
+            "deliver-observations"
+          ]
+        },
+        "admission": {
+          "aliases": [
+            "deliver-bridge",
+            "deliver-setup",
+            "registry-admission",
+            "deliver-observations"
+          ]
+        },
+        "setup": {
+          "aliases": [
+            "deliver-bridge",
+            "deliver-setup",
+            "registry-admission",
+            "deliver-observations"
+          ]
+        },
+        "telemetry": {
+          "aliases": [
+            "deliver-bridge",
+            "deliver-setup",
+            "registry-admission",
+            "deliver-observations"
+          ]
+        }
+      },
+      "labels": {
+        "sh.horde.installation": "$SCOPE"
+      },
+      "env_file": [
+        {
+          "path": "$STATE/config/deliver.env"
+        }
+      ],
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "deliver-data",
+          "target": "/data"
+        },
+        {
+          "type": "volume",
+          "source": "cargo-cache",
+          "target": "/home/horde/.cargo"
+        },
+        {
+          "type": "volume",
+          "source": "target-cache",
+          "target": "/cache/target"
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/registry-admission-token",
+          "target": "/run/system/admission-token",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "$HOST_DOCKER_SOCKET",
+          "target": "/var/run/docker.sock"
+        },
+        {
+          "type": "bind",
+          "source": "$HOST_WORKSPACE_ROOT",
+          "target": "$HOST_WORKSPACE_ROOT"
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/bridge.json",
+          "target": "/config/bridge.json",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/git-proxy.json",
+          "target": "/config/git-proxy.json",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/delivery-admin-token",
+          "target": "/run/secrets/delivery-admin-token",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "registry-data",
+          "target": "/registry",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "admission-data",
+          "target": "/data/admission"
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/registry-admission.json",
+          "target": "/run/system/admission.json",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "deliver-telemetry",
+          "target": "/run/system/telemetry"
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/signals-deliver-token",
+          "target": "/private/signals-deliver-token",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "$STATE/config/operational-exporter.json",
+          "target": "/private/operational-exporter.json",
+          "read_only": true
+        }
+      ],
+      "security_opt": [
+        "seccomp=unconfined"
+      ],
+      "entrypoint": [
+        "/usr/local/bin/system-delivery"
+      ],
+      "ports": [
+        "127.0.0.1:$PORT:2:8090",
+        "127.0.0.1:$PORT:7:8091"
+      ],
+      "depends_on": {
+        "release": {
+          "condition": "service_started"
+        },
+        "signals": {
+          "condition": "service_started"
+        }
+      }
+    }
+  }
+}

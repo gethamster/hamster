@@ -5,9 +5,16 @@ use std::fs;
 use std::path::PathBuf;
 
 fn main() -> anyhow::Result<()> {
+    println!("cargo:rerun-if-env-changed=SYSTEM_BUILD_REPOSITORY_ROOT");
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?)
         .join("../..")
         .canonicalize()?;
+    if let Some(expected) = env::var_os("SYSTEM_BUILD_REPOSITORY_ROOT") {
+        anyhow::ensure!(
+            PathBuf::from(expected).canonicalize()? == root,
+            "build repository root differs from package checkout"
+        );
+    }
     let output = PathBuf::from(env::var("OUT_DIR")?);
     let bundle = assembly::assemble(&root, "distribution/assembly.v1.json")?;
     for input in bundle.inputs {
@@ -24,6 +31,14 @@ fn main() -> anyhow::Result<()> {
     fs::write(
         output.join("studio-candidate.compose.json"),
         serde_json::to_vec_pretty(&studio.compose)?,
+    )?;
+    let host = assembly::assemble(&root, "distribution/assembly.host-docker.v1.json")?;
+    for input in host.inputs {
+        println!("cargo:rerun-if-changed={}", input.display());
+    }
+    fs::write(
+        output.join("host-docker.template.json"),
+        serde_json::to_vec_pretty(&host.compose)?,
     )?;
     let chart_dir = output.join("system-chart");
     if chart_dir.exists() {

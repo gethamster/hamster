@@ -9,3 +9,4 @@ cd "$fixture"
 ./system resources export resources
 helm lint resources/helm/system
 [[ -f resources/examples/local-projects/calculator/src/main.rs ]]
+[[ -f resources/host-docker.template.json ]]

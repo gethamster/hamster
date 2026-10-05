@@ -305,11 +305,7 @@ fn setup(
             policy["scope"] == options.scope,
             "native preview scope differs"
         );
-        operations.push(Operation {
-            key: "preview-pipeline".into(),
-            kind: "preview-pipeline".into(),
-            payload: policy.clone(),
-        });
+        operations.push(preview_operation(&context, policy));
     }
     let manifest = Manifest {
         installation_id: format!("hamster-{}-native-{}", options.scope, options.port_offset),
@@ -319,4 +315,12 @@ fn setup(
     };
     Client::new(&manifest)?.apply(&manifest)?;
     Ok(())
+}
+
+pub(super) fn preview_operation(context: &str, policy: &Value) -> crate::Operation {
+    crate::Operation {
+        key: format!("preview-pipeline-{context}"),
+        kind: "preview-pipeline".into(),
+        payload: policy.clone(),
+    }
 }

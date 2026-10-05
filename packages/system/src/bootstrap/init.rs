@@ -201,6 +201,9 @@ fn complete_credentials(value: &mut Value, scope: &str, existing: bool) -> Resul
     }
     let git = object["git"].clone();
     object.entry("git_operator").or_insert(git);
+    if !object.contains_key("clickstack_session") {
+        object.insert("clickstack_session".into(), json!(token()?));
+    }
     if !object.contains_key("signals_delivery") {
         object.insert("signals_delivery".into(), json!(token()?));
     }

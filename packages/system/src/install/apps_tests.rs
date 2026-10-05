@@ -173,6 +173,77 @@ fn studio_and_native_readiness_use_their_supported_http_paths() {
 }
 
 #[test]
+fn host_profile_exports_private_child_configuration_without_changing_host_records() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut p = candidate(temp.path());
+    fs::create_dir(temp.path().join("config")).unwrap();
+    p.manifest["compositionProfile"] = json!("host-docker");
+    p.manifest["images"]["local/core/postgres"] =
+        p.manifest["images"]["local/workspace/postgres"].clone();
+    configure(&p).unwrap();
+    let recorded = read(&p).unwrap();
+    let text = fs::read_to_string(temp.path().join("config/studio.env")).unwrap();
+    assert!(text.contains("@postgres:5432/studio"));
+    assert!(text.contains("FOUNDRY_WEB_DIR=/app/web\n"));
+    assert!(text.contains("FOUNDRY_PUBLIC_ORIGIN=http://127.0.0.1:18410\n"));
+    assert!(text.contains("http://discover.system.svc.cluster.local:17510/"));
+    assert!(recorded.studio_env["DATABASE_URL"].contains("@127.0.0.1:18413/studio"));
+    assert_eq!(recorded.native_deployment_id, "build:fixture");
+    for name in ["studio", "native-agent", "postgres"] {
+        assert_eq!(
+            fs::metadata(temp.path().join(format!("config/{name}.env")))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+    let before = fs::read(temp.path().join("config/native-agent.env")).unwrap();
+    configure(&p).unwrap();
+    assert_eq!(
+        before,
+        fs::read(temp.path().join("config/native-agent.env")).unwrap()
+    );
+}
+
+#[test]
+fn host_profile_maps_only_explicit_owner_credential_and_preserves_its_bytes() {
+    let temp = tempfile::tempdir().unwrap();
+    let owner = tempfile::tempdir().unwrap();
+    let credential = owner.path().join("access.json");
+    private_json(&credential, &json!({"access_token":"fixture-access"})).unwrap();
+    let mut p = candidate(temp.path());
+    fs::create_dir(temp.path().join("config")).unwrap();
+    p.manifest["compositionProfile"] = json!("host-docker");
+    p.manifest["images"]["local/core/postgres"] =
+        p.manifest["images"]["local/workspace/postgres"].clone();
+    p.manifest["applications"]["agent"]["local"]["execution"]["modelProvider"] = json!("chatgpt");
+    let mut values: Value =
+        serde_json::from_slice(&fs::read(p.options.config.as_ref().unwrap()).unwrap()).unwrap();
+    values["SYSTEM_AGENT_CHATGPT_ACCESS_FILE"] = json!(credential);
+    private_json(p.options.config.as_ref().unwrap(), &values).unwrap();
+    configure(&p).unwrap();
+    let copied = temp.path().join("apps/chatgpt-access.json");
+    assert_eq!(fs::read(&copied).unwrap(), fs::read(&credential).unwrap());
+    assert_eq!(
+        fs::metadata(&copied).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let native = fs::read_to_string(temp.path().join("config/native-agent.env")).unwrap();
+    assert!(native.contains("SYSTEM_AGENT_CHATGPT_ACCESS_FILE=/config/chatgpt-access.json\n"));
+    assert!(!native.contains(credential.to_str().unwrap()));
+    assert!(
+        read(&p).unwrap().native_env["SYSTEM_AGENT_CHATGPT_ACCESS_FILE"]
+            == credential.to_str().unwrap()
+    );
+    assert!(native.contains(&format!(
+        "SYSTEM_AGENT_STATE_DIR={}\n",
+        temp.path().join("apps/native").display()
+    )));
+}
+
+#[test]
 fn native_configuration_retry_preserves_identity_without_docker_image_metadata() {
     let temp = tempfile::tempdir().unwrap();
     let mut p = candidate(temp.path());
@@ -233,4 +304,79 @@ fn native_configuration_retry_preserves_identity_without_docker_image_metadata()
             .as_ref()
     );
     assert_eq!(refreshed["organizationId"], first["organizationId"]);
+}
+
+#[test]
+fn changed_authored_owner_retains_original_listener_state_and_selects_new_default() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut p = candidate(temp.path());
+    configure(&p).unwrap();
+    fs::create_dir_all(&p.agent_root).unwrap();
+    private_json(&p.agent_root.join("manifest.json"), &json!({"application":{"revision":"source:fixture"},"artifacts":{"nativeDeploymentId":"build:fixture"}})).unwrap();
+    let mut old = read(&p).unwrap();
+    old.native_package_root = p.agent_root.clone();
+    write(&p, &old).unwrap();
+    let old_env = old.native_env.clone();
+    fs::create_dir(temp.path().join("config")).unwrap();
+    p.manifest["compositionProfile"] = json!("host-docker");
+    p.manifest["images"]["local/core/postgres"] =
+        p.manifest["images"]["local/workspace/postgres"].clone();
+    p.agent_root = temp.path().join("new-agent");
+    p.manifest["applications"]["agent"]["local"]["sourceRevision"] = json!("source:new");
+    p.manifest["applications"]["agent"]["local"]["nativeDeploymentId"] = json!("build:new");
+    configure(&p).unwrap();
+    let r = read(&p).unwrap();
+    assert_eq!(r.retained_native.len(), 1);
+    assert_eq!(r.retained_native[0].environment, old_env);
+    assert_eq!(r.retained_native[0].url, old.native_url);
+    assert_eq!(r.native_url, "http://127.0.0.1:18417");
+    assert_eq!(r.organization_id, old.organization_id);
+    assert_eq!(r.studio_env["DATABASE_URL"], old.studio_env["DATABASE_URL"]);
+    let current: Value =
+        serde_json::from_str(&r.studio_env["FOUNDRY_ORGANIZATION_EXECUTION_JSON"]).unwrap();
+    let retained: Value =
+        serde_json::from_str(&r.studio_env["FOUNDRY_RETAINED_ORGANIZATION_EXECUTION_JSON"])
+            .unwrap();
+    assert_eq!(current[&r.organization_id]["revision"], "source:new");
+    assert_eq!(
+        retained[&r.organization_id]["applicationRevision"],
+        "source:fixture"
+    );
+    let transport: Value =
+        serde_json::from_str(&r.studio_env["FOUNDRY_RETAINED_RUNTIME_TRANSPORT_JSON"]).unwrap();
+    assert_eq!(
+        transport["http://127.0.0.1:18416/"],
+        "http://host.docker.internal:18416/"
+    );
+    assert_ne!(
+        r.native_env["SYSTEM_AGENT_STATE_DIR"],
+        old.native_env["SYSTEM_AGENT_STATE_DIR"]
+    );
+    assert!(
+        !r.native_env
+            .contains_key("ADAM_COMPATIBLE_DEPLOYMENTS_JSON")
+    );
+    let first = fs::read(runtime_path(&p)).unwrap();
+    configure(&p).unwrap();
+    assert_eq!(first, fs::read(runtime_path(&p)).unwrap());
+    let composition = composition(&p).unwrap();
+    assert_eq!(composition["native_port"], 18417);
+}
+
+#[test]
+fn native_authored_owner_change_preserves_receipt_until_native_retention_is_supported() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut p = candidate(temp.path());
+    p.manifest["images"] = json!({});
+    configure_native(&p).unwrap();
+    let previous = fs::read(runtime_path(&p)).unwrap();
+    p.manifest["applications"]["agent"]["local"]["sourceRevision"] = json!("source:next-native");
+    p.manifest["applications"]["agent"]["local"]["nativeDeploymentId"] = json!("build:next-native");
+    let error = configure_native(&p).unwrap_err().to_string();
+    assert!(
+        error.contains("native manager does not yet support retained authored owners"),
+        "{error}"
+    );
+    assert_eq!(previous, fs::read(runtime_path(&p)).unwrap());
+    assert!(!directory(&p).join("native-owner-1").exists());
 }

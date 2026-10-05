@@ -165,6 +165,9 @@ trait Backend {
     fn docker_host(&self) -> Option<String> {
         std::env::var("DOCKER_HOST").ok()
     }
+    fn publish_endpoint(&self) -> Option<String> {
+        std::env::var("SYSTEM_REGISTRY_PUBLISH_ENDPOINT").ok()
+    }
     fn now(&self) -> Result<f64> {
         Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs_f64())
     }
@@ -235,14 +238,41 @@ fn published_reuse(tag: &str, metadata: Option<&Value>, digest: Option<&str>) ->
         .as_array()
         .is_some_and(|values| values.contains(&json!(format!("{repository}@{digest}"))))
 }
+fn transport_tag(backend: &impl Backend, canonical: &str) -> Result<String> {
+    match backend.docker_host().as_deref() {
+        Some("tcp://sandbox-docker:2375") => Ok(canonical.into()),
+        Some("unix:///var/run/docker.sock") => {
+            let endpoint = backend.publish_endpoint().ok_or_else(|| {
+                anyhow!("host publication requires an explicit registry publish endpoint")
+            })?;
+            let (host, port) = endpoint
+                .split_once(':')
+                .ok_or_else(|| anyhow!("invalid registry publish endpoint"))?;
+            ensure!(
+                ["127.0.0.1", "localhost"].contains(&host)
+                    && port.parse::<u16>().is_ok_and(|port| port > 0)
+                    && port.bytes().all(|b| b.is_ascii_digit()),
+                "host registry publish endpoint must be an explicit loopback port"
+            );
+            let suffix = canonical
+                .strip_prefix("registry:5000/")
+                .ok_or_else(|| anyhow!("invalid canonical registry identity"))?;
+            Ok(format!("{endpoint}/{suffix}"))
+        }
+        _ => Err(anyhow!(
+            "publication requires this installation Docker daemon"
+        )),
+    }
+}
 fn publication_state(backend: &impl Backend, tag: &str) -> Result<(Option<Value>, Option<String>)> {
+    let transport = transport_tag(backend, tag)?;
     reconcile_publication(
-        tag,
-        metadata(backend, tag)?,
+        &transport,
+        metadata(backend, &transport)?,
         registry_digest(backend, tag)?,
         || {
-            backend.invoke("docker", &["pull", tag], None, true)?;
-            metadata(backend, tag)
+            backend.invoke("docker", &["pull", &transport], None, true)?;
+            metadata(backend, &transport)
         },
     )
 }
@@ -430,13 +460,10 @@ fn run_with(value: Value, backend: &impl Backend) -> Result<Value> {
     let request: Request =
         serde_json::from_value(value).map_err(|_| anyhow!("invalid worker publication request"))?;
     let (tag, recipe) = request.identity()?;
-    ensure!(
-        backend.docker_host().as_deref() == Some("tcp://sandbox-docker:2375"),
-        "publication requires this installation sandbox build daemon"
-    );
+    let transport = transport_tag(backend, &tag)?;
     if request.mode.as_deref() == Some("probe") {
         let (image, digest) = publication_state(backend, &tag)?;
-        let reused = published_reuse(&tag, image.as_ref(), digest.as_deref());
+        let reused = published_reuse(&transport, image.as_ref(), digest.as_deref());
         if reused {
             verify(&request, image.as_ref().unwrap(), &recipe)?
         } else {
@@ -472,6 +499,7 @@ fn validate_committed_recipe(
     )
 }
 fn publish(backend: &impl Backend, request: &Request, tag: &str, recipe: &str) -> Result<Value> {
+    let transport = transport_tag(backend, tag)?;
     let repo = integrated_repo(request);
     ensure!(
         backend.invoke("git", &["rev-parse", "HEAD"], Some(&repo), false)? == request.built_commit,
@@ -497,7 +525,7 @@ fn publish(backend: &impl Backend, request: &Request, tag: &str, recipe: &str) -
     lock.try_lock_exclusive()
         .map_err(|_| anyhow!("artifact publication lease is held"))?;
     let (existing, digest) = publication_state(backend, tag)?;
-    let published = published_reuse(tag, existing.as_ref(), digest.as_deref());
+    let published = published_reuse(&transport, existing.as_ref(), digest.as_deref());
     let reused = published;
     let directory = tempfile::Builder::new()
         .prefix("local-artifact-")
@@ -553,23 +581,28 @@ fn publish(backend: &impl Backend, request: &Request, tag: &str, recipe: &str) -
         build.extend(args(&["-t", tag, "."]));
         backend.execute("docker", &build, Some(directory.path()), true)?;
     }
-    let image = metadata(backend, tag)?.ok_or_else(|| anyhow!("built artifact is missing"))?;
+    let image = metadata(backend, if published { &transport } else { tag })?
+        .ok_or_else(|| anyhow!("built artifact is missing"))?;
     verify(request, &image, recipe)?;
     if !published {
         if let Some(reservation) = check_admission(backend, request, recipe, false)? {
             verify_reserved_size(&reservation, &image)?;
         }
-        backend.invoke("docker", &["push", tag], None, true)?;
+        if transport != tag {
+            backend.invoke("docker", &["image", "tag", tag, &transport], None, true)?;
+        }
+        backend.invoke("docker", &["push", &transport], None, true)?;
     }
-    let image = metadata(backend, tag)?.ok_or_else(|| anyhow!("published artifact is missing"))?;
+    let image =
+        metadata(backend, &transport)?.ok_or_else(|| anyhow!("published artifact is missing"))?;
     verify(request, &image, recipe)?;
     let digest = registry_digest(backend, tag)?
         .ok_or_else(|| anyhow!("published registry digest is missing"))?;
     ensure!(
-        published_reuse(tag, Some(&image), Some(&digest)),
+        published_reuse(&transport, Some(&image), Some(&digest)),
         "published image does not match registry digest"
     );
-    let repository = tag.rsplit_once(':').unwrap().0;
+    let repository = transport.rsplit_once(':').unwrap().0;
     let images: Vec<_> = image["RepoDigests"]
         .as_array()
         .ok_or_else(|| anyhow!("artifact lacks immutable identity"))?
@@ -581,9 +614,12 @@ fn publish(backend: &impl Backend, request: &Request, tag: &str, recipe: &str) -
         images.len() == 1,
         "published immutable image identity is ambiguous"
     );
-    Ok(
-        json!({"schema_version":1,"scope":request.scope,"project_id":request.project_id,"project_slug":request.project_slug,"component":request.component,"run_id":request.run_id,"built_commit":request.built_commit,"tree_sha":request.tree_sha,"image":images[0],"artifact_digest":digest,"platform":"linux/arm64","recipe_hash":recipe,"reused":reused,"publication_reused":published,"wall_seconds":started.elapsed().as_secs_f64()}),
-    )
+    let canonical_repository = tag.rsplit_once(':').unwrap().0;
+    let mut receipt = json!({"schema_version":1,"scope":request.scope,"project_id":request.project_id,"project_slug":request.project_slug,"component":request.component,"run_id":request.run_id,"built_commit":request.built_commit,"tree_sha":request.tree_sha,"image":format!("{canonical_repository}@{digest}"),"artifact_digest":digest,"platform":"linux/arm64","recipe_hash":recipe,"reused":reused,"publication_reused":published,"wall_seconds":started.elapsed().as_secs_f64()});
+    if transport != tag {
+        receipt["publication_image"] = json!(images[0]);
+    }
+    Ok(receipt)
 }
 
 #[cfg(test)]

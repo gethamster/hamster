@@ -2,6 +2,8 @@
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
+# Invalidate embedded resources when independent worktrees reuse one Cargo cache.
+export SYSTEM_BUILD_REPOSITORY_ROOT="$repo_root"
 if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --qualify ) ]]; then
   echo 'Usage: scripts/check.sh [--qualify]' >&2; exit 2
 fi
@@ -14,7 +16,9 @@ export SYSTEM_EXAMPLE_BIN_DIR="${CARGO_TARGET_DIR:-$repo_root/target}/examples/d
 cargo test --locked -- --include-ignored
 cargo clippy --locked --all-targets -- -D warnings
 ./tests/installed-resources.sh "${CARGO_TARGET_DIR:-$repo_root/target}/debug/system"
+node --test signals/tests/native_listeners.test.mjs
 python3 distribution/check_modules.py
+python3 -W error distribution/runtime/test_runtime.py
 (cd delivery/bridge && go test -mod=readonly ./... && go vet -mod=readonly ./...)
 (cd signals/probes/clickstack-sdk-canary && go test -mod=readonly -race -cover ./... && go vet -mod=readonly ./...)
 helm lint signals/charts/clickhouse

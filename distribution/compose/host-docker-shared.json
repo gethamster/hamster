@@ -1,0 +1,34 @@
+{
+  "name": "hamster-$SCOPE",
+  "networks": {
+    "control": {},
+    "execution": {},
+    "deployment": {},
+    "setup": {
+      "name": "hamster-$SCOPE-setup-api",
+      "driver": "bridge"
+    },
+    "admission": {
+      "internal": true
+    },
+    "telemetry": {
+      "internal": true
+    }
+  },
+  "volumes": {
+    "discover-data": {},
+    "runs-data": {},
+    "deliver-data": {},
+    "cargo-cache": {},
+    "target-cache": {},
+    "release-data": {},
+    "signals-data": {},
+    "walgit-cache": {},
+    "clickhouse-data": {},
+    "registry-data": {},
+    "object-data": {},
+    "mongo-data": {},
+    "admission-data": {},
+    "deliver-telemetry": {}
+  }
+}

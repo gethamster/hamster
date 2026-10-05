@@ -220,3 +220,82 @@ fn studio_candidate_profile_retains_original_workspace_resources() {
     .unwrap();
     assert_eq!(embedded, baseline);
 }
+
+#[test]
+fn host_docker_profile_has_eight_persistent_modules_and_only_optional_mongo() {
+    let root = std::path::Path::new(env!("SYSTEM_REPOSITORY_ROOT"));
+    let bundle = assembly::assemble(root, "distribution/assembly.host-docker.v1.json").unwrap();
+    let services = bundle.compose["services"].as_object().unwrap();
+    let required: std::collections::BTreeSet<_> = services
+        .iter()
+        .filter(|(_, service)| service.get("profiles").is_none())
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(
+        required,
+        [
+            "studio",
+            "discover",
+            "deliver",
+            "release",
+            "signals",
+            "walgit",
+            "postgres",
+            "clickhouse"
+        ]
+        .into_iter()
+        .collect()
+    );
+    assert_eq!(services.len(), 9);
+    assert_eq!(services["mongo"]["profiles"], json!(["clickstack"]));
+    for service in services.values() {
+        assert_ne!(service.get("privileged"), Some(&json!(true)));
+        assert_ne!(service.get("pid"), Some(&json!("host")));
+        for volume in service["volumes"].as_array().into_iter().flatten() {
+            assert_ne!(volume["source"], "build-docker-data");
+            assert_ne!(volume["source"], "deploy-docker-data");
+        }
+    }
+    let delivery = &services["deliver"];
+    assert_eq!(
+        delivery["environment"]["DOCKER_HOST"],
+        "unix:///var/run/docker.sock"
+    );
+    assert_eq!(
+        delivery["environment"]["SYSTEM_REGISTRY_PUBLISH_ENDPOINT"],
+        "127.0.0.1:$PORT:50"
+    );
+    assert!(
+        delivery["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|mount| mount["source"] == "$HOST_WORKSPACE_ROOT"
+                && mount["target"] == "$HOST_WORKSPACE_ROOT")
+    );
+    assert!(
+        services["release"]["networks"]["execution"]["aliases"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("registry"))
+    );
+    let discovery_mounts = services["discover"]["volumes"].as_array().unwrap();
+    for path in ["$NATIVE_STATE_ROOT", "$NATIVE_OBSERVATION_ROOT"] {
+        assert!(
+            discovery_mounts
+                .iter()
+                .any(|mount| mount["source"] == path && mount["target"] == path),
+            "native SDK host bind source must preserve its absolute path"
+        );
+    }
+    assert!(
+        discovery_mounts
+            .iter()
+            .any(|mount| mount["source"] == "$HOST_DOCKER_SOCKET"
+                && mount["target"] == "/var/run/docker.sock")
+    );
+    assert!(
+        services["discover"].get("env_file").is_none(),
+        "child-specific Adam/native environments must not be merged"
+    );
+}
