@@ -58,6 +58,54 @@ fn raw_environment_preserves_json_and_rejects_line_injection() {
 }
 
 #[test]
+fn host_release_uses_host_transport_without_changing_recipe_or_reapplying_offsets() {
+    use super::{InstallOptions, PreparedInstall, ReleaseSource};
+    use std::fs;
+    let state = tempfile::tempdir().unwrap();
+    fs::create_dir(state.path().join("config")).unwrap();
+    let path = state.path().join("config/release.json");
+    let original = json!({"projects":[{"project_id":"existing","allowed_image_prefix":"registry:5000/local/hello","required_checks":[["cargo","test"]],"docker_compose":{"daemon_url":"tcp://deploy-docker:2375","project_name":"local-hello","port":19720,"preview_port":19730,"preview_url":"http://127.0.0.1:19730","health_host":"deploy-docker","container_port":8080,"volume_name":"existing-data"}},{"project_id":"cloud","cloud_run":{"service":"existing"}}]});
+    fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
+    let mut p = PreparedInstall {
+        options: InstallOptions {
+            scope: "local".into(),
+            state: state.path().into(),
+            source: ReleaseSource::Directory(state.path().into()),
+            port_offset: 2300,
+            config: None,
+        },
+        manifest: json!({}),
+        release_root: state.path().into(),
+        studio_root: state.path().into(),
+        agent_root: state.path().into(),
+        resources_root: state.path().into(),
+    };
+    configure_release(&p).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap(),
+        original
+    );
+    p.manifest = json!({"compositionProfile":"host-docker"});
+    configure_release(&p).unwrap();
+    let mut expected = original.clone();
+    let target = &mut expected["projects"][0]["docker_compose"];
+    target["daemon_url"] = json!("unix:///var/run/docker.sock");
+    target["registry_transport"] = json!("127.0.0.1:19750");
+    target["health_host"] = json!("host.docker.internal");
+    target["project_name"] = json!("local-hello-install-2300");
+    let updated = fs::read(&path).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&updated).unwrap(),
+        expected
+    );
+    configure_release(&p).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), updated);
+    p.options.port_offset = u16::MAX;
+    assert!(configure_release(&p).is_err());
+    assert_eq!(fs::read(&path).unwrap(), updated);
+}
+
+#[test]
 fn container_status_reads_application_endpoints_without_starting_processes() {
     use std::{
         io::{BufRead, BufReader, Write},

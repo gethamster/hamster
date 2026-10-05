@@ -28,6 +28,64 @@ pub(super) fn enabled(p: &PreparedInstall) -> bool {
     p.manifest["compositionProfile"] == "host-docker"
 }
 
+pub(super) fn configure_release(p: &PreparedInstall) -> Result<()> {
+    if !enabled(p) {
+        return Ok(());
+    }
+    let path = p.options.state.join("config/release.json");
+    let original: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let mut selected = original.clone();
+    let base: u16 = match p.options.scope.as_str() {
+        "local" => 17400,
+        "foundry" => 17300,
+        _ => anyhow::bail!("invalid release installation scope"),
+    };
+    let registry_port = base
+        .checked_add(p.options.port_offset)
+        .and_then(|port| port.checked_add(50))
+        .ok_or_else(|| anyhow::anyhow!("release registry port is out of range"))?;
+    let projects = selected["projects"]
+        .as_array_mut()
+        .ok_or_else(|| anyhow::anyhow!("release projects must be an array"))?;
+    for project in projects {
+        let Some(target) = project
+            .get_mut("docker_compose")
+            .filter(|value| !value.is_null())
+        else {
+            continue;
+        };
+        let target = target
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("invalid Docker release target"))?;
+        target.insert(
+            "daemon_url".into(),
+            Value::from("unix:///var/run/docker.sock"),
+        );
+        target.insert(
+            "registry_transport".into(),
+            Value::from(format!("127.0.0.1:{registry_port}")),
+        );
+        target.insert("health_host".into(), Value::from("host.docker.internal"));
+        if p.options.port_offset != 0 {
+            let name = target
+                .get("project_name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow::anyhow!("release target project name is missing"))?;
+            let suffix = format!("-install-{}", p.options.port_offset);
+            if !name.ends_with(&suffix) {
+                target.insert(
+                    "project_name".into(),
+                    Value::from(format!("{name}{suffix}")),
+                );
+            }
+        }
+    }
+    if selected != original {
+        archive::private_write(&path, &serde_json::to_vec_pretty(&selected)?)?;
+    }
+    Ok(())
+}
+
 pub(super) fn docker_arguments(p: &PreparedInstall, arguments: Vec<String>) -> Vec<String> {
     if enabled(p) {
         [
