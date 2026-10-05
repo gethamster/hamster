@@ -140,11 +140,26 @@ fn stream(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    let output = child
+    let mut output = child
         .stdout
         .take()
         .ok_or_else(|| anyhow::anyhow!("native archive stream missing"))?;
-    let result = entries(output, expected, extraction);
+    let result = entries(&mut output, expected, extraction).and_then(|files| {
+        // tar stops at its logical end before producer block padding ends. Keep stdout
+        // open until gzip finishes; dropping it early sends SIGPIPE on small pipes.
+        let mut padding = [0u8; 65536];
+        loop {
+            let count = output.read(&mut padding)?;
+            if count == 0 {
+                break;
+            }
+            ensure!(
+                padding[..count].iter().all(|byte| *byte == 0),
+                "native archive contains data after its tar end"
+            );
+        }
+        Ok(files)
+    });
     if result.is_err() {
         let _ = child.kill();
     }

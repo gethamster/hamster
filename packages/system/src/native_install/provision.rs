@@ -192,7 +192,57 @@ pub(super) fn reconcile(catalog: &Catalog, options: &InstallOptions) -> Result<(
         if refs.is_empty() {
             crate::acceptance::source::git(&repository, &["push", &remote, "main"], Some(token))?;
         }
-        delivery.call("project_repo_add", &json!({"project":id,"path":repository}))?;
+        let workspace = paths::under(state, &format!("workspaces/{slug}"))?;
+        paths::private_directory(workspace.parent().context("workspace parent missing")?)?;
+        let bridge_port = catalog
+            .profile
+            .services
+            .get("bridge")
+            .and_then(|service| service.ports.get("http"))
+            .context("native bridge port missing")?;
+        let origin = format!("http://127.0.0.1:{bridge_port}/git/{slug}");
+        let credential = credentials["git_proxy"][slug]
+            .as_str()
+            .context("scoped workspace Git credential missing")?;
+        if !workspace.join(".git").is_dir() {
+            crate::acceptance::source::git(
+                state,
+                &[
+                    "clone",
+                    &origin,
+                    workspace.to_str().context("workspace path encoding")?,
+                ],
+                Some(credential),
+            )?;
+        }
+        ensure!(
+            crate::acceptance::source::git(&workspace, &["remote", "get-url", "origin"], None)?
+                == origin,
+            "native project workspace origin differs from its owning bridge"
+        );
+        for (key, value) in [
+            ("user.name", "System Delivery"),
+            ("user.email", "system-delivery@localhost"),
+        ] {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(&workspace)
+                .args(["config", "--local", "--get", key])
+                .output()?;
+            if output.status.code() == Some(1) {
+                crate::acceptance::source::git(
+                    &workspace,
+                    &["config", "--local", key, value],
+                    None,
+                )?;
+            } else {
+                ensure!(
+                    output.status.success(),
+                    "cannot inspect native committer identity"
+                );
+            }
+        }
+        delivery.call("project_repo_add", &json!({"project":id,"path":workspace}))?;
     }
     accounts::configure_with(&p, &projects, &delivery)?;
     setup(catalog, options, &credentials, &projects)?;
@@ -215,6 +265,19 @@ fn setup(
         .ports
         .get("http")
         .context("native setup port missing")?;
+    use sha2::{Digest, Sha256};
+    let horde = &catalog.profile.services[Delivery {
+        catalog,
+        state: &options.state,
+    }
+    .service()?];
+    let context = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&(
+            horde,
+            &catalog.profile.artifacts[&horde.artifact]
+        ))?)
+    );
     let execution = projects
         .iter()
         .map(|(slug, id)| {
@@ -227,12 +290,12 @@ fn setup(
         .collect::<Result<Vec<_>>>()?;
     let mut operations = vec![
         Operation {
-            key: "workspaces".into(),
+            key: format!("workspaces-{context}"),
             kind: "workspace".into(),
             payload: json!({"projects":projects.iter().map(|(slug,id)| json!({"id":id,"slug":slug})).collect::<Vec<_>>()}),
         },
         Operation {
-            key: "execution".into(),
+            key: format!("execution-{context}"),
             kind: "execution-profile".into(),
             payload: json!({"scope":options.scope,"projects":execution}),
         },

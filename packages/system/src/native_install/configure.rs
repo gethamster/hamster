@@ -114,8 +114,11 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
         config.is_object(),
         "native private configuration must be an object"
     );
-    if let Some(applications) = &catalog.applications {
+    if catalog.applications.is_some() {
         crate::bootstrap::init::initialize(&options.scope, state)?;
+        git_proxy(catalog, &options.scope, state)?;
+    }
+    if let Some(applications) = &catalog.applications {
         fn root(
             catalog: &Catalog,
             state: &Path,
@@ -133,7 +136,10 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
             )
         }
         let prepared = crate::install::PreparedInstall {
-            options: options.clone(),
+            options: crate::install::InstallOptions {
+                state: state.to_owned(),
+                ..options.clone()
+            },
             manifest: applications.manifest.clone(),
             release_root: state.join("catalog"),
             resources_root: state.join("catalog/resources"),
@@ -268,5 +274,50 @@ pub(super) fn write(catalog: &Catalog, state: &Path) -> Result<()> {
             .open(&path)?;
         output.write_all(file.content.as_bytes())?;
     }
+    Ok(())
+}
+
+pub(super) fn git_proxy(catalog: &mut Catalog, scope: &str, state: &Path) -> Result<()> {
+    let Some(bridge) = catalog.profile.services.get("bridge") else {
+        return Ok(());
+    };
+    if bridge.environment.contains_key("HORDE_BRIDGE_GIT_CONFIG") {
+        return Ok(());
+    }
+    let port = catalog
+        .profile
+        .services
+        .get("walgit")
+        .and_then(|service| service.ports.get("http"))
+        .context("native Git proxy WALGIT port missing")?;
+    let source = paths::under(state, "config/git-proxy.json")?;
+    let mut config: Value = serde_json::from_slice(&fs::read(source)?)?;
+    let projects = crate::install::provision::projects(scope);
+    for route in config["projects"]
+        .as_array_mut()
+        .context("Git proxy projects missing")?
+    {
+        let Some(slug) = route["project_id"].as_str() else {
+            continue;
+        };
+        let original = format!("http://walgit:8080/{scope}/{slug}.git");
+        if projects.iter().any(|(project, _)| project == slug)
+            && route["upstream_url"].as_str() == Some(&original)
+        {
+            route["upstream_url"] = json!(format!("http://127.0.0.1:{port}/{scope}/{slug}.git"));
+        }
+    }
+    let target = paths::under(state, "config/native-git-proxy.json")?;
+    write_json(&target, &config)?;
+    catalog
+        .profile
+        .services
+        .get_mut("bridge")
+        .context("Bridge missing")?
+        .environment
+        .insert(
+            "HORDE_BRIDGE_GIT_CONFIG".into(),
+            target.to_string_lossy().into_owned(),
+        );
     Ok(())
 }
