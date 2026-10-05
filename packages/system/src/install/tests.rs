@@ -354,6 +354,48 @@ fn network_reconciliation_changes_only_the_prior_generated_profile() {
 }
 
 #[test]
+fn coding_model_is_independent_and_reconciles_only_our_previous_profile() {
+    assert_eq!(accounts::coding_model(None).unwrap(), "gpt-5.6-sol");
+    assert_eq!(
+        accounts::coding_model(Some("gpt-6-astra")).unwrap(),
+        "gpt-6-astra"
+    );
+    for invalid in [
+        "",
+        "*",
+        "latest
+secret",
+        "../model",
+        "model with spaces",
+    ] {
+        assert!(accounts::coding_model(Some(invalid)).is_err());
+    }
+    let old = accounts::project_configuration("owned-account", "login", "gpt-6.1-sol");
+    let new = accounts::project_configuration("owned-account", "login", "gpt-5.6-sol");
+    assert_eq!(
+        accounts::configuration_update_from(Some(&old), &new, &old),
+        Some(new.as_str())
+    );
+    assert_eq!(
+        accounts::configuration_update_from(Some(&old.replace("network = true\n", "")), &new, &old),
+        Some(new.as_str())
+    );
+    for custom in [
+        old.clone() + "# operator customization\n",
+        old.replace("gpt-6.1-sol", "gpt-6-astra"),
+    ] {
+        assert_eq!(
+            accounts::configuration_update_from(Some(&custom), &new, &old),
+            None
+        );
+    }
+    assert_eq!(
+        accounts::configuration_update_from(Some(&new), &new, &old),
+        None
+    );
+}
+
+#[test]
 fn delivery_repository_identity_can_commit_and_preserves_custom_identity() {
     use std::process::Command;
     let directory = tempfile::tempdir().unwrap();

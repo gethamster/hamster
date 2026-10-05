@@ -44,6 +44,8 @@ pub(crate) fn configure_with(
     projects: &[(String, String)],
     backend: &impl Backend,
 ) -> Result<()> {
+    let input = super::apps::input(p)?;
+    let model = coding_model(input.get("SYSTEM_DELIVERY_CODEX_MODEL").map(String::as_str))?;
     let owner = &projects[0].1;
     let accounts = backend.call("account_list", &json!({"project":owner}))?;
     let existing = accounts["accounts"].as_array().and_then(|accounts| {
@@ -94,9 +96,10 @@ pub(crate) fn configure_with(
     for (_, project) in projects.iter().skip(1) {
         backend.call("account_grant", &json!({"account":id,"project":project}))?;
     }
-    let model = p.manifest["applications"]["agent"][&p.options.scope]["execution"]["modelId"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("missing qualified execution model"))?;
+    let previous_model =
+        p.manifest["applications"]["agent"][&p.options.scope]["execution"]["modelId"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("missing qualified execution model"))?;
     for (_, project) in projects {
         let existing = backend.configuration(project)?;
         let mode = if p.manifest["applications"]["agent"][&p.options.scope]["execution"]["modelProvider"]
@@ -106,15 +109,9 @@ pub(crate) fn configure_with(
         } else {
             "api"
         };
-        let mut config = format!(
-            "concurrency = 1\nautonomy = true\nallow_commands = true\ndefault_template = \"local-implementation\"\n[providers.codex]\nkind = \"codex\"\nnetwork = true\nauth_mode = {mode:?}\nbase_url = \"https://api.openai.com/v1\"\nmodel = {model:?}\naccount = {id:?}\n"
-        );
-        for role in ["planner", "worker", "reviewer", "native", "codex"] {
-            config.push_str(&format!(
-                "[executors.{role}]\nprovider = \"codex\"\naccount = {id:?}\n"
-            ));
-        }
-        if let Some(updated) = configuration_update(existing.as_deref(), &config) {
+        let config = project_configuration(id, mode, model);
+        let previous = project_configuration(id, mode, previous_model);
+        if let Some(updated) = configuration_update_from(existing.as_deref(), &config, &previous) {
             backend.private_file(
                 &["project", "configure", project, "--file"],
                 updated.as_bytes(),
@@ -122,6 +119,51 @@ pub(crate) fn configure_with(
         }
     }
     Ok(())
+}
+pub(super) fn coding_model(explicit: Option<&str>) -> Result<&str> {
+    let model = explicit.unwrap_or("gpt-5.6-sol");
+    ensure!(
+        !model.is_empty()
+            && model.len() <= 128
+            && model != "latest"
+            && model.as_bytes()[0].is_ascii_alphabetic()
+            && model
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-._".contains(&byte)),
+        "SYSTEM_DELIVERY_CODEX_MODEL must be an exact model identifier"
+    );
+    Ok(model)
+}
+pub(super) fn project_configuration(id: &str, mode: &str, model: &str) -> String {
+    let mut config = format!(
+        "concurrency = 1\nautonomy = true\nallow_commands = true\ndefault_template = \"local-implementation\"\n[providers.codex]\nkind = \"codex\"\nnetwork = true\nauth_mode = {mode:?}\nbase_url = \"https://api.openai.com/v1\"\nmodel = {model:?}\naccount = {id:?}\n"
+    );
+    for role in ["planner", "worker", "reviewer", "native", "codex"] {
+        config.push_str(&format!(
+            "[executors.{role}]\nprovider = \"codex\"\naccount = {id:?}\n"
+        ));
+    }
+    config
+}
+pub(super) fn configuration_update_from<'a>(
+    existing: Option<&str>,
+    configured: &'a str,
+    previous: &str,
+) -> Option<&'a str> {
+    if let Some(updated) = configuration_update(existing, configured) {
+        return Some(updated);
+    }
+    match existing {
+        Some(prior)
+            if prior.trim_end() != configured.trim_end()
+                && (prior.trim_end() == previous.trim_end()
+                    || prior.trim_end()
+                        == previous.replacen("network = true\n", "", 1).trim_end()) =>
+        {
+            Some(configured)
+        }
+        _ => None,
+    }
 }
 pub(super) fn configuration_update<'a>(
     existing: Option<&str>,
