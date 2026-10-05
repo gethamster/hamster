@@ -362,3 +362,21 @@ fn changed_authored_owner_retains_original_listener_state_and_selects_new_defaul
     let composition = composition(&p).unwrap();
     assert_eq!(composition["native_port"], 18417);
 }
+
+#[test]
+fn native_authored_owner_change_preserves_receipt_until_native_retention_is_supported() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut p = candidate(temp.path());
+    p.manifest["images"] = json!({});
+    configure_native(&p).unwrap();
+    let previous = fs::read(runtime_path(&p)).unwrap();
+    p.manifest["applications"]["agent"]["local"]["sourceRevision"] = json!("source:next-native");
+    p.manifest["applications"]["agent"]["local"]["nativeDeploymentId"] = json!("build:next-native");
+    let error = configure_native(&p).unwrap_err().to_string();
+    assert!(
+        error.contains("native manager does not yet support retained authored owners"),
+        "{error}"
+    );
+    assert_eq!(previous, fs::read(runtime_path(&p)).unwrap());
+    assert!(!directory(&p).join("native-owner-1").exists());
+}

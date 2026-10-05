@@ -455,6 +455,10 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
     let route: Value =
         serde_json::from_str(&r.native_env["ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"])?;
     let changed_owner = route[&r.organization_id]["revision"] != revision;
+    ensure!(
+        !native || !changed_owner,
+        "native manager does not yet support retained authored owners; retain the current native installation and use a separate state for the new authored owner"
+    );
     if r.native_deployment_id.is_empty()
         && let Some(process) = r.processes.get("native")
     {
