@@ -19,7 +19,14 @@ pub(super) fn compose_stdin(p: &PreparedInstall, action: &[&str], stdin: Stdio) 
             .to_string_lossy()
             .into(),
     ];
-    args.extend(action.iter().map(|item| (*item).into()));
+    if super::container::enabled(p) && action.starts_with(&["exec", "-T", "deliver"]) {
+        // The aggregate entrypoint is root, but Delivery owns its private files
+        // and workspaces as the daemon user.
+        args.extend(["exec", "-T", "--user", "10001:10001", "deliver"].map(String::from));
+        args.extend(action[3..].iter().map(|item| (*item).into()));
+    } else {
+        args.extend(action.iter().map(|item| (*item).into()));
+    }
     runtime::process_stdin(
         "docker",
         &super::container::docker_arguments(p, args),
