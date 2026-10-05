@@ -17,12 +17,17 @@ delivery journey has passed.
 | Native sandbox | The real service binaries and databases run as native processes inside one sandbox. Neither service startup nor project build and preview requires a Docker daemon. | [Native plan and candidate, PR #199](https://github.com/gethamster/system/pull/199) |
 | Cloud | Private Kubernetes services, isolated AX workers, GCS-backed WALGIT, a managed registry and database, and Cloud Build/Cloud Run target adapters. | [Cloud plan and candidate, PR #200](https://github.com/gethamster/system/pull/200) |
 
-Local Docker is the current published installation experience. The reduced
-container composition is an explicit candidate profile until its artifacts,
-installer, and real preview/release flow are qualified. Existing release locks
-retain their recorded composition. The native and cloud profiles must also
-complete their own gates before they become supported installation choices;
-the installer must not silently fall back to another runtime.
+The 0.1.2 distribution provides native services by default on Apple Silicon
+macOS and Linux ARM64, with the reduced Docker composition as an explicit
+alternative. Existing release locks retain their recorded composition and
+lifecycle commands use the installed profile. Published platform catalogs must
+pass their artifact, installation, and real delivery gates; the installer must
+not silently fall back to another runtime.
+
+Cloud production remains blocked on destination-policy enforcement in the
+upstream AX/Substrate egress path. Authentication at the gateway and a healthy
+Kubernetes rollout do not enforce that policy. Cloud configuration remains
+available for qualification; it is not a qualified production installation.
 
 The existing Rust `system` CLI owns all three profiles: artifact acquisition and
 verification, configuration, state paths, and install/start/status/stop behavior.
