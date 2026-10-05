@@ -179,7 +179,13 @@ fn parse(args: &[String]) -> Result<(String, InstallOptions)> {
             "--scope" => scope = value.clone(),
             "--state-dir" => state = Some(PathBuf::from(value)),
             "--release-dir" => source = ReleaseSource::Directory(PathBuf::from(value)),
-            "--version" => source = ReleaseSource::Github(value.clone()),
+            "--version" => {
+                source = ReleaseSource::Github(if value == "latest" || value.starts_with('v') {
+                    value.clone()
+                } else {
+                    format!("v{value}")
+                })
+            }
             "--port-offset" => {
                 port_offset = value
                     .parse()
