@@ -97,7 +97,7 @@ fn application_environment(command: &mut Command, values: &Environment) {
     }
     command.envs(values);
 }
-fn input(p: &PreparedInstall) -> Result<Environment> {
+pub(crate) fn input(p: &PreparedInstall) -> Result<Environment> {
     let mut values: Environment = if let Some(path) = &p.options.config {
         let metadata = fs::symlink_metadata(path)?;
         ensure!(
