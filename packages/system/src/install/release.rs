@@ -41,7 +41,8 @@ pub fn prepare(mut options: InstallOptions) -> Result<PreparedInstall> {
     } else {
         archive::private_write(&installed_manifest, &serde_json::to_vec_pretty(&manifest)?)?;
     }
-    let assets = selected_assets(&manifest, &options.scope)?;
+    let clickstack = clickstack_requested(&options, &manifest)?;
+    let assets = selected_assets_for_features(&manifest, &options.scope, clickstack)?;
     for (asset, directory) in &assets {
         let cached = cache_asset(
             &options.source,
@@ -200,7 +201,15 @@ fn image_id(value: &Value) -> Result<String> {
     );
     Ok(id.into())
 }
+#[cfg(test)]
 pub(super) fn required_images(manifest: &Value, scope: &str) -> Result<BTreeMap<String, String>> {
+    required_images_for_features(manifest, scope, false)
+}
+pub(super) fn required_images_for_features(
+    manifest: &Value,
+    scope: &str,
+    clickstack: bool,
+) -> Result<BTreeMap<String, String>> {
     let images = manifest["images"]
         .as_object()
         .ok_or_else(|| anyhow::anyhow!("missing distribution images"))?;
@@ -234,11 +243,25 @@ pub(super) fn required_images(manifest: &Value, scope: &str) -> Result<BTreeMap<
         "studio-postgres".into(),
         image_id(&manifest["images"][&postgres])?,
     );
+    if clickstack && manifest["compositionProfile"] == "host-docker" {
+        result.insert(
+            "mongo".into(),
+            image_id(&manifest["images"]["shared/signals/mongo"])?,
+        );
+    }
     Ok(result)
 }
+#[cfg(test)]
 pub(super) fn selected_assets(
     manifest: &Value,
     scope: &str,
+) -> Result<BTreeMap<String, Option<String>>> {
+    selected_assets_for_features(manifest, scope, false)
+}
+pub(super) fn selected_assets_for_features(
+    manifest: &Value,
+    scope: &str,
+    clickstack: bool,
 ) -> Result<BTreeMap<String, Option<String>>> {
     let version = manifest["version"]
         .as_str()
@@ -275,7 +298,7 @@ pub(super) fn selected_assets(
             .ok_or_else(|| anyhow::anyhow!("missing Foundry source archive"))?;
         assets.insert(asset.into(), Some("bootstrap-source".into()));
     }
-    let images = required_images(manifest, scope)?;
+    let images = required_images_for_features(manifest, scope, clickstack)?;
     let archives = manifest["imageArchives"].as_array().ok_or_else(|| {
         anyhow::anyhow!(
             "distribution lacks portable image archives; use a release with installer support"
@@ -306,8 +329,65 @@ pub(super) fn selected_assets(
     }
     Ok(assets)
 }
+pub(super) fn clickstack_requested(options: &InstallOptions, manifest: &Value) -> Result<bool> {
+    if manifest["compositionProfile"] != "host-docker" {
+        return Ok(false);
+    }
+    if let Some(path) = &options.config {
+        let values = read_private_json(path)?;
+        let settings = values
+            .as_object()
+            .context("installation configuration must be a JSON object of string values")?;
+        ensure!(
+            settings
+                .iter()
+                .all(|(key, value)| key == "SYSTEM_CLICKSTACK_ENABLED" || value.is_string()),
+            "installation configuration must be a JSON object of string values"
+        );
+        if let Some(value) = settings.get("SYSTEM_CLICKSTACK_ENABLED") {
+            return match value.as_str() {
+                Some("0") => Ok(false),
+                Some("1") => Ok(true),
+                _ => anyhow::bail!("SYSTEM_CLICKSTACK_ENABLED must be the string 0 or 1"),
+            };
+        }
+    }
+    let lock = options.state.join("images.json");
+    match fs::symlink_metadata(&lock) {
+        Ok(_) => {
+            let value = read_private_json(&lock)?;
+            match value["features"].get("clickstack") {
+                None => Ok(false),
+                Some(value) => value
+                    .as_bool()
+                    .context("invalid recorded ClickStack feature"),
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).context("cannot read recorded ClickStack feature"),
+    }
+}
+fn read_private_json(path: &Path) -> Result<Value> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .context("cannot read private installation configuration")?;
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.is_file() && metadata.permissions().mode() & 0o077 == 0,
+        "installation configuration must be a private regular file (0600)"
+    );
+    ensure!(
+        metadata.len() <= 64 * 1024,
+        "installation configuration is too large"
+    );
+    serde_json::from_reader(file).context("installation configuration must contain valid JSON")
+}
 pub(super) fn ensure_images(p: &PreparedInstall) -> Result<Value> {
-    let required = required_images(&p.manifest, &p.options.scope)?;
+    let clickstack = clickstack_requested(&p.options, &p.manifest)?;
+    let required = required_images_for_features(&p.manifest, &p.options.scope, clickstack)?;
     for id in required.values() {
         if inspect_image(p, id).is_ok() {
             continue;

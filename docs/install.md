@@ -45,6 +45,13 @@ The configuration is a JSON object with string values and permissions `0600`:
 }
 ```
 
+For the Docker profile, add `"SYSTEM_CLICKSTACK_ENABLED": "1"` to this private
+configuration to enable ClickStack and its dedicated MongoDB container. The
+installer acquires MongoDB's pinned image archive from the same distribution.
+Omit the setting for the default eight containers, or use `"0"` to disable it.
+Only the strings `"0"` and `"1"` are accepted. Start retains the recorded choice;
+this setting does not change the native or legacy Docker composition.
+
 Google sign-in needs a client ID, client secret, and the bootstrap owner's Google
 subject. Register Studio's `/auth/callback` URL with that client. The current
 native packages use their declared ChatGPT execution profile and an explicitly
