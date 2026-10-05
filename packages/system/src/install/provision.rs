@@ -13,6 +13,7 @@ use uuid::Uuid;
 pub(super) const GIT_IDENTITY_SCRIPT: &str = r#"git -C "$1" config --local --get user.name >/dev/null 2>&1 || git -C "$1" config user.name 'System Delivery'; git -C "$1" config --local --get user.email >/dev/null 2>&1 || git -C "$1" config user.email 'system-delivery@localhost';"#;
 
 pub fn reconcile(p: &PreparedInstall) -> Result<()> {
+    super::container::configure_release(p)?;
     let scope = &p.options.scope;
     let credentials: Value =
         serde_json::from_slice(&fs::read(p.options.state.join("credentials.json"))?)?;

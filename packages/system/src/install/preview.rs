@@ -11,14 +11,43 @@ pub(super) fn configure(p: &PreparedInstall) -> Result<()> {
         current["scope"] == p.options.scope,
         "preview policy scope mismatch"
     );
-    if current["projects"]
+    let mut selected = if current["projects"]
         .as_array()
         .is_some_and(|projects| projects.is_empty())
     {
-        archive::private_write(
-            &path,
-            &serde_json::to_vec_pretty(&defaults(&p.options.scope)?)?,
-        )?;
+        defaults(&p.options.scope)?
+    } else {
+        current.clone()
+    };
+    if super::container::enabled(p) {
+        let base: u16 = if p.options.scope == "local" {
+            17400
+        } else {
+            17300
+        };
+        let port = base
+            .checked_add(p.options.port_offset)
+            .and_then(|port| port.checked_add(50))
+            .ok_or_else(|| anyhow::anyhow!("preview registry port is out of range"))?;
+        let projects = selected["projects"]
+            .as_array_mut()
+            .ok_or_else(|| anyhow::anyhow!("preview policy projects must be an array"))?;
+        for project in projects {
+            let project = project
+                .as_object_mut()
+                .ok_or_else(|| anyhow::anyhow!("preview project policy must be an object"))?;
+            project.insert(
+                "docker_host".into(),
+                Value::from("unix:///var/run/docker.sock"),
+            );
+            project.insert(
+                "registry_publish_endpoint".into(),
+                Value::from(format!("127.0.0.1:{port}")),
+            );
+        }
+    }
+    if selected != current {
+        archive::private_write(&path, &serde_json::to_vec_pretty(&selected)?)?;
     }
     Ok(())
 }
@@ -41,7 +70,7 @@ mod tests {
         fs::create_dir(dir.path().join("config")).unwrap();
         let path = dir.path().join("config/preview-pipeline.json");
         fs::write(&path, br#"{"scope":"local","projects":[]}"#).unwrap();
-        let p = PreparedInstall {
+        let mut p = PreparedInstall {
             options: super::super::InstallOptions {
                 scope: "local".into(),
                 state: dir.path().into(),
@@ -63,6 +92,21 @@ mod tests {
         );
         configure(&p).unwrap();
         assert_eq!(fs::read(&path).unwrap(), configured);
+        p.manifest = serde_json::json!({"compositionProfile":"host-docker"});
+        p.options.port_offset = 2300;
+        configure(&p).unwrap();
+        let host: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let mut expected = defaults("local").unwrap();
+        for project in expected["projects"].as_array_mut().unwrap() {
+            project["docker_host"] = Value::from("unix:///var/run/docker.sock");
+            project["registry_publish_endpoint"] = Value::from("127.0.0.1:19750");
+        }
+        assert_eq!(host, expected);
+        configure(&p).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
+            host
+        );
         fs::write(&path, br#"{"scope":"foundry","projects":[]}"#).unwrap();
         assert!(configure(&p).is_err());
     }

@@ -36,6 +36,7 @@ pub(super) fn compose_stdin(p: &PreparedInstall, action: &[&str], stdin: Stdio) 
     )
 }
 pub fn start(p: &PreparedInstall) -> Result<()> {
+    super::container::configure_release(p)?;
     let platform = runtime::process(
         "docker",
         &super::container::docker_arguments(

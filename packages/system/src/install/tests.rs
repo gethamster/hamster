@@ -1,6 +1,14 @@
 use super::*;
 #[test]
 fn parser_retains_explicit_install_options() {
+    for (version, tag) in [
+        ("0.1.2", "v0.1.2"),
+        ("v0.1.2", "v0.1.2"),
+        ("latest", "latest"),
+    ] {
+        let (_, selected) = parse(&["install", "--version", version].map(String::from)).unwrap();
+        assert!(matches!(selected.source, ReleaseSource::Github(ref value) if value == tag));
+    }
     let (_, options) = parse(
         &[
             "install",

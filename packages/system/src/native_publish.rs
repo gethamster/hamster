@@ -195,6 +195,17 @@ fn native_binary(header: &[u8; 64], platform: &Value) -> Result<()> {
     Ok(())
 }
 
+fn admission_key(key: &str, build_id: &str) -> bool {
+    key == build_id
+        || key
+            .strip_prefix(&format!("{build_id}-reservation-"))
+            .is_some_and(|ordinal| {
+                ordinal
+                    .parse::<i64>()
+                    .is_ok_and(|value| value > 0 && value.to_string() == ordinal)
+            })
+}
+
 fn live_admission(request: &Request) -> Result<()> {
     if std::env::var("SYSTEM_REGISTRY_ADMISSION_REQUIRED").as_deref() != Ok("1")
         && request.registry_admission.is_none()
@@ -284,7 +295,9 @@ fn live_admission(request: &Request) -> Result<()> {
             && identity["run_id"] == request.run_id
             && identity["built_commit"] == request.built_commit
             && identity["recipe_hash"] == request.recipe_hash
-            && identity["idempotency_key"] == request.build_id,
+            && identity["idempotency_key"]
+                .as_str()
+                .is_some_and(|key| admission_key(key, &request.build_id)),
         "native admission is inactive or differs from publication identity"
     );
     Ok(())
@@ -496,6 +509,30 @@ fn publish(request: &Request, workspace: &Path, store: &Path) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn admission_reservations_bind_exact_build_and_canonical_retry_ordinal() {
+        for key in [
+            "job-1",
+            "job-1-reservation-1",
+            "job-1-reservation-2",
+            "job-1-reservation-9223372036854775807",
+        ] {
+            assert!(admission_key(key, "job-1"), "{key}");
+        }
+        for key in [
+            "other-reservation-1",
+            "job-10-reservation-1",
+            "job-1-reservation-0",
+            "job-1-reservation-01",
+            "job-1-reservation-+1",
+            "job-1-reservation--1",
+            "job-1-reservation-1-extra",
+            "job-1-reservation-9223372036854775808",
+            "job-1-reservation-",
+        ] {
+            assert!(!admission_key(key, "job-1"), "{key}");
+        }
+    }
 
     #[test]
     fn committed_native_publication_reuses_verified_bytes_and_rejects_changed_content() {
