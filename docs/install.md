@@ -112,5 +112,6 @@ see [cloud setup](../distribution/cloud/README.md). Installation retains the
 existing production readiness gates. Existing installation receipts retain their
 Docker profile; selecting another profile requires a separate state directory.
 
-The 0.1.2 candidate is not published until its artifact and installation
-qualification completes. Published 0.1.1 retains its Docker behavior.
+Select the private distribution release for your platform. Publication requires
+its artifact and installation qualification to pass. Published 0.1.1 retains
+its Docker behavior; existing installations keep their recorded profile.
