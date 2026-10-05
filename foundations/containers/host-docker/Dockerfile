@@ -3,9 +3,13 @@ ARG WALGIT_IMAGE
 ARG RUSTFS_IMAGE
 FROM ${WALGIT_IMAGE} AS walgit
 FROM ${RUSTFS_IMAGE} AS rustfs
-FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251 AS runtime
+FROM debian:trixie-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libgcc-s1 curl git util-linux \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && git --version \
+    && git init --bare /tmp/git-runtime-probe \
+    && git -C /tmp/git-runtime-probe -c pack.allowPackReuse=multi pack-objects --stdout </dev/null >/dev/null \
+    && rm -rf /tmp/git-runtime-probe
 COPY --from=walgit /usr/local/bin/walgit-server /usr/local/bin/walgit-server
 COPY --from=rustfs /usr/bin/rustfs /usr/local/bin/rustfs
 COPY distribution/runtime/children.sh /usr/local/lib/system/children.sh
