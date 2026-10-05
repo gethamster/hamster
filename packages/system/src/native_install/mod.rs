@@ -129,7 +129,16 @@ fn acquire(options: &InstallOptions, state: &Path) -> Result<PathBuf> {
             if path.is_file() {
                 Ok(path)
             } else {
-                Ok(root.join("native.json"))
+                let published = root.join(format!(
+                    "system-native-{}-{}.json",
+                    options.scope,
+                    platform()
+                ));
+                if published.is_file() {
+                    Ok(published)
+                } else {
+                    Ok(root.join("native.json"))
+                }
             }
         }
         ReleaseSource::Github(version) => {
