@@ -32,7 +32,18 @@ struct Runtime {
     studio_env: Environment,
     native_env: Environment,
     #[serde(default)]
+    native_package_root: PathBuf,
+    #[serde(default)]
+    retained_native: Vec<RetainedNative>,
+    #[serde(default)]
     processes: BTreeMap<String, Process>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct RetainedNative {
+    package_root: PathBuf,
+    deployment_id: String,
+    url: String,
+    environment: Environment,
 }
 #[derive(Serialize, Deserialize)]
 struct Process {
@@ -199,12 +210,23 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
         let mut runtime = read(p)?;
         if super::container::enabled(p) {
             ensure!(
-                runtime.processes.values().all(|process| !alive(process)),
+                runtime
+                    .processes
+                    .iter()
+                    .all(|(name, process)| name == "native"
+                        || name.starts_with("native-retained-")
+                        || !alive(process)),
                 "stop the recorded host applications before changing composition"
             );
         }
         let previous = serde_json::to_value(&runtime)?;
         refresh(p, &mut runtime, native)?;
+        if super::container::enabled(p) {
+            ensure!(
+                !runtime.processes.get("native").is_some_and(alive),
+                "stop the recorded current host agent before changing composition"
+            );
+        }
         if previous != serde_json::to_value(&runtime)? {
             write(p, &runtime)?;
         }
@@ -392,6 +414,8 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
             native_deployment_id: deployment_id(p)?.to_owned(),
             studio_env,
             native_env,
+            native_package_root: p.agent_root.clone(),
+            retained_native: Vec::new(),
             processes: BTreeMap::new(),
         },
     )?;
@@ -425,6 +449,12 @@ fn postgres_image(p: &PreparedInstall) -> Result<String> {
 fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
     let values = input(p)?;
     let selected = deployment_id(p)?;
+    let revision = p.manifest["applications"]["agent"][&p.options.scope]["sourceRevision"]
+        .as_str()
+        .context("native application revision unavailable")?;
+    let route: Value =
+        serde_json::from_str(&r.native_env["ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"])?;
+    let changed_owner = route[&r.organization_id]["revision"] != revision;
     if r.native_deployment_id.is_empty()
         && let Some(process) = r.processes.get("native")
     {
@@ -439,7 +469,9 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
             .context("installed native deployment identity unavailable")?
             .into();
     }
-    if !r.native_deployment_id.is_empty() && r.native_deployment_id != selected {
+    if changed_owner {
+        retain_owner(p, r, route, revision)?;
+    } else if !r.native_deployment_id.is_empty() && r.native_deployment_id != selected {
         let explicit = values.get("ADAM_COMPATIBLE_DEPLOYMENTS_JSON").or_else(|| r.native_env.get("ADAM_COMPATIBLE_DEPLOYMENTS_JSON")).context("native deployment changed; supply the explicit ADAM_COMPATIBLE_DEPLOYMENTS_JSON compatibility list for retained sessions")?;
         let allowed: Vec<String> = serde_json::from_str(explicit)
             .context("native compatibility must be an array of deployment identities")?;
@@ -454,15 +486,6 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
         r.native_env
             .insert("ADAM_COMPATIBLE_DEPLOYMENTS_JSON".into(), explicit.clone());
     }
-    let revision = p.manifest["applications"]["agent"][&p.options.scope]["sourceRevision"]
-        .as_str()
-        .context("native application revision unavailable")?;
-    let route: Value =
-        serde_json::from_str(&r.native_env["ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"])?;
-    ensure!(
-        route[&r.organization_id]["revision"] == revision,
-        "native authored application revision changed; migrate retained conversation ownership explicitly before installation"
-    );
     if let Some(value) = values.get("SYSTEM_AGENT_NATIVE_BUDGETS") {
         ensure!(
             matches!(value.as_str(), "0" | "1"),
@@ -479,6 +502,7 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
         credentials.to_string(),
     );
     r.native_deployment_id = selected.into();
+    r.native_package_root = p.agent_root.clone();
     if !native {
         r.postgres_image = postgres_image(p)?;
     }
@@ -488,6 +512,138 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
     );
     Ok(())
 }
+fn retain_owner(p: &PreparedInstall, r: &mut Runtime, route: Value, revision: &str) -> Result<()> {
+    let package = if !r.native_package_root.as_os_str().is_empty() {
+        r.native_package_root.clone()
+    } else if let Some(process) = r.processes.get("native") {
+        Path::new(&process.executable)
+            .parent()
+            .and_then(Path::parent)
+            .context("installed native package path unavailable")?
+            .to_path_buf()
+    } else {
+        let receipt: Value =
+            serde_json::from_slice(&fs::read(p.options.state.join("installation.json"))?)?;
+        PathBuf::from(
+            receipt["agentRoot"]
+                .as_str()
+                .context("installed native package path unavailable")?,
+        )
+    };
+    let package = package.canonicalize()?;
+    ensure!(
+        package.starts_with(p.options.state.canonicalize()?),
+        "retained native package must belong to this installation"
+    );
+    let manifest: Value = serde_json::from_slice(&fs::read(package.join("manifest.json"))?)?;
+    ensure!(
+        manifest["application"]["revision"] == route[&r.organization_id]["revision"]
+            && manifest["artifacts"]["nativeDeploymentId"] == r.native_deployment_id,
+        "retained native package identity differs from recorded owner"
+    );
+    let index = r.retained_native.len();
+    if let Some(process) = r.processes.remove("native") {
+        r.processes
+            .insert(format!("native-retained-{index}"), process);
+    }
+    r.retained_native.push(RetainedNative {
+        package_root: package,
+        deployment_id: r.native_deployment_id.clone(),
+        url: r.native_url.clone(),
+        environment: r.native_env.clone(),
+    });
+    if !r
+        .studio_env
+        .contains_key("FOUNDRY_RETAINED_ORGANIZATION_EXECUTION_JSON")
+    {
+        let mut old = route[&r.organization_id].clone();
+        let object = old
+            .as_object_mut()
+            .context("invalid retained native route")?;
+        let revision = object
+            .remove("revision")
+            .context("retained revision missing")?;
+        object.insert("applicationRevision".into(), revision);
+        r.studio_env.insert(
+            "FOUNDRY_RETAINED_ORGANIZATION_EXECUTION_JSON".into(),
+            json!({&r.organization_id:old}).to_string(),
+        );
+    }
+    if super::container::enabled(p) {
+        let mut map: BTreeMap<String, String> = serde_json::from_str(
+            r.studio_env
+                .get("FOUNDRY_RETAINED_RUNTIME_TRANSPORT_JSON")
+                .map(String::as_str)
+                .unwrap_or("{}"),
+        )?;
+        let old = url::Url::parse(&r.native_url)?;
+        ensure!(
+            old.scheme() == "http"
+                && old.host_str().is_some_and(|host| host
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback()))
+                && old.port().is_some()
+                && old.username().is_empty()
+                && old.password().is_none()
+                && old.query().is_none()
+                && old.fragment().is_none()
+                && old.path() == "/",
+            "retained transport must be canonical loopback HTTP"
+        );
+        let source = format!("{}/", r.native_url.trim_end_matches('/'));
+        map.insert(
+            source,
+            format!("http://host.docker.internal:{}/", old.port().unwrap()),
+        );
+        r.studio_env.insert(
+            "FOUNDRY_RETAINED_RUNTIME_TRANSPORT_JSON".into(),
+            serde_json::to_string(&map)?,
+        );
+    }
+    r.native_url = origin(
+        base(p)?,
+        17u16
+            .checked_add(u16::try_from(index)?)
+            .context("retained listener ports exhausted")?,
+    )?;
+    let mut next = route;
+    next[&r.organization_id]["revision"] = json!(revision);
+    next[&r.organization_id]["runtimeUrl"] = json!(format!("{}/", r.native_url));
+    r.studio_env.insert(
+        "FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(),
+        next.to_string(),
+    );
+    r.native_env.insert(
+        "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(),
+        next.to_string(),
+    );
+    r.native_env
+        .insert("ADAM_PUBLIC_URL".into(), r.native_url.clone());
+    r.native_env.remove("ADAM_COMPATIBLE_DEPLOYMENTS_JSON");
+    let root = directory(p).join(format!("native-owner-{}", index + 1));
+    private_directory(&root)?;
+    let observations = directory(p).join(format!("observations-owner-{}", index + 1));
+    private_directory(&observations)?;
+    r.native_env.insert(
+        "SYSTEM_AGENT_STATE_DIR".into(),
+        root.to_string_lossy().into_owned(),
+    );
+    r.native_env.insert(
+        "SYSTEM_OBSERVATION_SPOOL".into(),
+        observations.to_string_lossy().into_owned(),
+    );
+    Ok(())
+}
+/// Checked host bindings consumed by the composition renderer after configuration.
+pub fn composition(p: &PreparedInstall) -> Result<Value> {
+    let r = read(p)?;
+    Ok(
+        json!({"native_port":url::Url::parse(&r.native_url)?.port().context("native listener port missing")?,
+        "native_state_root":r.native_env["SYSTEM_AGENT_STATE_DIR"],
+        "native_observation_root":r.native_env["SYSTEM_OBSERVATION_SPOOL"]}),
+    )
+}
+
 fn repository_paths(p: &PreparedInstall, credentials: &mut Value, native: bool) {
     for (slug, project) in canonical_projects(&p.options.scope) {
         let legacy = format!("/workspace/{slug}");
@@ -748,18 +904,52 @@ fn ready(url: &str, path: &str) -> Result<()> {
         thread::sleep(Duration::from_millis(300));
     }
 }
+fn start_retained(p: &PreparedInstall, r: &mut Runtime) -> Result<()> {
+    for (index, owner) in r.retained_native.clone().into_iter().enumerate() {
+        let name = format!("native-retained-{index}");
+        let selected_port = url::Url::parse(&owner.url)?
+            .port()
+            .context("retained native port missing")?;
+        if !r.processes.get(&name).is_some_and(alive) {
+            ensure!(
+                TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], selected_port))).is_ok(),
+                "retained native port is occupied by another process"
+            );
+        }
+        let executable = owner.package_root.join("bin/system-agent");
+        let mut cmd = Command::new("python3");
+        cmd.arg(owner.package_root.join("bin/native_package.py"))
+            .args(["launch", "--package"])
+            .arg(&owner.package_root)
+            .args([
+                "--",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &selected_port.to_string(),
+            ]);
+        application_environment(&mut cmd, &owner.environment);
+        launch(p, r, &name, cmd, &executable)?;
+        ready(&owner.url, "/")?;
+    }
+    Ok(())
+}
 pub fn start(p: &PreparedInstall) -> Result<Value> {
     let mut r = read(p)?;
+    start_retained(p, &mut r)?;
     if super::container::enabled(p) {
         ready(&r.studio_url, "/healthz")?;
         ready(&r.native_url, "/")?;
         return status(p);
     }
     let base = base(p)?;
-    for (name, offset) in [("studio", 10), ("native", 16)] {
+    let native_port = url::Url::parse(&r.native_url)?
+        .port()
+        .context("native port missing")?;
+    for (name, selected_port) in [("studio", port(base, 10)?), ("native", native_port)] {
         if !r.processes.get(name).is_some_and(alive) {
             ensure!(
-                TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port(base, offset)?))).is_ok(),
+                TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], selected_port))).is_ok(),
                 "{name} port is occupied by another installation; choose --port-offset or stop its owner explicitly"
             );
         }
@@ -780,7 +970,7 @@ pub fn start(p: &PreparedInstall) -> Result<Value> {
             "--host",
             "127.0.0.1",
             "--port",
-            &port(base, 16)?.to_string(),
+            &native_port.to_string(),
         ]);
     application_environment(&mut cmd, &r.native_env);
     launch(p, &mut r, "native", cmd, &executable)?;
@@ -789,17 +979,32 @@ pub fn start(p: &PreparedInstall) -> Result<Value> {
 }
 pub fn status(p: &PreparedInstall) -> Result<Value> {
     let r = read(p)?;
+    let retained = (0..r.retained_native.len()).all(|index| {
+        r.processes
+            .get(&format!("native-retained-{index}"))
+            .is_some_and(alive)
+    });
     if super::container::enabled(p) {
-        return super::container::status(&r.studio_url, &r.native_url, &r.organization_id);
+        let mut status =
+            super::container::status(&r.studio_url, &r.native_url, &r.organization_id)?;
+        status["retainedNativeRunning"] = json!(retained);
+        status["ready"] = json!(status["ready"] == true && retained);
+        return Ok(status);
     }
     let studio = r.processes.get("studio").is_some_and(alive);
     let native = r.processes.get("native").is_some_and(alive);
     Ok(
-        json!({"studioUrl":r.studio_url,"organizationId":r.organization_id,"studioRunning":studio,"nativeRunning":native,"ready":studio&&native}),
+        json!({"studioUrl":r.studio_url,"organizationId":r.organization_id,"studioRunning":studio,"nativeRunning":native,"retainedNativeRunning":retained,"ready":studio&&native&&retained}),
     )
 }
 pub fn stop(p: &PreparedInstall) -> Result<Value> {
     if super::container::enabled(p) {
+        let mut r = read(p)?;
+        for process in r.processes.values() {
+            stop_owned(process)?;
+        }
+        r.processes.clear();
+        write(p, &r)?;
         return Ok(json!({"managedBy":"compose"}));
     }
     let mut r = read(p)?;

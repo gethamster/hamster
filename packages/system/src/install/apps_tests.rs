@@ -305,3 +305,60 @@ fn native_configuration_retry_preserves_identity_without_docker_image_metadata()
     );
     assert_eq!(refreshed["organizationId"], first["organizationId"]);
 }
+
+#[test]
+fn changed_authored_owner_retains_original_listener_state_and_selects_new_default() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut p = candidate(temp.path());
+    configure(&p).unwrap();
+    fs::create_dir_all(&p.agent_root).unwrap();
+    private_json(&p.agent_root.join("manifest.json"), &json!({"application":{"revision":"source:fixture"},"artifacts":{"nativeDeploymentId":"build:fixture"}})).unwrap();
+    let mut old = read(&p).unwrap();
+    old.native_package_root = p.agent_root.clone();
+    write(&p, &old).unwrap();
+    let old_env = old.native_env.clone();
+    fs::create_dir(temp.path().join("config")).unwrap();
+    p.manifest["compositionProfile"] = json!("host-docker");
+    p.manifest["images"]["local/core/postgres"] =
+        p.manifest["images"]["local/workspace/postgres"].clone();
+    p.agent_root = temp.path().join("new-agent");
+    p.manifest["applications"]["agent"]["local"]["sourceRevision"] = json!("source:new");
+    p.manifest["applications"]["agent"]["local"]["nativeDeploymentId"] = json!("build:new");
+    configure(&p).unwrap();
+    let r = read(&p).unwrap();
+    assert_eq!(r.retained_native.len(), 1);
+    assert_eq!(r.retained_native[0].environment, old_env);
+    assert_eq!(r.retained_native[0].url, old.native_url);
+    assert_eq!(r.native_url, "http://127.0.0.1:18417");
+    assert_eq!(r.organization_id, old.organization_id);
+    assert_eq!(r.studio_env["DATABASE_URL"], old.studio_env["DATABASE_URL"]);
+    let current: Value =
+        serde_json::from_str(&r.studio_env["FOUNDRY_ORGANIZATION_EXECUTION_JSON"]).unwrap();
+    let retained: Value =
+        serde_json::from_str(&r.studio_env["FOUNDRY_RETAINED_ORGANIZATION_EXECUTION_JSON"])
+            .unwrap();
+    assert_eq!(current[&r.organization_id]["revision"], "source:new");
+    assert_eq!(
+        retained[&r.organization_id]["applicationRevision"],
+        "source:fixture"
+    );
+    let transport: Value =
+        serde_json::from_str(&r.studio_env["FOUNDRY_RETAINED_RUNTIME_TRANSPORT_JSON"]).unwrap();
+    assert_eq!(
+        transport["http://127.0.0.1:18416/"],
+        "http://host.docker.internal:18416/"
+    );
+    assert_ne!(
+        r.native_env["SYSTEM_AGENT_STATE_DIR"],
+        old.native_env["SYSTEM_AGENT_STATE_DIR"]
+    );
+    assert!(
+        !r.native_env
+            .contains_key("ADAM_COMPATIBLE_DEPLOYMENTS_JSON")
+    );
+    let first = fs::read(runtime_path(&p)).unwrap();
+    configure(&p).unwrap();
+    assert_eq!(first, fs::read(runtime_path(&p)).unwrap());
+    let composition = composition(&p).unwrap();
+    assert_eq!(composition["native_port"], 18417);
+}
