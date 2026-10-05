@@ -280,7 +280,7 @@ fn host_docker_profile_has_eight_persistent_modules_and_only_optional_mongo() {
             .contains(&json!("registry"))
     );
     let discovery_mounts = services["discover"]["volumes"].as_array().unwrap();
-    for path in ["$STATE/apps/native", "$STATE/apps/observations"] {
+    for path in ["$NATIVE_STATE_ROOT", "$NATIVE_OBSERVATION_ROOT"] {
         assert!(
             discovery_mounts
                 .iter()
