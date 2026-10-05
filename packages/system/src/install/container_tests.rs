@@ -16,6 +16,10 @@ fn container_routes_preserve_organization_revision_and_public_origins() {
         ),
         ("FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(), route),
         ("FOUNDRY_ADAM_URL".into(), "http://127.0.0.1:17400/".into()),
+        ("FOUNDRY_BOOTSTRAP_ORGANIZATION_ID".into(), "org".into()),
+        ("FOUNDRY_ACCEPTANCE_KEY".into(), "unchanged-private-key".into()),
+        ("FOUNDRY_BACKEND_CREDENTIALS_JSON".into(), json!({"existing-project":{"organizationId":"org","tenantId":"local","releasesToken":"unchanged-private-token"}}).to_string()),
+        ("FOUNDRY_RELEASES_URL".into(), "http://127.0.0.1:17403/".into()),
     ]);
     let output = studio_environment(&input).unwrap();
     assert_eq!(
@@ -38,6 +42,29 @@ fn container_routes_preserve_organization_revision_and_public_origins() {
     );
     assert_eq!(routes["org"]["revision"], "source:abc");
     assert_eq!(routes["org"]["tenantId"], "org");
+    let release = super::apps::release_environment(&input).unwrap();
+    assert_eq!(
+        release["RELEASES_FOUNDRY_ACCEPTANCE_KEY"],
+        input["FOUNDRY_ACCEPTANCE_KEY"]
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&release["RELEASES_FOUNDRY_PROJECTS_JSON"])
+            .unwrap(),
+        json!([["local", "existing-project"]])
+    );
+    let signals = super::apps::signals_environment(&output).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&signals["RELEASES_RESOLUTION_PROJECTS_JSON"])
+            .unwrap(),
+        json!([{"tenant_id":"local","project_id":"existing-project","base_url":"http://release.system.svc.cluster.local:8082/","token":"unchanged-private-token"}])
+    );
+    let mut foreign = input.clone();
+    foreign.insert(
+        "FOUNDRY_BACKEND_CREDENTIALS_JSON".into(),
+        json!({"existing-project":{"organizationId":"other","tenantId":"local"}}).to_string(),
+    );
+    assert!(super::apps::release_environment(&foreign).is_err());
+    assert!(super::apps::signals_environment(&foreign).is_err());
     assert_eq!(
         input["DATABASE_URL"],
         "postgres://system:opaque@127.0.0.1:17413/studio"

@@ -190,6 +190,25 @@ pub(super) fn configure(
         archive::private_directory(&postgres_state)?;
     }
     let studio = studio_environment(studio)?;
+    for (name, environment) in [
+        ("release", super::apps::release_environment(&studio)?),
+        ("signals", super::apps::signals_environment(&studio)?),
+    ] {
+        let path = p.options.state.join(format!("config/{name}.env"));
+        let original = fs::read_to_string(&path)?;
+        let mut configured = original
+            .lines()
+            .filter(|line| {
+                line.split_once('=')
+                    .is_none_or(|(key, _)| !environment.contains_key(key.trim()))
+            })
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        configured.push_str(&raw_environment(&environment)?);
+        if configured != original {
+            archive::private_write(&path, configured.as_bytes())?;
+        }
+    }
     let mut native = native.clone();
     let state = native_state(p, &native, "SYSTEM_AGENT_STATE_DIR")?;
     let observations = native_state(p, &native, "SYSTEM_OBSERVATION_SPOOL")?;

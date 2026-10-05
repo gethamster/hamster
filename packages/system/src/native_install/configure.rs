@@ -196,7 +196,7 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
                     .insert("ADAM_CHATGPT_ACCESS_FILE".into(), access.into());
             }
         }
-        for name in ["studio", "agent", "postgres"] {
+        for name in ["studio", "agent", "postgres", "releases", "signals"] {
             config[name] = environments[name].clone();
             if let Some(service) = catalog.profile.services.get_mut(name) {
                 for (key, value) in environments[name]

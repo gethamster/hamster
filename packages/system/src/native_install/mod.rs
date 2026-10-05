@@ -84,7 +84,79 @@ struct Receipt {
     schema_version: u32,
     profile: String,
     scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    port_offset: Option<u16>,
     catalog: Catalog,
+}
+
+fn recorded_offset(receipt: &Receipt) -> Result<u16> {
+    let base: u16 = match receipt.scope.as_str() {
+        "local" => 17407,
+        "foundry" => 17307,
+        _ => bail!("invalid native installation scope"),
+    };
+    if let Some(offset) = receipt.port_offset {
+        ensure!(
+            base.checked_add(offset).is_some(),
+            "native installation offset exceeds its scope range"
+        );
+    }
+    let service = receipt.catalog.profile.services.get("horde-setup");
+    let declared = service
+        .map(|service| {
+            let port = *service
+                .ports
+                .get("http")
+                .context("native setup HTTP port missing")?;
+            if let Some(check) = receipt.catalog.readiness.get("horde-setup") {
+                if let Some(name) = &check.tcp_port {
+                    ensure!(
+                        service.ports.get(name) == Some(&port),
+                        "ambiguous native setup readiness port"
+                    );
+                }
+                if let Some(origin) = &check.http {
+                    let url = url::Url::parse(origin)?;
+                    ensure!(
+                        url.host_str()
+                            .and_then(|host| host
+                                .trim_matches(['[', ']'])
+                                .parse::<std::net::IpAddr>()
+                                .ok())
+                            .is_some_and(|ip| ip.is_loopback())
+                            && url.port() == Some(port),
+                        "ambiguous native setup readiness origin"
+                    );
+                }
+            }
+            port.checked_sub(base)
+                .context("native setup port precedes its scope range")
+        })
+        .transpose()?;
+    match (receipt.port_offset, declared) {
+        (Some(offset), Some(actual)) => {
+            ensure!(
+                offset == actual,
+                "native installation offset differs from declared setup port"
+            );
+            Ok(offset)
+        }
+        (Some(offset), None) => Ok(offset),
+        (None, Some(offset)) => Ok(offset),
+        (None, None) => {
+            bail!("legacy native installation has no authoritative setup port; cannot infer offset")
+        }
+    }
+}
+fn read_receipt(state: &Path, scope: &str) -> Result<Receipt> {
+    let receipt: Receipt =
+        serde_json::from_slice(&fs::read(paths::under(state, "installation.json")?)?)?;
+    ensure!(
+        receipt.schema_version == 1 && receipt.profile == "native" && receipt.scope == scope,
+        "installation profile or scope mismatch"
+    );
+    validate(&receipt.catalog)?;
+    Ok(receipt)
 }
 
 fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
@@ -260,6 +332,14 @@ fn validate(c: &Catalog) -> Result<()> {
     Ok(())
 }
 fn install(options: &InstallOptions, state: &Path) -> Result<Catalog> {
+    if paths::under(state, "installation.json")?.exists() {
+        let old = read_receipt(state, &options.scope)?;
+        ensure!(
+            recorded_offset(&old)? == options.port_offset,
+            "native install must preserve the recorded port offset"
+        );
+    }
+
     let source = acquire(options, state)?.canonicalize()?;
     ensure!(
         fs::metadata(&source)?.len() < 4 * 1024 * 1024,
@@ -297,6 +377,7 @@ fn install(options: &InstallOptions, state: &Path) -> Result<Catalog> {
             schema_version: 1,
             profile: "native".into(),
             scope: options.scope.clone(),
+            port_offset: Some(options.port_offset),
             catalog: catalog.clone(),
         },
     )?;
@@ -309,18 +390,17 @@ pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
         "unsupported native lifecycle action"
     );
     let state = paths::state(&options.state, action == "install")?;
+    let mut options = options.clone();
     let catalog = if action == "install" {
-        install(options, &state)?
+        install(&options, &state)?
     } else {
-        let receipt: Receipt =
-            serde_json::from_slice(&fs::read(paths::under(&state, "installation.json")?)?)?;
+        let receipt = read_receipt(&state, &options.scope)?;
+        let offset = recorded_offset(&receipt)?;
         ensure!(
-            receipt.schema_version == 1
-                && receipt.profile == "native"
-                && receipt.scope == options.scope,
-            "installation profile or scope mismatch"
+            options.port_offset == 0 || options.port_offset == offset,
+            "native lifecycle offset differs from the recorded installation"
         );
-        validate(&receipt.catalog)?;
+        options.port_offset = offset;
         receipt.catalog
     };
     match action {

@@ -19,6 +19,19 @@ fn candidate(root: &Path) -> PreparedInstall {
         resources_root: root.join("resources"),
     }
 }
+fn core_environment(root: &Path) {
+    fs::create_dir(root.join("config")).unwrap();
+    fs::write(
+        root.join("config/release.env"),
+        "RELEASES_ADAM_ACCEPTANCE_KEY=legacy-key\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("config/signals.env"),
+        "DATABASE_PATH=/existing/signals.sqlite\n",
+    )
+    .unwrap();
+}
 #[test]
 fn fresh_configuration_has_exact_organization_routes_and_preserves_identity_on_rerun() {
     let temp = tempfile::tempdir().unwrap();
@@ -176,7 +189,7 @@ fn studio_and_native_readiness_use_their_supported_http_paths() {
 fn host_profile_exports_private_child_configuration_without_changing_host_records() {
     let temp = tempfile::tempdir().unwrap();
     let mut p = candidate(temp.path());
-    fs::create_dir(temp.path().join("config")).unwrap();
+    core_environment(temp.path());
     p.manifest["compositionProfile"] = json!("host-docker");
     p.manifest["images"]["local/core/postgres"] =
         p.manifest["images"]["local/workspace/postgres"].clone();
@@ -189,7 +202,7 @@ fn host_profile_exports_private_child_configuration_without_changing_host_record
     assert!(text.contains("http://discover.system.svc.cluster.local:17510/"));
     assert!(recorded.studio_env["DATABASE_URL"].contains("@127.0.0.1:18413/studio"));
     assert_eq!(recorded.native_deployment_id, "build:fixture");
-    for name in ["studio", "native-agent", "postgres"] {
+    for name in ["studio", "native-agent", "postgres", "release", "signals"] {
         assert_eq!(
             fs::metadata(temp.path().join(format!("config/{name}.env")))
                 .unwrap()
@@ -199,11 +212,26 @@ fn host_profile_exports_private_child_configuration_without_changing_host_record
             0o600
         );
     }
+    let release = fs::read_to_string(temp.path().join("config/release.env")).unwrap();
+    assert!(release.contains("RELEASES_ADAM_ACCEPTANCE_KEY=legacy-key\n"));
+    assert!(release.contains("RELEASES_FOUNDRY_ACCEPTANCE_KEY=key\n"));
+    assert!(release.contains("RELEASES_FOUNDRY_PROJECTS_JSON="));
+    let signals = fs::read_to_string(temp.path().join("config/signals.env")).unwrap();
+    assert!(signals.contains("DATABASE_PATH=/existing/signals.sqlite\n"));
+    assert!(signals.contains("RELEASES_RESOLUTION_PROJECTS_JSON="));
     let before = fs::read(temp.path().join("config/native-agent.env")).unwrap();
     configure(&p).unwrap();
     assert_eq!(
         before,
         fs::read(temp.path().join("config/native-agent.env")).unwrap()
+    );
+    assert_eq!(
+        release,
+        fs::read_to_string(temp.path().join("config/release.env")).unwrap()
+    );
+    assert_eq!(
+        signals,
+        fs::read_to_string(temp.path().join("config/signals.env")).unwrap()
     );
 }
 
@@ -214,7 +242,7 @@ fn host_profile_maps_only_explicit_owner_credential_and_preserves_its_bytes() {
     let credential = owner.path().join("access.json");
     private_json(&credential, &json!({"access_token":"fixture-access"})).unwrap();
     let mut p = candidate(temp.path());
-    fs::create_dir(temp.path().join("config")).unwrap();
+    core_environment(temp.path());
     p.manifest["compositionProfile"] = json!("host-docker");
     p.manifest["images"]["local/core/postgres"] =
         p.manifest["images"]["local/workspace/postgres"].clone();
@@ -317,7 +345,7 @@ fn changed_authored_owner_retains_original_listener_state_and_selects_new_defaul
     old.native_package_root = p.agent_root.clone();
     write(&p, &old).unwrap();
     let old_env = old.native_env.clone();
-    fs::create_dir(temp.path().join("config")).unwrap();
+    core_environment(temp.path());
     p.manifest["compositionProfile"] = json!("host-docker");
     p.manifest["images"]["local/core/postgres"] =
         p.manifest["images"]["local/workspace/postgres"].clone();

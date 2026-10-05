@@ -6,6 +6,27 @@ use std::process::Command;
 #[test]
 fn preview_setup_reconciles_changed_delivery_without_replaying_old_receipts() -> Result<()> {
     let policy = json!({"scope":"local","projects":[]});
+    let artifact = json!({"archive":"service.tar.gz","sha256":"1".repeat(64),"bytes":1,"platform":{"os":"darwin","architecture":"arm64"},"sourceCommit":"1".repeat(40)});
+    let service = json!({"artifact":"horde","role":"service","executable":"service","arguments":[],"ports":{},"stateDirectories":[],"environment":{},"inheritEnvironment":[]});
+    let mut catalog: Catalog = serde_json::from_value(
+        json!({"schemaVersion":1,"profile":{"schemaVersion":1,"name":"setup-test","artifacts":{"horde":artifact,"system-helper":artifact},"services":{"horde":service}},"order":["horde"]}),
+    )?;
+    let original_context = provision::setup_context(&catalog, "horde")?;
+    assert_eq!(
+        original_context,
+        provision::setup_context(&catalog, "horde")?
+    );
+    catalog
+        .profile
+        .artifacts
+        .get_mut("system-helper")
+        .unwrap()
+        .sha256 = "2".repeat(64);
+    assert_ne!(
+        original_context,
+        provision::setup_context(&catalog, "horde")?
+    );
+
     let before = provision::preview_operation("previous-artifact", &policy);
     let after = provision::preview_operation("current-artifact", &policy);
     let repeated = provision::preview_operation("current-artifact", &policy);
@@ -72,12 +93,56 @@ fn installs_reconciles_and_stops_verified_native_services() -> Result<()> {
         scope: "local".into(),
         state: state.path().canonicalize()?.join("install"),
         source: ReleaseSource::Directory(source.path().into()),
-        port_offset: 0,
+        port_offset: 1000,
         config: None,
     };
     let installed = run("install", &options)?;
     assert_eq!(installed["ready"], true);
     assert_eq!(run("status", &options)?["ready"], true);
+    let receipt_path = options.state.join("installation.json");
+    let receipt: Receipt = serde_json::from_slice(&fs::read(&receipt_path)?)?;
+    assert_eq!(receipt.port_offset, Some(1000));
+    let lifecycle = InstallOptions {
+        port_offset: 0,
+        ..options.clone()
+    };
+    assert_eq!(run("start", &lifecycle)?["ready"], true);
+    assert_eq!(recorded_offset(&receipt)?, 1000);
+    let conflict = InstallOptions {
+        port_offset: 1001,
+        ..options.clone()
+    };
+    assert!(run("start", &conflict).is_err());
+    let mut out_of_range: Receipt = serde_json::from_slice(&fs::read(&receipt_path)?)?;
+    out_of_range.port_offset = Some(u16::MAX);
+    assert!(recorded_offset(&out_of_range).is_err());
+
+    let before_receipt = fs::read(&receipt_path)?;
+    assert!(run("install", &lifecycle).is_err());
+    assert_eq!(fs::read(&receipt_path)?, before_receipt);
+    // Old receipts derive offset only from the owning setup service's scope port.
+    let mut legacy: Value = serde_json::from_slice(&before_receipt)?;
+    legacy.as_object_mut().unwrap().remove("portOffset");
+    let mut setup = legacy["catalog"]["profile"]["services"]["service"].clone();
+    setup["ports"] = json!({"http":18407});
+    legacy["catalog"]["profile"]["services"]["horde-setup"] = setup;
+    legacy["catalog"]["readiness"]["horde-setup"] = json!({"tcpPort":"http"});
+    let old: Receipt = serde_json::from_value(legacy.clone())?;
+    assert_eq!(recorded_offset(&old)?, 1000);
+    let operation = provision::preview_operation("same-delivery", &json!({"scope":"local"}));
+    assert_eq!(
+        crate::operation_id(
+            &format!("hamster-local-native-{}", recorded_offset(&old)?),
+            &operation
+        )?,
+        crate::operation_id("hamster-local-native-1000", &operation)?
+    );
+    legacy["catalog"]["readiness"]["horde-setup"]["tcpPort"] = json!("missing");
+    assert!(recorded_offset(&serde_json::from_value::<Receipt>(legacy.clone())?).is_err());
+    legacy["catalog"]["readiness"]["horde-setup"]["tcpPort"] = json!("http");
+    legacy["catalog"]["profile"]["services"]["horde-setup"]["ports"]["http"] = json!(7);
+    assert!(recorded_offset(&serde_json::from_value::<Receipt>(legacy)?).is_err());
+
     let generated = fs::read(options.state.join("native-generated.json"))?;
     fs::write(options.state.join("config/test"), "retained")?;
     assert_eq!(run("install", &options)?["ready"], true);
