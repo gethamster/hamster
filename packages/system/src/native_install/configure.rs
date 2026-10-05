@@ -1,5 +1,22 @@
 use super::*;
 use std::os::unix::fs::OpenOptionsExt;
+pub(super) fn private_admission_token(state: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = paths::under(state, "config/registry-admission-token")?;
+    if !path.exists() {
+        return Ok(());
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    ensure!(
+        file.metadata()?.is_file(),
+        "native admission token must be a regular file"
+    );
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
 fn substitute(input: &str, catalog: &Catalog, state: &Path, config: &Value) -> Result<String> {
     let mut output = String::new();
     let mut rest = input;
@@ -254,6 +271,7 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
         crate::bootstrap::init::initialize(&options.scope, state)?;
         config["credentials"] = serde_json::from_slice(&fs::read(state.join("credentials.json"))?)?;
     }
+    private_admission_token(state)?;
     values(&mut value, catalog, state, &config)?;
     *catalog = serde_json::from_value(value)?;
     Ok(())

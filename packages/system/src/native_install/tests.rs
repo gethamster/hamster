@@ -116,6 +116,17 @@ fn native_git_proxy_uses_owning_credentials_and_declared_walgit_port() -> Result
     let temporary = tempfile::tempdir()?;
     let state = paths::state(&temporary.path().canonicalize()?, true)?;
     crate::bootstrap::init::initialize("local", &state)?;
+    let admission = state.join("config/registry-admission-token");
+    let admission_bytes = fs::read(&admission)?;
+    configure::private_admission_token(&state)?;
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        fs::metadata(&admission)?.permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(fs::read(&admission)?, admission_bytes);
+    configure::private_admission_token(&state)?;
+    assert_eq!(fs::read(&admission)?, admission_bytes);
     let original: Value = serde_json::from_slice(&fs::read(state.join("config/git-proxy.json"))?)?;
     let service = json!({"artifact":"service","role":"service","executable":"service","arguments":[],"ports":{"http":19405},"stateDirectories":[],"environment":{},"inheritEnvironment":[]});
     let mut catalog: Catalog = serde_json::from_value(
