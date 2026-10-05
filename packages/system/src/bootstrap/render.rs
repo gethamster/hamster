@@ -295,7 +295,15 @@ fn select_services(
                 }) || !["clickstack", "mongo"].contains(&name.as_str())
             }
         })
-        .map(|(name, service)| (name.clone(), service.clone()))
+        .map(|(name, service)| {
+            let mut service = service.clone();
+            if host && name == "mongo" && lock["features"]["clickstack"] == true {
+                // Selection already opted this installation into ClickStack.
+                // Compose must start Mongo with an ordinary `up` invocation.
+                service.as_object_mut().unwrap().remove("profiles");
+            }
+            (name.clone(), service)
+        })
         .collect();
     let volumes = if foundations_only {
         let used: BTreeSet<&str> = selected
@@ -556,6 +564,7 @@ mod host_tests {
         enabled["images"]["mongo"] = json!(format!("mongo@sha256:{}", "b".repeat(64)));
         let optional = render("local", state.path(), &enabled, false).unwrap();
         assert!(optional["services"].get("mongo").is_some());
+        assert!(optional["services"]["mongo"].get("profiles").is_none());
         assert_eq!(
             optional["services"]["signals"]["environment"]["SYSTEM_CLICKSTACK_ENABLED"],
             "1"

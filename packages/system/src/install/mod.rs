@@ -13,7 +13,7 @@ mod container;
 mod container_tests;
 mod core;
 mod preview;
-pub(crate) mod provision;
+pub mod provision;
 mod release;
 #[cfg(test)]
 mod tests;
