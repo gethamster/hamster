@@ -27,8 +27,24 @@ func TestGitConfigurationKeepsCredentialAndUpstreamScope(t *testing.T) {
 	if projects, err := loadGitConfig(path); err != nil || len(projects) != 1 || projects[0] != valid {
 		t.Fatalf("valid private scoped upstream rejected: %v", err)
 	}
+	for _, address := range []string{"127.0.0.1:17409", "127.0.0.2:80", "[::1]:17409"} {
+		candidate := valid
+		candidate.UpstreamURL = "http://" + address + "/tenant/team-a.git"
+		write([]gitProject{candidate}, "")
+		if projects, err := loadGitConfig(path); err != nil || len(projects) != 1 || projects[0] != candidate {
+			t.Fatalf("native loopback upstream rejected: %s: %v", address, err)
+		}
+	}
 	for _, url := range []string{
 		"http://foreign:8080/tenant/team-a.git",
+		"http://localhost:17409/tenant/team-a.git",
+		"http://127.0.0.1/tenant/team-a.git",
+		"http://127.0.0.1:0/tenant/team-a.git",
+		"http://127.0.0.1:65536/tenant/team-a.git",
+		"http://127.0.0.1:/tenant/team-a.git",
+		"http://192.168.1.2:17409/tenant/team-a.git",
+		"http://[::ffff:192.168.1.2]:17409/tenant/team-a.git",
+		"http://[::1%25en0]:17409/tenant/team-a.git",
 		"http://walgit:8080/tenant/team-b.git",
 		"https://secret@source.example/tenant/team-a.git",
 		"https://source.example/tenant/team-a.git?token=secret",
