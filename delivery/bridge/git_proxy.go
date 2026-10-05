@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -44,7 +46,7 @@ func loadGitConfig(path string) ([]gitProject, error) {
 		if err != nil || !projectName.MatchString(project.ProjectID) || seen[project.ProjectID] ||
 			len(project.UpstreamToken) < 32 || len(project.TokenSHA256) != 64 || upstream.User != nil ||
 			upstream.RawQuery != "" || upstream.Fragment != "" ||
-			(upstream.Scheme != "https" && !(upstream.Scheme == "http" && upstream.Host == "walgit:8080")) ||
+			!gitUpstreamTransport(upstream) ||
 			upstream.Host == "" || !strings.HasSuffix(upstream.Path, "/"+project.ProjectID+".git") {
 			return nil, errors.New("invalid scoped Git proxy configuration")
 		}
@@ -54,6 +56,21 @@ func loadGitConfig(path string) ([]gitProject, error) {
 		seen[project.ProjectID] = true
 	}
 	return config.Projects, nil
+}
+
+func gitUpstreamTransport(upstream *url.URL) bool {
+	if upstream.Scheme == "https" {
+		return true
+	}
+	if upstream.Scheme != "http" {
+		return false
+	}
+	if upstream.Host == "walgit:8080" {
+		return true
+	}
+	address := net.ParseIP(upstream.Hostname())
+	port, err := strconv.ParseUint(upstream.Port(), 10, 16)
+	return address != nil && address.IsLoopback() && err == nil && port != 0
 }
 
 func (b *bridge) serveGit(w http.ResponseWriter, r *http.Request) {
