@@ -88,7 +88,13 @@ impl ExecutionConfig {
             default_tools: Some(false),
             tool: Some(specialist),
             limits: Some(Limits {
-                session_timeout_ms: Some(Limit::Value(86_400_000)),
+                // Conversations remain available between visits; delegated work
+                // keeps an absolute deadline in addition to its token budget.
+                session_timeout_ms: Some(if specialist {
+                    Limit::Value(86_400_000)
+                } else {
+                    Limit::Off(adam_protocol::False)
+                }),
                 max_input_tokens_per_session: Some(Limit::Value(1_000_000)),
                 max_output_tokens_per_session: Some(Limit::Value(100_000)),
                 ..Default::default()
@@ -158,6 +164,33 @@ pub fn sandbox() -> Export {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conversations_have_no_expiry_and_specialists_keep_bounded_lifetimes() {
+        for profile in ["foundry", "local"] {
+            let config = ExecutionConfig::parse(profile, "chatgpt", None).unwrap();
+            for (specialist, timeout) in [
+                (false, serde_json::json!(false)),
+                (true, serde_json::json!(86_400_000)),
+            ] {
+                let definition = config.definition("agent", specialist);
+                assert!(definition.validate().is_ok());
+                let limits = definition.limits.unwrap();
+                assert_eq!(
+                    serde_json::to_value(limits.session_timeout_ms).unwrap(),
+                    timeout
+                );
+                assert_eq!(
+                    limits.max_input_tokens_per_session,
+                    Some(Limit::Value(1_000_000))
+                );
+                assert_eq!(
+                    limits.max_output_tokens_per_session,
+                    Some(Limit::Value(100_000))
+                );
+            }
+        }
+    }
 
     #[test]
     fn context_budget_is_explicit_and_bounded() {

@@ -31,6 +31,7 @@ type ChatComposerProps = {
   hint?: ReactNode;
   suggestions?: ReactNode;
   error?: string;
+  recoveryAction?: { label: string; onSelect: () => void };
   sticky?: boolean;
 };
 
@@ -46,6 +47,7 @@ export function ChatComposer({
   hint,
   suggestions,
   error,
+  recoveryAction,
   sticky = false,
 }: ChatComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null);
@@ -78,7 +80,7 @@ export function ChatComposer({
       className={`chat-composer${sticky ? " chat-composer-sticky" : ""}`}
       onSubmit={(event) => {
         event.preventDefault();
-        if (!disabled && value.trim()) onSubmit();
+        if (!disabled && !recoveryAction && value.trim()) onSubmit();
       }}
     >
       {suggestions && (
@@ -151,7 +153,7 @@ export function ChatComposer({
             }
           }}
         />
-        <FieldSubmit label={submitLabel} disabled={disabled || !value.trim()} />
+        <FieldSubmit label={submitLabel} disabled={disabled || !!recoveryAction || !value.trim()} />
       </FieldShell>
       {hint && (
         <span id={hintId} className="sr-only">
@@ -162,6 +164,11 @@ export function ChatComposer({
         <p id={errorId} className="chat-composer-error" role="alert">
           {error}
         </p>
+      )}
+      {recoveryAction && (
+        <Button type="button" variant="secondary" size="sm" className="mt-3" disabled={disabled} onClick={recoveryAction.onSelect}>
+          {recoveryAction.label}
+        </Button>
       )}
     </form>
   );

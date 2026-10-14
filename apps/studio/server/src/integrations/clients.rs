@@ -4,6 +4,8 @@ use serde_json::Value;
 use std::{collections::HashMap, env, time::Duration};
 use uuid::Uuid;
 mod retained_transport;
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -358,15 +360,21 @@ pub async fn json_response(
         bytes.extend_from_slice(&chunk);
     }
     if !status.is_success() {
-        // Eve explicitly guarantees this conflict has not delivered the message.
-        // Preserve the operation as retryable; never mint a new delivery ID.
-        if status.as_u16() == 409
-            && serde_json::from_slice::<Value>(&bytes)
-                .is_ok_and(|body| body["code"] == "session_not_ready")
-        {
-            return Err(AppError::Unavailable(
-                "The agent session is starting. Retry with the same operation ID.".into(),
-            ));
+        if status.as_u16() == 409 {
+            let body = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
+            match body["code"].as_str() {
+                // Eve guarantees these rejections have not delivered this message.
+                // A starting session must retain its original delivery identity.
+                Some("session_not_ready") => {
+                    return Err(AppError::Unavailable(
+                        "The agent session is starting. Retry with the same operation ID.".into(),
+                    ));
+                }
+                // A terminal session cannot accept a retry. Keep its history and
+                // let the caller explicitly choose a new conversation.
+                Some("session_not_active") => return Err(AppError::AgentSessionEnded),
+                _ => {}
+            }
         }
         return Err(match status.as_u16() {
             401 | 403 => AppError::Forbidden,

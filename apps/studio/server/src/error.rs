@@ -19,6 +19,8 @@ pub enum AppError {
     Invalid(String),
     #[error("{0}")]
     Conflict(String),
+    #[error("This conversation has ended. Start a new conversation to continue.")]
+    AgentSessionEnded,
     #[error("{0}")]
     Unavailable(String),
     #[error(transparent)]
@@ -35,6 +37,7 @@ impl IntoResponse for AppError {
             Self::NotFound => (StatusCode::NOT_FOUND, self.to_string()),
             Self::Invalid(message) => (StatusCode::BAD_REQUEST, message.clone()),
             Self::Conflict(message) => (StatusCode::CONFLICT, message.clone()),
+            Self::AgentSessionEnded => (StatusCode::GONE, self.to_string()),
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message.clone()),
             Self::Database(_) | Self::Internal(_) => {
                 tracing::error!(error = %self, "request failed");
@@ -44,6 +47,10 @@ impl IntoResponse for AppError {
                 )
             }
         };
-        (status, Json(json!({"error":message}))).into_response()
+        let mut body = json!({"error":message});
+        if matches!(self, Self::AgentSessionEnded) {
+            body["code"] = json!("agent_session_ended");
+        }
+        (status, Json(body)).into_response()
     }
 }

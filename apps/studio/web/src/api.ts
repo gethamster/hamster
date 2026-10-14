@@ -10,7 +10,7 @@ let session: Session | null = null;
 export function setApiSession(value: Session | null) { session = value; setCurrentUserId(value?.user.id); }
 export function apiSession() { return session; }
 export class ApiError extends Error {
-  constructor(message: string, public status: number) { super(message); }
+  constructor(message: string, public status: number, public code?: string) { super(message); }
 }
 export async function request<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
@@ -20,7 +20,7 @@ export async function request<T = any>(path: string, options: RequestInit = {}):
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
     if (response.status === 401) window.dispatchEvent(new Event('foundry-session-expired'));
-    throw new ApiError(error.error || `Request failed (${response.status})`, response.status);
+    throw new ApiError(error.error || `Request failed (${response.status})`, response.status, typeof error.code === "string" ? error.code : undefined);
   }
   if (response.status === 204) return undefined as T;
   return response.json();
