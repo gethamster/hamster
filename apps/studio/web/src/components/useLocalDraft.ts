@@ -6,7 +6,7 @@ import { useActionFeedback } from "./ActionFeedback";
 const drafts = createDraftStore(() => window.localStorage);
 
 /** Action-specific drafts survive navigation and stay shared between panels. */
-export function useLocalDraft(identity: string[], fallback = ""): [string, (value: string) => void, () => void] {
+export function useLocalDraft(identity: string[], fallback = ""): [string, (value: string) => void, () => void, (identity: string[]) => void] {
   const key = draftKey([apiSession()?.user.id || "anonymous", ...identity]);
   const feedback = useActionFeedback();
   const subscribe = useCallback((listener: () => void) => drafts.subscribe(key,listener),[key]);
@@ -19,13 +19,17 @@ export function useLocalDraft(identity: string[], fallback = ""): [string, (valu
     window.addEventListener("storage",refresh);
     return () => window.removeEventListener("storage",refresh);
   },[key]);
-  const save = (value: string) => {
-    try { drafts.set(key,value); }
+  const saveAt = (destination: string, value: string) => {
+    try { drafts.set(destination,value); }
     catch { feedback("Your draft could not be saved on this device."); }
   };
   const clear = () => {
     try { drafts.clear(key); }
     catch { feedback("The saved draft could not be cleared on this device."); }
   };
-  return [draftValue(draft,fallback),save,clear];
+  const save = (value: string) => saveAt(key,value);
+  const copyTo = (identity: string[]) => saveAt(
+    draftKey([apiSession()?.user.id || "anonymous", ...identity]),draftValue(draft,fallback),
+  );
+  return [draftValue(draft,fallback),save,clear,copyTo];
 }
