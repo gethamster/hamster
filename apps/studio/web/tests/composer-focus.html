@@ -1,0 +1,31 @@
+<!doctype html><html><body><div id="root"></div><script type="module">
+  import React, { useState } from 'react';
+  import { createRoot } from 'react-dom/client';
+  import { ChatComposer } from '/src/components/ChatComposer.tsx';
+  function Fixture() {
+    const [value, setValue] = useState('First message');
+    const [disabled, setDisabled] = useState(false);
+    const [hidden, setHidden] = useState(false);
+    const [mounted, setMounted] = useState(true);
+    const [readOnly, setReadOnly] = useState(false);
+    window.fixture = {
+      finish: () => { setValue(''); setDisabled(false); },
+      disable: () => setDisabled(true),
+      hide: () => setHidden(true),
+      unmount: () => setMounted(false),
+      fail: () => { setReadOnly(true); setDisabled(false); },
+    };
+    return React.createElement(React.Fragment, null,
+      React.createElement('input', { 'aria-label': 'Other field' }),
+      React.createElement('div', { hidden }, mounted && React.createElement(ChatComposer, {
+        label: 'Message', value, disabled,
+        textareaProps: { readOnly, onChange: event => setValue(event.target.value) },
+        onSubmit: () => {
+          if (location.search.includes('sync')) setValue('');
+          else setDisabled(true);
+        },
+      })),
+    );
+  }
+  createRoot(document.getElementById('root')).render(React.createElement(Fixture));
+</script></body></html>
