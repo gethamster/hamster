@@ -51,9 +51,48 @@ export function ChatComposer({
   sticky = false,
 }: ChatComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null);
+  const focusAfterSubmit = useRef(false);
+  const focusFrame = useRef<number | undefined>(undefined);
   const hintId = useId();
   const errorId = useId();
   useImperativeHandle(textareaRef, () => input.current!, []);
+  const restoreInputFocus = () => {
+    const textarea = input.current;
+    if (!focusAfterSubmit.current || !textarea || textarea.disabled) return;
+    focusAfterSubmit.current = false;
+    if (
+      textarea.readOnly ||
+      !textarea.isConnected ||
+      !textarea.getClientRects().length ||
+      getComputedStyle(textarea).visibility !== "visible" ||
+      textarea.closest('[inert], [aria-hidden="true"]')
+    ) return;
+    textarea.focus({ preventScroll: true });
+  };
+  useLayoutEffect(restoreInputFocus);
+  useLayoutEffect(() => {
+    // A pending send may disable the input. Restore focus only if the user
+    // has not chosen another control while waiting for it to become editable.
+    const cancel = () => { focusAfterSubmit.current = false; };
+    const onFocusOrPointer = (event: Event) => {
+      if (event.target !== input.current) cancel();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Tab") cancel();
+    };
+    document.addEventListener("focusin", onFocusOrPointer);
+    document.addEventListener("pointerdown", onFocusOrPointer);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", cancel);
+    return () => {
+      cancel();
+      if (focusFrame.current !== undefined) cancelAnimationFrame(focusFrame.current);
+      document.removeEventListener("focusin", onFocusOrPointer);
+      document.removeEventListener("pointerdown", onFocusOrPointer);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", cancel);
+    };
+  }, []);
   useLayoutEffect(() => {
     const textarea = input.current;
     if (!textarea) return;
@@ -80,7 +119,12 @@ export function ChatComposer({
       className={`chat-composer${sticky ? " chat-composer-sticky" : ""}`}
       onSubmit={(event) => {
         event.preventDefault();
-        if (!disabled && !recoveryAction && value.trim()) onSubmit();
+        if (!disabled && !recoveryAction && value.trim()) {
+          focusAfterSubmit.current = true;
+          if (focusFrame.current !== undefined) cancelAnimationFrame(focusFrame.current);
+          focusFrame.current = requestAnimationFrame(restoreInputFocus);
+          onSubmit();
+        }
       }}
     >
       {suggestions && (

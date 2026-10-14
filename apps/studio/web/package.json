@@ -9,7 +9,8 @@
     "test": "node --test src/*.test.mjs",
     "preview": "vite preview --host 127.0.0.1 --port 8765 --strictPort",
     "test:browser": "node tests/browser-smoke.mjs",
-    "test:conversation-recovery": "node tests/conversation-recovery.browser.mjs"
+    "test:conversation-recovery": "node tests/conversation-recovery.browser.mjs",
+    "test:composer-focus": "node tests/composer-focus.browser.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",
