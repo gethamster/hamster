@@ -78,20 +78,28 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
   async function send(){
     if(!conversationId||pending||sessionEnded||!draft.trim())return;setPending(true);setError("");setDeliveryError("");
     const current=generation.current;stream.current?.abort();const controller=new AbortController();stream.current=controller;
+    const ownsDelivery=()=>generation.current===current&&stream.current===controller;
+    const isCurrent=()=>!controller.signal.aborted&&ownsDelivery();
+    async function observe(){
+      try{
+        await consumeNdjson(`/api/v1/conversations/${conversationId}/stream?startIndex=${cursor.current}`,event=>{
+          if(!isCurrent()||event.$eve)return;
+          if(!event.meta?.id||!events.current.some(value=>value.meta?.id===event.meta.id)){events.current=[...events.current,event];cursor.current=events.current.length;setMessages(agentMessages(events.current));setDeliveryError(agentDeliveryError(events.current,apiSession()?.user.id));}
+          if(event.error)setError(typeof event.error==="string"?event.error:"Agent execution failed.");
+        },controller.signal);
+        if(isCurrent()){intelligence.refresh();const latest=await request(`/api/v1/conversations/${conversationId}`,{signal:controller.signal});if(isCurrent())setMessages(transcript(latest));}
+      }catch(cause){if(isCurrent()&&(cause as Error).name!=="AbortError")setError((cause as Error).message);}
+    }
     try{
       await durableAction(`chief-message:${conversationId}`,{text:draft},operation=>post(`/api/v1/conversations/${conversationId}/messages`,{...operation.value,operationId:operation.operationId}));
-      if(controller.signal.aborted||generation.current!==current)return;clearDraft();
-      await consumeNdjson(`/api/v1/conversations/${conversationId}/stream?startIndex=${cursor.current}`,event=>{
-        if(event.$eve)return;
-        if(!event.meta?.id||!events.current.some(value=>value.meta?.id===event.meta.id)){events.current=[...events.current,event];cursor.current=events.current.length;setMessages(agentMessages(events.current));setDeliveryError(agentDeliveryError(events.current,apiSession()?.user.id));}
-        if(event.error)setError(typeof event.error==="string"?event.error:"Agent execution failed.");
-      },controller.signal);
-      if(!controller.signal.aborted){intelligence.refresh();const latest=await request(`/api/v1/conversations/${conversationId}`);if(!controller.signal.aborted)setMessages(transcript(latest));}
-    }catch(cause){if(!controller.signal.aborted&&generation.current===current&&(cause as Error).name!=="AbortError"){
+      if(!ownsDelivery())return;clearDraft();
+      // Delivery is complete; observing future events may never reach EOF.
+      if(isCurrent())void observe();
+    }catch(cause){if(isCurrent()&&(cause as Error).name!=="AbortError"){
       setError((cause as Error).message);
       setSessionEnded(cause instanceof ApiError&&cause.status===410&&cause.code==="agent_session_ended");
     }}
-    finally{if(generation.current===current)setPending(false);}
+    finally{if(ownsDelivery())setPending(false);}
   }
   const selected=catalog.find(item=>item.id===conversationId);
   const recoveryScope=selected?.scope==="personal"||selected?.scope==="organization"?selected.scope:undefined;
