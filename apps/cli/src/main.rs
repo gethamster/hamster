@@ -21,6 +21,13 @@ fn require_admission(report: &serde_json::Value) -> Result<()> {
 
 fn run() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
+    // vifs executes EDITOR as one executable path and passes only /etc/fstab.
+    if env::var_os("SYSTEM_DEV_VOLUME_EDITOR").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        if args.len() != 1 {
+            bail!("volume fstab editor requires exactly one file");
+        }
+        return system_setup::dev::volume::edit_fstab(Path::new(&args[0]));
+    }
     if args == ["--version"] {
         println!("system {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
@@ -37,6 +44,9 @@ fn run() -> Result<()> {
     }
     if args.first().map(String::as_str) == Some("runtime") {
         return system_setup::runtime::run(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("dev") {
+        return system_setup::dev::run(&args[1..]);
     }
     if args.first().map(String::as_str) == Some("native") {
         let report = system_setup::native_profile::run(&args[1..])?;

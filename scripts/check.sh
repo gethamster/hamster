@@ -2,7 +2,7 @@
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
-# Invalidate embedded resources when independent worktrees reuse one Cargo cache.
+# Invalidate embedded resources when independent checkouts reuse one Cargo cache.
 export SYSTEM_BUILD_REPOSITORY_ROOT="$repo_root"
 if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --qualify ) ]]; then
   echo 'Usage: scripts/check.sh [--qualify]' >&2; exit 2

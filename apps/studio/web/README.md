@@ -7,8 +7,8 @@ A monochrome, interactive thread workspace for shaping an idea, reviewing a prot
 Requires Node.js 22.12+ and npm. From the repository root:
 
 ```sh
-npm --prefix dashboard ci
-npm --prefix dashboard run dev
+npm --prefix apps/studio/web ci
+npm --prefix apps/studio/web run dev
 ```
 
 Open http://127.0.0.1:8765. Choose **New thread** and describe the work. Each thread has Discussion, Artifacts, Prototype, and Release views. Add people at any point and use **@** in discussion to mention them. **Links** stores references to designs, branches, prototypes, and documents; these are context links, not authenticated integrations.
@@ -18,12 +18,14 @@ Create an artifact with a title, content, and named approver. It appears in the 
 The **Copy prompt** icon provides a manual context handoff, including that conversation’s messages. There is no synchronized assistant connector or private chat import. Participants and platform actions are local simulations.
 
 ```sh
-npm --prefix dashboard test
-npm --prefix dashboard run build
-npm --prefix dashboard run preview
+npm --prefix apps/studio/web test
+npm --prefix apps/studio/web run build
+npm --prefix apps/studio/web run preview
 ```
 
-The preview command serves the production build at the same address; stop the development server first. `scripts/check.sh` includes the dashboard tests and build. Tests cover search, immutable lifecycle transitions, exact-revision review, role restrictions, and malformed persistence.
+The build runs the pinned [Oxc `tsrs` compiler](https://github.com/oxc-project/tsrs) with `--noEmit` before Vite bundles the app. Install optional dependencies with `npm ci`; they supply the native compiler. This release supports macOS ARM64 and Linux ARM64/x64 (glibc or musl). Intel macOS and Windows need a supported Linux environment for the build.
+
+The preview command serves the production build at the same address; stop the development server first. `apps/studio/scripts/check.sh` includes the web tests and build. Tests cover search, immutable lifecycle transitions, exact-revision review, role restrictions, and malformed persistence.
 
 ## Scope and storage
 

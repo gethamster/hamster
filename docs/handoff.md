@@ -240,7 +240,8 @@ and response bounds, and Horde executor compatibility remain unverified.
 
 1. Read this file, [readiness](readiness.md), the five repository instructions,
    and the current PRs. Fetch `origin/main` in every checkout. Preserve other
-   agents' work and use separate branches or worktrees for edits.
+   agents' work. For new local macOS tasks, use independent sandbox checkouts on
+   the development volume as described in [AGENTS.md](../AGENTS.md).
 2. Recheck the live cluster with the exact context and project above. Confirm
    ClickHouse 1/1, the private Horde canary 4/4, and fresh `ax-5` readiness.
    Adam and Runs are deployed as described below; Releases, Signals, and WALGIT
