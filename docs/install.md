@@ -58,6 +58,22 @@ Delivery uses `gpt-5.6-sol` for coding by default. Set
 configuration to select another model offered by your Codex account. Studio's
 conversation model remains the one declared by its agent package.
 
+A qualified Tuara agent package uses provider `tuara`, default model
+`google/gemini-4-argon`, and an explicit private `FOUNDRY_TUARA_API_KEY`.
+The installer supplies that key only to the native agent and its matching
+managed Tuara Delivery account at `https://tuara.com/router/v1`; it does not
+replace a Codex account's credentials. Fresh projects route their coding roles
+through that account. Its provider recipe declares `FOUNDRY_TUARA_API_KEY` and
+`stream = false`, while
+credential bytes are transferred privately to Horde's managed credential store.
+`SYSTEM_DELIVERY_MODEL` selects an exact coding model independently of the
+packaged conversation model; the legacy
+`SYSTEM_DELIVERY_CODEX_MODEL` setting applies only to Codex. Operator-owned
+Delivery profiles require explicit adoption before switching to Tuara.
+Preserve the existing native authored-owner upgrade gate: changing the agent
+source revision requires a separate state directory or an explicitly supported
+ownership migration. A package rebuild alone does not migrate retained sessions.
+
 Google sign-in needs a client ID, client secret, and the bootstrap owner's Google
 subject. Register Studio's `/auth/callback` URL with that client. The current
 native packages use their declared ChatGPT execution profile and an explicitly

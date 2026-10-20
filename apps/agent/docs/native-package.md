@@ -18,6 +18,23 @@ The default package uses the release profile, Foundry execution profile, ChatGPT
 provider, exact `gpt-6.1-sol` model and 32,768-token context window. Select the
 reviewed `--execution-profile`, `--model-provider`, `--model-id` and `--context-window` when
 producing a different installation profile. The model identifier has no fallback.
+`--model-provider tuara` selects the native Chat Completions client at
+`https://tuara.com/router/v1`, using the exact default `google/gemini-4-argon`.
+Tuara also accepts an explicit model ticker or `provider/model` identifier via
+`--model-id`. Supply only `FOUNDRY_TUARA_API_KEY` through private runtime
+configuration; an OpenAI key or ChatGPT login cannot substitute for it. The key
+is excluded from the authored and compiled package. Tuara's configured Google
+Cloud connection owns upstream token exchange and renewal, as documented by
+[Tuara](https://tuara.com/docs/buy/chat-completions/).
+The existing native call-budget wrapper still governs these requests. Strict
+token accounting is unsupported by this gateway adapter and fails closed.
+A supervisory invocation granted `strict_tokens` cannot run on Tuara: the
+wrapper refuses it before reserving or sending a model call. Installation never
+downgrades that authority to `bounded_calls`; those separately approved byte/call
+budgets retain their existing durable reservation, deadline and revocation checks.
+Package startup with synthetic credentials does not establish Argon capacity,
+real model execution, or tool-signature replay; qualify those against the exact
+published Adam dependency and assembled application before activation.
 `--profile dev --allow-dirty` is available for local package qualification; these
 flags do not make a development package release evidence. Sources changing during
 the build cause packaging to fail. `--target-dir` selects a build cache; no

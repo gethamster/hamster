@@ -1,4 +1,4 @@
-//! Read-only subscription access supplied by the Horde credential owner.
+//! Explicit model access supplied by the installation's credential owner.
 //! This process never refreshes, stores, or replaces provider credentials.
 use adam::BoxFuture;
 use adam::model::model_auth::chatgpt::app_server::CodexAppServer;
@@ -16,14 +16,32 @@ use serde::Deserialize;
 use std::{fs::File, io::Read, path::PathBuf, sync::Arc};
 const MAX_AUTH_BYTES: u64 = 64 * 1024;
 
+fn validate_tuara_key(key: Option<&str>) -> ModelAuthResult<()> {
+    if key.is_some_and(|key| {
+        !key.is_empty() && key.len() <= 48 * 1024 && key.bytes().all(|byte| byte.is_ascii_graphic())
+    }) {
+        return Ok(());
+    }
+    Err(ModelAuthError::message(
+        "Set FOUNDRY_TUARA_API_KEY to the explicitly supplied private Tuara key.",
+    ))
+}
+
 /// Install before Adam's normal entry point. The deployment retains an installed broker.
 #[allow(clippy::disallowed_methods)] // Process bootstrap, before the runtime starts.
 pub fn install_from_env() -> ModelAuthResult<()> {
-    if crate::execution::ExecutionConfig::from_env()
+    let provider = crate::execution::ExecutionConfig::from_env()
         .map_err(|_| ModelAuthError::message("Invalid System model configuration."))?
-        .provider
-        != crate::execution::ModelProvider::ChatGpt
-    {
+        .provider;
+    if provider == crate::execution::ModelProvider::Tuara {
+        // The explicit ModelInstance names only this key; no OpenAI/dev-login fallback.
+        return validate_tuara_key(
+            std::env::var(crate::execution::TUARA_KEY_ENV)
+                .ok()
+                .as_deref(),
+        );
+    }
+    if provider != crate::execution::ModelProvider::ChatGpt {
         return Ok(());
     }
     // A development broker precedes the installed source; do not accidentally change owners.
@@ -171,6 +189,24 @@ mod tests {
     use super::*;
     use adam::model::model_auth::chatgpt::auth::create_unsigned_jwt;
     use serde_json::json;
+
+    #[test]
+    fn tuara_access_is_explicit_and_never_echoes_invalid_secrets() {
+        validate_tuara_key(Some("synthetic-owner-tuara-key")).unwrap();
+        for key in [
+            None,
+            Some(""),
+            Some(" "),
+            Some("leading key"),
+            Some("secret\nvalue"),
+            Some("bad\u{7f}key"),
+        ] {
+            let error = validate_tuara_key(key).unwrap_err().to_string();
+            assert!(error.contains("FOUNDRY_TUARA_API_KEY"));
+            assert!(!error.contains("secret\nvalue"));
+        }
+        assert!(validate_tuara_key(Some(&"x".repeat(MAX_AUTH_BYTES as usize + 1))).is_err());
+    }
 
     fn fixture(exp: u64, account: &str) -> Vec<u8> {
         let token = create_unsigned_jwt(

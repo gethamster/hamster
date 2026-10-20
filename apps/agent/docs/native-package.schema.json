@@ -66,10 +66,15 @@
           "properties": {
             "sandboxBackend": {"enum": ["docker", "process", "ax"]},
             "profile": {"enum": ["foundry", "local"]},
-            "modelProvider": {"enum": ["chatgpt", "openai"]},
-            "modelId": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}$"},
+            "modelProvider": {"enum": ["chatgpt", "openai", "tuara"]},
+            "modelId": {"type": "string", "minLength": 1, "maxLength": 128},
             "contextWindowTokens": {"type": "integer", "minimum": 4096, "maximum": 2000000}
-          }
+          },
+          "allOf": [{
+            "if": {"properties": {"modelProvider": {"const": "tuara"}}},
+            "then": {"properties": {"modelId": {"pattern": "^(?!\\.\\.?(?:/|$))[A-Za-z0-9_.-]+(?:/(?!\\.\\.?$)[A-Za-z0-9_.-]+)?$"}}},
+            "else": {"properties": {"modelId": {"pattern": "^(?!\\.\\.?$)[A-Za-z0-9_.-]+$"}}}
+          }]
         }
       }
     },
