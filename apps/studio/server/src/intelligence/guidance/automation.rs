@@ -38,6 +38,7 @@ fn bounded_calls() -> String {
 }
 fn validate(input: &Proposal) -> AppResult<()> {
     crate::intelligence::read_only::validate(&input.action, &input.arguments)?;
+    crate::intelligence::upstream_maintenance::validate_arguments(&input.action, &input.arguments)?;
     crate::integrations::operations::validate_operation(&input.operation_id)?;
     c::permission(&input.action)?;
     if input.budget_kind != "bounded_calls" {

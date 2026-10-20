@@ -12,6 +12,8 @@ mod native_memory_smoke;
 mod shared_creation_smoke;
 #[path = "channels/slack_smoke.rs"]
 mod slack_smoke;
+#[path = "upstream_maintenance/smoke.rs"]
+mod upstream_maintenance_smoke;
 #[path = "broker/work_continuation_smoke.rs"]
 mod work_continuation_smoke;
 use axum::{
@@ -514,6 +516,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     slack_smoke::shared_thread(&state, actor, org, resource).await?;
     shared_creation_smoke::exercise(&state, actor, org).await?;
     crate::intelligence::presentation::runtime_limit_smoke::exercise(&state, actor, org).await?;
+    upstream_maintenance_smoke::exercise(&state, actor, org, resource).await?;
     crate::intelligence::runtime_affinity::smoke::exercise(&state, org, actor)
         .await
         .map_err(|e| anyhow::anyhow!("affinity regression: {e}"))?;

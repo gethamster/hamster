@@ -51,6 +51,7 @@ pub struct Authorization {
     external_grant: Option<Uuid>,
     resource_scope: Option<(Uuid, Uuid)>,
     approved_read_sources: Option<(Uuid, Vec<(Uuid, i64)>)>,
+    callback_reads: bool,
 }
 impl Authorization {
     pub async fn new(pool: PgPool) -> AppResult<Self> {
@@ -63,6 +64,7 @@ impl Authorization {
             external_grant: None,
             resource_scope: None,
             approved_read_sources: None,
+            callback_reads: false,
         })
     }
     /// An external grant narrows every owning API's policy checks, including
@@ -74,7 +76,19 @@ impl Authorization {
             external_grant: Some(grant),
             resource_scope: self.resource_scope,
             approved_read_sources: self.approved_read_sources.clone(),
+            callback_reads: self.callback_reads,
         }
+    }
+    /// A side-effect-free authority callback must coexist with its caller's guarded dispatch.
+    /// This private view must never be used to execute a mutation handler.
+    pub(crate) fn for_callback_reads(&self) -> Self {
+        Self {
+            callback_reads: true,
+            ..self.clone()
+        }
+    }
+    pub(crate) fn callback_reads(&self) -> bool {
+        self.callback_reads
     }
     /// A durable automation grant cannot escape its named resource subtree.
     pub fn within_resource(&self, org: Uuid, resource: Uuid) -> Self {
@@ -160,11 +174,15 @@ impl Authorization {
         action: &str,
     ) -> AppResult<()> {
         // Hold the revision row until commit, making revocation and guarded mutations linearizable.
-        sqlx::query("SELECT auth_revision FROM organizations WHERE id=$1 FOR UPDATE")
-            .bind(org)
-            .fetch_optional(&mut *conn)
-            .await?
-            .ok_or(AppError::Forbidden)?;
+        sqlx::query(if self.callback_reads {
+            "SELECT auth_revision FROM organizations WHERE id=$1 FOR SHARE"
+        } else {
+            "SELECT auth_revision FROM organizations WHERE id=$1 FOR UPDATE"
+        })
+        .bind(org)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(AppError::Forbidden)?;
         self.evaluate(conn, actor, org, resource, action, false)
             .await
     }

@@ -20,7 +20,15 @@ pub(crate) async fn command(
     Json(input): Json<Command>,
 ) -> AppResult<Json<Value>> {
     Ok(Json(
-        execute_as(&state, user.user_id, id, input, CommandOrigin::BrowserHuman).await?,
+        execute_as(
+            &state,
+            user.user_id,
+            id,
+            input,
+            CommandOrigin::BrowserHuman,
+            None,
+        )
+        .await?,
     ))
 }
 
@@ -39,7 +47,16 @@ pub(crate) async fn execute_agent(
     id: Uuid,
     input: Command,
 ) -> AppResult<Value> {
-    execute_as(state, actor, id, input, CommandOrigin::Agent).await
+    execute_as(state, actor, id, input, CommandOrigin::Agent, None).await
+}
+pub(crate) async fn execute_agent_with_maintenance(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    input: Command,
+    maintenance: Option<crate::intelligence::upstream_maintenance::Binding>,
+) -> AppResult<Value> {
+    execute_as(state, actor, id, input, CommandOrigin::Agent, maintenance).await
 }
 async fn execute_as(
     state: &AppState,
@@ -47,6 +64,7 @@ async fn execute_as(
     id: Uuid,
     input: Command,
     origin: CommandOrigin,
+    maintenance: Option<crate::intelligence::upstream_maintenance::Binding>,
 ) -> AppResult<Value> {
     if (origin == CommandOrigin::Agent || state.authz.external_grant_id().is_some())
         && protected_human_action(&input.action)
@@ -82,6 +100,10 @@ async fn execute_as(
     .await?
     .ok_or(AppError::NotFound)?;
     let mut request = json!({"threadId":id,"action":input.action,"payload":input.payload,"expectedVersion":input.expected_version});
+    if let Some(binding) = maintenance.as_ref() {
+        request["upstreamMaintenance"] =
+            serde_json::to_value(binding).map_err(|e| AppError::Internal(e.into()))?;
+    }
     if input.action == "answer_question" {
         request["answerOrigin"] = json!(if origin == CommandOrigin::BrowserHuman {
             "browser_human"
@@ -174,13 +196,14 @@ async fn execute_as(
             )
             .await?
         } else {
-            crate::integrations::dispatch(
+            crate::integrations::delivery::dispatch_with_maintenance(
                 &state,
                 actor,
                 &thread,
                 dispatched_action,
                 &dispatched_payload,
                 &input.operation_id,
+                maintenance.as_ref(),
             )
             .await?
         };

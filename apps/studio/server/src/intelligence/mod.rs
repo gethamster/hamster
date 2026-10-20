@@ -20,6 +20,7 @@ pub mod research;
 pub mod routines;
 pub(crate) mod runtime_affinity;
 pub(crate) mod sources;
+pub(crate) mod upstream_maintenance;
 mod workspace;
 
 use crate::{
@@ -56,6 +57,7 @@ pub struct ExecutionContext {
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .merge(upstream_maintenance::router())
         .merge(broker::router())
         .merge(external_native::router())
         .merge(presentation::router())
