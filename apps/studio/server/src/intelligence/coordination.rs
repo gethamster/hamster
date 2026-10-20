@@ -101,9 +101,11 @@ pub async fn grant_authorized(
 ) -> AppResult<sqlx::postgres::PgRow> {
     // Lock organization first, matching policy mutation lock ordering.
     authorize(state, conn, context, target, permission(action)?).await?;
-    let row = sqlx::query(
-        "SELECT * FROM intelligence_automation_grants WHERE id=$1 AND org_id=$2 FOR UPDATE",
-    )
+    let row = sqlx::query(if state.authz.callback_reads() {
+        "SELECT * FROM intelligence_automation_grants WHERE id=$1 AND org_id=$2 FOR SHARE"
+    } else {
+        "SELECT * FROM intelligence_automation_grants WHERE id=$1 AND org_id=$2 FOR UPDATE"
+    })
     .bind(grant)
     .bind(context.organization_id)
     .fetch_optional(&mut *conn)
@@ -163,6 +165,7 @@ pub struct NewInvocation {
 }
 fn validate_invocation(input: &NewInvocation) -> AppResult<()> {
     super::read_only::validate(&input.action, &input.arguments)?;
+    super::upstream_maintenance::validate_arguments(&input.action, &input.arguments)?;
     crate::integrations::operations::validate_operation(&input.operation_id)?;
     permission(&input.action)?;
     if !(1..=1_000_000).contains(&input.max_tokens)

@@ -52,6 +52,7 @@ Copy [the backend template](../deploy/backend.env.example) into the private runt
 | `FOUNDRY_ADAM_SERVICE_SECRET`, `FOUNDRY_ADAM_SERVICE_AUDIENCE` | Match Adam's `ADAM_FOUNDRY_SERVICE_SECRET` and `ADAM_FOUNDRY_SERVICE_AUDIENCE` |
 | `FOUNDRY_BACKEND_CREDENTIALS_JSON` | Server-owned backend project map with organization, tenant, scoped service tokens, and trusted repository |
 | `FOUNDRY_ACCEPTANCE_KEY` | Base64-encoded 32-byte key matching `RELEASES_FOUNDRY_ACCEPTANCE_KEY` |
+| `FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN` | Optional private service credential, at least 32 bytes, matching the operator-owned Horde maintenance policy; see [upstream maintenance](../../../docs/upstream-maintenance.md) |
 | `RELEASES_FOUNDRY_PROJECTS_JSON` | Exact migrated tenant/project pairs that require Foundry v2 acceptance |
 | Signals' `RELEASES_RESOLUTION_PROJECTS_JSON` | Exact tenant/project pairs, private Releases URL, and matching coordinator token used to verify repair resolutions |
 | Horde Run attestation key | Match Releases' configured Horde attestation verifier |

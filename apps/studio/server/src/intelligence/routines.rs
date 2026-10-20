@@ -120,6 +120,7 @@ async fn create_bound_in_tx(
 ) -> AppResult<Value> {
     let input: NewRoutine =
         serde_json::from_value(args.clone()).map_err(|e| AppError::Invalid(e.to_string()))?;
+    super::upstream_maintenance::validate_arguments(&input.action, &input.arguments)?;
     crate::integrations::operations::validate_operation(&input.operation_id)?;
     let grant = c::grant_authorized(
         state,

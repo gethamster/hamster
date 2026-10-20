@@ -83,6 +83,28 @@ pub async fn dispatch(
         payload,
         operation_id,
         AnswerOrigin::Agent,
+        None,
+    )
+    .await
+}
+pub(crate) async fn dispatch_with_maintenance(
+    state: &AppState,
+    actor: Uuid,
+    thread: &Value,
+    action: &str,
+    payload: &Value,
+    operation_id: &str,
+    maintenance: Option<&crate::intelligence::upstream_maintenance::Binding>,
+) -> AppResult<Value> {
+    dispatch_as(
+        state,
+        actor,
+        thread,
+        action,
+        payload,
+        operation_id,
+        AnswerOrigin::Agent,
+        maintenance,
     )
     .await
 }
@@ -102,6 +124,7 @@ pub(crate) async fn dispatch_human(
         payload,
         operation_id,
         AnswerOrigin::BrowserHuman,
+        None,
     )
     .await
 }
@@ -113,6 +136,7 @@ async fn dispatch_as(
     payload: &Value,
     operation_id: &str,
     origin: AnswerOrigin,
+    maintenance: Option<&crate::intelligence::upstream_maintenance::Binding>,
 ) -> AppResult<Value> {
     let id = thread["id"]
         .as_str()
@@ -184,6 +208,10 @@ async fn dispatch_as(
         state.authz.check(actor, scope.org, id, "execute").await?;
     }
     let mut reserved = payload.clone();
+    if let Some(binding) = maintenance {
+        reserved["upstreamMaintenance"] =
+            serde_json::to_value(binding).map_err(|e| AppError::Internal(e.into()))?;
+    }
     if action == "answer_question" {
         if !payload.is_object() {
             return Err(AppError::Invalid("Provide question arguments.".into()));
@@ -244,6 +272,7 @@ async fn dispatch_as(
         payload,
         operation_id,
         origin,
+        maintenance,
     )
     .await;
     guard.commit().await?;
@@ -259,10 +288,36 @@ async fn execute(
     payload: &Value,
     operation: &str,
     origin: AnswerOrigin,
+    maintenance: Option<&crate::intelligence::upstream_maintenance::Binding>,
 ) -> AppResult<Value> {
     let clients = Clients::configured(scope.org)?;
+    if let Some(binding) = maintenance.filter(|_| action != "build") {
+        let original: Option<Value> = sqlx::query_scalar("SELECT evidence->'upstreamMaintenance' FROM backend_runs WHERE thread_id=$1 AND org_id=$2 AND project_id=$3")
+            .bind(scope.id).bind(scope.org).bind(scope.project).fetch_optional(&state.pool).await?.flatten();
+        let original: crate::intelligence::upstream_maintenance::Binding =
+            serde_json::from_value(original.ok_or(AppError::Forbidden)?)
+                .map_err(|_| AppError::Forbidden)?;
+        if original.policy_id != binding.policy_id
+            || original.policy_revision != binding.policy_revision
+            || original.automation_grant_id != binding.automation_grant_id
+            || original.routine_id != binding.routine_id
+        {
+            return Err(AppError::Forbidden);
+        }
+    }
     match action {
-        "build" => build(state, actor, scope, &clients, thread, operation).await,
+        "build" => {
+            build(
+                state,
+                actor,
+                scope,
+                &clients,
+                thread,
+                operation,
+                maintenance,
+            )
+            .await
+        }
         "feedback" => feedback(state, actor, scope, &clients, payload, operation).await,
         "stop" => cancellation::stop(state, actor, scope, &clients, operation).await,
         "retry" => {
@@ -469,6 +524,7 @@ async fn build(
     clients: &Clients,
     thread: &Value,
     operation: &str,
+    maintenance: Option<&crate::intelligence::upstream_maintenance::Binding>,
 ) -> AppResult<Value> {
     if let Some(existing) =
         sqlx::query("SELECT run_id,submission_operation FROM backend_runs WHERE thread_id=$1")
@@ -511,7 +567,19 @@ async fn build(
         .check(actor, scope.org, scope.id, "execute")
         .await?;
     let key = upstream_key(actor, operation);
-    let evidence=clients.horde(&scope.backend_project,&scope.tenant,"submit_task",&json!({"objective":submission["objective"],"repo":repo,"request_id":key,"thread_id":scope.id,"brief_id":scope.id})).await?;
+    let mut request = json!({"objective":submission["objective"],"repo":repo,"request_id":key,"thread_id":scope.id,"brief_id":scope.id});
+    if let Some(binding) = maintenance {
+        request["upstream_maintenance"] =
+            serde_json::to_value(binding).map_err(|e| AppError::Internal(e.into()))?;
+    }
+    let evidence = clients
+        .horde(
+            &scope.backend_project,
+            &scope.tenant,
+            "submit_task",
+            &request,
+        )
+        .await?;
     let run = evidence["id"]
         .as_str()
         .filter(|v| !v.is_empty())
@@ -520,7 +588,12 @@ async fn build(
                 "Delivery returned no task identity; reconcile the same operation.".into(),
             )
         })?;
-    sqlx::query("INSERT INTO backend_runs(thread_id,org_id,project_id,run_id,submission_operation,evidence) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(thread_id) DO UPDATE SET evidence=EXCLUDED.evidence,updated_at=now() WHERE backend_runs.run_id=EXCLUDED.run_id AND backend_runs.submission_operation=EXCLUDED.submission_operation").bind(scope.id).bind(scope.org).bind(scope.project).bind(run).bind(&key).bind(json!({"submission":evidence,"artifactVersions":submission["artifactVersions"]})).execute(&state.pool).await?;
+    let mut retained =
+        json!({"submission":evidence,"artifactVersions":submission["artifactVersions"]});
+    if let Some(binding) = maintenance {
+        retained["upstreamMaintenance"] = json!(binding);
+    }
+    sqlx::query("INSERT INTO backend_runs(thread_id,org_id,project_id,run_id,submission_operation,evidence) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(thread_id) DO UPDATE SET evidence=EXCLUDED.evidence,updated_at=now() WHERE backend_runs.run_id=EXCLUDED.run_id AND backend_runs.submission_operation=EXCLUDED.submission_operation").bind(scope.id).bind(scope.org).bind(scope.project).bind(run).bind(&key).bind(retained).execute(&state.pool).await?;
     Ok(
         json!({"runId":run,"phase":"building","backend":{"submission":evidence,"artifactVersions":submission["artifactVersions"]}}),
     )
