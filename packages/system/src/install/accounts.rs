@@ -5,6 +5,10 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use std::fs;
 
+#[cfg(test)]
+#[path = "accounts_tests.rs"]
+mod tests;
+
 pub(crate) trait Backend {
     fn call(&self, method: &str, payload: &Value) -> Result<Value>;
     fn private_file(&self, arguments: &[&str], content: &[u8]) -> Result<()>;
@@ -45,32 +49,62 @@ pub(crate) fn configure_with(
     backend: &impl Backend,
 ) -> Result<()> {
     let input = super::apps::input(p)?;
-    let model = coding_model(input.get("SYSTEM_DELIVERY_CODEX_MODEL").map(String::as_str))?;
-    let owner = &projects[0].1;
+    let execution = &p.manifest["applications"]["agent"][&p.options.scope]["execution"];
+    let recipe = ProviderRecipe::select(execution, &input)?;
+    let owner = &projects
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("missing owner project"))?
+        .1;
     let accounts = backend.call("account_list", &json!({"project":owner}))?;
-    let existing = accounts["accounts"].as_array().and_then(|accounts| {
-        accounts
-            .iter()
-            .find(|account| account["name"] == "system-install-codex")
-    });
-    let account = if let Some(account) = existing {
-        account.clone()
+    let accounts = accounts["accounts"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("Delivery account inventory is unavailable"))?;
+    let account_name = format!("system-install-{}", recipe.kind);
+    let matching: Vec<_> = accounts
+        .iter()
+        .filter(|account| account["name"] == account_name)
+        .collect();
+    ensure!(
+        matching.len() <= 1,
+        "Delivery account identity is ambiguous"
+    );
+    let account = if let Some(account) = matching.first() {
+        (*account).clone()
     } else {
-        let mode = if p.manifest["applications"]["agent"][&p.options.scope]["execution"]["modelProvider"]
-            == "chatgpt"
-        {
-            "login"
-        } else {
-            "api"
-        };
-        backend.call(
-            "account_create",
-            &json!({"project":owner,"name":"system-install-codex","provider":"codex","auth_mode":mode,"base_url":"https://api.openai.com/v1","concurrency":1}),
-        )?
+        backend.call("account_create", &json!({"project":owner,"name":account_name,"provider":recipe.kind,"auth_mode":recipe.mode,"base_url":recipe.base_url,"concurrency":1}))?
     };
+    ensure!(
+        account["owner_project"] == owner.as_str()
+            && account["name"] == account_name
+            && account["provider"] == recipe.kind
+            && account["auth_mode"] == recipe.mode
+            && account["base_url"] == recipe.base_url,
+        "Delivery account identity differs from the selected provider and endpoint"
+    );
     let id = account["id"]
         .as_str()
+        .filter(|id| !id.is_empty())
         .ok_or_else(|| anyhow::anyhow!("Delivery account response has no identity"))?;
+    let previous_model = execution["modelId"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("missing qualified execution model"))?;
+    let config = provider_configuration(id, &recipe, &recipe.model);
+    let previous = provider_configuration(id, &recipe, previous_model);
+    // Inspect every saved profile before sending credentials or changing execution routes.
+    let mut updates = Vec::new();
+    for (_, project) in projects {
+        let existing = backend.configuration(project)?;
+        let update = configuration_update_from(existing.as_deref(), &config, &previous);
+        ensure!(
+            recipe.kind != "tuara"
+                || update.is_some()
+                || existing
+                    .as_deref()
+                    .is_some_and(|value| value.trim_end() == config.trim_end()),
+            "Existing Delivery profile requires explicit Tuara adoption; no Codex fallback is permitted"
+        );
+        updates.push((project, update.is_some()));
+    }
     if account["credential_version"].as_u64().unwrap_or(0) == 0
         || account["expires_at"]
             .as_i64()
@@ -79,46 +113,113 @@ pub(crate) fn configure_with(
         let runtime: Value =
             serde_json::from_slice(&fs::read(p.options.state.join("apps/runtime.json"))?)?;
         let environment = &runtime["native_env"];
-        let credential =
-            if let Some(path) = environment["SYSTEM_AGENT_CHATGPT_ACCESS_FILE"].as_str() {
-                credential(&serde_json::from_slice(&fs::read(path)?)?)?
-            } else {
-                let key = environment["OPENAI_API_KEY"].as_str().ok_or_else(|| {
-                    anyhow::anyhow!("missing explicitly configured model credential")
+        let material = if recipe.mode == "login" {
+            let path = environment[recipe.credential_env].as_str().ok_or_else(|| {
+                anyhow::anyhow!("missing explicitly configured ChatGPT owner file")
+            })?;
+            credential(&serde_json::from_slice(&fs::read(path)?)?)?
+        } else {
+            let key = environment[recipe.credential_env]
+                .as_str()
+                .filter(|key| {
+                    !key.is_empty()
+                        && key.len() <= 48 * 1024
+                        && key.bytes().all(|byte| byte.is_ascii_graphic())
+                })
+                .ok_or_else(|| {
+                    anyhow::anyhow!("missing or invalid explicitly configured model credential")
                 })?;
-                json!({"kind":"api_key","secret":key,"metadata":{}})
-            };
+            json!({"kind":"api_key","secret":key,"metadata":{}})
+        };
         backend.private_file(
             &["--project", owner, "account", "credential-set", id],
-            &serde_json::to_vec(&credential)?,
+            &serde_json::to_vec(&material)?,
         )?;
     }
     for (_, project) in projects.iter().skip(1) {
         backend.call("account_grant", &json!({"account":id,"project":project}))?;
     }
-    let previous_model =
-        p.manifest["applications"]["agent"][&p.options.scope]["execution"]["modelId"]
-            .as_str()
-            .ok_or_else(|| anyhow::anyhow!("missing qualified execution model"))?;
-    for (_, project) in projects {
-        let existing = backend.configuration(project)?;
-        let mode = if p.manifest["applications"]["agent"][&p.options.scope]["execution"]["modelProvider"]
-            == "chatgpt"
-        {
-            "login"
-        } else {
-            "api"
-        };
-        let config = project_configuration(id, mode, model);
-        let previous = project_configuration(id, mode, previous_model);
-        if let Some(updated) = configuration_update_from(existing.as_deref(), &config, &previous) {
+    for (project, changed) in updates {
+        if changed {
             backend.private_file(
                 &["project", "configure", project, "--file"],
-                updated.as_bytes(),
+                config.as_bytes(),
             )?;
         }
     }
     Ok(())
+}
+struct ProviderRecipe {
+    kind: &'static str,
+    mode: &'static str,
+    base_url: &'static str,
+    credential_env: &'static str,
+    model: String,
+}
+impl ProviderRecipe {
+    fn select(
+        execution: &Value,
+        input: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Self> {
+        let (kind, mode, base_url, credential_env, default_model) =
+            match execution["modelProvider"].as_str() {
+                Some("tuara") => (
+                    "tuara",
+                    "api",
+                    "https://tuara.com/router/v1",
+                    "FOUNDRY_TUARA_API_KEY",
+                    execution["modelId"]
+                        .as_str()
+                        .ok_or_else(|| anyhow::anyhow!("missing Tuara execution model"))?,
+                ),
+                Some("chatgpt") => (
+                    "codex",
+                    "login",
+                    "https://api.openai.com/v1",
+                    "SYSTEM_AGENT_CHATGPT_ACCESS_FILE",
+                    "gpt-5.6-sol",
+                ),
+                Some("openai") => (
+                    "codex",
+                    "api",
+                    "https://api.openai.com/v1",
+                    "OPENAI_API_KEY",
+                    "gpt-5.6-sol",
+                ),
+                _ => anyhow::bail!("unsupported packaged delivery provider"),
+            };
+        let model = input
+            .get("SYSTEM_DELIVERY_MODEL")
+            .map(String::as_str)
+            .or_else(|| {
+                (kind == "codex")
+                    .then(|| input.get("SYSTEM_DELIVERY_CODEX_MODEL").map(String::as_str))
+                    .flatten()
+            })
+            .unwrap_or(default_model);
+        let model = if kind == "tuara" {
+            ensure!(
+                model.len() <= 128
+                    && model.split('/').count() <= 2
+                    && model.split('/').all(|part| !part.is_empty()
+                        && !matches!(part, "." | "..")
+                        && part
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"-._".contains(&byte))),
+                "SYSTEM_DELIVERY_MODEL must name an exact Tuara model"
+            );
+            model
+        } else {
+            coding_model(Some(model))?
+        };
+        Ok(Self {
+            kind,
+            mode,
+            base_url,
+            credential_env,
+            model: model.into(),
+        })
+    }
 }
 pub(super) fn coding_model(explicit: Option<&str>) -> Result<&str> {
     let model = explicit.unwrap_or("gpt-5.6-sol");
@@ -134,13 +235,42 @@ pub(super) fn coding_model(explicit: Option<&str>) -> Result<&str> {
     );
     Ok(model)
 }
+#[cfg(test)]
 pub(super) fn project_configuration(id: &str, mode: &str, model: &str) -> String {
+    let recipe = ProviderRecipe {
+        kind: "codex",
+        mode: "",
+        base_url: "https://api.openai.com/v1",
+        credential_env: "",
+        model: model.into(),
+    };
+    provider_configuration(
+        id,
+        &ProviderRecipe {
+            mode: if mode == "login" { "login" } else { "api" },
+            ..recipe
+        },
+        model,
+    )
+}
+fn provider_configuration(id: &str, recipe: &ProviderRecipe, model: &str) -> String {
+    let kind = recipe.kind;
+    let mode = recipe.mode;
+    let base = recipe.base_url;
     let mut config = format!(
-        "concurrency = 1\nautonomy = true\nallow_commands = true\ndefault_template = \"local-implementation\"\n[providers.codex]\nkind = \"codex\"\nnetwork = true\nauth_mode = {mode:?}\nbase_url = \"https://api.openai.com/v1\"\nmodel = {model:?}\naccount = {id:?}\n"
+        "concurrency = 1\nautonomy = true\nallow_commands = true\ndefault_template = \"local-implementation\"\n[providers.{kind}]\nkind = {kind:?}\nnetwork = true\nauth_mode = {mode:?}\nbase_url = {base:?}\nmodel = {model:?}\naccount = {id:?}\n"
     );
+    if kind == "tuara" {
+        // Managed credentials remain owned by Horde; its provider contract still requires
+        // the exact environment name. Nonstreaming preserves Google tool-call signatures.
+        config.push_str(&format!(
+            "api_key_env = {:?}\nstream = false\n",
+            recipe.credential_env
+        ));
+    }
     for role in ["planner", "worker", "reviewer", "native", "codex"] {
         config.push_str(&format!(
-            "[executors.{role}]\nprovider = \"codex\"\naccount = {id:?}\n"
+            "[executors.{role}]\nprovider = {kind:?}\naccount = {id:?}\n"
         ));
     }
     config

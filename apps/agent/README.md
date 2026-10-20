@@ -15,6 +15,9 @@ storage; a model session has no unrestricted shell or file-writing tools.
 Configuration is operator supplied, never model selected. `SYSTEM_AGENT_PROFILE`
 is `foundry` or `local`; `SYSTEM_AGENT_MODEL_PROVIDER` and `SYSTEM_AGENT_MODEL_ID`
 select the execution profile independently of user and connector identity.
+For Tuara, select provider `tuara` and exact model `google/gemini-4-argon`;
+provide the installation-owned `FOUNDRY_TUARA_API_KEY` privately. The native
+client uses Tuara's Chat Completions endpoint without changing the model ID.
 `ADAM_FOUNDRY_TOOLS_URL` points to Studio's private owning adapter and
 `ADAM_FOUNDRY_SERVICE_SECRET` is a separate service credential. Studio and the
 application must agree on organization execution routes and application revision.

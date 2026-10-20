@@ -32,6 +32,63 @@ fn core_environment(root: &Path) {
     )
     .unwrap();
 }
+
+#[test]
+fn tuara_configuration_passes_only_its_explicit_key_to_the_native_consumer() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut p = candidate(temp.path());
+    p.manifest["applications"]["agent"]["local"]["execution"]["modelProvider"] = json!("tuara");
+    let path = p.options.config.as_ref().unwrap();
+    let mut values: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    values["FOUNDRY_TUARA_API_KEY"] = json!("synthetic-tuara-owner-key");
+    private_json(path, &values).unwrap();
+    configure(&p).unwrap();
+    let runtime = read(&p).unwrap();
+    assert_eq!(
+        runtime.native_env["FOUNDRY_TUARA_API_KEY"],
+        "synthetic-tuara-owner-key"
+    );
+    assert!(!runtime.native_env.contains_key("OPENAI_API_KEY"));
+    assert!(
+        !runtime
+            .native_env
+            .contains_key("SYSTEM_AGENT_CHATGPT_ACCESS_FILE")
+    );
+    assert!(!runtime.studio_env.contains_key("FOUNDRY_TUARA_API_KEY"));
+}
+
+#[test]
+fn tuara_configuration_does_not_substitute_an_openai_key() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut p = candidate(temp.path());
+    p.manifest["applications"]["agent"]["local"]["execution"]["modelProvider"] = json!("tuara");
+    let path = p.options.config.as_ref().unwrap();
+    let mut values: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    values["FOUNDRY_TUARA_API_KEY"] = json!("");
+    private_json(path, &values).unwrap();
+    let error = configure(&p).unwrap_err().to_string();
+    assert!(error.contains("FOUNDRY_TUARA_API_KEY"));
+    assert!(!runtime_path(&p).exists());
+}
+
+#[test]
+fn refresh_selects_only_the_new_explicit_provider_credential() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut p = candidate(temp.path());
+    configure(&p).unwrap();
+    p.manifest["applications"]["agent"]["local"]["execution"]["modelProvider"] = json!("tuara");
+    let path = p.options.config.as_ref().unwrap();
+    let mut values: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    values["FOUNDRY_TUARA_API_KEY"] = json!("synthetic-new-tuara-key");
+    private_json(path, &values).unwrap();
+    configure(&p).unwrap();
+    let runtime = read(&p).unwrap();
+    assert_eq!(
+        runtime.native_env["FOUNDRY_TUARA_API_KEY"],
+        "synthetic-new-tuara-key"
+    );
+    assert!(!runtime.native_env.contains_key("OPENAI_API_KEY"));
+}
 #[test]
 fn fresh_configuration_has_exact_organization_routes_and_preserves_identity_on_rerun() {
     let temp = tempfile::tempdir().unwrap();

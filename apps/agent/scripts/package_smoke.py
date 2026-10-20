@@ -35,7 +35,10 @@ def launch_environment(state, manifest):
                 "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON": json.dumps({
                     "11111111-1111-4111-8111-111111111111": {
                         "applicationId": "system-agent", "revision": manifest["application"]["revision"]}})})
-    if manifest["build"]["execution"]["modelProvider"] == "chatgpt":
+    provider = manifest["build"]["execution"]["modelProvider"]
+    if provider == "tuara":
+        env["FOUNDRY_TUARA_API_KEY"] = "synthetic-package-smoke-only"
+    elif provider == "chatgpt":
         # Synthetic parser fixture, never an owner credential or provider request.
         account = "package-smoke-only"
         payload = {"exp": int(time.time()) + 3600,

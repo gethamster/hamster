@@ -102,6 +102,30 @@ class PrivateRuntimePathTests(unittest.TestCase):
 
 
 class NativeDeploymentIdentityTests(unittest.TestCase):
+    def test_tuara_cli_defaults_to_the_exact_argon_model_before_building(self):
+        from unittest.mock import patch
+        with patch.object(sys, "argv", ["native_package.py", "build", "--model-provider", "tuara"]):
+            with patch.object(package, "build") as build:
+                package.main()
+                self.assertEqual(build.call_args.args[0].model_id, "google/gemini-4-argon")
+
+    def test_tuara_model_identifiers_preserve_provider_and_reject_url_or_path_inputs(self):
+        self.assertTrue(package.valid_model_id("google/gemini-4-argon", "tuara"))
+        self.assertTrue(package.valid_model_id("model-ticker", "tuara"))
+        self.assertFalse(package.valid_model_id("google/gemini-4-argon", "openai"))
+        for value in ("/model", "google/", "google//model", "../model", "google/../model", "https://host/model", "model\nsecret"):
+            self.assertFalse(package.valid_model_id(value, "tuara"), value)
+
+    def test_tuara_smoke_uses_synthetic_owning_credentials_only(self):
+        import package_smoke
+        with tempfile.TemporaryDirectory() as temporary:
+            env = package_smoke.launch_environment(pathlib.Path(temporary), {
+                "application":{"revision":"source:fixture"},
+                "build":{"execution":{"modelProvider":"tuara"}}})
+            self.assertIn("FOUNDRY_TUARA_API_KEY", env)
+            self.assertNotIn("OPENAI_API_KEY", env)
+            self.assertNotIn("SYSTEM_AGENT_CHATGPT_ACCESS_FILE", env)
+
     def test_compiled_backend_is_frozen_and_legacy_packages_remain_docker(self):
         execution = {"profile":"foundry", "modelProvider":"chatgpt", "modelId":"gpt-5.4", "contextWindowTokens":128000}
         self.assertEqual(package.execution_environment(execution)["SYSTEM_AGENT_SANDBOX_BACKEND"], "docker")

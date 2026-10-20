@@ -78,10 +78,14 @@ def source_digest(files):
     return hashlib.sha256(canonical(files)).hexdigest()
 
 
-def valid_model_id(value):
+def valid_model_id(value, provider="openai"):
     # Match the application's current ExecutionConfig boundary; preserve the
     # exact operator-configured identifier instead of inferring a replacement.
-    return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value))
+    if not isinstance(value, str) or not 1 <= len(value) <= 128:
+        return False
+    parts = value.split("/")
+    return (len(parts) <= (2 if provider == "tuara" else 1)
+            and all(part not in (".", "..") and re.fullmatch(r"[A-Za-z0-9_.-]+", part) for part in parts))
 
 
 def clean_environment():
@@ -296,8 +300,8 @@ def verify(root, expected_manifest=None):
     require(set(execution) in ({"profile", "modelProvider", "modelId", "contextWindowTokens"}, {"sandboxBackend", "profile", "modelProvider", "modelId", "contextWindowTokens"})
             and execution.get("sandboxBackend", "docker") in ("docker", "process", "ax")
             and execution["profile"] in ("foundry", "local")
-            and execution["modelProvider"] in ("chatgpt", "openai")
-            and valid_model_id(execution["modelId"])
+            and execution["modelProvider"] in ("chatgpt", "openai", "tuara")
+            and valid_model_id(execution["modelId"], execution["modelProvider"])
             and type(execution["contextWindowTokens"]) is int
             and 4096 <= execution["contextWindowTokens"] <= 2_000_000,
             "Invalid packaged model execution identity")
@@ -460,8 +464,8 @@ def main():
     package.add_argument("--allow-dirty", action="store_true")
     package.add_argument("--sandbox-backend", choices=("docker", "process", "ax"), default="docker")
     package.add_argument("--execution-profile", choices=("foundry", "local"), default="foundry")
-    package.add_argument("--model-provider", choices=("openai", "chatgpt"), default="chatgpt")
-    package.add_argument("--model-id", default="gpt-6.1-sol")
+    package.add_argument("--model-provider", choices=("openai", "chatgpt", "tuara"), default="chatgpt")
+    package.add_argument("--model-id")
     package.add_argument("--context-window", type=int, default=32768)
     for command in ("verify", "launch"):
         sub = commands.add_parser(command)
@@ -471,8 +475,10 @@ def main():
             sub.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.command == "build":
+        if args.model_id is None:
+            args.model_id = "google/gemini-4-argon" if args.model_provider == "tuara" else "gpt-6.1-sol"
         require(4096 <= args.context_window <= 2_000_000, "Invalid model context window")
-        require(valid_model_id(args.model_id), "Invalid configured model identifier")
+        require(valid_model_id(args.model_id, args.model_provider), "Invalid configured model identifier")
         build(args)
     elif args.command == "launch":
         launch(args)

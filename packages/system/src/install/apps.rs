@@ -129,6 +129,7 @@ pub(crate) fn input(p: &PreparedInstall) -> Result<Environment> {
         "FOUNDRY_BOOTSTRAP_SUBJECT",
         "SYSTEM_AGENT_CHATGPT_ACCESS_FILE",
         "OPENAI_API_KEY",
+        "FOUNDRY_TUARA_API_KEY",
     ] {
         if !values.contains_key(key)
             && let Ok(value) = std::env::var(key)
@@ -315,21 +316,14 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
         false,
     )?;
     let execution = &p.manifest["applications"]["agent"][&p.options.scope]["execution"];
-    let model_key = if execution["modelProvider"] == "chatgpt" {
-        "SYSTEM_AGENT_CHATGPT_ACCESS_FILE"
-    } else {
-        "OPENAI_API_KEY"
-    };
+    let (model_key, model_label) = model_credential_kind(execution)?;
     let model = required(
         &mut values,
         model_key,
-        if model_key.ends_with("FILE") {
-            "ChatGPT access-only credential file (absolute path)"
-        } else {
-            "OpenAI API key"
-        },
+        model_label,
         !model_key.ends_with("FILE"),
     )?;
+    validate_model_credential(model_key, &model)?;
     if model_key.ends_with("FILE") {
         let file = Path::new(&model);
         let metadata = fs::symlink_metadata(file)?;
@@ -558,6 +552,24 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
         r.native_env
             .insert("SYSTEM_AGENT_NATIVE_BUDGETS".into(), value.clone());
     }
+    let execution = &p.manifest["applications"]["agent"][&p.options.scope]["execution"];
+    let (model_key, _) = model_credential_kind(execution)?;
+    let model_credential = values
+        .get(model_key)
+        .or_else(|| r.native_env.get(model_key))
+        .ok_or_else(|| {
+            anyhow::anyhow!("configure {model_key} explicitly before selecting this provider")
+        })?
+        .clone();
+    validate_model_credential(model_key, &model_credential)?;
+    for key in [
+        "OPENAI_API_KEY",
+        "SYSTEM_AGENT_CHATGPT_ACCESS_FILE",
+        "FOUNDRY_TUARA_API_KEY",
+    ] {
+        r.native_env.remove(key);
+    }
+    r.native_env.insert(model_key.into(), model_credential);
     let mut credentials: Value =
         serde_json::from_str(&r.studio_env["FOUNDRY_BACKEND_CREDENTIALS_JSON"])?;
     repository_paths(p, &mut credentials, native);
@@ -574,6 +586,31 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
         "FOUNDRY_WEB_DIR".into(),
         p.studio_root.join("web").to_string_lossy().into_owned(),
     );
+    Ok(())
+}
+
+fn model_credential_kind(execution: &Value) -> Result<(&'static str, &'static str)> {
+    match execution["modelProvider"].as_str() {
+        Some("chatgpt") => Ok((
+            "SYSTEM_AGENT_CHATGPT_ACCESS_FILE",
+            "ChatGPT access-only credential file (absolute path)",
+        )),
+        Some("openai") => Ok(("OPENAI_API_KEY", "OpenAI API key")),
+        Some("tuara") => Ok(("FOUNDRY_TUARA_API_KEY", "Foundry Tuara API key")),
+        _ => anyhow::bail!("unsupported packaged model provider"),
+    }
+}
+fn validate_model_credential(key: &str, credential: &str) -> Result<()> {
+    ensure!(
+        !credential.trim().is_empty(),
+        "configure {key} explicitly before selecting this provider"
+    );
+    if key == "FOUNDRY_TUARA_API_KEY" {
+        ensure!(
+            credential.len() <= 48 * 1024 && credential.bytes().all(|byte| byte.is_ascii_graphic()),
+            "{key} must be a private valid API key"
+        );
+    }
     Ok(())
 }
 fn retain_owner(p: &PreparedInstall, r: &mut Runtime, route: Value, revision: &str) -> Result<()> {
