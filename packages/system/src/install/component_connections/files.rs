@@ -133,7 +133,15 @@ fn publish(
     File::open(parent)?.sync_all()?;
     Ok(())
 }
-pub(super) fn lock(state: &Path, create: bool) -> Result<Option<File>> {
+pub(super) struct Lease(File);
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // Closing only this descriptor leaves a forked pre-exec child holding
+        // the same lock. Intentional children must not own this critical section.
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+pub(super) fn lock(state: &Path, create: bool) -> Result<Option<Lease>> {
     let relative = "config/component-connections.lock";
     let path = paths::under(state, relative)?;
     if !create && !path.try_exists()? {
@@ -155,5 +163,9 @@ pub(super) fn lock(state: &Path, create: bool) -> Result<Option<File>> {
     } else {
         FileExt::try_lock_shared(&file)?;
     }
-    Ok(Some(file))
+    Ok(Some(Lease(file)))
 }
+
+#[cfg(test)]
+#[path = "lock_tests.rs"]
+mod lock_tests;
