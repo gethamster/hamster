@@ -367,7 +367,7 @@ pub(super) fn clickstack_requested(options: &InstallOptions, manifest: &Value) -
         Err(error) => Err(error).context("cannot read recorded ClickStack feature"),
     }
 }
-fn read_private_json(path: &Path) -> Result<Value> {
+pub(super) fn read_private_json(path: &Path) -> Result<Value> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let file = fs::OpenOptions::new()
         .read(true)
@@ -386,6 +386,9 @@ fn read_private_json(path: &Path) -> Result<Value> {
     serde_json::from_reader(file).context("installation configuration must contain valid JSON")
 }
 pub(super) fn ensure_images(p: &PreparedInstall) -> Result<Value> {
+    let docker = super::container::enabled(p)
+        .then(|| super::container::docker_configuration(p))
+        .transpose()?;
     let clickstack = clickstack_requested(&p.options, &p.manifest)?;
     let required = required_images_for_features(&p.manifest, &p.options.scope, clickstack)?;
     for id in required.values() {
@@ -414,7 +417,7 @@ pub(super) fn ensure_images(p: &PreparedInstall) -> Result<Value> {
                     "--input".into(),
                     p.release_root.join(asset).to_string_lossy().into(),
                 ],
-            ),
+            )?,
             Duration::from_secs(1800),
         )?;
         inspect_image(p, id)?;
@@ -431,7 +434,7 @@ pub(super) fn ensure_images(p: &PreparedInstall) -> Result<Value> {
                 sandbox.clone(),
                 "adam-sandbox-base:latest".into(),
             ],
-        ),
+        )?,
         Duration::from_secs(30),
     )?;
     inspect_image_as(p, "adam-sandbox-base:latest", sandbox)?;
@@ -445,15 +448,7 @@ pub(super) fn ensure_images(p: &PreparedInstall) -> Result<Value> {
         let workspace = p.options.state.join("workspaces");
         archive::private_directory(&workspace)?;
         lock["composition_profile"] = json!("host-docker");
-        let socket = Path::new("/var/run/docker.sock")
-            .canonicalize()
-            .context("the local Docker socket is unavailable")?;
-        use std::os::unix::fs::FileTypeExt;
-        ensure!(
-            fs::metadata(&socket)?.file_type().is_socket(),
-            "local Docker endpoint must be a Unix socket"
-        );
-        lock["docker"] = json!({"socket":socket,"workspace_root":workspace});
+        lock["docker"] = docker.expect("validated host Docker configuration");
         lock["application_runtime"] = super::apps::composition(p)?;
         lock["features"] = json!({"clickstack":lock["images"].get("mongo").is_some()});
     }
@@ -474,7 +469,7 @@ fn inspect_image_as(p: &PreparedInstall, reference: &str, id: &str) -> Result<()
                 "{{.Id}} {{.Os}}/{{.Architecture}}".into(),
                 reference.into(),
             ],
-        ),
+        )?,
         Duration::from_secs(30),
     )?;
     ensure!(

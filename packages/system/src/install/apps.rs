@@ -20,6 +20,8 @@ use std::{
 use uuid::Uuid;
 
 type Environment = BTreeMap<String, String>;
+#[path = "apps_retained_docker.rs"]
+mod retained_docker;
 #[derive(Serialize, Deserialize)]
 struct Runtime {
     organization_id: String,
@@ -769,6 +771,13 @@ pub fn composition(p: &PreparedInstall) -> Result<Value> {
     )
 }
 
+pub(super) fn retained_composition(p: &PreparedInstall, template: &mut Value) -> Result<()> {
+    retained_docker::augment(p, template)
+}
+pub(super) fn validate_retained_stop(p: &PreparedInstall) -> Result<()> {
+    retained_docker::validate_stop(p)
+}
+
 fn repository_paths(p: &PreparedInstall, credentials: &mut Value, native: bool) {
     for (slug, project) in canonical_projects(&p.options.scope) {
         let legacy = format!("/workspace/{slug}");
@@ -1031,6 +1040,10 @@ fn ready(url: &str, path: &str) -> Result<()> {
 }
 fn start_retained(p: &PreparedInstall, r: &mut Runtime) -> Result<()> {
     for (index, owner) in r.retained_native.clone().into_iter().enumerate() {
+        if retained_docker::lifecycle(p, &owner)? == retained_docker::Lifecycle::Compose {
+            retained_docker::ready(p, &owner)?;
+            continue;
+        }
         let name = format!("native-retained-{index}");
         let selected_port = url::Url::parse(&owner.url)?
             .port()
@@ -1104,11 +1117,16 @@ pub fn start(p: &PreparedInstall) -> Result<Value> {
 }
 pub fn status(p: &PreparedInstall) -> Result<Value> {
     let r = read(p)?;
-    let retained = (0..r.retained_native.len()).all(|index| {
-        r.processes
-            .get(&format!("native-retained-{index}"))
-            .is_some_and(alive)
-    });
+    let mut retained = true;
+    for (index, owner) in r.retained_native.iter().enumerate() {
+        retained &= match retained_docker::lifecycle(p, owner)? {
+            retained_docker::Lifecycle::Compose => retained_docker::running(p, owner)?,
+            retained_docker::Lifecycle::Process => r
+                .processes
+                .get(&format!("native-retained-{index}"))
+                .is_some_and(alive),
+        };
+    }
     if super::container::enabled(p) {
         let mut status =
             super::container::status(&r.studio_url, &r.native_url, &r.organization_id)?;
@@ -1124,6 +1142,7 @@ pub fn status(p: &PreparedInstall) -> Result<Value> {
 }
 pub fn stop(p: &PreparedInstall) -> Result<Value> {
     if super::container::enabled(p) {
+        retained_docker::validate_stop(p)?;
         let mut r = read(p)?;
         for process in r.processes.values() {
             stop_owned(process)?;

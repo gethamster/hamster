@@ -162,7 +162,19 @@ Docker upgrades preserve conversations owned by an older authored agent revision
 the original verified package, listener, and state remain available, while new
 conversations use the selected revision. Studio changes the connection transport
 when reaching a retained host listener without changing its recorded owner or
-signed assertions. Native installations retain their authored revision during
+signed assertions. Host-compatible retained packages use their recorded process
+lifecycle. An ARM64 Mac Docker installation runs a retained Linux ARM64 package
+in a private Compose service pinned to its original verified Discovery image.
+The service preserves the package, state, credentials, and deployment identity,
+and exposes its listener only on loopback. Missing provenance or a conflicting
+container identity holds the upgrade.
+
+Host Docker commands use the Unix socket recorded in the installation's private
+`images.json`. Invalid recorded configuration holds the operation. When no image
+lock exists, the installer uses `/var/run/docker.sock` only if it passes the same
+validation; another socket requires explicit installation configuration.
+
+Native installations retain their authored revision during
 ordinary upgrades; changing that revision requires an explicit ownership migration.
 
 Use `--scope foundry` for Foundry. Use `--state-dir` to choose another private

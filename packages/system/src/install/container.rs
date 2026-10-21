@@ -86,15 +86,48 @@ pub(super) fn configure_release(p: &PreparedInstall) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn docker_arguments(p: &PreparedInstall, arguments: Vec<String>) -> Vec<String> {
+pub(super) fn docker_configuration(p: &PreparedInstall) -> Result<Value> {
+    docker_configuration_with_default(p, std::path::Path::new("/var/run/docker.sock"))
+}
+
+pub(super) fn docker_configuration_with_default(
+    p: &PreparedInstall,
+    default_socket: &std::path::Path,
+) -> Result<Value> {
+    let path = p.options.state.join("images.json");
+    let lock = match fs::symlink_metadata(&path) {
+        Ok(_) => super::release::read_private_json(&path)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let workspace = p.options.state.join("workspaces");
+            archive::private_directory(&workspace)?;
+            serde_json::json!({"docker":{"socket":default_socket,"workspace_root":workspace}})
+        }
+        Err(error) => return Err(error.into()),
+    };
+    crate::bootstrap::render::host_paths(&lock, &p.options.state).map_err(|_| {
+        anyhow::anyhow!(
+            "configure a valid owning Docker socket and workspace in private images.json"
+        )
+    })?;
+    Ok(lock["docker"].clone())
+}
+
+pub(super) fn docker_arguments(p: &PreparedInstall, arguments: Vec<String>) -> Result<Vec<String>> {
     if enabled(p) {
-        [
-            vec!["--host".into(), "unix:///var/run/docker.sock".into()],
+        let configuration = docker_configuration(p)?;
+        Ok([
+            vec![
+                "--host".into(),
+                format!(
+                    "unix://{}",
+                    configuration["socket"].as_str().expect("validated socket")
+                ),
+            ],
             arguments,
         ]
-        .concat()
+        .concat())
     } else {
-        arguments
+        Ok(arguments)
     }
 }
 
