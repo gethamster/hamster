@@ -1,0 +1,278 @@
+//! The real signed native broker transport with a deterministic, local-only model.
+use super::*;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+};
+
+struct FixtureModel {
+    sends: Arc<AtomicUsize>,
+    finish: bool,
+    fail: bool,
+    verified: bool,
+}
+impl LanguageModel for FixtureModel {
+    fn provider(&self) -> &str {
+        "openai.responses"
+    }
+    fn model_id(&self) -> &str {
+        "no-network-budget-fixture"
+    }
+    fn supports_strict_token_budget(&self) -> bool {
+        true
+    }
+    fn count_input_tokens(&self, _: ModelRequest) -> BoxFuture<'_, ModelResult<u64>> {
+        Box::pin(async { Ok(2) })
+    }
+    fn verified_terminal_usage(&self, _: &ModelStreamPart) -> Option<adam::model::ModelUsage> {
+        self.verified.then_some(adam::model::ModelUsage {
+            input_tokens: 2,
+            output_tokens: 1,
+            ..Default::default()
+        })
+    }
+    fn stream_with_output_token_ceiling(
+        &self,
+        request: ModelRequest,
+        _: u64,
+    ) -> BoxFuture<'_, ModelResult<ModelStream>> {
+        self.stream(request)
+    }
+    fn stream(&self, _: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
+        self.sends.fetch_add(1, Ordering::SeqCst);
+        let mut parts = vec![Ok(ModelStreamPart::TextDelta {
+            id: "part".into(),
+            delta: "local output".into(),
+        })];
+        if self.finish {
+            parts.push(Ok(ModelStreamPart::Finish {
+                finish_reason: adam::model::FinishReason::Stop,
+                usage: Default::default(),
+                provider_metadata: None,
+            }));
+        }
+        if self.fail {
+            parts.push(Err(error("synthetic provider disconnect")));
+        }
+        Box::pin(async move { Ok(Box::pin(futures::stream::iter(parts)) as ModelStream) })
+    }
+}
+struct Env(Vec<(&'static str, Option<std::ffi::OsString>)>);
+impl Env {
+    fn set(values: &[(&'static str, String)]) -> Self {
+        let previous = values
+            .iter()
+            .map(|(key, value)| {
+                let old = std::env::var_os(key);
+                unsafe {
+                    std::env::set_var(key, value);
+                }
+                (*key, old)
+            })
+            .collect();
+        Self(previous)
+    }
+}
+impl Drop for Env {
+    fn drop(&mut self) {
+        for (key, value) in &self.0 {
+            unsafe {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+}
+#[derive(Default)]
+struct Peer {
+    calls: Mutex<Vec<Value>>,
+    policy: Mutex<Value>,
+    ceiling: AtomicU64,
+    lose_settlement_reply: AtomicBool,
+    revoked: AtomicBool,
+}
+fn settlements(peer: &Peer) -> Vec<Value> {
+    peer.calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c["capability"] == "budget.settle")
+        .cloned()
+        .collect()
+}
+fn auth() -> adam_protocol::SessionAuthContext {
+    adam_protocol::SessionAuthContext {
+        authenticator: "foundry-service".into(),
+        issuer: Some("foundry".into()),
+        principal_type: "service".into(),
+        principal_id: "fixture".into(),
+        subject: None,
+        attributes: Default::default(),
+    }
+}
+fn policy_value(kind: &str) -> Value {
+    json!({"kind":kind,"invocationId":"native-byte-fixture","maxInputBytes":4096,"maxOutputBytes":4096,"maxTokens":100,"deadlineUnixMs":now_ms()+60_000})
+}
+async fn run_model(
+    peer: &Peer,
+    policy: Value,
+    finish: bool,
+    fail: bool,
+    verified: bool,
+) -> (Vec<ModelResult<ModelStreamPart>>, usize) {
+    peer.calls.lock().unwrap().clear();
+    *peer.policy.lock().unwrap() = policy.clone();
+    let sends = Arc::new(AtomicUsize::new(0));
+    let model: SharedModel = Arc::new(FixtureModel {
+        sends: sends.clone(),
+        finish,
+        fail,
+        verified,
+    });
+    let stream = metered_stream(
+        model,
+        ModelRequest::new(vec![ModelMessage::user_text("all-context input")]),
+        json!({"sessionId":"root","rootSessionId":"root","conversationId":"fixture"}),
+        auth(),
+        serde_json::from_value(policy).unwrap(),
+    )
+    .await
+    .unwrap();
+    (stream.collect().await, sends.load(Ordering::SeqCst))
+}
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "mutates isolated process environment; run this HTTP smoke alone"]
+async fn native_byte_receipts_bound_streams_and_reconcile_lost_replies() -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let key = uuid::Uuid::new_v4().to_string().repeat(2);
+    let _env = Env::set(&[
+        ("ADAM_FOUNDRY_SERVICE_SECRET", key.clone()),
+        ("ADAM_FOUNDRY_TOOLS_URL", origin),
+        ("ADAM_PUBLIC_URL", "http://localhost:17521/".into()),
+        (
+            "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON",
+            json!({"fixture":{"applicationId":"system-agent","revision":"budget-fixture"}})
+                .to_string(),
+        ),
+    ]);
+    let peer = Arc::new(Peer::default());
+    peer.ceiling.store(512, Ordering::SeqCst);
+    let checked = peer.clone();
+    let router=axum::Router::new().route("/internal/agent/broker",axum::routing::post(move |headers:axum::http::HeaderMap,axum::Json(body):axum::Json<Value>| {
+        let peer=checked.clone(); let key=key.clone();
+        async move {
+            let mut validation=jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+            validation.set_issuer(&["system-agent"]); validation.set_audience(&["foundry-broker"]);
+            let claims=jsonwebtoken::decode::<Value>(headers.get("x-system-broker-assertion").unwrap().to_str().unwrap(),&jsonwebtoken::DecodingKey::from_secret(key.as_bytes()),&validation).unwrap().claims;
+            assert_eq!(claims["capability"],body["capability"]);
+            assert_eq!(claims["application_revision"],"budget-fixture");
+            let capability=body["capability"].as_str().unwrap(); let args=&body["arguments"];
+            let mut calls=peer.calls.lock().unwrap();
+            let response=match capability {
+                "budget.policy"=>peer.policy.lock().unwrap().clone(),
+                "budget.reserve"=> { assert!(args["inputBytes"].as_u64().unwrap()>20); let p=peer.policy.lock().unwrap().clone(); json!({"callId":args["callId"],"outputTokens":10,"outputBytes":peer.ceiling.load(Ordering::SeqCst),"policy":p}) },
+                "budget.settle"=>json!({"callId":args["callId"],"settled":args.get("inputTokens").is_some(),"bytesSettled":args.get("outputBytes").is_some(),"providerBudgetViolation":false}),
+                _=>panic!("unexpected native capability"),
+            };
+            calls.push(body.clone());
+            let lost=capability=="budget.settle" && peer.lose_settlement_reply.swap(false,Ordering::SeqCst);
+            (if capability=="budget.policy" && peer.revoked.load(Ordering::SeqCst) { axum::http::StatusCode::FORBIDDEN } else if lost { axum::http::StatusCode::SERVICE_UNAVAILABLE } else { axum::http::StatusCode::OK },axum::Json(response))
+        }
+    }));
+    let serving = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (parts, sends) = run_model(&peer, policy_value("bounded_calls"), true, false, false).await;
+    assert!(parts.iter().all(Result::is_ok));
+    assert_eq!(sends, 1);
+    let receipts = settlements(&peer);
+    assert_eq!(
+        receipts.len(),
+        1,
+        "bounded Finish must settle bytes without inventing token usage"
+    );
+    assert!(receipts[0]["arguments"].get("inputTokens").is_none());
+    let bytes: usize = parts
+        .iter()
+        .map(|p| serde_json::to_vec(p.as_ref().unwrap()).unwrap().len())
+        .sum();
+    assert_eq!(receipts[0]["arguments"]["outputBytes"], bytes);
+    peer.lose_settlement_reply.store(true, Ordering::SeqCst);
+    let (parts, sends) = run_model(&peer, policy_value("bounded_calls"), true, false, false).await;
+    assert!(parts.iter().all(Result::is_ok));
+    assert_eq!(sends, 1);
+    let receipts = settlements(&peer);
+    assert_eq!(receipts.len(), 2);
+    assert_eq!(receipts[0], receipts[1]);
+    let (parts, sends) = run_model(&peer, policy_value("strict_tokens"), true, false, false).await;
+    assert_eq!(sends, 1);
+    assert!(parts.last().unwrap().is_err());
+    assert!(settlements(&peer).is_empty());
+    let (parts, sends) = run_model(&peer, policy_value("strict_tokens"), true, false, true).await;
+    assert_eq!(sends, 1);
+    assert!(parts.iter().all(Result::is_ok));
+    let receipts = settlements(&peer);
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0]["arguments"]["inputTokens"], 2);
+    assert_eq!(receipts[0]["arguments"]["outputTokens"], 1);
+    for (finish, fail) in [(false, false), (false, true)] {
+        let (_, sends) = run_model(&peer, policy_value("bounded_calls"), finish, fail, false).await;
+        assert_eq!(sends, 1);
+        assert!(
+            !peer
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c["capability"] == "budget.settle")
+        );
+    }
+    peer.ceiling.store(1, Ordering::SeqCst);
+    let (parts, sends) = run_model(&peer, policy_value("bounded_calls"), true, false, false).await;
+    assert_eq!(sends, 1);
+    assert!(parts[0].is_err());
+    assert!(
+        !peer
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c["capability"] == "budget.settle")
+    );
+    peer.ceiling.store(512, Ordering::SeqCst);
+    peer.calls.lock().unwrap().clear();
+    let original = policy_value("bounded_calls");
+    *peer.policy.lock().unwrap() = original.clone();
+    let model: SharedModel = Arc::new(FixtureModel {
+        sends: Arc::new(AtomicUsize::new(0)),
+        finish: true,
+        fail: false,
+        verified: false,
+    });
+    let mut stream = metered_stream(
+        model,
+        ModelRequest::new(vec![ModelMessage::user_text("drop before Finish")]),
+        json!({"sessionId":"root"}),
+        auth(),
+        serde_json::from_value(original.clone())?,
+    )
+    .await?;
+    assert!(stream.next().await.unwrap().is_ok());
+    drop(stream);
+    assert!(settlements(&peer).is_empty());
+    // The actual signed policy transport denies a revoked grant; the watchdog
+    // fences the stream without issuing a byte refund or needing model tokens.
+    peer.revoked.store(true, Ordering::SeqCst);
+    let abort = adam::CancelToken::new();
+    let _watch = watch(
+        json!({"sessionId":"root"}),
+        auth(),
+        serde_json::from_value(original)?,
+        abort.clone(),
+    );
+    tokio::time::timeout(Duration::from_secs(2), abort.cancelled()).await?;
+    assert!(settlements(&peer).is_empty());
+    serving.abort();
+    Ok(())
+}

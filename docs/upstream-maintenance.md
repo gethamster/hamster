@@ -42,6 +42,18 @@ smaller admitted budget. These ceilings do not create authority or authorize a
 model call. The separate supervisor proposal retains its ordinary limits of
 100 calls and 1 MiB per input/output limit; an owner can approve smaller values.
 
+Supervisor byte limits are cumulative for the invocation across root and
+specialist calls. Input measures the serialized request context (system,
+messages, tools, tool choice, response format, and provider options); output
+measures every serialized successful `ModelStreamPart`, including `Finish`.
+These are byte metrics, separate from provider tokens or transport wire bytes.
+Each call reserves all remaining output bytes, so concurrent sends within one
+invocation wait for confirmed completion or fail closed. A normal bounded-call
+`Finish` can settle bytes without inventing token usage. Disconnect, cancellation,
+drop, an unknown send, or legacy output without a byte reservation retains its
+full charge. Settlement retries reconcile the identical receipt without sending
+another provider request; input bytes remain charged after settlement.
+
 Routine grants still expire within 30 days, and one-off invocation grants within
 seven days. A longer planning or budget-approval horizon does not extend those
 lifetimes. Use the existing human renewal flow for later periods, keep the final
@@ -139,10 +151,12 @@ supervisor continuation, pause, and revocation. These fixtures do not establish
 an installed nightly occurrence. The historical frozen inventory begins
 September 20, 2026 and contains 1,709 records through its original October 20
 cutoff. Independent repository-connection reconciliation recovered an additional
-AI SDK PR omitted by search, bringing the inventory to 1,710. Most behavioral
-reviews remain open, and release-backed coverage is not
-yet established. No active nightly routine or completed external MCP-to-Horde
-journey is certified by this document. Preserve all existing
+AI SDK PR omitted by search, bringing the inventory to 1,710. Verified immutable
+Adam [v0.1.15](https://github.com/gethamster/adam/releases/tag/v0.1.15) and
+[v0.1.16](https://github.com/gethamster/adam/releases/tag/v0.1.16) establish
+release-backed coverage for 52 items; most behavioral reviews remain open.
+The assembled native consumer, an active nightly occurrence, and an external
+MCP-to-Horde journey remain unqualified here. Preserve all existing
 [installation readiness gates](readiness.md).
 
 ## Installation connection inputs

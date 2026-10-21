@@ -139,7 +139,14 @@ pub async fn execute(state: &AppState, capability: &str, args: Value) -> AppResu
             "Reconcile the existing model call; replay is not a send permit.".into(),
         ));
     }
-    let totals=sqlx::query("SELECT count(*) AS calls,coalesce(sum(CASE WHEN state='settled' THEN input_actual+output_actual ELSE input_reserved+output_reserved END),0)::bigint AS tokens FROM intelligence_model_calls WHERE invocation_id=$1").bind(row.get::<Uuid,_>("id")).fetch_one(&mut *tx).await?;
+    let totals=sqlx::query("SELECT count(*) AS calls,coalesce(sum(CASE WHEN state='settled' THEN input_actual::numeric+output_actual ELSE input_reserved::numeric+output_reserved END),0)::bigint AS tokens,coalesce(sum(input_bytes),0)::bigint AS input_bytes,coalesce(sum(coalesce(output_bytes_actual,output_bytes_reserved,$2)),0)::bigint AS output_bytes FROM intelligence_model_calls WHERE invocation_id=$1").bind(row.get::<Uuid, _>("id")).bind(locked.get::<i64, _>("max_output_bytes")).fetch_one(&mut *tx).await?;
+    let output_bytes = byte_allowance(
+        locked.get("max_input_bytes"),
+        locked.get("max_output_bytes"),
+        totals.get("input_bytes"),
+        totals.get("output_bytes"),
+        bytes,
+    )?;
     let output = reservation(
         &locked,
         totals.get("calls"),
@@ -149,10 +156,37 @@ pub async fn execute(state: &AppState, capability: &str, args: Value) -> AppResu
         requested,
         provider,
     )?;
-    sqlx::query("INSERT INTO intelligence_model_calls(id,invocation_id,session_id,request_hash,provider,model_id,input_bytes,input_reserved,output_reserved) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
-        .bind(call).bind(row.get::<Uuid,_>("id")).bind(session).bind(hash).bind(provider).bind(model).bind(bytes).bind(exact.unwrap_or(0)).bind(output).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO intelligence_model_calls(id,invocation_id,session_id,request_hash,provider,model_id,input_bytes,input_reserved,output_reserved,output_bytes_reserved) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+        .bind(call).bind(row.get::<Uuid,_>("id")).bind(session).bind(hash).bind(provider).bind(model).bind(bytes).bind(exact.unwrap_or(0)).bind(output).bind(output_bytes).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(json!({"callId":call,"outputTokens":output,"policy":policy(&locked)}))
+    Ok(
+        json!({"callId":call,"outputTokens":output,"outputBytes":output_bytes,"policy":policy(&locked)}),
+    )
+}
+
+fn byte_allowance(
+    input_limit: i64,
+    output_limit: i64,
+    input_used: i64,
+    output_used: i64,
+    input: i64,
+) -> AppResult<i64> {
+    let remaining = output_limit.checked_sub(output_used).filter(|n| *n > 0);
+    if input < 0
+        || input_used < 0
+        || output_used < 0
+        || input_used
+            .checked_add(input)
+            .is_none_or(|n| n > input_limit)
+        || remaining.is_none()
+    {
+        return Err(AppError::Conflict(
+            "The aggregate model byte budget is exhausted.".into(),
+        ));
+    }
+    // A pending/unknown send owns all remaining output; concurrent callers cannot
+    // borrow its allowance until a trustworthy terminal receipt settles it.
+    Ok(remaining.unwrap())
 }
 fn reservation(
     row: &PgRow,
@@ -195,12 +229,39 @@ fn strict_output(total: i64, used: i64, input: Option<i64>, requested: i64) -> A
     Ok(remaining.min(requested))
 }
 async fn settle(state: &AppState, args: &Value) -> AppResult<Value> {
-    // Accounting may arrive after revocation; it can only settle the already-bound call.
+    // Accounting may arrive after revocation; it only settles the already-bound call.
     let scope = &args["scope"];
     let call = id(args, "callId")?;
-    let input = nonnegative(args, "inputTokens")?;
-    let output = nonnegative(args, "outputTokens")?;
+    let tokens = if args.get("inputTokens").is_some() || args.get("outputTokens").is_some() {
+        Some((
+            nonnegative(args, "inputTokens")?,
+            nonnegative(args, "outputTokens")?,
+        ))
+    } else {
+        None
+    };
+    let bytes = args
+        .get("outputBytes")
+        .map(|_| nonnegative(args, "outputBytes"))
+        .transpose()?;
+    if tokens.is_none() && bytes.is_none() {
+        return Err(AppError::Invalid(
+            "A model accounting receipt is required.".into(),
+        ));
+    }
     let mut tx = state.pool.begin().await?;
+    // Use the same invocation-before-call lock order as reservations. A byte
+    // completion and a descendant reservation must never spend the same allowance.
+    let invocation: Uuid =
+        sqlx::query_scalar("SELECT invocation_id FROM intelligence_model_calls WHERE id=$1")
+            .bind(call)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    sqlx::query("SELECT id FROM intelligence_invocations WHERE id=$1 FOR UPDATE")
+        .bind(invocation)
+        .fetch_one(&mut *tx)
+        .await?;
     let row=sqlx::query("SELECT c.*,i.org_id,i.actor_id,i.work_ref,i.budget_kind FROM intelligence_model_calls c JOIN intelligence_invocations i ON i.id=c.invocation_id WHERE c.id=$1 FOR UPDATE OF c").bind(call).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     if row.get::<Uuid, _>("org_id") != id(scope, "organizationId")?
         || row.get::<Uuid, _>("actor_id") != id(scope, "actorId")?
@@ -210,23 +271,54 @@ async fn settle(state: &AppState, args: &Value) -> AppResult<Value> {
     {
         return Err(AppError::Forbidden);
     }
-    if row.get::<String, _>("state") == "settled" {
-        if row.get::<Option<i64>, _>("input_actual") != Some(input)
-            || row.get::<Option<i64>, _>("output_actual") != Some(output)
-        {
-            return Err(AppError::Conflict("Model usage receipt changed.".into()));
-        }
-    } else {
-        sqlx::query("UPDATE intelligence_model_calls SET state='settled',input_actual=$2,output_actual=$3,settled_at=now() WHERE id=$1").bind(call).bind(input).bind(output).execute(&mut *tx).await?;
+    let strict = row.get::<String, _>("budget_kind") == "strict_tokens";
+    if strict && tokens.is_none() {
+        return Err(AppError::Invalid(
+            "Strict calls require verified token usage.".into(),
+        ));
     }
-    let violated = row.get::<String, _>("budget_kind") == "strict_tokens"
-        && (input > row.get::<i64, _>("input_reserved")
-            || output > row.get::<i64, _>("output_reserved"));
+    let previously_settled = row.get::<String, _>("state") == "settled";
+    if let Some((input, output)) = tokens {
+        if previously_settled {
+            if row.get::<Option<i64>, _>("input_actual") != Some(input)
+                || row.get::<Option<i64>, _>("output_actual") != Some(output)
+            {
+                return Err(AppError::Conflict("Model usage receipt changed.".into()));
+            }
+        } else {
+            sqlx::query("UPDATE intelligence_model_calls SET state='settled',input_actual=$2,output_actual=$3,settled_at=now() WHERE id=$1").bind(call).bind(input).bind(output).execute(&mut *tx).await?;
+        }
+    }
+    let byte_reserve = row.get::<Option<i64>, _>("output_bytes_reserved");
+    let byte_actual = row.get::<Option<i64>, _>("output_bytes_actual");
+    if let Some(bytes) = bytes {
+        if byte_reserve.is_none() {
+            return Err(AppError::Conflict(
+                "Legacy model output remains unknown.".into(),
+            ));
+        }
+        if let Some(actual) = byte_actual {
+            if actual != bytes {
+                return Err(AppError::Conflict("Model byte receipt changed.".into()));
+            }
+        } else {
+            sqlx::query("UPDATE intelligence_model_calls SET output_bytes_actual=$2,bytes_settled_at=now() WHERE id=$1").bind(call).bind(bytes).execute(&mut *tx).await?;
+        }
+    }
+    let violated = tokens.is_some_and(|(input, output)| {
+        strict
+            && (input > row.get::<i64, _>("input_reserved")
+                || output > row.get::<i64, _>("output_reserved"))
+    }) || bytes
+        .zip(byte_reserve)
+        .is_some_and(|(actual, reserved)| actual > reserved);
     if violated {
-        sqlx::query("UPDATE intelligence_invocations SET state='failed',result=jsonb_build_object('error','provider_budget_violation'),updated_at=now() WHERE id=$1").bind(row.get::<Uuid,_>("invocation_id")).execute(&mut *tx).await?;
+        sqlx::query("UPDATE intelligence_invocations SET state='failed',result=jsonb_build_object('error','provider_budget_violation'),updated_at=now() WHERE id=$1").bind(invocation).execute(&mut *tx).await?;
     }
     tx.commit().await?;
-    Ok(json!({"callId":call,"settled":true,"providerBudgetViolation":violated}))
+    Ok(
+        json!({"callId":call,"settled":previously_settled || tokens.is_some(),"bytesSettled":byte_actual.is_some() || bytes.is_some(),"providerBudgetViolation":violated}),
+    )
 }
 
 pub async fn usage_for_invocation(
@@ -234,10 +326,10 @@ pub async fn usage_for_invocation(
     context: &ExecutionContext,
     id: Uuid,
 ) -> AppResult<Value> {
-    let row=sqlx::query("SELECT coalesce(sum(c.input_actual),0)::bigint AS input,coalesce(sum(c.output_actual),0)::bigint AS output,count(*) FILTER(WHERE c.state='settled') AS settled,count(*) FILTER(WHERE c.state='reserved') AS pending FROM intelligence_model_calls c JOIN intelligence_invocations i ON i.id=c.invocation_id WHERE i.id=$1 AND i.org_id=$2 AND i.actor_id=$3")
+    let row=sqlx::query("SELECT coalesce(sum(c.input_actual),0)::bigint AS input,coalesce(sum(c.output_actual),0)::bigint AS output,count(*) FILTER(WHERE c.state='settled') AS settled,count(*) FILTER(WHERE c.state='reserved') AS pending,coalesce(sum(c.input_bytes),0)::bigint AS input_bytes,coalesce(sum(c.output_bytes_actual),0)::bigint AS output_bytes,coalesce(sum(CASE WHEN c.output_bytes_actual IS NULL THEN coalesce(c.output_bytes_reserved,i.max_output_bytes) ELSE 0 END),0)::bigint AS reserved_output_bytes,count(*) FILTER(WHERE c.output_bytes_actual IS NULL) AS pending_byte_calls FROM intelligence_model_calls c JOIN intelligence_invocations i ON i.id=c.invocation_id WHERE i.id=$1 AND i.org_id=$2 AND i.actor_id=$3")
         .bind(id).bind(context.organization_id).bind(context.actor_id).fetch_one(&state.pool).await?;
     Ok(
-        json!({"inputTokens":row.get::<i64,_>("input"),"outputTokens":row.get::<i64,_>("output"),"settledCalls":row.get::<i64,_>("settled"),"pendingCalls":row.get::<i64,_>("pending")}),
+        json!({"inputTokens":row.get::<i64,_>("input"),"outputTokens":row.get::<i64,_>("output"),"settledCalls":row.get::<i64,_>("settled"),"pendingCalls":row.get::<i64,_>("pending"),"inputBytes":row.get::<i64,_>("input_bytes"),"outputBytes":row.get::<i64,_>("output_bytes"),"reservedOutputBytes":row.get::<i64,_>("reserved_output_bytes"),"pendingByteCalls":row.get::<i64,_>("pending_byte_calls")}),
     )
 }
 #[cfg(test)]
@@ -248,6 +340,21 @@ mod tests {
         assert!(strict_output(100, 0, Some(100), 1).is_err());
         assert_eq!(strict_output(100, 20, Some(50), 100).unwrap(), 30);
         assert!(strict_output(100, 0, None, 1).is_err());
+    }
+    #[test]
+    fn aggregate_bytes_reject_overflow_and_keep_every_context_charged() {
+        assert_eq!(byte_allowance(1024, 1024, 200, 600, 824).unwrap(), 424);
+        for (input_used, output_used, input) in [
+            (200, 600, 825),
+            (0, 1024, 1),
+            (i64::MAX, 0, 1),
+            (0, i64::MAX, 1),
+            (-1, 0, 1),
+            (0, -1, 1),
+            (0, 0, -1),
+        ] {
+            assert!(byte_allowance(1024, 1024, input_used, output_used, input).is_err());
+        }
     }
 }
 
