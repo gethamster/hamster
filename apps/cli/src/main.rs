@@ -215,6 +215,31 @@ fn run() -> Result<()> {
         return Ok(());
     }
     if args.first().map(String::as_str) == Some("setup")
+        && args.get(1).is_some_and(|action| {
+            ["component-connection-enroll", "component-connection-status"]
+                .contains(&action.as_str())
+        })
+    {
+        if args.len() != 5 {
+            bail!(
+                "component connection requires action, foundry, state directory and one owning slug; use --help"
+            );
+        }
+        let action = if args[1] == "component-connection-enroll" {
+            "enroll"
+        } else {
+            "status"
+        };
+        let report = system_setup::install::component_connections::run(
+            action,
+            &args[2],
+            Path::new(&args[3]),
+            &args[4],
+        )?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("setup")
         && args.get(1).map(String::as_str) == Some("git")
     {
         if args.len() != 4 {

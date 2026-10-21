@@ -389,6 +389,56 @@ fn stop_process(process: &Process) -> Result<()> {
 #[cfg(test)]
 mod identity_tests {
     use super::*;
+
+    fn release_catalog(http: u16, target: u16) -> Result<Catalog> {
+        Ok(serde_json::from_value(json!({
+            "schemaVersion":1,"order":["releases"],
+            "profile":{"schemaVersion":1,"name":"test","artifacts":{},"services":{
+                "releases":{"artifact":"releases","role":"service","executable":"bin/releases",
+                "arguments":[],"ports":{"http":http,"preview-hello":target,"app-hello":target},
+                "stateDirectories":[],"environment":{},"inheritEnvironment":[]}}},
+            "readiness":{"releases":{"http":format!("http://127.0.0.1:{http}/healthz")}}
+        }))?)
+    }
+
+    fn occupy_daemon(catalog: &mut Catalog) -> Result<std::net::TcpListener> {
+        // Keep the kernel-selected listener alive throughout each occupied case.
+        // Rebinding a previously released ephemeral port races parallel fixtures.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        let http = listener.local_addr()?.port();
+        catalog
+            .profile
+            .services
+            .get_mut("releases")
+            .unwrap()
+            .ports
+            .insert("http".into(), http);
+        catalog.readiness.get_mut("releases").unwrap().http =
+            Some(format!("http://127.0.0.1:{http}/healthz"));
+        Ok(listener)
+    }
+
+    #[test]
+    fn occupied_daemon_fixture_does_not_rebind_a_released_address() -> Result<()> {
+        let competitor = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        let old_address = competitor.local_addr()?;
+        let target = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        let mut catalog = release_catalog(old_address.port(), target.local_addr()?.port())?;
+        // Deterministically model another parallel fixture taking the address in
+        // the old drop/rebind window. Its ownership must not affect our new case.
+        let ours = occupy_daemon(&mut catalog)?;
+        assert_ne!(ours.local_addr()?, competitor.local_addr()?);
+        assert_eq!(
+            catalog.profile.services["releases"].ports["http"],
+            ours.local_addr()?.port()
+        );
+        let error = check_listener_ports(&catalog, "releases").unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+        Ok(())
+    }
     #[test]
     fn managed_release_targets_do_not_block_daemon_restart() -> Result<()> {
         let child = std::net::TcpListener::bind(("127.0.0.1", 0))?;
@@ -396,22 +446,19 @@ mod identity_tests {
         let daemon = std::net::TcpListener::bind(("127.0.0.1", 0))?;
         let http = daemon.local_addr()?.port();
         drop(daemon);
-        let mut catalog: Catalog = serde_json::from_value(json!({
-            "schemaVersion":1,"order":["releases"],
-            "profile":{"schemaVersion":1,"name":"test","artifacts":{},"services":{
-                "releases":{"artifact":"releases","role":"service","executable":"bin/releases",
-                "arguments":[],"ports":{"http":http,"preview-hello":target,"app-hello":target},
-                "stateDirectories":[],"environment":{},"inheritEnvironment":[]}}},
-            "readiness":{"releases":{"http":format!("http://127.0.0.1:{http}/healthz")}}
-        }))?;
+        let mut catalog = release_catalog(http, target)?;
         // The existing managed application stays listening while its controller restarts.
         check_listener_ports(&catalog, "releases")?;
-        let foreign_daemon = std::net::TcpListener::bind(("127.0.0.1", http))?;
+        let foreign_daemon = occupy_daemon(&mut catalog)?;
         assert!(check_listener_ports(&catalog, "releases").is_err());
         drop(foreign_daemon);
-        let closing = std::net::TcpListener::bind(("127.0.0.1", http))?;
-        let client = TcpStream::connect(("127.0.0.1", http))?;
+        let closing = occupy_daemon(&mut catalog)?;
+        let client = TcpStream::connect(closing.local_addr()?)?;
         let (accepted, _) = closing.accept()?;
+        // The test client closes first, so the listener port does not inherit a
+        // server-side TIME_WAIT after the delayed accepted connection closes.
+        client.shutdown(std::net::Shutdown::Both)?;
+        drop(client);
         let shutdown = thread::spawn(move || {
             thread::sleep(Duration::from_millis(75));
             drop(accepted);
@@ -420,8 +467,7 @@ mod identity_tests {
         // A verified shutdown can clear the process identity before its socket closes.
         after_owned_stop(&catalog, "releases")?;
         shutdown.join().unwrap();
-        drop(client);
-        let foreign = std::net::TcpListener::bind(("127.0.0.1", http))?;
+        let foreign = occupy_daemon(&mut catalog)?;
         assert!(after_owned_stop(&catalog, "releases").is_err());
         drop(foreign);
         catalog

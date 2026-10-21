@@ -26,6 +26,7 @@ Local installations:
 
 Component setup:
   system setup <component-plan|component-apply|component-status> foundry <state-dir> <slug> [<slug> ...]
+  system setup <component-connection-enroll|component-connection-status> foundry <state-dir> <slug>
   system setup git <foundry|local> <state-dir>
   system setup <local-plan|local-apply|local-status> <foundry|local> <state-dir> [execution|workspaces|storage|account-pool|preview-pipeline|operational-observations|all]
   system setup <plan|apply|status> <manifest.json>

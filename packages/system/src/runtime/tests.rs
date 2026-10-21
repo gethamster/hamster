@@ -452,6 +452,16 @@ fn linux_packaging_binds_real_bundle_commands_and_verifies_exported_identity() {
             if program == "docker" {
                 assert!(stream);
                 anyhow::ensure!(self.stage != "build", "synthetic build failure");
+                let (provider, model) = match self.stage {
+                    "tuara" | "provider" | "model" | "missing-model" => {
+                        ("tuara", "google/gemini-4-argon")
+                    }
+                    "openai" => ("openai", "gpt-6.1-sol"),
+                    "tuara-custom" => ("tuara", "google/gemini-4-argon-preview"),
+                    _ => ("chatgpt", "gpt-6.1-sol"),
+                };
+                assert!(args.contains(&format!("MODEL_PROVIDER={provider}")));
+                assert!(args.contains(&format!("MODEL_ID={model}")));
                 let platform = if self.stage == "amd64" {
                     "linux/amd64"
                 } else {
@@ -476,7 +486,13 @@ fn linux_packaging_binds_real_bundle_commands_and_verifies_exported_identity() {
                     _ => "docker",
                 };
                 assert!(args.contains(&format!("SANDBOX_BACKEND={sandbox}")));
-                let manifest = json!({"source":{"gitCommit":self.commit,"dirty":false},"platform":{"os":"Linux","architecture":architecture},"build":{"execution":{"profile":if self.stage == "profile" {"local"} else {"foundry"},"sandboxBackend":if self.stage == "backend" {"process"} else {sandbox}}},"artifacts":{"nativeDeploymentId":format!("build:{}", "c".repeat(32))}});
+                let mut manifest = json!({"source":{"gitCommit":self.commit,"dirty":false},"platform":{"os":"Linux","architecture":architecture},"build":{"execution":{"profile":if self.stage == "profile" {"local"} else {"foundry"},"sandboxBackend":if self.stage == "backend" {"process"} else {sandbox},"modelProvider":if self.stage=="provider" {"chatgpt"} else {provider},"modelId":if self.stage=="model" {"gpt-6.1-sol"} else {model}}},"artifacts":{"nativeDeploymentId":format!("build:{}", "c".repeat(32))}});
+                if self.stage == "missing-model" {
+                    manifest["build"]["execution"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("modelId");
+                }
                 fs::write(
                     package.join("manifest.json"),
                     serde_json::to_vec(&manifest)?,
@@ -484,6 +500,10 @@ fn linux_packaging_binds_real_bundle_commands_and_verifies_exported_identity() {
                 return Ok(String::new());
             }
             assert_eq!(program, "python3");
+            assert!(!matches!(
+                self.stage,
+                "provider" | "model" | "missing-model"
+            ));
             assert_eq!(args[1], "verify");
             assert_eq!(args[4], "--manifest-sha256");
             assert_eq!(args[5].len(), 64);
@@ -495,7 +515,21 @@ fn linux_packaging_binds_real_bundle_commands_and_verifies_exported_identity() {
         }
     }
     for stage in [
-        "ready", "amd64", "process", "ax", "backend", "dirty", "build", "profile", "verify",
+        "tuara",
+        "tuara-custom",
+        "openai",
+        "ready",
+        "amd64",
+        "process",
+        "ax",
+        "backend",
+        "dirty",
+        "build",
+        "profile",
+        "verify",
+        "provider",
+        "model",
+        "missing-model",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("source");
@@ -528,6 +562,33 @@ fn linux_packaging_binds_real_bundle_commands_and_verifies_exported_identity() {
         } else {
             args
         };
+        let args = if matches!(stage, "tuara" | "provider" | "model" | "missing-model") {
+            [args, vec!["--model-provider".into(), "tuara".into()]].concat()
+        } else if stage == "tuara-custom" {
+            [
+                args,
+                vec![
+                    "--model-provider".into(),
+                    "tuara".into(),
+                    "--model-id".into(),
+                    "google/gemini-4-argon-preview".into(),
+                ],
+            ]
+            .concat()
+        } else if stage == "openai" {
+            [
+                args,
+                vec![
+                    "--model-provider".into(),
+                    "openai".into(),
+                    "--model-id".into(),
+                    "gpt-6.1-sol".into(),
+                ],
+            ]
+            .concat()
+        } else {
+            args
+        };
         let result = super::native::build_with(
             &args,
             &Fixture {
@@ -538,16 +599,104 @@ fn linux_packaging_binds_real_bundle_commands_and_verifies_exported_identity() {
         );
         assert_eq!(
             result.is_ok(),
-            matches!(stage, "ready" | "amd64" | "process" | "ax"),
-            "{stage}"
+            matches!(
+                stage,
+                "tuara" | "tuara-custom" | "openai" | "ready" | "amd64" | "process" | "ax"
+            ),
+            "{stage}: {result:?}"
         );
         if let Ok(receipt) = result {
+            assert_eq!(
+                receipt["modelProvider"],
+                if stage.starts_with("tuara") {
+                    "tuara"
+                } else if stage == "openai" {
+                    "openai"
+                } else {
+                    "chatgpt"
+                }
+            );
+            assert_eq!(
+                receipt["modelId"],
+                if stage == "tuara-custom" {
+                    "google/gemini-4-argon-preview"
+                } else if stage == "tuara" {
+                    "google/gemini-4-argon"
+                } else {
+                    "gpt-6.1-sol"
+                }
+            );
             assert_eq!(
                 receipt["nativeDeploymentId"],
                 format!("build:{}", "c".repeat(32))
             );
         }
     }
+}
+
+#[test]
+fn linux_packaging_refuses_invalid_model_options_before_any_external_effects() {
+    struct RefuseEffects;
+    impl super::build::Backend for RefuseEffects {
+        fn call(&self, _: &str, _: &[std::ffi::OsString], _: bool) -> anyhow::Result<String> {
+            panic!("invalid model configuration reached an external command")
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("source");
+    std::fs::create_dir_all(root.join("discovery/containers/native-package")).unwrap();
+    std::fs::write(
+        root.join("discovery/containers/native-package/Dockerfile"),
+        "fixture",
+    )
+    .unwrap();
+    let base = vec![
+        "--repository".into(),
+        root.display().to_string(),
+        "--sdk-repository".into(),
+        root.display().to_string(),
+        "--execution-profile".into(),
+        "foundry".into(),
+        "--output".into(),
+        dir.path().join("output").display().to_string(),
+    ];
+    for (provider, model) in [
+        ("foreign", "valid"),
+        ("tuara", ""),
+        ("tuara", "google/../model"),
+        ("tuara", "google/model/extra"),
+        ("tuara", "https://example.test"),
+        ("tuara", "model\nsecret"),
+        ("chatgpt", "google/gemini-4-argon"),
+        ("openai", "google/gemini-4-argon"),
+    ] {
+        let args = [
+            base.clone(),
+            vec![
+                "--model-provider".into(),
+                provider.into(),
+                "--model-id".into(),
+                model.into(),
+            ],
+        ]
+        .concat();
+        assert!(super::native::build_with(&args, &RefuseEffects).is_err());
+    }
+    for tail in [
+        vec!["--api-key", "never-forward-credentials"],
+        vec!["--model-provider", "tuara", "--model-provider", "chatgpt"],
+    ] {
+        let args = [base.clone(), tail.into_iter().map(str::to_string).collect()].concat();
+        assert!(super::native::build_with(&args, &RefuseEffects).is_err());
+    }
+}
+
+#[test]
+fn linux_package_recipe_passes_the_selected_model_to_the_owning_packager() {
+    let recipe = include_str!("../../../../discovery/containers/native-package/Dockerfile");
+    assert!(recipe.contains("ARG MODEL_PROVIDER=chatgpt"));
+    assert!(recipe.contains("ARG MODEL_ID=gpt-6.1-sol"));
+    assert!(recipe.contains("--model-provider \"$MODEL_PROVIDER\" --model-id \"$MODEL_ID\""));
 }
 
 #[test]

@@ -8,6 +8,8 @@ ARG SYSTEM_SOURCE_COMMIT
 ARG EXECUTION_PROFILE
 ARG TARGETARCH
 ARG SANDBOX_BACKEND=docker
+ARG MODEL_PROVIDER=chatgpt
+ARG MODEL_ID=gpt-6.1-sol
 WORKDIR /source
 RUN git clone /inputs/system.bundle . && test "$(git rev-parse HEAD)" = "$SYSTEM_SOURCE_COMMIT" \
     && test -z "$(git status --porcelain)" \
@@ -17,7 +19,7 @@ RUN --mount=type=cache,id=system-native-linux-registry,target=/usr/local/cargo/r
     --mount=type=cache,id=system-native-linux-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=system-native-linux-target-${TARGETARCH},target=/target,sharing=locked \
     CARGO_NET_GIT_FETCH_WITH_CLI=true cargo fetch --locked --manifest-path apps/agent/Cargo.toml \
-    && apps/agent/scripts/package.sh --execution-profile "$EXECUTION_PROFILE" --sandbox-backend "$SANDBOX_BACKEND" --output /packages --target-dir /target \
+    && apps/agent/scripts/package.sh --execution-profile "$EXECUTION_PROFILE" --sandbox-backend "$SANDBOX_BACKEND" --model-provider "$MODEL_PROVIDER" --model-id "$MODEL_ID" --output /packages --target-dir /target \
     && for archive in /packages/*.tar.gz; do tar -xzf "$archive" -C /packages; done \
     && for package in /packages/system-agent-*; do \
          if [ -d "$package" ]; then python3 apps/agent/scripts/native_package.py verify --package "$package"; fi; \

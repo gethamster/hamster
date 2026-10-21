@@ -5,6 +5,56 @@ use serde_json::{Value, json};
 use std::{ffi::OsString, fs, path::PathBuf};
 
 const RECIPE: &str = "discovery/containers/native-package/Dockerfile";
+
+enum ModelProvider {
+    OpenAi,
+    ChatGpt,
+    Tuara,
+}
+impl ModelProvider {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai",
+            Self::ChatGpt => "chatgpt",
+            Self::Tuara => "tuara",
+        }
+    }
+}
+struct ModelSelection {
+    provider: ModelProvider,
+    id: String,
+}
+impl ModelSelection {
+    fn parse(provider: &str, id: &str) -> Result<Self> {
+        let provider = match provider {
+            "openai" => ModelProvider::OpenAi,
+            "chatgpt" => ModelProvider::ChatGpt,
+            "tuara" => ModelProvider::Tuara,
+            _ => anyhow::bail!("unsupported native model provider"),
+        };
+        let segments: Vec<_> = id.split('/').collect();
+        ensure!(
+            id.len() <= 128
+                && segments.len()
+                    <= if matches!(provider, ModelProvider::Tuara) {
+                        2
+                    } else {
+                        1
+                    }
+                && segments.iter().all(|segment| !segment.is_empty()
+                    && !matches!(*segment, "." | "..")
+                    && segment
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric()
+                            || matches!(byte, b'-' | b'_' | b'.'))),
+            "invalid native model identifier; only Tuara accepts provider/model"
+        );
+        Ok(Self {
+            provider,
+            id: id.into(),
+        })
+    }
+}
 pub(super) fn package(arguments: &[String]) -> Result<Value> {
     build_with(arguments, &Local)
 }
@@ -20,6 +70,7 @@ struct Paths {
     profile: String,
     platform: String,
     backend: String,
+    model: ModelSelection,
 }
 fn paths(arguments: &[String]) -> Result<Paths> {
     let arguments = if arguments.iter().any(|argument| argument == "--platform") {
@@ -35,6 +86,27 @@ fn paths(arguments: &[String]) -> Result<Paths> {
     } else {
         [arguments, vec!["--sandbox-backend".into(), "docker".into()]].concat()
     };
+    let arguments = if arguments
+        .iter()
+        .any(|argument| argument == "--model-provider")
+    {
+        arguments
+    } else {
+        [arguments, vec!["--model-provider".into(), "chatgpt".into()]].concat()
+    };
+    let default_model = if arguments
+        .windows(2)
+        .any(|pair| pair == ["--model-provider", "tuara"])
+    {
+        "google/gemini-4-argon"
+    } else {
+        "gpt-6.1-sol"
+    };
+    let arguments = if arguments.iter().any(|argument| argument == "--model-id") {
+        arguments
+    } else {
+        [arguments, vec!["--model-id".into(), default_model.into()]].concat()
+    };
     let options = super::options(
         &arguments,
         &[
@@ -44,11 +116,14 @@ fn paths(arguments: &[String]) -> Result<Paths> {
             "--output",
             "--platform",
             "--sandbox-backend",
+            "--model-provider",
+            "--model-id",
         ],
     )?;
     let profile = &options["--execution-profile"];
     let platform = &options["--platform"];
     let backend = &options["--sandbox-backend"];
+    let model = ModelSelection::parse(&options["--model-provider"], &options["--model-id"])?;
     ensure!(
         matches!(backend.as_str(), "docker" | "process" | "ax"),
         "unsupported native sandbox backend"
@@ -100,6 +175,7 @@ fn paths(arguments: &[String]) -> Result<Paths> {
         profile: profile.clone(),
         platform: platform.clone(),
         backend: backend.clone(),
+        model,
     })
 }
 fn identities(paths: &Paths, backend: &impl Backend) -> Result<(String, String)> {
@@ -180,36 +256,24 @@ pub(super) fn build_with(arguments: &[String], backend: &impl Backend) -> Result
         format!("EXECUTION_PROFILE={}", paths.profile).into(),
         "--build-arg".into(),
         format!("SANDBOX_BACKEND={}", paths.backend).into(),
+        "--build-arg".into(),
+        format!("MODEL_PROVIDER={}", paths.model.provider.name()).into(),
+        "--build-arg".into(),
+        format!("MODEL_ID={}", paths.model.id).into(),
         "--output".into(),
         format!("type=local,dest={}", paths.output.display()).into(),
         context.path().as_os_str().into(),
     ];
     backend.call("docker", &args, true)?;
-    let manifest = verify_output(
-        backend,
-        &paths.root,
-        &paths.output,
-        &commit,
-        &paths.profile,
-        &paths.platform,
-        &paths.backend,
-    )?;
+    let manifest = verify_output(backend, &paths, &commit)?;
     Ok(
-        json!({"sourceCommit":commit,"sdkCommit":sdk_commit,"executionProfile":paths.profile,"sandboxBackend":paths.backend,"platform":{"os":"linux","architecture":paths.platform.strip_prefix("linux/").context("invalid build platform")?},"output":paths.output,"recipe":RECIPE,"nativeDeploymentId":manifest["artifacts"]["nativeDeploymentId"]}),
+        json!({"sourceCommit":commit,"sdkCommit":sdk_commit,"executionProfile":paths.profile,"sandboxBackend":paths.backend,"modelProvider":paths.model.provider.name(),"modelId":paths.model.id,"platform":{"os":"linux","architecture":paths.platform.strip_prefix("linux/").context("invalid build platform")?},"output":paths.output,"recipe":RECIPE,"nativeDeploymentId":manifest["artifacts"]["nativeDeploymentId"]}),
     )
 }
 
-fn verify_output(
-    backend: &impl Backend,
-    root: &std::path::Path,
-    output: &std::path::Path,
-    commit: &str,
-    profile: &str,
-    platform: &str,
-    sandbox_backend: &str,
-) -> Result<Value> {
+fn verify_output(backend: &impl Backend, paths: &Paths, commit: &str) -> Result<Value> {
     use sha2::{Digest, Sha256};
-    let packages = fs::read_dir(output)?
+    let packages = fs::read_dir(&paths.output)?
         .collect::<std::io::Result<Vec<_>>>()?
         .into_iter()
         .filter(|entry| entry.path().join("manifest.json").is_file())
@@ -225,7 +289,7 @@ fn verify_output(
         "native manifest exceeds bound"
     );
     let manifest: Value = serde_json::from_slice(&bytes)?;
-    let architecture = if platform == "linux/arm64" {
+    let architecture = if paths.platform == "linux/arm64" {
         "aarch64"
     } else {
         "x86_64"
@@ -244,18 +308,25 @@ fn verify_output(
         "native deployment identity missing"
     );
     ensure!(
-        manifest["build"]["execution"]["profile"] == profile,
+        manifest["build"]["execution"]["profile"] == paths.profile,
         "native execution profile differs"
     );
     ensure!(
-        manifest["build"]["execution"]["sandboxBackend"] == sandbox_backend,
+        manifest["build"]["execution"]["sandboxBackend"] == paths.backend,
         "native sandbox backend differs"
+    );
+    ensure!(
+        manifest["build"]["execution"]["modelProvider"] == paths.model.provider.name()
+            && manifest["build"]["execution"]["modelId"] == paths.model.id,
+        "native model execution identity differs"
     );
     let hash = format!("{:x}", Sha256::digest(&bytes));
     backend.call(
         "python3",
         &[
-            root.join("apps/agent/scripts/native_package.py")
+            paths
+                .root
+                .join("apps/agent/scripts/native_package.py")
                 .into_os_string(),
             "verify".into(),
             "--package".into(),

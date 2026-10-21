@@ -70,6 +70,29 @@ credential bytes are transferred privately to Horde's managed credential store.
 packaged conversation model; the legacy
 `SYSTEM_DELIVERY_CODEX_MODEL` setting applies only to Codex. Operator-owned
 Delivery profiles require explicit adoption before switching to Tuara.
+To reuse an already provisioned managed Tuara account, set
+`"SYSTEM_DELIVERY_ACCOUNT_ID": "<existing-account-uuid>"` in the private installer
+configuration. The account must belong to the installation's owning project,
+already be granted to every configured project, and have active, unexpired API
+credentials at the exact Tuara endpoint. Selection never creates an account,
+copies or renews credentials, adds grants, or rewrites a project profile. After
+successful validation, System atomically retains only the account, owning project,
+installation scope, provider and exact model identities in a mode 0600 receipt.
+Bare restarts reuse that selection and revalidate each current project's existing
+grant and profile. The receipt contains no credential or private configuration
+path. Model overrides survive restarts; conflicting account, owner, provider or
+packaged model identities hold rather than rewriting the binding. Rebinding an
+existing selection requires a separate supported ownership change.
+Before installation, use Delivery's owning `account grant` and
+`project configure <project> --file <reviewed-profile.toml>` commands if needed.
+Every installed coding role (`planner`, `worker`, `reviewer`, `native`, and
+`codex`) and its configured fallback chain must already select that account,
+the exact model, `FOUNDRY_TUARA_API_KEY`, and `stream = false`, without program or
+request-body overrides. A named provider such as `foundry-tuara-argon` is accepted;
+unrelated settings and roles stay unchanged. An explicit legacy Codex role still
+holds adoption, even when the generic roles use Tuara; change it only through a
+reviewed Delivery profile. Invalid selections fail without account or profile
+provisioning effects.
 Preserve the existing native authored-owner upgrade gate: changing the agent
 source revision requires a separate state directory or an explicitly supported
 ownership migration. A package rebuild alone does not migrate retained sessions.

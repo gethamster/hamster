@@ -244,7 +244,7 @@ pub(super) fn configure(
         );
     } else {
         // The fixed read-only mount also exists for the explicit API-key profile.
-        archive::private_write(&p.options.state.join("apps/chatgpt-access.json"), b"{}\n")?;
+        prepare_discovery_owner_mount(&p.options.state.join("apps/chatgpt-access.json"))?;
     }
     let postgres: Environment =
         serde_json::from_slice(&fs::read(p.options.state.join("apps/postgres-env.json"))?)?;
@@ -257,6 +257,45 @@ pub(super) fn configure(
             &p.options.state.join(format!("config/{name}.env")),
             raw_environment(&values)?.as_bytes(),
         )?;
+    }
+    Ok(())
+}
+
+pub(super) fn prepare_discovery_owner_mount(path: &std::path::Path) -> Result<()> {
+    use std::{
+        fs::OpenOptions,
+        io::{ErrorKind, Write},
+        os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    };
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+    {
+        Ok(mut file) => {
+            file.write_all(b"{}\n")?;
+            file.sync_all()?;
+        }
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            // Discovery may borrow this independently owned mount. Validate its
+            // filesystem boundary without reading, replacing or renewing access.
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(path)?;
+            let metadata = file.metadata()?;
+            ensure!(
+                metadata.is_file()
+                    && metadata.permissions().mode() & 0o077 == 0
+                    && metadata.uid() == unsafe { libc::geteuid() }
+                    && metadata.nlink() == 1
+                    && metadata.len() <= 64 * 1024,
+                "Discovery access mount must be a private owner regular file within 64 KiB"
+            );
+        }
+        Err(error) => return Err(error.into()),
     }
     Ok(())
 }

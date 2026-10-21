@@ -3,6 +3,180 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 #[test]
+fn api_profile_preserves_the_independent_discovery_owner_mount() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let state = tempfile::tempdir().unwrap();
+    let path = state.path().join("chatgpt-access.json");
+    let original = b"{\"synthetic_owner\":\"independent-discovery\"}\n";
+    std::fs::write(&path, original).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let metadata = std::fs::metadata(&path).unwrap();
+    prepare_discovery_owner_mount(&path).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    let preserved = std::fs::metadata(&path).unwrap();
+    assert_eq!(preserved.ino(), metadata.ino());
+    assert_eq!(
+        preserved.permissions().mode(),
+        metadata.permissions().mode()
+    );
+    prepare_discovery_owner_mount(&path).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+    prepare_discovery_owner_mount(&path).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o400
+    );
+}
+
+#[test]
+fn api_profile_creates_only_an_absent_inert_discovery_mount() {
+    use std::os::unix::fs::PermissionsExt;
+    let state = tempfile::tempdir().unwrap();
+    let path = state.path().join("chatgpt-access.json");
+    prepare_discovery_owner_mount(&path).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"{}\n");
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn api_profile_rejects_unsafe_discovery_mounts_without_changing_them() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let state = tempfile::tempdir().unwrap();
+    let target = state.path().join("target");
+    let original = b"independent synthetic owner";
+    std::fs::write(&target, original).unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let path = state.path().join("chatgpt-access.json");
+    symlink(&target, &path).unwrap();
+    assert!(prepare_discovery_owner_mount(&path).is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), original);
+    std::fs::remove_file(&path).unwrap();
+    symlink(state.path().join("absent"), &path).unwrap();
+    assert!(prepare_discovery_owner_mount(&path).is_err());
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(prepare_discovery_owner_mount(&path).is_err());
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::hard_link(&target, &path).unwrap();
+    assert!(prepare_discovery_owner_mount(&path).is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), original);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, original).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(prepare_discovery_owner_mount(&path).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let oversized = vec![b'x'; 64 * 1024 + 1];
+    std::fs::write(&path, &oversized).unwrap();
+    assert!(prepare_discovery_owner_mount(&path).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), oversized);
+}
+
+#[test]
+fn api_profile_container_configuration_preserves_discovery_credentials_and_provider() {
+    use super::{InstallOptions, PreparedInstall, ReleaseSource, archive};
+    use std::fs;
+    let temporary = tempfile::tempdir().unwrap();
+    let state = temporary.path().canonicalize().unwrap();
+    for directory in ["apps", "config", "apps/native", "apps/observations"] {
+        archive::private_directory(&state.join(directory)).unwrap();
+    }
+    for name in ["release", "signals"] {
+        archive::private_write(&state.join(format!("config/{name}.env")), b"EXISTING=1\n").unwrap();
+    }
+    archive::private_write(&state.join("apps/postgres-env.json"), b"{}").unwrap();
+    let owner = b"{\"synthetic_owner\":\"standalone-discovery\"}\n";
+    let provider =
+        b"ADAM_MODEL_PROVIDER='chatgpt'\nADAM_CHATGPT_ACCESS_FILE='/config/chatgpt-access.json'\n";
+    archive::private_write(&state.join("apps/chatgpt-access.json"), owner).unwrap();
+    archive::private_write(&state.join("config/discover-provider.env"), provider).unwrap();
+    let prepared = PreparedInstall {
+        options: InstallOptions {
+            scope: "foundry".into(),
+            state: state.clone(),
+            source: ReleaseSource::Directory(state.clone()),
+            port_offset: 0,
+            config: None,
+        },
+        manifest: json!({"compositionProfile":"host-docker"}),
+        release_root: state.clone(),
+        studio_root: state.clone(),
+        agent_root: state.clone(),
+        resources_root: state.clone(),
+    };
+    let routes = json!({"org":{"runtimeUrl":"http://127.0.0.1:17510/","revision":"exact-revision","applicationId":"system-agent"}}).to_string();
+    let studio = BTreeMap::from([
+        (
+            "DATABASE_URL".into(),
+            "postgres://system:synthetic@127.0.0.1:5432/studio".into(),
+        ),
+        ("FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(), routes.clone()),
+        ("FOUNDRY_BOOTSTRAP_ORGANIZATION_ID".into(), "org".into()),
+        (
+            "FOUNDRY_ACCEPTANCE_KEY".into(),
+            "synthetic-acceptance".into(),
+        ),
+        ("FOUNDRY_BACKEND_CREDENTIALS_JSON".into(), "{}".into()),
+    ]);
+    let native = BTreeMap::from([
+        (
+            "SYSTEM_AGENT_STATE_DIR".into(),
+            state.join("apps/native").to_str().unwrap().into(),
+        ),
+        (
+            "SYSTEM_OBSERVATION_SPOOL".into(),
+            state.join("apps/observations").to_str().unwrap().into(),
+        ),
+        ("ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(), routes),
+        ("FOUNDRY_TUARA_API_KEY".into(), "synthetic-tuara-key".into()),
+    ]);
+    for _ in 0..2 {
+        configure(&prepared, &studio, &native).unwrap();
+        assert_eq!(
+            fs::read(state.join("apps/chatgpt-access.json")).unwrap(),
+            owner
+        );
+        assert_eq!(
+            fs::read(state.join("config/discover-provider.env")).unwrap(),
+            provider
+        );
+        let native_env = fs::read_to_string(state.join("config/native-agent.env")).unwrap();
+        assert!(native_env.contains("FOUNDRY_TUARA_API_KEY=synthetic-tuara-key\n"));
+        assert!(!native_env.contains("SYSTEM_AGENT_CHATGPT_ACCESS_FILE="));
+    }
+}
+
+#[test]
+fn horde_only_component_connection_does_not_expand_release_or_signals_authority() {
+    let input = BTreeMap::from([
+        ("FOUNDRY_BOOTSTRAP_ORGANIZATION_ID".into(), "org".into()),
+        ("FOUNDRY_ACCEPTANCE_KEY".into(), "existing-acceptance".into()),
+        ("FOUNDRY_RELEASES_URL".into(), "http://release:8082/".into()),
+        ("FOUNDRY_BACKEND_CREDENTIALS_JSON".into(), json!({
+            "legacy": {"organizationId":"org","tenantId":"foundry","releasesToken":"existing-release"},
+            "discover": {"organizationId":"org","tenantId":"foundry","hordeToken":"private-horde-only","repo":"/private/discover"}
+        }).to_string()),
+    ]);
+    let release = super::apps::release_environment(&input).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&release["RELEASES_FOUNDRY_PROJECTS_JSON"])
+            .unwrap(),
+        json!([["foundry", "legacy"]])
+    );
+    let signals = super::apps::signals_environment(&input).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&signals["RELEASES_RESOLUTION_PROJECTS_JSON"])
+            .unwrap(),
+        json!([{"tenant_id":"foundry","project_id":"legacy","base_url":"http://release:8082/","token":"existing-release"}])
+    );
+}
+
+#[test]
 fn container_routes_preserve_organization_revision_and_public_origins() {
     let route = json!({"org": {"runtimeUrl":"http://127.0.0.1:17416/", "revision":"source:abc", "tenantId":"org", "projectId":"system", "applicationId":"system-agent"}}).to_string();
     let input = BTreeMap::from([

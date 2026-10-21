@@ -107,6 +107,18 @@ System does not open their databases or represent generated configuration as an
 API operation. Production readiness and the complete agent-to-release cycle
 remain separate acceptance gates.
 
+The host-Docker Discovery container runs the standalone conversational service,
+Runs, and System's native agent as essential processes. UI conversations and
+maintenance use the native agent's owning route; its Tuara selection does not
+change the standalone service's provider. Keep that service's explicit
+`config/discover-provider.env` and credential owner valid separately. An expired
+borrowed ChatGPT credential stops the whole container; System does not renew it.
+Selecting an API-key native profile preserves an existing private
+`apps/chatgpt-access.json` mount without reading or replacing its contents. Only
+a fresh installation with no such mount receives an inert empty object. This
+preservation does not qualify the credential or move existing sessions to a new
+provider.
+
 Discovery's Runs service receives the private Signals producer endpoint and
 tenant credential through `ADAM_RUNS_OBSERVATIONS_URL` and
 `ADAM_RUNS_OBSERVATIONS_TENANT_TOKENS_JSON`. Bootstrap reconciles those settings
@@ -319,3 +331,62 @@ Fake HTTP tests qualify client validation and recovery logic only. The integrati
 owner must run the actual native System producer against the actual candidate
 Delivery server, package-context checks, coverage and full repository gates
 before publication. Fixtures do not qualify that producer/consumer boundary.
+
+## Connecting a registered component to Studio
+
+A registered owning component can receive a separate Horde-only Studio repository
+connection through System's private installation owner:
+
+```sh
+system setup component-connection-enroll foundry <state-dir> discover
+system setup component-connection-status foundry <state-dir> discover
+```
+
+These commands currently support the installed Foundry host-Docker profile. They
+select one owning entry from the compiled component catalog and require its
+existing successful authenticated Delivery registration receipt. They do not
+register a missing project. Run enrollment during quiescent installation
+maintenance: do not concurrently install, start, stop or refresh an execution
+owner. Its lock serializes connection commands; it is not a transaction across
+all installation writers or across the independently rendered files.
+For Adam, use `discover`, backend project
+`79d83c80-4c88-56b3-a722-4d8246d18b8c`, with an independent checkout at
+`<state-dir>/workspaces/discover`. Preserve the original `system` project and its
+Runs. A repository already owned by another Horde project cannot be transferred
+by adding one of its worktrees.
+
+Enrollment retains a new project-specific bridge credential in a private
+installation receipt before rendering the bridge's SHA-256 grant, Studio's
+backend binding, and its derived environment file. Retries reconcile those same
+inputs with the original credential. Changed organization, project, checkout
+identity, existing credential or repository binding holds the operation. Raw
+credentials, receipts, runtime configuration and Studio's environment remain
+mode 0600 regular files without symlinks or hard-link aliases. Bootstrap's
+hash-only bridge configuration and setup-service token may retain their existing
+mode 0644 inside owner-only state and configuration directories; enrollment
+preserves the bridge's container-readable mode. Status creates no files and
+reports incomplete rendering after an interruption.
+Credentials are never printed or placed in CLI arguments.
+
+The connection persists through the existing application configuration owner, so
+an installation refresh retains it. Bootstrap upgrades also retain valid extra
+bridge grants, reconcile known legacy project aliases, and reject duplicate
+identities or conflicting installation-owned hashes. It grants only Horde access:
+Releases and Signals credentials are absent, and their derived scopes include only separately
+provisioned Releases connections. Enrollment does not change native model
+credentials, retained execution owners, account grants, Git policies, application
+release targets, automatic-delivery qualification or a routine's authorization.
+
+The result reports `configured`, `reloadRequired: true` and
+`activationVerified: false`. It does not restart services or claim the running
+Studio/bridge has loaded the configuration. Use the normal controlled installation
+lifecycle after quiescence and verify the reloaded project scope before admitting
+work; preserve all owner compatibility and installation-readiness gates.
+
+After reload, create a distinct Studio project through the owning
+`organization.create_project` operation, with a stable `operationId` and
+`repositoryId: "79d83c80-4c88-56b3-a722-4d8246d18b8c"`. The authenticated
+administration project-create API uses the same owner. Its returned Studio project
+ID is distinct from the backend project ID. Connecting an existing System project
+to a different repository is rejected. Any nightly grant and matching Horde
+maintenance policy must name the new project's actual repository scope.

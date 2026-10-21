@@ -15,6 +15,7 @@ use std::{
 };
 
 const MAX_FILE: u64 = 1024 * 1024;
+pub(crate) mod bridge;
 mod telemetry;
 const REQUIRED: &[&str] = &[
     "discover.env",
@@ -345,7 +346,8 @@ fn reconcile_existing(
         let original = read_text(&path)?;
         let expected = content.clone();
         *content = match name.as_str() {
-            "project-map.json" | "config/bridge.json" | "config/git-proxy.json" => expected,
+            "project-map.json" | "config/git-proxy.json" => expected,
+            "config/bridge.json" => bridge::reconcile(&original, &expected, &identities)?,
             "config/discover.env" | "config/discover-runs.env" => {
                 let mut grants: Value =
                     serde_json::from_str(&env_value(&original, "ADAM_RUNS_GRANTS_JSON")?)
