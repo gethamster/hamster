@@ -108,6 +108,7 @@ fn validate(input: &Proposal) -> AppResult<()> {
     }
     Ok(())
 }
+
 pub(super) async fn source_guard(
     state: &AppState,
     conn: &mut PgConnection,
@@ -509,4 +510,80 @@ pub(super) async fn operation(
     let result = project(state, &mut tx, &row, ctx).await?;
     tx.commit().await?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod maintenance_budget_tests {
+    use super::*;
+
+    fn proposal() -> Proposal {
+        serde_json::from_value(json!({
+            "operationId":"maintenance-budget-regression", "targetId":Uuid::nil(),
+            "targetVersion":1, "action":"agent.invoke", "intent":"routine",
+            "arguments":{"upstreamMaintenance":{
+                "policyId":"adam-upstream", "policyRevision":1,
+                "upstreamRepositories":["vercel/ai","vercel/chat","vercel/eve"],
+                "budget":{"reference":"approved-worker-budget", "max_model_calls":200,
+                    "max_input_bytes":8388608, "max_output_bytes":1048576}}},
+            "expiresAt":Utc::now()+chrono::Duration::days(2), "maxInvocations":2,
+            "maxAttempts":1, "budgetKind":"bounded_calls", "maxModelCalls":20,
+            "maxInputBytes":262144, "maxOutputBytes":65536,
+            "timezone":"America/Los_Angeles", "localTime":"23:00",
+            "weekdays":[1,2,3,4,5,6,7]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn distinct_worker_budget_does_not_replace_the_supervisor_budget() {
+        validate(&proposal()).unwrap();
+        assert!(
+            validate(&Proposal {
+                max_model_calls: 101,
+                ..proposal()
+            })
+            .is_err()
+        );
+        assert!(
+            validate(&Proposal {
+                max_input_bytes: 1_048_577,
+                ..proposal()
+            })
+            .is_err()
+        );
+        assert!(
+            validate(&Proposal {
+                max_output_bytes: 1_048_577,
+                ..proposal()
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn maintenance_marker_never_extends_finite_grant_or_invocation_lifetime() {
+        assert!(
+            validate(&Proposal {
+                expires_at: Utc::now() + chrono::Duration::days(31),
+                ..proposal()
+            })
+            .is_err()
+        );
+        let invocation = Proposal {
+            intent: "invocation".into(),
+            max_invocations: 1,
+            timezone: None,
+            local_time: None,
+            weekdays: None,
+            ..proposal()
+        };
+        validate(&invocation).unwrap();
+        assert!(
+            validate(&Proposal {
+                expires_at: Utc::now() + chrono::Duration::days(8),
+                ..invocation
+            })
+            .is_err()
+        );
+    }
 }

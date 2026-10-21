@@ -22,9 +22,9 @@ typed marker to the approved invocation arguments:
     "upstreamRepositories": ["vercel/ai", "vercel/chat", "vercel/eve"],
     "budget": {
       "reference": "OWNER_APPROVED_WORKER_BUDGET",
-      "max_model_calls": 20,
-      "max_input_bytes": 262144,
-      "max_output_bytes": 65536
+      "max_model_calls": 200,
+      "max_input_bytes": 8388608,
+      "max_output_bytes": 1048576
     }
   }
 }
@@ -34,6 +34,18 @@ These example numbers do not authorize spending. The owner must select an
 execution budget and grant through the supported flow. Worker budgets are
 separate from the routine invocation's scan/supervision budget. No additional
 worker-count or task-count cap is introduced.
+
+The maintenance worker marker supports at most 200 model calls, 8 MiB of input,
+and 1 MiB of output, aggregated across roots and descendants for one admitted
+invocation. Horde must register a matching operator policy and enforces the
+smaller admitted budget. These ceilings do not create authority or authorize a
+model call. The separate supervisor proposal retains its ordinary limits of
+100 calls and 1 MiB per input/output limit; an owner can approve smaller values.
+
+Routine grants still expire within 30 days, and one-off invocation grants within
+seven days. A longer planning or budget-approval horizon does not extend those
+lifetimes. Use the existing human renewal flow for later periods, keep the final
+approved expiry as an additional boundary, and never renew authority silently.
 
 The dispatcher derives a snake-case `upstream_maintenance` binding from the
 owning approved invocation. Model arguments cannot supply or enlarge it. The
