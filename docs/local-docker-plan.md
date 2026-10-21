@@ -124,6 +124,10 @@ failure, and signal forwarding. Build every changed image from the declared reci
 and qualified inputs before publishing. Bounded recipe builds have verified the registry and RustFS static binaries
 inside the Releases and WALGIT aggregate runtimes. Their version/help checks pass.
 These are recipe checks, without installation state or a qualified user journey.
+Discovery verifies the credential-free native snapshot before making only its
+image directories readable and searchable by every runtime UID. A second build
+verification runs without root or supplementary groups; package bytes, file
+modes, deployment identities, credentials, and private state remain unchanged.
 Source checks do not qualify a missing
 Linux native package or an upstream preview adapter.
 
