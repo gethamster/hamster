@@ -210,10 +210,7 @@ fn container_routes_preserve_organization_revision_and_public_origins() {
     );
     let routes: serde_json::Value =
         serde_json::from_str(&output["FOUNDRY_ORGANIZATION_EXECUTION_JSON"]).unwrap();
-    assert_eq!(
-        routes["org"]["runtimeUrl"],
-        "http://discover.system.svc.cluster.local:17510/"
-    );
+    assert_eq!(routes["org"]["runtimeUrl"], "http://127.0.0.1:17416/");
     assert_eq!(routes["org"]["revision"], "source:abc");
     assert_eq!(routes["org"]["tenantId"], "org");
     let release = super::apps::release_environment(&input).unwrap();

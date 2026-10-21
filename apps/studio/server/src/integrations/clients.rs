@@ -27,6 +27,7 @@ pub struct Clients {
     audience: String,
     credentials: HashMap<String, Credentials>,
     retained_transport: HashMap<String, url::Url>,
+    owner_aliases: super::runtime_owners::Aliases,
 }
 #[derive(Serialize)]
 struct Assertion {
@@ -84,6 +85,7 @@ impl Clients {
                 .unwrap_or_else(|_| "adam-foundry".into()),
             credentials,
             retained_transport: retained_transport::configured()?,
+            owner_aliases: super::runtime_owners::Aliases::configured()?,
         })
     }
     pub fn grant(&self, project: &str, tenant: &str) -> AppResult<&Credentials> {
@@ -190,9 +192,26 @@ impl Clients {
         )
         .map_err(|_| AppError::Unavailable("Agent authentication is unavailable.".into()))?;
         let owner_url = base(&conversation.runtime_url)?;
-        let transport = self
-            .retained_transport
-            .get(owner_url.as_str())
+        let alias_transport = if conversation.application_id == "system-agent" {
+            self.owner_aliases.transport(
+                conversation.org,
+                &crate::intelligence::runtime_affinity::Profile {
+                    runtime_url: conversation.runtime_url.clone(),
+                    application_id: conversation.application_id.clone(),
+                    application_revision: conversation
+                        .application_revision
+                        .clone()
+                        .ok_or(AppError::Forbidden)?,
+                    tenant_id: conversation.tenant.clone(),
+                    project_id: conversation.backend_project.clone(),
+                },
+            )?
+        } else {
+            None
+        };
+        let transport = alias_transport
+            .as_ref()
+            .or_else(|| self.retained_transport.get(owner_url.as_str()))
             .unwrap_or(&owner_url);
         Ok(self
             .http

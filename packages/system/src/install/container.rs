@@ -166,26 +166,10 @@ pub(super) fn studio_environment(input: &Environment) -> Result<Environment> {
     ] {
         result.insert(key.into(), value.into());
     }
-    rewrite_routes(&mut result, "FOUNDRY_ORGANIZATION_EXECUTION_JSON")?;
+    result
+        .entry("FOUNDRY_RUNTIME_OWNER_ALIASES_JSON".into())
+        .or_insert_with(|| "[]".into());
     Ok(result)
-}
-
-fn rewrite_routes(values: &mut Environment, key: &str) -> Result<()> {
-    let mut routes: Value = serde_json::from_str(
-        values
-            .get(key)
-            .ok_or_else(|| anyhow::anyhow!("missing organization execution routes"))?,
-    )?;
-    let organizations = routes
-        .as_object_mut()
-        .ok_or_else(|| anyhow::anyhow!("invalid organization execution routes"))?;
-    for route in organizations.values_mut() {
-        ensure!(route.is_object(), "invalid organization execution route");
-        route["runtimeUrl"] =
-            Value::String("http://discover.system.svc.cluster.local:17510/".into());
-    }
-    values.insert(key.into(), routes.to_string());
-    Ok(())
 }
 
 pub(super) fn raw_environment(values: &Environment) -> Result<String> {
@@ -259,7 +243,7 @@ pub(super) fn configure(
         "ADAM_FOUNDRY_TOOLS_URL".into(),
         "http://studio.system.svc.cluster.local:8080".into(),
     );
-    rewrite_routes(&mut native, "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON")?;
+    // The native public origin and execution route are authenticated logical identities.
     if let Some(owner) = native.get("SYSTEM_AGENT_CHATGPT_ACCESS_FILE") {
         let metadata = fs::symlink_metadata(owner)?;
         use std::os::unix::fs::PermissionsExt;

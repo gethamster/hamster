@@ -59,13 +59,24 @@ fn configure(org: Uuid, p: &Profile) {
     }
 }
 pub(crate) async fn exercise(state: &AppState, org: Uuid, actor: Uuid) -> anyhow::Result<()> {
-    let a = Profile {
+    let public_a = Profile {
         runtime_url: "http://127.0.0.1:18101/".into(),
         application_id: "system-agent".into(),
         application_revision: "retained-owner-a".into(),
         tenant_id: "affinity-a".into(),
         project_id: "chief-a".into(),
     };
+    let a = Profile {
+        runtime_url: "http://discover.system.svc.cluster.local:17510/".into(),
+        ..public_a.clone()
+    };
+    unsafe {
+        std::env::set_var(
+            "FOUNDRY_RUNTIME_OWNER_ALIASES_JSON",
+            json!([{"organizationId":org,"profile":a,"canonicalOwner":public_a.owner()?}])
+                .to_string(),
+        );
+    }
     let b = Profile {
         runtime_url: "http://127.0.0.1:18102/".into(),
         application_id: "system-agent".into(),
@@ -168,7 +179,7 @@ pub(crate) async fn exercise(state: &AppState, org: Uuid, actor: Uuid) -> anyhow
     let b_claims = ok(
         state,
         "invocation.claim",
-        json!({"limit":1,"allowModel":true,"_runtimeOwner":a.owner()?}),
+        json!({"limit":1,"allowModel":true,"_runtimeOwner":public_a.owner()?}),
         Some(&b),
     )
     .await?;
@@ -207,7 +218,7 @@ pub(crate) async fn exercise(state: &AppState, org: Uuid, actor: Uuid) -> anyhow
         state,
         "invocation.claim",
         json!({"limit":10,"allowModel":true}),
-        Some(&a),
+        Some(&public_a),
     )
     .await?;
     let claim = a_claims["claims"]
@@ -216,7 +227,7 @@ pub(crate) async fn exercise(state: &AppState, org: Uuid, actor: Uuid) -> anyhow
         .iter()
         .find(|v| v["invocationId"] == first["id"])
         .unwrap();
-    assert_eq!(claim["runtimeOwner"], json!(a.owner()?));
+    assert_eq!(claim["runtimeOwner"], json!(public_a.owner()?));
     assert_eq!(
         claim["auth"]["attributes"]["foundry_tenant_id"],
         a.tenant_id
@@ -228,7 +239,7 @@ pub(crate) async fn exercise(state: &AppState, org: Uuid, actor: Uuid) -> anyhow
             .0,
         StatusCode::FORBIDDEN
     );
-    ok(state, "invocation.bind", binding.clone(), Some(&a)).await?;
+    ok(state, "invocation.bind", binding.clone(), Some(&public_a)).await?;
     let stored:Value=sqlx::query_scalar("SELECT jsonb_build_object('url',runtime_url,'revision',application_revision,'namespace',execution_tenant) FROM agent_conversations WHERE id=$1").bind(c::id(claim,"conversationId")?).fetch_one(&state.pool).await?;
     assert_eq!(
         stored,
@@ -238,7 +249,7 @@ pub(crate) async fn exercise(state: &AppState, org: Uuid, actor: Uuid) -> anyhow
         state,
         "routine.claim",
         json!({"limit":10,"allowModel":true}),
-        Some(&a),
+        Some(&public_a),
     )
     .await?;
     let occurrence = due["claims"]
@@ -247,7 +258,7 @@ pub(crate) async fn exercise(state: &AppState, org: Uuid, actor: Uuid) -> anyhow
         .iter()
         .find(|v| v["routineId"] == routine["id"])
         .unwrap();
-    assert_eq!(occurrence["runtimeOwner"], json!(a.owner()?));
+    assert_eq!(occurrence["runtimeOwner"], json!(public_a.owner()?));
     assert_eq!(
         sqlx::query_scalar::<_, Value>(
             "SELECT runtime_owner FROM intelligence_invocations WHERE id=$1"
@@ -267,7 +278,7 @@ pub(crate) async fn exercise(state: &AppState, org: Uuid, actor: Uuid) -> anyhow
             state,
             "invocation.status",
             json!({"invocationId":first_id}),
-            Some(&a)
+            Some(&public_a)
         )
         .await?["active"],
         true
@@ -299,14 +310,20 @@ pub(crate) async fn exercise(state: &AppState, org: Uuid, actor: Uuid) -> anyhow
             .iter()
             .any(|v| v["invocationId"] == first["id"])
     );
-    let own = ok(state, "invocation.cancellations", json!({}), Some(&a)).await?;
+    let own = ok(
+        state,
+        "invocation.cancellations",
+        json!({}),
+        Some(&public_a),
+    )
+    .await?;
     assert!(
         own["cancellations"]
             .as_array()
             .unwrap()
             .iter()
             .any(|v| v["invocationId"] == first["id"]
-                && v["runtimeOwner"] == json!(a.owner().unwrap()))
+                && v["runtimeOwner"] == json!(public_a.owner().unwrap()))
     );
     assert_eq!(
         request(state, "invocation.cancelled", binding.clone(), Some(&b))
@@ -366,9 +383,17 @@ pub(crate) async fn exercise(state: &AppState, org: Uuid, actor: Uuid) -> anyhow
         None,
     )
     .await?;
-    assert!(legacy["claims"].as_array().unwrap().iter().any(
-        |v| v["invocationId"] == orphan["id"] && v["runtimeOwner"] == json!(a.owner().unwrap())
-    ));
+    assert!(
+        legacy["claims"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["invocationId"] == orphan["id"]
+                && v["runtimeOwner"] == json!(public_a.owner().unwrap()))
+    );
+    unsafe {
+        std::env::remove_var("FOUNDRY_RUNTIME_OWNER_ALIASES_JSON");
+    }
     Ok(())
 }
 
@@ -407,5 +432,214 @@ pub(crate) async fn refuse_foreign_ingress(
         before, after,
         "Foreign owner cannot settle or rebind original ingress lease"
     );
+    Ok(())
+}
+
+/// A historical DNS-frozen row and its canonical public owner coexist without retargeting history.
+pub(crate) async fn legacy_dns(state: &AppState, org: Uuid, actor: Uuid) -> anyhow::Result<()> {
+    let original = std::env::var("FOUNDRY_ORGANIZATION_EXECUTION_JSON")?;
+    let canonical = Profile {
+        runtime_url: "http://127.0.0.1:18131/".into(),
+        application_id: "system-agent".into(),
+        application_revision: "legacy-linux-owner".into(),
+        tenant_id: "legacy-tenant".into(),
+        project_id: "legacy-project".into(),
+    };
+    let legacy = Profile {
+        runtime_url: "http://discover.system.svc.cluster.local:17510/".into(),
+        ..canonical.clone()
+    };
+    configure(org, &legacy);
+    let conversation = crate::integrations::conversations::ensure_isolated(
+        state,
+        actor,
+        org,
+        None,
+        None,
+        "legacy-dns-frozen",
+    )
+    .await?;
+    sqlx::query("UPDATE agent_conversations SET adam_session_id='legacy-session' WHERE id=$1")
+        .bind(conversation)
+        .execute(&state.pool)
+        .await?;
+    unsafe {
+        std::env::set_var(
+            "FOUNDRY_RUNTIME_OWNER_ALIASES_JSON",
+            json!([{"organizationId":org,"profile":legacy,"canonicalOwner":canonical.owner()?}])
+                .to_string(),
+        );
+    }
+    configure(org, &canonical); // Only the historical DB row retains the former rendered DNS identity.
+    let envelope = json!({"scope":{"organizationId":org,"actorId":actor,"conversationId":conversation,"sessionId":"legacy-session"},"resourceId":conversation,"producer":"system-agent:committed-runtime","operationId":"legacy-dns-observation","direction":"observe","kind":"session.failed","payload":{"sessionId":"legacy-session","eventId":"legacy-dns-observation","eventType":"session.failed"}});
+    let (status, data) = request(state, "event.enqueue", envelope, Some(&canonical)).await?;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the original canonical owner must deliver a metadata-only historical observation: {data}"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT runtime_url FROM agent_conversations WHERE id=$1")
+            .bind(conversation)
+            .fetch_one(&state.pool)
+            .await?,
+        legacy.runtime_url,
+        "compatibility must never rewrite stored owner identity"
+    );
+
+    // The same revision can have both historical DNS and new canonical rows.
+    configure(org, &canonical);
+    let fresh = crate::integrations::conversations::ensure_isolated(
+        state,
+        actor,
+        org,
+        None,
+        None,
+        "canonical-same-revision",
+    )
+    .await?;
+    let args = json!({"_runtimeOwner":canonical.owner()?});
+    assert!(require_conversation(state, &args, fresh).await.is_ok());
+    // The actual configured HTTP client uses that same profile equivalence for transport,
+    // while its signed assertion continues carrying the frozen conversation namespace/revision.
+    let original_adam = std::env::var("FOUNDRY_ADAM_URL").ok();
+    let original_mode = std::env::var("FOUNDRY_LOCAL_MODE").ok();
+    unsafe {
+        std::env::set_var("FOUNDRY_ADAM_URL", "http://127.0.0.1:1/");
+        std::env::set_var("FOUNDRY_LOCAL_MODE", "loopback-compose");
+    }
+    let frozen =
+        crate::integrations::conversations::load(state, actor, conversation, "read").await?;
+    let current_client = clients::Clients::configured(org)?;
+    let current_request = current_client
+        .conversation_request(
+            reqwest::Method::GET,
+            &["sessions", "legacy-session", "history"],
+            &frozen,
+            actor,
+            None,
+        )?
+        .build()?;
+    assert_eq!(
+        current_request.url().as_str(),
+        "http://discover.system.svc.cluster.local:17510/sessions/legacy-session/history"
+    );
+    let saved_aliases = std::env::var("FOUNDRY_RUNTIME_OWNER_ALIASES_JSON")?;
+    unsafe {
+        std::env::set_var("FOUNDRY_RUNTIME_OWNER_ALIASES_JSON", "[]");
+        std::env::set_var("FOUNDRY_LOCAL_MODE", "0");
+    }
+    let fresh_row = crate::integrations::conversations::load(state, actor, fresh, "read").await?;
+    let host_client = clients::Clients::configured(org)?;
+    let host_request = host_client
+        .conversation_request(reqwest::Method::GET, &["sessions"], &fresh_row, actor, None)?
+        .build()?;
+    assert_eq!(
+        host_request.url().as_str(),
+        "http://127.0.0.1:18131/sessions",
+        "an explicit empty compatibility setting does not activate Docker topology for a host process"
+    );
+    unsafe {
+        std::env::set_var("FOUNDRY_RUNTIME_OWNER_ALIASES_JSON", saved_aliases);
+        std::env::set_var("FOUNDRY_LOCAL_MODE", "loopback-compose");
+    }
+    let next = Profile {
+        runtime_url: "http://127.0.0.1:18132/".into(),
+        application_revision: "source:next-current".into(),
+        ..canonical.clone()
+    };
+    configure(org, &next);
+    let retained_client = clients::Clients::configured(org)?;
+    let retained_request = retained_client
+        .conversation_request(
+            reqwest::Method::GET,
+            &["sessions", "legacy-session", "history"],
+            &frozen,
+            actor,
+            None,
+        )?
+        .build()?;
+    assert_eq!(
+        retained_request.url().as_str(),
+        "http://host.docker.internal:18131/sessions/legacy-session/history"
+    );
+    configure(org, &canonical);
+    unsafe {
+        match original_adam {
+            Some(raw) => std::env::set_var("FOUNDRY_ADAM_URL", raw),
+            None => std::env::remove_var("FOUNDRY_ADAM_URL"),
+        };
+    }
+    unsafe {
+        match original_mode {
+            Some(mode) => std::env::set_var("FOUNDRY_LOCAL_MODE", mode),
+            None => std::env::remove_var("FOUNDRY_LOCAL_MODE"),
+        };
+    }
+    let wrong = Profile {
+        application_revision: "new-current-revision".into(),
+        ..canonical.clone()
+    };
+    assert!(matches!(
+        require_conversation(
+            state,
+            &json!({"_runtimeOwner":wrong.owner()?}),
+            conversation
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+    for (index, foreign) in [
+        Profile {
+            tenant_id: "foreign-tenant".into(),
+            ..legacy.clone()
+        },
+        Profile {
+            project_id: "foreign-project".into(),
+            ..legacy.clone()
+        },
+        Profile {
+            application_revision: "foreign-revision".into(),
+            ..legacy.clone()
+        },
+    ]
+    .iter()
+    .enumerate()
+    {
+        configure(org, foreign);
+        let id = crate::integrations::conversations::ensure_isolated(
+            state,
+            actor,
+            org,
+            None,
+            None,
+            &format!("foreign-alias-{index}"),
+        )
+        .await?;
+        configure(org, &canonical);
+        assert!(matches!(
+            require_conversation(state, &args, id).await,
+            Err(AppError::Forbidden)
+        ));
+    }
+    let (owner, legacy_selection) = selection(&args)?;
+    let filter = conversation_selector("ac", 1, 2);
+    let selected: Vec<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT ac.id FROM agent_conversations ac WHERE {filter}"
+    ))
+    .bind(owner)
+    .bind(legacy_selection)
+    .fetch_all(&state.pool)
+    .await?;
+    assert_eq!(
+        selected.len(),
+        2,
+        "SQL selection must admit exactly the legacy and canonical rows, never a foreign revision or namespace"
+    );
+    assert!(selected.contains(&conversation) && selected.contains(&fresh));
+    unsafe {
+        std::env::remove_var("FOUNDRY_RUNTIME_OWNER_ALIASES_JSON");
+        std::env::set_var("FOUNDRY_ORGANIZATION_EXECUTION_JSON", original);
+    }
     Ok(())
 }

@@ -201,6 +201,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         std::env::set_var("FOUNDRY_CHANNEL_CONNECTIONS_JSON",json!([{"connectionId":connection,"organizationId":org,"provider":"slack","providerWorkspace":"T-smoke","resourceId":resource,"quietSeconds":0}]).to_string());
         std::env::set_var("FOUNDRY_ORGANIZATION_EXECUTION_JSON",json!({org.to_string():{"tenantId":"broker-smoke","projectId":"chief","runtimeUrl":"http://127.0.0.1:17511","applicationId":"system-agent","revision":"smoke-revision"}}).to_string());
     }
+    crate::intelligence::runtime_affinity::smoke::legacy_dns(&state, org, actor).await?;
     let context = super::super::browser_context(&state, actor, org, Some(resource)).await?;
     channels::execute(&state,&context,"channelbinding.create",json!({"connectionId":connection,"provider":"slack","providerWorkspace":"T-smoke","externalMemberId":"U-smoke","actorId":actor,"resourceId":resource})).await?;
     let text = "A real authorized channel question";

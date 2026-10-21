@@ -62,3 +62,112 @@ async fn unconfirmed_agent_errors_preserve_the_original_operation() {
         assert!(body.get("code").is_none());
     }
 }
+
+#[test]
+fn legacy_dns_transport_retains_original_signed_conversation_identity() {
+    use super::*;
+    use uuid::Uuid;
+    let org = Uuid::new_v4();
+    let actor = Uuid::new_v4();
+    let id = Uuid::new_v4();
+    let legacy = crate::intelligence::runtime_affinity::Profile {
+        runtime_url: "http://discover.system.svc.cluster.local:17510/".into(),
+        application_id: "system-agent".into(),
+        application_revision: "source:old".into(),
+        tenant_id: "saved-tenant".into(),
+        project_id: "saved-project".into(),
+    };
+    let canonical = crate::intelligence::runtime_affinity::RuntimeOwner {
+        runtime_url: "http://127.0.0.1:17317/".into(),
+        application_id: legacy.application_id.clone(),
+        application_revision: legacy.application_revision.clone(),
+    };
+    let aliases = super::super::runtime_owners::Aliases::parse(
+        &json!([{"organizationId":org,"profile":legacy,"canonicalOwner":canonical}]).to_string(),
+    )
+    .unwrap();
+    let clients = Clients {
+        http: reqwest::Client::new(),
+        adam: url::Url::parse("http://127.0.0.1:17000/").unwrap(),
+        horde: None,
+        releases: None,
+        signals: None,
+        secret: "synthetic-owner-secret-with-at-least-32-bytes".into(),
+        audience: "adam-foundry".into(),
+        credentials: HashMap::new(),
+        retained_transport: HashMap::new(),
+        owner_aliases: aliases,
+    };
+    let mut conversation = super::super::conversations::Conversation {
+        id,
+        org,
+        thread: None,
+        project: None,
+        application_id: legacy.application_id.clone(),
+        application_revision: Some(legacy.application_revision.clone()),
+        tenant: legacy.tenant_id.clone(),
+        backend_project: legacy.project_id.clone(),
+        runtime_url: legacy.runtime_url.clone(),
+        session: Some("saved-session".into()),
+        native_external_grant: None,
+    };
+    for url in [&legacy.runtime_url, &canonical.runtime_url] {
+        conversation.runtime_url = url.clone();
+        let request = clients
+            .conversation_request(
+                reqwest::Method::GET,
+                &["sessions", "saved-session", "history"],
+                &conversation,
+                actor,
+                None,
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(
+            request.url().as_str(),
+            "http://host.docker.internal:17317/sessions/saved-session/history"
+        );
+        assert_eq!(request.headers()["x-adam-tenant"], "saved-tenant");
+        assert_eq!(request.headers()["x-adam-project"], "saved-project");
+        let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+        validation.set_audience(&["adam-foundry"]);
+        let claims = jsonwebtoken::decode::<Value>(
+            request.headers()["x-foundry-assertion"].to_str().unwrap(),
+            &jsonwebtoken::DecodingKey::from_secret(clients.secret.as_bytes()),
+            &validation,
+        )
+        .unwrap()
+        .claims;
+        assert_eq!(claims["organization_id"], org.to_string());
+        assert_eq!(claims["conversation_id"], id.to_string());
+        assert_eq!(claims["application_revision"], "source:old");
+        assert_eq!(claims["tenant_id"], "saved-tenant");
+    }
+    conversation.runtime_url = legacy.runtime_url.clone();
+    conversation.application_revision = Some("source:new".into());
+    assert!(
+        clients
+            .conversation_request(
+                reqwest::Method::GET,
+                &["sessions"],
+                &conversation,
+                actor,
+                None
+            )
+            .is_err()
+    );
+    conversation.application_revision = Some(legacy.application_revision.clone());
+    conversation.org = Uuid::new_v4();
+    assert!(
+        clients
+            .conversation_request(
+                reqwest::Method::GET,
+                &["sessions"],
+                &conversation,
+                actor,
+                None
+            )
+            .is_err()
+    );
+}

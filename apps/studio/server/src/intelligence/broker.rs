@@ -580,8 +580,13 @@ async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> A
     match operation {
         "conversation.work" => {
             let profile = conversation_profile.as_ref().ok_or(AppError::Forbidden)?;
+            let org: Uuid =
+                sqlx::query_scalar("SELECT org_id FROM agent_conversations WHERE id=$1")
+                    .bind(c::id(&args, "conversationId")?)
+                    .fetch_one(&state.pool)
+                    .await?;
             let mut result = crate::integrations::conversations::work::broker(state, args).await?;
-            result["runtimeOwner"] = super::runtime_affinity::result(profile)?;
+            result["runtimeOwner"] = super::runtime_affinity::result(org, profile)?;
             Ok(result)
         }
         "notification.lookup"
@@ -618,7 +623,13 @@ async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> A
                 c::id(&result, "conversationId")?,
             )
             .await?;
-            result["runtimeOwner"] = super::runtime_affinity::result(&profile)?;
+            result["runtimeOwner"] = super::runtime_affinity::result(
+                sqlx::query_scalar("SELECT org_id FROM agent_conversations WHERE id=$1")
+                    .bind(c::id(&result, "conversationId")?)
+                    .fetch_one(&state.pool)
+                    .await?,
+                &profile,
+            )?;
             Ok(result)
         }
         "channel.dispatching" => channels::ingress_recovery::dispatching(state, args).await,

@@ -20,6 +20,8 @@ use std::{
 use uuid::Uuid;
 
 type Environment = BTreeMap<String, String>;
+#[path = "apps_owner_compat.rs"]
+mod owner_compat;
 #[path = "apps_retained_docker.rs"]
 mod retained_docker;
 #[derive(Serialize, Deserialize)]
@@ -553,6 +555,7 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
             .context("installed native deployment identity unavailable")?
             .into();
     }
+    owner_compat::capture(p, r)?;
     if changed_owner {
         retain_owner(p, r, route, revision)?;
     } else if !r.native_deployment_id.is_empty() && r.native_deployment_id != selected {
@@ -639,7 +642,7 @@ fn validate_model_credential(key: &str, credential: &str) -> Result<()> {
     }
     Ok(())
 }
-fn retain_owner(p: &PreparedInstall, r: &mut Runtime, route: Value, revision: &str) -> Result<()> {
+fn recorded_package(p: &PreparedInstall, r: &Runtime) -> Result<PathBuf> {
     let package = if !r.native_package_root.as_os_str().is_empty() {
         r.native_package_root.clone()
     } else if let Some(process) = r.processes.get("native") {
@@ -662,6 +665,10 @@ fn retain_owner(p: &PreparedInstall, r: &mut Runtime, route: Value, revision: &s
         package.starts_with(p.options.state.canonicalize()?),
         "retained native package must belong to this installation"
     );
+    Ok(package)
+}
+fn retain_owner(p: &PreparedInstall, r: &mut Runtime, route: Value, revision: &str) -> Result<()> {
+    let package = recorded_package(p, r)?;
     let manifest: Value = serde_json::from_slice(&fs::read(package.join("manifest.json"))?)?;
     ensure!(
         manifest["application"]["revision"] == route[&r.organization_id]["revision"]
