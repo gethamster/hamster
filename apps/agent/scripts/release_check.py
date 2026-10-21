@@ -17,7 +17,7 @@ import tomllib
 sys.dont_write_bytecode = True
 REPOSITORY = "gethamster/system"
 SDK_REPOSITORY = "https://github.com/gethamster/adam.git"
-SDK_VERSION = "0.1.16"
+SDK_VERSION = "0.1.17"
 TARGETS = {"aarch64-apple-darwin": ("Darwin", "arm64"),
            "x86_64-unknown-linux-gnu": ("Linux", "x86_64")}
 
