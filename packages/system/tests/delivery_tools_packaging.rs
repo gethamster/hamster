@@ -99,7 +99,7 @@ fn host_delivery_retains_pinned_build_tools_outside_persistent_cargo_cache() {
         "RUSTUP_HOME=/usr/local/rustup",
         "RUSTUP_TOOLCHAIN=1.98.1",
         "CARGO_HOME=/home/horde/.cargo",
-        "PATH=/usr/local/cargo/bin:",
+        "PATH=/usr/local/lib/system-rust/bin:/usr/local/cargo/bin:",
     ] {
         assert!(
             runtime.contains(binding),
@@ -113,4 +113,33 @@ fn host_delivery_retains_pinned_build_tools_outside_persistent_cargo_cache() {
     assert!(runtime.contains("RUN chmod -R go-w /usr/local/rustup /usr/local/cargo/bin"));
     assert!(runtime.contains("ENTRYPOINT [\"/usr/local/bin/system-delivery\"]"));
     assert!(!runtime.contains("/usr/local/bin/dockerd"));
+    assert!(runtime.contains(
+        "COPY delivery/containers/host-docker/horde-local.sh /usr/local/bin/horde-local"
+    ));
+    assert!(
+        runtime.contains("chmod 755 /usr/local/bin/system-delivery /usr/local/bin/horde-local")
+    );
+    assert!(runtime.contains("/usr/local/rustup/toolchains/1.98.1-${rust_arch}-unknown-linux-gnu"));
+}
+
+#[test]
+fn host_delivery_launcher_preserves_the_existing_cache_configuration_and_argv() {
+    let launcher = std::fs::read_to_string(
+        Path::new(env!("SYSTEM_REPOSITORY_ROOT"))
+            .join("delivery/containers/host-docker/horde-local.sh"),
+    )
+    .expect("System must retain the launcher required by entrypoint and provision");
+    for required in [
+        "#!/bin/sh",
+        "set -eu",
+        "mkdir -p \"$HOME/.cargo\"",
+        "if [ ! -e \"$HOME/.cargo/config.toml\" ]; then",
+        "target-dir = \"/cache/target\"",
+        "exec /usr/local/bin/horde \"$@\"",
+    ] {
+        assert!(
+            launcher.contains(required),
+            "missing launcher behavior: {required}"
+        );
+    }
 }

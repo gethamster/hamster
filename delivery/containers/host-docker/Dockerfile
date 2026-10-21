@@ -41,6 +41,7 @@ COPY distribution ./distribution
 COPY examples ./examples
 RUN cargo build --locked --release --bin system-worker --bin system-admission
 FROM ${DELIVERY_IMAGE} AS runtime
+ARG TARGETARCH
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates libgcc-s1 curl util-linux build-essential pkg-config libssl-dev \
@@ -52,16 +53,28 @@ COPY --from=github_cli /out/gh /usr/local/bin/gh
 COPY --from=docker_cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker_cli /usr/local/libexec/docker/cli-plugins /usr/local/libexec/docker/cli-plugins
 RUN chmod -R go-w /usr/local/rustup /usr/local/cargo/bin
+# Horde forwards PATH but clears Rustup variables in worker commands. Select the
+# fixed real binaries rather than requiring a worker-owned Rustup installation.
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) rust_arch=x86_64 ;; \
+      arm64) rust_arch=aarch64 ;; \
+      *) echo 'Unsupported Rust toolchain architecture' >&2; exit 1 ;; \
+    esac; \
+    toolchain="/usr/local/rustup/toolchains/1.98.1-${rust_arch}-unknown-linux-gnu"; \
+    for tool in cargo rustc cargo-fmt cargo-clippy; do test -x "$toolchain/bin/$tool"; done; \
+    ln -s "$toolchain" /usr/local/lib/system-rust
 ENV RUSTUP_HOME=/usr/local/rustup \
     RUSTUP_TOOLCHAIN=1.98.1 \
     CARGO_HOME=/home/horde/.cargo \
-    PATH=/usr/local/cargo/bin:${PATH}
+    PATH=/usr/local/lib/system-rust/bin:/usr/local/cargo/bin:${PATH}
 COPY --from=helper_build /build/target/release/system-worker /usr/local/bin/system-worker
 COPY --from=helper_build /build/target/release/system-admission /usr/local/bin/system-admission
 COPY --from=bridge /usr/local/bin/horde-bridge /usr/local/bin/horde-bridge
 COPY distribution/runtime/children.sh /usr/local/lib/system/children.sh
 COPY delivery/containers/host-docker/workspace.sh /usr/local/lib/system/workspace.sh
 COPY delivery/containers/host-docker/entrypoint.sh /usr/local/bin/system-delivery
-RUN chmod 755 /usr/local/bin/system-delivery
+COPY delivery/containers/host-docker/horde-local.sh /usr/local/bin/horde-local
+RUN chmod 755 /usr/local/bin/system-delivery /usr/local/bin/horde-local
 USER 0:0
 ENTRYPOINT ["/usr/local/bin/system-delivery"]
