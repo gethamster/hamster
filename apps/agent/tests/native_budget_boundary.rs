@@ -1,0 +1,608 @@
+//! Public resolver → installed native wrapper → signed broker → loopback model HTTP.
+//! One integration-test process owns the wrapper/environment; no real provider or state is used.
+use adam::context::{ContextContainer, ContextReaderExt, SharedContext, keys::SESSION_KEY};
+use adam::model::{
+    DefaultModelResolver, EnvCredentials, ModelRequest, ModelResolver, ModelResult,
+    ModelStreamPart, SharedModel, reference_for_id,
+};
+use adam::runtime::{self, BUNDLE_KEY, CompiledRuntimeAgentBundle};
+use adam_protocol::{
+    AuthAttributeValue, ModelMessage, SessionAuth, SessionAuthContext, SessionParent,
+};
+use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
+use futures::StreamExt;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const ORGANIZATION: &str = "11111111-1111-4111-8111-111111111111";
+const CONVERSATION: &str = "22222222-2222-4222-8222-222222222222";
+const ACTOR: &str = "33333333-3333-4333-8333-333333333333";
+const SECRET: &str = "synthetic-native-budget-boundary-secret-not-a-credential";
+
+struct Environment(Vec<(&'static str, Option<std::ffi::OsString>)>);
+impl Environment {
+    fn set(values: &[(&'static str, String)]) -> Self {
+        Self(
+            values
+                .iter()
+                .map(|(key, value)| {
+                    let old = std::env::var_os(key);
+                    // This binary contains one current-thread test; mutation precedes spawning fixtures.
+                    unsafe { std::env::set_var(key, value) };
+                    (*key, old)
+                })
+                .collect(),
+        )
+    }
+}
+impl Drop for Environment {
+    fn drop(&mut self) {
+        adam::model::install_model_wrapper(None);
+        for (key, value) in &self.0 {
+            unsafe {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+fn policy(kind: &str) -> Value {
+    json!({"kind":kind,"invocationId":"boundary-invocation","maxInputBytes":8192,
+        "maxOutputBytes":8192,"maxTokens":100,"deadlineUnixMs":now_ms()+60_000})
+}
+fn auth() -> SessionAuthContext {
+    SessionAuthContext {
+        authenticator: "foundry-service".into(),
+        issuer: Some("foundry".into()),
+        principal_type: "service".into(),
+        principal_id: format!("foundry:{ORGANIZATION}:{CONVERSATION}"),
+        subject: None,
+        attributes: [
+            ("foundry_organization_id", ORGANIZATION),
+            ("foundry_conversation_id", CONVERSATION),
+            ("foundry_actor_id", ACTOR),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), AuthAttributeValue::One(v.into())))
+        .collect(),
+    }
+}
+
+// Typed public runtime data, rather than a private budget helper or a replacement model.
+// The budget boundary consumes the runtime-selected node and native session lineage.
+fn bundle(node_id: Option<&str>) -> Arc<CompiledRuntimeAgentBundle> {
+    let sandbox = runtime::ResolvedSandboxDefinition {
+        backend: None,
+        bootstrap: None,
+        on_session: None,
+        description: None,
+        inherits_parent: false,
+        revalidation_key: None,
+        source_hash: None,
+        source: adam::source_ref::ModuleSourceRef::new("fixture:sandbox", "sandbox.rs"),
+    };
+    let workspace = || runtime::WorkspaceRuntimeSpec {
+        root_entries: vec![],
+    };
+    let node = Arc::new(runtime::ResolvedRuntimeAgentNode {
+        agent: runtime::ResolvedAgent {
+            channels: vec![],
+            config: None,
+            connections: vec![],
+            dynamic_connection_resolvers: vec![],
+            dynamic_instructions_resolvers: vec![],
+            dynamic_skill_resolvers: vec![],
+            dynamic_tool_resolvers: vec![],
+            metadata: runtime::ResolvedAgentMetadata {
+                agent_root: "/synthetic-native-budget-fixture".into(),
+                app_root: "/synthetic-native-budget-fixture".into(),
+                diagnostics_summary: serde_json::from_value(json!({"errors":0,"warnings":0}))
+                    .unwrap(),
+            },
+            instructions: vec![],
+            sandbox: sandbox.clone(),
+            workspace_resource_root: Default::default(),
+            hooks: vec![],
+            memories: vec![],
+            skills: vec![],
+            tools: vec![],
+            workspace_spec: workspace(),
+        },
+        channels: vec![],
+        hook_registry: Default::default(),
+        node_id: node_id.unwrap_or("__root__").into(),
+        sandbox_registry: runtime::RuntimeSandboxRegistry {
+            sandbox: runtime::RuntimeRegisteredSandbox {
+                definition: sandbox,
+                workspace_resource_root: Default::default(),
+                inheritance: None,
+            },
+        }
+        .into(),
+        source_id: None,
+        subagent_registry: Default::default(),
+        tool_registry: Default::default(),
+        turn_agent: runtime::RuntimeTurnAgent {
+            available_skills: vec![],
+            id: "native-budget-fixture".into(),
+            instructions: vec![],
+            initial_messages: vec![],
+            compaction_model: None,
+            node_id: node_id.map(str::to_owned),
+            output_schema: None,
+            reasoning: None,
+            tools: vec![],
+            workspace_spec: workspace(),
+            model: runtime::RuntimeTurnAgentModel::Static(
+                reference_for_id("openai/native-budget-fixture").model,
+            ),
+        }
+        .into(),
+    });
+    Arc::new(CompiledRuntimeAgentBundle {
+        adapter_registry: Default::default(),
+        compiled_artifacts_source: runtime::RuntimeCompiledArtifactsSource::bundled(),
+        graph: runtime::ResolvedAgentGraphBundle {
+            nodes_by_node_id: HashMap::from([(node.node_id.clone(), node.clone())]),
+            root: node.clone(),
+        },
+        module_map: Default::default(),
+        node_id: node_id.map(str::to_owned),
+        node,
+    })
+}
+fn context(
+    node: Option<&str>,
+    identity: Option<SessionAuthContext>,
+    parent: Option<SessionParent>,
+) -> SharedContext {
+    let id = if parent.is_some() { "child" } else { "root" };
+    let mut ctx = ContextContainer::new();
+    ctx.set(&adam::context::SESSION_ID_KEY, id.to_string());
+    ctx.set(&adam::context::AUTH_KEY, identity.clone());
+    ctx.set(
+        &SESSION_KEY,
+        adam::context::keys::Session {
+            session_id: id.into(),
+            auth: SessionAuth {
+                current: identity,
+                ..Default::default()
+            },
+            parent,
+            turn: adam_protocol::SessionTurn {
+                id: "turn-1".into(),
+                sequence: 1,
+            },
+        },
+    );
+    ctx.set(&BUNDLE_KEY, bundle(node));
+    adam::context::share(ctx)
+}
+fn parent() -> SessionParent {
+    SessionParent {
+        call_id: "native-parent-call".into(),
+        root_session_id: "root".into(),
+        session_id: "root".into(),
+        turn: adam_protocol::SessionTurn {
+            id: "parent-turn".into(),
+            sequence: 1,
+        },
+    }
+}
+
+struct Peer {
+    policy: Value,
+    calls: Vec<Value>,
+    sends: Vec<Value>,
+    reservations: usize,
+    cap: usize,
+    reservation: &'static str,
+    settlement: &'static str,
+}
+impl Peer {
+    fn reset(&mut self, policy: Value) {
+        *self = Self {
+            policy,
+            calls: vec![],
+            sends: vec![],
+            reservations: 0,
+            cap: usize::MAX,
+            reservation: "valid",
+            settlement: "valid",
+        };
+    }
+}
+type SharedPeer = Arc<Mutex<Peer>>;
+fn calls(peer: &SharedPeer, capability: &str) -> Vec<Value> {
+    peer.lock()
+        .unwrap()
+        .calls
+        .iter()
+        .filter(|c| c["capability"] == capability)
+        .cloned()
+        .collect()
+}
+async fn broker(
+    peer: SharedPeer,
+    headers: axum::http::HeaderMap,
+    body: Value,
+) -> impl IntoResponse {
+    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+    validation.set_issuer(&["system-agent"]);
+    validation.set_audience(&["foundry-broker"]);
+    let claims = jsonwebtoken::decode::<Value>(
+        headers["x-system-broker-assertion"].to_str().unwrap(),
+        &jsonwebtoken::DecodingKey::from_secret(SECRET.as_bytes()),
+        &validation,
+    )
+    .unwrap()
+    .claims;
+    assert_eq!(claims["capability"], body["capability"]);
+    assert_eq!(claims["application_revision"], "native-budget-boundary");
+    assert_eq!(claims["application_id"], "system-agent");
+    assert_eq!(claims["runtime_url"], "http://localhost:17521/");
+    let mut peer = peer.lock().unwrap();
+    peer.calls.push(body.clone());
+    let args = &body["arguments"];
+    let (status, result) = match body["capability"].as_str().unwrap() {
+        "budget.policy" => (StatusCode::OK, peer.policy.clone()),
+        "budget.reserve" => {
+            assert_eq!(args["provider"], "gateway");
+            assert_eq!(args["modelId"], "openai/native-budget-fixture");
+            assert!(args["inputBytes"].as_u64().unwrap() > 0);
+            assert_eq!(args["requestHash"].as_str().unwrap().len(), 64);
+            if peer.reservations >= peer.cap || peer.reservation == "unknown" {
+                (
+                    StatusCode::FORBIDDEN,
+                    json!({"error":"synthetic reservation unavailable"}),
+                )
+            } else {
+                peer.reservations += 1;
+                let mut reply = json!({"callId":args["callId"],"outputTokens":8,"outputBytes":4096,"policy":peer.policy});
+                match peer.reservation {
+                    "call" => reply["callId"] = json!("foreign-call"),
+                    "invocation" => reply["policy"]["invocationId"] = json!("foreign-invocation"),
+                    "kind" => reply["policy"]["kind"] = json!("unmetered"),
+                    "deadline" => reply["policy"]["deadlineUnixMs"] = json!(1),
+                    "zero" => reply["outputBytes"] = json!(0),
+                    "oversize" => reply["outputBytes"] = json!(99999),
+                    _ => {}
+                }
+                (StatusCode::OK, reply)
+            }
+        }
+        "budget.settle" => {
+            let mut reply = json!({"callId":args["callId"],"bytesSettled":true,"settled":args.get("inputTokens").is_some(),"providerBudgetViolation":false});
+            match peer.settlement {
+                "lost" => {
+                    peer.settlement = "valid";
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(json!({"error":"synthetic lost reply"})),
+                    );
+                }
+                "call" => reply["callId"] = json!("foreign-call"),
+                "bytes" => reply["bytesSettled"] = json!(false),
+                "violation" => reply["providerBudgetViolation"] = json!(true),
+                _ => {}
+            }
+            (StatusCode::OK, reply)
+        }
+        other => panic!("unexpected broker capability {other}"),
+    };
+    (status, Json(result))
+}
+async fn provider(
+    peer: SharedPeer,
+    headers: axum::http::HeaderMap,
+    body: Value,
+) -> impl IntoResponse {
+    assert_eq!(headers["authorization"], "Bearer synthetic-loopback-key");
+    peer.lock().unwrap().sends.push(body);
+    (
+        [("content-type", "text/event-stream")],
+        concat!(
+            "data: {\"id\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"bounded output\"}}]}\n\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1,\"total_tokens\":3}}\n\n",
+            "data: [DONE]\n\n"
+        ),
+    )
+}
+async fn run(
+    model: &SharedModel,
+    ctx: SharedContext,
+) -> anyhow::Result<Vec<ModelResult<ModelStreamPart>>> {
+    adam::context::scoped(ctx, async {
+        Ok(model
+            .stream(ModelRequest::new(vec![ModelMessage::user_text(
+                "bounded public request",
+            )]))
+            .await?
+            .collect()
+            .await)
+    })
+    .await
+}
+async fn denied(model: &SharedModel, ctx: SharedContext, peer: &SharedPeer) {
+    match run(model, ctx).await {
+        Err(_) => {}
+        Ok(parts) => assert!(
+            parts.iter().any(Result::is_err),
+            "untrusted model call unexpectedly succeeded"
+        ),
+    }
+    assert!(
+        peer.lock().unwrap().sends.is_empty(),
+        "preflight rejection sent provider HTTP"
+    );
+}
+
+fn invalid_contexts() -> Vec<SharedContext> {
+    let missing_bundle = context(None, Some(auth()), None);
+    missing_bundle.lock().delete(&BUNDLE_KEY);
+    let initiator_only = context(None, None, None);
+    let mut session = initiator_only.lock().require(&SESSION_KEY).unwrap().clone();
+    session.auth.initiator = Some(auth());
+    initiator_only.lock().set(&SESSION_KEY, session);
+    let bad_parent = SessionParent {
+        root_session_id: "different-root".into(),
+        ..parent()
+    };
+    vec![
+        adam::context::share(ContextContainer::new()),
+        missing_bundle,
+        initiator_only,
+        context(None, None, None),
+        context(Some("subagents/undeclared"), Some(auth()), Some(parent())),
+        context(Some("subagents/researcher"), Some(auth()), None),
+        context(Some("subagents/researcher"), Some(auth()), Some(bad_parent)),
+        context(None, Some(auth()), Some(parent())),
+        context(
+            None,
+            Some(SessionAuthContext {
+                authenticator: "model-input".into(),
+                ..auth()
+            }),
+            None,
+        ),
+        context(
+            None,
+            Some(SessionAuthContext {
+                principal_id: "forged-conversation".into(),
+                ..auth()
+            }),
+            None,
+        ),
+    ]
+}
+
+async fn policy_and_reservation_rejections(model: &SharedModel, peer: &SharedPeer) {
+    for kind in ["unknown-policy", "strict_tokens", "bounded_calls"] {
+        let mut p = policy(kind);
+        if kind == "bounded_calls" {
+            p["deadlineUnixMs"] = json!(1)
+        }
+        peer.lock().unwrap().reset(p);
+        denied(model, context(None, Some(auth()), None), peer).await;
+        assert!(calls(peer, "budget.reserve").is_empty());
+    }
+    for mode in [
+        "unknown",
+        "call",
+        "invocation",
+        "kind",
+        "deadline",
+        "zero",
+        "oversize",
+    ] {
+        peer.lock().unwrap().reset(policy("bounded_calls"));
+        peer.lock().unwrap().reservation = mode;
+        denied(model, context(None, Some(auth()), None), peer).await;
+        assert_eq!(calls(peer, "budget.reserve").len(), 1, "{mode}");
+        assert!(calls(peer, "budget.settle").is_empty());
+    }
+}
+
+async fn root_and_specialist_receipts(
+    model: &SharedModel,
+    peer: &SharedPeer,
+) -> anyhow::Result<()> {
+    for node in [
+        None,
+        Some("__root__"),
+        Some("subagents/researcher"),
+        Some("subagents/product-author"),
+        Some("subagents/architect"),
+        Some("subagents/planner"),
+        Some("subagents/delivery-steward"),
+        Some("subagents/knowledge-curator"),
+    ] {
+        peer.lock().unwrap().reset(policy("bounded_calls"));
+        let child = node.is_some_and(|n| n.starts_with("subagents/"));
+        let parts = run(model, context(node, Some(auth()), child.then(parent))).await?;
+        assert!(parts.iter().all(Result::is_ok));
+        assert_eq!(peer.lock().unwrap().sends.len(), 1);
+        let receipts = calls(peer, "budget.settle");
+        assert_eq!(receipts.len(), 1);
+        let expected_bytes: usize = parts
+            .iter()
+            .map(|p| serde_json::to_vec(p.as_ref().unwrap()).unwrap().len())
+            .sum();
+        assert_eq!(receipts[0]["arguments"]["outputBytes"], expected_bytes);
+        let finish = parts
+            .iter()
+            .find_map(|p| match p {
+                Ok(part @ ModelStreamPart::Finish { .. }) => Some(part),
+                _ => None,
+            })
+            .unwrap();
+        let usage = model
+            .verified_terminal_usage(finish)
+            .expect("real parser terminal usage must survive wrapper delegation");
+        assert_eq!((usage.input_tokens, usage.output_tokens), (2, 1));
+        assert_eq!(receipts[0]["arguments"]["inputTokens"], 2);
+        assert_eq!(receipts[0]["arguments"]["outputTokens"], 1);
+        let scope = &receipts[0]["arguments"]["scope"];
+        assert_eq!(scope["organizationId"], ORGANIZATION);
+        assert_eq!(scope["conversationId"], CONVERSATION);
+        assert_eq!(scope["actorId"], ACTOR);
+        if child {
+            assert_eq!(scope["sessionId"], "child");
+            assert_eq!(scope["rootSessionId"], "root");
+            assert_eq!(scope["parentCallId"], "native-parent-call");
+            assert_eq!(
+                scope["specialist"],
+                node.unwrap().trim_start_matches("subagents/")
+            );
+        } else {
+            assert_eq!(scope["sessionId"], "root");
+            assert!(scope.get("specialist").is_none());
+        }
+    }
+    Ok(())
+}
+
+async fn shared_invocation_cap(model: &SharedModel, peer: &SharedPeer) -> anyhow::Result<()> {
+    peer.lock().unwrap().reset(policy("bounded_calls"));
+    peer.lock().unwrap().cap = 1;
+    assert!(
+        run(model, context(None, Some(auth()), None))
+            .await?
+            .iter()
+            .all(Result::is_ok)
+    );
+    assert!(
+        run(
+            model,
+            context(Some("subagents/researcher"), Some(auth()), Some(parent()))
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        peer.lock().unwrap().sends.len(),
+        1,
+        "same invocation cap must cover root and specialist"
+    );
+    Ok(())
+}
+
+async fn terminal_reconciliation(model: &SharedModel, peer: &SharedPeer) -> anyhow::Result<()> {
+    for mode in ["lost", "call", "bytes", "violation"] {
+        peer.lock().unwrap().reset(policy("bounded_calls"));
+        peer.lock().unwrap().settlement = mode;
+        let parts = run(model, context(None, Some(auth()), None)).await?;
+        assert_eq!(
+            peer.lock().unwrap().sends.len(),
+            1,
+            "settlement must never resend provider HTTP"
+        );
+        let receipts = calls(peer, "budget.settle");
+        if mode == "lost" {
+            assert!(parts.iter().all(Result::is_ok));
+            assert_eq!(receipts.len(), 2);
+            assert_eq!(receipts[0], receipts[1]);
+        } else {
+            assert!(parts.last().unwrap().is_err());
+            assert_eq!(receipts.len(), 1);
+        }
+    }
+    peer.lock().unwrap().reset(policy("unmetered"));
+    assert!(
+        run(model, context(None, Some(auth()), None))
+            .await?
+            .iter()
+            .all(Result::is_ok)
+    );
+    assert_eq!(peer.lock().unwrap().sends.len(), 1);
+    assert!(calls(peer, "budget.reserve").is_empty());
+    assert!(calls(peer, "budget.settle").is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn installed_native_budget_boundary_fences_real_resolver_http_and_receipts()
+-> anyhow::Result<()> {
+    let peer = Arc::new(Mutex::new(Peer {
+        policy: policy("bounded_calls"),
+        calls: vec![],
+        sends: vec![],
+        reservations: 0,
+        cap: usize::MAX,
+        reservation: "valid",
+        settlement: "valid",
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let _environment=Environment::set(&[
+        ("ADAM_FOUNDRY_TOOLS_URL",origin.clone()),("ADAM_FOUNDRY_SERVICE_SECRET",SECRET.into()),
+        ("ADAM_PUBLIC_URL","http://localhost:17521/".into()),
+        ("ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON",json!({ORGANIZATION:{"applicationId":"system-agent","revision":"native-budget-boundary"}}).to_string()),
+    ]);
+    let broker_peer = peer.clone();
+    let provider_peer = peer.clone();
+    let router = Router::new()
+        .route(
+            "/internal/agent/broker",
+            post(move |headers, Json(body)| broker(broker_peer.clone(), headers, body)),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |headers, Json(body)| provider(provider_peer.clone(), headers, body)),
+        );
+    let serving = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    system_agent::budgets::install();
+    let resolver = DefaultModelResolver::new(EnvCredentials {
+        gateway_api_key: Some("synthetic-loopback-key".into()),
+        gateway_base_url: Some(origin + "/v1"),
+        ..Default::default()
+    });
+    let model = resolver
+        .resolve(&reference_for_id("openai/native-budget-fixture"), None)
+        .await?;
+    assert_eq!(model.provider(), "gateway");
+    assert_eq!(model.model_id(), "openai/native-budget-fixture");
+    assert!(!model.is_mock());
+    let unscoped = model.stream(ModelRequest::new(vec![])).await;
+    assert!(
+        peer.lock().unwrap().sends.is_empty(),
+        "unscoped public resolver call sent provider HTTP"
+    );
+    assert!(unscoped.is_err());
+    assert!(peer.lock().unwrap().calls.is_empty());
+    assert!(peer.lock().unwrap().sends.is_empty());
+    let mock = DefaultModelResolver::new(EnvCredentials {
+        mock_authored_models: true,
+        ..Default::default()
+    })
+    .resolve(&reference_for_id("openai/public-mock-identity"), None)
+    .await?;
+    assert!(
+        mock.is_mock(),
+        "wrapper must preserve true SDK mock identity"
+    );
+    for invalid in invalid_contexts() {
+        denied(&model, invalid, &peer).await;
+        assert!(peer.lock().unwrap().calls.is_empty());
+    }
+    policy_and_reservation_rejections(&model, &peer).await;
+    root_and_specialist_receipts(&model, &peer).await?;
+    shared_invocation_cap(&model, &peer).await?;
+    terminal_reconciliation(&model, &peer).await?;
+    serving.abort();
+    Ok(())
+}
