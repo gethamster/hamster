@@ -220,3 +220,37 @@ fn component_plan_is_packaged_explicit_and_scope_bound() {
         .success()
     );
 }
+
+#[test]
+fn component_connection_commands_are_explicit_and_never_fall_back_to_generic_setup() {
+    let state = tempfile::tempdir().unwrap();
+    for command in ["component-connection-enroll", "component-connection-status"] {
+        for args in [
+            vec!["setup", command],
+            vec!["setup", command, "foundry", state.path().to_str().unwrap()],
+            vec![
+                "setup",
+                command,
+                "local",
+                state.path().to_str().unwrap(),
+                "discover",
+            ],
+            vec![
+                "setup",
+                command,
+                "foundry",
+                state.path().to_str().unwrap(),
+                "system",
+            ],
+        ] {
+            assert!(!run(&args).status.success());
+        }
+    }
+    let help = run(&["--help"]);
+    assert!(
+        String::from_utf8(help.stdout)
+            .unwrap()
+            .contains("component-connection-enroll|component-connection-status")
+    );
+    assert!(fs::read_dir(state.path()).unwrap().next().is_none());
+}

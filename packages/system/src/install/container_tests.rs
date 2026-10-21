@@ -3,6 +3,31 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 #[test]
+fn horde_only_component_connection_does_not_expand_release_or_signals_authority() {
+    let input = BTreeMap::from([
+        ("FOUNDRY_BOOTSTRAP_ORGANIZATION_ID".into(), "org".into()),
+        ("FOUNDRY_ACCEPTANCE_KEY".into(), "existing-acceptance".into()),
+        ("FOUNDRY_RELEASES_URL".into(), "http://release:8082/".into()),
+        ("FOUNDRY_BACKEND_CREDENTIALS_JSON".into(), json!({
+            "legacy": {"organizationId":"org","tenantId":"foundry","releasesToken":"existing-release"},
+            "discover": {"organizationId":"org","tenantId":"foundry","hordeToken":"private-horde-only","repo":"/private/discover"}
+        }).to_string()),
+    ]);
+    let release = super::apps::release_environment(&input).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&release["RELEASES_FOUNDRY_PROJECTS_JSON"])
+            .unwrap(),
+        json!([["foundry", "legacy"]])
+    );
+    let signals = super::apps::signals_environment(&input).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&signals["RELEASES_RESOLUTION_PROJECTS_JSON"])
+            .unwrap(),
+        json!([{"tenant_id":"foundry","project_id":"legacy","base_url":"http://release:8082/","token":"existing-release"}])
+    );
+}
+
+#[test]
 fn container_routes_preserve_organization_revision_and_public_origins() {
     let route = json!({"org": {"runtimeUrl":"http://127.0.0.1:17416/", "revision":"source:abc", "tenantId":"org", "projectId":"system", "applicationId":"system-agent"}}).to_string();
     let input = BTreeMap::from([

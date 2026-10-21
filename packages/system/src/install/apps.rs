@@ -229,10 +229,32 @@ fn studio_project_bindings(studio: &Environment) -> Result<BTreeMap<String, Valu
     Ok(projects)
 }
 
+#[path = "component_connections/apps.rs"]
+mod component_connection_owner;
+pub(super) use component_connection_owner::{
+    component_binding, component_environment, enroll_component,
+};
+
+fn maintenance_authority(values: &Environment, studio: &mut Environment) -> Result<()> {
+    if let Some(token) = values.get("FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN") {
+        ensure!(
+            (32..=4096).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic()),
+            "invalid explicit maintenance authority credential"
+        );
+        studio.insert("FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN".into(), token.clone());
+    }
+    Ok(())
+}
+
 pub(crate) fn release_environment(studio: &Environment) -> Result<Environment> {
     let projects = studio_project_bindings(studio)?;
     let scopes: Vec<_> = projects
         .iter()
+        .filter(|(_, binding)| {
+            binding["releasesToken"]
+                .as_str()
+                .is_some_and(|token| !token.is_empty())
+        })
         .map(|(project, binding)| json!([binding["tenantId"], project]))
         .collect();
     Ok(Environment::from([
@@ -255,7 +277,7 @@ pub(crate) fn signals_environment(studio: &Environment) -> Result<Environment> {
     let base_url = studio
         .get("FOUNDRY_RELEASES_URL")
         .context("Studio Releases endpoint unavailable")?;
-    let bindings = projects.iter().map(|(project, binding)| {
+    let bindings = projects.iter().filter(|(_, binding)| binding["releasesToken"].as_str().is_some_and(|token| !token.is_empty())).map(|(project, binding)| {
         let token = binding["releasesToken"].as_str().filter(|token| !token.is_empty())
             .context("Studio Releases credential unavailable")?;
         Ok(json!({"tenant_id":binding["tenantId"],"project_id":project,"base_url":base_url,"token":token}))
@@ -408,6 +430,7 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
     if let Some(token) = values.get("FOUNDRY_SMOKE_TOKEN") {
         studio_env.insert("FOUNDRY_SMOKE_TOKEN".into(), token.clone());
     }
+    maintenance_authority(&values, &mut studio_env)?;
     let native_state = directory(p).join("native");
     let mut native_env = Environment::from([
         (
@@ -502,6 +525,7 @@ fn postgres_image(p: &PreparedInstall) -> Result<String> {
 }
 fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
     let values = input(p)?;
+    maintenance_authority(&values, &mut r.studio_env)?;
     let selected = deployment_id(p)?;
     let revision = p.manifest["applications"]["agent"][&p.options.scope]["sourceRevision"]
         .as_str()

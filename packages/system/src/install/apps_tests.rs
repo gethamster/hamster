@@ -34,6 +34,81 @@ fn core_environment(root: &Path) {
 }
 
 #[test]
+fn explicit_maintenance_authority_credential_stays_only_with_studio_and_survives_refresh() {
+    let temp = tempfile::tempdir().unwrap();
+    let p = candidate(temp.path());
+    let path = p.options.config.as_ref().unwrap();
+    let mut input: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    input["FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN"] =
+        json!("synthetic-owning-authority-token-1234567890");
+    private_json(path, &input).unwrap();
+    configure(&p).unwrap();
+    let first = read(&p).unwrap();
+    assert_eq!(
+        first
+            .studio_env
+            .get("FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN")
+            .map(String::as_str),
+        Some("synthetic-owning-authority-token-1234567890")
+    );
+    assert!(
+        !first
+            .native_env
+            .contains_key("FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN")
+    );
+    input
+        .as_object_mut()
+        .unwrap()
+        .remove("FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN");
+    private_json(path, &input).unwrap();
+    configure(&p).unwrap();
+    assert_eq!(
+        read(&p).unwrap().studio_env["FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN"],
+        first.studio_env["FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN"]
+    );
+    input["FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN"] =
+        json!("explicit-replacement-authority-token-1234567890");
+    private_json(path, &input).unwrap();
+    configure(&p).unwrap();
+    assert_eq!(
+        read(&p).unwrap().studio_env["FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN"],
+        "explicit-replacement-authority-token-1234567890"
+    );
+    input["FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN"] = json!("short-secret");
+    private_json(path, &input).unwrap();
+    let error = configure(&p).unwrap_err().to_string();
+    assert!(!error.contains("short-secret"));
+}
+
+#[test]
+fn refresh_retains_added_component_binding_and_its_scoped_credential() {
+    let temp = tempfile::tempdir().unwrap();
+    let p = candidate(temp.path());
+    configure(&p).unwrap();
+    let before = read(&p).unwrap();
+    let component = "79d83c80-4c88-56b3-a722-4d8246d18b8c";
+    let binding = json!({"organizationId":before.organization_id,"tenantId":"foundry","repo":"/private/installation/workspaces/discover","hordeToken":"synthetic-distinct-discover-token"});
+    enroll_component(&temp.path().canonicalize().unwrap(), component, &binding).unwrap();
+    configure(&p).unwrap();
+    let refreshed = read(&p).unwrap();
+    let bindings: Value =
+        serde_json::from_str(&refreshed.studio_env["FOUNDRY_BACKEND_CREDENTIALS_JSON"]).unwrap();
+    assert_eq!(bindings[component], binding);
+    assert_eq!(refreshed.native_env, before.native_env);
+    let release: Value = serde_json::from_str(
+        &release_environment(&refreshed.studio_env).unwrap()["RELEASES_FOUNDRY_PROJECTS_JSON"],
+    )
+    .unwrap();
+    assert!(
+        release
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|scope| scope[1] != component)
+    );
+}
+
+#[test]
 fn tuara_configuration_passes_only_its_explicit_key_to_the_native_consumer() {
     let temp = tempfile::tempdir().unwrap();
     let mut p = candidate(temp.path());

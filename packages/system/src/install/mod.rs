@@ -8,6 +8,7 @@ use std::{
 pub(crate) mod accounts;
 pub mod apps;
 mod archive;
+pub mod component_connections;
 mod container;
 #[cfg(test)]
 mod container_tests;

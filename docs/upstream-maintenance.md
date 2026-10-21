@@ -132,3 +132,20 @@ reviews remain open, and release-backed coverage is not
 yet established. No active nightly routine or completed external MCP-to-Horde
 journey is certified by this document. Preserve all existing
 [installation readiness gates](readiness.md).
+
+## Installation connection inputs
+
+Use the compiled `discover` component's separate backend project and the
+[System-owned connection enrollment](setup.md#connecting-a-registered-component-to-studio)
+before creating the owning Studio project. Registering an Adam checkout in Horde
+alone does not change Studio's repository catalog or the bridge's credentials.
+Preserve the existing System project and its history.
+
+The private installer `--config` JSON can explicitly supply
+`FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN` as 32–4096 printable ASCII bytes. Installation
+and refresh pass that credential only to Studio; it is absent from the native
+model environment. Omitting it on refresh preserves the existing Studio value.
+An invalid explicit value fails without printing it. This configures the callback
+boundary only. The matching Horde authority credential reference, policy,
+repository scope, approved budgets, finite grant and routine remain separate
+owning enrollment steps. No authority is created or renewed by supplying a token.
