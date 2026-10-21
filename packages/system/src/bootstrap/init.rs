@@ -16,7 +16,10 @@ use std::{
 
 const MAX_FILE: u64 = 1024 * 1024;
 pub(crate) mod bridge;
+mod offset;
 mod telemetry;
+#[cfg(test)]
+pub(crate) use offset::text as offset_text;
 const REQUIRED: &[&str] = &[
     "discover.env",
     "discover-runs.env",
@@ -31,6 +34,14 @@ const REQUIRED: &[&str] = &[
 ];
 
 pub fn initialize(scope: &str, state: &Path) -> Result<Value> {
+    initialize_selected(scope, state, None)
+}
+
+pub(crate) fn initialize_for_install(scope: &str, state: &Path, offset: u16) -> Result<Value> {
+    initialize_selected(scope, state, Some(offset))
+}
+
+fn initialize_selected(scope: &str, state: &Path, requested: Option<u16>) -> Result<Value> {
     let source = match scope {
         "foundry" => include_str!("init/foundry.json"),
         "local" => include_str!("init/local.json"),
@@ -90,7 +101,7 @@ pub fn initialize(scope: &str, state: &Path) -> Result<Value> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let result = initialize_locked(scope, &resolved, source);
+    let result = initialize_locked(scope, &resolved, source, requested);
     let _ = FileExt::unlock(&lease);
     result
 }
@@ -106,7 +117,13 @@ fn check_outside_checkout(state: &Path, checkout: &Path) -> Result<()> {
     Ok(())
 }
 
-fn initialize_locked(scope: &str, state: &Path, source: &str) -> Result<Value> {
+fn initialize_locked(
+    scope: &str,
+    state: &Path,
+    source: &str,
+    requested: Option<u16>,
+) -> Result<Value> {
+    let selection = offset::select(scope, state, requested)?;
     private_dir(&state.join("config"))?;
     private_dir(&state.join("config/policies"))?;
     let credentials_path = state.join("credentials.json");
@@ -124,7 +141,7 @@ fn initialize_locked(scope: &str, state: &Path, source: &str) -> Result<Value> {
         for file in REQUIRED {
             let path = state.join("config").join(file);
             reject_symlink(&path)?;
-            if !path.is_file() {
+            if !path.is_file() && !(selection.recovering && !path.exists()) {
                 bail!(
                     "existing configuration is incomplete; restore it rather than rotating credentials"
                 );
@@ -150,15 +167,21 @@ fn initialize_locked(scope: &str, state: &Path, source: &str) -> Result<Value> {
             (expanded, template["mode"].as_u64().unwrap_or(0o600) as u32),
         );
     }
-    if existing {
-        reconcile_existing(state, scope, &mut files)?;
+    let pristine = files.clone();
+    for (content, _) in files.values_mut() {
+        *content = offset::text(content, scope, selection.port)?;
     }
+    if existing {
+        reconcile_existing(state, scope, &mut files, &pristine, selection.pending)?;
+    }
+    selection.begin(scope, state)?;
     if !existing || credentials != original_credentials {
         write_json(&credentials_path, &credentials, 0o600)?;
     }
     for (name, (content, mode)) in files {
         atomic_write(&state.join(name), &content, mode)?;
     }
+    selection.finish(scope, state)?;
     Ok(json!({"scope":scope,"initialized":true,"state_dir":state}))
 }
 
@@ -336,6 +359,8 @@ fn reconcile_existing(
     state: &Path,
     scope: &str,
     files: &mut BTreeMap<String, (String, u32)>,
+    pristine: &BTreeMap<String, (String, u32)>,
+    migrate_defaults: bool,
 ) -> Result<()> {
     let identities: Value = serde_json::from_str(&files["project-map.json"].0)?;
     for (name, (content, _)) in files.iter_mut() {
@@ -378,10 +403,21 @@ fn reconcile_existing(
                     "ADAM_RUNS_GRANTS_JSON".into(),
                     serde_json::to_string(&grants)?,
                 )]);
-                values.insert(
-                    "ADAM_BROWSER_PREVIEW_ORIGINS_JSON".into(),
-                    env_value(&expected, "ADAM_BROWSER_PREVIEW_ORIGINS_JSON")?,
-                );
+                for key in [
+                    "ADAM_BROWSER_PUBLIC_ORIGIN",
+                    "ADAM_BROWSER_PREVIEW_ORIGINS_JSON",
+                ] {
+                    let old = env_value(&original, key).ok();
+                    if old.is_none()
+                        || migrate_defaults
+                            && old.as_ref().is_some_and(|value| {
+                                env_value(&pristine[name].0, key)
+                                    .is_ok_and(|default| env_equal(key, value, &default))
+                            })
+                    {
+                        values.insert(key.into(), env_value(&expected, key)?);
+                    }
+                }
                 if name == "config/discover-runs.env" {
                     for key in [
                         "ADAM_RUNS_OBSERVATIONS_URL",
@@ -402,6 +438,8 @@ fn reconcile_existing(
                 let mut release: Value = serde_json::from_str(&original)
                     .map_err(|_| anyhow::anyhow!("invalid release configuration"))?;
                 let before = release.clone();
+                let defaults: Value = serde_json::from_str(&pristine[name].0)?;
+                let selected: Value = serde_json::from_str(&expected)?;
                 for project in release["projects"]
                     .as_array_mut()
                     .ok_or_else(|| anyhow::anyhow!("invalid release projects"))?
@@ -416,6 +454,9 @@ fn reconcile_existing(
                         .unwrap()
                         .0;
                     project["project_id"] = json!(identity);
+                    if migrate_defaults {
+                        offset::reconcile_project(project, &defaults, &selected)?;
+                    }
                     project["atomic_git_http"] = json!(true);
                     project["git_bearer_token_env"] =
                         json!(format!("RELEASES_WALGIT_TOKEN_{}", slug.to_uppercase()));
