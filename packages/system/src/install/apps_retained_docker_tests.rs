@@ -360,14 +360,79 @@ fn compose_parser_preserves_container_identity_variables() {
 
 /// Opt-in operator qualification uses only explicitly selected immutable release inputs.
 /// Prepare emits the exact plan before any Docker effects; exercise requires a second invocation.
+fn fixture_selection(
+    phase: Option<&std::ffi::OsStr>,
+    state: Option<&std::ffi::OsStr>,
+) -> anyhow::Result<Option<(String, PathBuf)>> {
+    let (phase, state) = match (phase, state) {
+        (None, None) => return Ok(None),
+        (Some(phase), Some(state)) => (phase, state),
+        _ => anyhow::bail!("explicit fixture selection requires both phase and state"),
+    };
+    let phase = phase
+        .to_str()
+        .filter(|v| matches!(*v, "prepare" | "exercise"))
+        .ok_or_else(|| anyhow::anyhow!("fixture phase must be prepare or exercise"))?;
+    let path = state
+        .to_str()
+        .filter(|v| !v.chars().any(char::is_control))
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("fixture state must be a valid absolute path"))?;
+    anyhow::ensure!(
+        path.is_absolute()
+            && path.components().all(|part| matches!(
+                part,
+                std::path::Component::RootDir | std::path::Component::Normal(_)
+            )),
+        "fixture state must be an unambiguous absolute path"
+    );
+    Ok(Some((phase.into(), path)))
+}
+
+#[test]
+fn fixture_selection_is_inactive_only_without_explicit_selection() {
+    use std::ffi::OsStr;
+    assert!(fixture_selection(None, None).unwrap().is_none());
+    for phase in ["prepare", "exercise"] {
+        let selected = fixture_selection(
+            Some(OsStr::new(phase)),
+            Some(OsStr::new("/private/fixture")),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(selected, (phase.into(), PathBuf::from("/private/fixture")));
+        assert!(fixture_selection(Some(OsStr::new(phase)), None).is_err());
+    }
+    assert!(fixture_selection(None, Some(OsStr::new("/private/fixture"))).is_err());
+    for phase in ["", "run", "EXERCISE"] {
+        assert!(
+            fixture_selection(
+                Some(OsStr::new(phase)),
+                Some(OsStr::new("/private/fixture"))
+            )
+            .is_err()
+        );
+    }
+    for state in ["", "relative", "/private/../fixture", "/private/fixture\n"] {
+        assert!(fixture_selection(Some(OsStr::new("exercise")), Some(OsStr::new(state))).is_err());
+    }
+    use std::os::unix::ffi::OsStrExt;
+    let invalid = OsStr::from_bytes(b"\xff");
+    assert!(fixture_selection(Some(invalid), Some(OsStr::new("/private/fixture"))).is_err());
+    assert!(fixture_selection(Some(OsStr::new("exercise")), Some(invalid)).is_err());
+}
+
 #[test]
 #[ignore = "isolated Docker lifecycle qualification requires explicit fixture paths and approval"]
 fn isolated_retained_docker_lifecycle() {
-    let state = PathBuf::from(
-        std::env::var("SYSTEM_RETAINED_FIXTURE_STATE").expect("explicit fresh fixture state"),
-    );
-    let phase = std::env::var("SYSTEM_RETAINED_FIXTURE_PHASE").expect("prepare or exercise");
-    assert!(state.is_absolute());
+    let phase = std::env::var_os("SYSTEM_RETAINED_FIXTURE_PHASE");
+    let state = std::env::var_os("SYSTEM_RETAINED_FIXTURE_STATE");
+    let Some((phase, state)) = fixture_selection(phase.as_deref(), state.as_deref())
+        .expect("invalid explicit Docker fixture selection")
+    else {
+        eprintln!("Isolated retained Docker fixture not selected; actual lifecycle was not run.");
+        return;
+    };
     if phase == "prepare" {
         prepare_real_fixture(&state);
         return;
