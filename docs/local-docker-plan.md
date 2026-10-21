@@ -50,6 +50,18 @@ requires the actual Linux identity. A macOS package or generic sandbox image
 cannot satisfy this gate. Rebuilt native identities require the existing explicit
 session compatibility process; hashes are never manufactured to preserve affinity.
 
+Build the Linux application with `system runtime build-native --repository <clean-system>
+--sdk-repository <adam-checkout-containing-the-locked-commit> --execution-profile foundry
+--platform linux/arm64 --sandbox-backend docker --model-provider tuara
+--model-id google/gemini-4-argon --output <new-private-directory>`. The producer uses
+real Git bundles and the owning native package script. Provider and model are
+validated before external commands and compared with the exported package's
+execution identity before returning a receipt. The existing defaults remain
+`chatgpt` / `gpt-6.1-sol`; choosing Tuara without a model selects
+`google/gemini-4-argon`. `--sandbox-backend process` produces a separate native
+catalog input. Credentials are runtime inputs and cannot be passed as build options.
+Build success does not qualify live Argon execution or change existing owners.
+
 The build entrypoint checks each local input's exact Docker image ID and platform,
 creates a build transport tag containing that full ID, and checks the tag again
 before passing it to Docker. Those tags are not distribution pins. Candidate
