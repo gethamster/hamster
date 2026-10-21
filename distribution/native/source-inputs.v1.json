@@ -153,7 +153,7 @@
     },
     "horde": {
       "repository": "https://github.com/gethamster/horde",
-      "revision": "fea8d3cf14be49301dee03c10525d3e5f3d7fc67",
+      "revision": "8b6d71b86da9dfbe290d447ffa452e76afdea2ac",
       "build": [
         "cargo",
         "build",
@@ -352,7 +352,7 @@
     },
     "discovery": {
       "repository": "https://github.com/gethamster/adam",
-      "revision": "0f67fbf20207c67d9f465e3dbda658094fddc494",
+      "revision": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
       "executable": "bin/branch-agent",
       "runtimeEnvironment": {
         "ADAM_FROZEN_ARTIFACTS": "1",

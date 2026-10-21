@@ -110,7 +110,7 @@ fn request_bytes(request: &ModelRequest) -> ModelResult<Vec<u8>> {
                 content: AssistantMessageContent::Parts(parts),
                 ..
             } => parts.iter().all(|p| match p {
-                AssistantContentPart::File { .. } => false,
+                AssistantContentPart::File { .. } | AssistantContentPart::Custom { .. } => false,
                 AssistantContentPart::ToolResult {
                     output,
                     provider_executed,
@@ -119,11 +119,13 @@ fn request_bytes(request: &ModelRequest) -> ModelResult<Vec<u8>> {
                 AssistantContentPart::ToolCall {
                     provider_executed, ..
                 } => *provider_executed != Some(true),
-                _ => true,
+                AssistantContentPart::Text { .. }
+                | AssistantContentPart::Reasoning { .. }
+                | AssistantContentPart::ToolApprovalRequest { .. } => true,
             }),
             ModelMessage::Tool { content, .. } => content.iter().all(|p| match p {
                 ToolContentPart::ToolResult { output, .. } => output_is_text(output),
-                _ => true,
+                ToolContentPart::ToolApprovalResponse { .. } => true,
             }),
             _ => true,
         };
@@ -387,6 +389,49 @@ struct StreamState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bounded_calls_reject_opaque_custom_history_before_reservation() {
+        for kind in ["unqualified.provider-content", "anthropic.fallback"] {
+            let message = serde_json::from_value(json!({
+                "role":"assistant", "content":[{
+                    "type":"custom", "kind":kind,
+                    "providerOptions":{"anthropic":{
+                        "type":"fallback", "from":{"model":"original"},
+                        "to":{"model":"other"}
+                    }}
+                }]
+            }))
+            .unwrap();
+            assert!(request_bytes(&ModelRequest::new(vec![message])).is_err());
+        }
+    }
+
+    #[test]
+    fn bounded_text_and_local_tool_history_keep_signed_provider_metadata() {
+        let signature = json!({"google":{"thought_signature":"synthetic-opaque-signature"}});
+        let message = serde_json::from_value(json!({
+            "role":"assistant", "content":[{
+                "type":"text", "text":"summary",
+                "providerOptions":{"anthropic":{"type":"compaction","signature":"synthetic-compaction-signature"}}
+            },{
+                "type":"tool-call", "toolCallId":"existing-call", "toolName":"local_tool", "input":{},
+                "providerOptions":{"openaiChat":{"extraContent":signature}}
+            }]
+        })).unwrap();
+        let request = ModelRequest::new(vec![message]);
+        let bytes = request_bytes(&request).unwrap();
+        let encoded: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            encoded["messages"][0]["content"][1]["providerOptions"]["openaiChat"]["extraContent"],
+            signature
+        );
+        assert_eq!(
+            encoded["messages"][0]["content"][0]["providerOptions"]["anthropic"]["signature"],
+            "synthetic-compaction-signature"
+        );
+        assert!(bytes.len() > signature.to_string().len());
+    }
+
     #[test]
     fn byte_bounds_are_not_token_estimates_and_reject_wire_overrides() {
         let mut request = ModelRequest::new(vec![ModelMessage::user_text("hello")]);
