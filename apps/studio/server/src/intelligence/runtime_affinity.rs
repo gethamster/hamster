@@ -3,7 +3,7 @@ use super::{ExecutionContext, coordination as c};
 use crate::{
     AppState,
     error::{AppError, AppResult},
-    integrations::clients,
+    integrations::{clients, runtime_owners::Aliases},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -232,7 +232,7 @@ pub(crate) async fn matches_invocation(
         return Ok(true);
     }
     match (caller(args, row.get("org_id")), invocation(state, id).await) {
-        (Ok(a), Ok(p)) => Ok(a == p.owner()?),
+        (Ok(a), Ok(p)) => Aliases::configured()?.matches(row.get("org_id"), &p, &a),
         (Err(AppError::Forbidden), _) | (_, Err(AppError::Forbidden)) => Ok(false),
         (Err(e), _) | (_, Err(e)) => Err(e),
     }
@@ -258,13 +258,13 @@ pub(crate) async fn require_conversation(
     let mut tx = state.pool.begin().await?;
     let profile = conversation_in_tx(&mut tx, org, id).await?;
     tx.commit().await?;
-    if caller(args, org)? != profile.owner()? {
+    if !Aliases::configured()?.matches(org, &profile, &caller(args, org)?)? {
         return Err(AppError::Forbidden);
     }
     Ok(profile)
 }
-pub(crate) fn result(profile: &Profile) -> AppResult<Value> {
-    Ok(json!(profile.owner()?))
+pub(crate) fn result(org: Uuid, profile: &Profile) -> AppResult<Value> {
+    Ok(json!(Aliases::configured()?.canonical(org, profile)?))
 }
 
 pub(crate) fn selector(
@@ -293,9 +293,8 @@ pub(crate) fn selector(
         "coalesce({alias}.runtime_owner,(SELECT jsonb_build_object('runtimeUrl',ac.runtime_url,'applicationId',ac.application_id,'applicationRevision',ac.application_revision,'tenantId',ac.execution_tenant,'projectId',ac.execution_project) FROM agent_conversations ac WHERE ac.org_id={alias}.org_id AND ac.id::text=({conversation}) AND ac.application_id='system-agent'),{inherited},${legacy_param}->({alias}.org_id::text))"
     );
     let caller = format!("coalesce(${owner_param},${legacy_param}->({alias}.org_id::text))");
-    format!(
-        "({alias}.action NOT IN('agent.invoke','agent.continue') OR (({profile})->>'applicationId'=({caller})->>'applicationId' AND ({profile})->>'applicationRevision'=({caller})->>'applicationRevision' AND rtrim(({profile})->>'runtimeUrl','/')=rtrim(({caller})->>'runtimeUrl','/')))"
-    )
+    let equal = owner_predicate(alias, &profile, &caller, legacy_param);
+    format!("({alias}.action NOT IN('agent.invoke','agent.continue') OR ({equal}))")
 }
 pub(crate) fn selection(args: &Value) -> AppResult<(Option<Value>, Value)> {
     let owner = args
@@ -313,6 +312,7 @@ pub(crate) fn selection(args: &Value) -> AppResult<(Option<Value>, Value)> {
     for (org, profile) in retained()? {
         values.insert(org.to_string(), json!(profile.validate()?));
     }
+    values.insert("_runtimeOwnerAliases".into(), Aliases::configured()?.json());
     Ok((owner, Value::Object(values)))
 }
 pub(crate) async fn matches_routine(state: &AppState, args: &Value, id: Uuid) -> AppResult<bool> {
@@ -328,7 +328,7 @@ pub(crate) async fn matches_routine(state: &AppState, args: &Value, id: Uuid) ->
     let profile = routine_in_tx(&mut tx, id).await;
     tx.commit().await?;
     match (caller(args, row.get("org_id")), profile) {
-        (Ok(a), Ok(p)) => Ok(a == p.owner()?),
+        (Ok(a), Ok(p)) => Aliases::configured()?.matches(row.get("org_id"), &p, &a),
         (Err(AppError::Forbidden), _) | (_, Err(AppError::Forbidden)) => Ok(false),
         (Err(e), _) | (_, Err(e)) => Err(e),
     }
@@ -343,7 +343,11 @@ pub(crate) async fn require_channel_admission(state: &AppState, args: &Value) ->
     } else {
         from_execution(clients::organization_execution(connection.organization_id)?)?
     };
-    if caller(args, connection.organization_id)? != profile.owner()? {
+    if !Aliases::configured()?.matches(
+        connection.organization_id,
+        &profile,
+        &caller(args, connection.organization_id)?,
+    )? {
         return Err(AppError::Forbidden);
     }
     Ok(())
@@ -356,7 +360,7 @@ pub(crate) async fn matches_conversation_in_tx(
     id: Uuid,
 ) -> AppResult<bool> {
     match (caller(args, org), conversation_in_tx(conn, org, id).await) {
-        (Ok(a), Ok(p)) => Ok(a == p.owner()?),
+        (Ok(a), Ok(p)) => Aliases::configured()?.matches(org, &p, &a),
         (Err(AppError::Forbidden), _) | (_, Err(AppError::Forbidden)) => Ok(false),
         (Err(e), _) | (_, Err(e)) => Err(e),
     }
@@ -367,7 +371,24 @@ pub(crate) fn conversation_selector(
     legacy_param: usize,
 ) -> String {
     let caller = format!("coalesce(${owner_param},${legacy_param}->({alias}.org_id::text))");
+    let profile = format!(
+        "jsonb_build_object('runtimeUrl',{alias}.runtime_url,'applicationId',{alias}.application_id,'applicationRevision',{alias}.application_revision,'tenantId',{alias}.execution_tenant,'projectId',{alias}.execution_project)"
+    );
+    let equal = owner_predicate(alias, &profile, &caller, legacy_param);
+    format!("({alias}.application_id='system-agent' AND ({equal}))")
+}
+fn owner_fields(left: &str, right: &str) -> String {
     format!(
-        "({alias}.application_id='system-agent' AND {alias}.application_id=({caller})->>'applicationId' AND {alias}.application_revision=({caller})->>'applicationRevision' AND rtrim({alias}.runtime_url,'/')=rtrim(({caller})->>'runtimeUrl','/'))"
+        "(({left})->>'applicationId'=({right})->>'applicationId' AND ({left})->>'applicationRevision'=({right})->>'applicationRevision' AND rtrim(({left})->>'runtimeUrl','/')=rtrim(({right})->>'runtimeUrl','/'))"
+    )
+}
+fn owner_predicate(alias: &str, profile: &str, caller: &str, legacy_param: usize) -> String {
+    let direct = owner_fields(profile, caller);
+    let p_legacy = owner_fields(profile, "compat->'profile'");
+    let p_canonical = owner_fields(profile, "compat->'canonicalOwner'");
+    let c_legacy = owner_fields(caller, "compat->'profile'");
+    let c_canonical = owner_fields(caller, "compat->'canonicalOwner'");
+    format!(
+        "({direct} OR EXISTS(SELECT 1 FROM jsonb_array_elements(${legacy_param}->'_runtimeOwnerAliases') compat WHERE compat->>'organizationId'={alias}.org_id::text AND compat->'profile'->>'tenantId'=({profile})->>'tenantId' AND compat->'profile'->>'projectId'=({profile})->>'projectId' AND ({p_legacy} OR {p_canonical}) AND ({c_legacy} OR {c_canonical})))"
     )
 }

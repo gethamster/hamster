@@ -173,7 +173,7 @@ pub(super) async fn routine_claim(state: &AppState, args: &Value) -> AppResult<V
                     .and_then(|s| s.parse::<Uuid>().ok())
                     .ok_or(AppError::Forbidden)?;
                 context.conversation_id = Some(conversation);
-                claims.push(json!({"routineId":routine,"invocationId":invocation,"leaseId":work.get::<Option<Uuid>,_>("lease_id"),"action":work.get::<String,_>("action"),"conversationId":conversation,"sessionId":reference["sessionId"],"auth":channels::auth(state,&context,conversation).await?,"runtimeOwner":profile.as_ref().map(crate::intelligence::runtime_affinity::result).transpose()?,"reconcileOnly":true,"recoveryCandidate":invocations::recovery_candidate(&reference)}));
+                claims.push(json!({"routineId":routine,"invocationId":invocation,"leaseId":work.get::<Option<Uuid>,_>("lease_id"),"action":work.get::<String,_>("action"),"conversationId":conversation,"sessionId":reference["sessionId"],"auth":channels::auth(state,&context,conversation).await?,"runtimeOwner":profile.as_ref().map(|p| crate::intelligence::runtime_affinity::result(context.organization_id,p)).transpose()?,"reconcileOnly":true,"recoveryCandidate":invocations::recovery_candidate(&reference)}));
                 if let Some(g) = guard {
                     g.commit().await?;
                 }
@@ -282,7 +282,7 @@ pub(super) async fn routine_claim(state: &AppState, args: &Value) -> AppResult<V
                 .bind(invocation)
                 .fetch_one(&state.pool)
                 .await?;
-        claims.push(json!({"routineId":routine,"invocationId":invocation,"leaseId":lease,"action":row.get::<String,_>("action"),"maxTokens":row.get::<i64,_>("max_tokens"),"deadlineAt":dispatched["deadlineAt"],"operationId":dispatched["operationId"],"auth":channels::auth(state,&context,conversation).await?,"runtimeOwner":profile.as_ref().map(crate::intelligence::runtime_affinity::result).transpose()?,"conversationId":conversation,"prompt":prompt,"context":{"execution":context,"invocation":dispatched,"arguments":arguments,"signalEvent":work_ref["signalEvent"]},"reconcileOnly":false}));
+        claims.push(json!({"routineId":routine,"invocationId":invocation,"leaseId":lease,"action":row.get::<String,_>("action"),"maxTokens":row.get::<i64,_>("max_tokens"),"deadlineAt":dispatched["deadlineAt"],"operationId":dispatched["operationId"],"auth":channels::auth(state,&context,conversation).await?,"runtimeOwner":profile.as_ref().map(|p| crate::intelligence::runtime_affinity::result(context.organization_id,p)).transpose()?,"conversationId":conversation,"prompt":prompt,"context":{"execution":context,"invocation":dispatched,"arguments":arguments,"signalEvent":work_ref["signalEvent"]},"reconcileOnly":false}));
         if let Some(g) = guard {
             g.commit().await?;
         }

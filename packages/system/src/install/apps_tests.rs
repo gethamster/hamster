@@ -331,7 +331,9 @@ fn host_profile_exports_private_child_configuration_without_changing_host_record
     assert!(text.contains("@postgres:5432/studio"));
     assert!(text.contains("FOUNDRY_WEB_DIR=/app/web\n"));
     assert!(text.contains("FOUNDRY_PUBLIC_ORIGIN=http://127.0.0.1:18410\n"));
-    assert!(text.contains("http://discover.system.svc.cluster.local:17510/"));
+    assert!(text.contains("http://127.0.0.1:18416/"));
+    assert!(text.contains("FOUNDRY_RUNTIME_OWNER_ALIASES_JSON=[]\n"));
+    assert!(!text.contains("discover.system.svc.cluster.local:17510/"));
     assert!(recorded.studio_env["DATABASE_URL"].contains("@127.0.0.1:18413/studio"));
     assert_eq!(recorded.native_deployment_id, "build:fixture");
     for name in ["studio", "native-agent", "postgres", "release", "signals"] {
@@ -539,4 +541,248 @@ fn native_authored_owner_change_preserves_receipt_until_native_retention_is_supp
     );
     assert_eq!(previous, fs::read(runtime_path(&p)).unwrap());
     assert!(!directory(&p).join("native-owner-1").exists());
+}
+
+#[test]
+fn prior_linux_render_records_exact_dns_owner_compatibility_before_retention() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut p = candidate(temp.path());
+    configure(&p).unwrap();
+    fs::create_dir_all(&p.agent_root).unwrap();
+    private_json(&p.agent_root.join("manifest.json"),&json!({"application":{"revision":"source:fixture"},"artifacts":{"nativeDeploymentId":"build:fixture"},"platform":{"os":"Linux","architecture":"aarch64"}})).unwrap();
+    let mut old = read(&p).unwrap();
+    old.native_package_root = p.agent_root.clone();
+    write(&p, &old).unwrap();
+    core_environment(temp.path());
+    let mut rendered = old.native_env.clone();
+    let mut route: Value =
+        serde_json::from_str(&rendered["ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"]).unwrap();
+    route[&old.organization_id]["runtimeUrl"] =
+        json!("http://discover.system.svc.cluster.local:17510/");
+    rendered.insert(
+        "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(),
+        route.to_string(),
+    );
+    super::super::archive::private_write(
+        &temp.path().join("config/native-agent.env"),
+        super::super::container::raw_environment(&rendered)
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    p.manifest["compositionProfile"] = json!("host-docker");
+    p.manifest["images"]["local/core/postgres"] =
+        p.manifest["images"]["local/workspace/postgres"].clone();
+    p.agent_root = temp.path().join("new-agent");
+    p.manifest["applications"]["agent"]["local"]["sourceRevision"] = json!("source:new");
+    p.manifest["applications"]["agent"]["local"]["nativeDeploymentId"] = json!("build:new");
+    configure(&p).unwrap();
+    let r = read(&p).unwrap();
+    let aliases: Value =
+        serde_json::from_str(&r.studio_env["FOUNDRY_RUNTIME_OWNER_ALIASES_JSON"]).unwrap();
+    assert_eq!(aliases.as_array().unwrap().len(), 1);
+    assert_eq!(aliases[0]["organizationId"], old.organization_id);
+    assert_eq!(
+        aliases[0]["profile"]["runtimeUrl"],
+        "http://discover.system.svc.cluster.local:17510/"
+    );
+    assert_eq!(
+        aliases[0]["canonicalOwner"]["runtimeUrl"],
+        format!("{}/", old.native_url)
+    );
+    assert_eq!(
+        aliases[0]["profile"]["applicationRevision"],
+        "source:fixture"
+    );
+    let configured = super::super::container::studio_environment(&r.studio_env).unwrap();
+    let current: Value =
+        serde_json::from_str(&configured["FOUNDRY_ORGANIZATION_EXECUTION_JSON"]).unwrap();
+    assert_eq!(
+        current[&r.organization_id]["runtimeUrl"],
+        format!("{}/", r.native_url)
+    );
+    assert_eq!(r.retained_native[0].environment, old.native_env);
+    let aliases_before = r.studio_env["FOUNDRY_RUNTIME_OWNER_ALIASES_JSON"].clone();
+    configure(&p).unwrap();
+    assert_eq!(
+        read(&p).unwrap().studio_env["FOUNDRY_RUNTIME_OWNER_ALIASES_JSON"],
+        aliases_before,
+        "repeated configuration preserves exact captured compatibility without duplicating it"
+    );
+    let rendered = fs::read_to_string(temp.path().join("config/native-agent.env")).unwrap();
+    assert!(rendered.contains(&format!("ADAM_PUBLIC_URL={}\n", r.native_url)));
+    assert!(
+        !rendered.contains("discover.system.svc.cluster.local:17510"),
+        "native identity must remain canonical after rendering"
+    );
+}
+
+#[test]
+fn historical_owner_capture_requires_private_exact_linux_provenance() {
+    for invalid in [
+        "foreign-revision",
+        "foreign-deployment",
+        "darwin",
+        "public-file",
+        "symlink",
+        "ambiguous",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut p = candidate(temp.path());
+        configure(&p).unwrap();
+        core_environment(temp.path());
+        fs::create_dir_all(&p.agent_root).unwrap();
+        let mut package = json!({"application":{"revision":"source:fixture"},"artifacts":{"nativeDeploymentId":"build:fixture"},"platform":{"os":"Linux","architecture":"aarch64"}});
+        if invalid == "foreign-deployment" {
+            package["artifacts"]["nativeDeploymentId"] = json!("build:foreign");
+        }
+        if invalid == "darwin" {
+            package["platform"]["os"] = json!("Darwin");
+            package["platform"]["architecture"] = json!("arm64");
+        }
+        private_json(&p.agent_root.join("manifest.json"), &package).unwrap();
+        let mut owner = read(&p).unwrap();
+        owner.native_package_root = p.agent_root.clone();
+        let mut rendered = owner.native_env.clone();
+        let mut routes: Value =
+            serde_json::from_str(&rendered["ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"]).unwrap();
+        routes[&owner.organization_id]["runtimeUrl"] =
+            json!("http://discover.system.svc.cluster.local:17510/");
+        if invalid == "foreign-revision" {
+            routes[&owner.organization_id]["revision"] = json!("source:foreign");
+        }
+        rendered.insert(
+            "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(),
+            routes.to_string(),
+        );
+        let path = temp.path().join("config/native-agent.env");
+        super::super::archive::private_write(
+            &path,
+            super::super::container::raw_environment(&rendered)
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+        if invalid == "public-file" {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        if invalid == "symlink" {
+            let real = path.with_extension("real");
+            fs::rename(&path, &real).unwrap();
+            std::os::unix::fs::symlink(real, &path).unwrap();
+        }
+        p.manifest["compositionProfile"] = json!("host-docker");
+        if invalid == "ambiguous" {
+            owner_compat::capture(&p, &mut owner).unwrap();
+            let mut aliases: Value =
+                serde_json::from_str(&owner.studio_env["FOUNDRY_RUNTIME_OWNER_ALIASES_JSON"])
+                    .unwrap();
+            let mut conflicting = aliases[0].clone();
+            conflicting["canonicalOwner"]["runtimeUrl"] = json!("http://127.0.0.1:19999/");
+            aliases.as_array_mut().unwrap().push(conflicting);
+            owner.studio_env.insert(
+                "FOUNDRY_RUNTIME_OWNER_ALIASES_JSON".into(),
+                aliases.to_string(),
+            );
+        }
+        let before = serde_json::to_value(&owner).unwrap();
+        assert!(
+            owner_compat::capture(&p, &mut owner).is_err(),
+            "must reject {invalid}"
+        );
+        assert_eq!(
+            serde_json::to_value(&owner).unwrap(),
+            before,
+            "failed capture must not alter the saved owner"
+        );
+    }
+}
+#[test]
+fn absent_or_canonical_render_never_synthesizes_a_legacy_alias() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut p = candidate(temp.path());
+    configure(&p).unwrap();
+    core_environment(temp.path());
+    let mut owner = read(&p).unwrap();
+    p.manifest["compositionProfile"] = json!("host-docker");
+    owner_compat::capture(&p, &mut owner).unwrap();
+    assert!(
+        !owner
+            .studio_env
+            .contains_key("FOUNDRY_RUNTIME_OWNER_ALIASES_JSON")
+    );
+    super::super::archive::private_write(
+        &temp.path().join("config/native-agent.env"),
+        super::super::container::raw_environment(&owner.native_env)
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    owner_compat::capture(&p, &mut owner).unwrap();
+    assert!(
+        !owner
+            .studio_env
+            .contains_key("FOUNDRY_RUNTIME_OWNER_ALIASES_JSON")
+    );
+}
+
+#[test]
+fn historical_dns_capture_preserves_existing_optional_owner_field_recovery() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut p = candidate(temp.path());
+    configure(&p).unwrap();
+    core_environment(temp.path());
+    fs::create_dir_all(p.agent_root.join("bin")).unwrap();
+    private_json(&p.agent_root.join("manifest.json"),&json!({"application":{"revision":"source:fixture"},"artifacts":{"nativeDeploymentId":"build:fixture"},"platform":{"os":"Linux","architecture":"aarch64"}})).unwrap();
+    let mut owner = read(&p).unwrap();
+    let mut rendered = owner.native_env.clone();
+    let mut routes: Value =
+        serde_json::from_str(&rendered["ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"]).unwrap();
+    routes[&owner.organization_id]["runtimeUrl"] =
+        json!("http://discover.system.svc.cluster.local:17510/");
+    rendered.insert(
+        "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(),
+        routes.to_string(),
+    );
+    super::super::archive::private_write(
+        &temp.path().join("config/native-agent.env"),
+        super::super::container::raw_environment(&rendered)
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    owner.native_package_root = PathBuf::new();
+    owner.native_deployment_id.clear();
+    owner.processes.insert(
+        "native".into(),
+        Process {
+            pid: 9999999,
+            started: "not-a-live-fixture-process".into(),
+            executable: p
+                .agent_root
+                .join("bin/native-agent")
+                .to_string_lossy()
+                .into_owned(),
+        },
+    );
+    write(&p, &owner).unwrap();
+    p.manifest["compositionProfile"] = json!("host-docker");
+    p.manifest["images"]["local/core/postgres"] =
+        p.manifest["images"]["local/workspace/postgres"].clone();
+    p.agent_root = temp.path().join("new-agent");
+    p.manifest["applications"]["agent"]["local"]["sourceRevision"] = json!("source:new");
+    p.manifest["applications"]["agent"]["local"]["nativeDeploymentId"] = json!("build:new");
+    configure(&p).unwrap();
+    let current = read(&p).unwrap();
+    assert_eq!(current.retained_native[0].deployment_id, "build:fixture");
+    assert_eq!(
+        current.retained_native[0].package_root,
+        temp.path().join("agent").canonicalize().unwrap()
+    );
+    let aliases: Value =
+        serde_json::from_str(&current.studio_env["FOUNDRY_RUNTIME_OWNER_ALIASES_JSON"]).unwrap();
+    assert_eq!(
+        aliases[0]["profile"]["applicationRevision"],
+        "source:fixture"
+    );
 }

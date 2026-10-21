@@ -202,7 +202,7 @@ async fn claim(state: &AppState, args: &Value) -> AppResult<Value> {
                 None => None,
             };
             let profile = crate::intelligence::runtime_affinity::invocation(state, id).await?;
-            claims.push(json!({"invocationId":id,"action":action,"reconcileOnly":true,"conversationId":ctx.conversation_id,"sessionId":reference["sessionId"],"leaseId":row.get::<Option<Uuid>,_>("lease_id"),"auth":auth,"runtimeOwner":crate::intelligence::runtime_affinity::result(&profile)?,"recoveryCandidate":recovery_candidate(&reference)}));
+            claims.push(json!({"invocationId":id,"action":action,"reconcileOnly":true,"conversationId":ctx.conversation_id,"sessionId":reference["sessionId"],"leaseId":row.get::<Option<Uuid>,_>("lease_id"),"auth":auth,"runtimeOwner":crate::intelligence::runtime_affinity::result(ctx.organization_id,&profile)?,"recoveryCandidate":recovery_candidate(&reference)}));
             continue;
         }
         let guard = match ctx.external_grant_id {
@@ -290,6 +290,7 @@ async fn dispatch_claim(
     let owner =
         if crate::intelligence::runtime_affinity::native_action(&row.get::<String, _>("action")) {
             Some(crate::intelligence::runtime_affinity::result(
+                ctx.organization_id,
                 &crate::intelligence::runtime_affinity::invocation(state, row.get("id")).await?,
             )?)
         } else {
@@ -685,6 +686,10 @@ pub(super) async fn execute(state: &AppState, operation: &str, args: Value) -> A
                     .await?;
             if crate::intelligence::runtime_affinity::native_action(&action) {
                 result["runtimeOwner"] = crate::intelligence::runtime_affinity::result(
+                    sqlx::query_scalar("SELECT org_id FROM intelligence_invocations WHERE id=$1")
+                        .bind(id)
+                        .fetch_one(&state.pool)
+                        .await?,
                     &crate::intelligence::runtime_affinity::invocation(state, id).await?,
                 )?;
             }
@@ -727,6 +732,7 @@ pub(super) async fn execute(state: &AppState, operation: &str, args: Value) -> A
                 }
                 let mut item = status(state, row.get("id")).await?;
                 item["runtimeOwner"] = crate::intelligence::runtime_affinity::result(
+                    row.get("org_id"),
                     &crate::intelligence::runtime_affinity::invocation(state, row.get("id"))
                         .await?,
                 )?;

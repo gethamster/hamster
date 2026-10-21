@@ -169,6 +169,16 @@ The service preserves the package, state, credentials, and deployment identity,
 and exposes its listener only on loopback. Missing provenance or a conflicting
 container identity holds the upgrade.
 
+The public runtime URL remains part of the owner's authenticated identity. The
+Docker renderer preserves it and uses the configured current owner's private
+container address only for transport. If a prior Linux renderer froze the shared
+Discovery DNS address into a conversation, System captures an explicit alias
+from that owner's private rendered configuration and verified package. The alias
+binds the organization, tenant, project, application, and revision to the original
+public owner. Stored conversations and grant bindings remain unchanged. Ambiguous
+or missing owner provenance holds the operation; a newer current revision never
+inherits the older owner's work.
+
 Host Docker commands use the Unix socket recorded in the installation's private
 `images.json`. Invalid recorded configuration holds the operation. When no image
 lock exists, the installer uses `/var/run/docker.sock` only if it passes the same
