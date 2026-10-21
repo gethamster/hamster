@@ -232,7 +232,7 @@ impl LanguageModel for BudgetedModel {
     fn verified_terminal_usage(&self, part: &ModelStreamPart) -> Option<adam::model::ModelUsage> {
         self.inner.verified_terminal_usage(part)
     }
-    fn stream(&self, mut request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
+    fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
         Box::pin(async move {
             let (client, auth) = scope()?;
             let scope = client.broker_scope();
@@ -240,139 +240,188 @@ impl LanguageModel for BudgetedModel {
             if original.kind == "unmetered" {
                 return self.inner.stream(request).await;
             }
-            if !["bounded_calls", "strict_tokens"].contains(&original.kind.as_str()) {
-                return Err(error("Unknown native budget policy"));
-            }
-            if now_ms() >= original.deadline_unix_ms {
-                return Err(error("Native invocation deadline expired"));
-            }
-            let bytes = request_bytes(&request)?;
-            if bytes.len() as u64 > original.max_input_bytes {
-                return Err(error(format!(
-                    "Model input requires {} bytes; limit is {}",
-                    bytes.len(),
-                    original.max_input_bytes
-                )));
-            }
-            let abort = adam::CancelToken::any(request.abort.clone());
-            request.abort = Some(abort.clone());
-            let watchdog = watch(scope.clone(), auth, original.clone(), abort.clone());
-            let strict = original.kind == "strict_tokens";
-            let input = if strict {
-                if !self.inner.supports_strict_token_budget() {
-                    return Err(error(
-                        "Configured provider does not support strict total-token budgets",
-                    ));
-                }
-                Some(self.inner.count_input_tokens(request.clone()).await?)
-            } else {
-                None
-            };
-            let call_id = uuid::Uuid::new_v4().to_string();
-            let request_hash = format!("{:x}", Sha256::digest(&bytes));
-            let receipt=FoundryClient::broker_execute("budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":self.provider(),"modelId":self.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(error)?;
-            // Once reserved, no failure path refunds this call or its strict token allowance.
-            let inner = if strict {
-                self.inner
-                    .stream_with_output_token_ceiling(
-                        request,
-                        receipt["outputTokens"]
-                            .as_u64()
-                            .filter(|n| *n > 0)
-                            .ok_or_else(|| error("Invalid reserved output ceiling"))?,
-                    )
-                    .await?
-            } else {
-                self.inner.stream(request).await?
-            };
-            let state = StreamState {
-                accounting_model: self.inner.clone(),
-                strict,
-                inner,
-                watchdog,
-                abort,
-                scope,
-                call_id,
-                bytes: 0,
-                max_bytes: original.max_output_bytes,
-                ended: false,
-            };
-            Ok(
-                Box::pin(futures::stream::unfold(state, |mut state| async move {
-                    if state.ended {
-                        return None;
-                    }
-                    let part = tokio::select! {part=state.inner.next()=>part,_=state.abort.cancelled()=>Some(Err(ModelError::Aborted))};
-                    let part = part?;
-                    if let Ok(ref item) = part {
-                        state.bytes = state.bytes.saturating_add(
-                            serde_json::to_vec(item).map_or(u64::MAX, |v| v.len() as u64),
-                        );
-                        if state.bytes > state.max_bytes {
-                            state.abort.cancel();
-                            state.ended = true;
-                            return Some((
-                                Err(error("Observed model output exceeded its byte budget")),
-                                state,
-                            ));
-                        }
-                        if let ModelStreamPart::Finish { .. } = item {
-                            let Some(usage) = state.accounting_model.verified_terminal_usage(item)
-                            else {
-                                state.ended = true;
-                                if state.strict {
-                                    state.abort.cancel();
-                                    return Some((
-                                        Err(error(
-                                            "Missing verified terminal usage; model reservation remains charged",
-                                        )),
-                                        state,
-                                    ));
-                                }
-                                // A bounded-call policy makes no token-total promise. Keep the
-                                // unknown usage reserved without suppressing a normal provider finish.
-                                return Some((part, state));
-                            };
-                            let input = usage
-                                .input_tokens
-                                .saturating_add(usage.cache_read_tokens)
-                                .saturating_add(usage.cache_write_tokens);
-                            let result=FoundryClient::broker_execute("budget.settle",json!({"scope":state.scope,"callId":state.call_id,"inputTokens":input,"outputTokens":usage.output_tokens})).await;
-                            state.ended = true;
-                            match result {
-                                Ok(receipt) if receipt["providerBudgetViolation"] == true => {
-                                    state.abort.cancel();
-                                    return Some((
-                                        Err(error("Provider exceeded its reserved token budget")),
-                                        state,
-                                    ));
-                                }
-                                Ok(receipt) if receipt["settled"] == true => {}
-                                Ok(_) => {
-                                    return Some((
-                                        Err(error("Model usage settlement was not confirmed")),
-                                        state,
-                                    ));
-                                }
-                                Err(e) => {
-                                    return Some((
-                                        Err(error(format!(
-                                            "Model usage requires reconciliation: {e}"
-                                        ))),
-                                        state,
-                                    ));
-                                }
-                            }
-                        }
-                    } else {
-                        state.ended = true;
-                    }
-                    Some((part, state))
-                })) as ModelStream,
-            )
+            metered_stream(self.inner.clone(), request, scope, auth, original).await
         })
     }
 }
+
+async fn metered_stream(
+    model: SharedModel,
+    mut request: ModelRequest,
+    scope: Value,
+    auth: adam_protocol::SessionAuthContext,
+    original: Policy,
+) -> ModelResult<ModelStream> {
+    if !["bounded_calls", "strict_tokens"].contains(&original.kind.as_str()) {
+        return Err(error("Unknown native budget policy"));
+    }
+    if now_ms() >= original.deadline_unix_ms {
+        return Err(error("Native invocation deadline expired"));
+    }
+    let bytes = request_bytes(&request)?;
+    if bytes.len() as u64 > original.max_input_bytes {
+        return Err(error(format!(
+            "Model input requires {} bytes; limit is {}",
+            bytes.len(),
+            original.max_input_bytes
+        )));
+    }
+    let abort = adam::CancelToken::any(request.abort.clone());
+    request.abort = Some(abort.clone());
+    let watchdog = watch(scope.clone(), auth, original.clone(), abort.clone());
+    let strict = original.kind == "strict_tokens";
+    let input = if strict {
+        if !model.supports_strict_token_budget() {
+            return Err(error(
+                "Configured provider does not support strict total-token budgets",
+            ));
+        }
+        Some(model.count_input_tokens(request.clone()).await?)
+    } else {
+        None
+    };
+    let call_id = uuid::Uuid::new_v4().to_string();
+    let request_hash = format!("{:x}", Sha256::digest(&bytes));
+    let receipt=FoundryClient::broker_execute("budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(error)?;
+    let max_bytes = reserved_output_bytes(&receipt, &call_id, &original)?;
+    // Once reserved, no failure path refunds this call or its output allowance.
+    let inner = if strict {
+        model
+            .stream_with_output_token_ceiling(
+                request,
+                receipt["outputTokens"]
+                    .as_u64()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| error("Invalid reserved output ceiling"))?,
+            )
+            .await?
+    } else {
+        model.stream(request).await?
+    };
+    let state = StreamState {
+        accounting_model: model.clone(),
+        strict,
+        inner,
+        watchdog,
+        abort,
+        scope,
+        call_id,
+        bytes: 0,
+        max_bytes,
+        ended: false,
+    };
+    Ok(
+        Box::pin(futures::stream::unfold(state, |mut state| async move {
+            if state.ended {
+                return None;
+            }
+            let part = tokio::select! {part=state.inner.next()=>part,_=state.abort.cancelled()=>Some(Err(ModelError::Aborted))};
+            let part = part?;
+            if let Ok(ref item) = part {
+                state.bytes = state
+                    .bytes
+                    .saturating_add(serde_json::to_vec(item).map_or(u64::MAX, |v| v.len() as u64));
+                if state.bytes > state.max_bytes {
+                    state.abort.cancel();
+                    state.ended = true;
+                    return Some((
+                        Err(error("Observed model output exceeded its byte budget")),
+                        state,
+                    ));
+                }
+                if let ModelStreamPart::Finish { .. } = item {
+                    let usage = state.accounting_model.verified_terminal_usage(item);
+                    if state.strict && usage.is_none() {
+                        state.ended = true;
+                        state.abort.cancel();
+                        return Some((
+                            Err(error(
+                                "Missing verified terminal usage; model reservation remains charged",
+                            )),
+                            state,
+                        ));
+                    }
+                    // Bytes and provider tokens have separate receipts. A normal bounded
+                    // Finish settles observed bytes even when token usage is unknown.
+                    let mut receipt = json!({"scope":state.scope,"callId":state.call_id,"outputBytes":state.bytes});
+                    if let Some(usage) = usage {
+                        let Some(input) = usage
+                            .input_tokens
+                            .checked_add(usage.cache_read_tokens)
+                            .and_then(|n| n.checked_add(usage.cache_write_tokens))
+                        else {
+                            state.ended = true;
+                            return Some((
+                                Err(error(
+                                    "Provider token receipt overflow; reservation remains charged",
+                                )),
+                                state,
+                            ));
+                        };
+                        receipt["inputTokens"] = json!(input);
+                        receipt["outputTokens"] = json!(usage.output_tokens);
+                    }
+                    let result = settle_receipt(receipt).await;
+                    state.ended = true;
+                    match result {
+                        Ok(receipt) if receipt["providerBudgetViolation"] == true => {
+                            state.abort.cancel();
+                            return Some((
+                                Err(error("Provider exceeded its reserved model budget")),
+                                state,
+                            ));
+                        }
+                        Ok(receipt)
+                            if receipt["callId"] == state.call_id
+                                && receipt["bytesSettled"] == true
+                                && (usage.is_none() || receipt["settled"] == true) => {}
+                        Ok(_) => {
+                            return Some((
+                                Err(error("Model usage settlement was not confirmed")),
+                                state,
+                            ));
+                        }
+                        Err(e) => {
+                            return Some((
+                                Err(error(format!("Model usage requires reconciliation: {e}"))),
+                                state,
+                            ));
+                        }
+                    }
+                }
+            } else {
+                state.ended = true;
+            }
+            Some((part, state))
+        })) as ModelStream,
+    )
+}
+
+fn reserved_output_bytes(receipt: &Value, call_id: &str, original: &Policy) -> ModelResult<u64> {
+    let invocation = original.invocation_id.as_deref().filter(|v| !v.is_empty());
+    if receipt["callId"] != call_id
+        || invocation.is_none()
+        || receipt["policy"]["invocationId"].as_str() != invocation
+        || receipt["policy"]["kind"] != original.kind
+        || receipt["policy"]["deadlineUnixMs"].as_u64() != Some(original.deadline_unix_ms)
+    {
+        return Err(error("Model reservation does not match its invocation"));
+    }
+    receipt["outputBytes"]
+        .as_u64()
+        .filter(|n| *n > 0 && *n <= original.max_output_bytes)
+        .ok_or_else(|| error("Invalid reserved output byte ceiling"))
+}
+
+async fn settle_receipt(receipt: Value) -> anyhow::Result<Value> {
+    // This retries only the identical accounting receipt, never the provider send.
+    // The server compares both accounting dimensions before applying any change.
+    match FoundryClient::broker_execute("budget.settle", receipt.clone()).await {
+        Ok(value) => Ok(value),
+        Err(_) => FoundryClient::broker_execute("budget.settle", receipt).await,
+    }
+}
+
 struct StreamState {
     accounting_model: SharedModel,
     strict: bool,
@@ -389,6 +438,37 @@ struct StreamState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reservation_receipt_binds_the_aggregate_ceiling_to_this_invocation() {
+        let original: Policy = serde_json::from_value(json!({"kind":"bounded_calls","invocationId":"this-invocation","maxOutputBytes":1024,"deadlineUnixMs":1234})).unwrap();
+        let receipt = json!({"callId":"this-call","outputBytes":424,"policy":{"kind":"bounded_calls","invocationId":"this-invocation","deadlineUnixMs":1234}});
+        assert_eq!(
+            reserved_output_bytes(&receipt, "this-call", &original).unwrap(),
+            424
+        );
+        for bad in [
+            json!(0),
+            json!(1025),
+            json!(-1),
+            json!(u64::MAX),
+            json!(null),
+            json!(1.5),
+        ] {
+            let mut changed = receipt.clone();
+            changed["outputBytes"] = bad;
+            assert!(reserved_output_bytes(&changed, "this-call", &original).is_err());
+        }
+        for (key, value) in [
+            ("invocationId", json!("other")),
+            ("kind", json!("strict_tokens")),
+            ("deadlineUnixMs", json!(1235)),
+        ] {
+            let mut changed = receipt.clone();
+            changed["policy"][key] = value;
+            assert!(reserved_output_bytes(&changed, "this-call", &original).is_err());
+        }
+        assert!(reserved_output_bytes(&receipt, "other-call", &original).is_err());
+    }
     #[test]
     fn bounded_calls_reject_opaque_custom_history_before_reservation() {
         for kind in ["unqualified.provider-content", "anthropic.fallback"] {
@@ -450,3 +530,7 @@ mod tests {
         assert!(request_bytes(&request).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "budgets/smoke.rs"]
+mod smoke;

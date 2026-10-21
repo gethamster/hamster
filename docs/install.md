@@ -121,6 +121,32 @@ references. Asset hashes and native deployment identities are checked before
 use. Unchanged native packages keep their actual reviewed source and deployment
 identities; a distribution version does not manufacture a new agent identity.
 
+For release assembly, `scripts/package-distribution.py` accepts a repeatable
+`--cli-archive TARGET=/private/path/production-evidence.json` input. This selects
+an independently built CLI/bootstrap archive after the Native catalog defaults.
+For example, use `aarch64-unknown-linux-gnu` for a Linux ARM64 helper built by the
+existing component builder. The input is that builder's `production-evidence.json`,
+with matching top-level and `artifacts.system-helper.sourceCommit` values,
+archive path, SHA-256, byte length, platform, and per-member hashes and lengths.
+The archive must contain exactly the executable regular files `bin/system`,
+`bin/system-worker`, and `bin/system-admission`, with matching platform headers.
+Links, duplicate or extra members, and conflicting output provenance fail assembly.
+
+The producer verifies the original commit in the local repository. An ancestor
+is accepted only when every tracked path and file mode matches the distribution,
+except the exact packaging script, its Python and Rust regression files, and this
+installation document. Changes to build inputs, dependency pins, or other files
+require rebuilding the CLI. The CLI retains its actual source commit; its published
+provenance records the original source tree, builder-evidence digest, and archive
+and member identities. Both CLI and provenance assets receive the manifest's
+normal hash and length checks.
+
+A CLI override leaves Native catalog documents, component archives, source and
+deployment identities, and qualification claims unchanged. It preserves an input
+`assembledConsumerQualified: false`; packaging does not qualify that consumer.
+The override does not expand installer platform support or waive installation,
+existing-session, model, owner-authorization, or production readiness gates.
+
 ```sh
 system status
 system stop

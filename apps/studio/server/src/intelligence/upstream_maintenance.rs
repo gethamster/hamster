@@ -9,6 +9,11 @@ mod sources;
 pub(crate) use admission::for_command;
 pub(crate) use authority::router;
 
+// Maintenance workers are metered separately from the bounded supervisor invocation.
+const MAX_WORKER_MODEL_CALLS: u32 = 200;
+const MAX_WORKER_INPUT_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_WORKER_OUTPUT_BYTES: u64 = 1024 * 1024;
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkerBudget {
@@ -63,9 +68,9 @@ impl ApprovedMaintenance {
                     == 1
             })
             || !identifier(&self.budget.reference)
-            || !(1..=100).contains(&self.budget.max_model_calls)
-            || !(1024..=1048576).contains(&self.budget.max_input_bytes)
-            || !(1024..=1048576).contains(&self.budget.max_output_bytes)
+            || !(1..=MAX_WORKER_MODEL_CALLS).contains(&self.budget.max_model_calls)
+            || !(1024..=MAX_WORKER_INPUT_BYTES).contains(&self.budget.max_input_bytes)
+            || !(1024..=MAX_WORKER_OUTPUT_BYTES).contains(&self.budget.max_output_bytes)
         {
             return Err(AppError::Invalid(
                 "Provide the three approved upstream repositories and a worker budget.".into(),
@@ -111,6 +116,83 @@ mod tests {
     #[test]
     fn accepts_exact_frozen_sources_and_explicit_worker_budget() {
         approved().validate().unwrap();
+    }
+
+    #[test]
+    fn accepts_scoped_aggregate_worker_budget_through_argument_validation() {
+        for (max_model_calls, max_input_bytes, max_output_bytes) in
+            [(1, 1024, 1024), (200, 8_388_608, 1_048_576)]
+        {
+            let original = approved();
+            let policy = ApprovedMaintenance {
+                budget: WorkerBudget {
+                    max_model_calls,
+                    max_input_bytes,
+                    max_output_bytes,
+                    ..original.budget.clone()
+                },
+                ..original
+            };
+            validate_arguments("agent.invoke", &json!({"upstreamMaintenance":policy})).unwrap();
+        }
+    }
+
+    #[test]
+    fn rejects_aggregate_worker_budget_overruns_and_missing_minimums() {
+        for (max_model_calls, max_input_bytes, max_output_bytes) in [
+            (0, 1024, 1024),
+            (201, 1024, 1024),
+            (1, 0, 1024),
+            (1, 1023, 1024),
+            (1, 8_388_609, 1024),
+            (1, u64::MAX, 1024),
+            (1, 1024, 0),
+            (1, 1024, 1023),
+            (1, 1024, 1_048_577),
+            (1, 1024, u64::MAX),
+        ] {
+            let original = approved();
+            let policy = ApprovedMaintenance {
+                budget: WorkerBudget {
+                    max_model_calls,
+                    max_input_bytes,
+                    max_output_bytes,
+                    ..original.budget.clone()
+                },
+                ..original
+            };
+            assert!(
+                validate_arguments("agent.invoke", &json!({"upstreamMaintenance":policy})).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_or_overflowing_worker_budget_authority() {
+        for reference in ["".to_string(), "../other-grant".into(), "a".repeat(129)] {
+            let original = approved();
+            let policy = ApprovedMaintenance {
+                budget: WorkerBudget {
+                    reference,
+                    ..original.budget.clone()
+                },
+                ..original
+            };
+            assert!(policy.validate().is_err());
+        }
+        for max_model_calls in [json!(-1), json!(u64::MAX), json!(1.5)] {
+            let original = approved();
+            let marker = json!({
+                "policyId":original.policy_id, "policyRevision":original.policy_revision,
+                "upstreamRepositories":original.upstream_repositories,
+                "budget":{"reference":original.budget.reference,
+                    "max_model_calls":max_model_calls,
+                    "max_input_bytes":1024, "max_output_bytes":1024}
+            });
+            assert!(
+                validate_arguments("agent.invoke", &json!({"upstreamMaintenance":marker})).is_err()
+            );
+        }
     }
 
     #[test]
