@@ -29,7 +29,7 @@ pub(super) fn compose_stdin(p: &PreparedInstall, action: &[&str], stdin: Stdio) 
     }
     runtime::process_stdin(
         "docker",
-        &super::container::docker_arguments(p, args),
+        &super::container::docker_arguments(p, args)?,
         Duration::from_secs(600),
         stdin,
         1024 * 1024,
@@ -46,7 +46,7 @@ pub fn start(p: &PreparedInstall) -> Result<()> {
                 "--format".into(),
                 "{{.OSType}}/{{.Architecture}}".into(),
             ],
-        ),
+        )?,
         Duration::from_secs(30),
     )?;
     ensure!(
@@ -58,12 +58,13 @@ pub fn start(p: &PreparedInstall) -> Result<()> {
         &p.options.state.join("images.json"),
         &serde_json::to_vec_pretty(&lock)?,
     )?;
-    let template = render::render_for_install(
+    let mut template = render::render_for_install(
         &p.options.scope,
         &p.options.state,
         &lock,
         p.options.port_offset,
     )?;
+    super::apps::retained_composition(p, &mut template)?;
     archive::private_write(
         &p.options.state.join("compose.install.json"),
         &serde_json::to_vec_pretty(&template)?,
@@ -85,6 +86,7 @@ pub fn start(p: &PreparedInstall) -> Result<()> {
 }
 pub fn stop(p: &PreparedInstall) -> Result<()> {
     if p.options.state.join("compose.install.json").is_file() {
+        super::apps::validate_retained_stop(p)?;
         compose(p, &["stop"])?;
     }
     Ok(())
