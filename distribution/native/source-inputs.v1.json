@@ -352,7 +352,7 @@
     },
     "discovery": {
       "repository": "https://github.com/gethamster/adam",
-      "revision": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
+      "revision": "9ba76b929ed3211f9ff237dbcb61bd3598749c88",
       "executable": "bin/branch-agent",
       "runtimeEnvironment": {
         "ADAM_FROZEN_ARTIFACTS": "1",
