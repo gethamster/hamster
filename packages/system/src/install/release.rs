@@ -11,13 +11,8 @@ use std::{
 };
 
 pub fn prepare(mut options: InstallOptions) -> Result<PreparedInstall> {
-    let fresh = !options.state.join("credentials.json").exists();
-    init::initialize(&options.scope, &options.state)?;
+    init::initialize_for_install(&options.scope, &options.state, options.port_offset)?;
     options.state = options.state.canonicalize()?;
-    check_existing(&options)?;
-    if fresh {
-        offset_config(&options)?;
-    }
     let downloads = tempfile::tempdir_in(&options.state)?;
     let manifest_path = fetch(
         &options.source,
@@ -101,17 +96,6 @@ pub(super) fn cache_asset(
     }
     archive::verify(&cached, &manifest["assets"][asset])?;
     Ok(cached)
-}
-fn check_existing(options: &InstallOptions) -> Result<()> {
-    let path = options.state.join("installation.json");
-    if path.exists() {
-        let receipt: Value = serde_json::from_slice(&fs::read(path)?)?;
-        ensure!(
-            receipt["scope"] == options.scope && receipt["portOffset"] == options.port_offset,
-            "existing installation scope and port offset must be preserved"
-        );
-    }
-    Ok(())
 }
 fn fetch(source: &ReleaseSource, asset: &str, directory: &Path) -> Result<PathBuf> {
     safe_name(asset)?;
@@ -478,70 +462,5 @@ fn inspect_image_as(p: &PreparedInstall, reference: &str, id: &str) -> Result<()
     );
     Ok(())
 }
-fn offset_config(options: &InstallOptions) -> Result<()> {
-    if options.port_offset == 0 {
-        return Ok(());
-    }
-    for entry in fs::read_dir(options.state.join("config"))? {
-        let path = entry?.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Ok(original) = fs::read_to_string(&path) else {
-            continue;
-        };
-        let updated = offset_text(&original, &options.scope, options.port_offset)?;
-        if updated != original {
-            let permissions = fs::metadata(&path)?.permissions();
-            archive::private_write(&path, updated.as_bytes())?;
-            fs::set_permissions(&path, permissions)?;
-        }
-    }
-    Ok(())
-}
-pub(super) fn offset_text(original: &str, scope: &str, offset: u16) -> Result<String> {
-    let base = if scope == "local" { 17400 } else { 17300 };
-    let urls = regex::Regex::new(
-        r"(?P<host>https?://(?:127\.0\.0\.1|(?:[a-zA-Z0-9-]+\.)?localhost)):(?P<port>[0-9]+)",
-    )?;
-    let updated = urls.replace_all(original, |captures: &regex::Captures<'_>| {
-        let port = captures["port"].parse::<u32>().unwrap_or(0);
-        if (base..base + 100).contains(&port) {
-            format!("{}:{}", &captures["host"], port + u32::from(offset))
-        } else {
-            captures[0].to_owned()
-        }
-    });
-    match serde_json::from_str::<Value>(&updated) {
-        Ok(value) => Ok(serde_json::to_string_pretty(&offset_json(value, base, offset))? + "\n"),
-        Err(_) => Ok(updated.into_owned()),
-    }
-}
-fn offset_json(value: Value, base: u32, offset: u16) -> Value {
-    match value {
-        Value::Array(items) => Value::Array(
-            items
-                .into_iter()
-                .map(|item| offset_json(item, base, offset))
-                .collect(),
-        ),
-        Value::Object(fields) => Value::Object(
-            fields
-                .into_iter()
-                .map(|(key, value)| {
-                    let value = if ["port", "preview_port"].contains(&key.as_str()) {
-                        value
-                            .as_u64()
-                            .filter(|port| (u64::from(base)..u64::from(base + 100)).contains(port))
-                            .map(|port| json!(port + u64::from(offset)))
-                            .unwrap_or(value)
-                    } else {
-                        offset_json(value, base, offset)
-                    };
-                    (key, value)
-                })
-                .collect(),
-        ),
-        other => other,
-    }
-}
+#[cfg(test)]
+pub(super) use crate::bootstrap::init::offset_text;

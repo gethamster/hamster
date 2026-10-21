@@ -108,6 +108,15 @@ host registry endpoint while retaining the canonical verified release identity.
 
 Public host bindings remain loopback-only. Studio uses offset 10, native execution
 16, PostgreSQL 13, and the registry 50; existing service offsets remain unchanged.
+An install binds its selected port offset before publishing bootstrap configuration.
+Plain `system local init` leaves fresh state unbound and preserves an existing
+selection. Bootstrap reconciliation offsets pristine templates once, so a
+preinitialized directory and interrupted installation retries retain the same
+browser origins and preview ports, including offsets within the default port range.
+The private `bootstrap-offset.json` selection rejects conflicting offsets; its
+pending state permits recovery of partly written configuration. Only fields still
+equal to pristine defaults migrate during that recovery. Custom operator origins,
+preview allowlists, release settings, and storage policy remain operator-owned.
 Native state and observations mount at their identical absolute host paths so
 the SDK can bind its sandbox cache through the host daemon. Its scoped credential
 file mounts read-only at `/config/chatgpt-access.json`. The native child retains

@@ -1,4 +1,6 @@
 use super::*;
+#[path = "offset_tests.rs"]
+mod offset_tests;
 #[test]
 fn parser_retains_explicit_install_options() {
     for (version, tag) in [
