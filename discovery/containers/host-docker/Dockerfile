@@ -33,5 +33,9 @@ RUN chmod 755 /usr/local/bin/system-discovery
 ARG NATIVE_PACKAGE_MANIFEST_SHA256
 ARG SYSTEM_SOURCE_COMMIT
 RUN /usr/local/bin/system runtime verify-native --package /opt/system-agent --manifest-sha256 "$NATIVE_PACKAGE_MANIFEST_SHA256" --source-commit "$SYSTEM_SOURCE_COMMIT"
+# The credential-free snapshot must be readable by the scoped host-state owner.
+# Keep archive/file identities intact; runtime writes belong outside this tree.
+RUN find /opt/system-agent -type d -exec chmod 0555 {} +
+RUN PYTHONDONTWRITEBYTECODE=1 setpriv --reuid=65534 --regid=65534 --clear-groups /usr/local/bin/system runtime verify-native --package /opt/system-agent --manifest-sha256 "$NATIVE_PACKAGE_MANIFEST_SHA256" --source-commit "$SYSTEM_SOURCE_COMMIT"
 USER 0:0
 ENTRYPOINT ["/usr/local/bin/system-discovery"]
