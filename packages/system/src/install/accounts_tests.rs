@@ -7,6 +7,7 @@ struct Fake {
     writes: RefCell<Vec<(Vec<String>, Value)>>,
     existing: Vec<Value>,
     configuration: Option<String>,
+    ungranted: Option<String>,
 }
 impl Backend for Fake {
     fn call(&self, method: &str, payload: &Value) -> Result<Value> {
@@ -14,6 +15,9 @@ impl Backend for Fake {
             .borrow_mut()
             .push((method.into(), payload.clone()));
         Ok(match method {
+            "account_list" if self.ungranted.as_deref() == payload["project"].as_str() => {
+                json!({"accounts":[]})
+            }
             "account_list" => json!({"accounts":self.existing}),
             "account_create" => {
                 json!({"id":"tuara-account","owner_project":"owner","name":payload["name"],"provider":payload["provider"],"auth_mode":payload["auth_mode"],"base_url":payload["base_url"],"credential_version":0})
@@ -35,6 +39,8 @@ impl Backend for Fake {
     }
 }
 fn candidate(root: &Path) -> PreparedInstall {
+    let canonical = root.canonicalize().unwrap();
+    let root = canonical.as_path();
     let config = root.join("input.json");
     fs::write(&config, b"{}").unwrap();
     fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
@@ -67,6 +73,9 @@ fn projects() -> Vec<(String, String)> {
         ("hello".into(), "child".into()),
     ]
 }
+
+#[path = "accounts_selection_tests.rs"]
+mod selection;
 
 #[test]
 fn provider_recipe_keeps_codex_defaults_and_separates_tuara_model_overrides() {

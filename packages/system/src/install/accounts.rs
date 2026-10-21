@@ -5,6 +5,8 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use std::fs;
 
+#[path = "accounts_selection.rs"]
+mod selection;
 #[cfg(test)]
 #[path = "accounts_tests.rs"]
 mod tests;
@@ -50,15 +52,20 @@ pub(crate) fn configure_with(
 ) -> Result<()> {
     let input = super::apps::input(p)?;
     let execution = &p.manifest["applications"]["agent"][&p.options.scope]["execution"];
-    let recipe = ProviderRecipe::select(execution, &input)?;
+    let mut recipe = ProviderRecipe::select(execution, &input)?;
     let owner = &projects
         .first()
         .ok_or_else(|| anyhow::anyhow!("missing owner project"))?
         .1;
+    let selected = selection::resolve(p, &input, &mut recipe, owner)?;
     let accounts = backend.call("account_list", &json!({"project":owner}))?;
     let accounts = accounts["accounts"]
         .as_array()
         .ok_or_else(|| anyhow::anyhow!("Delivery account inventory is unavailable"))?;
+    if let Some(id) = selected {
+        selection::preserve(backend, projects, &recipe, accounts, &id)?;
+        return selection::retain(p, &recipe, owner, &id);
+    }
     let account_name = format!("system-install-{}", recipe.kind);
     let matching: Vec<_> = accounts
         .iter()
