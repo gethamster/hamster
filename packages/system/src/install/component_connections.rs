@@ -122,6 +122,7 @@ fn binding(enrollment: &Enrollment) -> Value {
     json!({"organizationId":id.organization,"tenantId":"foundry","repo":id.repository,"hordeToken":enrollment.token})
 }
 fn bridge_configuration(mut config: Value, enrollment: &Enrollment) -> Result<Value> {
+    crate::bootstrap::init::bridge::validate(&config)?;
     let rows = config["projects"]
         .as_array_mut()
         .context("bridge project grants unavailable")?;
@@ -165,7 +166,7 @@ fn bridge_configuration(mut config: Value, enrollment: &Enrollment) -> Result<Va
 /// Configure private inputs only; never start services or admit work.
 pub fn run(action: &str, scope: &str, state: &Path, slug: &str) -> Result<Value> {
     run_with(action, scope, state, slug, |manifest| {
-        files::bytes(state, "config/delivery-admin-token")?;
+        files::setup_token(state)?;
         let reports = Client::new(manifest)?.status(manifest)?;
         ensure!(
             reports.len() == 1 && reports[0].state == "succeeded",
@@ -218,7 +219,7 @@ fn run_with(
     };
     // Validate every target before retaining a token. Its receipt then survives
     // interruptions between independently rendered owner files.
-    let bridge = files::read(&ctx.state, "config/bridge.json")?;
+    let bridge = files::bridge(&ctx.state)?;
     let configured_bridge = bridge_configuration(bridge.clone(), &enrollment)?;
     let (_, studio) = apps::component_environment(&ctx.state)?;
     let configured_studio =
@@ -230,11 +231,7 @@ fn run_with(
             files::write(&ctx.state, &path, &serde_json::to_vec(&enrollment)?)?;
         }
         checkpoint("receipt")?;
-        files::write(
-            &ctx.state,
-            "config/bridge.json",
-            &serde_json::to_vec(&configured_bridge)?,
-        )?;
+        files::write_bridge(&ctx.state, &configured_bridge)?;
         checkpoint("bridge")?;
         let persisted = apps::enroll_component(
             &ctx.state,

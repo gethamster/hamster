@@ -347,14 +347,20 @@ Enrollment retains a new project-specific bridge credential in a private
 installation receipt before rendering the bridge's SHA-256 grant, Studio's
 backend binding, and its derived environment file. Retries reconcile those same
 inputs with the original credential. Changed organization, project, checkout
-identity, existing credential or repository binding holds the operation. Files
-must be private regular files without symlinks or hard-link aliases. Status
-creates no files and reports incomplete rendering after an interruption.
+identity, existing credential or repository binding holds the operation. Raw
+credentials, receipts, runtime configuration and Studio's environment remain
+mode 0600 regular files without symlinks or hard-link aliases. Bootstrap's
+hash-only bridge configuration and setup-service token may retain their existing
+mode 0644 inside owner-only state and configuration directories; enrollment
+preserves the bridge's container-readable mode. Status creates no files and
+reports incomplete rendering after an interruption.
 Credentials are never printed or placed in CLI arguments.
 
 The connection persists through the existing application configuration owner, so
-an installation refresh retains it. It grants only Horde access: Releases and
-Signals credentials are absent, and their derived scopes include only separately
+an installation refresh retains it. Bootstrap upgrades also retain valid extra
+bridge grants, reconcile known legacy project aliases, and reject duplicate
+identities or conflicting installation-owned hashes. It grants only Horde access:
+Releases and Signals credentials are absent, and their derived scopes include only separately
 provisioned Releases connections. Enrollment does not change native model
 credentials, retained execution owners, account grants, Git policies, application
 release targets, automatic-delivery qualification or a routine's authorization.

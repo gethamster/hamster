@@ -16,6 +16,7 @@ fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
     for dir in ["config", "apps", "workspaces/discover/.git"] {
         fs::create_dir_all(root.join(dir)).unwrap();
     }
+    fs::set_permissions(root.join("config"), fs::Permissions::from_mode(0o700)).unwrap();
     private(
         &root.join("installation-profile.json"),
         &json!({"schemaVersion":1,"profile":"docker"}),
@@ -255,6 +256,8 @@ fn changed_connections_and_checkout_identity_hold_without_overwriting() {
 fn private_file_and_git_indirection_are_rejected_before_enrollment() {
     for target in [
         "permissions",
+        "raw-permissions",
+        "service-parent-permissions",
         "symlink",
         "hardlink",
         "git-indirection",
@@ -263,7 +266,17 @@ fn private_file_and_git_indirection_are_rejected_before_enrollment() {
         let (_temp, root) = fixture();
         let file = root.join("config/bridge.json");
         match target {
-            "permissions" => fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap(),
+            "permissions" => fs::set_permissions(&file, fs::Permissions::from_mode(0o666)).unwrap(),
+            "raw-permissions" => fs::set_permissions(
+                root.join("apps/runtime.json"),
+                fs::Permissions::from_mode(0o644),
+            )
+            .unwrap(),
+            "service-parent-permissions" => {
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+                fs::set_permissions(root.join("config"), fs::Permissions::from_mode(0o755))
+                    .unwrap();
+            }
             "symlink" => {
                 fs::rename(&file, root.join("config/bridge-original.json")).unwrap();
                 std::os::unix::fs::symlink("bridge-original.json", &file).unwrap();
@@ -310,16 +323,20 @@ fn registration_readback_is_authenticated_exact_and_never_submits() {
         net::TcpListener,
     };
     let (_temp, root) = fixture();
+    crate::bootstrap::init::initialize("foundry", &root).unwrap();
     fs::write(
         root.join("config/delivery-admin-token"),
         "synthetic-private-setup-token-1234567890",
     )
     .unwrap();
-    fs::set_permissions(
-        root.join("config/delivery-admin-token"),
-        fs::Permissions::from_mode(0o600),
-    )
-    .unwrap();
+    assert_eq!(
+        fs::metadata(root.join("config/delivery-admin-token"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o644
+    );
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let mut installation = read(&root.join("installation.json"));
@@ -369,4 +386,51 @@ fn registration_readback_is_authenticated_exact_and_never_submits() {
         true
     );
     server.join().unwrap();
+}
+
+#[test]
+fn actual_bootstrap_modes_and_reinitialization_preserve_enrolled_component_authority() {
+    let (_temp, root) = fixture();
+    crate::bootstrap::init::initialize("foundry", &root).unwrap();
+    let bridge_path = root.join("config/bridge.json");
+    assert_eq!(
+        fs::metadata(&bridge_path).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+    let legacy = read(&bridge_path);
+    invoke(&root, "enroll");
+    let receipt = read(&root.join("config/component-connections/discover.json"));
+    let enrolled = read(&bridge_path);
+    crate::bootstrap::init::initialize("foundry", &root).unwrap();
+    assert_eq!(read(&bridge_path), enrolled);
+    assert_eq!(
+        read(&root.join("config/component-connections/discover.json")),
+        receipt
+    );
+    assert_eq!(invoke(&root, "status")["configured"], true);
+    assert!(
+        enrolled["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|grant| grant["project_id"] == PROJECT
+                && grant["token_sha256"] == hash(receipt["token"].as_str().unwrap()))
+    );
+    for grant in legacy["projects"].as_array().unwrap() {
+        assert!(enrolled["projects"].as_array().unwrap().contains(grant));
+    }
+    assert_eq!(
+        fs::metadata(&bridge_path).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+    for file in [
+        "apps/runtime.json",
+        "config/studio.env",
+        "config/component-connections/discover.json",
+    ] {
+        assert_eq!(
+            fs::metadata(root.join(file)).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 }

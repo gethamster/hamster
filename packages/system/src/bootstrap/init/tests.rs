@@ -2,6 +2,76 @@ use super::*;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 #[test]
+fn bridge_upgrade_preserves_extra_grants_and_migrates_known_legacy_aliases() {
+    let state = tempfile::tempdir().unwrap();
+    initialize("foundry", state.path()).unwrap();
+    let path = state.path().join("config/bridge.json");
+    let mut bridge = read_json(&path).unwrap();
+    let canonical = bridge["projects"][0]["project_id"].clone();
+    bridge["projects"][0]["project_id"] = json!("system");
+    let extra =
+        json!({"project_id":"79d83c80-4c88-56b3-a722-4d8246d18b8c","token_sha256":"a".repeat(64)});
+    bridge["projects"]
+        .as_array_mut()
+        .unwrap()
+        .push(extra.clone());
+    write_json(&path, &bridge, 0o644).unwrap();
+    initialize("foundry", state.path()).unwrap();
+    let result = read_json(&path).unwrap();
+    assert_eq!(result["projects"].as_array().unwrap().len(), 2);
+    assert_eq!(result["projects"][0]["project_id"], canonical);
+    assert!(result["projects"].as_array().unwrap().contains(&extra));
+    let before = fs::read(&path).unwrap();
+    initialize("foundry", state.path()).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn ambiguous_or_conflicting_bridge_grants_fail_without_replacing_configuration() {
+    for invalid in [
+        "duplicate",
+        "alias-duplicate",
+        "canonical-token",
+        "bad-hash",
+        "raw-token",
+        "duplicate-field",
+    ] {
+        let state = tempfile::tempdir().unwrap();
+        initialize("foundry", state.path()).unwrap();
+        let path = state.path().join("config/bridge.json");
+        let mut bridge = read_json(&path).unwrap();
+        match invalid {
+            "duplicate" | "alias-duplicate" => {
+                let mut row = bridge["projects"][0].clone();
+                if invalid == "alias-duplicate" {
+                    row["project_id"] = json!("system");
+                }
+                bridge["projects"].as_array_mut().unwrap().push(row);
+            }
+            "canonical-token" => bridge["projects"][0]["token_sha256"] = json!("f".repeat(64)),
+            "bad-hash" => bridge["projects"][0]["token_sha256"] = json!("short"),
+            "raw-token" => {
+                bridge["projects"][0]["token"] = json!("do-not-retain-raw-credentials-here")
+            }
+            _ => {}
+        }
+        let source = if invalid == "duplicate-field" {
+            format!("{{\"projects\":[],\"projects\":{}}}", bridge["projects"])
+        } else {
+            bridge.to_string()
+        };
+        atomic_write(&path, &source, 0o644).unwrap();
+        let credentials = fs::read(state.path().join("credentials.json")).unwrap();
+        assert!(initialize("foundry", state.path()).is_err(), "{invalid}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
+        assert_eq!(
+            fs::read(state.path().join("credentials.json")).unwrap(),
+            credentials
+        );
+    }
+}
+
+#[test]
 fn delivery_observation_credential_is_private_scoped_and_stable() {
     for scope in ["local", "foundry"] {
         let state = tempfile::tempdir().unwrap();
