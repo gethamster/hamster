@@ -155,6 +155,18 @@ AI SDK PR omitted by search, bringing the inventory to 1,710. Verified immutable
 Adam [v0.1.15](https://github.com/gethamster/adam/releases/tag/v0.1.15) and
 [v0.1.16](https://github.com/gethamster/adam/releases/tag/v0.1.16) establish
 release-backed coverage for 52 items; most behavioral reviews remain open.
+System adopts immutable Adam [v0.1.18](https://github.com/gethamster/adam/releases/tag/v0.1.18)
+at `95fde1aedb94ae28360b797cb08ec44f8d270bb5` and Horde
+[v0.6.50](https://github.com/gethamster/horde/releases/tag/v0.6.50) at
+`0726608f97d7dd002c4e9973d1c16c0e15c0e054`. These are qualified component
+inputs; assembled consumer and installed nightly qualification remain separate.
+Horde binary and skill archives are qualified; local OCI pull/read is unqualified,
+so Delivery composition uses those archives with the owning container recipe.
+The routine can scan, implement, and open protected PRs with automatic merge and
+package publication disabled while Decision qualification remains incomplete.
+Later policy changes cannot enlarge a Run's pinned delivery authority. This does
+not qualify autonomous shipping or add another inference allowance.
+
 The assembled native consumer, an active nightly occurrence, and an external
 MCP-to-Horde journey remain unqualified here. Preserve all existing
 [installation readiness gates](readiness.md).
