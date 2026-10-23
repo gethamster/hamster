@@ -97,7 +97,10 @@ fn output_is_text(output: &ToolResultOutput) -> bool {
     !matches!(output,ToolResultOutput::Content{value} if value.iter().any(|p|!matches!(p,ToolResultContentPart::Text{..})))
 }
 /// The byte bound is explicitly bytes, not a fabricated token estimate.
-fn request_bytes(request: &ModelRequest) -> ModelResult<Vec<u8>> {
+fn request_bytes(
+    request: &ModelRequest,
+    auth: Option<&adam_protocol::SessionAuthContext>,
+) -> ModelResult<Vec<u8>> {
     for message in &request.messages {
         let valid = match message {
             ModelMessage::User {
@@ -141,11 +144,23 @@ fn request_bytes(request: &ModelRequest) -> ModelResult<Vec<u8>> {
         return Err(error("Bounded model calls reject provider-executed tools"));
     }
     if let Some(options) = &request.provider_options {
-        for namespace in options.values() {
+        for (provider, namespace) in options {
             let object = namespace
                 .as_object()
                 .ok_or_else(|| error("Invalid provider options"))?;
             if object.keys().any(|key| {
+                if key == "safetyIdentifier" {
+                    // The authenticated SDK harness adds this principal digest. Accept only
+                    // that exact value, never an authored identity or an external state input.
+                    return provider != "openai"
+                        || auth.is_none_or(|auth| {
+                            object[key].as_str()
+                                != Some(
+                                    adam_harness::provider_safety::invocation_owner_key(Some(auth))
+                                        .as_str(),
+                                )
+                        });
+                }
                 ![
                     "reasoning",
                     "include",
@@ -168,7 +183,41 @@ fn request_bytes(request: &ModelRequest) -> ModelResult<Vec<u8>> {
             }
         }
     }
-    serde_json::to_vec(&json!({"system":request.system,"messages":request.messages,"tools":request.tools,"toolChoice":request.tool_choice,"responseFormat":request.response_format,"providerOptions":request.provider_options})).map_err(error)
+    encode_request(request)
+}
+
+fn encode_request(request: &ModelRequest) -> ModelResult<Vec<u8>> {
+    // Keep this exhaustive: adopting another SDK request field must include an
+    // explicit accounting decision. Cancellation is control state, not input.
+    let ModelRequest {
+        system,
+        messages,
+        tools,
+        tool_choice,
+        max_output_tokens,
+        temperature,
+        top_p,
+        top_k,
+        frequency_penalty,
+        presence_penalty,
+        stop_sequences,
+        seed,
+        reasoning,
+        provider_options,
+        headers,
+        response_format,
+        abort: _,
+    } = request;
+    serde_json::to_vec(&json!({
+        "system": system, "messages": messages, "tools": tools,
+        "toolChoice": tool_choice, "responseFormat": response_format,
+        "providerOptions": provider_options, "maxOutputTokens": max_output_tokens,
+        "temperature": temperature, "topP": top_p, "topK": top_k,
+        "frequencyPenalty": frequency_penalty, "presencePenalty": presence_penalty,
+        "stopSequences": stop_sequences, "seed": seed, "reasoning": reasoning,
+        "headers": headers,
+    }))
+    .map_err(error)
 }
 struct Watch(tokio::task::JoinHandle<()>);
 impl Drop for Watch {
@@ -258,7 +307,7 @@ async fn metered_stream(
     if now_ms() >= original.deadline_unix_ms {
         return Err(error("Native invocation deadline expired"));
     }
-    let bytes = request_bytes(&request)?;
+    let bytes = request_bytes(&request, Some(&auth))?;
     if bytes.len() as u64 > original.max_input_bytes {
         return Err(error(format!(
             "Model input requires {} bytes; limit is {}",
@@ -438,6 +487,54 @@ struct StreamState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn request_bytes(request: &ModelRequest) -> ModelResult<Vec<u8>> {
+        super::request_bytes(request, None)
+    }
+    #[test]
+    fn safety_identifier_is_unavailable_without_verified_auth() {
+        let mut request = ModelRequest::new(vec![]);
+        request.provider_options = Some(
+            serde_json::from_value(json!({
+                "openai": {"safetyIdentifier": "a".repeat(64)}
+            }))
+            .unwrap(),
+        );
+        assert!(request_bytes(&request).is_err());
+    }
+    #[test]
+    fn standard_request_options_contribute_to_bounded_input_and_identity() {
+        let mut request = ModelRequest::new(vec![ModelMessage::user_text("same prompt")]);
+        let baseline = request_bytes(&request).unwrap();
+        request.max_output_tokens = Some(64);
+        request.temperature = Some(0.25);
+        request.top_p = Some(0.8);
+        request.top_k = Some(16);
+        request.frequency_penalty = Some(-0.5);
+        request.presence_penalty = Some(0.5);
+        request.stop_sequences = Some(vec!["é\nfinished".into()]);
+        request.seed = Some(-7);
+        request.reasoning = Some(adam::Reasoning::High);
+        request
+            .headers
+            .insert("x-fixture".into(), "bounded header".into());
+        let bytes = request_bytes(&request).unwrap();
+        let encoded: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(encoded["maxOutputTokens"], 64);
+        assert_eq!(encoded["temperature"], 0.25);
+        assert_eq!(encoded["topP"], 0.8);
+        assert_eq!(encoded["topK"], 16);
+        assert_eq!(encoded["frequencyPenalty"], -0.5);
+        assert_eq!(encoded["presencePenalty"], 0.5);
+        assert_eq!(encoded["stopSequences"], json!(["é\nfinished"]));
+        assert_eq!(encoded["seed"], -7);
+        assert_eq!(encoded["reasoning"], "high");
+        assert_eq!(encoded["headers"]["x-fixture"], "bounded header");
+        assert!(bytes.len() > baseline.len());
+        assert_ne!(Sha256::digest(&baseline), Sha256::digest(&bytes));
+        request.stop_sequences = Some(vec!["é\n".repeat(4096)]);
+        assert!(request_bytes(&request).unwrap().len() > 8192);
+    }
+
     #[test]
     fn reservation_receipt_binds_the_aggregate_ceiling_to_this_invocation() {
         let original: Policy = serde_json::from_value(json!({"kind":"bounded_calls","invocationId":"this-invocation","maxOutputBytes":1024,"deadlineUnixMs":1234})).unwrap();
