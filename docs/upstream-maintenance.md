@@ -18,11 +18,11 @@ Status as of **October 23, 2026**:
 
 | Approved milestone | Verified position | Remaining completion gate |
 | --- | --- | --- |
-| Exhaustive upstream ledger | The frozen inventory contains 1,710 changes through October 20. The continuation assembly has 324 evidenced dispositions and 1,386 open items. | Review every remaining item; audit earlier omissions; retain separate collection, review and release progress. |
+| Exhaustive upstream ledger | The frozen inventory contains 1,710 changes through October 20. The continuation assembly has 327 evidenced dispositions and 1,383 open items. | Review every remaining item; audit earlier omissions; retain separate collection, review and release progress. |
 | Native ports and releases | Recorded component release evidence backs 84 items through Adam v0.1.19 in the continuation assembly. [PR #222](https://github.com/gethamster/adam/pull/222) passed all nine required checks. [v0.1.19](https://github.com/gethamster/adam/releases/tag/v0.1.19) is published and verified: immutable source identity, all nine assets and attestations, four architectures, and native macOS/Linux arm64 execution. | Reconcile its item-level release receipts and finish System adoption. Continue the remaining cohesive native ports through publication and consumer qualification. |
 | Modern MCP interoperability | Automated modern client and authenticated server compatibility checks passed, with legacy compatibility retained. | Complete the actual authenticated external-client → Adam → authorized Horde journey, including progress, reconnect, cancellation and durable identity. Report named-client qualification separately. |
-| System-owned nightly upkeep | Argon is connected and a finite routine grant is authorized. A scheduled occurrence was accepted; its original Run ended before any model call. The owning record now retains that terminal result. The confirmed cause was System rejecting the SDK's authenticated safety identifier; a narrow repair passes the actual native harness and budget boundary. | Publish and install that repair; complete the next supported scheduled/retry occurrence without duplicating the terminal Run, qualify durable implementation and reporting, and qualify shipping only within the owning authority. An accepted invocation is not an operational routine. |
-| System adoption and final acceptance | Exact merged Adam v0.1.19 source pins, the full System repository check and native consumer compilation passed locally. | Merge and publish System adoption, verify the assembled application and recovery, complete a real nightly occurrence, and release every applicable item through the frozen cutoffs. |
+| System-owned nightly upkeep | Argon is connected and a finite routine grant is authorized. A scheduled occurrence was accepted; its original Run ended before any model call. The owning record now retains that terminal result. The confirmed cause was System rejecting the SDK's authenticated safety identifier; a narrow repair passes the actual native harness and budget boundary. | Publish and install that repair, then obtain the new runtime owner’s finite human approval; complete the next supported scheduled/retry occurrence without duplicating the terminal Run, qualify durable implementation and reporting, and qualify shipping only within the owning authority. An accepted invocation is not an operational routine. |
+| System adoption and final acceptance | [System PR #224](https://github.com/gethamster/system/pull/224) merged the exact Adam v0.1.19 pins and request-budget repair after the full repository check, native consumer compilation, independent review and all three required CI groups. | Publish System adoption, verify the assembled application and recovery, complete a real nightly occurrence, and release every applicable item through the frozen cutoffs. |
 
 Disposition counts measure review coverage, not implementation percentage.
 Published releases gain item coverage only after their evidence is recorded in
@@ -38,7 +38,7 @@ an installed application upgrade.
 2. **Complete a real nightly occurrence.** Retain the reconciled terminal
    occurrence and original Run; recover through a supported scheduled/retry path
    without duplicating its tasks or effects. Complete the supported Argon,
-   repository-access and worker configuration within the existing finite grant.
+   repository-access and worker configuration within finite human-approved authority. The existing routine remains bound to its original runtime owner; an upgrade does not transfer its grant to a new revision.
    Resume continuing work and save its completion report. Preserve shipping
    holds where credential or Decision qualification is absent.
 3. **Deliver the next dependency-ordered catch-up batch.** Finish and integrate
@@ -54,6 +54,8 @@ an installed application upgrade.
    items and verified releases and consumer qualification for all applicable
    behavior. Only then advance the review/release watermarks and move to daily
    incremental maintenance.
+
+System targets **0.1.4** for this installation. The isolated qualification already cached an unpublished 0.1.3 package with different immutable source inputs. The installer correctly rejects replacing that version’s manifest. A distinct version preserves the prior package and authored owner for existing sessions while the supported upgrade selects the new runtime. Native catalog entries for the agent, Core helper, Discovery, Runs, Horde and Studio must carry their qualified component identities; historical catalog acceptance alone does not establish adoption.
 
 Independent backlog work may proceed while release checks run. The integration
 owner remains responsible for finishing each candidate; worker handoff is not
