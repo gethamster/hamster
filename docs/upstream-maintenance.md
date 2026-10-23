@@ -19,10 +19,10 @@ Status as of **October 23, 2026**:
 | Approved milestone | Verified position | Remaining completion gate |
 | --- | --- | --- |
 | Exhaustive upstream ledger | The frozen inventory contains 1,710 changes through October 20. The continuation assembly has 327 evidenced dispositions and 1,383 open items. | Review every remaining item; audit earlier omissions; retain separate collection, review and release progress. |
-| Native ports and releases | Recorded component release evidence backs 84 items through Adam v0.1.19 in the continuation assembly. [PR #222](https://github.com/gethamster/adam/pull/222) passed all nine required checks. [v0.1.19](https://github.com/gethamster/adam/releases/tag/v0.1.19) is published and verified: immutable source identity, all nine assets and attestations, four architectures, and native macOS/Linux arm64 execution. | Reconcile its item-level release receipts and finish System adoption. Continue the remaining cohesive native ports through publication and consumer qualification. |
+| Native ports and releases | Recorded component release evidence backs 84 items through verified Adam v0.1.19. The next native port batch and dependency security repairs merged through [PR #223](https://github.com/gethamster/adam/pull/223) after all nine required checks passed. Its protected source is `f347b6dd56a87dda5ce20811a76d3d0d484ead71`; v0.1.20 publication is in progress. | Verify the immutable v0.1.20 artifacts, record eligible item-level release receipts, and finish System adoption. Continue the remaining cohesive native ports through publication and consumer qualification. |
 | Modern MCP interoperability | Automated modern client and authenticated server compatibility checks passed, with legacy compatibility retained. | Complete the actual authenticated external-client → Adam → authorized Horde journey, including progress, reconnect, cancellation and durable identity. Report named-client qualification separately. |
-| System-owned nightly upkeep | Argon is connected and a finite routine grant is authorized. A scheduled occurrence was accepted; its original Run ended before any model call. The owning record now retains that terminal result. The confirmed cause was System rejecting the SDK's authenticated safety identifier; a narrow repair passes the actual native harness and budget boundary. | Publish and install that repair, then obtain the new runtime owner’s finite human approval; complete the next supported scheduled/retry occurrence without duplicating the terminal Run, qualify durable implementation and reporting, and qualify shipping only within the owning authority. An accepted invocation is not an operational routine. |
-| System adoption and final acceptance | [System PR #224](https://github.com/gethamster/system/pull/224) merged the exact Adam v0.1.19 pins and request-budget repair after the full repository check, native consumer compilation, independent review and all three required CI groups. | Publish System adoption, verify the assembled application and recovery, complete a real nightly occurrence, and release every applicable item through the frozen cutoffs. |
+| System-owned nightly upkeep | Argon is connected. The first accepted occurrence ended before a model call because System rejected the SDK's authenticated safety identifier; the merged repair passes the native budget boundary. At the owner's request, the old routine is now disabled. Its history and finite grant remain intact, and the complete backup passed database copy recovery. | Install the repaired runtime, obtain its finite human approval, and complete a real scheduled occurrence with durable implementation and reporting. Qualify shipping within the owning authority. An accepted invocation is not an operational routine. |
+| System adoption and final acceptance | System's SDK19 adoption and request-budget repair merged through [PR #224](https://github.com/gethamster/system/pull/224). The final SDK20 candidate now passes the full repository check (741 Rust tests) and actual compilation of all seven native Foundry/Argon agents with zero diagnostics. All 11 pins and 37 resolved SDK packages bind the protected SDK20 source; all three application locks use patched Tokio 1.53.3. | Complete the protected System adoption PR, rebuild and publish the final System 0.1.4 package, verify the assembled application and recovery, complete a real nightly occurrence, and release every applicable item through the frozen cutoffs. |
 
 Disposition counts measure review coverage, not implementation percentage.
 Published releases gain item coverage only after their evidence is recorded in
@@ -32,13 +32,24 @@ an installed application upgrade.
 ### Active delivery sequence
 
 1. **Finish the current release and adoption.** Adam v0.1.19's immutable
-   artifacts are verified against the protected merge. Deliver System's matching
-   SDK pins and request-budget repair through its protected PR and release workflow, then
-   verify the assembled native consumer. Reuse qualified unchanged artifacts.
+   artifacts and System's protected adoption are verified. Adam v0.1.20
+   combines the next reviewed native ports with the two dependency security
+   repairs required by CI. Qualify System against its protected merge before
+   publishing that component, then deliver one System 0.1.4 installation with
+   the patched SDK and Tokio dependencies. Retain the assembled SDK19 candidate
+   as historical evidence; do not install or publish it. Reuse qualified
+   unchanged artifacts.
 2. **Complete a real nightly occurrence.** Retain the reconciled terminal
    occurrence and original Run; recover through a supported scheduled/retry path
    without duplicating its tasks or effects. Complete the supported Argon,
-   repository-access and worker configuration within finite human-approved authority. The existing routine remains bound to its original runtime owner; an upgrade does not transfer its grant to a new revision.
+   repository-access and worker configuration within finite human-approved authority.
+   At the owner's request, the isolated candidate's old routine is disabled and
+   its runtimes are stopped. A complete paired backup passed SQLite integrity
+   and PostgreSQL copy recovery checks. The administrative retirement changed
+   only the old routine's paused flag; its grant, expiry and history remain
+   intact. This does not qualify the product's authenticated pause operation.
+   Restore procedures must preserve that retirement before starting a scheduler.
+   An upgrade does not transfer the old grant to a new runtime revision.
    Resume continuing work and save its completion report. Preserve shipping
    holds where credential or Decision qualification is absent.
 3. **Deliver the next dependency-ordered catch-up batch.** Finish and integrate
