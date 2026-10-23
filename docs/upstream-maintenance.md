@@ -7,6 +7,80 @@ The daily cadence is **23:00 America/Los_Angeles**. Report when work completes,
 fails, or needs human action; remain quiet when nothing changes. Historical
 catch-up can span nights. There is no separate morning reporting timer.
 
+## Delivery plan and current position
+
+This is the controlling delivery checklist for the approved catch-up. Update it
+when a milestone changes. Adam's `docs/upstream/` ledger owns item-level source
+evidence; the owning System work record owns live grant, occurrence, Run and
+installation evidence. Neither replaces this delivery sequence.
+
+Status as of **October 23, 2026**:
+
+| Approved milestone | Verified position | Remaining completion gate |
+| --- | --- | --- |
+| Exhaustive upstream ledger | The frozen inventory contains 1,710 changes through October 20. The continuation assembly has 324 evidenced dispositions and 1,386 open items. | Review every remaining item; audit earlier omissions; retain separate collection, review and release progress. |
+| Native ports and releases | Recorded component release evidence backs 84 items through Adam v0.1.19 in the continuation assembly. [PR #222](https://github.com/gethamster/adam/pull/222) passed all nine required checks. [v0.1.19](https://github.com/gethamster/adam/releases/tag/v0.1.19) is published and verified: immutable source identity, all nine assets and attestations, four architectures, and native macOS/Linux arm64 execution. | Reconcile its item-level release receipts and finish System adoption. Continue the remaining cohesive native ports through publication and consumer qualification. |
+| Modern MCP interoperability | Automated modern client and authenticated server compatibility checks passed, with legacy compatibility retained. | Complete the actual authenticated external-client → Adam → authorized Horde journey, including progress, reconnect, cancellation and durable identity. Report named-client qualification separately. |
+| System-owned nightly upkeep | Argon is connected and a finite routine grant is authorized. A scheduled occurrence was accepted; its original Run ended before any model call. The owning record now retains that terminal result. The confirmed cause was System rejecting the SDK's authenticated safety identifier; a narrow repair passes the actual native harness and budget boundary. | Publish and install that repair; complete the next supported scheduled/retry occurrence without duplicating the terminal Run, qualify durable implementation and reporting, and qualify shipping only within the owning authority. An accepted invocation is not an operational routine. |
+| System adoption and final acceptance | Exact merged Adam v0.1.19 source pins, the full System repository check and native consumer compilation passed locally. | Merge and publish System adoption, verify the assembled application and recovery, complete a real nightly occurrence, and release every applicable item through the frozen cutoffs. |
+
+Disposition counts measure review coverage, not implementation percentage.
+Published releases gain item coverage only after their evidence is recorded in
+the ledger. Local checks and source pins do not establish System publication or
+an installed application upgrade.
+
+### Active delivery sequence
+
+1. **Finish the current release and adoption.** Adam v0.1.19's immutable
+   artifacts are verified against the protected merge. Deliver System's matching
+   SDK pins and request-budget repair through its protected PR and release workflow, then
+   verify the assembled native consumer. Reuse qualified unchanged artifacts.
+2. **Complete a real nightly occurrence.** Retain the reconciled terminal
+   occurrence and original Run; recover through a supported scheduled/retry path
+   without duplicating its tasks or effects. Complete the supported Argon,
+   repository-access and worker configuration within the existing finite grant.
+   Resume continuing work and save its completion report. Preserve shipping
+   holds where credential or Decision qualification is absent.
+3. **Deliver the next dependency-ordered catch-up batch.** Finish and integrate
+   the existing Linear/Notion ownership, approval continuation, Azure/replay and
+   Pi filesystem work. Validate the combined candidate and deliver it through
+   the same release and consumer gates. Then select the next unfinished ledger
+   items; do not replace the backlog with unrelated improvements.
+4. **Close the remaining acceptance gates.** Complete the real MCP-to-Horde
+   journey, database and existing-session recovery qualification, and installed
+   nightly/shipping qualification. MCP remains part of the general audit rather
+   than its organizing focus.
+5. **Finish the frozen backlog.** Require evidenced dispositions for all 1,710
+   items and verified releases and consumer qualification for all applicable
+   behavior. Only then advance the review/release watermarks and move to daily
+   incremental maintenance.
+
+Independent backlog work may proceed while release checks run. The integration
+owner remains responsible for finishing each candidate; worker handoff is not
+delivery completion.
+
+### Scope and reporting rules
+
+- Every assignment must name an upstream ledger item or one of the delivery
+  gates above, its owned files, its required observable behavior and its finish
+  condition. Workers preserve other owners' changes and return tested, reviewed
+  commits for integration.
+- Supporting work must be necessary to clear a named gate. Fix a demonstrated
+  blocking defect or required portable omission within that scope. Record other
+  findings in the backlog; do not start a new feature, framework, credential
+  system or infrastructure project as an incidental improvement.
+- Use existing supported workflows. Batch related changes before expensive
+  builds, reuse qualified evidence where inputs are unchanged, and keep resource
+  recovery limited to owned disposable outputs. A failed check calls for a
+  specific diagnosis and bounded repair, not a broader redesign.
+- Keep collected, reviewed, implemented, merged, verified publication,
+  consumer-qualified and operational states distinct. Report against these
+  milestones, not individual commands, test retries or internal housekeeping.
+- Interrupt the owner only for a genuine action requirement: interactive
+  authentication, missing scoped access, required independent human review or
+  finite authority renewal. Ordinary implementation, validation and protected
+  shipping already have authorization. Never bypass a gate to avoid asking.
+
 ## Admission and continuation
 
 Use the existing `automation.request` and human `automation.authorize` flow with
@@ -43,9 +117,12 @@ model call. The separate supervisor proposal retains its ordinary limits of
 100 calls and 1 MiB per input/output limit; an owner can approve smaller values.
 
 Supervisor byte limits are cumulative for the invocation across root and
-specialist calls. Input measures the serialized request context (system,
-messages, tools, tool choice, response format, and provider options); output
-measures every serialized successful `ModelStreamPart`, including `Finish`.
+specialist calls. Input measures the serialized request context: system, messages, tools, tool
+choice, response format, provider options, output-token limit, temperature,
+sampling and penalty settings, stop sequences, seed, reasoning, and headers.
+Cancellation is control state and is excluded. The native encoder exhaustively
+accounts for SDK request fields so a future field requires an explicit decision.
+Output measures every serialized successful `ModelStreamPart`, including `Finish`.
 These are byte metrics, separate from provider tokens or transport wire bytes.
 Each call reserves all remaining output bytes, so concurrent sends within one
 invocation wait for confirmed completion or fail closed. A normal bounded-call
@@ -155,11 +232,12 @@ AI SDK PR omitted by search, bringing the inventory to 1,710. Verified immutable
 Adam [v0.1.15](https://github.com/gethamster/adam/releases/tag/v0.1.15) and
 [v0.1.16](https://github.com/gethamster/adam/releases/tag/v0.1.16) establish
 release-backed coverage for 52 items; most behavioral reviews remain open.
-System adopts immutable Adam [v0.1.18](https://github.com/gethamster/adam/releases/tag/v0.1.18)
-at `95fde1aedb94ae28360b797cb08ec44f8d270bb5` and Horde
+System pins Adam 0.1.19 source at
+[`62455baf2a73453fec95e0136fc288145ab0eace`](https://github.com/gethamster/adam/commit/62455baf2a73453fec95e0136fc288145ab0eace)
+and Horde
 [v0.6.50](https://github.com/gethamster/horde/releases/tag/v0.6.50) at
-`0726608f97d7dd002c4e9973d1c16c0e15c0e054`. These are qualified component
-inputs; assembled consumer and installed nightly qualification remain separate.
+`0726608f97d7dd002c4e9973d1c16c0e15c0e054`. Component publication, assembled consumer qualification and installed nightly
+qualification remain separate gates.
 Horde binary and skill archives are qualified; local OCI pull/read is unqualified,
 so Delivery composition uses those archives with the owning container recipe.
 The routine can scan, implement, and open protected PRs with automatic merge and

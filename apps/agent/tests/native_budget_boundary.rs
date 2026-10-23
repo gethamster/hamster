@@ -260,8 +260,11 @@ async fn broker(
     let (status, result) = match body["capability"].as_str().unwrap() {
         "budget.policy" => (StatusCode::OK, peer.policy.clone()),
         "budget.reserve" => {
-            assert_eq!(args["provider"], "gateway");
-            assert_eq!(args["modelId"], "openai/native-budget-fixture");
+            assert!(matches!(
+                (args["provider"].as_str(), args["modelId"].as_str()),
+                (Some("gateway"), Some("openai/native-budget-fixture"))
+                    | (Some("openai.chat"), Some("native-budget-fixture"))
+            ));
             assert!(args["inputBytes"].as_u64().unwrap() > 0);
             assert_eq!(args["requestHash"].as_str().unwrap().len(), 64);
             if peer.reservations >= peer.cap || peer.reservation == "unknown" {
@@ -326,16 +329,44 @@ async fn run(
     model: &SharedModel,
     ctx: SharedContext,
 ) -> anyhow::Result<Vec<ModelResult<ModelStreamPart>>> {
+    run_request(
+        model,
+        ctx,
+        ModelRequest::new(vec![ModelMessage::user_text("bounded public request")]),
+    )
+    .await
+}
+async fn run_request(
+    model: &SharedModel,
+    ctx: SharedContext,
+    request: ModelRequest,
+) -> anyhow::Result<Vec<ModelResult<ModelStreamPart>>> {
     adam::context::scoped(ctx, async {
-        Ok(model
-            .stream(ModelRequest::new(vec![ModelMessage::user_text(
-                "bounded public request",
-            )]))
-            .await?
-            .collect()
-            .await)
+        Ok(model.stream(request).await?.collect().await)
     })
     .await
+}
+
+async fn oversized_standard_options_are_fenced_before_reservation(
+    model: &SharedModel,
+    peer: &SharedPeer,
+) {
+    for header in [false, true] {
+        peer.lock().unwrap().reset(policy("bounded_calls"));
+        let mut request = ModelRequest::new(vec![ModelMessage::user_text("small prompt")]);
+        if header {
+            request
+                .headers
+                .insert("x-large-fixture".into(), "x".repeat(8192));
+        } else {
+            request.stop_sequences = Some(vec!["é\n".repeat(4096)]);
+        }
+        let result = run_request(model, context(None, Some(auth()), None), request).await;
+        assert!(result.is_err(), "oversized option reached the provider");
+        assert!(calls(peer, "budget.reserve").is_empty());
+        assert!(calls(peer, "budget.settle").is_empty());
+        assert!(peer.lock().unwrap().sends.is_empty());
+    }
 }
 async fn denied(model: &SharedModel, ctx: SharedContext, peer: &SharedPeer) {
     match run(model, ctx).await {
@@ -534,6 +565,129 @@ async fn terminal_reconciliation(model: &SharedModel, peer: &SharedPeer) -> anyh
     Ok(())
 }
 
+async fn foreign_or_malformed_safety_options_are_fenced(model: &SharedModel, peer: &SharedPeer) {
+    for options in [
+        json!({"openai":{"safetyIdentifier": "a".repeat(64)}}),
+        json!({"openai":{"safetyIdentifier": "raw-personal-identity"}}),
+        json!({"openai":{"safetyIdentifier": null}}),
+        json!({"openai":{"safetyIdentifier": 123}}),
+        json!({"openai":{"safetyIdentifier": {"url":"https://foreign.invalid/state"}}}),
+        json!({"foreign":{"safetyIdentifier": adam_harness::provider_safety::invocation_owner_key(Some(&auth()))}}),
+        json!({"openai":{"safetyIdentifier": adam_harness::provider_safety::invocation_owner_key(Some(&auth())), "previousResponseId":"foreign-state"}}),
+    ] {
+        peer.lock().unwrap().reset(policy("bounded_calls"));
+        let mut request = ModelRequest::new(vec![ModelMessage::user_text("authorized request")]);
+        request.provider_options = Some(serde_json::from_value(options).unwrap());
+        assert!(
+            run_request(model, context(None, Some(auth()), None), request)
+                .await
+                .is_err()
+        );
+        assert!(calls(peer, "budget.reserve").is_empty());
+        assert!(peer.lock().unwrap().sends.is_empty());
+    }
+}
+
+// The SDK injects this option from authenticated principal metadata during a real step.
+// Direct model-boundary calls above intentionally do not synthesize harness behavior.
+async fn authenticated_harness_preserves_owning_safety_identifier(
+    origin: &str,
+    peer: &SharedPeer,
+) -> anyhow::Result<()> {
+    use adam_harness::{
+        CompactionConfig, HarnessSession, SessionAgent, ToolLoopHarness, ToolLoopHarnessConfig,
+    };
+    let identity = auth();
+    let reference = reference_for_id("openai/native-budget-fixture");
+    let ctx = context(None, Some(identity.clone()), None);
+    ctx.lock().set(
+        &adam::context::keys::STATIC_MODEL_REFERENCE_KEY,
+        Some(reference.clone()),
+    );
+    let instance = adam::ModelInstance {
+        provider: "openai".into(),
+        model_id: "native-budget-fixture".into(),
+        base_url: Some(format!("{origin}/v1")),
+        api_key_env: Some("NATIVE_BOUNDARY_PROVIDER_KEY".into()),
+        api: Some(adam::ModelApi::ChatCompletions),
+        provider_options: None,
+    };
+    let resolver = Arc::new(DefaultModelResolver::new(EnvCredentials {
+        extra: [(
+            "NATIVE_BOUNDARY_PROVIDER_KEY".into(),
+            "synthetic-loopback-key".into(),
+        )]
+        .into(),
+        ..Default::default()
+    }));
+    let resolve = Arc::new(move |reference, _| {
+        let resolver = resolver.clone();
+        let instance = instance.clone();
+        Box::pin(async move {
+            resolver
+                .resolve(&reference, Some(&instance))
+                .await
+                .map_err(|e| adam_harness::HarnessError::message(e.to_string()))
+        }) as adam::BoxFuture<'static, adam_harness::HarnessResult<SharedModel>>
+    });
+    let config = ToolLoopHarnessConfig::new(
+        adam_protocol::RunMode::Conversation,
+        Default::default(),
+        resolve,
+    );
+    let session = HarnessSession {
+        session_id: "root".into(),
+        continuation_token: "native-budget-boundary".into(),
+        agent: SessionAgent {
+            model_reference: Some(reference),
+            ..Default::default()
+        },
+        compaction: CompactionConfig {
+            threshold: 100_000,
+            recent_window_size: 10,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    peer.lock().unwrap().reset(policy("bounded_calls"));
+    let result = adam::context::scoped(ctx, async {
+        ToolLoopHarness::new(config)
+            .run_step(
+                session,
+                Some(adam_protocol::StepInput {
+                    message: Some(adam_protocol::UserContent::Text(
+                        "Run the authorized nightly step".into(),
+                    )),
+                    ..Default::default()
+                }),
+            )
+            .await
+    })
+    .await?;
+    assert_eq!(
+        peer.lock().unwrap().sends.len(),
+        1,
+        "authenticated native harness must reach the provider after budget reservation; {:?}",
+        result.next
+    );
+    assert_eq!(calls(peer, "budget.reserve").len(), 1);
+    assert_eq!(calls(peer, "budget.settle").len(), 1);
+    let sent = peer.lock().unwrap().sends[0].clone();
+    let expected = adam_harness::provider_safety::invocation_owner_key(Some(&identity));
+    assert_eq!(sent["safetyIdentifier"], expected);
+    let serialized = serde_json::to_string(&sent)?;
+    assert!(!serialized.contains(&identity.principal_id));
+    assert!(!serialized.contains(ACTOR));
+    for receipt in calls(peer, "budget.reserve") {
+        assert!(receipt["arguments"].get("providerOptions").is_none());
+        assert_eq!(
+            receipt["arguments"]["requestHash"].as_str().unwrap().len(),
+            64
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn installed_native_budget_boundary_fences_real_resolver_http_and_receipts()
 -> anyhow::Result<()> {
@@ -568,7 +722,7 @@ async fn installed_native_budget_boundary_fences_real_resolver_http_and_receipts
     system_agent::budgets::install();
     let resolver = DefaultModelResolver::new(EnvCredentials {
         gateway_api_key: Some("synthetic-loopback-key".into()),
-        gateway_base_url: Some(origin + "/v1"),
+        gateway_base_url: Some(origin.clone() + "/v1"),
         ..Default::default()
     });
     let model = resolver
@@ -600,9 +754,12 @@ async fn installed_native_budget_boundary_fences_real_resolver_http_and_receipts
         assert!(peer.lock().unwrap().calls.is_empty());
     }
     policy_and_reservation_rejections(&model, &peer).await;
+    oversized_standard_options_are_fenced_before_reservation(&model, &peer).await;
     root_and_specialist_receipts(&model, &peer).await?;
     shared_invocation_cap(&model, &peer).await?;
     terminal_reconciliation(&model, &peer).await?;
+    authenticated_harness_preserves_owning_safety_identifier(&origin, &peer).await?;
+    foreign_or_malformed_safety_options_are_fenced(&model, &peer).await;
     serving.abort();
     Ok(())
 }
