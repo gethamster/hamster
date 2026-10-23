@@ -19,10 +19,10 @@ Status as of **October 23, 2026**:
 | Approved milestone | Verified position | Remaining completion gate |
 | --- | --- | --- |
 | Exhaustive upstream ledger | The frozen inventory contains 1,710 changes through October 20. Canonical Adam `main` records 328 evidenced dispositions, 1,382 open items and 94 release-backed items after protected [PR #224](https://github.com/gethamster/adam/pull/224) merged at `8913183f3aac1e5a48abc82bd810730c7d8d82ce` with all nine required checks successful. The ledger includes ten verified v0.1.20 release receipts. | Review every remaining item; audit earlier omissions; retain separate collection, review and release progress. |
-| Native ports and releases | Adam [v0.1.20](https://github.com/gethamster/adam/releases/tag/v0.1.20) is immutably published and verified at protected source `f347b6dd56a87dda5ce20811a76d3d0d484ead71`. The protected v0.1.21 source passed all nine required checks and actual compilation of all seven System native agents with zero compiler diagnostics. | Verify v0.1.21's release artifacts, retain the qualified System adoption, and continue the remaining cohesive native ports. |
+| Native ports and releases | Adam [v0.1.21](https://github.com/gethamster/adam/releases/tag/v0.1.21) is immutably published and verified at protected source `8913183f3aac1e5a48abc82bd810730c7d8d82ce`, with all nine release files and their attestations verified. Its source passed all nine required checks. A private System consumer compiled all seven native agents against that source with zero compiler diagnostics. | Retain installed System 0.1.4 on its verified SDK20 adoption; keep the private SDK21 compile separate from installed adoption, and continue the remaining cohesive native ports. |
 | Modern MCP interoperability | Automated modern client and authenticated server compatibility checks passed, with legacy compatibility retained. | Complete the actual authenticated external-client → Adam → authorized Horde journey, including progress, reconnect, cancellation and durable identity. Report named-client qualification separately. |
-| System-owned nightly upkeep | The upgraded installation passed Google SSO and an Argon reply. The owner authorized proposal `73d50100…`, creating finite grant `35b41565-fddd-4c7e-92c1-9520ea763f0f` and routine `97242528-f9e9-4974-a7fa-a18c7a6218af`; Horde maintenance policy revision 2 is registered. The next natural occurrence is October 24 at 06:00 UTC (October 23 at 23:00 America/Los_Angeles). The old routine remains paused. | Complete a successful scheduled occurrence with durable implementation, continuation and reporting. The new grant expires November 21 at 08:00 UTC; preserve renewal and budget fences. Automatic merge and package publication remain disabled. |
-| System adoption and final acceptance | [System PR #226](https://github.com/gethamster/system/pull/226) merged at `7830e85def64dd681420ddfbfb8fbf652e736634`. The full repository check passed 741 Rust tests, and all seven native Foundry/Argon agents compiled without diagnostics. System 0.1.4 passed the independent audit of all 104 assets and the actual supported upgrade: Google SSO, an Argon reply, new runtime owner state and the old session's 79 unchanged chunks were verified. [System v0.1.4](https://github.com/gethamster/system/releases/tag/v0.1.4) is published immutably with all 105 files bound to the exact protected source. The installed manifest has identical fields and asset identities. | Complete a real nightly occurrence, retain native and external-client qualification holds, and release every applicable item through the frozen cutoffs. |
+| System-owned nightly upkeep | The upgraded installation passed Google SSO and an Argon reply. The owner authorized proposal `73d50100…`, creating finite grant `35b41565-fddd-4c7e-92c1-9520ea763f0f` and routine `97242528-f9e9-4974-a7fa-a18c7a6218af`; Horde maintenance policy revision 2 is registered. PR-only delivery is enabled after the owner approved use of the existing broader GitHub CLI login; the container's `gh` 2.102.0 passed repository/PR reads and an actual check watch. The next natural occurrence is October 24 at 06:00 UTC (October 23 at 23:00 America/Los_Angeles). The old routine remains paused. | Scan and native implementation are ready. Qualify a future Run through the configured four-step `adam-native-pr` template and its first actual PR journey, then complete a natural scheduled occurrence with durable continuation and reporting. No such Run or scheduled occurrence is qualified yet. The grant expires November 21 at 08:00 UTC; automatic merge and package publication remain disabled. |
+| System adoption and final acceptance | [System PR #226](https://github.com/gethamster/system/pull/226) merged at `7830e85def64dd681420ddfbfb8fbf652e736634`. The full repository check passed 741 Rust tests, and all seven native Foundry/Argon agents compiled without diagnostics. System 0.1.4 passed the independent audit of all 104 assets and the actual supported upgrade: Google SSO, an Argon reply, new runtime owner state and the old session's 79 unchanged chunks were verified. [System v0.1.4](https://github.com/gethamster/system/releases/tag/v0.1.4) is published immutably; all 105 files are individually verified against their hashes and exact protected source. The installed manifest and asset identities match. The private SDK21 consumer compile does not change this installed SDK20 adoption. | Complete a real nightly occurrence, retain native and external-client qualification holds, and release every applicable item through the frozen cutoffs. |
 
 Disposition counts measure review coverage, not implementation percentage.
 Published releases gain item coverage only after their evidence is recorded in
@@ -48,7 +48,12 @@ an installed application upgrade.
    the upgrade preserved the old session's 79 chunks. Administrative retirement
    does not qualify the product's authenticated pause operation or transfer the
    old grant. Keep the new November 21 at 08:00 UTC expiry and authenticated renewal flow;
-   automatic merge and package publication remain off.
+   automatic merge and package publication remain off. PR-only delivery is now
+   enabled for `gethamster/adam` against `main` after the owner approved the
+   existing broader GitHub CLI login. The reader, maintenance policy, grant and
+   budgets are unchanged. The container's `gh` 2.102.0 passed repository/PR reads
+   and an actual check watch; the configured four-step `adam-native-pr` template
+   still needs a future Run and the first actual PR journey.
 3. **Deliver the next dependency-ordered catch-up batch.** The reviewed
    Linear/Notion ownership, approval continuation, Azure/replay and scoped Pi
    filesystem changes shipped in Adam v0.1.20. The next OpenAI/Azure
@@ -58,10 +63,18 @@ an installed application upgrade.
    qualified. Canonical receipts record AI SDK #23291 as completed/adapted and
    add ten verified v0.1.20 release receipts. The private System consumer passed
    compilation of all seven agents against the exact protected v0.1.21 source.
-   Its release workflow is running; published artifacts are not yet qualified. AI SDK #20989
+   [Adam v0.1.21](https://github.com/gethamster/adam/releases/tag/v0.1.21) is now
+   immutably published and verified, including all nine release files and their
+   attestations.
+   This private compile is not installed SDK21 adoption: the verified System
+   0.1.4 installation remains on SDK20. AI SDK #20989
    remains pending for its uncompleted portable behavior, as do the remaining
-   hosted-tool and file baselines. Select subsequent work from unfinished
-   ledger items.
+   hosted-tool and file baselines. The v0.1.22 candidate at
+   `5344a189f43d2981e4d6f3c9b8a732250c1fe1ea` has required CI running. Its
+   proposed ledger has 329 evidenced dispositions, 1,381 pending and 96
+   release-backed items; canonical `main` remains at 328/1,382/94 until protected
+   integration. The private SDK22 consumer gate is prepared, with no build or
+   adoption admitted yet. Select subsequent work from unfinished ledger items.
 4. **Close the remaining acceptance gates.** Complete the actual external
    MCP-to-Horde journey, named-client qualification, remaining native
    installation/readiness checks, and nightly/shipping qualification. Retain
@@ -261,8 +274,12 @@ checks successful. Adam [v0.1.20](https://github.com/gethamster/adam/releases/ta
 is published and verified, and the canonical ledger includes its ten additional
 release receipts. AI SDK #23291's adapted behavior is complete in the merged
 source. Its private System consumer compiled all seven agents with zero compiler
-diagnostics. The v0.1.21 release workflow is running; published artifacts remain
-unqualified.
+diagnostics. Adam [v0.1.21](https://github.com/gethamster/adam/releases/tag/v0.1.21)
+is now immutably published and verified at the same protected source: all nine
+release files, their checksums and attestations matched, and native Darwin and
+Linux ARM64 binaries reported version 0.1.21. This compile does not qualify an
+installed SDK21 adoption; installed System 0.1.4 retains SDK20. The ledger counts
+above remain unchanged until the owning canonical release receipts are integrated.
 AI SDK #20989 and the remaining hosted-tool/file baselines remain pending.
 
 System pins Adam 0.1.20 at
@@ -279,9 +296,16 @@ identities match the published release.
 These results do not qualify every native installation or provider path.
 
 Horde binary and skill archives and the assembled Delivery inputs are qualified.
-The routine can scan, implement and open protected PRs, while automatic merge
-and package publication remain disabled pending the owning Decision and shipping
-qualification. Later policy changes cannot enlarge a Run's pinned delivery
+The routine's scan and native implementation paths are ready. PR-only delivery
+is now enabled for `gethamster/adam` against `main` after the owner approved use
+of the existing broader GitHub CLI login. The container's `gh` 2.102.0 passed
+repository and PR reads and an actual check watch; this is read-only credential
+qualification, not an actual PR publication. The reader credential, maintenance
+policy, finite grant and budgets are unchanged. A future Run through the
+configured four-step `adam-native-pr` template, its first actual PR journey and
+the first natural 23:00 America/Los_Angeles occurrence remain pending. Automatic
+merge and package publication remain disabled pending the owning Decision and
+shipping qualification. Later policy changes cannot enlarge a Run's pinned delivery
 authority or add another inference allowance.
 
 Automated modern MCP client and authenticated server compatibility remains
