@@ -1,15 +1,22 @@
 """Archive/provenance regressions; no builds, executables, installs or credentials."""
 import copy
+import errno
 import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import shutil
+import stat
 import struct
 import subprocess
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
+import sys
 
 SPEC = importlib.util.spec_from_file_location('package_distribution', Path(__file__).with_name('package-distribution.py'))
 PACKAGE = importlib.util.module_from_spec(SPEC)
@@ -231,6 +238,362 @@ class CliArchiveTests(unittest.TestCase):
         provenance.unlink()
         provenance.write_text('conflicting provenance')
         with self.assertRaises(ValueError): PACKAGE.apply_cli_overrides({}, self.load(), out, '0.1.3')
+
+
+class ArchiveCowTests(unittest.TestCase):
+    """Small private fixtures only; real Darwin clone controls never byte-copy."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='system-archive-cow-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.source = self.root / 'source.tar.gz'
+        self.payload = bytes(range(256)) * 1024  # 256 KiB, below the 1-MiB source cap.
+        self.source.write_bytes(self.payload)
+        self.source.chmod(0o640)
+        self.addCleanup(self.assert_fixture_cap)
+
+    def assert_fixture_cap(self):
+        size = sum(path.stat().st_size for path in self.root.rglob('*')
+                   if path.is_file() and not path.is_symlink())
+        self.assertLessEqual(size, 16 * 1024 * 1024)
+
+    def assert_independent_identity(self, destination):
+        source, copied = self.source.stat(), destination.stat()
+        self.assertEqual(destination.read_bytes(), self.payload)
+        self.assertEqual(source.st_dev, copied.st_dev)
+        self.assertNotEqual(source.st_ino, copied.st_ino)
+        self.assertEqual(source.st_nlink, 1)
+        self.assertEqual(copied.st_nlink, 1)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'real clonefile requires Darwin/APFS')
+    def test_real_native_clone_has_distinct_identity_and_mutation_isolation(self):
+        destination = self.root / 'native.tar.gz'
+        native = PACKAGE._clone_archive
+        with mock.patch.object(PACKAGE, '_clone_archive', wraps=native) as cloned, \
+                mock.patch.object(PACKAGE.shutil, 'copyfile', side_effect=AssertionError('ordinary byte copy forbidden')):
+            PACKAGE.copy_archive(self.source, destination)
+        cloned.assert_called_once()
+        self.assertEqual(Path(cloned.call_args.args[0]), self.source)
+        self.assert_independent_identity(destination)
+        self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o640)
+        destination.write_bytes(b'destination changed')
+        self.assertEqual(self.source.read_bytes(), self.payload)
+        self.source.write_bytes(b'source changed')
+        self.assertEqual(destination.read_bytes(), b'destination changed')
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'real archive assembly clone requires Darwin/APFS')
+    def test_actual_native_catalog_assembly_succeeds_with_ordinary_byte_copy_forbidden(self):
+        # Unlike an interface-only RED, the current real assembler reaches
+        # shutil.copy -> copyfile here and must fail the forbidden-copy control.
+        with tarfile.open(self.source, 'w:gz') as archive:
+            member = tarfile.TarInfo('studio/fixture.txt')
+            member.size = len(b'qualified native archive\n')
+            archive.addfile(member, io.BytesIO(b'qualified native archive\n'))
+        self.payload = self.source.read_bytes()
+        digest = hashlib.sha256(self.payload).hexdigest()
+        catalog = self.root / 'catalog.json'
+        catalog.write_text(json.dumps({'schemaVersion': 1, 'completeSystem': True, 'profile': {
+            'artifacts': {'studio': {'archive': self.source.name, 'sha256': digest,
+                'bytes': len(self.payload), 'sourceCommit': 'a' * 40,
+                'platform': {'os': 'darwin', 'architecture': 'arm64'}}}}}))
+        out = self.root / 'out'
+        out.mkdir()
+        with mock.patch.object(PACKAGE.shutil, 'copyfile', side_effect=AssertionError('ordinary byte copy forbidden')):
+            catalogs, clis = PACKAGE.package_native_catalogs(['local=' + str(catalog)], out, '0.1.4')
+        self.assertEqual(clis, {})
+        packaged = json.loads((out / catalogs['local/darwin-arm64']['asset']).read_text())
+        destination = out / packaged['profile']['artifacts']['studio']['archive']
+        self.assert_independent_identity(destination)
+        self.assertEqual(packaged['profile']['artifacts']['studio']['sha256'], digest)
+        self.assertEqual(packaged['profile']['artifacts']['studio']['bytes'], len(self.payload))
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'real immutable archive requires Darwin')
+    def test_readonly_archives_clone_without_changing_input_mode_or_attributes(self):
+        attribute = 'com.hamster.archive-readonly'
+        subprocess.run(['/usr/bin/xattr', '-w', attribute, 'retain', str(self.source)], check=True)
+        self.source.chmod(0o444)
+        baseline = self.root / 'ordinary-mode'
+        shutil.copyfile(self.source, baseline)
+        for preserve_mode in (True, False):
+            destination = self.root / ('readonly-' + str(preserve_mode))
+            with mock.patch.object(PACKAGE.shutil, 'copyfile', side_effect=AssertionError('ordinary byte copy forbidden')):
+                PACKAGE.copy_archive(self.source, destination, preserve_mode=preserve_mode)
+            self.assert_independent_identity(destination)
+            self.assertEqual(stat.S_IMODE(destination.stat().st_mode),
+                             0o444 if preserve_mode else stat.S_IMODE(baseline.stat().st_mode))
+            self.assertEqual(stat.S_IMODE(self.source.stat().st_mode), 0o444)
+            self.assertEqual(subprocess.check_output(['/usr/bin/xattr', '-p', attribute, str(self.source)]), b'retain\n')
+
+    def test_non_darwin_uses_the_existing_ordinary_copy_semantics(self):
+        byte_copy = shutil.copyfile
+        with mock.patch('sys.platform', 'linux'), \
+                mock.patch.object(PACKAGE, '_clone_archive', create=True, side_effect=AssertionError('must not clone')) as cloned, \
+                mock.patch.object(PACKAGE.shutil, 'copyfile', wraps=byte_copy) as copied:
+            PACKAGE.copy_archive(self.source, self.root / 'portable.tar.gz')
+            PACKAGE.copy_archive(self.source, self.root / 'portable-content.tar.gz', preserve_mode=False)
+        cloned.assert_not_called()
+        self.assertEqual(copied.call_count, 2)
+        self.assertEqual((self.root / 'portable.tar.gz').read_bytes(), self.payload)
+        self.assertEqual(stat.S_IMODE((self.root / 'portable.tar.gz').stat().st_mode), 0o640)
+
+    def test_unsupported_clone_filesystem_falls_back_without_changing_the_source(self):
+        byte_copy = shutil.copyfile
+        original = self.source.stat()
+        destination = self.root / 'unsupported.tar.gz'
+        with mock.patch('sys.platform', 'darwin'), \
+                mock.patch.object(PACKAGE, '_clone_archive', create=True, side_effect=OSError(errno.ENOTSUP, 'fixture unsupported')) as cloned, \
+                mock.patch.object(PACKAGE.shutil, 'copyfile', wraps=byte_copy) as copied:
+            PACKAGE.copy_archive(self.source, destination)
+        cloned.assert_called_once()
+        copied.assert_called_once()
+        self.assert_independent_identity(destination)
+        self.assertEqual(self.source.stat().st_ino, original.st_ino)
+        self.assertEqual(self.source.read_bytes(), self.payload)
+
+    def test_existing_destination_is_replaced_with_the_original_permission_contract(self):
+        for preserve_mode in (True, False):
+            with self.subTest(preserve_mode=preserve_mode):
+                destination = self.root / ('existing-' + str(preserve_mode))
+                destination.write_bytes(b'old destination')
+                destination.chmod(0o604)
+                PACKAGE.copy_archive(self.source, destination, preserve_mode=preserve_mode)
+                self.assertEqual(destination.read_bytes(), self.payload)
+                self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o640 if preserve_mode else 0o604)
+                self.assertEqual(self.source.read_bytes(), self.payload)
+
+    def test_destination_created_during_clone_admission_keeps_original_overwrite_semantics(self):
+        destination = self.root / 'raced.tar.gz'
+        identity = []
+
+        def appeared(source, target):
+            destination.write_bytes(b'new concurrent destination')
+            destination.chmod(0o604)
+            identity.append(destination.stat().st_ino)
+            raise FileExistsError(errno.EEXIST, 'destination appeared')
+
+        with mock.patch('sys.platform', 'darwin'), \
+                mock.patch.object(PACKAGE, '_clone_archive', side_effect=appeared):
+            PACKAGE.copy_archive(self.source, destination, preserve_mode=False)
+        self.assertEqual(destination.read_bytes(), self.payload)
+        self.assertEqual(destination.stat().st_ino, identity[0])
+        self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o604)
+        self.assertEqual(self.source.read_bytes(), self.payload)
+
+    def test_same_path_and_hardlink_alias_still_raise_same_file_errors(self):
+        alias = self.root / 'same-inode.tar.gz'
+        os.link(self.source, alias)
+        for destination in (self.source, alias):
+            for preserve_mode in (True, False):
+                with self.subTest(destination=destination, preserve_mode=preserve_mode), \
+                        self.assertRaises(shutil.SameFileError):
+                    PACKAGE.copy_archive(self.source, destination, preserve_mode=preserve_mode)
+        self.assertEqual(self.source.read_bytes(), self.payload)
+
+    def test_source_and_destination_symlinks_keep_ordinary_following_behavior(self):
+        source_link = self.root / 'source-link.tar.gz'
+        source_link.symlink_to(self.source)
+        target = self.root / 'destination-target.tar.gz'
+        target.write_bytes(b'old target')
+        destination_link = self.root / 'destination-link.tar.gz'
+        destination_link.symlink_to(target)
+        with mock.patch.object(PACKAGE, '_clone_archive', create=True, side_effect=AssertionError('symlinks require ordinary fallback')) as cloned:
+            PACKAGE.copy_archive(source_link, self.root / 'from-link.tar.gz')
+            PACKAGE.copy_archive(self.source, destination_link)
+        cloned.assert_not_called()
+        self.assertTrue(source_link.is_symlink())
+        self.assertTrue(destination_link.is_symlink())
+        self.assertEqual(source_link.readlink(), self.source)
+        self.assertEqual(destination_link.readlink(), target)
+        self.assertEqual((self.root / 'from-link.tar.gz').read_bytes(), self.payload)
+        self.assertEqual(target.read_bytes(), self.payload)
+        self.assertEqual(self.source.read_bytes(), self.payload)
+
+    def test_preserve_mode_false_uses_new_file_creation_permissions_not_source_mode(self):
+        self.source.chmod(0o600)
+        prior = os.umask(0o027)
+        try:
+            PACKAGE.copy_archive(self.source, self.root / 'mode-preserved.tar.gz')
+            PACKAGE.copy_archive(self.source, self.root / 'mode-content-only.tar.gz', preserve_mode=False)
+        finally:
+            os.umask(prior)
+        self.assertEqual(stat.S_IMODE((self.root / 'mode-preserved.tar.gz').stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((self.root / 'mode-content-only.tar.gz').stat().st_mode), 0o640)
+        self.assertEqual(stat.S_IMODE(self.source.stat().st_mode), 0o600)
+
+    def test_copy_failure_propagates_without_mutating_the_source(self):
+        destination = self.root / 'failed.tar.gz'
+        original = self.source.stat()
+        with mock.patch('sys.platform', 'darwin'), \
+                mock.patch.object(PACKAGE, '_clone_archive', create=True, side_effect=OSError(errno.ENOTSUP, 'fixture unsupported')), \
+                mock.patch.object(PACKAGE.shutil, 'copyfile', side_effect=PermissionError('fixture denied')):
+            with self.assertRaisesRegex(PermissionError, 'fixture denied'):
+                PACKAGE.copy_archive(self.source, destination)
+        self.assertEqual(self.source.read_bytes(), self.payload)
+        self.assertEqual(self.source.stat().st_ino, original.st_ino)
+        self.assertEqual(stat.S_IMODE(self.source.stat().st_mode), 0o640)
+        self.assertFalse(destination.exists())
+
+    def test_destination_nul_is_rejected_before_native_path_conversion(self):
+        destination = str(self.root / 'truncated.tar.gz') + '\0ignored'
+        with mock.patch('sys.platform', 'darwin'), \
+                mock.patch.object(PACKAGE, '_clone_archive', create=True) as cloned:
+            with self.assertRaises(ValueError):
+                PACKAGE.copy_archive(self.source, destination)
+        cloned.assert_not_called()
+        self.assertFalse((self.root / 'truncated.tar.gz').exists())
+        self.assertEqual(self.source.read_bytes(), self.payload)
+
+    def test_source_flags_use_ordinary_copy_without_changing_kernel_flags(self):
+        actual_lstat = Path.lstat
+        source_stat = actual_lstat(self.source)
+        fields = {name: getattr(source_stat, name) for name in dir(source_stat)
+                  if name.startswith('st_')}
+        flagged = SimpleNamespace(**dict(fields, st_flags=getattr(stat, 'UF_NODUMP', 1)))
+        byte_copy = shutil.copyfile
+
+        def lstat(path, *args, **kwargs):
+            return flagged if path == self.source else actual_lstat(path, *args, **kwargs)
+
+        destination = self.root / 'flags-fallback.tar.gz'
+        with mock.patch('sys.platform', 'darwin'), \
+                mock.patch.object(Path, 'lstat', lstat), \
+                mock.patch.object(PACKAGE, '_clone_archive', create=True) as cloned, \
+                mock.patch.object(PACKAGE.shutil, 'copyfile', wraps=byte_copy) as copied:
+            PACKAGE.copy_archive(self.source, destination)
+        cloned.assert_not_called()
+        copied.assert_called_once()
+        self.assert_independent_identity(destination)
+        self.assertEqual(getattr(self.source.stat(), 'st_flags', 0), getattr(source_stat, 'st_flags', 0))
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'real clone metadata requires Darwin')
+    def test_source_extended_attributes_are_not_transferred_to_the_new_clone(self):
+        attributes = ['com.hamster.archive-fixture', 'com.apple.ResourceFork']
+        for attribute in attributes:
+            subprocess.run(['/usr/bin/xattr', '-w', attribute, 'fixture', str(self.source)], check=True)
+        native = PACKAGE._clone_archive
+        destination = self.root / 'xattrs-cloned.tar.gz'
+        with mock.patch.object(PACKAGE, '_clone_archive', wraps=native) as cloned, \
+                mock.patch.object(PACKAGE.shutil, 'copyfile', side_effect=AssertionError('ordinary byte copy forbidden')):
+            PACKAGE.copy_archive(self.source, destination)
+        cloned.assert_called_once()
+        self.assert_independent_identity(destination)
+        for attribute in attributes:
+            self.assertEqual(subprocess.check_output(['/usr/bin/xattr', '-p', attribute, str(self.source)]), b'fixture\n')
+            absent = subprocess.run(['/usr/bin/xattr', '-p', attribute, str(destination)], capture_output=True)
+            self.assertNotEqual(absent.returncode, 0)
+        # OS-managed provenance may exist on either new file. Custom source
+        # attributes must be absent, just as with the original data-only copy.
+        ordinary = self.root / 'ordinary.tar.gz'
+        shutil.copy(self.source, ordinary)
+        for attribute in attributes:
+            self.assertNotEqual(subprocess.run(['/usr/bin/xattr', '-p', attribute, str(ordinary)],
+                                               capture_output=True).returncode, 0)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'real exclusive clone errors require Darwin')
+    def test_native_clone_exclusive_and_nul_errors_leave_both_inputs_unchanged(self):
+        destination = self.root / 'existing-native.tar.gz'
+        destination.write_bytes(b'old destination')
+        with self.assertRaises(OSError) as error:
+            PACKAGE._clone_archive(self.source, destination)
+        self.assertEqual(error.exception.errno, errno.EEXIST)
+        self.assertEqual(destination.read_bytes(), b'old destination')
+        with self.assertRaises(ValueError):
+            PACKAGE._clone_archive(self.source, str(self.root / 'nul') + '\0ignored')
+        self.assertFalse((self.root / 'nul').exists())
+        self.assertEqual(self.source.read_bytes(), self.payload)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'real new clone failure control requires Darwin')
+    def test_metadata_normalization_failure_propagates_without_byte_copy_retry(self):
+        destination = self.root / 'metadata-failed.tar.gz'
+        with mock.patch.object(PACKAGE.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, ['xattr'])) as command, \
+                mock.patch.object(PACKAGE.shutil, 'copyfile', side_effect=AssertionError('must not retry after metadata failure')):
+            with self.assertRaises(subprocess.CalledProcessError):
+                PACKAGE.copy_archive(self.source, destination)
+        self.assertEqual(command.call_args.args[0][0:2], ['/usr/bin/xattr', '-cs'])
+        self.assertTrue(command.call_args.args[0][2].startswith('/dev/fd/'))
+        self.assertEqual(command.call_args.kwargs['pass_fds'], (int(command.call_args.args[0][2].rsplit('/', 1)[1]),))
+        self.assertTrue(command.call_args.kwargs['check'])
+        self.assertNotIn('shell', command.call_args.kwargs)
+        self.assert_independent_identity(destination)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'real no-follow metadata control requires Darwin')
+    def test_replacement_symlink_during_normalization_never_mutates_source(self):
+        attribute = 'com.hamster.archive-source-guard'
+        subprocess.run(['/usr/bin/xattr', '-w', attribute, 'retain', str(self.source)], check=True)
+        destination = self.root / 'swapped.tar.gz'
+        real_run = subprocess.run
+        observed = []
+
+        def swapped(command, **kwargs):
+            observed.append(command)
+            destination.unlink()
+            destination.symlink_to(self.source)
+            return real_run(command, **kwargs)
+
+        with mock.patch.object(PACKAGE.subprocess, 'run', side_effect=swapped):
+            with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                PACKAGE.copy_archive(self.source, destination, preserve_mode=False)
+        self.assertTrue(destination.is_symlink())
+        self.assertEqual(observed[0][0:2], ['/usr/bin/xattr', '-cs'])
+        self.assertEqual(subprocess.check_output(['/usr/bin/xattr', '-p', attribute, str(self.source)]), b'retain\n')
+        self.assertEqual(self.source.read_bytes(), self.payload)
+        self.assertEqual(stat.S_IMODE(self.source.stat().st_mode), 0o640)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'real pinned metadata control requires Darwin')
+    def test_replacement_hardlink_during_normalization_never_mutates_source(self):
+        attribute = 'com.hamster.archive-hardlink-guard'
+        subprocess.run(['/usr/bin/xattr', '-w', attribute, 'retain', str(self.source)], check=True)
+        destination = self.root / 'hardlink-swapped.tar.gz'
+        real_run = subprocess.run
+
+        def swapped(command, **kwargs):
+            destination.unlink()
+            os.link(self.source, destination)
+            return real_run(command, **kwargs)
+
+        with mock.patch.object(PACKAGE.subprocess, 'run', side_effect=swapped):
+            with self.assertRaises(ValueError):
+                PACKAGE.copy_archive(self.source, destination, preserve_mode=False)
+        retained = subprocess.run(['/usr/bin/xattr', '-p', attribute, str(self.source)], capture_output=True)
+        self.assertEqual(retained.returncode, 0, 'source xattr survives a replacement hardlink')
+        self.assertEqual(retained.stdout, b'retain\n')
+        self.assertEqual(self.source.read_bytes(), self.payload)
+        self.assertEqual(stat.S_IMODE(self.source.stat().st_mode), 0o640)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'native ACL comparison requires Darwin')
+    def test_source_acl_is_not_transferred_beyond_normal_destination_inheritance(self):
+        user = subprocess.check_output(['/usr/bin/id', '-un'], text=True).strip()
+        subprocess.run(['/bin/chmod', '+a', 'user:' + user + ' allow read', str(self.source)], check=True)
+        ordinary, destination = self.root / 'acl-byte-copy', self.root / 'acl-clone'
+        shutil.copy(self.source, ordinary)
+        PACKAGE.copy_archive(self.source, destination)
+
+        def acl_rows(path):
+            return [line.strip() for line in subprocess.check_output(['/bin/ls', '-lde', str(path)], text=True).splitlines()[1:]]
+
+        self.assertTrue(acl_rows(self.source), 'fixture actually carries a source ACL')
+        self.assertEqual(acl_rows(destination), acl_rows(ordinary))
+        self.assert_independent_identity(destination)
+
+    def test_creation_mode_probe_failure_falls_back_to_original_copyfile(self):
+        destination = self.root / 'mode-probe-fallback.tar.gz'
+        with mock.patch('sys.platform', 'darwin'), \
+                mock.patch.object(PACKAGE.tempfile, 'TemporaryDirectory', side_effect=PermissionError('private probe unavailable')), \
+                mock.patch.object(PACKAGE, '_clone_archive', side_effect=AssertionError('probe failed before clone')) as cloned:
+            PACKAGE.copy_archive(self.source, destination, preserve_mode=False)
+        cloned.assert_not_called()
+        self.assert_independent_identity(destination)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'real clone mode failure requires Darwin')
+    def test_mode_failure_propagates_without_mutating_source(self):
+        destination = self.root / 'mode-failed.tar.gz'
+        with mock.patch.object(PACKAGE.os, 'fchmod', side_effect=PermissionError('fixture mode denied')), \
+                mock.patch.object(PACKAGE.shutil, 'copyfile', side_effect=AssertionError('must not retry mode failure')):
+            with self.assertRaisesRegex(PermissionError, 'fixture mode denied'):
+                PACKAGE.copy_archive(self.source, destination)
+        self.assert_independent_identity(destination)
+
 
 
 if __name__ == '__main__':
