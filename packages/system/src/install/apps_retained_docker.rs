@@ -274,9 +274,20 @@ fn plan(p: &PreparedInstall, owner: &RetainedNative) -> Result<Plan> {
     let app = &prior["applications"]["agent"][&p.options.scope];
     let image = &prior["images"][format!("{}/core/discover", p.options.scope)];
     let manifest_sha = digest(fs::File::open(package.join("manifest.json"))?)?;
+    let legacy_manifest = image.get("nativePackageManifestSha256");
+    let checked_hashes = image.get("keyByteHashesRechecked");
+    let modern_manifest =
+        checked_hashes.and_then(|hashes| hashes.get("/opt/system-agent/manifest.json"));
     ensure!(
-        image["nativePackageManifestSha256"] == manifest_sha
-            && image["nativeDeploymentId"] == owner.deployment_id
+        (legacy_manifest.is_some() || modern_manifest.is_some())
+            && legacy_manifest.is_none_or(|value| value.as_str() == Some(manifest_sha.as_str()))
+            && checked_hashes.is_none_or(|_| {
+                modern_manifest.is_some_and(|value| value.as_str() == Some(manifest_sha.as_str()))
+            })
+            && image.get("nativeDeploymentId").map_or_else(
+                || modern_manifest.is_some(),
+                |value| value.as_str() == Some(owner.deployment_id.as_str())
+            )
             && app["nativeDeploymentId"] == owner.deployment_id
             && native["artifacts"]["nativeDeploymentId"] == owner.deployment_id
             && hash(&owner.deployment_id, "build:", 32),
