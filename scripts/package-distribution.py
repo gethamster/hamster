@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Assemble a private System release from a clean, reviewed source commit."""
 import argparse
+import ctypes
 import hashlib
 import importlib.util
 import json
@@ -9,6 +10,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import struct
+import stat
+import sys
 import tarfile
 import tempfile
 
@@ -23,6 +26,70 @@ def sha(path):
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):
             hasher.update(chunk)
     return hasher.hexdigest()
+
+def _clone_archive(source, destination):
+    names = os.fsencode(source), os.fsencode(destination)
+    if any(b'\0' in name for name in names):
+        raise ValueError('embedded null byte')
+    clone = ctypes.CDLL(None, use_errno=True).clonefile
+    clone.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+    clone.restype = ctypes.c_int
+    # CLONE_NOOWNERCOPY uses normal destination ownership, never source ownership.
+    if clone(*names, 0x0002) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), os.fspath(source))
+
+
+def _require_archive_identity(path, identity):
+    current = path.lstat()
+    require(stat.S_ISREG(current.st_mode) and (current.st_dev, current.st_ino) == identity,
+            'Archive destination changed during cloning')
+
+
+def copy_archive(source, destination, *, preserve_mode=True):
+    """Clone new plain archives on Darwin; preserve the original copy fallback.
+
+    Clones have independent inodes/data mutations. Packaging binds bytes and
+    permissions, not native clone timestamps or birthtime.
+    """
+    ordinary_copy = shutil.copy if preserve_mode else shutil.copyfile
+    source_path, destination_path = Path(source), Path(destination)
+    if (sys.platform != 'darwin' or any(b'\0' in os.fsencode(p) for p in (source, destination))
+            or os.path.lexists(destination) or source_path.is_symlink() or not source_path.is_file()):
+        return ordinary_copy(source, destination)
+    try:
+        source_stat = source_path.lstat()
+        eligible = not getattr(source_stat, 'st_flags', 0)
+        mode = None
+        if eligible and not preserve_mode:
+            # Sample normal creation permissions without ever unlinking destination.
+            with tempfile.TemporaryDirectory(prefix='.system-archive-mode-', dir=destination_path.parent) as private:
+                with (Path(private) / 'mode').open('xb') as probe:
+                    mode = stat.S_IMODE(os.fstat(probe.fileno()).st_mode)
+    except OSError:
+        eligible = False
+    if not eligible:
+        return ordinary_copy(source, destination)
+    try:
+        _clone_archive(source, destination)
+    except (OSError, AttributeError):
+        return ordinary_copy(source, destination)
+    with destination_path.open('rb') as cloned:
+        identity_stat = os.fstat(cloned.fileno())
+        identity = identity_stat.st_dev, identity_stat.st_ino
+        require(identity != (source_stat.st_dev, source_stat.st_ino), 'Archive clone aliases source')
+        _require_archive_identity(destination_path, identity)
+        final_mode = stat.S_IMODE(source_stat.st_mode) if preserve_mode else mode
+        os.fchmod(cloned.fileno(), final_mode | stat.S_IWUSR)
+        # Bind metadata and mode changes to the open clone, never a replaced path.
+        # Clear source xattrs/resource forks; OS-managed provenance remains native.
+        subprocess.run(['/usr/bin/xattr', '-cs', '/dev/fd/' + str(cloned.fileno())], check=True,
+                       pass_fds=(cloned.fileno(),), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _require_archive_identity(destination_path, identity)
+        os.fchmod(cloned.fileno(), final_mode)
+        _require_archive_identity(destination_path, identity)
+    return destination
+
 
 # Only these known noncompiled producer/documentation/test files may differ from an
 # archive's source. All other tracked paths AND modes must match; no directory waiver.
@@ -152,7 +219,7 @@ def apply_cli_overrides(defaults, overrides, out, version):
                 'Conflicting CLI output provenance')
         # Catalog defaults may already have populated this CLI name. Only this separate
         # bootstrap copy changes; native catalog artifact archives are never modified.
-        shutil.copyfile(verified['archive'], destination)
+        copy_archive(verified['archive'], destination, preserve_mode=False)
         require(sha(destination) == verified['artifact']['sha256']
                 and destination.stat().st_size == verified['artifact']['bytes'],
                 'CLI archive changed during assembly')
@@ -201,13 +268,13 @@ def package_native_catalogs(catalog_inputs, out, version, overridden_targets=())
                 elif (out / cli_asset).exists():
                     assert sha(out / cli_asset) == artifact['sha256'], 'Native CLI platform archives disagree'
                 else:
-                    shutil.copy(archive, out / cli_asset)
+                    copy_archive(archive, out / cli_asset)
                 cli_archives[cli_platform] = {'asset': cli_asset, 'sourceCommit': artifact['sourceCommit']}
             asset = f'system-native-{scope}-{platform_key}-{name}-{artifact["sha256"][:16]}.tar.gz'
             if (out / asset).exists():
                 assert sha(out / asset) == artifact['sha256'], 'Native asset name collision'
             else:
-                shutil.copy(archive, out / asset)
+                copy_archive(archive, out / asset)
             artifact['archive'] = asset
         asset = f'system-native-{scope}-{platform_key}.json'
         (out / asset).write_text(json.dumps(catalog, indent=2, sort_keys=True) + '\n')
@@ -277,12 +344,12 @@ def main():
         profile = native['build']['execution']['profile']
         assert profile not in native_packages, 'Duplicate native execution profile'
         name = agent.name.replace('-' + native['platform']['rustTarget'], '-' + profile + '-' + native['platform']['rustTarget'])
-        shutil.copy(agent, out / name)
+        copy_archive(agent, out / name)
         native_packages[profile] = {'asset': name, **native['artifacts'], 'execution': native['build']['execution'], 'sourceRevision': native['application']['revision'], 'sourceCommit': native['source']['gitCommit'], 'adamSdk': native['adamSdk']}
     for image_archive in args.image_archive:
         archive = Path(image_archive).resolve()
         assert archive.is_file(), 'Missing changed image archive'
-        shutil.copy(archive, out / archive.name)
+        copy_archive(archive, out / archive.name)
     image_archives = []
     if args.include_runtime_images:
         for image_id in sorted({image['imageId'] for image in images['images'].values()}):
