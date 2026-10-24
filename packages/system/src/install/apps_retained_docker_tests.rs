@@ -2,6 +2,9 @@ use super::super::*;
 use super::{Lifecycle, Plan, check_owned, digest, lifecycle_on, plan};
 use crate::install::{InstallOptions, ReleaseSource};
 
+#[path = "apps_retained_docker_provenance_tests.rs"]
+mod provenance;
+
 struct Fixture {
     _temp: tempfile::TempDir,
     _socket: std::os::unix::net::UnixListener,

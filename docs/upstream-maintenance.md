@@ -18,8 +18,8 @@ Status as of **October 23, 2026**:
 
 | Approved milestone | Verified position | Remaining completion gate |
 | --- | --- | --- |
-| Exhaustive upstream ledger | The frozen inventory contains 1,710 changes through October 20. Canonical Adam `main` records 332 evidenced dispositions, 1,378 open items and 96 release-backed items after protected [PR #226](https://github.com/gethamster/adam/pull/226) merged at `da469e952bfa1d216ca2125d49eacbdfbfecfae1` with all nine required checks successful. | Review every remaining item; audit earlier omissions; retain separate collection, review and release progress. |
-| Native ports and releases | Adam [v0.1.23](https://github.com/gethamster/adam/releases/tag/v0.1.23) is immutably published and verified at protected source `da469e952bfa1d216ca2125d49eacbdfbfecfae1`, with all nine release files and attestations, all four architecture headers and native Darwin/Linux ARM64 version probes verified. Its source passed all nine required checks. The exact private System SDK23 consumer compiled all seven native agents without errors or warnings. | Produce and qualify the combined System 0.1.5 adoption. Retain installed System 0.1.4 on its verified SDK20 adoption until the supported upgrade qualifies. |
+| Exhaustive upstream ledger | The frozen inventory contains 1,710 changes through October 20. Canonical Adam `main` records 332 evidenced dispositions, 1,378 open items and 98 release-backed items after protected [PR #227](https://github.com/gethamster/adam/pull/227) merged at `fcfb7c240885e6726f322c16fd808b921fd0f141` with all nine required checks successful. Whole Eve #3478 remains pending; its bounded workflow fixes do not establish whole-PR parity. | Review every remaining item; audit earlier omissions; retain separate collection, review and release progress. |
+| Native ports and releases | Adam [v0.1.24](https://github.com/gethamster/adam/releases/tag/v0.1.24) is immutably published and verified at protected source `fcfb7c240885e6726f322c16fd808b921fd0f141`, with all nine release files and attestations, all four architecture headers and native Darwin/Linux ARM64 version probes verified. Its source passed all nine required checks. The exact private System SDK24 consumer compiled all seven native agents without errors or warnings. | Finish the SDK23 System adoption as 0.1.6, including the retained-runtime compatibility fix found by the actual 0.1.5 upgrade. Retain installed System 0.1.4 on its verified SDK20 adoption until the corrected upgrade qualifies. |
 | Modern MCP interoperability | Automated modern client and authenticated server compatibility checks passed, with legacy compatibility retained. | Complete the actual authenticated external-client → Adam → authorized Horde journey, including progress, reconnect, cancellation and durable identity. Report named-client qualification separately. |
 | System-owned nightly upkeep | The upgraded installation passed Google SSO and an Argon reply. The owner authorized proposal `73d50100…`, creating finite grant `35b41565-fddd-4c7e-92c1-9520ea763f0f` and routine `97242528-f9e9-4974-a7fa-a18c7a6218af`; Horde maintenance policy revision 2 is registered. PR-only delivery is enabled after the owner approved use of the existing broader GitHub CLI login; the container's `gh` 2.102.0 passed repository/PR reads and an actual check watch. The next natural occurrence is October 24 at 06:00 UTC (October 23 at 23:00 America/Los_Angeles). The old routine remains paused. | Scan and native implementation are ready. Qualify a future Run through the configured four-step `adam-native-pr` template and its first actual PR journey, then complete a natural scheduled occurrence with durable continuation and reporting. No such Run or scheduled occurrence is qualified yet. The grant expires November 21 at 08:00 UTC; automatic merge and package publication remain disabled. |
 | System adoption and final acceptance | [System PR #226](https://github.com/gethamster/system/pull/226) merged at `7830e85def64dd681420ddfbfb8fbf652e736634`. The full repository check passed 741 Rust tests, and all seven native Foundry/Argon agents compiled without diagnostics. System 0.1.4 passed the independent audit of all 104 assets and the actual supported upgrade: Google SSO, an Argon reply, new runtime owner state and the old session's 79 unchanged chunks were verified. [System v0.1.4](https://github.com/gethamster/system/releases/tag/v0.1.4) is published immutably; all 105 files are individually verified against their hashes and exact protected source. The installed manifest and asset identities match. The private SDK21, SDK22 and SDK23 consumer qualifications do not change this installed SDK20 adoption. | Complete a real nightly occurrence, retain native and external-client qualification holds, and release every applicable item through the frozen cutoffs. |
@@ -96,13 +96,16 @@ an installed application upgrade.
    behavior. Only then advance the review/release watermarks and move to daily
    incremental maintenance.
 
-System **0.1.4** is the current verified installation; the combined SDK23 adoption targets **0.1.5**, with the version rechecked before publication. Use the supported retained-owner upgrade so the active nightly routine keeps its existing runtime owner, finite grant, budgets and November 21 expiry. Qualify the new default runtime separately with Google SSO, Argon and existing-session recovery. The isolated qualification already cached an unpublished 0.1.3 package with different immutable source inputs. The installer correctly rejects replacing that version’s manifest. A distinct version preserves the prior package and authored owner for existing sessions while the supported upgrade selects the new runtime. Native catalog entries for the agent, Core helper, Discovery, Runs, Horde and Studio must carry their qualified component identities; historical catalog acceptance alone does not establish adoption.
+System **0.1.4** is the current verified installation; the combined SDK23 adoption now targets **0.1.6**, with the version rechecked before publication. The actual 0.1.5 candidate upgrade found that retained-runtime verification rejected the modern image provenance already published in System 0.1.4. The stopped databases and all eleven durable volumes matched the consistent backup; restoring the five changed derived configuration files and using the qualified 0.1.4 start command recovered the original owners without restoring or changing databases. Preserve the unpublished 0.1.5 package and failed attempt rather than replace that version's manifest. Use the supported retained-owner upgrade so the active nightly routine keeps its existing runtime owner, finite grant, budgets and November 21 expiry. Qualify the new default runtime separately with Google SSO, Argon and existing-session recovery. Native catalog entries must carry their actual qualified component identities; historical catalog acceptance alone does not establish adoption.
 
-The System 0.1.5 adoption candidate passes the full `./scripts/check.sh`,
-including 741 Rust cases and the application checks. Its archive-copy change
-passes 30 tests and independent security review; actual artifact assembly and
-the retained-owner upgrade remain required. These checks do not establish an
-installed SDK23 adoption.
+The System 0.1.5 candidate passed the full `./scripts/check.sh`, including 741
+Rust cases and the application checks, and its independent 104-asset audit.
+The actual upgrade then exposed the retained-runtime provenance mismatch.
+The corrected verifier accepts the image's exact checked native-manifest hash,
+retains legacy compatibility, and rejects conflicting evidence. Its reproduced
+regression, owning tests, strict Clippy and independent security review pass;
+the corrected candidate still requires the full repository and release gates.
+These checks do not establish an installed SDK23 adoption.
 
 Independent backlog work may proceed while release checks run. The integration
 owner remains responsible for finishing each candidate; worker handoff is not
@@ -285,20 +288,22 @@ remain intact.
 The frozen inventory begins September 20, 2026 and contains 1,710 records after
 independent repository-connection reconciliation recovered an AI SDK PR omitted
 by search. Canonical `main` records 332 evidenced dispositions, 1,378 pending
-and 96 release-backed items after [PR #226](https://github.com/gethamster/adam/pull/226)
-merged at `da469e952bfa1d216ca2125d49eacbdfbfecfae1` with all nine required
-checks successful. Adam [v0.1.23](https://github.com/gethamster/adam/releases/tag/v0.1.23)
+and 98 release-backed items after [PR #227](https://github.com/gethamster/adam/pull/227)
+merged at `fcfb7c240885e6726f322c16fd808b921fd0f141` with all nine required
+checks successful. Adam [v0.1.24](https://github.com/gethamster/adam/releases/tag/v0.1.24)
 is immutably published and verified: all nine release files, checksums and
 attestations matched, all four architecture headers matched, and native Darwin
-and Linux ARM64 binaries reported version 0.1.23. Its exact private System
+and Linux ARM64 binaries reported version 0.1.24. Its exact private System
 consumer compiled all seven agents without compiler diagnostics. Release-backed
 ledger counts advance only with integrated owning receipts. AI SDK #20989,
 remaining hosted-tool/file baselines and whole Chat #1005 remain pending.
 
-The System 0.1.5 source candidate pins Adam 0.1.23 at
+The corrected System 0.1.6 source candidate keeps Adam 0.1.23 at
 [`da469e952bfa1d216ca2125d49eacbdfbfecfae1`](https://github.com/gethamster/adam/commit/da469e952bfa1d216ca2125d49eacbdfbfecfae1).
-It passes the full repository check, including 741 Rust cases. Artifact
-assembly, immutable publication and the supported upgrade remain required.
+The original 0.1.5 source passed the full repository check, including 741 Rust
+cases; the actual upgrade exposed the modern retained-image provenance issue
+described above. The corrected candidate's full checks, refreshed Core
+artifacts, immutable publication and supported upgrade remain required.
 Installed System 0.1.4 retains SDK20 at `f347b6dd56a87dda5ce20811a76d3d0d484ead71`.
 Horde remains [v0.6.50](https://github.com/gethamster/horde/releases/tag/v0.6.50)
 at `0726608f97d7dd002c4e9973d1c16c0e15c0e054`.
