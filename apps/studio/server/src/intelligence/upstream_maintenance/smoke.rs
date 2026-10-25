@@ -153,6 +153,81 @@ pub(super) async fn exercise(
     assert_eq!(body["invocation_id"], invocation.to_string());
     assert_eq!(body["upstreams"], sources);
     assert_eq!(body["collected_until"], collected_until);
+    // Routine approval is historical; unrelated policy changes must not revoke a
+    // still-authorized worker. Revalidate actual current rights on every callback.
+    let approved_revision: i64 =
+        sqlx::query_scalar("SELECT policy_revision FROM intelligence_routines WHERE id=$1")
+            .bind(routine)
+            .fetch_one(&state.pool)
+            .await?;
+    let current_revision: i64 = sqlx::query_scalar(
+        "UPDATE organizations SET auth_revision=auth_revision+20 WHERE id=$1 RETURNING auth_revision",
+    )
+    .bind(org)
+    .fetch_one(&state.pool)
+    .await?;
+    assert!(current_revision > approved_revision);
+    let continued = check(invocation, service_secret).await?;
+    assert_eq!(
+        continued.status(),
+        StatusCode::OK,
+        "unrelated authorization revision must preserve current worker authority"
+    );
+    let continued: Value = serde_json::from_slice(&to_bytes(continued.into_body(), 65536).await?)?;
+    assert_eq!(
+        continued, body,
+        "approval, expiry, and frozen sources cannot be renewed"
+    );
+    let stored_revision: i64 =
+        sqlx::query_scalar("SELECT policy_revision FROM intelligence_routines WHERE id=$1")
+            .bind(routine)
+            .fetch_one(&state.pool)
+            .await?;
+    assert_eq!(stored_revision, approved_revision);
+
+    let deny_role = Uuid::new_v4();
+    let deny_grant = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Maintenance execute denial',ARRAY['execute'])")
+        .bind(deny_role).bind(org).execute(&state.pool).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'deny')")
+        .bind(deny_grant).bind(org).bind(target).bind(actor).bind(deny_role).execute(&state.pool).await?;
+    state.authz.check(actor, org, target, "read").await?;
+    assert_eq!(
+        check(invocation, service_secret).await?.status(),
+        StatusCode::FORBIDDEN,
+        "current execute denial must fence the historical approval"
+    );
+    sqlx::query("DELETE FROM authz_grants WHERE id=$1")
+        .bind(deny_grant)
+        .execute(&state.pool)
+        .await?;
+    assert_eq!(
+        check(invocation, service_secret).await?.status(),
+        StatusCode::OK
+    );
+
+    sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
+        .bind(org)
+        .bind(actor)
+        .execute(&state.pool)
+        .await?;
+    assert_eq!(
+        check(invocation, service_secret).await?.status(),
+        StatusCode::FORBIDDEN
+    );
+    sqlx::query("UPDATE memberships SET active=true WHERE org_id=$1 AND user_id=$2")
+        .bind(org)
+        .bind(actor)
+        .execute(&state.pool)
+        .await?;
+    assert_eq!(
+        check(invocation, service_secret).await?.status(),
+        StatusCode::OK
+    );
+
+    // Later owning actions use a refreshed context, retaining the concurrent-policy fence.
+    let ctx = crate::intelligence::browser_context(state, actor, org, Some(target)).await?;
+    let (_, native, _) = invocations::context(state, invocation).await?;
     // The owning cancellation fixture proves natural expiry and atomic settlement. This
     // owning HTTP fixture verifies that its same failed/confirmed verdict ends supervision
     // admission while preserving an independently admitted worker's original authority.
@@ -201,6 +276,17 @@ pub(super) async fn exercise(
     assert_eq!(
         check(invocation, service_secret).await?.status(),
         StatusCode::FORBIDDEN
+    );
+    routines::execute(
+        state,
+        &ctx,
+        "routine.pause",
+        json!({"id":routine,"paused":false}),
+    )
+    .await?;
+    assert_eq!(
+        check(invocation, service_secret).await?.status(),
+        StatusCode::OK
     );
     c::execute(state, &ctx, "automation.grant.revoke", json!({"id":grant})).await?;
     assert_eq!(
