@@ -17,7 +17,7 @@ import tomllib
 sys.dont_write_bytecode = True
 REPOSITORY = "gethamster/system"
 SDK_REPOSITORY = "https://github.com/gethamster/adam.git"
-SDK_VERSION = "0.1.23"
+SDK_VERSION = "0.1.25"
 TARGETS = {"aarch64-apple-darwin": ("Darwin", "arm64"),
            "x86_64-unknown-linux-gnu": ("Linux", "x86_64")}
 
@@ -349,7 +349,7 @@ def self_test():
         (root / "Cargo.toml").write_text(manifest)
         (extension / "Cargo.toml").write_text(manifest)
         # Keep the adopted release fixture independent of the gate's version constant.
-        lock = '[[package]]\nname="adam"\nversion="0.1.23"\nsource="git+' + SDK_REPOSITORY + '?rev=' + revision + '#' + revision + '"\n'
+        lock = '[[package]]\nname="adam"\nversion="0.1.25"\nsource="git+' + SDK_REPOSITORY + '?rev=' + revision + '#' + revision + '"\n'
         (root / "Cargo.lock").write_text(lock)
         assert metadata(root, "v0.1.0")["sdkRevision"] == revision
         def rejected(call):
@@ -361,7 +361,7 @@ def self_test():
         rejected(lambda: metadata(root, "v0.1.1"))
         for path, changed, original in [(extension / "Cargo.toml", manifest.replace('version="0.1.0"', 'version="0.1.1"'), manifest),
                                         (extension / "Cargo.toml", manifest.replace(revision, "c" * 40), manifest),
-                                        (root / "Cargo.lock", lock.replace("0.1.23", "0.1.20"), lock),
+                                        (root / "Cargo.lock", lock.replace("0.1.25", "0.1.23"), lock),
                                         (root / "Cargo.lock", lock.replace('#' + revision, '#' + "c" * 40), lock)]:
             path.write_text(changed); rejected(lambda: metadata(root, "v0.1.0")); path.write_text(original)
         command(["git", "init", "-q", "-b", "main"], root)
@@ -380,12 +380,12 @@ def self_test():
         command(["git", "checkout", "-q", "--detach", "v0.1.0"], root)
         assert source(root, "v0.1.0")["version"] == "0.1.0"
         package = {"application": {"version": "0.1.0"}, "source": {"gitCommit": identity["commit"], "dirty": False, "sha256": identity["sourceSha256"]},
-                   "adamSdk": {"version": "0.1.23", "gitRevision": revision},
+                   "adamSdk": {"version": "0.1.25", "gitRevision": revision},
                    "platform": {"rustTarget": "aarch64-apple-darwin", "os": "Darwin", "architecture": "arm64"},
                    "build": {"profile": "release", "execution": {"profile": "foundry", "modelProvider": "chatgpt", "modelId": "gpt-6.1-sol", "contextWindowTokens": 32768}}}
         manifest_gate(package, identity, "aarch64-apple-darwin")
         for parent, key, value in [("source", "dirty", True), ("build", "profile", "dev"),
-                                   ("source", "gitCommit", "c" * 40), ("adamSdk", "version", "0.1.20"),
+                                   ("source", "gitCommit", "c" * 40), ("adamSdk", "version", "0.1.23"),
                                    ("source", "sha256", "e" * 64),
                                    ("platform", "rustTarget", "x86_64-apple-darwin")]:
             changed = json.loads(json.dumps(package)); changed[parent][key] = value
