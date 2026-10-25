@@ -49,8 +49,13 @@ an installed application upgrade.
    server-derived maintenance context must let the existing runtime reach the
    approved workflow without broad discovery or a larger allowance. Reconcile
    the original expired occurrence without reopening its budget, then qualify
-   the next natural occurrence and save its report. Resume each admitted batch's
-   original Run after interruptions. No successful scheduled occurrence is
+   the next natural occurrence and save its report. The candidate's full-schema
+   rehearsal, including the actual stored prompt and skill load, used 232,344
+   input bytes to admit new work and 151,749 bytes to reconcile it, each within
+   the existing 262,144-byte allowance. Its signed completion request preserves
+   the running worker and unverified publication status; actual native closure
+   remains a scheduled-occurrence gate. Resume each admitted batch's original
+   Run after interruptions. No successful scheduled occurrence is
    qualified yet. The old routine remains
    paused, and its grant, expiry, history and terminal Run remain intact. The
    paired backup passed SQLite integrity and PostgreSQL copy recovery checks;
