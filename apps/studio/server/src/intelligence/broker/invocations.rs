@@ -4,6 +4,8 @@ use super::{
 };
 use sqlx::Row;
 use sqlx::postgres::PgRow;
+#[path = "invocation_cancellation.rs"]
+pub(super) mod cancellation;
 #[path = "invocation_recovery.rs"]
 mod recovery;
 
@@ -695,19 +697,7 @@ pub(super) async fn execute(state: &AppState, operation: &str, args: Value) -> A
             }
             Ok(result)
         }
-        "invocation.cancelled" => {
-            let id = c::id(&args, "invocationId")?;
-            let session = c::text(&args, "sessionId", 256)?;
-            let current = status(state, id).await?;
-            if current["active"] != false
-                || current["sessionId"] != session
-                || current["conversationId"] != args["conversationId"]
-            {
-                return Err(AppError::Forbidden);
-            }
-            sqlx::query("UPDATE intelligence_invocations SET work_ref=work_ref || jsonb_build_object('cancelConfirmed',true),updated_at=now() WHERE id=$1 AND work_ref->>'sessionId'=$2").bind(id).bind(session).execute(&state.pool).await?;
-            Ok(json!({"invocationId":id,"cancelConfirmed":true}))
-        }
+        "invocation.cancelled" => cancellation::acknowledge(state, &args).await,
         "invocation.cancellations" => {
             let after = args["afterId"]
                 .as_str()

@@ -691,7 +691,10 @@ pub async fn execute(
         return broker::finish(state, context, args).await;
     }
     match capability.split('.').next().unwrap_or("") {
-        "context" => Ok(serde_json::to_value(context).map_err(anyhow::Error::from)?),
+        "context" => Ok(serde_json::to_value(
+            upstream_maintenance::supervisor::context(state, context).await?,
+        )
+        .map_err(anyhow::Error::from)?),
         "workspace" => {
             let intent = if capability == "workspace.command"
                 && context
