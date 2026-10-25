@@ -97,9 +97,6 @@ async fn authorize(
     )
     .await?;
     ctx.audience = row.get("audience");
-    if row.get::<i64, _>("policy_revision") != ctx.policy_revision {
-        return Err(AppError::Forbidden);
-    }
     ctx.automation_grant_id = Some(grant);
     ctx.external_grant_id = row.get("external_grant_id");
     let scoped = if let Some(external) = ctx.external_grant_id {

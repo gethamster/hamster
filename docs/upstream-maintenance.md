@@ -9,141 +9,66 @@ catch-up can span nights. There is no separate morning reporting timer.
 
 ## Delivery plan and current position
 
-This is the controlling delivery checklist for the approved catch-up. Update it
-when a milestone changes. Adam's `docs/upstream/` ledger owns item-level source
-evidence; the owning System work record owns live grant, occurrence, Run and
-installation evidence. Neither replaces this delivery sequence.
+This is the controlling delivery checklist for the approved catch-up. Adam's
+`docs/upstream/` ledger owns item-level evidence; the owning System work record
+owns live grant, occurrence, Run and installation evidence. Keep collection,
+review, publication, consumer qualification and operational acceptance separate.
 
-Status as of **October 24, 2026**:
+Status as of **October 25, 2026**:
 
-| Approved milestone | Verified position | Remaining completion gate |
+| Approved milestone | Current position | Remaining completion gate |
 | --- | --- | --- |
-| Exhaustive upstream ledger | The frozen inventory contains 1,710 changes through October 20. Protected Adam `main` records 333 evidenced dispositions, 1,377 open items and 98 release-backed items after [PR #228](https://github.com/gethamster/adam/pull/228) merged at `9a6e760dcbdcb7046668a028c93f3cfbc14147a0` with all nine required checks successful. Whole AI SDK #22466 is semantically complete/adapted after its nine-file review; its release remains unverified. Whole Eve #3478 remains pending. | Review every remaining item and earlier omission; keep collection, review and verified-release progress separate. |
-| Native ports and releases | Adam [v0.1.25](https://github.com/gethamster/adam/releases/tag/v0.1.25) is published immutably at protected `9a6e760dcbdcb7046668a028c93f3cfbc14147a0`. All six [release jobs](https://github.com/gethamster/adam/actions/runs/40156401255) passed; all nine downloaded assets, checksums and attestations verified. Architecture headers and native release probes remain pending, so v0.1.24 remains the last fully qualified release. The exact private SDK25 System consumer compiled all seven native agents with zero diagnostics. | Finish v0.1.25 architecture and native probes. Complete the preserved SDK23 System 0.1.6 recovery, then the SDK25 System 0.1.7 adoption; artifact publication and private compilation do not establish installation. |
-| Modern MCP interoperability | Automated modern client and authenticated server compatibility checks passed, with legacy compatibility retained. | Complete the actual authenticated external-client → Adam → authorized Horde journey, including progress, reconnect, cancellation and durable identity. Report named-client qualification separately. |
-| System-owned nightly upkeep | Google SSO and Argon were qualified on the earlier installation. The stored routine, finite grant and PR-only policy revision 2 are preserved. Its first scheduled occurrence exhausted supervisor input before worker admission and remained marked running after acknowledged deadline cancellation. Protected System 0.1.6 contains the bounded Studio settlement and compact maintenance-context repairs, but the supported upgrade is not ready. No successful scheduled completion, Horde implementation Run or protected PR journey is qualified. | Complete the supported 0.1.6 recovery, settle the original expired occurrence without reopening its budget, and qualify the next natural 23:00 Los Angeles occurrence and completion report. Preserve the November 21 at 08:00 UTC expiry, budgets and worker continuation authority. Automatic merge and publication remain disabled. |
-| System adoption and final acceptance | [System v0.1.4](https://github.com/gethamster/system/releases/tag/v0.1.4) is the last verified immutable installation, with SDK20, SSO/Argon and the old session’s 79 unchanged chunks qualified. The preserved System 0.1.6 candidate at protected `235c81f0497415f48de8938104ea9ef2eaa4a415` passed its 104-asset/105-file audit. Its consistent backup passed; the partial installation has the SDK23 default configured with `ready:false`, and all nine containers are stopped after Docker info timed out. The Mac is currently locked and blocks recovery. The routine’s retained SDK20 runtime owner, existing grant and policy are unchanged. This 0.1.7 source candidate adopts SDK25; artifacts and installation remain pending. | Resume supported recovery when Docker is available, qualify 0.1.6 before publication, then deliver and qualify the cohesive 0.1.7 adoption. Complete real nightly and external-client acceptance and every applicable frozen backlog item. |
+| Exhaustive upstream ledger | Protected Adam `9a6e760dcbdcb7046668a028c93f3cfbc14147a0` reconstructs 1,710 frozen changes through October 20: 333 evidenced dispositions, 1,377 pending and 98 committed release-backed declarations. Whole AI SDK #22466 is complete/adapted with its release receipt still null. | Finish every pending item and earlier omission. The 98 declarations are recovered Git evidence, not fresh verification of deleted private artifacts; collection progress does not close unfinished review or release work. |
+| Native ports and releases | Immutable [Adam v0.1.25](https://github.com/gethamster/adam/releases/tag/v0.1.25) at protected `9a6e760dcbdcb7046668a028c93f3cfbc14147a0` has been freshly requalified after the private maintenance directory was lost: nine downloaded assets and attestations, four architecture headers, and actual Darwin ARM64 and Linux ARM64 probes passed independent review. | The exact SDK25 System consumer also passed a fresh native compile of all seven Argon agents with zero diagnostics. [Adam PR #229](https://github.com/gethamster/adam/pull/229) has all nine required checks passing but is unreleased; whole Eve #3565 remains partial/pending. Finish System adoption before another Adam release. |
+| System adoption | The surviving System 0.1.6 installation receipt is `ready:true` at protected `235c81f0497415f48de8938104ea9ef2eaa4a415`, with SDK23. Supported start and existing history were observed, including 185 retained chunks across the existing SDK18/SDK20 sessions. [System PR #232](https://github.com/gethamster/system/pull/232) normally merged SDK25 adoption at protected `f9d53ee79ab1bdbd00559ca732979cd1bc9a3975`, targeting 0.1.7. | Full current live identity, SSO/Argon qualification and immutable System 0.1.6 publication are not established. Finish the bounded maintenance authorization repair, then produce, assemble, install and qualify one cohesive System 0.1.7 SDK25 candidate. |
+| System-owned nightly upkeep | The original overdue invocation settled as failed. The latest natural invocation also settled failed at **2026-10-25 21:57 UTC** after three model calls. Its child Build remains unknown, no Horde task was observed, two token reservations remain unsettled, and no completion report is qualified. A callback authorization mismatch reproduced against stored revision 4 and current revision 24; the minimal repair has behavioral, owning coverage and full repository check evidence, with protected integration pending. | Reconcile the existing operation and reservations before retrying; do not duplicate work or reopen spent budget. Qualify a natural 23:00 Los Angeles occurrence through authorized Horde admission, protected PR work, continuation and a saved completion report. |
+| Modern MCP interoperability | Client/server source and automated compatibility work remains part of the general upstream audit. MCP package 2.x and modern `2026-07-28` wire behavior are separate claims. | Complete the actual authenticated external-client → Adam → authorized Horde journey with progress, reconnect, cancellation and durable identity. Report client, server, extensions and named-client qualification separately. |
 
-Disposition counts measure review coverage, not implementation percentage.
-Published releases gain item coverage only after their evidence is recorded in
-the ledger. Local checks and source pins do not establish System publication or
-an installed application upgrade.
+The maintenance directory and its private producer evidence were permanently
+removed during disk cleanup. The protected ledgers and surviving installation
+records were recovered; lost raw collection pages, source clones and private
+qualification logs are not recreated as verified evidence. The frozen ledger
+already survives in Git, so this loss does not require recollecting all 1,710
+items. Historical failed installation attempts remain historical; do not replace
+an existing version's manifest or relabel SDK23 artifacts as SDK25.
 
 ### Active delivery sequence
 
-1. **Retain the qualified System adoption.** Adam
-   v0.1.20's immutable artifacts and System's protected SDK20 adoption are
-   verified. The System 0.1.4 candidate passed its 104-asset audit and supported
-   upgrade, including Google SSO, an Argon reply, the new runtime owner and
-   unchanged history for the old session. The exact 105-file release is published
-   immutably and matched the qualified installation. Retain the earlier
-   SDK19 candidate as historical evidence; reuse qualified unchanged artifacts.
-2. **Complete a real nightly occurrence.** The owner authorized the upgraded
-   runtime's new finite grant and nightly routine, and Horde policy revision 2
-   is registered. The first scheduled occurrence started after host sleep and
-   consumed its cumulative input allowance before worker admission. Its native
-   session ended, but acknowledged deadline cancellation left the invocation
-   and occurrence unfinished. The bounded repair settles deadline-only
-   supervision as failed while preserving separately admitted worker authority;
-   explicit cancellation, pause, revocation and expiry remain fences. Compact
-   server-derived maintenance context must let the existing runtime reach the
-   approved workflow without broad discovery or a larger allowance. Reconcile
-   the original expired occurrence without reopening its budget, then qualify
-   the next natural occurrence and save its report. The candidate's full-schema
-   rehearsal, including the actual stored prompt and skill load, used 232,344
-   input bytes to admit new work and 151,749 bytes to reconcile it, each within
-   the existing 262,144-byte allowance. Its signed completion request preserves
-   the running worker and unverified publication status; actual native closure
-   remains a scheduled-occurrence gate. Resume each admitted batch's original
-   Run after interruptions. No successful scheduled occurrence is
-   qualified yet. The old routine remains
-   paused, and its grant, expiry, history and terminal Run remain intact. The
-   paired backup passed SQLite integrity and PostgreSQL copy recovery checks;
-   the upgrade preserved the old session's 79 chunks. Administrative retirement
-   does not qualify the product's authenticated pause operation or transfer the
-   old grant. Keep the new November 21 at 08:00 UTC expiry and authenticated renewal flow;
-   automatic merge and package publication remain off. PR-only delivery is now
-   enabled for `gethamster/adam` against `main` after the owner approved the
-   existing broader GitHub CLI login. The reader, maintenance policy, grant and
-   budgets are unchanged. The container's `gh` 2.102.0 passed repository/PR reads
-   and an actual check watch; the configured four-step `adam-native-pr` template
-   still needs a future Run and the first actual PR journey.
-3. **Deliver the next dependency-ordered catch-up batch.** The reviewed
-   Linear/Notion ownership, approval continuation, Azure/replay and scoped Pi
-   filesystem changes shipped in Adam v0.1.20. The next OpenAI/Azure
-   history-loaded tool batch merged through [PR #224](https://github.com/gethamster/adam/pull/224)
-   at `8913183f3aac1e5a48abc82bd810730c7d8d82ce` after all nine required
-   checks passed, with 392 normal tests, instrumented coverage and strict Clippy
-   qualified. Canonical receipts record AI SDK #23291 as completed/adapted and
-   add ten verified v0.1.20 release receipts. The private System consumer passed
-   compilation of all seven agents against the exact protected v0.1.21 source.
-   [Adam v0.1.21](https://github.com/gethamster/adam/releases/tag/v0.1.21) is now
-   immutably published and verified, including all nine release files and their
-   attestations.
-   This private compile is not installed SDK21 adoption: the verified System
-   0.1.4 installation remains on SDK20. AI SDK #20989
-   remains pending for its uncompleted portable behavior, as do the remaining
-   hosted-tool and file baselines. The v0.1.22 source merged through
-   [PR #225](https://github.com/gethamster/adam/pull/225) at
-   `a7e9234aad39a1829ae95cfb1d7ba33643c36c8d` with all nine required checks
-   passing. Its exact private System consumer compiled all seven native agents
-   without errors or warnings; [Adam v0.1.22](https://github.com/gethamster/adam/releases/tag/v0.1.22)
-   is now immutably published with all nine artifacts and attestations verified. Installed System remains
-   on SDK20. The cohesive batch in
-   [Adam PR #226](https://github.com/gethamster/adam/pull/226) implements AI SDK
-   #21177/#21857 multipart tool results and three reproduced Twitch rendering
-   gaps from Chat #1005. It merged at `da469e952bfa1d216ca2125d49eacbdfbfecfae1` after all nine required checks passed. Its canonical ledger is 332 evidenced, 1,378 pending
-   and 96 release-backed. [Adam v0.1.23](https://github.com/gethamster/adam/releases/tag/v0.1.23)
-   is immutably published with all nine files, attestations, architecture headers
-   and native version probes verified. Its exact private System consumer
-   compiled all seven native agents without errors or warnings.
-   Keep the whole Twitch PR pending for its remaining behavior. Combine these
-   ports before the next System adoption; retain the current routine owner and
-   its finite grant through the supported upgrade.
-4. **Close the remaining acceptance gates.** Complete the actual external
-   MCP-to-Horde journey, named-client qualification, remaining native
-   installation/readiness checks, and nightly/shipping qualification. Retain
-   the completed upgrade and existing-session evidence without treating it as
-   proof of every installation path. MCP remains part of the general audit.
-5. **Finish the frozen backlog.** Require evidenced dispositions for all 1,710
-   items and verified releases and consumer qualification for all applicable
-   behavior. Only then advance the review/release watermarks and move to daily
-   incremental maintenance.
+1. **Finish the authorization repair and freeze System 0.1.7.** Complete full
+   repository checks, independent review, required CI and protected merge for
+   the bounded callback revision fix together with this milestone refresh.
+   Retain the protected SDK25 pins and the existing security frontier.
+2. **Produce the cohesive SDK25 artifacts.** The exact seven-agent consumer
+   passed fresh native compilation with zero diagnostics. The
+   user's disk cleanup is complete; measure the canonical caches and use the
+   existing repository-supported producers with explicit capacity admission.
+   Reuse surviving bytes only when their actual source and component inputs
+   match. Recover only missing required unchanged assets. Fresh final-source
+   Core, Studio, SDK25 native agents, Discovery/Runs, compositions and catalogs
+   must carry truthful identities; deleted earlier System 0.1.7 outputs do not
+   count as available qualification.
+3. **Assemble, upgrade and publish System 0.1.7.** Verify the complete immutable
+   asset set, use the supported preserved-state installation path, and qualify
+   SSO, Argon, current runtime identity and existing-session recovery before
+   publication. Preserve the surviving System 0.1.6 data and the failed earlier
+   attempts. A source merge or package build alone does not establish adoption.
+4. **Complete a real nightly occurrence and external MCP acceptance.** Resume
+   existing child work and reconcile unknown effects before submitting again.
+   Keep the retained routine owner, authenticated grant and PR-only delivery
+   policy within their existing authority. Supervisor limits remain 20 calls,
+   256 KiB input and 64 KiB output; aggregate implementation limits remain 200
+   calls, 8 MiB input and 1 MiB output. Authority expires **November 21 at
+   08:00 UTC** and requires authenticated renewal. Automatic merge and package
+   publication remain off; there are no additional worker/task-count caps.
+5. **Continue the dependency-ordered frozen backlog.** Ship the already tested
+   Adam PR #229 cohort only after the current adoption gates, then keep closing
+   applicable upstream behavior with source evidence, regressions, qualified
+   releases and consumer adoption. Advance review and release watermarks only
+   when their separate completion conditions hold.
 
-System **0.1.4** is the last verified installation. The preserved **0.1.6** candidate has the SDK23 default configured with `ready:false`; its consistent backup is qualified, and all nine containers are stopped after Docker info timed out. The Mac is currently locked and blocks recovery. Resume supported recovery when Docker is available. The separate SDK25 source adoption now targets **0.1.7**, with the next unused version rechecked before publication. The actual 0.1.5 candidate upgrade found that retained-runtime verification rejected the modern image provenance already published in System 0.1.4. The stopped databases and all eleven durable volumes matched the consistent backup; restoring the five changed derived configuration files and using the qualified 0.1.4 start command recovered the original owners without restoring or changing databases. Preserve the unpublished 0.1.5 package and failed attempt rather than replace that version's manifest. Use the supported retained-owner upgrade so the nightly routine keeps its retained SDK20 runtime owner, finite grant, budgets and November 21 expiry. Qualify the new default runtime separately with Google SSO, Argon and existing-session recovery. Native catalog entries must carry their actual qualified component identities; historical catalog acceptance alone does not establish adoption.
-
-The System 0.1.5 candidate passed the full `./scripts/check.sh`, including 741
-Rust cases and the application checks, and its independent 104-asset audit.
-The actual upgrade then exposed the retained-runtime provenance mismatch.
-The corrected verifier accepts the image's exact checked native-manifest hash,
-retains legacy compatibility, and rejects conflicting evidence. Its reproduced
-regression, owning tests, strict Clippy and independent security review pass;
-the corrected host fix merged through [PR #230](https://github.com/gethamster/system/pull/230)
-after the full repository check, all required CI checks and owning coverage
-passed. The nightly acceptance repairs merged in the same protected 0.1.6
-cohort at `235c81f0497415f48de8938104ea9ef2eaa4a415`. Its complete package
-passed the independent 104-asset audit against manifest
-`6651968dd8d158845f17251567a681c9c8ab8aaad12aeba33af6567626a5c401`.
-The backup is qualified, but partial installation readiness is false and Docker
-availability blocks continuation. The routine’s retained SDK20 runtime owner,
-finite grant and policy remain unchanged. The current default is configured
-with SDK23 and `ready:false`. No 0.1.6 publication, installed SDK23 adoption
-or successful nightly occurrence is claimed.
-
-The 0.1.7 source candidate pins all 11 direct Adam dependencies to protected SDK25
-`9a6e760dcbdcb7046668a028c93f3cfbc14147a0` and uses the actual consumer-owned
-lock, including its reviewed OpenID Connect/curve security frontier. The private
-consumer compiled all seven native agents with no diagnostics. The SDK25
-extension manifest remains an owning generated output; it is not fabricated.
-The complete `./scripts/check.sh` passed on `29db0386ccaa8de6594c33d0657e4603c84a33cf`,
-including 750 Rust cases and the application/tooling checks. Subsequent changes
-only update these milestone facts. Required CI, protected merge, fresh
-source-qualified artifacts, supported upgrade and immutable publication remain
-the 0.1.7 delivery gates.
-
-Independent backlog work may proceed while release checks run. The integration
-owner remains responsible for finishing each candidate; worker handoff is not
-delivery completion.
+Independent backlog work may proceed while required delivery checks run. The
+integration owner remains responsible for finishing each candidate; a worker
+handoff is not delivery completion.
 
 ### Scope and reporting rules
 
@@ -257,7 +182,10 @@ x-upstream-maintenance-occurrence: <occurrence key>
 ```
 
 It revalidates the owning grant, authorized proposal, actor/project audience,
-routine pause, cancellation, expiry, policy revision, and stored snapshot. Its
+routine pause, cancellation, expiry, policy revision, and stored snapshot. The
+routine retains its historical approval revision. Each callback obtains a fresh
+organization context and checks current permissions transactionally; unrelated
+authorization changes do not invalidate or renew the approved grant. Its
 response is not cached. Horde must compare the returned identities, exact heads,
 and cutoff with its admitted binding before effects. Read-only authorization
 uses shared locks so the callback can complete while the original dispatcher
