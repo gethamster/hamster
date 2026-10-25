@@ -28,8 +28,20 @@ pub(super) async fn exercise(
     let policy = format!("maintenance-{}", Uuid::new_v4());
     let marker = json!({"policyId":policy,"policyRevision":1,"upstreamRepositories":["vercel/ai","vercel/chat","vercel/eve"],
         "budget":{"reference":"worker-budget-fixture","max_model_calls":10,"max_input_bytes":262144,"max_output_bytes":65536}});
+    let arguments = if let Some(path) = std::env::var_os("SYSTEM_MAINTENANCE_ORIGINAL_ARGUMENTS") {
+        let mut arguments: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+        arguments
+            .as_object_mut()
+            .unwrap()
+            .remove("_foundryExternalGrantId");
+        arguments
+    } else {
+        json!({"prompt":"Maintain Adam from the exact upstream ledger.","upstreamMaintenance":marker})
+    };
+    let marker = arguments["upstreamMaintenance"].clone();
+    let policy = marker["policyId"].as_str().unwrap();
     let proposal = json!({"operationId":Uuid::new_v4(),"targetId":target,"targetVersion":version,"action":"agent.invoke","intent":"routine",
-        "arguments":{"prompt":"Maintain Adam from the exact upstream ledger.","upstreamMaintenance":marker},
+        "arguments":arguments,
         "expiresAt":Utc::now()+chrono::Duration::days(2),"maxInvocations":3,"maxAttempts":1,"budgetKind":"bounded_calls",
         "maxModelCalls":20,"maxInputBytes":262144,"maxOutputBytes":65536,"timezone":"America/Los_Angeles","localTime":"23:00","weekdays":[1,2,3,4,5,6,7]});
     let request = guidance::execute(state, &ctx, "automation.request", proposal).await?;
@@ -344,7 +356,12 @@ async fn supervisor_projection(
         "SDK20 strict ExecutionContext forbids new fields"
     );
     let mut mismatch = before["routine"]["arguments"].clone();
-    mismatch["upstreamMaintenance"]["policyRevision"] = json!(2);
+    mismatch["upstreamMaintenance"]["policyRevision"] = json!(
+        mismatch["upstreamMaintenance"]["policyRevision"]
+            .as_i64()
+            .unwrap()
+            + 1
+    );
     sqlx::query("UPDATE intelligence_routines SET arguments=$2 WHERE id=$1")
         .bind(routine)
         .bind(&mismatch)
@@ -556,11 +573,19 @@ async fn budget_fixture_journeys(
         json!({"kind":"thread_delivery","id":child}),
     )
     .await?;
-    let build = json!({"threadId":child,"operationId":"maintenance-native-build","expectedVersion":observed["version"]});
+    assert_eq!(created["version"], observed["version"]);
+    let current = crate::workspace::project_thread(state, ctx.actor_id, child).await?;
+    assert_eq!(created["version"], current["version"]);
+    assert!(created["lifecycle"]["reviews"].is_array());
+    assert_eq!(created["lifecycle"], current["lifecycle"]);
+    assert_eq!(created["records"], current["records"]);
+    assert_eq!(
+        created["executionArtifactVersions"],
+        current["executionArtifactVersions"]
+    );
+    let build = json!({"threadId":child,"operationId":"maintenance-native-build","expectedVersion":created["version"]});
     let built=native_operation(state,ctx,"workspace.command",json!({"threadId":child,"operationId":build["operationId"],"expectedVersion":build["expectedVersion"],"action":"build","payload":{}})).await?;
     assert_eq!(built["runId"], format!("fixture-run-{child}"));
-    let report = json!({"threadId":child,"operationId":"maintenance-native-report","expectedVersion":built["version"],"command":{"action":"create_artifact","payload":{"title":"Upstream maintenance occurrence","kind":"document","body":"Implementation admitted through its original Run. Publication remains pending; preserve the existing finite grant, budgets and PR-only gates."}}});
-    let reported=native_operation(state,ctx,"workspace.command",json!({"threadId":child,"operationId":report["operationId"],"expectedVersion":report["expectedVersion"],"action":"create_artifact","payload":report["command"]["payload"]})).await?;
     let reconciled = native_operation(
         state,
         ctx,
@@ -569,8 +594,25 @@ async fn budget_fixture_journeys(
     )
     .await?;
     assert_eq!(reconciled["runId"], built["runId"]);
-    let report2 = json!({"threadId":child,"operationId":"maintenance-native-resume-report","expectedVersion":reconciled["version"],"command":{"action":"create_artifact","payload":{"title":"Continuing upstream maintenance","kind":"document","body":"Reconciled existing running work; no duplicate Build or Run. Publication remains pending."}}});
-    let resumed=native_operation(state,ctx,"workspace.command",json!({"threadId":child,"operationId":report2["operationId"],"expectedVersion":report2["expectedVersion"],"action":"create_artifact","payload":report2["command"]["payload"]})).await?;
+    let report = json!({"invocationId":claim["invocationId"],"operationId":"maintenance-native-report",
+        "summary":format!("Upstream maintenance supervision: owning Run {} admitted and still running. Worker must reconcile active tasks/PRs/merges/releases before effects. Upstream coverage and implementation results remain pending; publication is unverified. Blocker: await durable Run completion and protected validation. Source thread {} at current version {}; confirmed Build receipt maintenance-native-build. Existing finite grant, budgets and PR-only gates remain unchanged.",built["runId"].as_str().unwrap(),child,built["version"]),
+        "sourceRefs":[{"resourceId":child,"version":built["version"]}],"receiptRefs":["maintenance-native-build"]});
+    let reported = native_operation(state, ctx, "invocation.finish", report.clone()).await?;
+    assert_eq!(reported["state"], "completion_pending");
+    let resumed = native_operation(state, ctx, "invocation.finish", report.clone()).await?;
+    assert_eq!(
+        resumed, reported,
+        "uncertain report retry keeps the exact request"
+    );
+    let row = sqlx::query("SELECT state,work_ref FROM intelligence_invocations WHERE id=$1")
+        .bind(c::id(claim, "invocationId")?)
+        .fetch_one(&state.pool)
+        .await?;
+    assert_eq!(row.get::<String, _>("state"), "running");
+    let saved = row.get::<Value, _>("work_ref")["completionRequest"].clone();
+    for key in ["summary", "sourceRefs", "receiptRefs", "operationId"] {
+        assert_eq!(saved[key], report[key]);
+    }
     let scope = json!({"organizationId":ctx.organization_id,"actorId":ctx.actor_id,"conversationId":ctx.conversation_id,"sessionId":"upstream-maintenance-fixture","rootSessionId":"upstream-maintenance-fixture"});
     let policy = ok(state, "budget.policy", json!({"scope":scope})).await?;
     assert_eq!(policy["kind"], "bounded_calls");
@@ -603,8 +645,8 @@ async fn budget_fixture_journeys(
     let mut context = claim["context"].clone();
     context["maintenance"] = bootstrap;
     let fixture = json!({"schemaVersion":1,"projectedContext":projected,"ordinaryContext":ctx,"claimContext":claim["context"],"prompt":claim["prompt"],"policy":policy,"guidancePackage":guidance,
-        "journeys":[{"kind":"create","rounds":[{"toolCalls":[{"name":"system_context","input":query,"result":inventory}]},{"toolCalls":[{"name":"system_create_thread","input":create,"result":created}]},{"toolCalls":[{"name":"system_work_inspect","input":inspect,"result":observed}]},{"toolCalls":[{"name":"system_work_start","input":build,"result":built}]},{"toolCalls":[{"name":"system_workspace_command","input":report,"result":reported}]}],"finalText":"Owning Run admitted. Implementation remains running; publication is unverified."},
-        {"kind":"reconcile","claimContext":context,"rounds":[{"toolCalls":[{"name":"system_work_inspect","input":{"threadId":child},"result":reconciled}]},{"toolCalls":[{"name":"system_workspace_command","input":report2,"result":resumed}]}],"finalText":"Existing Run reconciled. No duplicate Build; completion remains pending."}]});
+        "journeys":[{"kind":"create","rounds":[{"toolCalls":[{"name":"system_create_thread","input":create,"result":created}]},{"toolCalls":[{"name":"system_work_start","input":build,"result":built}]},{"toolCalls":[{"name":"system_invocation_finish","input":report,"result":reported}]}],"finalText":"Owning Run admitted. Implementation remains running; publication is unverified. Supervision report saved pending native closure."},
+        {"kind":"reconcile","claimContext":context,"rounds":[{"toolCalls":[{"name":"system_work_inspect","input":inspect,"result":reconciled}]},{"toolCalls":[{"name":"system_invocation_finish","input":report,"result":resumed}]}],"finalText":"Existing Run reconciled. No duplicate Build; supervision report saved pending native closure."}]});
     if let Some(path) = std::env::var_os("SYSTEM_MAINTENANCE_BOOTSTRAP_FIXTURE") {
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()
