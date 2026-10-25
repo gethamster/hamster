@@ -6,6 +6,7 @@ use uuid::Uuid;
 mod admission;
 mod authority;
 mod sources;
+pub(crate) mod supervisor;
 pub(crate) use admission::for_command;
 pub(crate) use authority::router;
 

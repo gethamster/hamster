@@ -283,7 +283,14 @@ pub(super) async fn routine_claim(state: &AppState, args: &Value) -> AppResult<V
                 .bind(invocation)
                 .fetch_one(&state.pool)
                 .await?;
-        claims.push(json!({"routineId":routine,"invocationId":invocation,"leaseId":lease,"action":row.get::<String,_>("action"),"maxTokens":row.get::<i64,_>("max_tokens"),"deadlineAt":dispatched["deadlineAt"],"operationId":dispatched["operationId"],"auth":channels::auth(state,&context,conversation).await?,"runtimeOwner":profile.as_ref().map(|p| crate::intelligence::runtime_affinity::result(context.organization_id,p)).transpose()?,"conversationId":conversation,"prompt":prompt,"context":{"execution":context,"invocation":dispatched,"arguments":arguments,"signalEvent":work_ref["signalEvent"]},"reconcileOnly":false}));
+        let mut dispatch_context = json!({"execution":context,"invocation":dispatched,"arguments":arguments,"signalEvent":work_ref["signalEvent"]});
+        if let Some(maintenance) =
+            crate::intelligence::upstream_maintenance::supervisor::bootstrap(state, &context)
+                .await?
+        {
+            dispatch_context["maintenance"] = maintenance;
+        }
+        claims.push(json!({"routineId":routine,"invocationId":invocation,"leaseId":lease,"action":row.get::<String,_>("action"),"maxTokens":row.get::<i64,_>("max_tokens"),"deadlineAt":dispatched["deadlineAt"],"operationId":dispatched["operationId"],"auth":channels::auth(state,&context,conversation).await?,"runtimeOwner":profile.as_ref().map(|p| crate::intelligence::runtime_affinity::result(context.organization_id,p)).transpose()?,"conversationId":conversation,"prompt":prompt,"context":dispatch_context,"reconcileOnly":false}));
         if let Some(g) = guard {
             g.commit().await?;
         }

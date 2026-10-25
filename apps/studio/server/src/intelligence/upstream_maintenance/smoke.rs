@@ -5,8 +5,21 @@ pub(super) async fn exercise(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
-    target: Uuid,
+    _target: Uuid,
 ) -> anyhow::Result<()> {
+    let project_context =
+        crate::intelligence::browser_context(state, actor, org, Some(org)).await?;
+    let project = crate::intelligence::organization::execute(
+        state,
+        &project_context,
+        "organization.create_project",
+        json!({"operationId":format!("maintenance-project-{}",Uuid::new_v4()),
+        "name":"Adam upstream maintenance"}),
+    )
+    .await?;
+    let target = c::id(&project, "id")?;
+    sqlx::query("UPDATE projects SET backend_tenant_id='upstream-fixture',backend_project_id='upstream-fixture' WHERE id=$1")
+        .bind(target).execute(&state.pool).await?;
     let ctx = crate::intelligence::browser_context(state, actor, org, Some(target)).await?;
     let version: i64 = sqlx::query_scalar("SELECT version FROM resources WHERE id=$1")
         .bind(target)
@@ -18,7 +31,7 @@ pub(super) async fn exercise(
     let proposal = json!({"operationId":Uuid::new_v4(),"targetId":target,"targetVersion":version,"action":"agent.invoke","intent":"routine",
         "arguments":{"prompt":"Maintain Adam from the exact upstream ledger.","upstreamMaintenance":marker},
         "expiresAt":Utc::now()+chrono::Duration::days(2),"maxInvocations":3,"maxAttempts":1,"budgetKind":"bounded_calls",
-        "maxModelCalls":5,"maxInputBytes":262144,"maxOutputBytes":65536,"timezone":"America/Los_Angeles","localTime":"23:00","weekdays":[1,2,3,4,5,6,7]});
+        "maxModelCalls":20,"maxInputBytes":262144,"maxOutputBytes":65536,"timezone":"America/Los_Angeles","localTime":"23:00","weekdays":[1,2,3,4,5,6,7]});
     let request = guidance::execute(state, &ctx, "automation.request", proposal).await?;
     let authorized = guidance::execute(
         state,
@@ -50,9 +63,17 @@ pub(super) async fn exercise(
     let invocation = c::id(claim, "invocationId")?;
     ok(state,"routine.bind",json!({"routineId":routine,"invocationId":invocation,"leaseId":claim["leaseId"],"conversationId":claim["conversationId"],"sessionId":"upstream-maintenance-fixture"})).await?;
     let (_, native, _) = invocations::context(state, invocation).await?;
+    let now = Utc::now().timestamp();
+    let claims = serde_json::from_value(json!({"exp":now+60,"iat":now,
+        "sub":format!("foundry:{org}:{}",claim["conversationId"].as_str().unwrap()),
+        "organization_id":org,"conversation_id":claim["conversationId"],"actor_id":actor,
+        "session_id":"upstream-maintenance-fixture"}))?;
+    let verified = crate::intelligence::native_context(state, &claims, false).await?;
     let sources = json!({"vercel/ai":"a".repeat(40),"vercel/chat":"b".repeat(40),"vercel/eve":"c".repeat(40)});
     let collected_until = Utc::now().timestamp();
     sqlx::query("UPDATE intelligence_invocations SET work_ref=work_ref || jsonb_build_object('upstreamMaintenanceSources',$2::jsonb,'upstreamMaintenanceCollectedUntil',$3::bigint) WHERE id=$1").bind(invocation).bind(&sources).bind(collected_until).execute(&state.pool).await?;
+    supervisor_projection(state, &ctx, &verified, claim, &marker, grant, routine).await?;
+    export_budget_fixture(state, &verified, claim).await?;
     let binding = crate::intelligence::upstream_maintenance::for_command(state, &native, "build")
         .await?
         .unwrap();
@@ -176,6 +197,422 @@ pub(super) async fn exercise(
     );
     unsafe {
         std::env::remove_var("FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN");
+    }
+    Ok(())
+}
+
+/// The existing signed claim and owning workspace supply the whole bootstrap.
+/// This regression intentionally reaches existing behavior before any new helper exists.
+async fn supervisor_projection(
+    state: &AppState,
+    ordinary: &ExecutionContext,
+    native: &ExecutionContext,
+    claim: &Value,
+    marker: &Value,
+    grant: Uuid,
+    routine: Uuid,
+) -> anyhow::Result<()> {
+    let snapshot = |routine: Uuid, grant: Uuid| {
+        sqlx::query_scalar::<_, Value>("SELECT jsonb_build_object('routine',to_jsonb(r),'grant',to_jsonb(g),'invocation',to_jsonb(i),'request',to_jsonb(a)) FROM intelligence_routines r JOIN intelligence_automation_grants g ON g.id=r.grant_id JOIN intelligence_routine_occurrences o ON o.routine_id=r.id JOIN intelligence_invocations i ON i.id=o.invocation_id JOIN intelligence_automation_requests a ON a.grant_id=g.id WHERE r.id=$1 AND g.id=$2")
+            .bind(routine).bind(grant).fetch_one(&state.pool)
+    };
+    let before = snapshot(routine, grant).await?;
+    let projected = crate::intelligence::execute(state, native, "context", json!({})).await?;
+    let ordinary_before = serde_json::to_value(ordinary)?;
+    let ordinary_after =
+        crate::intelligence::execute(state, ordinary, "context", json!({})).await?;
+    assert_eq!(
+        ordinary_after, ordinary_before,
+        "ordinary context must remain unchanged"
+    );
+    assert_eq!(
+        snapshot(routine, grant).await?,
+        before,
+        "projection cannot mutate stored authority, arguments, counters or identities"
+    );
+    assert_eq!(
+        claim["context"]["arguments"],
+        before["routine"]["arguments"]
+    );
+    assert_eq!(
+        claim["context"]["arguments"],
+        before["invocation"]["arguments"]
+    );
+    let bootstrap = &claim["context"]["maintenance"];
+    assert_eq!(
+        bootstrap["schemaVersion"], 1,
+        "approved maintenance claim needs a compact owning bootstrap"
+    );
+    assert_eq!(bootstrap["skill"], "upstream-maintenance");
+    assert_eq!(bootstrap["policy"], *marker);
+    assert_eq!(bootstrap["invocationId"], claim["invocationId"]);
+    assert_eq!(bootstrap["routineId"], routine.to_string());
+    assert_eq!(bootstrap["automationGrantId"], grant.to_string());
+    assert_eq!(bootstrap["target"]["id"], before["routine"]["target_id"]);
+    let target: Uuid = before["routine"]["target_id"].as_str().unwrap().parse()?;
+    let current: i64 = sqlx::query_scalar("SELECT version FROM resources WHERE id=$1")
+        .bind(target)
+        .fetch_one(&state.pool)
+        .await?;
+    assert_eq!(bootstrap["target"]["version"], current);
+    assert_eq!(bootstrap["target"]["kind"], "project");
+    assert_eq!(bootstrap["projectBinding"]["projectId"], target.to_string());
+    assert_eq!(
+        bootstrap["projectBinding"]["backendProjectId"],
+        "upstream-fixture"
+    );
+    assert_eq!(bootstrap["projectBinding"]["tenantId"], "upstream-fixture");
+    assert!(
+        bootstrap["work"].is_array(),
+        "bootstrap must distinguish an empty work inventory from unavailable evidence"
+    );
+    assert_eq!(
+        bootstrap["runtimeOwner"],
+        before["invocation"]["runtime_owner"]
+    );
+    assert_eq!(
+        bootstrap["expiresAt"]
+            .as_str()
+            .unwrap()
+            .parse::<chrono::DateTime<Utc>>()?,
+        before["grant"]["expires_at"]
+            .as_str()
+            .unwrap()
+            .parse::<chrono::DateTime<Utc>>()?
+    );
+    let instructions = bootstrap["instructions"].as_str().unwrap();
+    for required in [
+        "reconcile",
+        "collect",
+        "check",
+        "report",
+        "task_summary.upstream_maintenance.binding",
+        "--heads-file",
+        "--resume",
+    ] {
+        assert!(
+            instructions.contains(required),
+            "bootstrap omitted {required}"
+        );
+    }
+    let caps = projected["capabilities"].as_array().unwrap();
+    for allowed in caps {
+        assert!(
+            native.capabilities.iter().any(|cap| allowed == cap),
+            "projection added authority"
+        );
+    }
+    for retained in [
+        "workspace.context",
+        "workspace.create_thread",
+        "workspace.command",
+        "guidance.package",
+        "invocation.get",
+        "invocation.finish",
+    ] {
+        assert!(
+            caps.iter().any(|cap| cap == retained),
+            "missing existing maintenance operation {retained}"
+        );
+    }
+    for removed in [
+        "workspace.orient",
+        "knowledge.search",
+        "organization.list",
+        "people.list",
+        "research.search",
+        "goals.list",
+        "automation.request",
+    ] {
+        assert!(
+            !caps.iter().any(|cap| cap == removed),
+            "broad discovery remains visible: {removed}"
+        );
+    }
+    let original = serde_json::to_value(native)?;
+    for (key, value) in original.as_object().unwrap() {
+        if key != "capabilities" {
+            assert_eq!(
+                &projected[key], value,
+                "strict context field changed: {key}"
+            );
+        }
+    }
+    assert_eq!(
+        projected.as_object().unwrap().len(),
+        original.as_object().unwrap().len(),
+        "SDK20 strict ExecutionContext forbids new fields"
+    );
+    let mut mismatch = before["routine"]["arguments"].clone();
+    mismatch["upstreamMaintenance"]["policyRevision"] = json!(2);
+    sqlx::query("UPDATE intelligence_routines SET arguments=$2 WHERE id=$1")
+        .bind(routine)
+        .bind(&mismatch)
+        .execute(&state.pool)
+        .await?;
+    assert!(
+        crate::intelligence::execute(state, native, "context", json!({}))
+            .await
+            .is_err(),
+        "mismatched persisted marker cannot obtain maintenance projection"
+    );
+    sqlx::query("UPDATE intelligence_routines SET arguments=$2 WHERE id=$1")
+        .bind(routine)
+        .bind(&before["routine"]["arguments"])
+        .execute(&state.pool)
+        .await?;
+    let foreign = ExecutionContext {
+        conversation_id: Some(Uuid::new_v4()),
+        ..native.clone()
+    };
+    assert!(
+        crate::intelligence::execute(state, &foreign, "context", json!({}))
+            .await
+            .is_err(),
+        "foreign conversation cannot obtain maintenance projection"
+    );
+    sqlx::query("UPDATE intelligence_routines SET paused=true WHERE id=$1")
+        .bind(routine)
+        .execute(&state.pool)
+        .await?;
+    assert!(
+        crate::intelligence::execute(state, native, "context", json!({}))
+            .await
+            .is_err(),
+        "paused maintenance cannot obtain projection"
+    );
+    sqlx::query("UPDATE intelligence_routines SET paused=false WHERE id=$1")
+        .bind(routine)
+        .execute(&state.pool)
+        .await?;
+    assert_eq!(snapshot(routine, grant).await?, before);
+    // A human-owned second routine can use this grant without authorizing a different
+    // maintenance prompt. It must not inherit projection from the unchanged marker.
+    let mut altered = before["routine"]["arguments"].clone();
+    altered["prompt"] = json!("A different unapproved maintenance objective");
+    let other = routines::execute(
+        state,
+        ordinary,
+        "routine.create",
+        json!({"grantId":grant,
+        "targetId":target,"action":"agent.invoke","timezone":"UTC","localTime":"00:00",
+        "weekdays":[1,2,3,4,5,6,7],"arguments":altered,"maxTokens":100,"maxAttempts":1,
+        "operationId":format!("unapproved-maintenance-{}",Uuid::new_v4())}),
+    )
+    .await?;
+    let other = c::id(&other, "id")?;
+    sqlx::query(
+        "UPDATE intelligence_routines SET next_due_at=now()-interval '1 second' WHERE id=$1",
+    )
+    .bind(other)
+    .execute(&state.pool)
+    .await?;
+    let (status, _) = request(
+        state,
+        "routine.claim",
+        json!({"limit":20,"leaseSeconds":120,"allowModel":true}),
+        "routine.claim",
+        false,
+    )
+    .await?;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "matching marker cannot authorize changed original arguments"
+    );
+    routines::execute(
+        state,
+        ordinary,
+        "routine.pause",
+        json!({"id":other,"paused":true}),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn native_operation(
+    state: &AppState,
+    ctx: &ExecutionContext,
+    capability: &str,
+    arguments: Value,
+) -> anyhow::Result<Value> {
+    let conversation = ctx.conversation_id.unwrap();
+    let now = Utc::now().timestamp();
+    let claims = json!({"iss":"adam","aud":"foundry-tools","iat":now,"exp":now+60,
+        "sub":format!("foundry:{}:{conversation}",ctx.organization_id),"organization_id":ctx.organization_id,
+        "conversation_id":conversation,"actor_id":ctx.actor_id,"session_id":"upstream-maintenance-fixture"});
+    let token = jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_secret(
+            std::env::var("FOUNDRY_ADAM_SERVICE_SECRET")?.as_bytes(),
+        ),
+    )?;
+    let response = crate::intelligence::router()
+        .with_state(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/internal/agent/conversations/{conversation}/operations"
+                ))
+                .header("content-type", "application/json")
+                .header("x-adam-tool-assertion", token)
+                .body(Body::from(
+                    json!({"capability":capability,"arguments":arguments}).to_string(),
+                ))?,
+        )
+        .await?;
+    let status = response.status();
+    let result: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await?)?;
+    anyhow::ensure!(
+        status == StatusCode::OK,
+        "native {capability}: {status} {result}"
+    );
+    Ok(result)
+}
+
+async fn export_budget_fixture(
+    state: &AppState,
+    ctx: &ExecutionContext,
+    claim: &Value,
+) -> anyhow::Result<()> {
+    use axum::{Json, extract::Path, routing::post};
+    use std::sync::{Arc, Mutex};
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let received = requests.clone();
+    let peer=axum::Router::new().route("/v1/projects/upstream-fixture/operations/{operation}",post(
+        move |Path(operation):Path<String>,headers:axum::http::HeaderMap,Json(body):Json<Value>| {
+            let received=received.clone();async move {
+                assert_eq!(headers["authorization"],"Bearer synthetic-upstream-fixture");
+                received.lock().unwrap().push(json!({"operation":operation,"body":body}));
+                let thread=body["thread_id"].as_str().map(str::to_owned).unwrap_or_else(||body["task"].as_str().unwrap().strip_prefix("fixture-run-").unwrap().into());
+                let run=format!("fixture-run-{thread}");
+                Json(match operation.as_str() {
+                    "submit_task"=>{
+                        assert_eq!(body["repo"],"https://example.invalid/approved-adam.git");
+                        assert_eq!(body["upstream_maintenance"]["upstreams"]["vercel/ai"],"a".repeat(40));
+                        json!({"id":run})
+                    },
+                    "summary"=>json!({"status":"running","run":{"run_id":run,"project_id":"upstream-fixture","tenant_id":"upstream-fixture","thread_id":thread,"brief_id":thread}}),
+                    "inspect"=>json!({"task":{"id":run},"questions":[],"workers":[],"steps":[]}),
+                    "pending_questions"=>json!([]),
+                    _=>panic!("unexpected fixture backend effect {operation}")
+                })
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
+    let keys = [
+        "FOUNDRY_HORDE_URL",
+        "FOUNDRY_ADAM_URL",
+        "FOUNDRY_BACKEND_CREDENTIALS_JSON",
+    ];
+    let previous = keys.map(|key| (key, std::env::var_os(key)));
+    unsafe {
+        std::env::set_var(keys[0], &origin);
+        std::env::set_var(keys[1], &origin);
+        std::env::set_var(keys[2],json!({"upstream-fixture":{"organizationId":ctx.organization_id,"tenantId":"upstream-fixture","hordeToken":"synthetic-upstream-fixture","repo":"https://example.invalid/approved-adam.git"}}).to_string());
+    }
+    let result = budget_fixture_journeys(state, ctx, claim, &requests).await;
+    server.abort();
+    for (key, value) in previous {
+        unsafe {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+    result
+}
+
+async fn budget_fixture_journeys(
+    state: &AppState,
+    ctx: &ExecutionContext,
+    claim: &Value,
+    requests: &std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+) -> anyhow::Result<()> {
+    let project = ctx.resource_id.unwrap();
+    let query = json!({"kind":"threads"});
+    let inventory = native_operation(state, ctx, "workspace.context", query.clone()).await?;
+    assert_eq!(
+        inventory,
+        json!([]),
+        "this exact project's initial owning inventory is empty"
+    );
+    let create = json!({"operationId":"maintenance-native-create","idea":format!("Maintain Adam through approved upstream parity work. {}",claim["context"]["maintenance"]["instructions"].as_str().unwrap()),
+        "threadKind":"work","projectId":project,"parentThreadIds":[]});
+    let created = native_operation(state, ctx, "workspace.create_thread", create.clone()).await?;
+    let child = c::id(&created, "id")?;
+    assert_eq!(created["projectId"], project.to_string());
+    let inspect = json!({"threadId":child});
+    let observed = native_operation(
+        state,
+        ctx,
+        "workspace.context",
+        json!({"kind":"thread_delivery","id":child}),
+    )
+    .await?;
+    let build = json!({"threadId":child,"operationId":"maintenance-native-build","expectedVersion":observed["version"]});
+    let built=native_operation(state,ctx,"workspace.command",json!({"threadId":child,"operationId":build["operationId"],"expectedVersion":build["expectedVersion"],"action":"build","payload":{}})).await?;
+    assert_eq!(built["runId"], format!("fixture-run-{child}"));
+    let report = json!({"threadId":child,"operationId":"maintenance-native-report","expectedVersion":built["version"],"command":{"action":"create_artifact","payload":{"title":"Upstream maintenance occurrence","kind":"document","body":"Implementation admitted through its original Run. Publication remains pending; preserve the existing finite grant, budgets and PR-only gates."}}});
+    let reported=native_operation(state,ctx,"workspace.command",json!({"threadId":child,"operationId":report["operationId"],"expectedVersion":report["expectedVersion"],"action":"create_artifact","payload":report["command"]["payload"]})).await?;
+    let reconciled = native_operation(
+        state,
+        ctx,
+        "workspace.context",
+        json!({"kind":"thread_delivery","id":child}),
+    )
+    .await?;
+    assert_eq!(reconciled["runId"], built["runId"]);
+    let report2 = json!({"threadId":child,"operationId":"maintenance-native-resume-report","expectedVersion":reconciled["version"],"command":{"action":"create_artifact","payload":{"title":"Continuing upstream maintenance","kind":"document","body":"Reconciled existing running work; no duplicate Build or Run. Publication remains pending."}}});
+    let resumed=native_operation(state,ctx,"workspace.command",json!({"threadId":child,"operationId":report2["operationId"],"expectedVersion":report2["expectedVersion"],"action":"create_artifact","payload":report2["command"]["payload"]})).await?;
+    let scope = json!({"organizationId":ctx.organization_id,"actorId":ctx.actor_id,"conversationId":ctx.conversation_id,"sessionId":"upstream-maintenance-fixture","rootSessionId":"upstream-maintenance-fixture"});
+    let policy = ok(state, "budget.policy", json!({"scope":scope})).await?;
+    assert_eq!(policy["kind"], "bounded_calls");
+    assert_eq!(policy["maxInputBytes"], 262144);
+    let call = Uuid::new_v4();
+    let reserved=ok(state,"budget.reserve",json!({"scope":scope,"callId":call,"requestHash":"f".repeat(64),"provider":"eve-mock","modelId":"synthetic-internal-control","inputBytes":1,"requestedOutputTokens":1})).await?;
+    assert_eq!(reserved["callId"], call.to_string());
+    let settled=ok(state,"budget.settle",json!({"scope":scope,"callId":call,"inputBytes":1,"outputBytes":0,"inputTokens":1,"outputTokens":0})).await?;
+    assert_eq!(
+        settled["bytesSettled"], true,
+        "projection cannot remove internal budget lifecycle"
+    );
+    let projected = native_operation(state, ctx, "context", json!({})).await?;
+    let guidance = native_operation(state, ctx, "guidance.package", json!({})).await?;
+    assert_eq!(guidance["instructionsOnly"], true);
+    let bootstrap = crate::intelligence::upstream_maintenance::supervisor::bootstrap(state, ctx)
+        .await?
+        .unwrap();
+    assert_eq!(bootstrap["work"].as_array().unwrap().len(), 1);
+    assert_eq!(bootstrap["work"][0]["runId"], built["runId"]);
+    let sends = requests.lock().unwrap();
+    assert_eq!(
+        sends
+            .iter()
+            .filter(|v| v["operation"] == "submit_task")
+            .count(),
+        1,
+        "reconciliation cannot duplicate work"
+    );
+    let mut context = claim["context"].clone();
+    context["maintenance"] = bootstrap;
+    let fixture = json!({"schemaVersion":1,"projectedContext":projected,"ordinaryContext":ctx,"claimContext":claim["context"],"prompt":claim["prompt"],"policy":policy,"guidancePackage":guidance,
+        "journeys":[{"kind":"create","rounds":[{"toolCalls":[{"name":"system_context","input":query,"result":inventory}]},{"toolCalls":[{"name":"system_create_thread","input":create,"result":created}]},{"toolCalls":[{"name":"system_work_inspect","input":inspect,"result":observed}]},{"toolCalls":[{"name":"system_work_start","input":build,"result":built}]},{"toolCalls":[{"name":"system_workspace_command","input":report,"result":reported}]}],"finalText":"Owning Run admitted. Implementation remains running; publication is unverified."},
+        {"kind":"reconcile","claimContext":context,"rounds":[{"toolCalls":[{"name":"system_work_inspect","input":{"threadId":child},"result":reconciled}]},{"toolCalls":[{"name":"system_workspace_command","input":report2,"result":resumed}]}],"finalText":"Existing Run reconciled. No duplicate Build; completion remains pending."}]});
+    if let Some(path) = std::env::var_os("SYSTEM_MAINTENANCE_BOOTSTRAP_FIXTURE") {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?;
+        file.write_all(&serde_json::to_vec_pretty(&fixture)?)?;
+        file.sync_all()?;
     }
     Ok(())
 }
