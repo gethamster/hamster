@@ -19,7 +19,7 @@ Status as of **October 24, 2026**:
 | Approved milestone | Verified position | Remaining completion gate |
 | --- | --- | --- |
 | Exhaustive upstream ledger | The frozen inventory contains 1,710 changes through October 20. Protected Adam `main` records 333 evidenced dispositions, 1,377 open items and 98 release-backed items after [PR #228](https://github.com/gethamster/adam/pull/228) merged at `9a6e760dcbdcb7046668a028c93f3cfbc14147a0` with all nine required checks successful. Whole AI SDK #22466 is semantically complete/adapted after its nine-file review; its release remains unverified. Whole Eve #3478 remains pending. | Review every remaining item and earlier omission; keep collection, review and verified-release progress separate. |
-| Native ports and releases | Adam [v0.1.24](https://github.com/gethamster/adam/releases/tag/v0.1.24) remains the latest qualified immutable release. Adam v0.1.25 is tagged at protected `9a6e760dcbdcb7046668a028c93f3cfbc14147a0`; its [release workflow](https://github.com/gethamster/adam/actions/runs/40156401255) is in progress. The exact private SDK25 System consumer compiled all seven native agents with zero errors or warnings. | Qualify the actual immutable v0.1.25 assets, attestations, architectures and native probes. Finish the preserved SDK23 System 0.1.6 recovery, then the SDK25 System 0.1.7 adoption; neither private compilation nor a tag proves installation. |
+| Native ports and releases | Adam [v0.1.25](https://github.com/gethamster/adam/releases/tag/v0.1.25) is published immutably at protected `9a6e760dcbdcb7046668a028c93f3cfbc14147a0`. All six [release jobs](https://github.com/gethamster/adam/actions/runs/40156401255) passed; all nine downloaded assets, checksums and attestations verified. Architecture headers and native release probes remain pending, so v0.1.24 remains the last fully qualified release. The exact private SDK25 System consumer compiled all seven native agents with zero diagnostics. | Finish v0.1.25 architecture and native probes. Complete the preserved SDK23 System 0.1.6 recovery, then the SDK25 System 0.1.7 adoption; artifact publication and private compilation do not establish installation. |
 | Modern MCP interoperability | Automated modern client and authenticated server compatibility checks passed, with legacy compatibility retained. | Complete the actual authenticated external-client → Adam → authorized Horde journey, including progress, reconnect, cancellation and durable identity. Report named-client qualification separately. |
 | System-owned nightly upkeep | Google SSO and Argon were qualified on the earlier installation. The stored routine, finite grant and PR-only policy revision 2 are preserved. Its first scheduled occurrence exhausted supervisor input before worker admission and remained marked running after acknowledged deadline cancellation. Protected System 0.1.6 contains the bounded Studio settlement and compact maintenance-context repairs, but the supported upgrade is not ready. No successful scheduled completion, Horde implementation Run or protected PR journey is qualified. | Complete the supported 0.1.6 recovery, settle the original expired occurrence without reopening its budget, and qualify the next natural 23:00 Los Angeles occurrence and completion report. Preserve the November 21 at 08:00 UTC expiry, budgets and worker continuation authority. Automatic merge and publication remain disabled. |
 | System adoption and final acceptance | [System v0.1.4](https://github.com/gethamster/system/releases/tag/v0.1.4) is the last verified immutable installation, with SDK20, SSO/Argon and the old session’s 79 unchanged chunks qualified. The preserved System 0.1.6 candidate at protected `235c81f0497415f48de8938104ea9ef2eaa4a415` passed its 104-asset/105-file audit. Its consistent backup passed; the partial installation has the SDK23 default configured with `ready:false`, and all nine containers are stopped after Docker info timed out. The Mac is currently locked and blocks recovery. The routine’s retained SDK20 runtime owner, existing grant and policy are unchanged. This 0.1.7 source candidate adopts SDK25; artifacts and installation remain pending. | Resume supported recovery when Docker is available, qualify 0.1.6 before publication, then deliver and qualify the cohesive 0.1.7 adoption. Complete real nightly and external-client acceptance and every applicable frozen backlog item. |
@@ -135,8 +135,11 @@ The 0.1.7 source candidate pins all 11 direct Adam dependencies to protected SDK
 lock, including its reviewed OpenID Connect/curve security frontier. The private
 consumer compiled all seven native agents with no diagnostics. The SDK25
 extension manifest remains an owning generated output; it is not fabricated.
-Fresh source-qualified artifacts, required checks, protected merge, supported
-upgrade and immutable publication remain the 0.1.7 delivery gates.
+The complete `./scripts/check.sh` passed on `29db0386ccaa8de6594c33d0657e4603c84a33cf`,
+including 750 Rust cases and the application/tooling checks. Subsequent changes
+only update these milestone facts. Required CI, protected merge, fresh
+source-qualified artifacts, supported upgrade and immutable publication remain
+the 0.1.7 delivery gates.
 
 Independent backlog work may proceed while release checks run. The integration
 owner remains responsible for finishing each candidate; worker handoff is not
@@ -327,11 +330,13 @@ is immutably published and verified: all nine release files, checksums and
 attestations matched, all four architecture headers matched, and native Darwin
 and Linux ARM64 binaries reported version 0.1.24. Its exact private System
 consumer compiled all seven agents without compiler diagnostics. Adam v0.1.25
-is tagged at protected `9a6e760dcbdcb7046668a028c93f3cfbc14147a0`, and its
-[release workflow](https://github.com/gethamster/adam/actions/runs/40156401255)
-is in progress. Its exact private native consumer passed compilation of all
-seven agents without errors or warnings. Release-backed ledger counts remain 98
-until immutable qualification and integrated owning receipts. AI SDK #20989,
+is published immutably at protected `9a6e760dcbdcb7046668a028c93f3cfbc14147a0`.
+All six [release jobs](https://github.com/gethamster/adam/actions/runs/40156401255)
+passed, and all nine downloaded assets, checksums and attestations verified.
+Its architecture headers and native release probes remain pending. Its exact
+private native consumer compiled all seven agents without diagnostics.
+Release-backed ledger counts remain 98 until full qualification and integrated
+owning receipts. AI SDK #20989,
 remaining hosted-tool/file baselines and whole Chat #1005 remain pending.
 
 The preserved System 0.1.6 package retains Adam 0.1.23 at
