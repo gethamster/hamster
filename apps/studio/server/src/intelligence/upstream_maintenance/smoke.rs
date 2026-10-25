@@ -120,20 +120,44 @@ pub(super) async fn exercise(
     assert_eq!(body["invocation_id"], invocation.to_string());
     assert_eq!(body["upstreams"], sources);
     assert_eq!(body["collected_until"], collected_until);
-    // Supervision may settle while separately admitted worker authority remains valid.
-    sqlx::query("UPDATE intelligence_invocations SET state='complete' WHERE id=$1")
+    // The owning cancellation fixture proves natural expiry and atomic settlement. This
+    // owning HTTP fixture verifies that its same failed/confirmed verdict ends supervision
+    // admission while preserving an independently admitted worker's original authority.
+    for outcome in ["complete", "failed"] {
+        sqlx::query("UPDATE intelligence_invocations SET state=$2,work_ref=work_ref||jsonb_build_object('cancelConfirmed',$3::boolean),result=$4 WHERE id=$1")
+            .bind(invocation).bind(outcome).bind(outcome == "failed")
+            .bind(if outcome == "failed" { json!({"reason":"supervision_deadline_expired","scope":"supervision","nativeCancellationConfirmed":true}) } else { Value::Null })
+            .execute(&state.pool).await?;
+        let continued = check(invocation, service_secret).await?;
+        assert_eq!(continued.status(), StatusCode::OK);
+        let continued: Value =
+            serde_json::from_slice(&to_bytes(continued.into_body(), 65536).await?)?;
+        assert_eq!(
+            continued, body,
+            "worker authority, budget and expiry cannot be renewed by settlement"
+        );
+        assert!(
+            crate::intelligence::upstream_maintenance::for_command(state, &native, "build")
+                .await
+                .is_err()
+        );
+    }
+    // Exercise explicit cancellation independently on the active fixture. Canonical
+    // failed outcomes remain immutable and cannot be retroactively cancelled.
+    sqlx::query("UPDATE intelligence_invocations SET state='running',work_ref=work_ref-'cancelConfirmed',result=NULL WHERE id=$1")
         .bind(invocation)
         .execute(&state.pool)
         .await?;
+    c::execute(state, &ctx, "invocation.cancel", json!({"id":invocation})).await?;
     assert_eq!(
         check(invocation, service_secret).await?.status(),
-        StatusCode::OK
+        StatusCode::FORBIDDEN
     );
-    assert!(
-        crate::intelligence::upstream_maintenance::for_command(state, &native, "build")
-            .await
-            .is_err()
-    );
+    // Restore only the failed test fixture so pause and revocation are tested independently.
+    sqlx::query("UPDATE intelligence_invocations SET state='failed' WHERE id=$1")
+        .bind(invocation)
+        .execute(&state.pool)
+        .await?;
     routines::execute(
         state,
         &ctx,

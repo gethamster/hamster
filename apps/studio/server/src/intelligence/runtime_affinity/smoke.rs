@@ -6,6 +6,8 @@ use axum::{
 };
 use chrono::Utc;
 use tower::ServiceExt;
+#[path = "cancellation_smoke.rs"]
+mod cancellation_smoke;
 async fn request(
     state: &AppState,
     cap: &str,
@@ -294,6 +296,7 @@ pub(crate) async fn exercise(state: &AppState, org: Uuid, actor: Uuid) -> anyhow
         .0,
         StatusCode::FORBIDDEN
     );
+    cancellation_smoke::exercise(state, &context, &ctx_a, &public_a, &b, target).await?;
     // Revocation cancels only the owning listener's work; foreign acknowledgement cannot alter it.
     c::execute(
         state,

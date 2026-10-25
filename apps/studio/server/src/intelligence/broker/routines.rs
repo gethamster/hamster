@@ -47,6 +47,7 @@ pub(super) async fn routine_claim(state: &AppState, args: &Value) -> AppResult<V
             "Routine batch or lease exceeds its bounds.".into(),
         ));
     }
+    invocations::cancellation::reconcile_expired_routines(state, args).await?;
     let (owner, legacy) = crate::intelligence::runtime_affinity::selection(args)?;
     let filter = crate::intelligence::runtime_affinity::selector("r", true, 3, 4);
     let candidates=sqlx::query(&format!("SELECT r.*,g.issuer_id FROM intelligence_routines r JOIN intelligence_automation_grants g ON g.id=r.grant_id WHERE {filter} AND ($2 OR r.action NOT IN('agent.invoke','agent.continue')) AND NOT r.paused AND g.revoked_at IS NULL AND g.expires_at>now() AND ((r.trigger->>'kind'='calendar' AND r.next_due_at<=now()) OR EXISTS(SELECT 1 FROM intelligence_routine_occurrences o JOIN intelligence_invocations i ON i.id=o.invocation_id WHERE o.routine_id=r.id AND o.state='claimed' AND i.state IN('queued','waiting','running','unknown') AND (i.lease_until IS NULL OR i.lease_until<=now()) AND NOT(i.state='running' AND COALESCE(i.work_ref->>'dispatchAccepted'='true',false)))) ORDER BY r.next_due_at,r.id LIMIT $1")).bind(limit).bind(args["allowModel"].as_bool().unwrap_or(false)).bind(owner).bind(legacy).fetch_all(&state.pool).await?;
