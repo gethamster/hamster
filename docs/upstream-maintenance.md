@@ -14,14 +14,14 @@ when a milestone changes. Adam's `docs/upstream/` ledger owns item-level source
 evidence; the owning System work record owns live grant, occurrence, Run and
 installation evidence. Neither replaces this delivery sequence.
 
-Status as of **October 23, 2026**:
+Status as of **October 24, 2026**:
 
 | Approved milestone | Verified position | Remaining completion gate |
 | --- | --- | --- |
 | Exhaustive upstream ledger | The frozen inventory contains 1,710 changes through October 20. Canonical Adam `main` records 332 evidenced dispositions, 1,378 open items and 98 release-backed items after protected [PR #227](https://github.com/gethamster/adam/pull/227) merged at `fcfb7c240885e6726f322c16fd808b921fd0f141` with all nine required checks successful. Whole Eve #3478 remains pending; its bounded workflow fixes do not establish whole-PR parity. | Review every remaining item; audit earlier omissions; retain separate collection, review and release progress. |
 | Native ports and releases | Adam [v0.1.24](https://github.com/gethamster/adam/releases/tag/v0.1.24) is immutably published and verified at protected source `fcfb7c240885e6726f322c16fd808b921fd0f141`, with all nine release files and attestations, all four architecture headers and native Darwin/Linux ARM64 version probes verified. Its source passed all nine required checks. The exact private System SDK24 consumer compiled all seven native agents without errors or warnings. | Finish the SDK23 System adoption as 0.1.6, including the retained-runtime compatibility fix found by the actual 0.1.5 upgrade. Retain installed System 0.1.4 on its verified SDK20 adoption until the corrected upgrade qualifies. |
 | Modern MCP interoperability | Automated modern client and authenticated server compatibility checks passed, with legacy compatibility retained. | Complete the actual authenticated external-client → Adam → authorized Horde journey, including progress, reconnect, cancellation and durable identity. Report named-client qualification separately. |
-| System-owned nightly upkeep | The upgraded installation passed Google SSO and an Argon reply. The owner authorized proposal `73d50100…`, creating finite grant `35b41565-fddd-4c7e-92c1-9520ea763f0f` and routine `97242528-f9e9-4974-a7fa-a18c7a6218af`; Horde maintenance policy revision 2 is registered. PR-only delivery is enabled after the owner approved use of the existing broader GitHub CLI login; the container's `gh` 2.102.0 passed repository/PR reads and an actual check watch. The next natural occurrence is October 24 at 06:00 UTC (October 23 at 23:00 America/Los_Angeles). The old routine remains paused. | Scan and native implementation are ready. Qualify a future Run through the configured four-step `adam-native-pr` template and its first actual PR journey, then complete a natural scheduled occurrence with durable continuation and reporting. No such Run or scheduled occurrence is qualified yet. The grant expires November 21 at 08:00 UTC; automatic merge and package publication remain disabled. |
+| System-owned nightly upkeep | Google SSO and Argon inference work. The existing authorized routine and policy revision 2 remain active with PR-only delivery. Its first scheduled occurrence was admitted after the Mac resumed, exhausted the supervisor input allowance before submitting worker work, and remained marked running after deadline cancellation was acknowledged. No Horde implementation Run, protected PR journey or successful scheduled completion is qualified. The provider key worked; no credential or budget change is required. | Deliver the bounded Studio recovery and compact maintenance-context fixes, settle the original expired occurrence through its existing owner, then qualify the next natural 23:00 Los Angeles occurrence and completion report. Preserve the November 21 at 08:00 UTC grant expiry, existing worker continuation authority and budgets. Automatic merge and publication remain disabled. |
 | System adoption and final acceptance | [System PR #226](https://github.com/gethamster/system/pull/226) merged at `7830e85def64dd681420ddfbfb8fbf652e736634`. The full repository check passed 741 Rust tests, and all seven native Foundry/Argon agents compiled without diagnostics. System 0.1.4 passed the independent audit of all 104 assets and the actual supported upgrade: Google SSO, an Argon reply, new runtime owner state and the old session's 79 unchanged chunks were verified. [System v0.1.4](https://github.com/gethamster/system/releases/tag/v0.1.4) is published immutably; all 105 files are individually verified against their hashes and exact protected source. The installed manifest and asset identities match. The private SDK21, SDK22 and SDK23 consumer qualifications do not change this installed SDK20 adoption. | Complete a real nightly occurrence, retain native and external-client qualification holds, and release every applicable item through the frozen cutoffs. |
 
 Disposition counts measure review coverage, not implementation percentage.
@@ -40,9 +40,18 @@ an installed application upgrade.
    SDK19 candidate as historical evidence; reuse qualified unchanged artifacts.
 2. **Complete a real nightly occurrence.** The owner authorized the upgraded
    runtime's new finite grant and nightly routine, and Horde policy revision 2
-   is registered. Observe its natural 23:00 Los Angeles occurrence, resume each
-   batch's original Run after interruptions, and save the completion report.
-   No successful scheduled occurrence is qualified yet. The old routine remains
+   is registered. The first scheduled occurrence started after host sleep and
+   consumed its cumulative input allowance before worker admission. Its native
+   session ended, but acknowledged deadline cancellation left the invocation
+   and occurrence unfinished. The bounded repair settles deadline-only
+   supervision as failed while preserving separately admitted worker authority;
+   explicit cancellation, pause, revocation and expiry remain fences. Compact
+   server-derived maintenance context must let the existing runtime reach the
+   approved workflow without broad discovery or a larger allowance. Reconcile
+   the original expired occurrence without reopening its budget, then qualify
+   the next natural occurrence and save its report. Resume each admitted batch's
+   original Run after interruptions. No successful scheduled occurrence is
+   qualified yet. The old routine remains
    paused, and its grant, expiry, history and terminal Run remain intact. The
    paired backup passed SQLite integrity and PostgreSQL copy recovery checks;
    the upgrade preserved the old session's 79 chunks. Administrative retirement
@@ -104,8 +113,13 @@ The actual upgrade then exposed the retained-runtime provenance mismatch.
 The corrected verifier accepts the image's exact checked native-manifest hash,
 retains legacy compatibility, and rejects conflicting evidence. Its reproduced
 regression, owning tests, strict Clippy and independent security review pass;
-the corrected candidate still requires the full repository and release gates.
-These checks do not establish an installed SDK23 adoption.
+the corrected host fix merged through [PR #230](https://github.com/gethamster/system/pull/230)
+after the full repository check, all required CI checks and owning coverage
+passed. Final 0.1.6 artifact production is held to include the demonstrated
+nightly acceptance repairs in the same unpublished candidate. Those Studio-only
+repairs preserve the existing native runtime owner, grant and package sources.
+These checks do not establish an installed SDK23 adoption or a successful
+nightly occurrence.
 
 Independent backlog work may proceed while release checks run. The integration
 owner remains responsible for finishing each candidate; worker handoff is not
