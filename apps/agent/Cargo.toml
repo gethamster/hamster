@@ -15,12 +15,12 @@ tonic = { version = "0.14", features = ["transport", "tls-webpki-roots"] }
 tonic-prost = "0.14"
 axum = "0.8"
 system-shared = { path = "extensions/system-shared" }
-adam-harness = { git = "https://github.com/gethamster/adam.git", rev = "9a6e760dcbdcb7046668a028c93f3cfbc14147a0" }
-adam-connections = { git = "https://github.com/gethamster/adam.git", rev = "9a6e760dcbdcb7046668a028c93f3cfbc14147a0" }
-adam-channel-slack = { git = "https://github.com/gethamster/adam.git", rev = "9a6e760dcbdcb7046668a028c93f3cfbc14147a0" }
-adam = { git = "https://github.com/gethamster/adam.git", rev = "9a6e760dcbdcb7046668a028c93f3cfbc14147a0", default-features = false, features = ["channel-mcp"] }
-adam-protocol = { git = "https://github.com/gethamster/adam.git", rev = "9a6e760dcbdcb7046668a028c93f3cfbc14147a0" }
-adam-sandbox = { git = "https://github.com/gethamster/adam.git", rev = "9a6e760dcbdcb7046668a028c93f3cfbc14147a0" }
+adam-harness = { git = "https://github.com/gethamster/adam.git", rev = "69cf04f44083af86a5e95f79c3e6802c48cc5dc4" }
+adam-connections = { git = "https://github.com/gethamster/adam.git", rev = "69cf04f44083af86a5e95f79c3e6802c48cc5dc4" }
+adam-channel-slack = { git = "https://github.com/gethamster/adam.git", rev = "69cf04f44083af86a5e95f79c3e6802c48cc5dc4" }
+adam = { git = "https://github.com/gethamster/adam.git", rev = "69cf04f44083af86a5e95f79c3e6802c48cc5dc4", default-features = false, features = ["channel-mcp"] }
+adam-protocol = { git = "https://github.com/gethamster/adam.git", rev = "69cf04f44083af86a5e95f79c3e6802c48cc5dc4" }
+adam-sandbox = { git = "https://github.com/gethamster/adam.git", rev = "69cf04f44083af86a5e95f79c3e6802c48cc5dc4" }
 anyhow = "1"
 futures = "0.3"
 jsonwebtoken = "9"
@@ -41,10 +41,10 @@ tracing = "0.1"
 url = "2"
 
 [build-dependencies]
-adam-build = { git = "https://github.com/gethamster/adam.git", rev = "9a6e760dcbdcb7046668a028c93f3cfbc14147a0" }
+adam-build = { git = "https://github.com/gethamster/adam.git", rev = "69cf04f44083af86a5e95f79c3e6802c48cc5dc4" }
 
 [dev-dependencies]
-adam-oauth = { git = "https://github.com/gethamster/adam.git", rev = "9a6e760dcbdcb7046668a028c93f3cfbc14147a0" }
+adam-oauth = { git = "https://github.com/gethamster/adam.git", rev = "69cf04f44083af86a5e95f79c3e6802c48cc5dc4" }
 axum = "0.8"
 tempfile = "3"
 
