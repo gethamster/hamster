@@ -1,0 +1,119 @@
+# Native AMD64 producer
+
+These scripts run on the **Linux AMD64 Foundry builder**, never during tenant
+installation. They preserve the existing native service catalog and replace its
+architecture-specific software with measured AMD64 payloads. Producing artifacts
+does not qualify the 1 GiB or 2 GiB tenant profile; that requires the separate
+guest startup, persistence, update, browser, and 30-minute resource checks.
+
+Use a clean, committed System candidate. Preserve all build outputs and caches on
+failure. Use one cache per source repository/revision, as the builder script does,
+rather than recompiling in a new cache for every component.
+
+## Builder prerequisites
+
+- Ubuntu24.04 AMD64, Python3, Git, GNU make, GCC/G++, binutils/readelf, OpenSSL3,
+  pkg-config, clang, CMake, Perl, curl, unzip, and util-linux.
+- Rust1.98.1; Go1.26.1; Node24.13.1; the owning projects' pnpm/Yarn versions.
+- Discovery additionally needs trunk0.21.14 and the Rust wasm32-unknown-unknown
+  target. Build its authored web assets before compiling the native executable.
+- WALGIT requires **both** protobuf-compiler and libprotobuf-dev (including
+  google/protobuf/timestamp.proto), libssl-dev, Git LFS, Git, and GNU coreutils.
+- PostgreSQL needs bison, flex, libreadline-dev, zlib1g-dev, libicu-dev, and
+  libssl-dev. Lsof needs libtirpc-dev.
+- Provide local Git repositories/bundles named system, adam, horde, signals,
+  releases, walgit, hyperdx, and lsof under the source directory. Horde signature
+  verification specifically needs a local Horde Git repository containing the
+  recorded commit, so it can read that commit's trusted public key.
+
+Private Cargo dependencies must be fetched with the builder's authorized access
+before the Agent packager cleans its runtime environment. An offline Cargo cache
+and a local Adam Git mirror avoid retaining access tokens in packages. Do not
+weaken the packager's environment filtering.
+
+## Plan and build
+
+Derive unchanged source revisions from the **published native catalog**, which
+can differ from source-inputs.v1.json. Explicitly override components changed by
+this delivery. All revisions must be complete Git commit hashes.
+
+```sh
+python3 scripts/native-host-amd64.py plan \
+  --catalog /inputs/reference-native-local-linux-arm64.json \
+  --system-source-commit "$SYSTEM_REVISION" \
+  --adam-source-commit "$ADAM_REVISION" \
+  --component-source "releases=$RELEASES_REVISION" \
+  --output /inputs/amd64-plan.json
+
+python3 scripts/native-host-amd64-build.py \
+  --plan /inputs/amd64-plan.json --sources /inputs/repos \
+  --component system-helper --component studio --component agent --component bridge \
+  --work /work/source-stages --cache /cache/native --output /out/components
+
+python3 scripts/native-host-amd64-import.py \
+  --assets scripts/native-host-amd64-assets.json --plan /inputs/amd64-plan.json \
+  --asset node --asset rust --asset go --asset mongodb --asset clickhouse \
+  --asset rustfs --asset minio-client --asset codex --asset horde --asset postgresql \
+  --cache /cache/downloads --work /work/dependencies --output /out/components \
+  --horde-source /inputs/repos/horde
+```
+
+Other source stages are discovery, runs, signals, releases, walgit, clickstack,
+and native-tools (lsof). Unchanged Horde bytes come from its signed v0.6.50
+release rather than an unnecessary rebuild. WALGIT also requires --tool-inputs
+pointing to a JSON array of acquisition receipts for the builder's verified Git,
+Git LFS, and coreutils packages. Each receipt names an actual absolute input path,
+SHA256, and byte count. Include a package source/version in those receipts.
+
+Run stages independently. Reuse already verified completed payloads and cached
+downloads when retrying a failed stage. A failed stage directory is retained for
+inspection; move it aside before a clean retry. --package-only requires the
+original build-output.json and verifies every retained compiled output against
+it. An old recipe without that receipt must rerun the current build against its
+trusted Cargo cache; do not invent a replacement receipt for old outputs.
+
+The source producer records clean source commit/tree and source archive hashes,
+raw compiled-output identities, complete final file inventories, and auxiliary
+inputs. ClickStack's System-owned adapter is independently measured against its
+actual Git owner. Only dangling node_modules/.bin build-tool links left by
+production focus may be omitted, with an explicit normalization receipt. Go
+removes foreign BoringCrypto .syso objects from its native compiler payload;
+the Linux AMD64 object remains. Foreign ELF/Mach-O/PE executable headers otherwise
+fail qualification.
+
+Non-glibc runtime libraries are resolved with readelf and packaged without
+rewriting executable bytes. Glibc and the ELF loader stay Ubuntu-owned for OS
+security patches. Tool wrappers bind their own library directories. ClickStack
+executes the independently selected Node artifact; both Node and ClickStack
+library directories are explicit. Targeted updates can therefore rebind the
+runtime and restart the actual consumers.
+
+## Assemble and publish
+
+```sh
+python3 scripts/native-host-amd64.py assemble \
+  --catalog /inputs/reference-native-local-linux-arm64.json \
+  --plan /inputs/amd64-plan.json --components /out/components \
+  --version "$NATIVE_RELEASE_VERSION" --output /out/native-release
+```
+
+Assembly requires every artifact in the reference catalog and validates every
+service's actual executable. It publishes the directory atomically after all
+checks pass. The output contains:
+
+- system-native-local-linux-x86_64.json and content-addressed component archives.
+- distribution-manifest.json with native catalog, CLI, application, source tree,
+  and measured asset identities. No Docker images or fabricated image receipts.
+- provenance.json with complete component evidence and pending runtime
+  qualification status, plus bin/system, bin/system-worker, bin/system-admission.
+
+Keep this native release separate from the existing Mac/ARM latest release.
+The legacy Docker distribution preparer still targets Mac/ARM; Linux native
+hosts use the native catalog and the Rust host installer. The seed archive is
+the complete release directory. The signed release-envelope JSON is a separate
+artifact, signed by the publisher and used by tenant update verification.
+
+Horde imports verify its raw release manifest's Ed25519 signature using the key
+read from website/public/release-key.pem at the owning source revision, then
+verify the selected AMD64 binary and skills archive against that signed
+manifest. The public key delivered alongside a release is never a trust anchor.
