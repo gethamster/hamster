@@ -34,6 +34,20 @@ pub(super) fn available(config: &Config) -> Result<()> {
     );
     Ok(())
 }
+fn os_available(config: &Config) -> Result<()> {
+    available(config)?;
+    // Every durable journal is unfinished: successful apply/restore removes it.
+    // Do not parse or follow it, since malformed entries also require recovery.
+    let journal = config.state_dir.join("updates/journal.json");
+    config::no_symlinks(&journal)?;
+    match fs::symlink_metadata(journal) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).context("cannot verify application update recovery state"),
+        Ok(_) => {
+            anyhow::bail!("an unfinished application update requires explicit rollback recovery")
+        }
+    }
+}
 pub(super) fn in_window(hour: u32) -> bool {
     hour == 3
 }
@@ -71,12 +85,13 @@ pub(super) fn maintain(
         "OS maintenance is restricted to 03:00–04:00 UTC"
     );
     let _lease = lease(config)?;
-    available(config)?;
+    os_available(config)?;
     command(&["/usr/bin/apt-get", "update"])?;
+    os_available(config)?;
     command(&["/usr/bin/unattended-upgrade"])?;
     let reboot = reboot_required();
     if reboot && in_window(hour()) {
-        available(config)?;
+        os_available(config)?;
         command(&["reboot"])?;
         return Ok(json!({"security_updates":"applied","reboot":"requested"}));
     }
