@@ -246,6 +246,56 @@ fn verify_payload(archive_path: &Path, package: &Path) -> Result<()> {
     Ok(())
 }
 
+fn published_carrier(prior: &Value, image: &Value, native: &Value) -> bool {
+    let Some(row) = image.as_object() else {
+        return false;
+    };
+    let Some(registry) = image["registryManifestDigest"].as_str() else {
+        return false;
+    };
+    let Some((repository, pinned)) = image["image"].as_str().and_then(|s| s.rsplit_once('@'))
+    else {
+        return false;
+    };
+    row.len() == 7
+        && [
+            "image",
+            "imageId",
+            "platform",
+            "registryManifestDigest",
+            "sourceCommit",
+            "sourceRepository",
+            "sourceTree",
+        ]
+        .iter()
+        .all(|key| row.contains_key(*key))
+        && image.get("nativePackageManifestSha256").is_none()
+        && image.get("keyByteHashesRechecked").is_none()
+        && image.get("nativeDeploymentId").is_none()
+        && image["imageId"]
+            .as_str()
+            .is_some_and(|id| hash(id, "sha256:", 64) && id != registry)
+        && hash(registry, "sha256:", 64)
+        && !repository.is_empty()
+        && !repository.contains('@')
+        && !repository
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+        && pinned == registry
+        && image["platform"] == "linux/arm64"
+        && image["sourceRepository"] == "gethamster/system"
+        && image["sourceRepository"] == prior["repository"]
+        && image["sourceCommit"]
+            .as_str()
+            .is_some_and(|s| hash(s, "", 40))
+        && image["sourceCommit"] == prior["sourceCommit"]
+        && image["sourceCommit"] == native["source"]["gitCommit"]
+        && image["sourceTree"]
+            .as_str()
+            .is_some_and(|s| hash(s, "", 40))
+        && image["sourceTree"] == prior["sourceTree"]
+}
+
 fn plan(p: &PreparedInstall, owner: &RetainedNative) -> Result<Plan> {
     let state = canonical(&p.options.state)?;
     let package = canonical(&owner.package_root)?;
@@ -279,15 +329,18 @@ fn plan(p: &PreparedInstall, owner: &RetainedNative) -> Result<Plan> {
     let modern_manifest =
         checked_hashes.and_then(|hashes| hashes.get("/opt/system-agent/manifest.json"));
     ensure!(
-        (legacy_manifest.is_some() || modern_manifest.is_some())
-            && legacy_manifest.is_none_or(|value| value.as_str() == Some(manifest_sha.as_str()))
-            && checked_hashes.is_none_or(|_| {
-                modern_manifest.is_some_and(|value| value.as_str() == Some(manifest_sha.as_str()))
-            })
-            && image.get("nativeDeploymentId").map_or_else(
-                || modern_manifest.is_some(),
-                |value| value.as_str() == Some(owner.deployment_id.as_str())
-            )
+        (published_carrier(&prior, image, &native)
+            || ((legacy_manifest.is_some() || modern_manifest.is_some())
+                && legacy_manifest
+                    .is_none_or(|value| value.as_str() == Some(manifest_sha.as_str()))
+                && checked_hashes.is_none_or(|_| {
+                    modern_manifest
+                        .is_some_and(|value| value.as_str() == Some(manifest_sha.as_str()))
+                })
+                && image.get("nativeDeploymentId").map_or_else(
+                    || modern_manifest.is_some(),
+                    |value| value.as_str() == Some(owner.deployment_id.as_str())
+                )))
             && app["nativeDeploymentId"] == owner.deployment_id
             && native["artifacts"]["nativeDeploymentId"] == owner.deployment_id
             && hash(&owner.deployment_id, "build:", 32),
