@@ -93,6 +93,16 @@ pub(super) fn configure(catalog: &mut Catalog, state: &Path, config: &mut Value)
             .environment
             .insert("SYSTEM_SETUP_ONLY".into(), "1".into());
     }
+    if let Some(agent) = catalog.profile.services.get_mut("agent") {
+        let root = state.join("data/agent");
+        agent.environment.extend(BTreeMap::from([
+            ("SYSTEM_AGENT_STATE_DIR".into(), root.display().to_string()),
+            (
+                "SYSTEM_OBSERVATION_SPOOL".into(),
+                root.join("observations").display().to_string(),
+            ),
+        ]));
+    }
     for path in ["config/bridge.json", "config/git-proxy.json"] {
         let path = paths::under(state, path)?;
         if !path.exists() {
@@ -285,6 +295,50 @@ mod tests {
         );
         Ok(())
     }
+    #[test]
+    fn deferred_agent_paths_follow_each_tenant_without_enrollment() -> Result<()> {
+        let first = tempfile::tempdir()?;
+        let second = tempfile::tempdir()?;
+        let first = first.path().canonicalize()?;
+        let second = second.path().canonicalize()?;
+        let mut catalog = catalog()?;
+        catalog
+            .profile
+            .services
+            .get_mut("agent")
+            .unwrap()
+            .environment
+            .insert(
+                "LD_LIBRARY_PATH".into(),
+                "retained-runtime-libraries".into(),
+            );
+        for state in [&first, &second] {
+            configure(&mut catalog, state, &mut input())?;
+            let agent = &catalog.profile.services["agent"].environment;
+            assert_eq!(
+                agent,
+                &BTreeMap::from([
+                    (
+                        "LD_LIBRARY_PATH".into(),
+                        "retained-runtime-libraries".into()
+                    ),
+                    ("SYSTEM_SETUP_ONLY".into(), "1".into()),
+                    (
+                        "SYSTEM_AGENT_STATE_DIR".into(),
+                        state.join("data/agent").display().to_string(),
+                    ),
+                    (
+                        "SYSTEM_OBSERVATION_SPOOL".into(),
+                        state.join("data/agent/observations").display().to_string(),
+                    ),
+                ])
+            );
+            assert!(!state.join("data/agent/applications").exists());
+            assert!(!state.join("data/agent/observations").exists());
+        }
+        Ok(())
+    }
+
     #[test]
     fn credential_keys_reject_paths_and_preserve_existing_values() -> Result<()> {
         let mut value = json!({"operator":"retained"});
