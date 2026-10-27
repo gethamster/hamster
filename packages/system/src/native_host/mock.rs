@@ -8,7 +8,7 @@ struct Fake {
     inactive: Option<String>,
 }
 thread_local! { static FAKE:RefCell<Option<Fake>>=const { RefCell::new(None) }; }
-pub(super) struct Guard;
+pub(crate) struct Guard;
 impl Guard {
     pub fn new() -> Self {
         FAKE.with(|f| *f.borrow_mut() = Some(Fake::default()));

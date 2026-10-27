@@ -17,6 +17,16 @@ struct Receipt {
     artifact: Artifact,
     files: BTreeMap<String, String>,
 }
+#[cfg(test)]
+thread_local! { static DECODES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+pub(super) fn reset_decodes() {
+    DECODES.with(|value| value.set(0));
+}
+#[cfg(test)]
+pub(super) fn decodes() -> u64 {
+    DECODES.with(std::cell::Cell::get)
+}
 pub(super) fn digest(path: &Path) -> Result<String> {
     let mut file = File::open(path)?;
     let mut digest = Sha256::new();
@@ -185,6 +195,8 @@ fn decode<T>(
     limits: Limits,
     consume: impl FnOnce(&mut Bounded<std::process::ChildStdout>) -> Result<T>,
 ) -> Result<T> {
+    #[cfg(test)]
+    DECODES.with(|value| value.set(value.get() + 1));
     let mut child = Command::new("gzip")
         .arg("-dc")
         .arg(path)
@@ -549,5 +561,9 @@ fn bounded_stream(
         entries(reader, expected, extraction, limits, available)
     })
 }
+mod trusted;
+pub(super) use trusted::{
+    executable as verify_host_executable, parent as verify_host_parent, verify as verify_host,
+};
 #[cfg(test)]
 mod tests;

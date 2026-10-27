@@ -35,13 +35,22 @@ pub(crate) fn command_with_artifacts(
     state: &Path,
     artifacts: &Path,
 ) -> Result<Command> {
+    command_checked(profile, name, state, artifacts, archive::verify)
+}
+fn command_checked(
+    profile: &Profile,
+    name: &str,
+    state: &Path,
+    artifacts: &Path,
+    verify: impl FnOnce(&Path, &super::Artifact) -> Result<()>,
+) -> Result<Command> {
     let service = profile
         .services
         .get(name)
         .ok_or_else(|| anyhow::anyhow!("native service is not declared"))?;
     let artifact = &profile.artifacts[&service.artifact];
     let root = paths::under(artifacts, &artifact.sha256)?;
-    archive::verify(&root, artifact)?;
+    verify(&root, artifact)?;
     let executable = paths::under(&root, &service.executable)?;
     ensure!(executable.is_file(), "native service executable is missing");
     for directory in &service.state_directories {
@@ -76,4 +85,19 @@ pub(crate) fn command_with_artifacts(
     }
     command.env_clear().envs(environment).current_dir(state);
     Ok(command)
+}
+pub(crate) fn command_for_host(
+    profile: &Profile,
+    name: &str,
+    state: &Path,
+    artifacts: &Path,
+) -> Result<Command> {
+    let service = profile
+        .services
+        .get(name)
+        .ok_or_else(|| anyhow::anyhow!("native service is not declared"))?;
+    command_checked(profile, name, state, artifacts, |root, artifact| {
+        archive::verify_host(root, artifact)?;
+        archive::verify_host_executable(root, artifact, &service.executable)
+    })
 }

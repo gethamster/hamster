@@ -11,6 +11,36 @@ struct Fixture {
     state: PathBuf,
     profile: Value,
 }
+#[test]
+fn host_launch_and_unchanged_cache_do_not_decode_large_verified_archive() {
+    let _host = crate::native_host::mock::Guard::new();
+    let fixture = Fixture::new(&vec![b'x'; 32 * 1024 * 1024], None);
+    prepare(&fixture.manifest, &fixture.state).unwrap();
+    let tenant = fixture.root.path().canonicalize().unwrap().join("tenant");
+    fs::create_dir(&tenant).unwrap();
+    let profile = read_profile(&fixture.manifest).unwrap();
+    archive::reset_decodes();
+    launch::command_for_host(&profile, "agent", &tenant, &fixture.state.join("artifacts")).unwrap();
+    assert_eq!(archive::decodes(), 0, "host startup must not spawn gzip");
+    prepare_cached_host(
+        &fixture.manifest,
+        &tenant,
+        std::slice::from_ref(&fixture.state),
+    )
+    .unwrap();
+    assert_eq!(
+        archive::decodes(),
+        0,
+        "unchanged host payloads must not be decoded again"
+    );
+    launch::command_with_artifacts(&profile, "agent", &tenant, &fixture.state.join("artifacts"))
+        .unwrap();
+    assert_eq!(
+        archive::decodes(),
+        2,
+        "portable preparation stays fully verified"
+    );
+}
 impl Fixture {
     fn new(contents: &[u8], special: Option<(&str, u8)>) -> Self {
         let root = tempfile::tempdir().unwrap();
