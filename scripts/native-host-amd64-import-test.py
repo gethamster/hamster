@@ -3,6 +3,7 @@ import base64
 import hashlib
 import importlib.util
 import io
+import struct
 from pathlib import Path
 import tarfile
 import tempfile
@@ -19,11 +20,23 @@ class DependencyImportTests(unittest.TestCase):
             root=Path(temporary)
             objects=root / "src/crypto/internal/boring/syso"
             objects.mkdir(parents=True)
-            (objects / "goboringcrypto_linux_amd64.syso").write_bytes(b"native")
-            (objects / "goboringcrypto_linux_arm64.syso").write_bytes(b"foreign")
+            (objects / "goboringcrypto_linux_amd64.syso").write_bytes(b"\x7fELF\x02\x01"+b"\0"*12+struct.pack("<H",62))
+            (objects / "goboringcrypto_linux_arm64.syso").write_bytes(b"\x7fELF\x02\x01"+b"\0"*12+struct.pack("<H",183))
             module.native_go_objects(root)
             self.assertTrue((objects / "goboringcrypto_linux_amd64.syso").exists())
             self.assertFalse((objects / "goboringcrypto_linux_arm64.syso").exists())
+
+    def test_go_race_objects_retain_only_native_linux_amd64(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary)
+            objects=root / "src/runtime/race/internal/amd64v1"
+            objects.mkdir(parents=True)
+            native=b"\x7fELF\x02\x01"+b"\0"*12+struct.pack("<H",62)
+            for name,data in {"race_linux.syso":native,"race_darwin.syso":b"\xcf\xfa\xed\xfe"+b"\0"*16,
+                "race_windows.syso":b"\x64\x86"+b"\0"*18,"race_linux_arm64.syso":native[:18]+struct.pack("<H",183),
+                "race_freebsd.syso":native}.items(): (objects / name).write_bytes(data)
+            module.native_go_objects(root)
+            self.assertEqual([path.name for path in objects.iterdir()],["race_linux.syso"])
     def test_sha256_and_npm_sha512_bind_actual_upstream_bytes(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "input"

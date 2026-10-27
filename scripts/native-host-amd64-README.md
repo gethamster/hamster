@@ -77,8 +77,9 @@ raw compiled-output identities, complete final file inventories, and auxiliary
 inputs. ClickStack's System-owned adapter is independently measured against its
 actual Git owner. Only dangling node_modules/.bin build-tool links left by
 production focus may be omitted, with an explicit normalization receipt. Go
-removes foreign BoringCrypto .syso objects from its native compiler payload;
-the Linux AMD64 object remains. Foreign ELF/Mach-O/PE executable headers otherwise
+removes foreign .syso objects from its native compiler payload (including race
+and BoringCrypto); Linux AMD64 ELF objects remain and removals are recorded.
+Foreign ELF/Mach-O/PE executable headers otherwise
 fail qualification.
 
 Non-glibc runtime libraries are resolved with readelf and packaged without

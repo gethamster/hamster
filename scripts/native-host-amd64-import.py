@@ -11,6 +11,7 @@ import platform
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import tarfile
 import urllib.request
@@ -123,10 +124,16 @@ def single_directory(root):
 
 
 def native_go_objects(root):
-    directory=root / "src/crypto/internal/boring/syso"
-    if not directory.exists(): return
-    for path in directory.glob("goboringcrypto_*.syso"):
-        if path.name!="goboringcrypto_linux_amd64.syso": path.unlink()
+    removed=[]
+    foreign_os=re.compile(r"(?:^|_)(?:aix|android|darwin|dragonfly|freebsd|illumos|ios|js|netbsd|openbsd|plan9|solaris|wasip1|windows)(?:_|\.)")
+    for path in sorted(root.rglob("*.syso")):
+        with path.open("rb") as stream: header=stream.read(20)
+        native=(len(header)==20 and header[:6]==b"\x7fELF\x02\x01" and header[7] in (0,3)
+                and struct.unpack("<H",header[18:20])[0]==62 and not foreign_os.search(path.name))
+        if not native:
+            removed.append({"path":path.relative_to(root).as_posix(),"sha256":producer.sha(path)})
+            path.unlink()
+    return removed
 
 
 def verify_horde(manifest,signature,key):
@@ -180,8 +187,9 @@ def normalize(name,path,work,root):
         for entry in sorted(source.rglob("*"),reverse=True):
             if entry.is_dir() and entry.name in ("test","testdata"): shutil.rmtree(entry)
             elif entry.is_file() and entry.name.endswith("_test.go"): entry.unlink()
-        native_go_objects(source)
+        removed=native_go_objects(source)
         builder.copy_plain(source,root)
+        producer.put(root / "native-normalization.json",{"schemaVersion":1,"removedForeignPrecompiledObjects":removed})
     elif name=="rust":
         builder.run(["sh",source / "install.sh","--prefix="+str(root),
             "--components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu","--disable-ldconfig"],work)
