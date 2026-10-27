@@ -294,3 +294,51 @@ fn native_archive_drains_large_valid_tar_padding() {
             .contains("data after its tar end")
     );
 }
+
+#[test]
+fn immutable_host_cache_is_verified_and_kept_separate_from_tenant_state() {
+    let fixture = Fixture::new(b"import os;print(os.environ['APP_STATE'])", None);
+    prepare(&fixture.manifest, &fixture.state).unwrap();
+    // Cached verification uses its retained verified source, not a re-download.
+    fs::remove_file(fixture.root.path().join("component.tar.gz")).unwrap();
+    let tenant = fixture.root.path().canonicalize().unwrap().join("tenant");
+    let report = prepare_cached(
+        &fixture.manifest,
+        &tenant,
+        std::slice::from_ref(&fixture.state),
+    )
+    .unwrap();
+    assert_eq!(
+        report["prepared"]["agent"],
+        fixture.prepared().display().to_string()
+    );
+    assert!(!tenant.join("artifacts").exists());
+    let profile = read_profile(&fixture.manifest).unwrap();
+    let output = launch::command_with_artifacts(
+        &profile,
+        "agent",
+        &tenant,
+        &fixture.state.join("artifacts"),
+    )
+    .unwrap()
+    .output()
+    .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        tenant.join("agent").display().to_string()
+    );
+    fs::write(
+        fixture.prepared().join("package/bin/server.py"),
+        b"print('tampered')",
+    )
+    .unwrap();
+    assert!(
+        prepare_cached(
+            &fixture.manifest,
+            &tenant,
+            std::slice::from_ref(&fixture.state)
+        )
+        .is_err()
+    );
+}

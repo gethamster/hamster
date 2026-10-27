@@ -1,0 +1,510 @@
+use super::*;
+fn config() -> Config {
+    serde_json::from_value(json!({"schema_version":1,"installation_id":"","tenant_id":"1h31c","public_origin":"https://1h31c.tryhamster.dev","state_dir":"/var/lib/system","release_dir":"/opt/system/distribution","catalog_path":"/opt/system/distribution/native.json","enrollment":"deferred","artifact_bucket":"oss-foundry-system-artifacts","status_bucket":"oss-foundry-tenant-state","status_prefix":"runtime-status/1h31c/","update_manifest_uri":"gs://oss-foundry-system-artifacts/channels/stable.json","trusted_public_key":"/etc/system/releases-public-key.pem"})).unwrap()
+}
+#[test]
+fn rejects_injected_origins_and_paths() {
+    let valid = config();
+    assert!(valid.validate().is_ok());
+    let mut bad = valid.clone();
+    bad.public_origin = "http://other.test/path".into();
+    assert!(bad.validate().is_err());
+    let mut bad = valid.clone();
+    bad.state_dir = "/var/lib/../etc".into();
+    assert!(bad.validate().is_err());
+    let mut bad = valid.clone();
+    bad.tenant_id = "x\nExecStart=evil".into();
+    assert!(bad.validate().is_err());
+    let mut bad = valid;
+    bad.status_prefix = "runtime-status/other/".into();
+    assert!(bad.validate().is_err());
+}
+#[test]
+fn generates_all_units_from_catalog_order_without_secrets() -> Result<()> {
+    let catalog = json!({"order":["postgres","studio","agent"],"profile":{"services":{"postgres":{},"studio":{},"agent":{}}}});
+    let units = units::render(&config(), &catalog)?;
+    for name in ["postgres", "studio", "agent"] {
+        let unit = &units[&format!("system-native-{name}.service")];
+        assert!(unit.contains("User=system\n"));
+        assert!(unit.contains("Restart=on-failure"));
+        assert!(unit.contains(&format!("host exec {name}")));
+        assert!(unit.contains("MemoryAccounting=true"));
+        assert!(unit.contains("LogRateLimitBurst=200"));
+        assert!(unit.contains("NoNewPrivileges=true"));
+        assert!(unit.contains("ConditionPathExists=!/var/lib/system/updates/quiesced.json"));
+        assert!(!unit.contains("docker"));
+    }
+    assert!(units["system-native-studio.service"].contains("After=system-native-postgres.service"));
+    assert!(units["system-native-agent.service"].contains("After=system-native-studio.service"));
+    assert!(units["system-native-update.timer"].contains("OnUnitActiveSec=60s"));
+    assert!(units["system-native-os-maintenance.timer"].contains("03:00:00 UTC"));
+    Ok(())
+}
+#[test]
+fn unit_generation_rejects_service_injection_and_duplicate_order() {
+    for order in [json!(["bad\nExecStart=evil"]), json!(["studio", "studio"])] {
+        assert!(units::render(&config(), &json!({"order":order})).is_err());
+    }
+}
+#[test]
+fn maintenance_window_is_strictly_utc_and_quiescence_holds_lease() -> Result<()> {
+    assert!(!maintenance::in_window(2));
+    assert!(maintenance::in_window(3));
+    assert!(!maintenance::in_window(4));
+    let temp = tempfile::tempdir()?;
+    let mut config = config();
+    config.state_dir = temp.path().canonicalize()?;
+    let first = maintenance::lease(&config)?;
+    assert!(maintenance::lease(&config).is_err());
+    drop(first);
+    fs::create_dir_all(temp.path().join("updates"))?;
+    fs::write(temp.path().join("updates/quiesced.json"), "{}")?;
+    assert!(maintenance::available(&config).is_err());
+    Ok(())
+}
+
+#[test]
+fn host_identity_is_retained_and_private_configuration_is_required() -> Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let mut config = config();
+    config.state_dir = root.join("data");
+    config.release_dir = root.join("release");
+    config.catalog_path = root.join("release/catalog.json");
+    config.trusted_public_key = root.join("key.pem");
+    fs::create_dir(&config.state_dir)?;
+    let id = uuid::Uuid::new_v4().to_string();
+    fs::write(config.state_dir.join("installation-id"), &id)?;
+    let path = root.join("host.json");
+    super::config::private_json(&path, &config)?;
+    assert_eq!(Config::read(&path)?.installation_id, id);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+    assert!(Config::read(&path).is_err());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    let link = root.join("link.json");
+    symlink(&path, &link)?;
+    assert!(Config::read(&link).is_err());
+    fs::write(config.state_dir.join("installation-id"), "malformed")?;
+    assert!(Config::read(&path).is_err());
+    Ok(())
+}
+#[test]
+fn complete_catalog_helpers_are_retained_and_services_do_not_own_updater() -> Result<()> {
+    let names = [
+        "postgres",
+        "clickhouse",
+        "rustfs",
+        "walgit",
+        "mongodb",
+        "clickstack-api",
+        "clickstack",
+        "signals",
+        "admission",
+        "releases",
+        "horde",
+        "horde-setup",
+        "bridge",
+        "runs",
+        "discovery",
+        "studio",
+        "agent",
+    ];
+    let rendered = units::render(&config(), &json!({"order":names}))?;
+    assert_eq!(
+        rendered
+            .keys()
+            .filter(|n| n.starts_with("system-native-") && n.ends_with(".service"))
+            .count(),
+        19
+    );
+    assert!(rendered["system-native.target"].contains("system-native-horde-setup.service"));
+    let updater = &rendered["system-native-update.service"];
+    assert!(!updater.contains("PartOf=system-native.target"));
+    assert!(!updater.contains("ConditionPathExists"));
+    assert!(
+        rendered["system-native-studio.service"]
+            .contains("ReadOnlyPaths=/opt/system/prepared /var/lib/system/updates")
+    );
+    assert!(rendered["system-native.slice"].contains("MemorySwapMax=2G"));
+    Ok(())
+}
+#[test]
+fn portable_lifecycle_is_unchanged_without_baked_host_config() -> Result<()> {
+    if !cfg!(target_os = "linux") || !Path::new("/etc/system/host.json").exists() {
+        assert!(maybe_run(&["status".into()])?.is_none());
+    }
+    Ok(())
+}
+
+fn host_fixture() -> Result<(tempfile::TempDir, PathBuf, Config)> {
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let data = root.join("data");
+    let release = root.join("release");
+    fs::create_dir_all(&data)?;
+    fs::create_dir_all(&release)?;
+    let tar = root.join("artifact.tar");
+    let file = fs::File::create(&tar)?;
+    let mut builder = tar::Builder::new(file);
+    let code = b"#!/bin/sh\nexit 0\n";
+    let mut header = tar::Header::new_gnu();
+    header.set_size(code.len() as u64);
+    header.set_mode(0o755);
+    header.set_cksum();
+    builder.append_data(&mut header, "bin/service", &code[..])?;
+    builder.finish()?;
+    drop(builder);
+    let output = std::process::Command::new("gzip")
+        .arg("-c")
+        .arg(tar)
+        .output()?;
+    ensure!(output.status.success(), "fixture gzip failed");
+    fs::write(release.join("service.tar.gz"), &output.stdout)?;
+    let artifact = json!({"archive":"service.tar.gz","sha256":format!("{:x}",Sha256::digest(&output.stdout)),"bytes":output.stdout.len(),"platform":{"os":if cfg!(target_os="macos"){"darwin"}else{std::env::consts::OS},"architecture":if cfg!(target_arch="aarch64"){"arm64"}else{std::env::consts::ARCH}},"sourceCommit":"a".repeat(40)});
+    let names = [
+        "postgres",
+        "clickhouse",
+        "rustfs",
+        "walgit",
+        "mongodb",
+        "clickstack-api",
+        "clickstack",
+        "signals",
+        "admission",
+        "releases",
+        "horde",
+        "horde-setup",
+        "bridge",
+        "runs",
+        "discovery",
+        "studio",
+        "agent",
+    ];
+    let mut services = serde_json::Map::new();
+    for name in names {
+        services.insert(name.into(),json!({"artifact":"service","role":if name=="agent"{"agent"}else{"service"},"executable":"bin/service","arguments":[],"ports":{},"stateDirectories":[format!("data/{name}")],"environment":{},"inheritEnvironment":[]}));
+    }
+    services["postgres"]["ports"] = json!({"http":17432});
+    let catalog = json!({"schemaVersion":1,"completeSystem":true,"profile":{"schemaVersion":1,"name":"host-test","artifacts":{"service":artifact},"services":services},"order":names});
+    let mut config = config();
+    config.state_dir = data;
+    config.release_dir = release;
+    config.catalog_path = config.release_dir.join("catalog.json");
+    config.trusted_public_key = root.join("key.pem");
+    config::private_json(&config.catalog_path, &catalog)?;
+    let path = root.join("host.json");
+    config::private_json(&path, &config)?;
+    Ok((temp, path, config))
+}
+#[test]
+fn bootstrap_and_reboot_preserve_identity_and_persistent_quiescence() -> Result<()> {
+    let _backend = mock::Guard::new();
+    let (_temp, path, config) = host_fixture()?;
+    let report = lifecycle::bootstrap(&path)?;
+    assert_eq!(report["healthy"], true);
+    assert_eq!(report["services"].as_object().unwrap().len(), 17);
+    let identity = Config::read(&path)?.installation_id;
+    assert!(uuid::Uuid::parse_str(&identity).is_ok());
+    assert_eq!(lifecycle::bootstrap(&path)?["installation_id"], identity);
+    let credentials = fs::read(config.state_dir.join("credentials.json"))?;
+    fs::write(
+        config.state_dir.join("updates/quiesced.json"),
+        "{\"operation_id\":\"replacement\"}",
+    )?;
+    let report = lifecycle::bootstrap(&path)?;
+    assert_eq!(report["state"], "quiesced");
+    assert!(lifecycle::start(&path).is_err());
+    assert_eq!(
+        credentials,
+        fs::read(config.state_dir.join("credentials.json"))?
+    );
+    let calls = mock::commands();
+    assert!(calls.iter().any(|a| a
+        == &[
+            "start",
+            "system-native-update.timer",
+            "system-native-os-maintenance.timer"
+        ]));
+    Ok(())
+}
+#[test]
+fn lifecycle_status_and_targeted_update_obey_catalog_order_and_fail_closed() -> Result<()> {
+    let _backend = mock::Guard::new();
+    let (_temp, path, config) = host_fixture()?;
+    lifecycle::bootstrap(&path)?;
+    assert!(installed_catalog(&path)?["completeSystem"] == true);
+    let report = apply_catalog(&path, &config.catalog_path, &["studio".into()])?;
+    assert_eq!(report["healthy"], true);
+    assert_eq!(report["services"].as_object().unwrap().len(), 1);
+    mock::inactive("system-native-agent.service");
+    assert_eq!(health(&path, &[])?["healthy"], false);
+    assert_eq!(
+        health(&path, &["agent".into()])?["services"]["agent"]["restart_count"],
+        2
+    );
+    assert!(health(&path, &["unknown".into()]).is_err());
+    let before = mock::commands().len();
+    quiesce(&path)?;
+    let calls = mock::commands();
+    let stops = &calls[before..];
+    assert_eq!(
+        stops.first().unwrap(),
+        &["stop", "system-native-agent.service"]
+    );
+    assert_eq!(
+        stops.last().unwrap(),
+        &["stop", "system-native-postgres.service"]
+    );
+    mock::fail("system-native-studio.service");
+    assert!(resume(&path).is_err());
+    Ok(())
+}
+
+#[test]
+fn host_dispatch_validates_exact_arguments_and_serializes_lifecycle() -> Result<()> {
+    let _backend = mock::Guard::new();
+    let (_temp, path, config) = host_fixture()?;
+    let path = path.display().to_string();
+    assert!(run(&[]).is_err());
+    assert!(run(&["status".into()]).is_err());
+    assert!(
+        run(&[
+            "status".into(),
+            "unexpected".into(),
+            "--config".into(),
+            path.clone()
+        ])
+        .is_err()
+    );
+    let command = |action: &str| vec![action.to_owned(), "--config".into(), path.clone()];
+    assert_eq!(run(&command("bootstrap"))?["healthy"], true);
+    assert_eq!(run(&command("status"))?["healthy"], true);
+    let held = maintenance::lease(&config)?;
+    assert!(run(&command("start")).is_err());
+    drop(held);
+    assert_eq!(run(&command("stop"))?["state"], "stopped");
+    assert_eq!(run(&command("start"))?["healthy"], true);
+    assert!(run(&command("nonsense")).is_err());
+    assert!(
+        run(&[
+            "exec".into(),
+            "unknown".into(),
+            "--config".into(),
+            path.clone()
+        ])
+        .is_err()
+    );
+    assert_eq!(
+        run(&[
+            "initialize".into(),
+            "agent".into(),
+            "--config".into(),
+            path.clone()
+        ])?["initialized"],
+        "agent"
+    );
+    assert_eq!(
+        run(&["wait-ready".into(), "agent".into(), "--config".into(), path])?["ready"],
+        "agent"
+    );
+    Ok(())
+}
+
+#[test]
+fn native_host_initializers_are_verified_once_and_reject_modified_software() -> Result<()> {
+    let (_temp, _path, config) = host_fixture()?;
+    let mut catalog: Value = serde_json::from_slice(&fs::read(&config.catalog_path)?)?;
+    catalog["initialise"] = json!([{"service":"postgres","executable":"bin/service","arguments":[],"unlessExists":"data/postgres/setup-marker"}]);
+    config::private_json(&config.catalog_path, &catalog)?;
+    crate::native_install::host::prepare_updates(&config, &config.catalog_path)?;
+    let catalog = crate::native_install::host::render(&config, &config.catalog_path)?;
+    crate::native_install::host::initialize(&config, &catalog, "postgres")?;
+    let marker = config.state_dir.join("data/postgres/setup-marker");
+    assert!(marker.is_file());
+    let digest = catalog["profile"]["artifacts"]["service"]["sha256"]
+        .as_str()
+        .unwrap();
+    let program = config
+        .state_dir
+        .join("updates/prepared/artifacts")
+        .join(digest)
+        .join("bin/service");
+    fs::write(program, b"#!/bin/sh\nexit 42\n")?;
+    crate::native_install::host::initialize(&config, &catalog, "postgres")?;
+    fs::remove_file(marker)?;
+    assert!(crate::native_install::host::initialize(&config, &catalog, "postgres").is_err());
+    assert!(crate::native_install::host::initialize(&config, &catalog, "unknown").is_err());
+    Ok(())
+}
+#[test]
+fn native_host_readiness_keeps_tcp_and_http_checks_and_denies_redirects() -> Result<()> {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+    let (_temp, _path, config) = host_fixture()?;
+    let mut catalog: Value = serde_json::from_slice(&fs::read(&config.catalog_path)?)?;
+    let tcp = TcpListener::bind("127.0.0.1:0")?;
+    let port = tcp.local_addr()?.port();
+    catalog["profile"]["services"]["agent"]["ports"] = json!({"http":port});
+    catalog["readiness"] = json!({"agent":{"tcpPort":"http"}});
+    assert!(crate::native_install::host::ready(
+        &config, &catalog, "agent"
+    )?);
+    drop(tcp);
+    assert!(!crate::native_install::host::ready(
+        &config, &catalog, "agent"
+    )?);
+    for (status, expected) in [
+        ("200 OK", true),
+        ("302 Found", false),
+        ("503 Unavailable", false),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        catalog["readiness"] = json!({"agent":{"http":format!("http://127.0.0.1:{port}/ready")}});
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0; 4096];
+            let _ = stream.read(&mut buffer).unwrap();
+            stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nLocation: http://127.0.0.1:1/\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+        });
+        assert_eq!(
+            crate::native_install::host::ready(&config, &catalog, "agent")?,
+            expected
+        );
+        worker.join().unwrap();
+    }
+    assert!(crate::native_install::host::ready(
+        &config, &catalog, "horde"
+    )?);
+    assert!(crate::native_install::host::ready(&config, &catalog, "unknown").is_err());
+    Ok(())
+}
+
+#[test]
+fn immutable_image_preparation_verifies_signed_seed_without_tenant_state() -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use p256::{
+        ecdsa::{Signature, SigningKey, signature::Signer},
+        pkcs8::{EncodePublicKey, LineEnding},
+    };
+    use sha2::{Digest, Sha256};
+    let _backend = mock::Guard::new();
+    let (_temp, _path, config) = host_fixture()?;
+    let catalog_bytes = fs::read(&config.catalog_path)?;
+    let catalog: Value = serde_json::from_slice(&catalog_bytes)?;
+    let artifact = &catalog["profile"]["artifacts"]["service"];
+    let key = SigningKey::from_bytes((&[11u8; 32]).into())?;
+    let pem = key.verifying_key().to_public_key_pem(LineEnding::LF)?;
+    fs::write(&config.trusted_public_key, pem)?;
+    let payload = serde_json::to_vec(
+        &json!({"schema_version":1,"generation":1,"release_id":"r1","system_version":"1","platform":"linux-x86_64","catalog":{"uri":"gs://oss-foundry-system-artifacts/r1/catalog.json","sha256":format!("{:x}",Sha256::digest(&catalog_bytes)),"bytes":catalog_bytes.len()},"artifacts":{"service":{"kind":"dependency","version":"1","uri":"gs://oss-foundry-system-artifacts/r1/service.tar.gz","sha256":artifact["sha256"],"bytes":artifact["bytes"],"source_commit":artifact["sourceCommit"]}},"compatibility":{"host_protocol_min":1,"host_protocol_max":1,"backward_compatible":true,"store_schema_ranges":{}}}),
+    )?;
+    let signature: Signature = key.sign(&payload);
+    let envelope = json!({"schema_version":1,"key_id":"test","payload":STANDARD.encode(payload),"signature":STANDARD.encode(signature.to_der().as_bytes())});
+    fs::write(
+        config.release_dir.join("manifest.json"),
+        serde_json::to_vec(&envelope)?,
+    )?;
+    assert_eq!(lifecycle::prepare(&config)?["mutable_state_created"], false);
+    assert!(!config.state_dir.join("installation-id").exists());
+    assert!(!config.state_dir.join("credentials.json").exists());
+    let mut changed = catalog;
+    changed["completeSystem"] = json!(false);
+    config::private_json(&config.catalog_path, &changed)?;
+    assert!(lifecycle::prepare(&config).is_err());
+    Ok(())
+}
+
+#[test]
+fn targeted_restart_has_ordering_without_stop_propagation() -> Result<()> {
+    let _backend = mock::Guard::new();
+    let (_temp, path, config) = host_fixture()?;
+    lifecycle::bootstrap(&path)?;
+    let before = mock::commands().len();
+    apply_catalog(&path, &config.catalog_path, &["signals".into()])?;
+    let calls = mock::commands();
+    let stopped: Vec<_> = calls[before..]
+        .iter()
+        .filter(|v| v.first().map(String::as_str) == Some("stop"))
+        .collect();
+    assert_eq!(
+        stopped,
+        vec![&vec![
+            "stop".to_owned(),
+            "system-native-signals.service".to_owned()
+        ]]
+    );
+    for (name, unit) in units::render(&config, &installed_catalog(&path)?)? {
+        if name.ends_with(".service") {
+            assert!(!unit.lines().any(|line| line.starts_with("Requires=")));
+        }
+    }
+    Ok(())
+}
+#[test]
+fn security_maintenance_holds_lock_and_reboots_only_inside_window() -> Result<()> {
+    let (_temp, _path, config) = host_fixture()?;
+    let mut calls = Vec::new();
+    let report = maintenance::maintain(
+        &config,
+        || 3,
+        |args| {
+            assert!(maintenance::lease(&config).is_err());
+            calls.push(args.join(" "));
+            Ok(())
+        },
+        || true,
+    )?;
+    assert_eq!(report["reboot"], "requested");
+    assert_eq!(
+        calls,
+        vec![
+            "/usr/bin/apt-get update",
+            "/usr/bin/unattended-upgrade",
+            "reboot"
+        ]
+    );
+    let mut hours = [3, 4].into_iter();
+    let mut calls = Vec::new();
+    let report = maintenance::maintain(
+        &config,
+        || hours.next().unwrap(),
+        |args| {
+            calls.push(args.join(" "));
+            Ok(())
+        },
+        || true,
+    )?;
+    assert_eq!(report["reboot"], "next_maintenance_window");
+    assert!(!calls.contains(&"reboot".into()));
+    assert!(maintenance::maintain(&config, || 4, |_| panic!("outside window"), || true).is_err());
+    assert!(
+        maintenance::maintain(&config, || 3, |_| anyhow::bail!("package failure"), || true)
+            .is_err()
+    );
+    fs::create_dir_all(config.state_dir.join("updates"))?;
+    fs::write(config.state_dir.join("updates/quiesced.json"), "{}")?;
+    assert!(maintenance::maintain(&config, || 3, |_| panic!("quiesced"), || true).is_err());
+    Ok(())
+}
+#[test]
+fn os_configuration_disables_other_reboot_owners_and_bounds_journal() -> Result<()> {
+    let _backend = mock::Guard::new();
+    let temp = tempfile::tempdir()?;
+    maintenance::configure_under(temp.path())?;
+    let apt = fs::read_to_string(temp.path().join("apt/apt.conf.d/99system-maintenance"))?;
+    assert!(apt.contains("Automatic-Reboot \"false\""));
+    assert!(apt.contains("#clear Unattended-Upgrade::Allowed-Origins"));
+    assert!(!apt.contains("${distro_codename}-updates"));
+    let journal = fs::read_to_string(
+        temp.path()
+            .join("systemd/journald.conf.d/system-bounds.conf"),
+    )?;
+    assert!(journal.contains("SystemMaxUse=100M"));
+    assert_eq!(mock::commands().len(), 3);
+    Ok(())
+}

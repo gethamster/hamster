@@ -12,10 +12,13 @@ use std::{
     path::{Path, PathBuf},
 };
 mod configure;
+mod deferred;
+pub(crate) mod host;
 mod provision;
 mod runtime;
 #[cfg(test)]
 mod tests;
+mod tiny;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

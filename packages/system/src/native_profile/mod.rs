@@ -181,6 +181,9 @@ pub(crate) fn read_profile(path: &Path) -> Result<Profile> {
     Ok(profile)
 }
 pub fn prepare(manifest: &Path, state: &Path) -> Result<Value> {
+    prepare_cached(manifest, state, &[])
+}
+pub(crate) fn prepare_cached(manifest: &Path, state: &Path, existing: &[PathBuf]) -> Result<Value> {
     let profile = read_profile(manifest)?;
     let state = paths::state(state, true)?;
     let parent = manifest
@@ -190,6 +193,15 @@ pub fn prepare(manifest: &Path, state: &Path) -> Result<Value> {
         .to_path_buf();
     let mut prepared = BTreeMap::new();
     for (name, artifact) in &profile.artifacts {
+        if let Some(cached) = existing
+            .iter()
+            .map(|root| root.join("artifacts").join(&artifact.sha256))
+            .find(|path| path.is_dir())
+        {
+            archive::verify(&cached, artifact)?;
+            prepared.insert(name, cached);
+            continue;
+        }
         let source = paths::under(&parent, &artifact.archive)?;
         let destination = paths::under(&state, &format!("artifacts/{}", artifact.sha256))?;
         archive::prepare(&source, artifact, &state, &destination)?;

@@ -72,3 +72,12 @@ explicit browser decisions. See docs/local.md and docs/setup.md.
 
   system resources export DIRECTORY
     Export embedded Compose, Helm, and example installation resources.
+
+Native Linux tenant hosts:
+  system host prepare --config /etc/system/image.json
+  system host bootstrap --config /etc/system/host.json
+  system host start|stop|status --config /etc/system/host.json
+  system install|start|stop|status  (automatically uses /etc/system/host.json)
+  system update [--plan|--status|--apply|--rollback] [--component ID|--dependency ID]
+  system update --pin --component ID --version RELEASE
+  system update --unpin --component ID
