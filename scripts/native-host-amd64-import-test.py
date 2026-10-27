@@ -8,6 +8,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("native_host_import", Path(__file__).with_name("native-host-amd64-import.py"))
 module = importlib.util.module_from_spec(spec)
@@ -15,6 +16,66 @@ spec.loader.exec_module(module)
 
 
 class DependencyImportTests(unittest.TestCase):
+    def postgres_prefix(self,root):
+        (root / "bin").mkdir(parents=True)
+        (root / "lib").mkdir()
+        binary=b"\x7fELF\x02\x01"+b"\0"*12+struct.pack("<H",62)
+        (root / "bin/postgres").write_bytes(binary)
+        (root / "bin/postgres").chmod(0o755)
+        (root / "lib/libecpg.so.6.18").write_bytes(binary+b"library")
+        (root / "lib/libecpg.so").symlink_to("libecpg.so.6.18")
+
+    def test_postgresql_seals_real_installed_bytes_then_normalizes_internal_aliases(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base=Path(temporary); work=base / "work";work.mkdir()
+            source=base / "source.tar";source.write_bytes(b"source acquisition")
+            root=base / "postgresql";self.postgres_prefix(root)
+            original=(root / "bin/postgres").read_bytes()
+            module.seal_postgresql_prefix(source,work,root)
+            self.assertFalse((root / "lib/libecpg.so").is_symlink())
+            self.assertEqual((root / "lib/libecpg.so").read_bytes(),(root / "lib/libecpg.so.6.18").read_bytes())
+            self.assertEqual((root / "bin/postgres").read_bytes(),original)
+            module.restore_postgresql_prefix(source,work,root)
+            (work / "compiled-prefix/bin/postgres").write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError,"compiled"):
+                module.restore_postgresql_prefix(source,work,root)
+            self.assertEqual((root / "bin/postgres").read_bytes(),original)
+
+    def test_postgresql_prefix_links_must_remain_inside_its_own_installation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base=Path(temporary); work=base / "work";work.mkdir()
+            source=base / "source.tar";source.write_bytes(b"source acquisition")
+            root=base / "postgresql";self.postgres_prefix(root)
+            (root / "lib/escape").symlink_to("/etc/passwd")
+            with self.assertRaisesRegex(ValueError,"escapes"):
+                module.seal_postgresql_prefix(source,work,root)
+
+    def test_legacy_postgresql_recovery_reinstalls_verified_existing_work_without_reconfigure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base=Path(temporary);work=base / "work";work.mkdir()
+            archive=base / "source.tar"
+            with tarfile.open(archive,"w") as output:
+                member=tarfile.TarInfo("postgresql-17.11/source.c");member.size=6
+                output.addfile(member,io.BytesIO(b"source"))
+            module.extract(archive,work / "extracted")
+            source=work / "extracted/postgresql-17.11"
+            (source / "src").mkdir()
+            root=base / "postgresql"
+            (source / "src/Makefile.global").write_text("prefix = "+str(root)+"\n")
+            self.postgres_prefix(root)
+            def install(argv,cwd):
+                self.assertEqual(argv,["make","install"])
+                self.assertEqual(cwd,source)
+                self.postgres_prefix(root)
+            with patch.object(module.builder,"run",side_effect=install) as command:
+                module.postgresql_payload(archive,work,root,True)
+            self.assertEqual(command.call_count,1)
+            self.assertTrue((work / "postgresql-compiled-output.json").is_file())
+            self.assertFalse((root / "lib/libecpg.so").is_symlink())
+            (source / "source.c").write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError,"source differs"):
+                module.verify_postgresql_source(archive,source,work)
+
     def test_clickhouse_uses_the_real_upstream_binary_path_not_shell_completion(self):
         with tempfile.TemporaryDirectory() as temporary:
             base=Path(temporary)

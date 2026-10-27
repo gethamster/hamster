@@ -176,6 +176,9 @@ class ProducerTests(unittest.TestCase):
             self.assertEqual(set(assembled["profile"]["artifacts"]),set(names))
             self.assertEqual(assembled["applications"]["manifest"]["compositionProfile"],"native")
             self.assertNotIn("images",assembled["applications"]["manifest"])
+            self.assertEqual(assembled["applications"]["manifest"]["sourceTree"],"b"*40)
+            self.assertEqual(assembled["applications"]["manifest"]["sourceCommit"],PIN)
+            self.assertEqual(assembled["applications"]["manifest"]["version"],"0.1.12-native.1")
             self.assertEqual(manifest["sourceCommit"],PIN)
             self.assertEqual((base / "release/bin/system").read_bytes(),elf())
             for name,row in manifest["assets"].items():

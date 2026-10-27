@@ -207,15 +207,19 @@ def node_runtime(catalog):
                                 for name,value in service.get("environment",{}).items()}
 
 
-def distribution_manifest(plan,catalog,evidence,output,version):
-    require(isinstance(version,str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?",version),"Explicit native release version required")
+def system_source_tree(plan,evidence):
     trees={row["sourceTree"] for receipt in evidence.values() for row in receipt["inputs"]
            if row.get("sourceCommit")==plan["systemCommit"] and COMMIT.fullmatch(row.get("sourceTree",""))}
     require(len(trees)==1,"Native distribution requires one measured owning System source tree")
+    return next(iter(trees))
+
+
+def distribution_manifest(plan,catalog,evidence,output,version):
+    require(isinstance(version,str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?",version),"Explicit native release version required")
     helper=catalog["profile"]["artifacts"]["system-helper"]
     assets={path.name:{"sha256":sha(path),"bytes":path.stat().st_size} for path in sorted(output.iterdir()) if path.is_file()}
     return {"schemaVersion":1,"version":version,"repository":"gethamster/system","sourceCommit":plan["systemCommit"],
-        "sourceTree":next(iter(trees)),"platform":TARGET,"nativeOnly":True,"compositionProfile":"native",
+        "sourceTree":system_source_tree(plan,evidence),"platform":TARGET,"nativeOnly":True,"compositionProfile":"native",
         "nativeCatalogs":{"local/linux-x86_64":{"asset":CATALOG,"sha256":sha(output / CATALOG)}},
         "cliPlatforms":{TARGET:{"asset":helper["archive"],"sourceCommit":helper["sourceCommit"],"provenance":"provenance.json"}},
         "applications":copy.deepcopy(catalog["applications"]["manifest"]["applications"]),"assets":assets}
@@ -262,7 +266,7 @@ def assemble_into(reference, plan, components, output, version):
     embedded["applications"]["studio"] = {"asset": artifacts["studio"]["archive"],
         "binarySha256": sha(studio / "bin/foundry"), "sourceCommit": artifacts["studio"]["sourceCommit"]}
     catalog["applications"]["manifest"]={"schemaVersion":1,"version":version,"repository":"gethamster/system",
-        "sourceCommit":plan["systemCommit"],"platform":TARGET,"compositionProfile":"native",
+        "sourceCommit":plan["systemCommit"],"sourceTree":system_source_tree(plan,evidence),"platform":TARGET,"compositionProfile":"native",
         "applications":embedded["applications"],"assets":embedded["assets"]}
     put(output / CATALOG, catalog)
     for binary in ("system", "system-worker", "system-admission"):
