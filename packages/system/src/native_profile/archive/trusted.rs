@@ -1,6 +1,6 @@
 //! Host-only reuse of a full-preparation receipt inside an OS-root trust boundary.
 use super::*;
-use std::{os::unix::fs::MetadataExt, path::PathBuf};
+use std::{io::BufReader, os::unix::fs::MetadataExt, path::PathBuf};
 
 #[derive(Clone)]
 struct Policy {
@@ -60,6 +60,13 @@ impl Policy {
 pub(in crate::native_profile) fn parent(path: &Path) -> Result<()> {
     Policy::system(path)?.parents(path)
 }
+fn decode_receipt(reader: impl Read) -> Result<Receipt> {
+    // Serde reads one byte at a time; buffer inside the existing receipt cap.
+    let reader = BufReader::with_capacity(8 * 1024, reader.take(16 * 1024 * 1024 + 1));
+    serde_json::from_reader(reader)
+        .map_err(|_| anyhow::anyhow!("invalid protected native preparation receipt"))
+}
+
 fn read_receipt(root: &Path, policy: &Policy) -> Result<Receipt> {
     let path = paths::under(root, "receipt.json")?;
     let file = OpenOptions::new()
@@ -72,8 +79,7 @@ fn read_receipt(root: &Path, policy: &Policy) -> Result<Receipt> {
         metadata.is_file() && metadata.len() <= 16 * 1024 * 1024,
         "host receipt exceeds its bound"
     );
-    let receipt: Receipt = serde_json::from_reader(file.take(16 * 1024 * 1024 + 1))
-        .map_err(|_| anyhow::anyhow!("invalid protected native preparation receipt"))?;
+    let receipt = decode_receipt(file)?;
     ensure!(
         !receipt.files.is_empty() && receipt.files.len() <= 100_000,
         "host receipt inventory exceeds its bound"

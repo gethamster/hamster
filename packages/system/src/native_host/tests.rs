@@ -41,6 +41,38 @@ fn generates_all_units_from_catalog_order_without_secrets() -> Result<()> {
     Ok(())
 }
 #[test]
+fn minute_update_timer_bounds_coalescing_within_observation_freshness() -> Result<()> {
+    let catalog = json!({"order":["agent"]});
+    let units = units::render(&config(), &catalog)?;
+    let timer = &units["system-native-update.timer"];
+    let seconds = |key: &str| -> Result<Option<u64>> {
+        timer
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("{key}=")))
+            .map(|value| {
+                Ok(value
+                    .strip_suffix('s')
+                    .context("timer duration must use seconds")?
+                    .parse()?)
+            })
+            .transpose()
+    };
+    let interval = seconds("OnUnitActiveSec")?.context("update interval missing")?;
+    let jitter = seconds("RandomizedDelaySec")?.context("update jitter missing")?;
+    // systemd defaults AccuracySec to one minute when the unit omits it.
+    let accuracy = seconds("AccuracySec")?.unwrap_or(60);
+    assert_eq!(interval, 60);
+    assert_eq!(jitter, 15);
+    assert!(
+        interval + jitter + accuracy <= 90,
+        "update scheduling allowance {}s exceeds the 90s observation window",
+        interval + jitter + accuracy
+    );
+    assert_eq!(accuracy, 1);
+    Ok(())
+}
+
+#[test]
 fn unit_generation_rejects_service_injection_and_duplicate_order() {
     for order in [json!(["bad\nExecStart=evil"]), json!(["studio", "studio"])] {
         assert!(units::render(&config(), &json!({"order":order})).is_err());

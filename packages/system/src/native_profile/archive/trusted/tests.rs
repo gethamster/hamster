@@ -1,5 +1,10 @@
 use super::*;
-use std::{io::Write, os::unix::fs::symlink, process::Stdio};
+use std::{
+    cell::Cell,
+    io::{Cursor, Write},
+    os::unix::fs::symlink,
+    process::Stdio,
+};
 
 struct Fixture {
     temporary: tempfile::TempDir,
@@ -178,4 +183,72 @@ fn symlinks_and_special_files_cannot_enter_the_root_trust_boundary() -> Result<(
     );
     assert!(fixture.verify().is_err());
     Ok(())
+}
+
+struct CountedRead<'a> {
+    source: Cursor<&'a [u8]>,
+    calls: &'a Cell<usize>,
+    bytes: &'a Cell<usize>,
+}
+impl Read for CountedRead<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.calls.set(self.calls.get() + 1);
+        let read = self.source.read(buffer)?;
+        self.bytes.set(self.bytes.get() + read);
+        Ok(read)
+    }
+}
+
+#[test]
+fn large_protected_receipt_amortizes_underlying_reads() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let receipt = Receipt {
+        artifact: fixture.artifact,
+        files: (0..50_000)
+            .map(|index| {
+                (
+                    format!("app/node_modules/package-{index:05}/index.js"),
+                    "a".repeat(64),
+                )
+            })
+            .collect(),
+    };
+    let encoded = serde_json::to_vec_pretty(&receipt)?;
+    assert!(encoded.len() > 4 * 1024 * 1024);
+    let calls = Cell::new(0);
+    let bytes = Cell::new(0);
+    let decoded = decode_receipt(CountedRead {
+        source: Cursor::new(&encoded),
+        calls: &calls,
+        bytes: &bytes,
+    })?;
+    assert_eq!(decoded.artifact, receipt.artifact);
+    assert_eq!(decoded.files, receipt.files);
+    assert_eq!(bytes.get(), encoded.len());
+    assert!(
+        calls.get() <= encoded.len().div_ceil(8192) + 1,
+        "large receipt used {} reads for {} bytes",
+        calls.get(),
+        encoded.len()
+    );
+    Ok(())
+}
+
+#[test]
+fn buffered_receipt_keeps_the_reader_ceiling_and_parse_rejections() {
+    let input = vec![b' '; 16 * 1024 * 1024 + 8192];
+    let calls = Cell::new(0);
+    let bytes = Cell::new(0);
+    assert!(
+        decode_receipt(CountedRead {
+            source: Cursor::new(&input),
+            calls: &calls,
+            bytes: &bytes,
+        })
+        .is_err()
+    );
+    assert_eq!(bytes.get(), 16 * 1024 * 1024 + 1);
+    for malformed in [b"{".as_slice(), b"{} trailing", b"not json"] {
+        assert!(decode_receipt(malformed).is_err());
+    }
 }
