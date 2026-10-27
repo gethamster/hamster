@@ -289,8 +289,21 @@ lean carrier. The fresh paired backup and database byte checks passed; only five
 installation control files were restored, and one supported 0.1.7 restart returned
 all eleven services healthy with the same grant, usage and due time. The failed
 0.1.8 staging is preserved and must not be overwritten. The next distribution is
-0.1.9: its strict canonical carrier compatibility repair passed focused
-regressions, while full qualification, artifacts, installation and publication remain
+0.1.9: its strict canonical carrier compatibility repair passed required checks and artifact qualification,
+and the supported SDK26 installation passed its artifact audit, paired backup,
+twelve-service checks and preservation of all 227 prior history chunks. It remains
+unpublished. A real Argon turn then exposed an existing component-project display
+bug: optional Signals enrichment discarded the otherwise authorized conversation
+when the component intentionally had no Signals token. The next distribution,
+0.1.10, makes that enrichment conditional on an existing scoped Signals grant.
+Its regression failed before the repair and passed afterward, including native
+history, zero Signals requests without a Signals token, and unchanged authorization
+negatives. The required repository checks and three isolated PostgreSQL tests
+passed. Additional projection scenarios cover frozen briefs, previews, human
+acceptance, failed runs, source mismatch rejection and verified merge readback.
+The complete projection function covers 149 of 155 mapped lines and 352 of 383
+code regions; the scoped-grant helper covers every mapped line and code region.
+Artifact qualification, the public reply/reload journey and publication remain
 pending. Before these upgrades, System 0.1.4
 retained SDK20 at `f347b6dd56a87dda5ce20811a76d3d0d484ead71`.
 Horde remains [v0.6.50](https://github.com/gethamster/horde/releases/tag/v0.6.50)

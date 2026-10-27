@@ -94,6 +94,9 @@ impl Clients {
             .filter(|g| g.tenant_id == tenant)
             .ok_or(AppError::Forbidden)
     }
+    pub fn signals_read_enabled(&self, project: &str, tenant: &str) -> AppResult<bool> {
+        Ok(self.grant(project, tenant)?.signals_token.is_some())
+    }
     pub fn conversation_request(
         &self,
         method: reqwest::Method,
