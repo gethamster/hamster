@@ -9,11 +9,13 @@ Verified upstream dependency payloads use native-host-amd64.py record separately
 import argparse
 import importlib.util
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import platform
 import re
 import shutil
 import subprocess
+import tarfile
+import tempfile
 
 spec = importlib.util.spec_from_file_location("native_host_amd64", Path(__file__).with_name("native-host-amd64.py"))
 producer = importlib.util.module_from_spec(spec)
@@ -100,6 +102,81 @@ def source_tree(repository, revision, work):
     run(["git", "archive", "--format=tar", "--output", archive, revision], source)
     return source, {"path": str(archive), "sha256": producer.sha(archive), "bytes": archive.stat().st_size,
                     "sourceCommit": revision, "sourceTree": capture(["git", "rev-parse", "HEAD^{tree}"], source)}
+
+
+def extract_owned_agent(archive,destination,package_name):
+    producer.require(re.fullmatch(r"[A-Za-z0-9_.-]+",package_name),"Unsafe Agent package name")
+    destination.mkdir(parents=True,exist_ok=False)
+    seen,total=set(),0
+    with tarfile.open(archive) as source:
+        for member in source:
+            relative=PurePosixPath(member.name)
+            producer.require(not relative.is_absolute() and ".." not in relative.parts and relative.parts
+                and relative.parts[0]==package_name and "\\" not in member.name
+                and not any(ord(c)<32 for c in member.name),"Unsafe owning Agent archive path")
+            name=relative.as_posix()
+            producer.require(name not in seen,"Duplicate owning Agent archive path")
+            seen.add(name);total+=member.size
+            producer.require(member.size>=0 and len(seen)<=20000 and total<=4*1024**3,"Owning Agent archive exceeds extraction bounds")
+            producer.require((member.isdir() or member.isfile()) and not member.mode & 0o7000,
+                             "Owning Agent archive contains a link, special file, or privileged mode")
+            path=destination.joinpath(*relative.parts)
+            if member.isdir(): path.mkdir(parents=True,exist_ok=True)
+            else:
+                path.parent.mkdir(parents=True,exist_ok=True)
+                with source.extractfile(member) as input_file,path.open("xb") as output_file:
+                    shutil.copyfileobj(input_file,output_file)
+                producer.require(path.stat().st_size==member.size,"Owning Agent archive member truncated")
+                path.chmod(member.mode & 0o777)
+    producer.require(seen,"Owning Agent archive is empty")
+
+
+def verify_owned_agent(package,source,expected_commit):
+    producer.require(capture(["git","rev-parse","HEAD"],source)==expected_commit
+        and not capture(["git","status","--porcelain","--","apps/agent"],source),"Owning Agent source is not the clean selected revision")
+    app=source / "apps/agent"
+    module_spec=importlib.util.spec_from_file_location("trusted_agent_package",app / "scripts/native_package.py")
+    owner=importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(owner)
+    manifest=owner.verify(package)
+    producer.require(manifest["source"]["gitCommit"]==expected_commit and not manifest["source"]["dirty"]
+        and manifest["source"]["files"]==owner.source_files(app),"Owning Agent package source identity differs")
+    producer.require(manifest["platform"]=={"os":"Linux","architecture":"x86_64","rustTarget":producer.TARGET},
+                     "Owning Agent package platform differs")
+    execution=manifest["build"]["execution"]
+    producer.require(execution["profile"]=="local" and execution["sandboxBackend"]=="process",
+                     "Owning Agent requires the native local process backend")
+    return manifest
+
+
+def materialize_agent_package(packages,source,expected_commit,expected_sha=None):
+    archives=list(packages.glob("system-agent-*-"+producer.TARGET+".tar.gz"))
+    producer.require(len(archives)==1,"Expected one owning native Agent archive")
+    archive=archives[0]
+    producer.require(archive.is_file() and not archive.is_symlink() and archive.stat().st_size<=4*1024**3,
+                     "Owning Agent archive must be a bounded regular file")
+    digest=producer.sha(archive)
+    sidecar=archive.with_suffix(archive.suffix+".sha256")
+    producer.require(sidecar.is_file() and not sidecar.is_symlink() and sidecar.stat().st_size<1024,
+                     "Owning Agent archive checksum receipt missing")
+    checksum=sidecar.read_text().split()
+    producer.require(checksum==[digest,archive.name],"Owning Agent archive SHA receipt differs")
+    producer.require(expected_sha is None or (re.fullmatch(r"[0-9a-f]{64}",expected_sha) and expected_sha==digest),
+                     "Owning Agent archive SHA differs from the recorded build receipt")
+    package_name=archive.name[:-len(".tar.gz")]
+    destination=packages / package_name
+    with tempfile.TemporaryDirectory(prefix=".agent-materialize-",dir=packages) as temporary:
+        extracted=Path(temporary) / "contents"
+        extract_owned_agent(archive,extracted,package_name)
+        candidate=extracted / package_name
+        manifest=verify_owned_agent(candidate,source,expected_commit)
+        manifest_sha=producer.sha(candidate / "manifest.json")
+        if destination.exists():
+            producer.require(producer.inventory(destination)==producer.inventory(candidate),"Materialized Agent differs from its owning archive")
+        else: candidate.rename(destination)
+    return destination,{"path":str(archive),"sha256":digest,"bytes":archive.stat().st_size,"sourceCommit":expected_commit,
+        "manifestSha256":manifest_sha,"checksumSidecarSha256":producer.sha(sidecar),
+        "nativeDeploymentId":manifest["artifacts"]["nativeDeploymentId"],"kind":"owning-native-package"}
 
 
 def copy_binary(source, root, name):
@@ -274,7 +351,7 @@ def output_identity(paths):
     return {str(path):{"sha256":producer.sha(path),"bytes":path.stat().st_size} for path in paths}
 
 
-def build_component(plan, name, sources, work, cache, output, *, package_only=False, tool_inputs=()):
+def build_component(plan, name, sources, work, cache, output, *, package_only=False, tool_inputs=(),agent_package_sha256=None):
     producer.require(platform.system() == "Linux" and platform.machine() in ("x86_64", "amd64"), "Use a native Linux AMD64 Foundry builder")
     producer.require(producer.NAME.fullmatch(name) and name in plan["components"], "Invalid component selection")
     component = plan["components"][name]
@@ -303,12 +380,28 @@ def build_component(plan, name, sources, work, cache, output, *, package_only=Fa
     if not package_only:
         for cwd, argv in commands(name):
             run([argument.format(target=target, source=source, packages=packages) for argument in argv], source / cwd, env)
+    owning=[]
+    recovering_agent=(package_only and name=="agent" and not (work / "build-output.json").exists())
+    if name=="agent":
+        producer.require(not recovering_agent or agent_package_sha256 is not None,
+                         "Agent recovery requires the original owning archive SHA receipt")
+        _,receipt=materialize_agent_package(packages,source,component["sourceCommit"],agent_package_sha256)
+        if recovering_agent: receipt["kind"]="owning-native-package-recovery"
+        owning=[receipt]
     identity={"sourceCommit":component["sourceCommit"],"outputs":output_identity(build_outputs(name,source,target,packages))}
-    if package_only:
+    if recovering_agent:
+        # The owning packager's genuine archive/manifest is the original
+        # attestation. Do not manufacture a prior generic build-output receipt.
+        identities=owning
+    elif package_only:
         producer.require(producer.load(work / "build-output.json")==identity,
                          "Retained compiled outputs differ from the original source-build receipt")
     else:
         producer.put(work / "build-output.json",identity)
+    if not recovering_agent:
+        receipt=work / "build-output.json"
+        identities=[{"path":str(receipt),"sha256":producer.sha(receipt),"bytes":receipt.stat().st_size,
+                     "kind":"compiled-output-identity"},*owning]
     if name == "walgit":
         producer.require(tool_inputs, "Verified git/git-lfs/coreutils acquisition receipts required")
     root = output / name
@@ -326,9 +419,7 @@ def build_component(plan, name, sources, work, cache, output, *, package_only=Fa
             "sourceCommit":capture(["git","rev-parse","HEAD"],adapter_source),
             "sourceTree":capture(["git","rev-parse","HEAD^{tree}"],adapter_source),"sourcePath":adapter_path}]
     bundle_libraries(root)
-    receipt=work / "build-output.json"
-    producer.record_payload(plan, name, root, output / (name + ".provenance.json"), [source_input,
-        {"path":str(receipt),"sha256":producer.sha(receipt),"bytes":receipt.stat().st_size,"kind":"compiled-output-identity"}, *tool_inputs])
+    producer.record_payload(plan, name, root, output / (name + ".provenance.json"), [source_input,*identities,*tool_inputs])
 
 
 def main():
@@ -341,12 +432,14 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--package-only", action="store_true", help="Reuse retained compiled outputs; stage a fresh output directory")
     parser.add_argument("--tool-inputs", help="JSON acquisition receipts for verified Git, Git LFS and coreutils packages")
+    parser.add_argument("--agent-package-sha256",help="Original owning archive SHA for Agent recovery without a generic build-output receipt")
     args = parser.parse_args()
     plan = producer.load(args.plan)
     paths = {key: Path(getattr(args, key)).resolve() for key in ("sources", "work", "cache", "output")}
     for name in args.component:
         build_component(plan, name, paths["sources"], paths["work"] / name, paths["cache"], paths["output"],
-                        package_only=args.package_only, tool_inputs=producer.load(args.tool_inputs) if args.tool_inputs else ())
+                        package_only=args.package_only, tool_inputs=producer.load(args.tool_inputs) if args.tool_inputs else (),
+                        agent_package_sha256=args.agent_package_sha256)
 
 
 if __name__ == "__main__":

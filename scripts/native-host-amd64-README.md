@@ -72,6 +72,15 @@ original build-output.json and verifies every retained compiled output against
 it. An old recipe without that receipt must rerun the current build against its
 trusted Cargo cache; do not invent a replacement receipt for old outputs.
 
+PostgreSQL installation aliases are normalized to internally owned plain files,
+with a real compiled-prefix identity receipt created before dependency bundling.
+The importer supports --asset postgresql --package-only only when its work is
+retained. It validates that receipt before reuse. For older work without a
+receipt, it verifies original source files against the pinned source archive and
+runs incremental make install at the same recorded prefix before creating a new
+receipt. If the compiled work was not preserved, use the cached verified source
+archive and a fresh build; an installed prefix alone is not prior build evidence.
+
 The source producer records clean source commit/tree and source archive hashes,
 raw compiled-output identities, complete final file inventories, and auxiliary
 inputs. ClickStack's System-owned adapter is independently measured against its

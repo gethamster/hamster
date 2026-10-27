@@ -14,7 +14,9 @@ import stat
 import struct
 import subprocess
 import tarfile
+import tempfile
 import urllib.request
+import uuid
 import zipfile
 
 spec = importlib.util.spec_from_file_location("native_host_build", Path(__file__).with_name("native-host-amd64-build.py"))
@@ -171,7 +173,97 @@ def import_horde(row,plan,cache,work,root,repository):
     return inputs
 
 
-def normalize(name,path,work,root):
+def preserve_postgresql_prefix(root,work):
+    if root.exists():
+        producer.require(root.is_dir() and not root.is_symlink(),"PostgreSQL prefix must be a real directory")
+        root.rename(work / ("retained-prefix-"+uuid.uuid4().hex))
+
+
+def installed_postgresql_identity(root):
+    files,aliases={},{}
+    for path in sorted(root.rglob("*")):
+        selected=path.resolve(strict=True)
+        producer.require(selected.is_relative_to(root.resolve()),"PostgreSQL alias escapes owning installation")
+        if selected.is_dir():
+            producer.require(not path.is_symlink(),"PostgreSQL directory aliases require explicit reconciliation")
+            continue
+        producer.require(selected.is_file(),"PostgreSQL installed prefix contains a special file")
+        name=path.relative_to(root).as_posix()
+        files[name]={"sha256":producer.sha(selected),"bytes":selected.stat().st_size,
+                     "mode":stat.S_IMODE(selected.stat().st_mode)}
+        if path.is_symlink(): aliases[name]=os.readlink(path)
+    producer.require(files,"PostgreSQL installed prefix is empty")
+    return files,aliases
+
+
+def seal_postgresql_prefix(archive,work,root):
+    producer.require(root.is_dir() and not root.is_symlink(),"PostgreSQL prefix must be a real directory")
+    compiled=work / "compiled-prefix"
+    if compiled.exists():
+        compiled.rename(work / ("unrecorded-prefix-"+uuid.uuid4().hex))
+    installed,aliases=installed_postgresql_identity(root)
+    producer.put(work / "postgresql-compiled-output.json",{"schemaVersion":1,
+        "sourceArchiveSha256":producer.sha(archive),"files":installed,"installedAliases":aliases})
+    # Normalize only internally owned aliases. Preserve the installed original
+    # prefix separately; no initialized database or tenant state is involved.
+    builder.copy_plain(root,compiled,owner=root)
+    producer.platform_files(compiled)
+    producer.require(producer.inventory(compiled)==installed,"PostgreSQL installed bytes changed during normalization")
+    preserve_postgresql_prefix(root,work)
+    builder.copy_plain(compiled,root,owner=compiled)
+
+
+def restore_postgresql_prefix(archive,work,root):
+    receipt=producer.load(work / "postgresql-compiled-output.json")
+    compiled=work / "compiled-prefix"
+    producer.require(receipt.get("schemaVersion")==1 and receipt.get("sourceArchiveSha256")==producer.sha(archive)
+        and receipt.get("files")==producer.inventory(compiled),"Retained PostgreSQL compiled output receipt differs")
+    preserve_postgresql_prefix(root,work)
+    builder.copy_plain(compiled,root,owner=compiled)
+
+
+def verify_postgresql_source(archive,source,work):
+    producer.require(source.is_dir() and not source.is_symlink() and source.resolve().is_relative_to(work.resolve()),
+                     "PostgreSQL compiled source must remain in its owning work directory")
+    with tempfile.TemporaryDirectory(prefix=".postgres-source-proof-",dir=work) as temporary:
+        reference=Path(temporary) / "source"
+        extract(archive,reference)
+        original=single_directory(reference)
+        for path in original.rglob("*"):
+            if not path.is_file(): continue
+            selected=source / path.relative_to(original)
+            producer.require(selected.is_file() and selected.resolve().is_relative_to(source.resolve())
+                and producer.sha(selected)==producer.sha(path),"Retained PostgreSQL source differs from pinned acquisition")
+
+
+def postgresql_payload(archive,work,root,package_only):
+    receipt=work / "postgresql-compiled-output.json"
+    if package_only and receipt.is_file():
+        restore_postgresql_prefix(archive,work,root)
+        return
+    if package_only:
+        source=single_directory(work / "extracted")
+        verify_postgresql_source(archive,source,work)
+        configuration=(source / "src/Makefile.global").read_text()
+        prefix=re.search(r"(?m)^prefix\s*=\s*(.+)$",configuration)
+        producer.require(prefix and prefix.group(1).strip()==str(root),"Retained PostgreSQL install prefix differs")
+        preserve_postgresql_prefix(root,work)
+        # Existing compiled work is reused. `make install` may finish an
+        # interrupted incremental build, but no fresh configure/full build runs.
+        builder.run(["make","install"],source)
+    else:
+        extract(archive,work / "extracted")
+        source=single_directory(work / "extracted")
+        builder.run([source / "configure","--prefix="+str(root),"--with-openssl"],source)
+        builder.run(["make","-j8"],source)
+        builder.run(["make","install"],source)
+    seal_postgresql_prefix(archive,work,root)
+
+
+def normalize(name,path,work,root,*,package_only=False):
+    if name=="postgresql":
+        postgresql_payload(path,work,root,package_only)
+        return
     if name=="minio-client":
         root.mkdir(parents=True)
         builder.copy_plain(path,root / "bin/mc")
@@ -212,10 +304,6 @@ def normalize(name,path,work,root):
         producer.require(all((vendor / part).exists() for part in ("bin/codex-code-mode-host","codex-path/rg",
             "codex-resources/bwrap","codex-package.json")),"Complete owning Codex vendor package required")
         builder.copy_plain(vendor,root)
-    elif name=="postgresql":
-        builder.run([source / "configure","--prefix="+str(root),"--with-openssl"],source)
-        builder.run(["make","-j2"],source)
-        builder.run(["make","install"],source)
     else: raise ValueError("Unsupported dependency import: "+name)
 
 
@@ -224,24 +312,33 @@ def main():
     for name in ("assets","plan","cache","work","output"): parser.add_argument("--"+name,required=True)
     parser.add_argument("--asset",action="append",required=True)
     parser.add_argument("--horde-source")
+    parser.add_argument("--package-only",action="store_true",help="PostgreSQL only: reuse attested compiled prefix or verified existing source/work via incremental make install")
     args=parser.parse_args()
     producer.require(platform.system()=="Linux" and platform.machine() in ("x86_64","amd64"),"Acquire and qualify on the native AMD64 Foundry builder")
     assets,plan=producer.load(args.assets)["assets"],producer.load(args.plan)
     cache,work,output=(Path(getattr(args,key)).resolve() for key in ("cache","work","output"))
+    producer.require(not args.package_only or args.asset==["postgresql"],"Dependency package-only supports PostgreSQL alone")
     for name in args.asset:
         producer.require(producer.NAME.fullmatch(name) and name in assets and name in plan["components"],"Invalid asset selection")
         row=assets[name]
         producer.require(row["sourceCommit"]==plan["components"][name]["sourceCommit"],"Asset owning source revision differs: "+name)
         stage,root=work / name,output / name
-        stage.mkdir(parents=True,exist_ok=False)
-        producer.require(not root.exists(),"Payload already exists; reconcile rather than overwrite")
+        if args.package_only:
+            producer.require(stage.is_dir() and not stage.is_symlink(),"PostgreSQL retained work directory missing")
+        else:
+            stage.mkdir(parents=True,exist_ok=False)
+            producer.require(not root.exists(),"Payload already exists; reconcile rather than overwrite")
         if name=="horde":
             producer.require(args.horde_source,"Horde requires its owning source Git key anchor")
             inputs=import_horde(row,plan,cache,stage,root,Path(args.horde_source))
         else:
             path,receipt=acquire(row,cache,name)
-            normalize(name,path,stage,root)
+            normalize(name,path,stage,root,package_only=args.package_only)
             inputs=[receipt]
+            if name=="postgresql":
+                compiled=stage / "postgresql-compiled-output.json"
+                inputs.append({"path":str(compiled),"sha256":producer.sha(compiled),"bytes":compiled.stat().st_size,
+                               "kind":"compiled-output-identity"})
         builder.bundle_libraries(root)
         producer.record_payload(plan,name,root,output / (name+".provenance.json"),inputs)
 
