@@ -163,7 +163,8 @@ pub fn build(
                             service["artifact"]
                                 .as_str()
                                 .is_some_and(|id| selected.contains(id))
-                                && service != &baseline["profile"]["services"][name]
+                                && (service != &baseline["profile"]["services"][name]
+                                    || next["readiness"][name] != baseline["readiness"][name])
                         })
                     })
         };
@@ -219,6 +220,14 @@ pub fn build(
     let services = next["profile"]["services"]
         .as_object()
         .context("native services missing")?;
+    if selection.current.is_some() {
+        ensure!(
+            baseline["profile"]["services"]
+                .as_object()
+                .is_some_and(|old| old.keys().all(|name| services.contains_key(name))),
+            "automatic updates cannot silently remove catalog services"
+        );
+    }
     let mut affected = BTreeSet::new();
     for (name, service) in services {
         let direct = service["artifact"]
@@ -236,14 +245,19 @@ pub fn build(
         let command_changed = selection.current.is_some()
             && (request.artifact.is_none() || selected_service)
             && service != &baseline["profile"]["services"][name];
-        if direct || dependency || command_changed || application_changed {
+        let readiness_changed = selection.current.is_some()
+            && (request.artifact.is_none() || selected_service)
+            && next["readiness"][name] != baseline["readiness"][name];
+        if direct || dependency || command_changed || application_changed || readiness_changed {
             affected.insert(name.clone());
             merged["profile"]["services"][name] = service.clone();
         }
     }
     if selection.current.is_some()
         && request.artifact.is_none()
-        && (next["files"] != baseline["files"] || next["initialise"] != baseline["initialise"])
+        && (["files", "initialise", "order"]
+            .iter()
+            .any(|key| next[*key] != baseline[*key]))
     {
         affected.extend(services.keys().cloned());
     }
@@ -598,5 +612,34 @@ mod tests {
             payload.catalog["profile"]["artifacts"]["node"],
             old["profile"]["artifacts"]["node"]
         );
+    }
+    #[test]
+    fn readiness_and_order_changes_are_applied_and_service_removal_is_held() {
+        let (release, catalog, _) = release();
+        let mut next = catalog.clone();
+        next["readiness"] = json!({"studio":{"http":"http://127.0.0.1:8080/ready"}});
+        let selected = Selection {
+            schema_version: 1,
+            current: Some(Applied::from_release(&release, catalog.clone())),
+            ..Selection::default()
+        };
+        let plan =
+            build(&release, &next, &selected, &catalog, &Request::default()).expect("readiness");
+        assert_eq!(plan.services, vec!["studio"]);
+        assert!(!plan.no_change);
+        let mut order = catalog.clone();
+        order["order"] = json!(["postgres", "studio"]);
+        assert_eq!(
+            build(&release, &order, &selected, &catalog, &Request::default())
+                .expect("order")
+                .services,
+            vec!["postgres", "studio"]
+        );
+        let mut removed = catalog.clone();
+        removed["profile"]["services"]
+            .as_object_mut()
+            .expect("services")
+            .remove("postgres");
+        assert!(build(&release, &removed, &selected, &catalog, &Request::default()).is_err());
     }
 }
