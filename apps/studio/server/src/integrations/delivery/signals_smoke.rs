@@ -3,7 +3,7 @@ use super::*;
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
     routing::get,
 };
 use sqlx::{
@@ -25,16 +25,32 @@ struct Owner {
     finding: Arc<Mutex<Value>>,
     receipts: Arc<Mutex<Value>>,
     reads: Arc<AtomicUsize>,
+    native_reads: Arc<AtomicUsize>,
+    forbid: Arc<AtomicBool>,
     revoke: Arc<AtomicBool>,
     revoke_grant: Arc<Mutex<Option<Uuid>>>,
 }
-async fn list(State(owner): State<Owner>, headers: HeaderMap) -> Json<Value> {
+async fn list(State(owner): State<Owner>, headers: HeaderMap) -> (StatusCode, Json<Value>) {
     assert_eq!(headers["x-tenant-id"], "signals-smoke");
     owner.reads.fetch_add(1, Ordering::SeqCst);
+    if owner.forbid.load(Ordering::SeqCst) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"fixture denial"})),
+        );
+    }
     let finding = owner.finding.lock().unwrap().clone();
     let mut foreign = finding.clone();
     foreign["thread_id"] = json!(Uuid::new_v4());
-    Json(json!({"items":[finding,foreign]}))
+    (StatusCode::OK, Json(json!({"items":[finding,foreign]})))
+}
+async fn native_history(State(owner): State<Owner>, Path(session): Path<String>) -> String {
+    assert_eq!(session, "component-native-session");
+    owner.native_reads.fetch_add(1, Ordering::SeqCst);
+    format!(
+        "{}\n",
+        json!({"type":"message.completed","meta":{"id":"component-reply"},"data":{"turnId":"component-turn","stepIndex":0,"message":"COMPONENT-NATIVE-REPLY"}})
+    )
 }
 async fn resolutions(State(owner): State<Owner>, Path(id): Path<String>) -> Json<Value> {
     assert_eq!(owner.finding.lock().unwrap()["id"], id);
@@ -76,6 +92,105 @@ async fn postgres_signals_discovery_feedback_smoke() -> anyhow::Result<()> {
         .execute(&admin)
         .await?;
     result
+}
+
+async fn component_projection(
+    state: &AppState,
+    owner: &Owner,
+    org: Uuid,
+    actor: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    origin: &str,
+) -> anyhow::Result<()> {
+    let conversation = Uuid::new_v4();
+    sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
+        .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).execute(&state.pool).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,adam_session_id,application_id,runtime_url,application_revision,execution_tenant,execution_project) VALUES($1,$2,$3,$4,$5,'component-projection','component-native-session','system-agent',$6,'component-native-revision','signals-smoke','signals-project')")
+        .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(origin).execute(&state.pool).await?;
+    let horde_only = json!({"signals-project":{"organizationId":org,"tenantId":"signals-smoke","hordeToken":"fixture-horde-only","repo":"/workspace/component"}}).to_string();
+    unsafe {
+        std::env::set_var("FOUNDRY_BACKEND_CREDENTIALS_JSON", &horde_only);
+    }
+    let before = owner.reads.load(Ordering::SeqCst);
+    let readable = conversations::load(state, actor, conversation, "read").await?;
+    assert_eq!(readable.id, conversation);
+    let component_scope = scope(state, actor, thread, "read").await?;
+    assert_eq!(component_scope.org, org);
+    assert_eq!(component_scope.backend_project, "signals-project");
+    assert_eq!(component_scope.tenant, "signals-smoke");
+    let clients = Clients::configured(org)?;
+    let grant = clients.grant(&component_scope.backend_project, &component_scope.tenant)?;
+    assert_eq!(grant.horde_token.as_deref(), Some("fixture-horde-only"));
+    assert!(grant.signals_token.is_none());
+    eprintln!(
+        "component projection calibration passed: readable conversation and exact Horde-only scope"
+    );
+    let view = project_thread(state, actor, thread).await?;
+    assert_eq!(
+        view["conversationId"],
+        conversation.to_string(),
+        "optional Signals enrichment must not hide an authorized native conversation"
+    );
+    assert_eq!(
+        owner.reads.load(Ordering::SeqCst),
+        before,
+        "a Horde-only component has no Signals read entitlement"
+    );
+    assert_eq!(
+        std::env::var("FOUNDRY_BACKEND_CREDENTIALS_JSON")?,
+        horde_only,
+        "projection must not enroll or broaden service credentials"
+    );
+    let history = conversations::history_as(state, actor, conversation).await?;
+    assert_eq!(
+        history["events"][0]["data"]["message"],
+        "COMPONENT-NATIVE-REPLY"
+    );
+    assert_eq!(owner.native_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(owner.reads.load(Ordering::SeqCst), before);
+    // Missing entitlement is optional only after validating the exact owning scope.
+    for invalid in [
+        json!({"signals-project":{"organizationId":Uuid::new_v4(),"tenantId":"signals-smoke","hordeToken":"fixture-horde-only"}}).to_string(),
+        json!({"signals-project":{"organizationId":org,"tenantId":"wrong-tenant","hordeToken":"fixture-horde-only"}}).to_string(),
+        "{}".into(),
+        json!({"signals-project":{"organizationId":org,"tenantId":7,"hordeToken":"fixture-horde-only"}}).to_string(),
+        json!({"signals-project":{"organizationId":org,"tenantId":"signals-smoke","signalsToken":7}}).to_string(),
+    ] {
+        unsafe { std::env::set_var("FOUNDRY_BACKEND_CREDENTIALS_JSON", invalid); }
+        assert!(project_thread(state, actor, thread).await.is_err(), "an invalid component binding must not become an optional Signals skip");
+        assert_eq!(owner.reads.load(Ordering::SeqCst), before);
+    }
+    unsafe {
+        std::env::set_var("FOUNDRY_BACKEND_CREDENTIALS_JSON", &horde_only);
+    }
+    sqlx::query("UPDATE users SET active=false WHERE id=$1")
+        .bind(actor)
+        .execute(&state.pool)
+        .await?;
+    assert!(
+        project_thread(state, actor, thread).await.is_err(),
+        "revoked native conversation access must remain denied"
+    );
+    assert_eq!(owner.reads.load(Ordering::SeqCst), before);
+    sqlx::query("UPDATE users SET active=true WHERE id=$1")
+        .bind(actor)
+        .execute(&state.pool)
+        .await?;
+    unsafe {
+        std::env::set_var("FOUNDRY_BACKEND_CREDENTIALS_JSON", json!({"signals-project":{"organizationId":org,"tenantId":"signals-smoke","signalsToken":"fixture-only"}}).to_string());
+    }
+    owner.forbid.store(true, Ordering::SeqCst);
+    assert!(
+        matches!(
+            project_thread(state, actor, thread).await,
+            Err(AppError::Forbidden)
+        ),
+        "an entitled service's actual Forbidden response must propagate"
+    );
+    assert_eq!(owner.reads.load(Ordering::SeqCst), before + 1);
+    owner.forbid.store(false, Ordering::SeqCst);
+    Ok(())
 }
 
 async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
@@ -127,6 +242,8 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         finding: Arc::new(Mutex::new(finding.clone())),
         receipts: Arc::new(Mutex::new(json!([]))),
         reads: Arc::new(AtomicUsize::new(0)),
+        native_reads: Arc::new(AtomicUsize::new(0)),
+        forbid: Arc::new(AtomicBool::new(false)),
         revoke: Arc::new(AtomicBool::new(false)),
         revoke_grant: Arc::new(Mutex::new(None)),
     };
@@ -136,6 +253,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         axum::serve(
             listener,
             Router::new()
+                .route("/eve/v1/session/{id}/stream", get(native_history))
                 .route("/v1/findings", get(list))
                 .route("/v1/findings/{id}/resolutions", get(resolutions))
                 .with_state(owner.clone()),
@@ -159,6 +277,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         std::env::set_var("FOUNDRY_BACKEND_CREDENTIALS_JSON",json!({"signals-project":{"organizationId":org,"tenantId":"signals-smoke","signalsToken":"fixture-only"}}).to_string());
     }
     let result=async {
+        component_projection(&state, &owner, org, actor, project, thread, &origin).await?;
         let context=crate::intelligence::browser_context(&state,actor,org,Some(thread)).await?;
         // No local finding operation and no Run is required to discover an owner's external finding.
         let inspected=crate::intelligence::execute(&state,&context,"signals.inspect",json!({"threadId":thread})).await?;

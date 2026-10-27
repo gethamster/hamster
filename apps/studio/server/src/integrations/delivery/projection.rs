@@ -173,7 +173,9 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     if provisioned {
         let scope = scope(state, actor, id, "read").await?;
         let clients = Clients::configured(scope.org)?;
-        if clients.signals.is_some() {
+        if clients.signals.is_some()
+            && clients.signals_read_enabled(&scope.backend_project, &scope.tenant)?
+        {
             if result["backend"].is_null() {
                 result["backend"] = json!({});
             }
