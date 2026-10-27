@@ -17,6 +17,8 @@ struct Owner {
     summary: Value,
     release: Value,
     preview: Value,
+    changes: Value,
+    changes_unavailable: bool,
     unavailable: bool,
 }
 async fn release(
@@ -38,19 +40,41 @@ async fn owning_preview(
     assert_eq!(owner.preview["preview_id"], id);
     Json(owner.preview.clone())
 }
+async fn create_preview(
+    State(owner): State<Arc<Mutex<Owner>>>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let owner = owner.lock().unwrap();
+    let attestation = &owner.summary["run"]["checkpoint"]["attestation"];
+    assert_eq!(body["checkpoint_payload_b64"], attestation["payload_b64"]);
+    assert_eq!(
+        body["checkpoint_signature_hex"],
+        attestation["signature_hex"]
+    );
+    Json(owner.preview.clone())
+}
 async fn horde(
     State(owner): State<Arc<Mutex<Owner>>>,
     Path((project, operation)): Path<(String, String)>,
     Json(body): Json<Value>,
-) -> Json<Value> {
+) -> Result<Json<Value>, StatusCode> {
     assert_eq!(project, "project");
     assert_eq!(body["task"], "original-run");
-    Json(match operation.as_str() {
-        "summary" => owner.lock().unwrap().summary.clone(),
+    let owner = owner.lock().unwrap();
+    Ok(Json(match operation.as_str() {
+        "summary" => owner.summary.clone(),
         "inspect" => json!({"task":{"id":"original-run"},"questions":[]}),
         "pending_questions" => json!([]),
+        "run_changes" => {
+            assert_eq!(body["expected_base"], "c".repeat(40));
+            assert_eq!(body["expected_head"], "a".repeat(40));
+            if owner.changes_unavailable {
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+            owner.changes.clone()
+        }
         _ => panic!("unexpected owning operation: {operation}"),
-    })
+    }))
 }
 
 #[tokio::test]
@@ -150,6 +174,8 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
         summary: summary.clone(),
         release: release_record.clone(),
         preview: preview.clone(),
+        changes: json!({"run_id":"original-run","project_id":"project","tenant_id":"readback","base_sha":payload["expected_main_head"],"head_sha":payload["commit_sha"],"files":[{"path":"src/example.rs","status":"modified"}]}),
+        changes_unavailable: false,
         unavailable: false,
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -159,6 +185,7 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
             listener,
             Router::new()
                 .route("/v1/releases/{key}", get(release))
+                .route("/v1/previews", post(create_preview))
                 .route("/v1/previews/{id}", get(owning_preview))
                 .route("/v1/projects/{project}/operations/{operation}", post(horde))
                 .with_state(record.clone()),
@@ -254,6 +281,7 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
         let unavailable = crate::workspace::project_thread(&state, actor, thread).await?;
         assert_eq!(unavailable["backend"]["status"], "unavailable");
         assert!(unavailable["backend"]["acceptance"].is_null());
+        current_projection_branches(&state, actor, thread, &record).await?;
         Ok::<_, anyhow::Error>(())
     }
     .await;
@@ -268,4 +296,168 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
     }
     server.abort();
     result
+}
+
+/// The same isolated owner progresses from a current preview to accepted review
+/// and a verified merge; failed reads never manufacture source or release proof.
+async fn current_projection_branches(
+    state: &AppState,
+    actor: Uuid,
+    thread: Uuid,
+    owner: &Arc<Mutex<Owner>>,
+) -> anyhow::Result<()> {
+    let acceptance = sqlx::query(
+        "SELECT checkpoint,preview FROM backend_acceptances WHERE thread_id=$1 AND operation_id='new-human-acceptance'",
+    ).bind(thread).fetch_one(&state.pool).await?;
+    let accepted: Value = acceptance.get("checkpoint");
+    let accepted_preview: Value = acceptance.get("preview");
+    let original_inputs: Value =
+        sqlx::query_scalar("SELECT evidence FROM backend_runs WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(&state.pool)
+            .await?;
+    let scope = scope(state, actor, thread, "read").await?;
+    let mut run = accepted["payload"].clone();
+    run["checkpoint"] = json!({"current":true,"commit_sha":run["commit_sha"],"validation_id":run["validation_id"],"attestation":{"algorithm":"hmac-sha256","payload_b64":accepted["payload_b64"],"signature_hex":accepted["signature_hex"]}});
+    let current = json!({"status":"running","terminal":false,"run":run});
+    {
+        let mut record = owner.lock().unwrap();
+        record.summary = current.clone();
+        record.preview = accepted_preview.clone();
+        record.preview["preview_id"] = json!("current-unaccepted-preview");
+        record.unavailable = false;
+    }
+    // Model a preview before release completion without changing the saved receipt.
+    sqlx::query(
+        "UPDATE backend_operations SET state='pending' WHERE resource_id=$1 AND action='release'",
+    )
+    .bind(thread)
+    .execute(&state.pool)
+    .await?;
+    let mut tx = state.pool.begin().await?;
+    let brief = crate::documents::create_in_transaction(
+        &mut tx,
+        actor,
+        scope.org,
+        thread,
+        "Execution brief",
+        "Frozen execution brief",
+    )
+    .await?;
+    let brief_checkpoint =
+        crate::documents::checkpoint_in_transaction(&mut tx, brief, actor).await?;
+    sqlx::query(
+        "INSERT INTO workspace_artifacts(document_id,thread_id,kind) VALUES($1,$2,'brief')",
+    )
+    .bind(brief)
+    .bind(thread)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let brief_versions = json!([{"documentId":brief,"version":1,"checkpointId":brief_checkpoint}]);
+    let mut brief_inputs = original_inputs.clone();
+    brief_inputs["artifactVersions"] = brief_versions.clone();
+    sqlx::query("UPDATE backend_runs SET evidence=$2 WHERE thread_id=$1")
+        .bind(thread)
+        .bind(&brief_inputs)
+        .execute(&state.pool)
+        .await?;
+    sqlx::query("UPDATE resources SET data=jsonb_set(data,'{body}','\"Later draft\"') WHERE id=$1")
+        .bind(brief)
+        .execute(&state.pool)
+        .await?;
+    let prototype = project_thread(state, actor, thread).await?;
+    assert_eq!(prototype["phase"], "prototype");
+    assert_eq!(prototype["runId"], "original-run");
+    assert_eq!(prototype["executionArtifactVersions"], brief_versions);
+    assert_eq!(prototype["executionBrief"], "Frozen execution brief");
+    assert_eq!(
+        prototype["prototype"]["previewId"],
+        "current-unaccepted-preview"
+    );
+    assert_eq!(
+        prototype["prototype"]["commit"],
+        accepted["payload"]["commit_sha"]
+    );
+    assert_eq!(prototype["backend"]["checkpoint"], accepted);
+    assert_eq!(
+        prototype["backend"]["changes"],
+        owner.lock().unwrap().changes
+    );
+    assert!(prototype["acceptanceOperationId"].is_null());
+    owner.lock().unwrap().preview = accepted_preview.clone();
+    let reviewed = project_thread(state, actor, thread).await?;
+    assert_eq!(reviewed["phase"], "review");
+    assert_eq!(reviewed["acceptanceOperationId"], "new-human-acceptance");
+    assert_eq!(
+        reviewed["backend"]["acceptance"]["operationId"],
+        "new-human-acceptance"
+    );
+    assert_eq!(reviewed["backend"]["acceptanceEligible"], false);
+    owner.lock().unwrap().changes_unavailable = true;
+    let unavailable = project_thread(state, actor, thread).await?;
+    assert_eq!(unavailable["backend"]["sourceStatus"], "unavailable");
+    assert!(unavailable["backend"]["changes"].is_null());
+    assert_eq!(unavailable["phase"], "review");
+    owner.lock().unwrap().changes_unavailable = false;
+    let changes = owner.lock().unwrap().changes.clone();
+    for field in ["run_id", "project_id", "tenant_id", "base_sha", "head_sha"] {
+        owner.lock().unwrap().changes[field] = json!("foreign-scope");
+        assert!(
+            matches!(
+                project_thread(state, actor, thread).await,
+                Err(AppError::Unavailable(_))
+            ),
+            "foreign source evidence: {field}"
+        );
+        owner.lock().unwrap().changes = changes.clone();
+    }
+    for (status, stage) in [
+        ("failed", "Execution failed"),
+        ("paused", "Execution paused"),
+        ("cancelled", "Execution cancelled"),
+    ] {
+        let mut stopped = current.clone();
+        stopped["status"] = json!(status);
+        stopped["run"]["checkpoint"]["current"] = json!(false);
+        owner.lock().unwrap().summary = stopped;
+        let view = project_thread(state, actor, thread).await?;
+        assert_eq!(view["state"], "Needs you");
+        assert_eq!(view["stage"], stage);
+        assert_eq!(view["phase"], "building");
+        assert!(view["prototype"].is_null());
+    }
+    // The merge checkpoint has a new validation; the release still binds the
+    // original accepted checkpoint, preview and immutable human decision.
+    sqlx::query("UPDATE backend_runs SET evidence=$2 WHERE thread_id=$1")
+        .bind(thread)
+        .bind(&original_inputs)
+        .execute(&state.pool)
+        .await?;
+    sqlx::query(
+        "UPDATE backend_operations SET state='complete' WHERE resource_id=$1 AND action='release'",
+    )
+    .bind(thread)
+    .execute(&state.pool)
+    .await?;
+    let release = owner.lock().unwrap().release.clone();
+    let mut merged_payload = accepted["payload"].clone();
+    merged_payload["commit_sha"] = release["merge_commit_sha"].clone();
+    merged_payload["validation_id"] = json!("current-merge-validation");
+    let merge_raw = STANDARD.encode(serde_json::to_vec(&merged_payload)?);
+    let mut merged_run = merged_payload.clone();
+    merged_run["checkpoint"] = json!({"current":true,"commit_sha":merged_payload["commit_sha"],"validation_id":merged_payload["validation_id"],"attestation":{"algorithm":"hmac-sha256","payload_b64":merge_raw,"signature_hex":"fixture-current-merge-signature"}});
+    owner.lock().unwrap().summary = json!({"status":"succeeded","terminal":true,"run":merged_run});
+    let released = project_thread(state, actor, thread).await?;
+    assert_eq!(released["phase"], "released");
+    assert_eq!(released["backend"]["inputsPending"], false);
+    assert_eq!(released["backend"]["checkpoint"], accepted);
+    assert_eq!(released["backend"]["preview"], accepted_preview);
+    assert_eq!(released["backend"]["release"], release);
+    assert_eq!(
+        released["backend"]["mergeCheckpoint"]["payload"],
+        merged_payload
+    );
+    assert_eq!(released["acceptanceOperationId"], "new-human-acceptance");
+    Ok(())
 }
