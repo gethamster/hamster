@@ -14,14 +14,14 @@ This is the controlling delivery checklist for the approved catch-up. Adam's
 owns live grant, occurrence, Run and installation evidence. Keep collection,
 review, publication, consumer qualification and operational acceptance separate.
 
-Status as of **October 26, 2026**:
+Status as of **October 27, 2026**:
 
 | Approved milestone | Current position | Remaining completion gate |
 | --- | --- | --- |
 | Exhaustive upstream ledger | Protected Adam `69cf04f44083af86a5e95f79c3e6802c48cc5dc4` retains 1,710 frozen changes through October 20: 333 evidenced dispositions, 1,377 pending and 98 committed release-backed declarations. Whole AI SDK #22466 is complete/adapted with its release receipt still null; whole Eve #3565 remains partial/pending. | Finish every pending item and earlier omission. The 98 declarations are recovered Git evidence; collection and source integration do not close unfinished release or consumer qualification. |
-| Native ports and releases | Immutable [Adam v0.1.26](https://github.com/gethamster/adam/releases/tag/v0.1.26) at protected `69cf04f44083af86a5e95f79c3e6802c48cc5dc4` passed all nine [required checks](https://github.com/gethamster/adam/actions/runs/40370597972) and six [release jobs](https://github.com/gethamster/adam/actions/runs/40378465360). Its immutable assets, attestations, four architecture headers, actual Darwin/Linux ARM64 probes and exact private seven-agent System consumer are qualified. | Complete System adoption and integrate the owning release/consumer receipts for whole Eve #3565. Publication and local qualification alone do not advance ledger counts. |
-| System adoption | Immutable [System v0.1.7](https://github.com/gethamster/system/releases/tag/v0.1.7) remains installed with SDK25; all eleven services are healthy after supported recovery. The SDK26 System 0.1.8 components and assembled candidate passed qualification and full audit, but its installer rejected the published 0.1.7 image metadata before service startup, provisioning or migrations. Database bytes, the grant, usage and schedule were preserved; failed 0.1.8 staging remains intact. | The 0.1.9 candidate repairs strict canonical retained-carrier compatibility and carries SDK26. Complete coverage, full checks, required CI and protected integration, rebuild affected Core, then assemble, upgrade, qualify and publish. No 0.1.9 artifact, installation or publication is claimed. |
-| System-owned nightly upkeep | No successful end-to-end occurrence is qualified. The latest natural invocation `8fd5…`, Run `wrun_01M5WKJGB2RGKRG0CPSQMTHNBS`, failed transport before tool execution and settled failed at its October 26 18:20 UTC deadline. One reservation remains unsettled; no Horde task or completion report is qualified. The next natural due time is October 27 at 06:00 UTC. The earlier callback authorization repair is protected in System 0.1.7. | Reconcile the same invocation, reservation and unknown effects through owning controls. Diagnose the demonstrated transport failure without replaying expired authority. Qualify a natural 23:00 Los Angeles occurrence through authorized Horde admission, protected PR work, continuation and a saved completion report. |
+| Native ports and releases | Immutable [Adam v0.1.27](https://github.com/gethamster/adam/releases/tag/v0.1.27), protected `8f1527e09477d4bc0e516dd4e9ce1e551705e330`, passed all nine required checks and all six release jobs. Its nine assets, attestations, four architecture headers and actual Darwin/Linux ARM64 probes are independently qualified. This batch covers Eve #3928, #3954, #4827, #4947 and #4825. | Qualify the exact seven-agent System consumer and installed adoption before closing release-backed dispositions. Retain the separately completed SDK26 evidence and whole Eve #3565 receipt work; publication alone does not advance ledger counts. |
+| System adoption | Immutable [System v0.1.10](https://github.com/gethamster/system/releases/tag/v0.1.10), protected `95d04c53222b761958f4faab607eeedc6c2e247c`, is installed with SDK26. Its 103 published assets, preserved-state upgrade, twelve healthy services, 271 prior conversation chunks, Google sign-in and actual visible Argon reply surviving reload are independently qualified. | System 0.1.11 adopts exact SDK27. Complete required checks and protected integration, qualify its first seven-agent production package as the consumer proof, then produce, audit, upgrade and publish the cohesive distribution while retaining existing SDK26 session affinity. |
+| System-owned nightly upkeep | No successful end-to-end occurrence is qualified. The October 26 23:00 Los Angeles occurrence was admitted once as invocation `d70d784f-9352-4599-86b2-bf982c46b790`, Run `wrun_01M5XZ3CZ1F7G3FD4T2SV9BF6P`. Three real model calls settled 194,573 input and 5,723 output bytes; worker admission was rejected behind the earlier unknown operation. It expired without a completion report. The next natural due time is October 28 at 06:00 UTC. System 0.1.10 now exposes unresolved operations in the supervisor inventory and directs truthful completion reporting. | Qualify the installed repair through a future natural occurrence under the unchanged grant. Reconcile unknown effects through supported owning controls without replaying expired authority. Authorized Horde work, protected PR delivery and a saved completion report remain required. |
 | Modern MCP interoperability | Client/server source and automated compatibility work remains part of the general upstream audit. MCP package 2.x and modern `2026-07-28` wire behavior are separate claims. | Complete the actual authenticated external-client → Adam → authorized Horde journey with progress, reconnect, cancellation and durable identity. Report client, server, extensions and named-client qualification separately. |
 
 The maintenance directory and its private producer evidence were permanently
@@ -35,26 +35,26 @@ replace an existing version's manifest or relabel older artifacts as SDK26.
 
 ### Active delivery sequence
 
-1. **Retain the qualified Adam v0.1.26 inputs.** Immutable assets,
-   attestations, all architecture headers, supported ARM64 probes and the exact
-   private seven-agent consumer are qualified against protected
-   `69cf04f44083af86a5e95f79c3e6802c48cc5dc4`. Reuse that evidence without
-   treating it as installed SDK26 or a completed whole Eve #3565 receipt.
-2. **Validate the System 0.1.9 compatibility candidate.** Keep all eleven direct
-   SDK references and the resolved lockfile on that exact Adam commit. The
-   strict seven-field canonical carrier repair passed four behavioral REDs,
-   six controls and ten GREEN cases, with independent security review. Complete
-   coverage, `./scripts/check.sh`, required CI and protected integration before
-   producing the next distribution. These focused tests do not qualify a release.
-3. **Produce, assemble, upgrade and publish System 0.1.9.** Rebuild affected
-   Core. Reuse qualified 0.1.8 SDK26 components from protected System
-   `d1ce0b960d458ee152664fbc87b76eded1125d6e` and the same Adam commit only with
-   exact source and byte evidence; retain their actual provenance. Use supported
-   producers and bounded canonical caches, audit one cohesive candidate, retain
-   a fresh consistent paired backup and use the supported preserved-state
-   upgrade. Preserve the failed 0.1.8 staging. Prove Google SSO, Argon, current
-   runtime identity and existing-session recovery against the same immutable
-   manifest before publication.
+1. **Retain completed System 0.1.10 and SDK26 qualification.** Keep the exact
+   immutable assets, installed manifest, paired backups and existing-session
+   evidence. The Signals enrichment and nightly inventory repairs are shipped;
+   do not rebuild unchanged consumers or replay their qualification effects.
+2. **Validate System 0.1.11 with qualified Adam v0.1.27.** Keep all eleven direct
+   SDK references and the resolved lockfile on protected
+   `8f1527e09477d4bc0e516dd4e9ce1e551705e330`. Run `./scripts/check.sh`, required
+   CI and normal protected integration. Use the first clean protected
+   Foundry/process production package as the exact seven-agent consumer proof,
+   avoiding a duplicate private-candidate build. Component asset qualification
+   does not establish this consumer or installed adoption.
+3. **Produce, assemble, upgrade and publish System 0.1.11.** Reuse compatible
+   bounded caches and unchanged qualified components with their original source
+   identities. Preserve SDK26 native owners needed by existing sessions and
+   derive the new owner's service and volume identities from the actual
+   production outputs. Audit one cohesive distribution, retain a fresh
+   consistent paired backup, and use the supported preserved-state upgrade.
+   Prove Google sign-in, an actual Argon reply and reload, current runtime
+   identity and old-session recovery before immutable publication. Preserve all
+   failed installation attempts; never relabel older artifacts as SDK27.
 4. **Complete a real nightly occurrence.** Reconcile existing child work,
    unsettled usage and unknown effects before another admission. Keep the
    retained routine owner, authenticated grant and PR-only delivery policy
