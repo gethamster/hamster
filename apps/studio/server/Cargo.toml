@@ -5,6 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
+object_store = { version = "0.11.2", default-features = false, features = ["aws"] }
+serde_yaml = "0.9"
 cap-std = "4"
 anyhow = "1"
 async-trait = "0.1"

@@ -50,12 +50,7 @@ async fn operation(
         ));
     }
     let result = execute(&state, &grant, &input.operation, &input.arguments).await;
-    // Keep invocation provenance separate from shared document/message contents.
-    // Neither a token nor arbitrary request text is written into the audit trail.
-    sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,'agent.operation',$4)")
-        .bind(grant.org_id).bind(grant.actor_id).bind(grant.project_id)
-        .bind(json!({"grantId":grant.id,"clientId":grant.client_id,"operation":input.operation,"operationId":input.arguments["operationId"].as_str().filter(|id| super::operations::validate_operation(id).is_ok()),"succeeded":result.is_ok()}))
-        .execute(&state.pool).await?;
+    agent_access::audit_operation(&state, &grant, &input.operation, &input.arguments, result.is_ok()).await?;
     guard.commit().await?;
     Ok(Json(result?))
 }
@@ -130,6 +125,9 @@ pub(crate) async fn execute(
     args: &Value,
 ) -> AppResult<Value> {
     match operation {
+        "knowledge.publish" | "knowledge.read" => {
+            crate::knowledge_files::execute(state, grant, operation, args).await
+        }
         "decisions.request" => {
             let request = serde_json::from_value(args.clone())
                 .map_err(|_| AppError::Invalid("Provide a supported decision proposal.".into()))?;

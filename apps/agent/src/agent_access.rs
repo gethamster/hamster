@@ -232,6 +232,8 @@ pub fn channel_auth() -> AuthFn {
 }
 
 pub const OPERATIONS: &[&str] = &[
+    "knowledge.publish",
+    "knowledge.read",
     "projects.list",
     "threads.list",
     "threads.get",

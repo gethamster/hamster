@@ -281,25 +281,34 @@ async fn authenticate(
     Json(input): Json<Credential>,
 ) -> AppResult<Json<Grant>> {
     service_auth(&state, &headers)?;
-    if input.token.len() != 43 {
-        return Err(AppError::Unauthorized);
-    }
-    let id: Uuid = sqlx::query_scalar("SELECT id FROM agent_connections WHERE token_hash=$1")
-        .bind(hash(&input.token))
-        .fetch_optional(&state.pool)
-        .await?
-        .ok_or(AppError::Unauthorized)?;
-    let guard = operation_guard(&state, id).await?;
-    let grant = active_grant(&state, id).await?;
-    // Recheck token hash in the update so a concurrent rotation cannot mark the old token used.
-    let used=sqlx::query("UPDATE agent_connections SET last_used_at=now() WHERE id=$1 AND token_hash=$2 AND revoked_at IS NULL AND expires_at>now()")
-        .bind(id).bind(hash(&input.token)).execute(&state.pool).await?;
-    if used.rows_affected() != 1 {
-        return Err(AppError::Unauthorized);
-    }
+    let (grant, guard) = authenticate_token(&state, &input.token).await?;
     guard.commit().await?;
     Ok(Json(grant))
 }
+
+/// Resolve the existing opaque agent token and hold revocation ordering through the call.
+pub(crate) async fn authenticate_token(
+    state: &AppState,
+    token: &str,
+) -> AppResult<(Grant, OperationGuard)> {
+    if token.len() != 43 {
+        return Err(AppError::Unauthorized);
+    }
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM agent_connections WHERE token_hash=$1")
+        .bind(hash(token))
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    let guard = operation_guard(state, id).await?;
+    let grant = active_grant(state, id).await?;
+    let used = sqlx::query("UPDATE agent_connections SET last_used_at=now() WHERE id=$1 AND token_hash=$2 AND revoked_at IS NULL AND expires_at>now()")
+        .bind(id).bind(hash(token)).execute(&state.pool).await?;
+    if used.rows_affected() != 1 {
+        return Err(AppError::Unauthorized);
+    }
+    Ok((grant, guard))
+}
+
 fn hash(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
@@ -329,5 +338,20 @@ async fn audit(conn: &mut sqlx::PgConnection, grant: &Grant, action: &str) -> Ap
     .bind(serde_json::json!({"connectionId":grant.id,"clientId":grant.client_id}))
     .execute(conn)
     .await?;
+    Ok(())
+}
+
+/// Record only operation provenance; never document contents or opaque credentials.
+pub(crate) async fn audit_operation(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    arguments: &serde_json::Value,
+    succeeded: bool,
+) -> AppResult<()> {
+    sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,'agent.operation',$4)")
+        .bind(grant.org_id).bind(grant.actor_id).bind(grant.project_id)
+        .bind(serde_json::json!({"grantId":grant.id,"clientId":grant.client_id,"operation":operation,"operationId":arguments["operationId"].as_str().filter(|id| crate::integrations::operations::validate_operation(id).is_ok()),"succeeded":succeeded}))
+        .execute(&state.pool).await?;
     Ok(())
 }

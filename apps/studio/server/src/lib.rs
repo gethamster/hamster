@@ -3,6 +3,7 @@ pub mod auth;
 pub mod authz;
 pub mod config;
 pub mod documents;
+pub mod knowledge_files;
 pub mod error;
 mod http;
 pub mod integrations;
@@ -44,6 +45,7 @@ pub fn router(state: AppState) -> Router {
         .merge(integrations::external_agents::router())
         .merge(authz::router())
         .merge(documents::router())
+        .merge(knowledge_files::router())
         .merge(integrations::router())
         .merge(intelligence::router())
         .merge(workspace::router())

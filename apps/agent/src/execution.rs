@@ -63,8 +63,8 @@ impl ExecutionConfig {
         anyhow::ensure!(
             read_env("SYSTEM_AGENT_SANDBOX_BACKEND")?
                 .as_deref()
-                .is_none_or(|backend| matches!(backend, "docker" | "process" | "ax")),
-            "SYSTEM_AGENT_SANDBOX_BACKEND must be docker, process or ax"
+                .is_none_or(|backend| matches!(backend, "docker" | "process" | "ax" | "openshell")),
+            "SYSTEM_AGENT_SANDBOX_BACKEND must be docker, process, ax or openshell"
         );
         let profile = read_env("SYSTEM_AGENT_PROFILE")?.unwrap_or_else(|| "foundry".into());
         let provider =
@@ -166,6 +166,18 @@ pub fn sandbox() -> Export {
             .expect("Valid sandbox backend configuration")
             .as_deref()
         {
+            Some("openshell") => Some(adam::SandboxBackendSource::Value(Arc::new(
+                adam_sandbox_openshell::OpenShellBackend::new(
+                    adam_sandbox_openshell::OpenShellConfig {
+                        cli: std::env::var("SYSTEM_OPENSHELL_CLI").expect("SYSTEM_OPENSHELL_CLI required").into(),
+                        gateway: std::env::var("SYSTEM_OPENSHELL_GATEWAY").expect("SYSTEM_OPENSHELL_GATEWAY required"),
+                        config_home: std::env::var("SYSTEM_OPENSHELL_CONFIG_HOME").expect("SYSTEM_OPENSHELL_CONFIG_HOME required").into(),
+                        state_home: std::env::var("SYSTEM_OPENSHELL_STATE_HOME").expect("SYSTEM_OPENSHELL_STATE_HOME required").into(),
+                        tls_directory: std::env::var("SYSTEM_OPENSHELL_TLS_DIR").expect("SYSTEM_OPENSHELL_TLS_DIR required").into(),
+                        image: std::env::var("SYSTEM_OPENSHELL_IMAGE").expect("SYSTEM_OPENSHELL_IMAGE required"),
+                    },
+                ).expect("Valid operator OpenShell configuration"),
+            ))),
             Some("ax") => Some(adam::SandboxBackendSource::Factory(Arc::new(|| {
                 Arc::new(crate::ax::AxBackend)
             }))),
@@ -174,7 +186,7 @@ pub fn sandbox() -> Export {
                     .expect("Configured SDK sandbox backend must be linked"),
             )),
             None => None,
-            Some(_) => panic!("SYSTEM_AGENT_SANDBOX_BACKEND must be docker, process or ax"),
+            Some(_) => panic!("SYSTEM_AGENT_SANDBOX_BACKEND must be docker, process, ax or openshell"),
         },
         description: Some(
             "Isolated skill resources; System actions use authorized Foundry tools.".into(),
