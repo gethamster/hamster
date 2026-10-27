@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Focused authored-source inventory contract checks; no native build or model."""
 import hashlib
+import os
 import pathlib
 import shutil
 import sys
@@ -102,6 +103,24 @@ class PrivateRuntimePathTests(unittest.TestCase):
 
 
 class NativeDeploymentIdentityTests(unittest.TestCase):
+    def test_owner_may_be_absent_only_in_explicit_unconfigured_mode(self):
+        manifest = {"application": {"revision": "source:test"}}
+        for env in ({}, {"SYSTEM_SETUP_ONLY": "0"}, {"SYSTEM_SETUP_ONLY": "true"}):
+            with self.subTest(env=env), self.assertRaises(ValueError):
+                package.validate_owner_routes(manifest, env)
+        package.validate_owner_routes(manifest, {"SYSTEM_SETUP_ONLY": "1"})
+
+    def test_setup_never_waives_supplied_owner_identity_validation(self):
+        import json
+        manifest = {"application": {"revision": "source:test"}}
+        for routes in ({}, {"tenant": {"applicationId": "other", "revision": "source:test"}},
+                       {"tenant": {"applicationId": package.APPLICATION, "revision": "source:other"}}):
+            with self.subTest(routes=routes), self.assertRaises(ValueError):
+                package.validate_owner_routes(manifest, {"SYSTEM_SETUP_ONLY": "1",
+                    "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON": json.dumps(routes)})
+        package.validate_owner_routes(manifest, {"ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON": json.dumps({
+            "tenant": {"applicationId": package.APPLICATION, "revision": "source:test"}})})
+
     def test_tuara_cli_defaults_to_the_exact_argon_model_before_building(self):
         from unittest.mock import patch
         with patch.object(sys, "argv", ["native_package.py", "build", "--model-provider", "tuara"]):
@@ -173,6 +192,49 @@ class NativeDeploymentIdentityTests(unittest.TestCase):
             log.write_text("Listening without deployment proof\n")
             with self.assertRaisesRegex(AssertionError, "Native deployment identity"):
                 package_smoke.started_deployment(log, actual)
+
+
+@unittest.skipUnless(os.environ.get("SYSTEM_AGENT_TEST_BINARY"), "requires explicitly built native Agent binary")
+class UnconfiguredProcessTests(unittest.TestCase):
+    def test_real_binary_serves_private_health_denies_work_and_stops_on_sigterm(self):
+        import json
+        import socket
+        import subprocess
+        import time
+        import urllib.error
+        import urllib.request
+        with tempfile.TemporaryDirectory() as temporary:
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+            command = [os.environ["SYSTEM_AGENT_TEST_BINARY"], "serve", "--host", "127.0.0.1",
+                       "--port", str(port), "--app-root", temporary]
+            process = subprocess.Popen(command, cwd=temporary, env={"SYSTEM_SETUP_ONLY": "1", "PATH": os.defpath},
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            try:
+                deadline = time.monotonic() + 15
+                while True:
+                    try:
+                        with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=1) as response:
+                            self.assertEqual(json.load(response)["execution_enabled"], False)
+                        break
+                    except OSError:
+                        self.assertIsNone(process.poll(), "Native setup process exited before readiness")
+                        self.assertLess(time.monotonic(), deadline, "Native setup process readiness timed out")
+                        time.sleep(0.05)
+                request = urllib.request.Request(f"http://127.0.0.1:{port}/api/invoke", data=b"{}",
+                                                 headers={"Authorization": "Bearer synthetic-not-an-identity"})
+                with self.assertRaises(urllib.error.HTTPError) as rejected:
+                    urllib.request.urlopen(request, timeout=2)
+                self.assertEqual(rejected.exception.code, 503)
+                process.terminate()
+                self.assertEqual(process.wait(timeout=5), 0)
+                self.assertEqual(list(pathlib.Path(temporary).iterdir()), [])
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+                process.stderr.close()
 
 
 if __name__ == "__main__":

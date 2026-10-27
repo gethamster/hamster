@@ -47,6 +47,7 @@ adam-build = { git = "https://github.com/gethamster/adam.git", rev = "8f1527e094
 adam-oauth = { git = "https://github.com/gethamster/adam.git", rev = "8f1527e09477d4bc0e516dd4e9ce1e551705e330" }
 axum = "0.8"
 tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
 
 [profile.dev]
 debug = 0

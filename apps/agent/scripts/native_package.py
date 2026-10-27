@@ -404,6 +404,19 @@ def execution_environment(execution):
             "SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS": str(execution["contextWindowTokens"])}
 
 
+def validate_owner_routes(manifest, env):
+    require(env.get("SYSTEM_SETUP_ONLY", "0") in ("0", "1"), "SYSTEM_SETUP_ONLY must be 0 or 1")
+    raw = env.get("ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON", "")
+    if not raw and env.get("SYSTEM_SETUP_ONLY") == "1":
+        return
+    require(0 < len(raw) <= 64 * 1024, "Owning organization revision configuration required")
+    routes = json.loads(raw, object_pairs_hook=json_object)
+    require(isinstance(routes, dict) and routes, "Owning organization revision configuration required")
+    require(all(isinstance(value, dict) and value.get("applicationId") == APPLICATION
+                and value.get("revision") == manifest["application"]["revision"] for value in routes.values()),
+            "Owning application revision disagrees with package")
+
+
 def launch(args):
     root = pathlib.Path(args.package).absolute()
     manifest = verify(root, args.manifest_sha256)
@@ -423,13 +436,7 @@ def launch(args):
                 "Runtime SDK backend disagrees with compiled package")
         if backend != "ax":
             env["ADAM_SANDBOX"] = backend
-    raw = env.get("ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON", "")
-    require(0 < len(raw) <= 64 * 1024, "Owning organization revision configuration required")
-    routes = json.loads(raw, object_pairs_hook=json_object)
-    require(isinstance(routes, dict) and routes, "Owning organization revision configuration required")
-    require(all(isinstance(value, dict) and value.get("applicationId") == APPLICATION
-                and value.get("revision") == manifest["application"]["revision"] for value in routes.values()),
-            "Owning application revision disagrees with package")
+    validate_owner_routes(manifest, env)
     state = pathlib.Path(env.get("SYSTEM_AGENT_STATE_DIR", ""))
     validate_private_path(state, root)
     app = runtime_snapshot(root, state, manifest)

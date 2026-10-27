@@ -1,4 +1,5 @@
 include!(concat!(env!("OUT_DIR"), "/adam_modules.rs"));
+mod setup_only;
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -11,6 +12,27 @@ fn main() {
         .iter()
         .any(|argument| matches!(argument.as_str(), "-h" | "--help"));
     if starts_runtime {
+        let setup = match std::env::var("SYSTEM_SETUP_ONLY") {
+            Ok(value) => setup_only::selected(Some(&value)),
+            Err(std::env::VarError::NotPresent) => Ok(false),
+            Err(std::env::VarError::NotUnicode(_)) => {
+                Err(anyhow::anyhow!("SYSTEM_SETUP_ONLY must be 0 or 1"))
+            }
+        };
+        match setup {
+            Ok(true) => {
+                if let Err(error) = setup_only::run(&arguments) {
+                    eprintln!("System unconfigured startup failed: {error}");
+                    std::process::exit(2);
+                }
+                return;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                eprintln!("System startup configuration failed: {error}");
+                std::process::exit(2);
+            }
+        }
         let validation = system_agent::execution::ExecutionConfig::from_env()
             .and_then(|_| {
                 system_agent::model_access::install_from_env().map_err(anyhow::Error::msg)
