@@ -19,8 +19,8 @@ Status as of **October 26, 2026**:
 | Approved milestone | Current position | Remaining completion gate |
 | --- | --- | --- |
 | Exhaustive upstream ledger | Protected Adam `69cf04f44083af86a5e95f79c3e6802c48cc5dc4` retains 1,710 frozen changes through October 20: 333 evidenced dispositions, 1,377 pending and 98 committed release-backed declarations. Whole AI SDK #22466 is complete/adapted with its release receipt still null; whole Eve #3565 remains partial/pending. | Finish every pending item and earlier omission. The 98 declarations are recovered Git evidence; collection and source integration do not close unfinished release or consumer qualification. |
-| Native ports and releases | Immutable [Adam v0.1.25](https://github.com/gethamster/adam/releases/tag/v0.1.25) at `9a6e760dcbdcb7046668a028c93f3cfbc14147a0` passed fresh asset, architecture, native-probe and seven-agent System consumer qualification. [Adam PR #229](https://github.com/gethamster/adam/pull/229) merged at protected `69cf04f44083af86a5e95f79c3e6802c48cc5dc4`; all nine [required checks](https://github.com/gethamster/adam/actions/runs/40370597972) passed. Immutable [v0.1.26](https://github.com/gethamster/adam/releases/tag/v0.1.26) is published, and all six [release jobs](https://github.com/gethamster/adam/actions/runs/40378465360) passed. | Qualify the exact v0.1.26 assets, native release probes and private System consumer. Publication alone does not complete whole Eve #3565 or advance ledger counts. |
-| System adoption | Immutable [System v0.1.7](https://github.com/gethamster/system/releases/tag/v0.1.7) at protected `c0bed96e8d6a7652e61472fb2b26ce23667ff478` is published with 105 assets and 106 signed attestation subjects. Its installed SDK25 manifest matches the release; all eleven owning services, Google SSO, an actual Argon reply and reload, and preservation of 210 historical chunks passed qualification and independent review. The exposed old Tuara key is retired, and the replacement inference route is qualified. | The 0.1.8 source candidate adopts SDK26. Run its full required checks, then produce, assemble, upgrade, qualify and publish one cohesive candidate after Adam v0.1.26 qualification. No System 0.1.8 artifact, installation or publication is claimed. |
+| Native ports and releases | Immutable [Adam v0.1.26](https://github.com/gethamster/adam/releases/tag/v0.1.26) at protected `69cf04f44083af86a5e95f79c3e6802c48cc5dc4` passed all nine [required checks](https://github.com/gethamster/adam/actions/runs/40370597972) and six [release jobs](https://github.com/gethamster/adam/actions/runs/40378465360). Its immutable assets, attestations, four architecture headers, actual Darwin/Linux ARM64 probes and exact private seven-agent System consumer are qualified. | Complete System adoption and integrate the owning release/consumer receipts for whole Eve #3565. Publication and local qualification alone do not advance ledger counts. |
+| System adoption | Immutable [System v0.1.7](https://github.com/gethamster/system/releases/tag/v0.1.7) remains installed with SDK25; all eleven services are healthy after supported recovery. The SDK26 System 0.1.8 components and assembled candidate passed qualification and full audit, but its installer rejected the published 0.1.7 image metadata before service startup, provisioning or migrations. Database bytes, the grant, usage and schedule were preserved; failed 0.1.8 staging remains intact. | The 0.1.9 candidate repairs strict canonical retained-carrier compatibility and carries SDK26. Complete coverage, full checks, required CI and protected integration, rebuild affected Core, then assemble, upgrade, qualify and publish. No 0.1.9 artifact, installation or publication is claimed. |
 | System-owned nightly upkeep | No successful end-to-end occurrence is qualified. The latest natural invocation `8fd5…`, Run `wrun_01M5WKJGB2RGKRG0CPSQMTHNBS`, failed transport before tool execution and settled failed at its October 26 18:20 UTC deadline. One reservation remains unsettled; no Horde task or completion report is qualified. The next natural due time is October 27 at 06:00 UTC. The earlier callback authorization repair is protected in System 0.1.7. | Reconcile the same invocation, reservation and unknown effects through owning controls. Diagnose the demonstrated transport failure without replaying expired authority. Qualify a natural 23:00 Los Angeles occurrence through authorized Horde admission, protected PR work, continuation and a saved completion report. |
 | Modern MCP interoperability | Client/server source and automated compatibility work remains part of the general upstream audit. MCP package 2.x and modern `2026-07-28` wire behavior are separate claims. | Complete the actual authenticated external-client → Adam → authorized Horde journey with progress, reconnect, cancellation and durable identity. Report client, server, extensions and named-client qualification separately. |
 
@@ -35,23 +35,26 @@ replace an existing version's manifest or relabel older artifacts as SDK26.
 
 ### Active delivery sequence
 
-1. **Qualify the published Adam v0.1.26 release.** Verify all immutable assets,
-   attestations, architecture headers and supported native probes against
-   protected `69cf04f44083af86a5e95f79c3e6802c48cc5dc4`. Compile and qualify
-   the exact private seven-agent System consumer. Preserve recovered CI and
-   fresh coverage evidence separately from the private evidence deleted earlier.
-2. **Validate the System 0.1.8 SDK26 source candidate.** Keep all eleven direct
-   SDK references and the resolved lockfile on that exact Adam commit. Run
-   `./scripts/check.sh`, affected native consumer checks, independent review,
-   required CI and protected merge. The distribution version is independent of
-   preserved executable versions; fixture metadata must agree with its inputs.
-3. **Produce, assemble, upgrade and publish System 0.1.8.** Use the existing
-   supported producers and canonical caches under explicit resource bounds.
-   Reuse unchanged qualified bytes only when source and component inputs match;
-   do not relabel System 0.1.7 or SDK25 outputs. Audit the assembled candidate,
-   retain a consistent paired backup, and use the supported preserved-state
-   upgrade. Prove Google SSO, Argon, current runtime identity and existing-session
-   recovery against the same immutable manifest before publication.
+1. **Retain the qualified Adam v0.1.26 inputs.** Immutable assets,
+   attestations, all architecture headers, supported ARM64 probes and the exact
+   private seven-agent consumer are qualified against protected
+   `69cf04f44083af86a5e95f79c3e6802c48cc5dc4`. Reuse that evidence without
+   treating it as installed SDK26 or a completed whole Eve #3565 receipt.
+2. **Validate the System 0.1.9 compatibility candidate.** Keep all eleven direct
+   SDK references and the resolved lockfile on that exact Adam commit. The
+   strict seven-field canonical carrier repair passed four behavioral REDs,
+   six controls and ten GREEN cases, with independent security review. Complete
+   coverage, `./scripts/check.sh`, required CI and protected integration before
+   producing the next distribution. These focused tests do not qualify a release.
+3. **Produce, assemble, upgrade and publish System 0.1.9.** Rebuild affected
+   Core. Reuse qualified 0.1.8 SDK26 components from protected System
+   `d1ce0b960d458ee152664fbc87b76eded1125d6e` and the same Adam commit only with
+   exact source and byte evidence; retain their actual provenance. Use supported
+   producers and bounded canonical caches, audit one cohesive candidate, retain
+   a fresh consistent paired backup and use the supported preserved-state
+   upgrade. Preserve the failed 0.1.8 staging. Prove Google SSO, Argon, current
+   runtime identity and existing-session recovery against the same immutable
+   manifest before publication.
 4. **Complete a real nightly occurrence.** Reconcile existing child work,
    unsettled usage and unknown effects before another admission. Keep the
    retained routine owner, authenticated grant and PR-only delivery policy
@@ -279,8 +282,16 @@ adopted protected SDK25 through a supported preserved-state installation and
 immutable publication at `c0bed96e8d6a7652e61472fb2b26ce23667ff478`.
 Its 105 assets and 106 signed subjects bind the same installed manifest; eleven
 services, Google SSO, an Argon reply and reload, and 210 retained chunks passed
-qualification. The next 0.1.8 source candidate pins protected SDK26; its artifacts,
-installation and publication remain pending. Before these upgrades, System 0.1.4
+qualification. System 0.1.8 then qualified all SDK26 components and passed the
+full assembled-artifact audit. Its supported installation stopped before compose,
+provisioning or migrations on a missing native binding in the retained 0.1.7
+lean carrier. The fresh paired backup and database byte checks passed; only five
+installation control files were restored, and one supported 0.1.7 restart returned
+all eleven services healthy with the same grant, usage and due time. The failed
+0.1.8 staging is preserved and must not be overwritten. The next distribution is
+0.1.9: its strict canonical carrier compatibility repair passed focused
+regressions, while full qualification, artifacts, installation and publication remain
+pending. Before these upgrades, System 0.1.4
 retained SDK20 at `f347b6dd56a87dda5ce20811a76d3d0d484ead71`.
 Horde remains [v0.6.50](https://github.com/gethamster/horde/releases/tag/v0.6.50)
 at `0726608f97d7dd002c4e9973d1c16c0e15c0e054`.
@@ -300,7 +311,7 @@ repository and PR reads and an actual check watch; this is read-only credential
 qualification, not an actual PR publication. The reader credential, maintenance
 policy, finite grant and budgets are unchanged. A future Run through the
 configured four-step `adam-native-pr` template, its first actual PR journey and
-the first natural 23:00 America/Los_Angeles occurrence remain pending. Automatic
+a successful natural 23:00 America/Los_Angeles occurrence remain pending. Automatic
 merge and package publication remain disabled pending the owning Decision and
 shipping qualification. Later policy changes cannot enlarge a Run's pinned delivery
 authority or add another inference allowance.
