@@ -1,5 +1,5 @@
 use super::{Artifact, Platform, architecture, paths};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -33,7 +33,10 @@ pub(super) fn digest(path: &Path) -> Result<String> {
 fn verify_archive(path: &Path, artifact: &Artifact) -> Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     ensure!(
-        metadata.is_file() && metadata.len() == artifact.bytes && digest(path)? == artifact.sha256,
+        metadata.is_file()
+            && artifact.bytes <= Limits::DEFAULT.stream_bytes
+            && metadata.len() == artifact.bytes
+            && digest(path)? == artifact.sha256,
         "native archive length or SHA-256 differs"
     );
     Ok(())
@@ -128,11 +131,60 @@ fn files(root: &Path) -> Result<BTreeMap<String, String>> {
     walk(root, root, &mut output)?;
     Ok(output)
 }
-fn stream(
+const DISK_RESERVE: u64 = 512 * 1024 * 1024;
+struct Bounded<R> {
+    inner: R,
+    remaining: u64,
+}
+impl<R: Read> Read for Bounded<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            let mut probe = [0];
+            return match self.inner.read(&mut probe)? {
+                0 => Ok(0),
+                _ => Err(std::io::Error::other(
+                    "native decompressed stream exceeds limit",
+                )),
+            };
+        }
+        let count = buffer
+            .len()
+            .min(usize::try_from(self.remaining).unwrap_or(usize::MAX));
+        let n = self.inner.read(&mut buffer[..count])?;
+        self.remaining -= n as u64;
+        Ok(n)
+    }
+}
+fn padding(reader: &mut impl Read, limit: u64) -> Result<()> {
+    let mut remaining = limit;
+    let mut buffer = [0u8; 65536];
+    loop {
+        let capacity = buffer
+            .len()
+            .min(usize::try_from(remaining.saturating_add(1)).unwrap_or(usize::MAX));
+        let n = reader.read(&mut buffer[..capacity])?;
+        if n == 0 {
+            return Ok(());
+        }
+        ensure!(
+            n as u64 <= remaining,
+            "native trailing tar padding exceeds limit"
+        );
+        remaining -= n as u64;
+        ensure!(
+            buffer[..n].iter().all(|b| *b == 0),
+            "native archive contains data after its tar end"
+        );
+    }
+}
+fn decode<T>(
     path: &Path,
-    expected: &Platform,
-    extraction: Option<&Path>,
-) -> Result<BTreeMap<String, String>> {
+    limits: Limits,
+    consume: impl FnOnce(&mut Bounded<std::process::ChildStdout>) -> Result<T>,
+) -> Result<T> {
     let mut child = Command::new("gzip")
         .arg("-dc")
         .arg(path)
@@ -140,42 +192,152 @@ fn stream(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    let mut output = child
-        .stdout
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("native archive stream missing"))?;
-    let result = entries(&mut output, expected, extraction).and_then(|files| {
-        // tar stops at its logical end before producer block padding ends. Keep stdout
-        // open until gzip finishes; dropping it early sends SIGPIPE on small pipes.
-        let mut padding = [0u8; 65536];
-        loop {
-            let count = output.read(&mut padding)?;
-            if count == 0 {
-                break;
-            }
-            ensure!(
-                padding[..count].iter().all(|byte| *byte == 0),
-                "native archive contains data after its tar end"
-            );
-        }
-        Ok(files)
+    let Some(output) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        anyhow::bail!("native archive stream missing")
+    };
+    let mut output = Bounded {
+        inner: output,
+        remaining: limits.stream_bytes,
+    };
+    let result = consume(&mut output).and_then(|value| {
+        padding(&mut output, limits.padding_bytes)?;
+        Ok(value)
     });
     if result.is_err() {
         let _ = child.kill();
     }
     let status = child.wait()?;
-    let files = result?;
+    let result = result?;
     ensure!(status.success(), "native archive decompression failed");
-    Ok(files)
+    Ok(result)
+}
+fn reserve(root: &Path, bytes: u64, available: &dyn Fn(&Path) -> Result<u64>) -> Result<()> {
+    ensure!(
+        available(root)?
+            >= bytes
+                .checked_add(DISK_RESERVE)
+                .context("native disk requirement overflow")?,
+        "native extraction would exhaust its disk safety reserve"
+    );
+    Ok(())
+}
+fn metadata(entry: &mut tar::Entry<'_, impl Read>, limits: Limits) -> Result<Option<u64>> {
+    let mut size = None;
+    if let Some(extensions) = entry.pax_extensions()? {
+        for extension in extensions {
+            let extension = extension?;
+            let key = extension.key()?;
+            ensure!(
+                !key.starts_with("GNU.sparse.") && key != "linkpath",
+                "unsupported native sparse or link metadata"
+            );
+            if key == "size" {
+                let value = extension.value()?.parse::<u64>()?;
+                ensure!(
+                    value <= limits.file_bytes && size.is_none(),
+                    "invalid native PAX size"
+                );
+                size = Some(value);
+            }
+        }
+    }
+    Ok(size)
+}
+fn preflight(reader: &mut impl Read, limits: Limits) -> Result<u64> {
+    let mut archive = tar::Archive::new(reader);
+    let mut count = 0u64;
+    let mut declared = 0u64;
+    let mut metadata_bytes = 0u64;
+    let mut pending_size = None;
+    for entry in archive.entries()?.raw(true) {
+        let mut entry = entry?;
+        count = count
+            .checked_add(1)
+            .context("native entry count overflow")?;
+        ensure!(
+            count <= limits.entries,
+            "native archive has too many entries"
+        );
+        let kind = entry.header().entry_type();
+        let size = entry.size();
+        declared = declared
+            .checked_add(size)
+            .context("native declared archive size overflow")?;
+        ensure!(
+            declared <= limits.file_bytes,
+            "native declared archive payload exceeds limit"
+        );
+        let extension = kind.is_gnu_longname()
+            || kind.is_pax_local_extensions()
+            || kind.is_pax_global_extensions();
+        ensure!(
+            kind.is_file() || kind.is_dir() || extension,
+            "native archives permit only directories, regular files and bounded name metadata"
+        );
+        if extension {
+            ensure!(
+                size <= limits.entry_metadata_bytes,
+                "native archive metadata entry exceeds limit"
+            );
+            metadata_bytes = metadata_bytes
+                .checked_add(size)
+                .context("native metadata size overflow")?;
+            ensure!(
+                metadata_bytes <= limits.metadata_bytes,
+                "native archive metadata aggregate exceeds limit"
+            );
+            if !kind.is_gnu_longname() {
+                let size = metadata(&mut entry, limits)?;
+                ensure!(
+                    !kind.is_pax_global_extensions() || size.is_none(),
+                    "global native PAX size is unsupported"
+                );
+                if let Some(size) = size {
+                    pending_size = Some(size);
+                }
+            }
+        } else {
+            ensure!(
+                pending_size.take().is_none_or(|pax| pax == size),
+                "native PAX and tar file sizes disagree"
+            );
+            ensure!(
+                !kind.is_dir() || size == 0,
+                "native directory carries unexpected payload"
+            );
+        }
+    }
+    // Include one allocation block per entry for small files and directory metadata.
+    declared
+        .checked_add(
+            count
+                .checked_mul(4096)
+                .context("native allocation estimate overflow")?,
+        )
+        .context("native extraction estimate overflow")
+}
+fn stream(
+    path: &Path,
+    expected: &Platform,
+    extraction: Option<&Path>,
+) -> Result<BTreeMap<String, String>> {
+    bounded_stream(path, expected, extraction, Limits::DEFAULT, &|path| {
+        Ok(fs2::available_space(path)?)
+    })
 }
 fn entries(
     reader: impl Read,
     expected: &Platform,
     extraction: Option<&Path>,
+    limits: Limits,
+    available: &dyn Fn(&Path) -> Result<u64>,
 ) -> Result<BTreeMap<String, String>> {
     let mut archive = tar::Archive::new(reader);
     let mut names = BTreeSet::new();
     let mut files = BTreeMap::new();
+    let mut total_names = 0usize;
     for entry in archive.entries()? {
         let mut entry = entry?;
         let kind = entry.header().entry_type();
@@ -192,6 +354,15 @@ fn entries(
             .ok_or_else(|| anyhow::anyhow!("invalid native archive path"))?
             .trim_end_matches('/');
         paths::relative(name)?;
+        total_names = total_names
+            .checked_add(name.len())
+            .context("native path accounting overflow")?;
+        ensure!(
+            name.len() <= limits.path_bytes
+                && total_names <= limits.path_total_bytes
+                && Path::new(name).components().count() <= 64,
+            "native archive path budget exceeded"
+        );
         ensure!(
             names.insert(name.to_owned())
                 && !["receipt.json", ".source.tar.gz"]
@@ -203,6 +374,13 @@ fn entries(
                 paths::private_directory(&paths::under(root, name)?)?;
             }
             continue;
+        }
+        ensure!(
+            entry.size() <= limits.file_bytes,
+            "native extracted entry exceeds limit"
+        );
+        if let Some(root) = extraction {
+            reserve(root, entry.size().saturating_add(4096), available)?;
         }
         let mut header = Vec::new();
         (&mut entry).take(64).read_to_end(&mut header)?;
@@ -230,6 +408,11 @@ fn entries(
         let mut hash = Sha256::new();
         hash.update(&header);
         if let Some(writer) = &mut writer {
+            reserve(
+                extraction.context("native extraction root missing")?,
+                header.len() as u64,
+                available,
+            )?;
             writer.write_all(&header)?;
         }
         let mut buffer = [0; 65536];
@@ -240,6 +423,11 @@ fn entries(
             }
             hash.update(&buffer[..count]);
             if let Some(writer) = &mut writer {
+                reserve(
+                    extraction.context("native extraction root missing")?,
+                    count as u64,
+                    available,
+                )?;
                 writer.write_all(&buffer[..count])?;
             }
         }
@@ -279,6 +467,9 @@ pub(super) fn prepare(
     if destination.exists() {
         return verify(destination, artifact);
     }
+    reserve(state, artifact.bytes, &|path| {
+        Ok(fs2::available_space(path)?)
+    })?;
     let staging = tempfile::tempdir_in(state)?;
     fs::copy(source, staging.path().join(".source.tar.gz"))?;
     fs::set_permissions(
@@ -296,12 +487,20 @@ pub(super) fn prepare(
         artifact: artifact.clone(),
         files,
     };
+    let receipt = serde_json::to_vec_pretty(&receipt)?;
+    ensure!(
+        receipt.len() <= 16 * 1024 * 1024,
+        "native receipt exceeds size limit"
+    );
+    reserve(staging.path(), receipt.len() as u64, &|path| {
+        Ok(fs2::available_space(path)?)
+    })?;
     let mut writer = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(staging.path().join("receipt.json"))?;
-    writer.write_all(&serde_json::to_vec_pretty(&receipt)?)?;
+    writer.write_all(&receipt)?;
     paths::private_directory(destination.parent().unwrap())?;
     ensure!(
         !destination.exists(),
@@ -310,3 +509,45 @@ pub(super) fn prepare(
     fs::rename(staging.path(), destination)?;
     Ok(())
 }
+
+#[derive(Clone, Copy)]
+struct Limits {
+    stream_bytes: u64,
+    file_bytes: u64,
+    entries: u64,
+    metadata_bytes: u64,
+    entry_metadata_bytes: u64,
+    path_bytes: usize,
+    path_total_bytes: usize,
+    padding_bytes: u64,
+}
+impl Limits {
+    const DEFAULT: Self = Self {
+        stream_bytes: 4 * 1024 * 1024 * 1024,
+        file_bytes: 4 * 1024 * 1024 * 1024,
+        entries: 100_000,
+        metadata_bytes: 16 * 1024 * 1024,
+        entry_metadata_bytes: 64 * 1024,
+        path_bytes: 4096,
+        path_total_bytes: 16 * 1024 * 1024,
+        // Retain legacy producer padding (including the existing 2 MiB case), with a hard ceiling.
+        padding_bytes: 16 * 1024 * 1024,
+    };
+}
+fn bounded_stream(
+    path: &Path,
+    expected: &Platform,
+    extraction: Option<&Path>,
+    limits: Limits,
+    available: &dyn Fn(&Path) -> Result<u64>,
+) -> Result<BTreeMap<String, String>> {
+    let required = decode(path, limits, |reader| preflight(reader, limits))?;
+    if let Some(root) = extraction {
+        reserve(root, required, available)?;
+    }
+    decode(path, limits, |reader| {
+        entries(reader, expected, extraction, limits, available)
+    })
+}
+#[cfg(test)]
+mod tests;

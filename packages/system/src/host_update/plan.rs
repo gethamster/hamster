@@ -82,6 +82,9 @@ pub fn validate_catalog(catalog: &Value, release: &ReleaseManifest) -> Result<()
 fn artifact_sha<'a>(catalog: &'a Value, id: &str) -> Option<&'a str> {
     catalog["profile"]["artifacts"][id]["sha256"].as_str()
 }
+fn authored_source(catalog: &Value) -> Option<&str> {
+    catalog["applications"]["manifest"]["applications"]["agent"]["local"]["sourceRevision"].as_str()
+}
 fn owner(catalog: &Value) -> Option<&str> {
     catalog["authored_owner_revision"].as_str().or_else(|| {
         catalog["applications"]["manifest"]["applications"]["agent"]["local"]["sourceRevision"]
@@ -128,6 +131,20 @@ pub fn build(
     } else {
         release.artifacts.keys().cloned().collect()
     };
+    if selected.contains("agent") {
+        let retained = authored_source(installed)
+            .or_else(|| {
+                selection
+                    .current
+                    .as_ref()
+                    .and_then(|state| state.authored_owner_revision.as_deref())
+            })
+            .or_else(|| owner(installed));
+        ensure!(
+            authored_source(next) == retained,
+            "authored agent owner changes require an explicit migration; omitted compatibility metadata cannot authorize replacement"
+        );
+    }
     let changed: BTreeSet<String> = selected
         .iter()
         .filter(|id| artifact_sha(baseline, id) != Some(release.artifacts[*id].sha256.as_str()))
@@ -544,6 +561,8 @@ mod tests {
             studio.catalog["applications"]["manifest"]["applications"]["agent"],
             old["applications"]["manifest"]["applications"]["agent"]
         );
+        next["applications"]["manifest"]["applications"]["agent"]["local"]["sourceRevision"] =
+            "owner-v1".into();
         let agent = build(
             &release,
             &next,
@@ -641,5 +660,61 @@ mod tests {
             .expect("services")
             .remove("postgres");
         assert!(build(&release, &removed, &selected, &catalog, &Request::default()).is_err());
+    }
+    #[test]
+    fn omitted_owner_metadata_cannot_authorize_agent_owner_migration() {
+        let (mut release, mut next, mut installed) = release();
+        let mut agent = release.artifacts["studio"].clone();
+        agent.uri = "gs://oss-foundry-system-artifacts/r2/agent.tgz".into();
+        release.artifacts.insert("agent".into(), agent);
+        next["profile"]["artifacts"]["agent"] = next["profile"]["artifacts"]["studio"].clone();
+        next["profile"]["artifacts"]["agent"]["archive"] = "agent.tgz".into();
+        next["profile"]["services"]["agent"] = json!({"artifact":"agent","arguments":[]});
+        installed["profile"]["artifacts"]["agent"] = next["profile"]["artifacts"]["agent"].clone();
+        installed["profile"]["artifacts"]["agent"]["sha256"] = "e".repeat(64).into();
+        installed["profile"]["services"]["agent"] = next["profile"]["services"]["agent"].clone();
+        installed["applications"] = json!({"manifest":{"applications":{"agent":{"local":{"sourceRevision":"retained-owner"}}}}});
+        next["applications"] =
+            json!({"manifest":{"applications":{"agent":{"local":{"sourceRevision":"new-owner"}}}}});
+        assert!(release.compatibility.authored_owner_revision.is_none());
+        let selection = Selection {
+            schema_version: 1,
+            ..Selection::default()
+        };
+        for request in [
+            Request::default(),
+            Request {
+                artifact: Some(("agent".into(), ArtifactKind::Application)),
+            },
+        ] {
+            assert!(build(&release, &next, &selection, &installed, &request).is_err());
+        }
+        next["authored_owner_revision"] = "retained-owner".into();
+        assert!(
+            build(
+                &release,
+                &next,
+                &selection,
+                &installed,
+                &Request {
+                    artifact: Some(("agent".into(), ArtifactKind::Application))
+                }
+            )
+            .is_err()
+        );
+        let studio = build(
+            &release,
+            &next,
+            &selection,
+            &installed,
+            &Request {
+                artifact: Some(("studio".into(), ArtifactKind::Application)),
+            },
+        )
+        .expect("unrelated studio update");
+        assert_eq!(
+            studio.catalog["applications"]["manifest"]["applications"]["agent"],
+            installed["applications"]["manifest"]["applications"]["agent"]
+        );
     }
 }
