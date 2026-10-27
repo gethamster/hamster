@@ -194,10 +194,12 @@ def normalize(name,path,work,root):
         builder.run(["sh",source / "install.sh","--prefix="+str(root),
             "--components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu","--disable-ldconfig"],work)
     elif name=="clickhouse":
-        candidates=list(source.rglob("clickhouse"))
-        candidates=[p for p in candidates if p.is_file()]
-        producer.require(len(candidates)==1,"ClickHouse executable missing")
-        builder.copy_binary(candidates[0],root,"clickhouse")
+        executable=source / "usr/bin/clickhouse"
+        producer.require(executable.is_file() and executable.stat().st_mode & 0o111,"ClickHouse upstream usr/bin executable missing")
+        with executable.open("rb") as stream: header=stream.read(20)
+        producer.require(len(header)==20 and header[:6]==b"\x7fELF\x02\x01"
+                         and struct.unpack("<H",header[18:20])[0]==62,"ClickHouse executable is not AMD64 ELF")
+        builder.copy_binary(executable,root,"clickhouse")
     elif name=="rustfs":
         candidates=[p for p in (work / "extracted").rglob("rustfs") if p.is_file()]
         producer.require(len(candidates)==1,"RustFS executable missing")

@@ -3,6 +3,7 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("native_host_build", Path(__file__).with_name("native-host-amd64-build.py"))
 build = importlib.util.module_from_spec(spec)
@@ -10,6 +11,49 @@ spec.loader.exec_module(build)
 
 
 class SourceBuildTests(unittest.TestCase):
+    def native_file(self,path,extra=b""):
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_bytes(b"\x7fELF\x02\x01"+b"\0"*12+b"\x3e\0"+extra)
+        path.chmod(0o755)
+
+    def test_bundles_verified_vendor_runpath_libraries_without_rewriting_elfs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary)
+            binary=root / "app/addon/sharp.node"
+            library=root / "app/vendor/libvips-cpp.so.8.18.6"
+            self.native_file(binary)
+            self.native_file(library,b"vendor")
+            original=binary.read_bytes(),library.read_bytes()
+            def capture(argv,cwd):
+                if argv[0]=="ldconfig": return ""
+                if Path(argv[-1])==binary: return "(NEEDED) Shared library: [libvips-cpp.so.8.18.6]\n(RUNPATH) Library runpath: [$ORIGIN/../vendor]"
+                return ""
+            with patch.object(build,"capture",side_effect=capture): build.bundle_libraries(root)
+            self.assertFalse((root / "lib/libvips-cpp.so.8.18.6").exists())
+            self.assertEqual((binary.read_bytes(),library.read_bytes()),original)
+
+    def test_different_bytes_for_one_vendor_library_name_are_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary)
+            binary=root / "bin/app"
+            self.native_file(binary)
+            self.native_file(root / "a/libexample.so.1",b"one")
+            self.native_file(root / "b/libexample.so.1",b"two")
+            def capture(argv,cwd):
+                return "(NEEDED) Shared library: [libexample.so.1]" if argv[0]=="readelf" and Path(argv[-1])==binary else ""
+            with patch.object(build,"capture",side_effect=capture),self.assertRaisesRegex(ValueError,"Ambiguous"):
+                build.bundle_libraries(root)
+
+    def test_origin_runpath_cannot_escape_the_verified_artifact_root(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary)
+            binary=root / "bin/app"
+            self.native_file(binary)
+            def capture(argv,cwd):
+                return "(NEEDED) Shared library: [libexample.so.1]\n(RUNPATH) Library runpath: [$ORIGIN/../../../outside]" if argv[0]=="readelf" else ""
+            with patch.object(build,"capture",side_effect=capture),self.assertRaisesRegex(ValueError,"escapes"):
+                build.bundle_libraries(root)
+
     def test_agent_uses_existing_packager_and_process_backend(self):
         commands = build.commands("agent")
         self.assertTrue(any("apps/agent/scripts/package.sh" in argv and "process" in argv and "local" in argv

@@ -180,6 +180,37 @@ def wrap_tool(root,tool,*,git=False):
     binary.chmod(0o755)
 
 
+def artifact_runpaths(dynamic,binary,root):
+    paths=[]
+    for group in re.findall(r"\((?:RUNPATH|RPATH)\).*?\[(.*?)\]",dynamic):
+        for value in group.split(":"):
+            if "$ORIGIN" not in value and "${ORIGIN}" not in value:
+                # Absolute OS locations are resolved through the verified
+                # builder's ldconfig map, never harvested as artifact paths.
+                producer.require(value and Path(value).is_absolute(),"Unsupported relative ELF runtime search path")
+                continue
+            value=value.replace("${ORIGIN}",str(binary.parent)).replace("$ORIGIN",str(binary.parent))
+            producer.require("$" not in value,"Unsupported ELF runtime search variable")
+            selected=Path(value).resolve()
+            producer.require(selected.is_relative_to(root.resolve()),"ELF runtime search path escapes the verified artifact root")
+            paths.append(selected)
+    return paths
+
+
+def resolve_library(name,binary,dynamic,root,owned,available):
+    producer.require(Path(name).name==name and name not in (".","..") and "\\" not in name
+                     and not any(ord(c)<32 for c in name),"Unsafe ELF dependency name")
+    preferred=[directory / name for directory in artifact_runpaths(dynamic,binary,root)
+               if (directory / name).is_file()]
+    candidates=list(dict.fromkeys([*preferred,*owned.get(name,[])]))
+    if candidates:
+        producer.require(len({producer.sha(path) for path in candidates})==1,
+                         "Ambiguous artifact runtime library with different bytes: "+name)
+        return candidates[0],bool(preferred)
+    producer.require(name in available,"Runtime library unresolved: "+name)
+    return available[name],False
+
+
 def bundle_libraries(root):
     """Retain non-glibc DT_NEEDED libraries without altering signed binaries.
 
@@ -193,23 +224,36 @@ def bundle_libraries(root):
         if match and "x86-64" in line:
             available.setdefault(match[1], Path(match[2]))
     pending = [root / name for name in producer.platform_files(root)]
+    owned={}
+    for path in pending: owned.setdefault(path.name,[]).append(path)
     seen = set()
     while pending:
         binary = pending.pop()
         if binary in seen:
             continue
         seen.add(binary)
-        needed = re.findall(r"\(NEEDED\).*\[(.*?)\]", capture(["readelf", "-d", binary], root))
+        dynamic=capture(["readelf", "-d", binary], root)
+        needed = re.findall(r"\(NEEDED\).*\[(.*?)\]",dynamic)
         if not needed:
             continue
+        artifact_runpaths(dynamic,binary,root)
         for name in needed:
             if libc.match(name):
                 continue
             destination = root / "lib" / name
+            selected,vendor_runpath=resolve_library(name,binary,dynamic,root,owned,available)
+            if vendor_runpath:
+                # Keep vendor-relative loaders at their verified original path.
+                # Moving such an ELF would change the meaning of its $ORIGIN.
+                continue
+            if destination.exists():
+                producer.require(producer.sha(destination)==producer.sha(selected),
+                                 "Ambiguous staged runtime library with different bytes: "+name)
             if not destination.exists():
-                producer.require(name in available, "Runtime library unresolved: " + name)
-                copy_plain(available[name], destination)
+                copy_plain(selected, destination)
+                owned.setdefault(name,[]).append(destination)
                 pending.append(destination)
+    producer.platform_files(root)
 
 
 def build_outputs(name,source,target,packages):

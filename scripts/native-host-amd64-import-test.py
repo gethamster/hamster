@@ -15,6 +15,19 @@ spec.loader.exec_module(module)
 
 
 class DependencyImportTests(unittest.TestCase):
+    def test_clickhouse_uses_the_real_upstream_binary_path_not_shell_completion(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base=Path(temporary)
+            archive_path=base / "clickhouse.tar"
+            binary=b"\x7fELF\x02\x01"+b"\0"*12+struct.pack("<H",62)
+            with tarfile.open(archive_path,"w") as archive:
+                for path,data,mode in [("usr/bin/clickhouse",binary,0o755),
+                    ("usr/share/bash-completion/completions/clickhouse",b"# completion",0o644)]:
+                    member=tarfile.TarInfo("clickhouse-common-static-26.8.17.4/"+path)
+                    member.size,member.mode=len(data),mode
+                    archive.addfile(member,io.BytesIO(data))
+            module.normalize("clickhouse",archive_path,base / "work",base / "output")
+            self.assertEqual((base / "output/bin/clickhouse").read_bytes(),binary)
     def test_go_keeps_native_boring_crypto_object_and_removes_foreign_precompiled_object(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary)

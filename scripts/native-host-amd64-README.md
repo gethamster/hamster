@@ -83,7 +83,10 @@ Foreign ELF/Mach-O/PE executable headers otherwise
 fail qualification.
 
 Non-glibc runtime libraries are resolved with readelf and packaged without
-rewriting executable bytes. Glibc and the ELF loader stay Ubuntu-owned for OS
+rewriting executable bytes. Artifact-owned vendor libraries and constrained
+$ORIGIN runtime paths take precedence over the builder's OS library cache;
+conflicting bytes under one library name fail assembly. Existing vendor paths
+remain intact. Glibc and the ELF loader stay Ubuntu-owned for OS
 security patches. Tool wrappers bind their own library directories. ClickStack
 executes the independently selected Node artifact; both Node and ClickStack
 library directories are explicit. Targeted updates can therefore rebind the
