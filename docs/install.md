@@ -264,3 +264,9 @@ uses the owning [PostgreSQL memory settings](https://www.postgresql.org/docs/17/
 [MongoDB cache setting](https://www.mongodb.com/docs/manual/core/wiredtiger/),
 [Node heap setting](https://nodejs.org/docs/latest-v24.x/api/cli.html#--max-old-space-sizesize-in-mib),
 and [pinned RustFS runtime settings](https://github.com/rustfs/rustfs/blob/6de965ae3c965a78ff819fbcd7acd4aa44177d92/crates/config/src/constants/runtime.rs).
+
+Selecting the `system-helper` application also replaces `/usr/local/bin/system`
+atomically from that verified artifact. The running updater finishes from its
+existing executable; the next invocation uses the selected CLI. Compatible
+rollback and VM replacement resume reconcile this root launcher with the retained
+component selection, using the same verified artifacts and maintenance lease.

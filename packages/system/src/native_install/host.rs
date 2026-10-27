@@ -202,3 +202,42 @@ pub(crate) fn ready(config: &Config, catalog: &Value, name: &str) -> Result<bool
         Ok(false)
     }
 }
+
+/// Switch the root launcher only from an already verified selected native artifact.
+pub(crate) fn install_cli(config: &Config, catalog: &Value, target: &Path) -> Result<()> {
+    use std::{io::Write, os::unix::fs::PermissionsExt};
+    let parsed: Catalog = serde_json::from_value(catalog.clone())?;
+    let artifact = parsed
+        .profile
+        .artifacts
+        .get("system-helper")
+        .context("selected System helper artifact missing")?;
+    let root = artifact_parent(config, catalog, "system-helper")?.join(&artifact.sha256);
+    native_profile::verify_prepared(&root, artifact)?;
+    let source = paths::under(&root, "bin/system")?;
+    let metadata = fs::symlink_metadata(&source)?;
+    ensure!(
+        metadata.is_file()
+            && metadata.len() > 0
+            && metadata.len() <= 128 * 1024 * 1024
+            && metadata.permissions().mode() & 0o111 != 0,
+        "verified System launcher is missing or invalid"
+    );
+    let parent = target.parent().context("root launcher directory missing")?;
+    let name = target
+        .file_name()
+        .and_then(|v| v.to_str())
+        .context("root launcher path invalid")?;
+    paths::under(parent, name)?;
+    let mut source = fs::File::open(source)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    std::io::copy(&mut source, &mut temp)?;
+    // root creates this file; do not inherit source ownership, capabilities, or set-ID bits.
+    temp.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o755))?;
+    temp.flush()?;
+    temp.as_file().sync_all()?;
+    temp.persist(target).map_err(|e| e.error)?;
+    fs::File::open(parent)?.sync_all()?;
+    Ok(())
+}

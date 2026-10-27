@@ -154,6 +154,7 @@ fn host_fixture() -> Result<(tempfile::TempDir, PathBuf, Config)> {
     header.set_mode(0o755);
     header.set_cksum();
     builder.append_data(&mut header, "bin/service", &code[..])?;
+    builder.append_data(&mut header, "bin/system", &code[..])?;
     builder.finish()?;
     drop(builder);
     let output = std::process::Command::new("gzip")
@@ -506,5 +507,46 @@ fn os_configuration_disables_other_reboot_owners_and_bounds_journal() -> Result<
     )?;
     assert!(journal.contains("SystemMaxUse=100M"));
     assert_eq!(mock::commands().len(), 3);
+    Ok(())
+}
+
+#[test]
+fn selected_system_helper_replaces_root_cli_atomically_and_rollback_restores_it() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let _backend = mock::Guard::new();
+    let (_temp, path, config) = host_fixture()?;
+    lifecycle::bootstrap(&path)?;
+    let bin = config.state_dir.parent().unwrap().join("bin");
+    fs::create_dir_all(&bin)?;
+    let target = bin.join("system");
+    fs::write(&target, b"previous root CLI")?;
+    let mut raw: Value = serde_json::from_slice(&fs::read(&config.catalog_path)?)?;
+    raw["profile"]["artifacts"]["system-helper"] = raw["profile"]["artifacts"]["service"].clone();
+    apply_catalog(&path, &config.catalog_path, &["signals".into()])?;
+    assert_eq!(fs::read(&target)?, b"previous root CLI");
+    config::private_json(&config.catalog_path, &raw)?;
+    // Updating only this helper's service must also update the root launcher/updater.
+    raw["profile"]["services"]["admission"]["artifact"] = "system-helper".into();
+    config::private_json(&config.catalog_path, &raw)?;
+    apply_catalog(&path, &config.catalog_path, &["admission".into()])?;
+    assert_eq!(fs::read(&target)?, b"#!/bin/sh\nexit 0\n");
+    assert_eq!(fs::metadata(&target)?.permissions().mode() & 0o777, 0o755);
+    fs::write(&target, b"newer CLI from replacement image")?;
+    apply_catalog(&path, &config.catalog_path, &[])?;
+    assert_eq!(fs::read(&target)?, b"#!/bin/sh\nexit 0\n");
+    let digest = raw["profile"]["artifacts"]["system-helper"]["sha256"]
+        .as_str()
+        .unwrap();
+    fs::write(
+        config
+            .state_dir
+            .join("updates/prepared/artifacts")
+            .join(digest)
+            .join("bin/system"),
+        b"tampered",
+    )?;
+    fs::write(&target, b"prior CLI must survive failed staging")?;
+    assert!(apply_catalog(&path, &config.catalog_path, &["admission".into()]).is_err());
+    assert_eq!(fs::read(target)?, b"prior CLI must survive failed staging");
     Ok(())
 }

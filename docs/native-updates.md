@@ -1,6 +1,6 @@
 # Native tenant updates
 
-Native tenant hosts reconcile signed releases without Docker or Kubernetes. The systemd backend uses the existing native service catalog for commands, dependencies, configuration, and readiness. The host installer and control protocol remain part of the VM image; application and dependency artifacts can change independently in place.
+Native tenant hosts reconcile signed releases without Docker or Kubernetes. The systemd backend uses the existing native service catalog for commands, dependencies, configuration, and readiness. The VM image supplies the initial installer and baked verification key. Selecting the `system-helper` application also atomically replaces the root CLI from the verified artifact; host protocol compatibility remains required. Application and dependency artifacts can change independently in place.
 
 ## Operator commands
 

@@ -209,6 +209,9 @@ pub(crate) fn prepare_cached(manifest: &Path, state: &Path, existing: &[PathBuf]
     }
     Ok(json!({"profile":profile.name,"prepared":prepared,"completeSystem":false}))
 }
+pub(crate) fn verify_prepared(root: &Path, artifact: &Artifact) -> Result<()> {
+    archive::verify(root, artifact)
+}
 pub fn execute(manifest: &Path, service: &str, state: &Path) -> Result<()> {
     let profile = read_profile(manifest)?;
     let state = paths::state(state, false)?;

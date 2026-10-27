@@ -451,6 +451,23 @@ pub(super) fn apply_catalog(path: &Path, source: &Path, services: &[String]) -> 
     let rendered = host::render(&config, source)?;
     config::private_json(&config.state_dir.join("host-catalog.json"), &rendered)?;
     protect_state(&config, &rendered)?;
+    if selected
+        .iter()
+        .any(|name| rendered["profile"]["services"][name]["artifact"] == "system-helper")
+    {
+        let target = PathBuf::from("/usr/local/bin/system");
+        #[cfg(test)]
+        let target = if super::mock::enabled() {
+            config
+                .state_dir
+                .parent()
+                .context("mock root missing")?
+                .join("bin/system")
+        } else {
+            target
+        };
+        host::install_cli(&config, &rendered, &target)?;
+    }
     write_units(&config, &rendered)?;
     for name in &selected {
         systemctl(&["start", &format!("system-native-{name}.service")])?;
