@@ -1,0 +1,75 @@
+# Native tenant updates
+
+Native tenant hosts reconcile signed releases without Docker or Kubernetes. The systemd backend uses the existing native service catalog for commands, dependencies, configuration, and readiness. The host installer and control protocol remain part of the VM image; application and dependency artifacts can change independently in place.
+
+## Operator commands
+
+Run these as root on a Linux tenant host. `--host-config PATH` selects a configuration other than `/etc/system/host.json`.
+
+```sh
+system update --status
+system update --plan
+system update
+system update --plan --component studio
+system update --component studio
+system update --dependency postgresql
+system update --pin --component studio --version RELEASE_ID
+system update --unpin --component studio
+system update --rollback
+```
+
+`system update` follows the configured stable channel. `--version RELEASE_ID` selects an immutable release for planning or applying. Automatic application refuses a generation downgrade; use the compatible rollback operation to restore the previous selection. A component or dependency selector changes only that artifact and its affected services. Incompatible global configuration changes require a complete release or an explicit migration.
+
+Pinning saves an artifact-to-release selection; the next reconciliation applies it after verification. Other artifacts continue to follow the channel. A local CLI pin takes precedence over the dashboard's desired pin for the same artifact, until explicitly unpinned. Pins survive reboot and VM replacement. Composing releases requires matching dependency order and global configuration, intersecting schema ranges, and a consistent authored owner. An incompatible combination stays held.
+
+A targeted Studio update changes `studioArtifact`, `studioPath`, and the Studio application manifest while retaining Agent's selected metadata. Agent updates do the converse. The embedded asset receipt is rebuilt from the selected artifact identities. Dependencies restart services whose catalog commands or environment reference the changed dependency.
+
+## Release trust and acquisition
+
+The baked `/etc/system` public key verifies a schema-1 envelope containing `key_id`, base64 `payload`, and base64 DER ECDSA-P256/SHA-256 `signature`. Verification covers the exact decoded payload bytes before JSON interpretation. The release names the Linux AMD64 platform, immutable catalog, application/dependency versions, SHA-256 checksums, byte sizes, recorded source commits, compatibility policy, and optional qualified VM image.
+
+Guests read artifacts only from `gs://oss-foundry-system-artifacts/`. The stable envelope is `channels/stable.json`; pinned releases resolve to `releases/<release-id>/manifest.json`. The canary tenant `1h31c` may explicitly select `channels/candidate.json`; other tenants reject that channel. Every image includes its own signed `manifest.json` and catalog in the distribution directory so initial receipts and rollback retain verified provenance.
+
+The guest uses its attached service account's metadata credentials. It does not require a downloaded service-account key. HTTP requests have deadlines, reject redirects, encode GCS object names, and enforce response-size limits. Archives stream to disk instead of being buffered in memory. Cached and baked artifacts are rehashed before use. The native preparer also verifies archive contents, executable architecture, and per-file receipts before services change. Signed cached release metadata and archives permit rollback while release storage is unavailable.
+
+The archive cache has a 3 GiB ceiling and requires an additional 512 MiB of free disk before each acquisition. Garbage collection retains the current selection, previous selection, local pins, and active journal references. It removes only updater-owned, unreferenced digest directories and files. If retained releases exceed the ceiling, the update stays held; the updater does not expand disks or change the VM tier.
+
+## Durable state and recovery
+
+Control records live in the persistent data disk's `updates/` directory. The parent state directory is owned by root and traversable by the service group, so service identities cannot replace updater state. Receipts are mode `0600`; prepared executable directories are read-only to services. Writes use a private temporary file, file synchronization, atomic rename, and parent-directory synchronization.
+
+Before changing services, the updater records the prior selection, proposed selection, affected services, and operation identity in `journal.json`. Selected versions are committed only after affected services and the complete catalog pass health checks. A failed application attempts rollback only when the signed release permits backward-compatible rollback. Rollback reconstructs the previous selection from verified signed manifests and checks artifact provenance again.
+
+A failed release is held from further timer retries, and a manual rollback holds the rolled-back release. A different selected catalog can proceed; an explicit `system update` retries after operator review. The committed release generation high-water mark survives rollback to prevent signed channel replay from lowering the automatic update floor.
+
+An interrupted update leaves its journal durable and blocks further application updates, OS maintenance, and VM replacement. `system update --rollback` performs explicit recovery. If rollback health checks fail, the journal remains and the host reports `recovery_required`.
+
+Signed schema ranges are admission requirements. A required schema that the host cannot observe stays held; the updater never substitutes an assumed version. Authored-owner mismatches and releases marked incompatible also stay held. Publishing a stable channel does not authorize an unsupported migration. Release publishers must assert backward compatibility only after testing it; schema-changing work requires its explicit migration path.
+
+## Dashboard reconciliation and replacement
+
+The timer checks desired state every minute with jitter. Desired records are stored at:
+
+```text
+gs://oss-foundry-tenant-state/control/runtime/<tenant>/desired.json
+```
+
+They carry a monotonic generation, channel, pause flag, artifact pins, optional image request, and an optional maintenance operation (`quiesce` or `resume`). A pause holds automatic application changes. Candidate selection is restricted to `1h31c`.
+
+Application updates, OS maintenance, and replacement share `state_dir/.maintenance.lock`. Replacement writes a durable `updates/quiesced.json` marker before stopping writers. The marker survives reboot and prevents normal service startup until a matching resume operation arrives. The independent updater timer continues running.
+
+Resume restores verified persisted selections on the new boot image. For an unpaused tenant it then reconciles the desired signed channel and pins before acknowledging readiness. A paused tenant retains its prior application selection. Failed resume leaves the tenant quiesced. The dashboard clears the maintenance request after it verifies the matching instance, operation, desired generation, and readiness.
+
+The guest conditionally writes only its own report:
+
+```text
+gs://oss-foundry-tenant-state/runtime-status/<tenant>/current.json
+```
+
+Reports include the persistent installation UUID, actual GCE instance ID and boot image, acknowledged desired generation, System version, catalog digest, per-artifact versions, per-service health, status, maintenance operation, and quiescence. They do not contain internal credentials or rendered catalogs. IAM must grant read access to release objects and the tenant's own desired object, plus status-object read/write access only under its own report prefix. No queue or Firestore dependency is introduced.
+
+## Validation boundary
+
+Rust tests cover signature tampering, wrong trust keys, platform and catalog binding, streaming checksum/size checks, HTTP metadata authentication, conditional status writes, targeted application/dependency selection, pins, pause, quiescence, failed readiness rollback, durable interruption recovery, unsupported schemas, owner gates, and receipt tampering. Local mocks exercise the update protocol without changing a real host.
+
+These tests do not qualify a VM tier. Complete-catalog startup, the 30-minute memory/swap observation, real OS patch/reboot, data-disk replacement, unique first-boot credentials, and the public Studio browser outcome require the separate GCP qualification run.

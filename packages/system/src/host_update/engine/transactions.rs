@@ -1,0 +1,344 @@
+use super::*;
+use sha2::{Digest, Sha256};
+impl Engine<'_> {
+    pub fn initialise(&self) -> Result<Selection> {
+        let mut selection = self.state.selection()?;
+        plan::validate_selection(&selection)?;
+        if selection.current.is_some() {
+            return Ok(selection);
+        }
+        ensure!(
+            !self.state.path("journal.json")?.exists(),
+            "interrupted update requires recovery"
+        );
+        let baked = stage::baked(
+            &self.state,
+            &self.config.release_dir,
+            &self.config.catalog_path,
+            &self.pem,
+        )?;
+        let installed = self.host.installed()?;
+        ensure!(
+            installed["profile"]["artifacts"] == baked.catalog["profile"]["artifacts"],
+            "installed artifacts differ from signed image; recovery held"
+        );
+        ensure!(
+            self.host.health()?["healthy"] == true,
+            "initial installation has not passed health verification"
+        );
+        let initial = plan::build(
+            &baked.release,
+            &baked.catalog,
+            &selection,
+            &installed,
+            &Request::default(),
+        )?;
+        selection.highest_generation = baked.release.generation;
+        selection.current = Some(plan::applied(&baked.release, &initial, &None, &installed));
+        self.state.write("selection.json", &selection)?;
+        Ok(selection)
+    }
+    pub(super) fn resolve_release(&self, id: &str) -> Result<Resolved> {
+        if let Some(cached) = stage::cached(
+            self.source,
+            &self.state,
+            id,
+            &self.pem,
+            &self.config.catalog_path,
+        )? {
+            return Ok(cached);
+        }
+        let uri = super::super::compose::immutable_manifest(id)?;
+        let value = stage::resolve(self.source, &self.state, &uri, &self.pem)?;
+        ensure!(
+            value.release.release_id == id,
+            "immutable release object identity mismatch"
+        );
+        Ok(value)
+    }
+    pub(super) fn selected_release(
+        &self,
+        uri: &str,
+        pins: &BTreeMap<String, String>,
+        selection: &Selection,
+    ) -> Result<Resolved> {
+        let base = stage::resolve(self.source, &self.state, uri, &self.pem)?;
+        let mut effective = pins.clone();
+        effective.extend(selection.pins.clone());
+        let mut resolved = BTreeMap::new();
+        for (id, release) in effective {
+            ensure!(
+                base.release.artifacts.contains_key(&id),
+                "pinned component not in target release"
+            );
+            resolved.insert(id, self.resolve_release(&release)?);
+        }
+        super::super::compose::compose(base, &resolved)
+    }
+    pub fn plan(
+        &self,
+        uri: &str,
+        request: &Request,
+        pins: &BTreeMap<String, String>,
+    ) -> Result<Value> {
+        let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+        let selection = self.initialise()?;
+        let release = self.selected_release(uri, pins, &selection)?;
+        let planned = plan::build(
+            &release.release,
+            &release.catalog,
+            &selection,
+            &self.host.installed()?,
+            request,
+        )?;
+        Ok(
+            json!({"release_id":planned.release_id,"selected":planned.selected,"artifacts":planned.artifacts,"services":planned.services,"catalog_sha256":planned.catalog_sha256,"no_change":planned.no_change}),
+        )
+    }
+    pub fn apply(
+        &self,
+        uri: &str,
+        request: &Request,
+        pins: &BTreeMap<String, String>,
+    ) -> Result<Value> {
+        let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+        self.state.remove("held-release.json")?;
+        self.apply_locked(uri, request, pins)
+    }
+    pub(super) fn apply_locked(
+        &self,
+        uri: &str,
+        request: &Request,
+        pins: &BTreeMap<String, String>,
+    ) -> Result<Value> {
+        ensure!(
+            !self.state.path("quiesced.json")?.exists(),
+            "tenant is quiesced for image replacement"
+        );
+        ensure!(
+            !self.state.path("journal.json")?.exists(),
+            "interrupted update requires explicit rollback recovery"
+        );
+        let before = self.initialise()?;
+        let resolved = self.selected_release(uri, pins, &before)?;
+        let installed = self.host.installed()?;
+        let plan = plan::build(
+            &resolved.release,
+            &resolved.catalog,
+            &before,
+            &installed,
+            request,
+        )?;
+        let proposed = plan::applied(&resolved.release, &plan, &before.current, &installed);
+        if let Some(held) = self
+            .state
+            .read::<super::super::state::HeldRelease>("held-release.json")?
+        {
+            ensure!(
+                held.catalog_sha256 != proposed.catalog_sha256,
+                "this release failed previously; automatic retry is paused until a new selection or explicit apply"
+            );
+        }
+        if plan.no_change {
+            ensure!(
+                self.host.health()?["healthy"] == true,
+                "unchanged tenant is unhealthy"
+            );
+            let selected = Selection {
+                current: Some(proposed),
+                highest_generation: before.highest_generation.max(resolved.release.generation),
+                ..before
+            };
+            self.state.write("selection.json", &selected)?;
+            return Ok(
+                json!({"status":"ready","changed":false,"release_id":resolved.release.release_id}),
+            );
+        }
+        self.verify_receipt(
+            before
+                .current
+                .as_ref()
+                .context("verified prior release missing")?,
+        )?;
+        let path = stage::catalog(
+            self.source,
+            &self.state,
+            &proposed.catalog,
+            &proposed.artifacts,
+            &self.config.release_dir,
+        )?;
+        let journal = Journal {
+            schema_version: 1,
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            phase: "applying".into(),
+            services: plan.services.clone(),
+            before: before.clone(),
+            proposed: proposed.clone(),
+        };
+        self.state.write("journal.json", &journal)?;
+        let health = self.host.apply(&path, &plan.services).and_then(|health| {
+            ensure!(
+                health["healthy"] == true,
+                "updated services failed readiness"
+            );
+            let all = self.host.health()?;
+            ensure!(
+                all["healthy"] == true,
+                "complete catalog failed post-update health"
+            );
+            Ok(all)
+        });
+        if let Err(error) = health {
+            let recovery = self.restore(&journal);
+            if recovery.is_ok() {
+                self.state.write(
+                    "held-release.json",
+                    &super::super::state::HeldRelease {
+                        catalog_sha256: journal.proposed.catalog_sha256.clone(),
+                    },
+                )?;
+                anyhow::bail!(
+                    "update failed health verification; prior compatible release restored: {error:#}"
+                )
+            }
+            anyhow::bail!(
+                "update failed and rollback requires recovery; journal retained: {error:#}"
+            );
+        }
+        let selected = Selection {
+            schema_version: 1,
+            highest_generation: before.highest_generation.max(resolved.release.generation),
+            current: Some(proposed),
+            previous: before.current.clone(),
+            pins: before.pins,
+        };
+        self.state.write("selection.json", &selected)?;
+        self.state.remove("journal.json")?;
+        let cleanup_held = self.cleanup().err().map(|error| error.to_string());
+        Ok(
+            json!({"status":"ready","changed":true,"release_id":resolved.release.release_id,"services":plan.services,"cleanup_held":cleanup_held}),
+        )
+    }
+    pub(super) fn verify_receipt(&self, applied: &Applied) -> Result<()> {
+        let base = self.resolve_release(&applied.release_id)?;
+        let mut pins = BTreeMap::new();
+        for (id, pin) in &applied.artifacts {
+            if base.release.artifacts.get(id) == Some(pin) {
+                continue;
+            }
+            let mut found = None;
+            for entry in fs::read_dir(&self.state.root)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else { continue };
+                if !name.starts_with("release-") || !name.ends_with(".json") {
+                    continue;
+                }
+                let Some(value) = self.state.read::<Value>(name)? else {
+                    continue;
+                };
+                let bytes = serde_json::to_vec(&value)?;
+                let verified = super::super::verify::verify_envelope(&bytes, &self.pem)?;
+                if verified.artifacts.get(id) == Some(pin) {
+                    found = Some(verified.release_id);
+                    break;
+                }
+            }
+            let release = found.context("receipt artifact has no signed provenance")?;
+            pins.insert(id.clone(), self.resolve_release(&release)?);
+        }
+        let reconstructed = super::super::compose::compose(base, &pins)?;
+        ensure!(
+            reconstructed.release.artifacts == applied.artifacts
+                && reconstructed.catalog == applied.catalog,
+            "private receipt differs from verified release catalogs"
+        );
+        let canonical = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&applied.catalog)?)
+        );
+        ensure!(
+            applied.catalog_sha256 == reconstructed.release.catalog.sha256
+                || applied.catalog_sha256 == canonical,
+            "receipt catalog digest mismatch"
+        );
+        Ok(())
+    }
+    fn restore(&self, journal: &Journal) -> Result<Value> {
+        ensure!(
+            journal.schema_version == 1 && journal.proposed.backward_compatible,
+            "rollback would cross an unsupported migration"
+        );
+        let old = journal
+            .before
+            .current
+            .as_ref()
+            .context("no prior verified release exists")?;
+        self.verify_receipt(old)?;
+        let path = stage::catalog(
+            self.source,
+            &self.state,
+            &old.catalog,
+            &old.artifacts,
+            &self.config.release_dir,
+        )?;
+        ensure!(
+            self.host.apply(&path, &journal.services)?["healthy"] == true
+                && self.host.health()?["healthy"] == true,
+            "prior release failed rollback readiness"
+        );
+        self.state.write("selection.json", &journal.before)?;
+        self.state.remove("journal.json")?;
+        Ok(json!({"status":"ready","rolled_back_to":old.release_id}))
+    }
+    pub fn rollback(&self) -> Result<Value> {
+        let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+        ensure!(
+            !self.state.path("quiesced.json")?.exists(),
+            "cannot roll back during image replacement"
+        );
+        if let Some(journal) = self.state.read::<Journal>("journal.json")? {
+            return self.restore(&journal);
+        }
+        let selected = self.initialise()?;
+        let current = selected
+            .current
+            .as_ref()
+            .context("current release missing")?;
+        ensure!(
+            current.backward_compatible,
+            "current release does not permit compatible rollback"
+        );
+        let previous = selected
+            .previous
+            .as_ref()
+            .context("no previous release available")?;
+        self.state.write(
+            "held-release.json",
+            &super::super::state::HeldRelease {
+                catalog_sha256: current.catalog_sha256.clone(),
+            },
+        )?;
+        let before = Selection {
+            current: Some(previous.clone()),
+            previous: Some(current.clone()),
+            ..selected.clone()
+        };
+        let services = current.catalog["profile"]["services"]
+            .as_object()
+            .context("services missing")?
+            .keys()
+            .cloned()
+            .collect();
+        let journal = Journal {
+            schema_version: 1,
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            phase: "rolling_back".into(),
+            services,
+            before,
+            proposed: current.clone(),
+        };
+        self.state.write("journal.json", &journal)?;
+        self.restore(&journal)
+    }
+}

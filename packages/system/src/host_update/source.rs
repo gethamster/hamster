@@ -1,0 +1,255 @@
+//! Bounded streaming GCS access using the attached VM identity.
+use anyhow::{Context, Result, ensure};
+use reqwest::{StatusCode, blocking::Client, redirect::Policy};
+use serde::Deserialize;
+use std::{
+    io::{Read, Write},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use url::Url;
+
+pub trait Storage {
+    /// Return false for an absent object; never follow redirects or exceed the byte bound.
+    fn fetch(&self, bucket: &str, key: &str, limit: u64, output: &mut dyn Write) -> Result<bool>;
+    fn report(&self, bucket: &str, key: &str, bytes: &[u8]) -> Result<()>;
+}
+pub struct MetadataStorage {
+    client: Client,
+    credential: Mutex<Option<(String, Instant)>>,
+    #[cfg(test)]
+    endpoint: Option<Url>,
+}
+impl MetadataStorage {
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            client: Client::builder()
+                .redirect(Policy::none())
+                .no_proxy()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(120))
+                .build()?,
+            credential: Mutex::new(None),
+            #[cfg(test)]
+            endpoint: None,
+        })
+    }
+    fn endpoint(&self, url: Url) -> Result<Url> {
+        #[cfg(test)]
+        if let Some(base) = &self.endpoint {
+            let mut mock = base.clone();
+            mock.set_path(url.path());
+            mock.set_query(url.query());
+            return Ok(mock);
+        }
+        Ok(url)
+    }
+    pub fn instance(&self) -> Result<(String, String)> {
+        let read = |field: &str| -> Result<String> {
+            let url =
+                format!("http://metadata.google.internal/computeMetadata/v1/instance/{field}");
+            let response = self
+                .client
+                .get(self.endpoint(Url::parse(&url)?)?)
+                .header("Metadata-Flavor", "Google")
+                .send()
+                .context("instance metadata unavailable")?;
+            ensure!(
+                response.status().is_success(),
+                "instance metadata unavailable"
+            );
+            let mut bytes = Vec::new();
+            response.take(4097).read_to_end(&mut bytes)?;
+            ensure!(bytes.len() <= 4096, "instance metadata too large");
+            let value = String::from_utf8(bytes)?;
+            ensure!(
+                !value.is_empty() && !value.chars().any(char::is_control),
+                "invalid instance metadata"
+            );
+            Ok(value)
+        };
+        let id = read("id")?;
+        let image = read("image")?;
+        let image = if image.starts_with("projects/") {
+            format!("https://www.googleapis.com/compute/v1/{image}")
+        } else {
+            image
+        };
+        Ok((id, image))
+    }
+    fn token(&self) -> Result<String> {
+        let mut cache = self
+            .credential
+            .lock()
+            .map_err(|_| anyhow::anyhow!("metadata credential cache unavailable"))?;
+        if let Some((token, until)) = cache.as_ref()
+            && *until > Instant::now()
+        {
+            return Ok(token.clone());
+        }
+        #[derive(Deserialize)]
+        struct Token {
+            access_token: String,
+            expires_in: u64,
+        }
+        let response=self.client.get(self.endpoint(Url::parse("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token")?)?).header("Metadata-Flavor","Google").send().context("metadata credential unavailable")?;
+        ensure!(
+            response.status().is_success(),
+            "metadata credential unavailable"
+        );
+        let mut bytes = Vec::new();
+        response.take(32769).read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() <= 32768,
+            "metadata credential response too large"
+        );
+        let token: Token =
+            serde_json::from_slice(&bytes).context("invalid metadata credential response")?;
+        ensure!(
+            !token.access_token.is_empty()
+                && token.access_token.len() <= 16384
+                && token.access_token.bytes().all(|b| b.is_ascii_graphic()),
+            "invalid metadata credential"
+        );
+        let until =
+            Instant::now() + Duration::from_secs(token.expires_in.saturating_sub(60).min(3600));
+        *cache = Some((token.access_token.clone(), until));
+        Ok(token.access_token)
+    }
+}
+fn valid_object(bucket: &str, key: &str) -> Result<()> {
+    ensure!(
+        matches!(
+            bucket,
+            "oss-foundry-system-artifacts" | "oss-foundry-tenant-state"
+        ),
+        "storage bucket outside host scope"
+    );
+    ensure!(
+        !key.is_empty()
+            && key.len() <= 2048
+            && !key.chars().any(char::is_control)
+            && key
+                .split('/')
+                .all(|p| !p.is_empty() && p != "." && p != "..")
+            && !key.contains('\\'),
+        "invalid storage object"
+    );
+    Ok(())
+}
+fn object_url(bucket: &str, key: &str, upload: bool) -> Result<Url> {
+    valid_object(bucket, key)?;
+    let mut url = Url::parse(if upload {
+        "https://storage.googleapis.com/upload/storage/v1/b/"
+    } else {
+        "https://storage.googleapis.com/storage/v1/b/"
+    })?;
+    url.path_segments_mut()
+        .map_err(|_| anyhow::anyhow!("invalid storage endpoint"))?
+        .pop_if_empty()
+        .push(bucket)
+        .push("o");
+    if upload {
+        url.query_pairs_mut()
+            .append_pair("uploadType", "media")
+            .append_pair("name", key);
+    } else {
+        url.path_segments_mut()
+            .map_err(|_| anyhow::anyhow!("invalid storage endpoint"))?
+            .push(key);
+    }
+    Ok(url)
+}
+impl Storage for MetadataStorage {
+    fn fetch(&self, bucket: &str, key: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
+        let mut url = object_url(bucket, key, false)?;
+        url.query_pairs_mut().append_pair("alt", "media");
+        let response = self
+            .client
+            .get(self.endpoint(url)?)
+            .bearer_auth(self.token()?)
+            .send()
+            .context("storage download unavailable")?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        ensure!(
+            response.status().is_success(),
+            "storage download rejected ({})",
+            response.status().as_u16()
+        );
+        ensure!(
+            response.content_length().is_none_or(|n| n <= limit),
+            "storage object exceeds declared limit"
+        );
+        let n = std::io::copy(&mut response.take(limit.saturating_add(1)), output)?;
+        ensure!(n <= limit, "storage object exceeds declared limit");
+        Ok(true)
+    }
+    fn report(&self, bucket: &str, key: &str, bytes: &[u8]) -> Result<()> {
+        ensure!(
+            bucket == "oss-foundry-tenant-state"
+                && key.starts_with("runtime-status/")
+                && key.ends_with("/current.json")
+                && bytes.len() <= 256 * 1024,
+            "invalid host status destination"
+        );
+        let metadata_url = object_url(bucket, key, false)?;
+        let response = self
+            .client
+            .get(self.endpoint(metadata_url)?)
+            .bearer_auth(self.token()?)
+            .send()?;
+        let generation = if response.status() == StatusCode::NOT_FOUND {
+            0
+        } else {
+            ensure!(
+                response.status().is_success(),
+                "status metadata unavailable"
+            );
+            #[derive(Deserialize)]
+            struct Object {
+                generation: String,
+            }
+            let mut metadata = Vec::new();
+            response.take(8193).read_to_end(&mut metadata)?;
+            ensure!(metadata.len() <= 8192, "status metadata oversized");
+            serde_json::from_slice::<Object>(&metadata)?
+                .generation
+                .parse::<u64>()?
+        };
+        let mut url = object_url(bucket, key, true)?;
+        url.query_pairs_mut()
+            .append_pair("ifGenerationMatch", &generation.to_string());
+        let response = self
+            .client
+            .post(self.endpoint(url)?)
+            .bearer_auth(self.token()?)
+            .header("Content-Type", "application/json")
+            .body(bytes.to_vec())
+            .send()?;
+        ensure!(
+            response.status().is_success(),
+            "conditional host status write rejected ({})",
+            response.status().as_u16()
+        );
+        Ok(())
+    }
+}
+pub fn json_object<T: serde::de::DeserializeOwned>(
+    source: &dyn Storage,
+    bucket: &str,
+    key: &str,
+    limit: u64,
+) -> Result<Option<T>> {
+    let mut bytes = Vec::new();
+    if !source.fetch(bucket, key, limit, &mut bytes)? {
+        return Ok(None);
+    }
+    ensure!(bytes.len() as u64 <= limit, "storage response too large");
+    Ok(Some(
+        serde_json::from_slice(&bytes).context("invalid stored host metadata")?,
+    ))
+}
+#[cfg(test)]
+mod tests;

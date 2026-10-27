@@ -1,0 +1,164 @@
+//! Transactional application and maintenance acknowledgement.
+use super::{
+    plan::{self, Request},
+    source::{self, Storage},
+    stage::{self, Resolved},
+    state::{Applied, Journal, MaintenanceLease, Quiesced, Selection, State},
+};
+use crate::native_host::Config;
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+pub trait Host {
+    fn installed(&self) -> Result<Value>;
+    fn health(&self) -> Result<Value>;
+    fn apply(&self, catalog: &Path, services: &[String]) -> Result<Value>;
+    fn quiesce(&self) -> Result<()>;
+    fn resume(&self) -> Result<Value>;
+}
+pub struct NativeHost {
+    pub config_path: PathBuf,
+}
+impl Host for NativeHost {
+    fn installed(&self) -> Result<Value> {
+        crate::native_host::installed_catalog(&self.config_path)
+    }
+    fn health(&self) -> Result<Value> {
+        crate::native_host::health(&self.config_path, &[])
+    }
+    fn apply(&self, catalog: &Path, services: &[String]) -> Result<Value> {
+        crate::native_host::apply_catalog(&self.config_path, catalog, services)
+    }
+    fn quiesce(&self) -> Result<()> {
+        crate::native_host::quiesce(&self.config_path)?;
+        Ok(())
+    }
+    fn resume(&self) -> Result<Value> {
+        crate::native_host::resume(&self.config_path)
+    }
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Maintenance {
+    pub operation_id: String,
+    pub action: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Desired {
+    pub schema_version: u32,
+    pub generation: u64,
+    pub channel: String,
+    pub paused: bool,
+    #[serde(default)]
+    pub pins: BTreeMap<String, String>,
+    #[serde(default)]
+    pub desired_image: Option<String>,
+    #[serde(default)]
+    pub operation_id: Option<String>,
+    #[serde(default)]
+    pub maintenance: Option<Maintenance>,
+}
+impl Desired {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.schema_version == 1
+                && self.generation > 0
+                && matches!(self.channel.as_str(), "stable" | "candidate"),
+            "unsupported desired host state"
+        );
+        ensure!(
+            self.pins.len() <= 64
+                && self
+                    .pins
+                    .iter()
+                    .all(|(k, v)| super::model::identifier(k) && super::model::identifier(v)),
+            "invalid desired component pins"
+        );
+        ensure!(
+            self.operation_id
+                .as_ref()
+                .is_none_or(|v| super::model::identifier(v)),
+            "invalid desired operation"
+        );
+        if let Some(m) = &self.maintenance {
+            ensure!(
+                super::model::identifier(&m.operation_id)
+                    && matches!(m.action.as_str(), "quiesce" | "resume"),
+                "unsupported host maintenance request"
+            );
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Acknowledgement {
+    pub generation: u64,
+    #[serde(default)]
+    pub operation_id: Option<String>,
+}
+pub struct Engine<'a> {
+    pub config: &'a Config,
+    pub state: State,
+    pub source: &'a dyn Storage,
+    pub host: &'a dyn Host,
+    pub pem: String,
+}
+impl<'a> Engine<'a> {
+    pub fn new(config: &'a Config, source: &'a dyn Storage, host: &'a dyn Host) -> Result<Self> {
+        let state = State::new(&config.state_dir)?;
+        let metadata = fs::symlink_metadata(&config.trusted_public_key)?;
+        ensure!(
+            metadata.is_file() && metadata.len() <= 16384,
+            "invalid baked trust key file"
+        );
+        Ok(Self {
+            config,
+            state,
+            source,
+            host,
+            pem: fs::read_to_string(&config.trusted_public_key)?,
+        })
+    }
+    pub fn status(&self) -> Result<Value> {
+        let selection = self.state.selection()?;
+        Ok(
+            json!({"current":selection.current.as_ref().map(|c|json!({"release_id":c.release_id,"system_version":c.system_version,"catalog_sha256":c.catalog_sha256,"artifacts":c.artifacts.iter().map(|(id,p)|(id,p.version.clone())).collect::<BTreeMap<_,_>>()})),"pins":selection.pins,"health":self.host.health()?,"recovery_required":self.state.path("journal.json")?.exists(),"quiesced":self.state.path("quiesced.json")?.exists()}),
+        )
+    }
+    pub fn pin(&self, id: &str, release: Option<&str>) -> Result<Value> {
+        let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+        ensure!(super::model::identifier(id), "invalid component identity");
+        let mut selection = self.initialise()?;
+        ensure!(
+            selection
+                .current
+                .as_ref()
+                .is_some_and(|c| c.artifacts.contains_key(id)),
+            "component is not installed"
+        );
+        if let Some(release) = release {
+            let verified = self.resolve_release(release)?;
+            ensure!(
+                verified.release.artifacts.contains_key(id),
+                "pinned release omits selected artifact"
+            );
+            selection.pins.insert(id.into(), release.into());
+        } else {
+            selection.pins.remove(id);
+        }
+        self.state.write("selection.json", &selection)?;
+        Ok(json!({"pins":selection.pins}))
+    }
+}
+mod control;
+#[cfg(test)]
+mod tests;
+mod transactions;
