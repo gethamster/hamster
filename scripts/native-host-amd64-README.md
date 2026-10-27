@@ -31,11 +31,22 @@ before the Agent packager cleans its runtime environment. An offline Cargo cache
 and a local Adam Git mirror avoid retaining access tokens in packages. Do not
 weaken the packager's environment filtering.
 
+The recorded Foundry build toolchain uses Node 24.13.1. The runtime acquisition
+manifest pins Node 24.22.1 independently of that build toolchain, and each build
+receipt retains the tool version actually used.
+
 ## Plan and build
 
 Derive unchanged source revisions from the **published native catalog**, which
 can differ from source-inputs.v1.json. Explicitly override components changed by
 this delivery. All revisions must be complete Git commit hashes.
+
+The published v0.1.11 reference catalog selects Node source
+a08700240de25be6b1a20f74980c63ae14e64fb3. The current acquisition manifest selects
+Node 24.22.1 at ce7aaf1cee78b8cf0ce17364260535c418d3ed26, so plans derived from that
+older reference require the explicit Node override shown below. The importer
+rejects a source mismatch before acquisition. Reproducing an older runtime
+requires its recorded acquisition manifest as well as its recorded source plan.
 
 ```sh
 python3 scripts/native-host-amd64.py plan \
@@ -43,6 +54,7 @@ python3 scripts/native-host-amd64.py plan \
   --system-source-commit "$SYSTEM_REVISION" \
   --adam-source-commit "$ADAM_REVISION" \
   --component-source "releases=$RELEASES_REVISION" \
+  --component-source "node=ce7aaf1cee78b8cf0ce17364260535c418d3ed26" \
   --output /inputs/amd64-plan.json
 
 python3 scripts/native-host-amd64-build.py \
@@ -57,6 +69,12 @@ python3 scripts/native-host-amd64-import.py \
   --cache /cache/downloads --work /work/dependencies --output /out/components \
   --horde-source /inputs/repos/horde
 ```
+
+For a helper-only rebuild, use the new helper commit as the global System source
+and explicitly override agent, studio, and bridge to the exact source commits of
+their retained payloads. Changing the global source otherwise selects that new
+commit for all four System-owned components. The root manifest records the new
+helper source tree, while each retained artifact keeps its own measured owner.
 
 Other source stages are discovery, runs, signals, releases, walgit, clickstack,
 and native-tools (lsof). Unchanged Horde bytes come from its signed v0.6.50

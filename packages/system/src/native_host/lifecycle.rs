@@ -42,7 +42,9 @@ fn readonly_tree(path: &Path) -> Result<()> {
         "immutable software cannot include symlinks"
     );
     if metadata.is_dir() {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        if metadata.permissions().mode() & 0o7777 != 0o755 {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        }
         for entry in fs::read_dir(path)? {
             readonly_tree(&entry?.path())?;
         }
@@ -51,14 +53,14 @@ fn readonly_tree(path: &Path) -> Result<()> {
             metadata.is_file(),
             "immutable software must be regular files"
         );
-        fs::set_permissions(
-            path,
-            fs::Permissions::from_mode(if metadata.permissions().mode() & 0o111 != 0 {
-                0o755
-            } else {
-                0o644
-            }),
-        )?;
+        let mode = if metadata.permissions().mode() & 0o111 != 0 {
+            0o755
+        } else {
+            0o644
+        };
+        if metadata.permissions().mode() & 0o7777 != mode {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+        }
     }
     Ok(())
 }
@@ -191,6 +193,9 @@ fn ownership(path: &Path, owner: &str, recursive: bool) -> Result<()> {
     Ok(())
 }
 fn protect_state(config: &Config, catalog: &Value) -> Result<()> {
+    // Never turn an untrusted writable/user-owned cache into a protected receipt.
+    crate::native_profile::verify_host_parent(&config.state_dir)?;
+    host::verify_roots(config, catalog)?;
     // A root-owned parent prevents a service from renaming root-owned update controls.
     ownership(&config.state_dir, "root:system", false)?;
     fs::set_permissions(&config.state_dir, fs::Permissions::from_mode(0o750))?;
@@ -256,11 +261,13 @@ fn protect_state(config: &Config, catalog: &Value) -> Result<()> {
     }
     let updates = crate::native_profile::paths::under(&config.state_dir, "updates")?;
     fs::create_dir_all(&updates)?;
-    ownership(&updates, "root:root", true)?;
-    fs::set_permissions(&updates, fs::Permissions::from_mode(0o755))?;
-    let prepared = updates.join("prepared");
-    if prepared.exists() {
-        readonly_tree(&prepared)?;
+    crate::native_profile::verify_host_parent(&updates)?;
+    ownership(&updates, "root:root", false)?;
+    if fs::metadata(&updates)?.permissions().mode() & 0o7777 != 0o755 {
+        fs::set_permissions(&updates, fs::Permissions::from_mode(0o755))?;
+    }
+    for root in host::selected_roots(config, catalog)? {
+        readonly_tree(&root)?;
     }
     Ok(())
 }
@@ -302,6 +309,7 @@ pub(super) fn bootstrap(path: &Path) -> Result<Value> {
         "tenant state must be an independently mounted persistent data disk"
     );
     crate::native_profile::paths::state(&config.state_dir, false)?;
+    host::verify_update_parents(&config)?;
     let _lease = maintenance::lease(&config)?;
     account()?;
     let identity = config.state_dir.join("installation-id");

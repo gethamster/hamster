@@ -6,7 +6,10 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 #[derive(Debug, Default, PartialEq, Eq)]
 enum Action {
     #[default]
@@ -110,13 +113,19 @@ fn options(args: &[String]) -> Result<Options> {
         config: config.unwrap_or_else(|| PathBuf::from("/etc/system/host.json")),
     })
 }
+fn checked_config(path: &Path) -> Result<crate::native_host::Config> {
+    let config = crate::native_host::Config::read(path)?;
+    // Validate host ancestry before Engine::new can initialize or repair updater state.
+    crate::native_install::host::verify_update_parents(&config)?;
+    Ok(config)
+}
 pub(super) fn run(args: &[String]) -> Result<Value> {
     let options = options(args)?;
     ensure!(
         cfg!(target_os = "linux") && unsafe { libc::geteuid() } == 0,
         "native host updates require root on Linux"
     );
-    let config = crate::native_host::Config::read(&options.config)?;
+    let config = checked_config(&options.config)?;
     let source = MetadataStorage::new()?;
     let host = NativeHost {
         config_path: options.config,
@@ -191,5 +200,53 @@ mod tests {
         ] {
             assert!(options(&args(&bad)).is_err(), "{bad:?}");
         }
+    }
+    #[test]
+    fn cli_rejects_untrusted_update_parents_before_state_initialization() -> Result<()> {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let _policy = crate::native_host::mock::Guard::new();
+        for relative in [
+            "",
+            "updates",
+            "updates/prepared",
+            "updates/prepared/artifacts",
+        ] {
+            let temporary = tempfile::tempdir()?;
+            let root = temporary.path().canonicalize()?;
+            let state = root.join("data");
+            let unsafe_parent = state.join(relative);
+            fs::create_dir_all(&unsafe_parent)?;
+            fs::set_permissions(&unsafe_parent, fs::Permissions::from_mode(0o777))?;
+            let config = serde_json::json!({
+                "schema_version":1,"installation_id":"","tenant_id":"1h31c",
+                "public_origin":"https://1h31c.tryhamster.dev","state_dir":state,
+                "release_dir":root.join("release"),"catalog_path":root.join("release/native.json"),
+                "enrollment":"deferred","artifact_bucket":"oss-foundry-system-artifacts",
+                "status_bucket":"oss-foundry-tenant-state","status_prefix":"runtime-status/1h31c/",
+                "update_manifest_uri":"gs://oss-foundry-system-artifacts/channels/stable.json",
+                "trusted_public_key":root.join("public.pem")
+            });
+            let path = root.join("host.json");
+            fs::write(&path, serde_json::to_vec(&config)?)?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+            assert!(
+                checked_config(&path).is_err(),
+                "unsafe {relative} must be rejected"
+            );
+            assert_eq!(
+                fs::metadata(&unsafe_parent)?.permissions().mode() & 0o777,
+                0o777
+            );
+            assert!(!state.join("updates/selection.json").exists());
+            assert!(!state.join(".maintenance.lock").exists());
+            fs::set_permissions(&unsafe_parent, fs::Permissions::from_mode(0o755))?;
+            assert!(
+                checked_config(&path).is_ok(),
+                "protected {relative} is valid"
+            );
+            assert!(!state.join("updates/selection.json").exists());
+            assert!(!state.join(".maintenance.lock").exists());
+        }
+        Ok(())
     }
 }

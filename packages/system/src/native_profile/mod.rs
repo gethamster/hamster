@@ -184,6 +184,14 @@ pub fn prepare(manifest: &Path, state: &Path) -> Result<Value> {
     prepare_cached(manifest, state, &[])
 }
 pub(crate) fn prepare_cached(manifest: &Path, state: &Path, existing: &[PathBuf]) -> Result<Value> {
+    prepare_with(manifest, state, existing, archive::verify)
+}
+fn prepare_with(
+    manifest: &Path,
+    state: &Path,
+    existing: &[PathBuf],
+    verify: impl Fn(&Path, &Artifact) -> Result<()>,
+) -> Result<Value> {
     let profile = read_profile(manifest)?;
     let state = paths::state(state, true)?;
     let parent = manifest
@@ -198,7 +206,7 @@ pub(crate) fn prepare_cached(manifest: &Path, state: &Path, existing: &[PathBuf]
             .map(|root| root.join("artifacts").join(&artifact.sha256))
             .find(|path| path.is_dir())
         {
-            archive::verify(&cached, artifact)?;
+            verify(&cached, artifact)?;
             prepared.insert(name, cached);
             continue;
         }
@@ -209,8 +217,46 @@ pub(crate) fn prepare_cached(manifest: &Path, state: &Path, existing: &[PathBuf]
     }
     Ok(json!({"profile":profile.name,"prepared":prepared,"completeSystem":false}))
 }
+pub(crate) fn prepare_cached_host(
+    manifest: &Path,
+    state: &Path,
+    existing: &[PathBuf],
+) -> Result<Value> {
+    let profile = read_profile(manifest)?;
+    for base in existing {
+        verify_host_cache(base)?;
+    }
+    // Validate every existing selected root before any staging permission changes.
+    for artifact in profile.artifacts.values() {
+        for base in existing {
+            let root = base.join("artifacts").join(&artifact.sha256);
+            match fs::symlink_metadata(&root) {
+                Ok(_) => archive::verify_host(&root, artifact)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    prepare_with(manifest, state, existing, archive::verify_host)
+}
 pub(crate) fn verify_prepared(root: &Path, artifact: &Artifact) -> Result<()> {
     archive::verify(root, artifact)
+}
+pub(crate) fn verify_host_prepared(root: &Path, artifact: &Artifact) -> Result<()> {
+    archive::verify_host(root, artifact)
+}
+pub(crate) fn verify_host_parent(path: &Path) -> Result<()> {
+    archive::verify_host_parent(path)
+}
+pub(crate) fn verify_host_cache(root: &Path) -> Result<()> {
+    for directory in [root.to_path_buf(), root.join("artifacts")] {
+        match fs::symlink_metadata(&directory) {
+            Ok(_) => verify_host_parent(&directory)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
 }
 pub fn execute(manifest: &Path, service: &str, state: &Path) -> Result<()> {
     let profile = read_profile(manifest)?;
