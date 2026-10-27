@@ -447,6 +447,79 @@ fn targeted_restart_has_ordering_without_stop_propagation() -> Result<()> {
     Ok(())
 }
 #[test]
+fn os_maintenance_rejects_any_pending_update_journal_before_packages() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir()?;
+    let mut config = config();
+    config.state_dir = temp.path().canonicalize()?;
+    let updates = config.state_dir.join("updates");
+    fs::create_dir(&updates)?;
+    let journal = updates.join("journal.json");
+    for contents in [
+        "{\"phase\":\"applying\"}",
+        "{\"phase\":\"rolling_back\"}",
+        "invalid",
+    ] {
+        fs::write(&journal, contents)?;
+        let mut calls = Vec::new();
+        let outcome = maintenance::maintain(
+            &config,
+            || 3,
+            |args| {
+                calls.push(args.join(" "));
+                Ok(())
+            },
+            || true,
+        );
+        assert!(
+            outcome.is_err(),
+            "any durable journal must block maintenance"
+        );
+        assert!(
+            calls.is_empty(),
+            "no apt or reboot while recovery is pending"
+        );
+    }
+    fs::remove_file(&journal)?;
+    symlink(updates.join("missing"), &journal)?;
+    assert!(maintenance::maintain(&config, || 3, |_| panic!("dangling journal"), || true).is_err());
+    fs::remove_file(&journal)?;
+    fs::remove_dir(&updates)?;
+    fs::write(&updates, "not a directory")?;
+    assert!(maintenance::maintain(&config, || 3, |_| panic!("metadata error"), || true).is_err());
+    Ok(())
+}
+#[test]
+fn os_maintenance_rechecks_pending_update_before_reboot_and_recovers_after_removal() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut config = config();
+    config.state_dir = temp.path().canonicalize()?;
+    fs::create_dir(config.state_dir.join("updates"))?;
+    let journal = config.state_dir.join("updates/journal.json");
+    let mut calls = Vec::new();
+    let outcome = maintenance::maintain(
+        &config,
+        || 3,
+        |args| {
+            calls.push(args.join(" "));
+            if args == ["/usr/bin/unattended-upgrade"] {
+                fs::write(&journal, "{\"phase\":\"unknown\"}")?;
+            }
+            Ok(())
+        },
+        || true,
+    );
+    assert!(outcome.is_err());
+    assert_eq!(
+        calls,
+        ["/usr/bin/apt-get update", "/usr/bin/unattended-upgrade"]
+    );
+    fs::remove_file(&journal)?;
+    let report = maintenance::maintain(&config, || 3, |_| Ok(()), || false)?;
+    assert_eq!(report["security_updates"], "applied");
+    Ok(())
+}
+#[test]
 fn security_maintenance_holds_lock_and_reboots_only_inside_window() -> Result<()> {
     let (_temp, _path, config) = host_fixture()?;
     let mut calls = Vec::new();
