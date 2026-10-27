@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""Produce native AMD64 catalogs from pinned source builds and verified payloads.
+
+Runs on the Foundry builder, never on a tenant. The existing native catalog owns
+service commands. This producer only replaces measured component archives and
+architecture-specific paths. It never downloads an unverified distribution.
+"""
+import argparse
+import copy
+import gzip
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import stat
+import struct
+import subprocess
+import tarfile
+import tempfile
+
+PLATFORM = {"os": "linux", "architecture": "x86_64"}
+TARGET = "x86_64-unknown-linux-gnu"
+CATALOG = "system-native-local-linux-x86_64.json"
+COMMIT = re.compile(r"[0-9a-f]{40}")
+NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+SYSTEM_COMPONENTS = {"agent", "studio", "system-helper"}
+SOURCE_REPOSITORIES = {
+    "agent": "system", "studio": "system", "system-helper": "system",
+    "bridge": "system", "discovery": "adam", "runs": "adam",
+    "horde": "horde", "signals": "signals", "releases": "releases",
+    "walgit": "walgit", "clickstack": "hyperdx",
+    "native-tools": "lsof",
+}
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def sha(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def load(path):
+    return json.loads(Path(path).read_text())
+
+
+def put(path, value):
+    with Path(path).open("x") as stream:
+        json.dump(value, stream, indent=2, sort_keys=True)
+        stream.write("\n")
+
+
+def build_plan(catalog, system_commit, adam_commit=None, overrides=None):
+    require(catalog.get("completeSystem") is True, "Reference must be a complete native catalog")
+    require(COMMIT.fullmatch(system_commit), "System source commit must be exact")
+    require(adam_commit is None or COMMIT.fullmatch(adam_commit), "Adam source commit must be exact")
+    components = {}
+    overrides = overrides or {}
+    require(set(overrides).issubset(catalog["profile"]["artifacts"]), "Unknown owning source override")
+    for name, artifact in catalog["profile"]["artifacts"].items():
+        require(NAME.fullmatch(name), "Invalid native artifact name")
+        revision = artifact["sourceCommit"]
+        if name in SYSTEM_COMPONENTS or name == "bridge":
+            revision = system_commit
+        if name in ("discovery", "runs") and adam_commit:
+            revision = adam_commit
+        revision = overrides.get(name, revision)
+        require(COMMIT.fullmatch(revision), "Artifact source commit must be exact: " + name)
+        components[name] = {"sourceCommit": revision, "repository": SOURCE_REPOSITORIES.get(name),
+                            "acquisition": "source" if name in SOURCE_REPOSITORIES else "verified-upstream-payload"}
+    return {"schemaVersion": 1, "platform": PLATFORM, "systemCommit": system_commit,
+            "components": components}
+
+
+def files(root):
+    require(root.is_dir() and not root.is_symlink(), "Payload root must be a real directory")
+    result = []
+    for path in sorted(root.rglob("*")):
+        mode = path.lstat().st_mode
+        require(stat.S_ISDIR(mode) or stat.S_ISREG(mode), "Payload contains a link or special file: " + str(path))
+        require(not mode & 0o7000, "Payload contains privileged mode bits")
+        if path.is_file():
+            result.append(path)
+    require(result, "Empty component payload")
+    return result
+
+
+def platform_files(root):
+    """Check every executable/object header, not merely the advertised command."""
+    binaries = []
+    for path in files(root):
+        with path.open("rb") as stream:
+            header = stream.read(20)
+        if header[:4] == b"\x7fELF":
+            require(len(header) == 20 and header[4:6] == b"\x02\x01"
+                    and struct.unpack("<H", header[18:20])[0] == 62,
+                    "Payload is not Linux AMD64: " + str(path))
+            binaries.append(path.relative_to(root).as_posix())
+        require(header[:4] not in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca")
+                and header[:2] != b"MZ", "Foreign executable in native payload: " + str(path))
+    return binaries
+
+
+def inventory(root):
+    return {p.relative_to(root).as_posix(): {"sha256": sha(p), "bytes": p.stat().st_size,
+            "mode": stat.S_IMODE(p.stat().st_mode)} for p in files(root)}
+
+
+def record_payload(plan, name, root, receipt_path, inputs):
+    require(NAME.fullmatch(name) and name in plan["components"], "Unknown component")
+    require(inputs and all(isinstance(row, dict) and re.fullmatch(r"[0-9a-f]{64}", row.get("sha256", ""))
+                           and row.get("bytes", 0) > 0 for row in inputs), "Verified acquisition receipts required")
+    for row in inputs:
+        path = Path(row.get("path", ""))
+        require(path.is_absolute() and path.is_file() and not path.is_symlink(), "Acquisition input must be an actual regular file")
+        require(path.stat().st_size == row["bytes"] and sha(path) == row["sha256"], "Acquisition input integrity differs")
+    if plan["components"][name].get("acquisition") == "source":
+        require(any(row.get("sourceCommit") == plan["components"][name]["sourceCommit"]
+                    and COMMIT.fullmatch(row.get("sourceTree", "")) for row in inputs),
+                "Source acquisition must bind the selected owning commit and tree")
+    binaries = platform_files(root)
+    require(binaries or name=="clickstack", "Component contains no measured AMD64 executable")
+    receipt = {"schemaVersion": 1, "artifact": name, "platform": PLATFORM,
+               "sourceCommit": plan["components"][name]["sourceCommit"],
+               "inputs": [{key: value for key, value in row.items() if key != "path"} for row in inputs],
+               "files": inventory(root), "executables": binaries}
+    put(receipt_path, receipt)
+    return receipt
+
+
+def archive_payload(root, output):
+    """Stable metadata and plain files make payloads relocatable and reproducible."""
+    with output.open("xb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as compressed:
+        with tarfile.open(fileobj=compressed, mode="w") as archive:
+            for path in files(root):
+                member = tarfile.TarInfo(path.relative_to(root).as_posix())
+                member.size = path.stat().st_size
+                member.mode = 0o755 if path.stat().st_mode & 0o111 else 0o644
+                member.mtime = 0
+                with path.open("rb") as stream:
+                    archive.addfile(member, stream)
+
+
+def architecture_paths(value):
+    if isinstance(value, str):
+        return value.replace("aarch64-unknown-linux-gnu", TARGET).replace("aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl").replace("linux-arm64", "linux-x86_64").replace("linux/arm64", "linux/amd64").replace("ld-linux-aarch64.so.1", "ld-linux-x86-64.so.2")
+    if isinstance(value, list):
+        return [architecture_paths(item) for item in value]
+    if isinstance(value, dict):
+        return {key: ("x86_64" if key=="architecture" and item=="arm64" else architecture_paths(item))
+                for key, item in value.items()}
+    return value
+
+
+def verify_service_payloads(catalog, components):
+    for service in catalog["profile"]["services"].values():
+        root = components / service["artifact"]
+        for key in ("executable", "runtimeExecutable"):
+            if key not in service:
+                continue
+            relative = Path(service[key])
+            require(not relative.is_absolute() and ".." not in relative.parts, "Unsafe catalog executable")
+            path = root / relative
+            require(path.is_file() and path.stat().st_mode & 0o111, "Missing service executable: " + str(path))
+
+
+def agent_identity(catalog, root, artifacts):
+    package = root / catalog["applications"]["agentPath"]
+    manifest = load(package / "manifest.json")
+    require(manifest["platform"]["rustTarget"] == TARGET, "Native Agent target differs")
+    require(manifest["source"]["gitCommit"] == artifacts["agent"]["sourceCommit"]
+            and not manifest["source"]["dirty"], "Native Agent source differs")
+    execution = manifest["build"]["execution"]
+    require(execution["profile"] == "local" and execution["sandboxBackend"] == "process", "Host Agent requires local process backend")
+    helper = package / "bin/native_package.py"
+    subprocess.run(["python3", str(helper), "verify", "--package", str(package)], check=True)
+    row = {**manifest["artifacts"], "asset": artifacts["agent"]["archive"],
+           "execution": execution, "sourceRevision": manifest["application"]["revision"],
+           "sourceCommit": manifest["source"]["gitCommit"], "adamSdk": manifest["adamSdk"]}
+    catalog["applications"]["manifest"]["applications"]["agent"] = {"local": row}
+
+
+def native_runtime_paths(catalog):
+    services=catalog["profile"]["services"]
+    for name in ("mongodb","rustfs","postgres"):
+        if name in services:
+            services[name]["runtimeExecutable"]=services[name]["executable"]
+    if "walgit" in services:
+        services["walgit"]["runtimeExecutable"]="libexec/system-native/walgit-server"
+
+
+def node_runtime(catalog):
+    for service in catalog["profile"]["services"].values():
+        if service["artifact"]!="clickstack": continue
+        service["artifact"]="node"
+        service["executable"]="bin/node"
+        service.pop("runtimeExecutable",None)
+        service["arguments"]=[argument.replace("{artifact}","{artifact:clickstack}") for argument in service["arguments"]]
+        service["environment"]={name:value.replace("{artifact}","{artifact:clickstack}")
+                                for name,value in service.get("environment",{}).items()}
+
+
+def distribution_manifest(plan,catalog,evidence,output,version):
+    require(isinstance(version,str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?",version),"Explicit native release version required")
+    trees={row["sourceTree"] for receipt in evidence.values() for row in receipt["inputs"]
+           if row.get("sourceCommit")==plan["systemCommit"] and COMMIT.fullmatch(row.get("sourceTree",""))}
+    require(len(trees)==1,"Native distribution requires one measured owning System source tree")
+    helper=catalog["profile"]["artifacts"]["system-helper"]
+    assets={path.name:{"sha256":sha(path),"bytes":path.stat().st_size} for path in sorted(output.iterdir()) if path.is_file()}
+    return {"schemaVersion":1,"version":version,"repository":"gethamster/system","sourceCommit":plan["systemCommit"],
+        "sourceTree":next(iter(trees)),"platform":TARGET,"nativeOnly":True,"compositionProfile":"native",
+        "nativeCatalogs":{"local/linux-x86_64":{"asset":CATALOG,"sha256":sha(output / CATALOG)}},
+        "cliPlatforms":{TARGET:{"asset":helper["archive"],"sourceCommit":helper["sourceCommit"],"provenance":"provenance.json"}},
+        "applications":copy.deepcopy(catalog["applications"]["manifest"]["applications"]),"assets":assets}
+
+
+def assemble_into(reference, plan, components, output, version):
+    require(plan["schemaVersion"] == 1 and plan["platform"] == PLATFORM, "Unsupported producer plan")
+    require(set(plan["components"]) == set(reference["profile"]["artifacts"]), "Producer must cover the complete catalog")
+    require(not output.exists(), "Output already exists; reconcile rather than overwrite")
+    output.mkdir(parents=True)
+    catalog = architecture_paths(copy.deepcopy(reference))
+    artifacts, evidence = {}, {}
+    for name, expected in plan["components"].items():
+        require(NAME.fullmatch(name), "Invalid native artifact name")
+        root = components / name
+        receipt = load(components / (name + ".provenance.json"))
+        require(receipt["artifact"] == name and receipt["sourceCommit"] == expected["sourceCommit"]
+                and receipt["platform"] == PLATFORM, "Component provenance differs: " + name)
+        require(receipt["files"] == inventory(root), "Component changed after production: " + name)
+        require(platform_files(root) or name=="clickstack", "Component contains no measured AMD64 executable")
+        pending = output / (name + ".pending.tar.gz")
+        archive_payload(root, pending)
+        digest = sha(pending)
+        filename = "system-native-local-linux-x86_64-" + name + "-" + digest[:16] + ".tar.gz"
+        pending.rename(output / filename)
+        artifacts[name] = {"archive": filename, "sha256": digest, "bytes": (output / filename).stat().st_size,
+                           "sourceCommit": expected["sourceCommit"], "platform": PLATFORM}
+        evidence[name] = receipt
+    catalog["profile"]["artifacts"] = artifacts
+    node_runtime(catalog)
+    for service in catalog["profile"]["services"].values():
+        # Keep each signed/compiled executable byte-for-byte intact. Only the
+        # producer's recursively resolved libraries are added to its search path.
+        libraries="{artifact}/lib"
+        if service["artifact"]=="node" and any("{artifact:clickstack}" in argument for argument in service["arguments"]):
+            libraries += ":{artifact:clickstack}/lib"
+        service.setdefault("environment", {})["LD_LIBRARY_PATH"] = libraries
+    native_runtime_paths(catalog)
+    verify_service_payloads(catalog, components)
+    agent_identity(catalog, components / "agent", artifacts)
+    embedded = catalog["applications"]["manifest"]
+    embedded["assets"] = {v["archive"]: {"sha256": v["sha256"], "bytes": v["bytes"]} for v in artifacts.values()}
+    studio = components / "studio" / catalog["applications"]["studioPath"]
+    embedded["applications"]["studio"] = {"asset": artifacts["studio"]["archive"],
+        "binarySha256": sha(studio / "bin/foundry"), "sourceCommit": artifacts["studio"]["sourceCommit"]}
+    catalog["applications"]["manifest"]={"schemaVersion":1,"version":version,"repository":"gethamster/system",
+        "sourceCommit":plan["systemCommit"],"platform":TARGET,"compositionProfile":"native",
+        "applications":embedded["applications"],"assets":embedded["assets"]}
+    put(output / CATALOG, catalog)
+    for binary in ("system", "system-worker", "system-admission"):
+        source = components / "system-helper/bin" / binary
+        require(source.is_file(), "Missing complete System CLI")
+        (output / "bin").mkdir(exist_ok=True)
+        shutil.copy2(source, output / "bin" / binary)
+    put(output / "provenance.json", {"schemaVersion": 1, "platform": PLATFORM,
+        "sourceCommit": plan["systemCommit"], "catalog": {"archive": CATALOG, "sha256": sha(output / CATALOG)},
+        "artifacts": evidence, "qualification": "produced; runtime and tiny-profile qualification required"})
+    put(output / "distribution-manifest.json",distribution_manifest(plan,catalog,evidence,output,version))
+    return output / CATALOG
+
+
+def assemble(reference, plan, components, output, version=None):
+    require(plan["schemaVersion"] == 1 and plan["platform"] == PLATFORM, "Unsupported producer plan")
+    require(set(plan["components"]) == set(reference["profile"]["artifacts"]), "Producer must cover the complete catalog")
+    require(not output.exists(), "Output already exists; reconcile rather than overwrite")
+    output.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".native-release-",dir=output.parent) as temporary:
+        pending=Path(temporary) / "release"
+        assemble_into(reference,plan,components,pending,version)
+        pending.rename(output)
+    return output / CATALOG
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    plan = commands.add_parser("plan")
+    plan.add_argument("--catalog", required=True)
+    plan.add_argument("--system-source-commit", required=True)
+    plan.add_argument("--adam-source-commit")
+    plan.add_argument("--component-source", action="append", default=[], help="Explicit owning ARTIFACT=COMMIT override after an upstream release")
+    plan.add_argument("--output", required=True)
+    record = commands.add_parser("record")
+    record.add_argument("--plan", required=True)
+    record.add_argument("--artifact", required=True)
+    record.add_argument("--root", required=True)
+    record.add_argument("--inputs", required=True, help="JSON array of verified source/download acquisition receipts")
+    record.add_argument("--output", required=True)
+    assembly = commands.add_parser("assemble")
+    assembly.add_argument("--catalog", required=True)
+    assembly.add_argument("--plan", required=True)
+    assembly.add_argument("--components", required=True)
+    assembly.add_argument("--output", required=True)
+    assembly.add_argument("--version", required=True, help="Explicit native-only release version; never changes Mac/ARM latest")
+    args = parser.parse_args()
+    if args.command == "plan":
+        overrides = {}
+        for item in args.component_source:
+            name, revision = item.split("=",1)
+            require(name not in overrides,"Duplicate owning source override")
+            overrides[name]=revision
+        value = build_plan(load(args.catalog), args.system_source_commit, args.adam_source_commit, overrides)
+        value["referenceCatalogSha256"] = sha(args.catalog)
+        put(args.output, value)
+    elif args.command == "record":
+        plan = load(args.plan)
+        require(plan["components"][args.artifact]["acquisition"] == "verified-upstream-payload",
+                "Use the owning source builder or signed release importer for applications")
+        record_payload(plan, args.artifact, Path(args.root), args.output, load(args.inputs))
+    else:
+        plan = load(args.plan)
+        require(plan["referenceCatalogSha256"] == sha(args.catalog), "Reference catalog changed")
+        assemble(load(args.catalog), plan, Path(args.components), Path(args.output),args.version)
+
+
+if __name__ == "__main__":
+    main()

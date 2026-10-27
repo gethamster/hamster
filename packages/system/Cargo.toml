@@ -28,6 +28,7 @@ url = "2"
 base64 = "0.22"
 tar = "0.4"
 hmac = "0.12"
+p256 = { version = "0.14", features = ["ecdsa", "pem"] }
 regex = "1"
 toml = "0.8"
 chrono = "0.4"

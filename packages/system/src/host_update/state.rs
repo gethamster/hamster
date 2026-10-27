@@ -1,0 +1,213 @@
+//! Private, crash-durable update receipts and the shared host maintenance lease.
+use super::model::{ArtifactPin, ReleaseManifest};
+use anyhow::{Context, Result, ensure};
+use fs2::FileExt;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    io::Write,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Applied {
+    pub schema_version: u32,
+    pub release_id: String,
+    pub system_version: String,
+    pub generation: u64,
+    pub catalog_sha256: String,
+    pub artifacts: BTreeMap<String, ArtifactPin>,
+    pub backward_compatible: bool,
+    #[serde(default)]
+    pub authored_owner_revision: Option<String>,
+    #[serde(default)]
+    pub store_schemas: BTreeMap<String, u64>,
+    pub catalog: Value,
+}
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Selection {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub highest_generation: u64,
+    #[serde(default)]
+    pub current: Option<Applied>,
+    #[serde(default)]
+    pub previous: Option<Applied>,
+    #[serde(default)]
+    pub pins: BTreeMap<String, String>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Journal {
+    pub schema_version: u32,
+    pub operation_id: String,
+    pub phase: String,
+    pub services: Vec<String>,
+    pub before: Selection,
+    pub proposed: Applied,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldRelease {
+    pub catalog_sha256: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Quiesced {
+    pub schema_version: u32,
+    pub operation_id: String,
+}
+
+pub struct State {
+    pub root: PathBuf,
+}
+impl State {
+    pub fn new(state: &Path) -> Result<Self> {
+        let exists = state.exists();
+        let directory = crate::native_profile::paths::state(state, !exists)?;
+        if !exists {
+            fs::set_permissions(&directory, fs::Permissions::from_mode(0o750))?;
+        }
+        let root = directory.join("updates");
+        crate::native_profile::paths::under(state, "updates")?;
+        fs::create_dir_all(&root)?;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755))?;
+        Ok(Self { root })
+    }
+    pub fn path(&self, name: &str) -> Result<PathBuf> {
+        crate::native_profile::paths::under(&self.root, name)
+    }
+    pub fn read<T: serde::de::DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
+        let path = self.path(name)?;
+        match fs::symlink_metadata(&path) {
+            Ok(m) => {
+                ensure!(
+                    m.is_file() && m.len() <= 16 * 1024 * 1024,
+                    "invalid private update record"
+                );
+                Ok(Some(
+                    serde_json::from_slice(&fs::read(path)?)
+                        .context("invalid private update record")?,
+                ))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+    pub fn selection(&self) -> Result<Selection> {
+        let s = self
+            .read::<Selection>("selection.json")?
+            .unwrap_or(Selection {
+                schema_version: 1,
+                ..Selection::default()
+            });
+        ensure!(s.schema_version == 1, "unsupported update selection");
+        Ok(s)
+    }
+    pub fn write<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
+        let path = self.path(name)?;
+        let mut temp = tempfile::NamedTempFile::new_in(&self.root)?;
+        serde_json::to_writer(&mut temp, value)?;
+        temp.write_all(b"\n")?;
+        temp.as_file().sync_all()?;
+        temp.persist(path).map_err(|e| e.error)?;
+        File::open(&self.root)?.sync_all()?;
+        Ok(())
+    }
+    pub fn remove(&self, name: &str) -> Result<()> {
+        match fs::remove_file(self.path(name)?) {
+            Ok(()) => File::open(&self.root)?.sync_all()?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
+    }
+}
+pub struct MaintenanceLease(File);
+impl MaintenanceLease {
+    pub fn acquire(state_dir: &Path) -> Result<Self> {
+        crate::native_profile::paths::state(state_dir, false)?;
+        let path = crate::native_profile::paths::under(state_dir, ".maintenance.lock")?;
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)?;
+        file.try_lock_exclusive()
+            .context("another host maintenance operation is active")?;
+        Ok(Self(file))
+    }
+}
+impl Drop for MaintenanceLease {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+impl Applied {
+    pub fn from_release(release: &ReleaseManifest, catalog: Value) -> Self {
+        Self {
+            schema_version: 1,
+            release_id: release.release_id.clone(),
+            system_version: release.system_version.clone(),
+            generation: release.generation,
+            catalog_sha256: release.catalog.sha256.clone(),
+            artifacts: release.artifacts.clone(),
+            backward_compatible: release.compatibility.backward_compatible,
+            authored_owner_revision: release.compatibility.authored_owner_revision.clone(),
+            store_schemas: BTreeMap::new(),
+            catalog,
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn receipts_survive_reopen_and_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().expect("dir");
+        let canonical = t.path().canonicalize().expect("canonical");
+        let s = State::new(&canonical).expect("state");
+        s.write(
+            "selection.json",
+            &Selection {
+                schema_version: 1,
+                ..Selection::default()
+            },
+        )
+        .expect("write");
+        assert_eq!(
+            State::new(&canonical)
+                .expect("reopen")
+                .selection()
+                .expect("read")
+                .schema_version,
+            1
+        );
+        assert_eq!(
+            fs::metadata(s.path("selection.json").expect("path"))
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert!(s.path("../secret").is_err());
+    }
+    #[test]
+    fn maintenance_is_exclusive_and_not_age_based() {
+        let t = tempfile::tempdir().expect("dir");
+        let canonical = t.path().canonicalize().expect("canonical");
+        let a = MaintenanceLease::acquire(&canonical).expect("first");
+        assert!(MaintenanceLease::acquire(&canonical).is_err());
+        drop(a);
+        assert!(MaintenanceLease::acquire(&canonical).is_ok());
+    }
+}

@@ -1,0 +1,70 @@
+{
+  "assets": {
+    "clickhouse": {
+      "sha256": "c06e8573d513d03e0e44f7b66060f8b0bc35d8aa2eb1996c1fcb102160d9b93c",
+      "sourceCommit": "20fcd0f7eb7ec2fdb7419f1c3c0f1d9b6669b8c9",
+      "url": "https://github.com/ClickHouse/ClickHouse/releases/download/v26.8.17.4-lts/clickhouse-common-static-26.8.17.4-amd64.tgz"
+    },
+    "codex": {
+      "integrity": "sha512-x1EcwBlY3AObM1VTUHNM2AzAJQsyreGdagpF+qFiYi/Oa30VBktvvG0C6tLtCzqW6hjZNWkGZQWmeVk7MuJKWg==",
+      "sourceCommit": "3d2ee51ca2d5db578f328aa75e20aa22c0197c9a",
+      "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.153.4-linux-x64.tgz"
+    },
+    "go": {
+      "sha256": "031f088e5d955bab8657ede27ad4e3bc5b7c1ba281f05f245bcc304f327c987a",
+      "sourceCommit": "e87b10ea2a2c6c65b80c4374af42b9c02ac9fb20",
+      "url": "https://go.dev/dl/go1.26.1.linux-amd64.tar.gz"
+    },
+    "horde": {
+      "metadata": {
+        "manifest": {
+          "sha256": "2c98533991e61632e637bbfea2bbd432ba37ed3da4eba6e73eafcc251f67d3d4",
+          "url": "https://github.com/gethamster/horde/releases/download/v0.6.50/manifest.json"
+        },
+        "signature": {
+          "sha256": "4727bfd95a28ad0824a6f772379537c0c66e0a8f57949cbf20550c71385ae86a",
+          "url": "https://github.com/gethamster/horde/releases/download/v0.6.50/manifest.sig"
+        },
+        "skills": {
+          "sha256": "551dcdff392ec536727c882ac42e0416b7392b4bcd69c3fe15c44ae44c5914d9",
+          "url": "https://github.com/gethamster/horde/releases/download/v0.6.50/horde-skills.tar"
+        }
+      },
+      "sha256": "0b9770b9f8862770812ffcc9749447dca0013498a91342dc6ef15b3ca2542db2",
+      "sourceCommit": "0726608f97d7dd002c4e9973d1c16c0e15c0e054",
+      "url": "https://github.com/gethamster/horde/releases/download/v0.6.50/horde-x86_64-unknown-linux-musl.tar"
+    },
+    "minio-client": {
+      "sha256": "01f866e9c5f9b87c2b09116fa5d7c06695b106242d829a8bb32990c00312e891",
+      "sourceCommit": "7394ce0dd2a80935aded936b09fa12cbb3cb8096",
+      "url": "https://github.com/minio/mc/releases/download/RELEASE.2025-08-13T08-35-41Z/mc.linux-amd64.RELEASE.2025-08-13T08-35-41Z"
+    },
+    "mongodb": {
+      "sha256": "b411be17c31ef249767ed91974d876e007c91afd5f45e1534057d247eada9f0d",
+      "sourceCommit": "f9eb55a7cc900f33a722a5b32a0fdbf54385c749",
+      "url": "https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-ubuntu2404-8.0.32.tgz"
+    },
+    "node": {
+      "sha256": "30215f90ea3cd04dfbc06e762c021393fa173a1d392974298bbc871a8e461089",
+      "sourceCommit": "a08700240de25be6b1a20f74980c63ae14e64fb3",
+      "url": "https://nodejs.org/dist/v24.13.1/node-v24.13.1-linux-x64.tar.xz"
+    },
+    "postgresql": {
+      "sha256": "dd27f2b3c59e73ed14aa3324901242bf69a032a6347805f274e6260322d42979",
+      "sourceCommit": "083ac033419f690758508e08c1736089384bbee8",
+      "url": "https://ftp.postgresql.org/pub/source/v17.11/postgresql-17.11.tar.bz2"
+    },
+    "rust": {
+      "sha256": "5326b36c53de11d148c8f8dab6553a3d1006c2cfd32123683073fad3c302605b",
+      "sourceCommit": "48a229ceaefd4985c50990b14116b6d856af0985",
+      "url": "https://static.rust-lang.org/dist/rust-1.98.1-x86_64-unknown-linux-gnu.tar.xz"
+    },
+    "rustfs": {
+      "sha256": "9742e183cb0dfb0d48fa909797af572fe47b7f827569036baa4156e0d3958ee5",
+      "sourceCommit": "6de965ae3c965a78ff819fbcd7acd4aa44177d92",
+      "url": "https://github.com/rustfs/rustfs/releases/download/1.0.1/rustfs-linux-x86_64-gnu-v1.0.1.zip"
+    }
+  },
+  "platform": "linux-x86_64",
+  "schemaVersion": 1
+}

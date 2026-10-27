@@ -1,5 +1,12 @@
 # Horde bridge
 
+Native tenants can start before enrollment with `SYSTEM_SETUP_ONLY=1` and a
+numeric loopback `HORDE_BRIDGE_LISTEN` address on an unprivileged port. The real
+bridge process serves `GET`/`HEAD` `/healthz` with `setup_required`,
+`configured:false`, and `execution_enabled:false`; all work returns HTTP503.
+This mode does not load project grants, initialize Git access, or invoke Horde.
+Remove the flag and restart with valid ordinary configuration after enrollment.
+
 The bridge provides a private HTTP boundary for Adam while Horde keeps its Unix-socket daemon. It exposes only the allowlisted project operations at `POST /v1/projects/{project_id}/operations/{operation}` and checks a per-project bearer token before invoking the project-bound Horde CLI. The token never appears in a URL, log, or Horde arguments. `GET /healthz` checks the shared `/data/daemon.sock`.
 
 Mount a Secret file as `HORDE_BRIDGE_CONFIG` with a JSON object such as:

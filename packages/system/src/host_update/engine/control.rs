@@ -1,0 +1,222 @@
+use super::*;
+impl Engine<'_> {
+    pub fn poll(&self) -> Result<Value> {
+        let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+        let key = format!("control/runtime/{}/desired.json", self.config.tenant_id);
+        let Some(desired) =
+            source::json_object::<Desired>(self.source, &self.config.status_bucket, &key, 65536)?
+        else {
+            return Ok(json!({"status":"held","reason":"desired state unavailable"}));
+        };
+        desired.validate()?;
+        ensure!(
+            desired.channel != "candidate" || self.config.tenant_id == "1h31c",
+            "candidate channel is restricted to the canary tenant"
+        );
+        let acknowledged = self
+            .state
+            .read::<Acknowledgement>("acknowledged.json")?
+            .unwrap_or_default();
+        ensure!(
+            desired.generation >= acknowledged.generation,
+            "desired host generation cannot go backwards"
+        );
+        if let Some(maintenance) = &desired.maintenance {
+            return self.maintenance(&desired, maintenance);
+        }
+        if self.state.path("quiesced.json")?.exists() {
+            return Ok(json!({"status":"quiesced","reason":"matching resume operation required"}));
+        }
+        if self.state.path("journal.json")?.exists() {
+            return Ok(json!({"status":"recovery_required"}));
+        }
+        if desired.paused {
+            self.acknowledge(&desired, None)?;
+            return Ok(json!({"status":"held","reason":"tenant updates paused"}));
+        }
+        let manifest = if desired.channel == "candidate" {
+            "gs://oss-foundry-system-artifacts/channels/candidate.json"
+        } else {
+            &self.config.update_manifest_uri
+        };
+        let outcome = self.apply_locked(manifest, &Request::default(), &desired.pins);
+        match outcome {
+            Ok(value) => {
+                self.acknowledge(&desired, desired.operation_id.clone())?;
+                Ok(value)
+            }
+            Err(error) => {
+                let status = if self.state.path("journal.json")?.exists() {
+                    "recovery_required"
+                } else {
+                    "held"
+                };
+                Ok(json!({"status":status,"reason":error.to_string()}))
+            }
+        }
+    }
+    fn acknowledge(&self, desired: &Desired, operation_id: Option<String>) -> Result<()> {
+        self.state.write(
+            "acknowledged.json",
+            &Acknowledgement {
+                generation: desired.generation,
+                operation_id,
+            },
+        )
+    }
+    fn maintenance(&self, desired: &Desired, operation: &Maintenance) -> Result<Value> {
+        ensure!(
+            !self.state.path("journal.json")?.exists(),
+            "cannot replace VM during an unfinished application update"
+        );
+        self.initialise()?;
+        match operation.action.as_str() {
+            "quiesce" => {
+                if let Some(existing) = self.state.read::<Quiesced>("quiesced.json")? {
+                    ensure!(
+                        existing.operation_id == operation.operation_id,
+                        "another replacement operation owns the tenant"
+                    );
+                }
+                self.state.write(
+                    "quiesced.json",
+                    &Quiesced {
+                        schema_version: 1,
+                        operation_id: operation.operation_id.clone(),
+                    },
+                )?;
+                self.host.quiesce()?;
+                self.acknowledge(desired, Some(operation.operation_id.clone()))?;
+                Ok(json!({"status":"quiesced","operation_id":operation.operation_id}))
+            }
+            "resume" => {
+                let marker = self.state.read::<Quiesced>("quiesced.json")?;
+                if let Some(marker) = marker {
+                    ensure!(
+                        marker.schema_version == 1 && marker.operation_id == operation.operation_id,
+                        "resume operation does not own tenant quiescence"
+                    );
+                    let current = self
+                        .state
+                        .selection()?
+                        .current
+                        .context("verified tenant selection missing")?;
+                    self.verify_receipt(&current)?;
+                    let path = stage::catalog(
+                        self.source,
+                        &self.state,
+                        &current.catalog,
+                        &current.artifacts,
+                        &self.config.release_dir,
+                    )?;
+                    self.state.remove("quiesced.json")?;
+                    let resumed = self.host.apply(&path, &[]).and_then(|health| {
+                        ensure!(health["healthy"] == true, "resumed tenant failed readiness");
+                        self.host.resume()
+                    });
+                    if let Err(error) = resumed {
+                        self.state.write(
+                            "quiesced.json",
+                            &Quiesced {
+                                schema_version: 1,
+                                operation_id: operation.operation_id.clone(),
+                            },
+                        )?;
+                        self.host.quiesce()?;
+                        return Err(error);
+                    }
+                }
+                let manifest = if desired.channel == "candidate" {
+                    "gs://oss-foundry-system-artifacts/channels/candidate.json"
+                } else {
+                    &self.config.update_manifest_uri
+                };
+                if !desired.paused
+                    && let Err(error) =
+                        self.apply_locked(manifest, &Request::default(), &desired.pins)
+                {
+                    self.state.write(
+                        "quiesced.json",
+                        &Quiesced {
+                            schema_version: 1,
+                            operation_id: operation.operation_id.clone(),
+                        },
+                    )?;
+                    self.host.quiesce()?;
+                    return Err(error);
+                }
+                ensure!(
+                    self.host.health()?["healthy"] == true,
+                    "resumed tenant is unhealthy"
+                );
+                self.acknowledge(desired, Some(operation.operation_id.clone()))?;
+                Ok(json!({"status":"ready","operation_id":operation.operation_id}))
+            }
+            _ => anyhow::bail!("unsupported host maintenance action"),
+        }
+    }
+    pub fn observed(&self, status: &str, instance_id: &str, image: &str) -> Result<Value> {
+        ensure!(
+            [
+                "ready",
+                "updating",
+                "held",
+                "failed",
+                "quiesced",
+                "recovery_required"
+            ]
+            .contains(&status),
+            "invalid runtime report status"
+        );
+        ensure!(
+            !instance_id.is_empty()
+                && instance_id.len() <= 128
+                && instance_id.bytes().all(|b| b.is_ascii_digit()),
+            "invalid GCE instance identity"
+        );
+        let selection = self.state.selection()?;
+        let ack = self
+            .state
+            .read::<Acknowledgement>("acknowledged.json")?
+            .unwrap_or_default();
+        let mut health = selection
+            .current
+            .as_ref()
+            .and_then(|c| c.catalog["profile"]["services"].as_object())
+            .map(|services| {
+                services
+                    .keys()
+                    .map(|name| (name.clone(), false))
+                    .collect::<BTreeMap<_, _>>()
+            })
+            .unwrap_or_default();
+        if let Ok(report) = self.host.health()
+            && let Some(services) = report["services"].as_object()
+        {
+            for (name, value) in services {
+                health.insert(name.clone(), value["healthy"] == true);
+            }
+        }
+        let current = selection.current;
+        let artifacts = current
+            .as_ref()
+            .map(|c| {
+                c.artifacts
+                    .iter()
+                    .map(|(id, p)| (id.clone(), p.version.clone()))
+                    .collect::<BTreeMap<_, _>>()
+            })
+            .unwrap_or_default();
+        let quiesced = self.state.read::<Quiesced>("quiesced.json")?;
+        let status = if status == "ready"
+            && (health.is_empty() || health.values().any(|healthy| !*healthy))
+        {
+            "failed"
+        } else {
+            status
+        };
+        Ok(
+            json!({"schema_version":1,"tenant_id":self.config.tenant_id,"installation_id":self.config.installation_id,"instance_id":instance_id,"applied_generation":ack.generation,"system_version":current.as_ref().map(|c|c.system_version.as_str()).unwrap_or(""),"catalog_sha256":current.as_ref().map(|c|c.catalog_sha256.as_str()).unwrap_or(""),"image":image,"artifacts":artifacts,"health":health,"status":status,"operation_id":ack.operation_id,"quiesced":quiesced.is_some()}),
+        )
+    }
+}

@@ -25,11 +25,20 @@ pub struct AppState {
     pub documents: Arc<documents::DocumentHub>,
 }
 
+fn health_routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
+    Router::new()
+        .route("/health", get(|| async { axum::http::StatusCode::OK }))
+        .route(
+            "/healthz",
+            get(|| async { axum::http::StatusCode::NO_CONTENT }),
+        )
+}
+
 pub fn router(state: AppState) -> Router {
     let web = ServeDir::new(&state.config.web_dir)
         .not_found_service(ServeFile::new(state.config.web_dir.join("index.html")));
     Router::new()
-        .route("/healthz", get(|| async { axum::http::StatusCode::NO_CONTENT }))
+        .merge(health_routes())
         .merge(auth::router())
         .merge(agent_access::router())
         .merge(integrations::external_agents::router())
@@ -45,4 +54,35 @@ pub fn router(state: AppState) -> Router {
             tracing::info_span!("http", method = %request.method(), path = request.uri().path())
         }))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod health_tests {
+    use super::health_routes;
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn native_load_balancer_health_and_existing_probe_are_compatible() {
+        let router = health_routes::<()>();
+        for (path, expected) in [
+            ("/health", StatusCode::OK),
+            ("/healthz", StatusCode::NO_CONTENT),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("health response");
+            assert_eq!(response.status(), expected, "health route {path}");
+        }
+    }
 }

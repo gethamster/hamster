@@ -37,9 +37,16 @@ fn substitute(input: &str, catalog: &Catalog, state: &Path, config: &Value) -> R
                 .get(name)
                 .context("configuration artifact missing")?;
             Some(
-                paths::under(state, &format!("artifacts/{}", artifact.sha256))?
-                    .to_string_lossy()
-                    .into_owned(),
+                config["_host_artifacts"][name]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        state
+                            .join("artifacts")
+                            .join(&artifact.sha256)
+                            .display()
+                            .to_string()
+                    }),
             )
         } else if let Some(key) = key.strip_prefix("secret:") {
             Some(
@@ -131,11 +138,17 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
         config.is_object(),
         "native private configuration must be an object"
     );
-    if catalog.applications.is_some() {
+    let deferred = config["host"]["enrollment"] == "deferred";
+    if deferred {
+        super::deferred::configure(catalog, state, &mut config)?;
+    }
+    if !deferred && catalog.applications.is_some() {
         crate::bootstrap::init::initialize(&options.scope, state)?;
         git_proxy(catalog, &options.scope, state)?;
     }
-    if let Some(applications) = &catalog.applications {
+    if let Some(applications) = &catalog.applications
+        && !deferred
+    {
         fn root(
             catalog: &Catalog,
             state: &Path,
@@ -268,7 +281,9 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
     write_json(&generated_path, &generated)?;
     config["generated"] = generated;
     if value.to_string().contains("{credential:") {
-        crate::bootstrap::init::initialize(&options.scope, state)?;
+        if !deferred {
+            crate::bootstrap::init::initialize(&options.scope, state)?;
+        }
         config["credentials"] = serde_json::from_slice(&fs::read(state.join("credentials.json"))?)?;
     }
     private_admission_token(state)?;
@@ -289,6 +304,7 @@ pub(super) fn write(catalog: &Catalog, state: &Path) -> Result<()> {
             .create(true)
             .truncate(true)
             .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(&path)?;
         output.write_all(file.content.as_bytes())?;
     }

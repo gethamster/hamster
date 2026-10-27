@@ -27,12 +27,20 @@ fn expand(value: &str, artifact: &Path, state: &Path, service: &Service) -> Resu
     Ok(result)
 }
 pub(crate) fn command(profile: &Profile, name: &str, state: &Path) -> Result<Command> {
+    command_with_artifacts(profile, name, state, &state.join("artifacts"))
+}
+pub(crate) fn command_with_artifacts(
+    profile: &Profile,
+    name: &str,
+    state: &Path,
+    artifacts: &Path,
+) -> Result<Command> {
     let service = profile
         .services
         .get(name)
         .ok_or_else(|| anyhow::anyhow!("native service is not declared"))?;
     let artifact = &profile.artifacts[&service.artifact];
-    let root = paths::under(state, &format!("artifacts/{}", artifact.sha256))?;
+    let root = paths::under(artifacts, &artifact.sha256)?;
     archive::verify(&root, artifact)?;
     let executable = paths::under(&root, &service.executable)?;
     ensure!(executable.is_file(), "native service executable is missing");

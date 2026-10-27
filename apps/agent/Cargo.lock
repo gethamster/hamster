@@ -5893,6 +5893,7 @@ dependencies = [
  "tokio",
  "tonic",
  "tonic-prost",
+ "tower",
  "tracing",
  "url",
  "uuid",

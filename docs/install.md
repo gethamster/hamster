@@ -202,3 +202,71 @@ Docker profile; selecting another profile requires a separate state directory.
 Select the private distribution release for your platform. Publication requires
 its artifact and installation qualification to pass. Published 0.1.1 retains
 its Docker behavior; existing installations keep their recorded profile.
+
+### Native tenant VM hosts
+
+Ubuntu 24.04 LTS Minimal AMD64 tenant images use systemd and the complete native
+catalog, including helper processes. No container runtime is needed. `system host
+prepare --config /etc/system/image.json` verifies the distribution archives and
+prepares immutable software under `/opt/system/prepared`; it creates no tenant
+state. The image must already contain `/usr/local/bin/system`, compiled Studio
+assets, and the complete release directory. First boot compiles and downloads
+nothing.
+
+After mounting the separate `system-data` disk at `/var/lib/system`, run `system
+host bootstrap --config /etc/system/host.json`. The private schema-1 host config
+records the tenant ID, HTTPS public origin, data and release directories, native
+catalog, artifact/status storage scopes, signed channel URI, and public-key PEM
+path. `enrollment` must explicitly be `deferred`. Bootstrap generates a unique
+installation ID and internal credentials on the data disk. It preserves them on
+reboot and boot-image replacement, and does not invent OAuth credentials, model
+keys, user identities, or project grants. Studio listens on port 8080, with its
+existing login page and a minimal `/health` readiness endpoint. Enrollment and
+credential-dependent operations remain unavailable.
+
+Bare `system install`, `start`, `stop`, and `status` detect the host configuration
+on Linux; explicit portable installations retain their existing behavior on other
+hosts. `system host status --config /etc/system/host.json` reports each catalog
+entry's systemd state, main PID, restart count, and readiness, with an aggregate
+`healthy` flag. All catalog entries must pass; no reduced profile is qualified.
+
+Services share one dedicated unprivileged `system` Unix identity within the
+single-tenant VM trust boundary. The data-disk root is root:system mode 0750;
+service state subdirectories are mode 0700 and secrets are mode 0600. This
+protects root-owned update controls from service renames while allowing only the
+dedicated group to traverse. Immutable code and
+host service definitions are read-only in service namespaces, and root owns
+installation and updates. Units execute the catalog's foreground commands,
+initializers, readiness checks, and order; systemd supervises restart and graceful
+shutdown. A common slice bounds memory and swap, task limits prevent uncontrolled
+process growth, and journal storage and per-unit log rates are bounded. This
+milestone does not split the catalog's shared private state across separate Unix
+identities. Keep the initial 20 GiB boot disk, 10 GiB data disk, and 2 GiB maximum
+swap; qualification determines whether the complete stack fits 1 or 2 GiB RAM.
+
+A root update timer checks desired versions every minute with jitter. OS security
+maintenance runs daily at 03:00 UTC, applies security-origin packages, and requests
+a required reboot only before 04:00 UTC. Other unattended apt timers are disabled.
+OS maintenance, direct lifecycle operations, and the signed application updater
+share `/var/lib/system/.maintenance.lock`; a held lease blocks competing work.
+Persistent `updates/quiesced.json` also prevents application starts and OS
+maintenance across VM replacement. The independent update timer remains active
+so the control plane can explicitly resume the matching operation.
+
+The initial host profile reserves small database and runtime budgets while keeping
+all catalog services enabled: PostgreSQL uses 16 MiB shared buffers and 20
+connections; MongoDB uses a 0.25 GiB WiredTiger cache; each ClickStack Node process
+has a 64 MiB old-space budget; ClickHouse uses a 256 MiB server budget, 128 MiB
+query budget, and 8 MiB caches; RustFS uses two runtime workers and a 16 MiB object
+cache. These are qualification inputs, not a claim that the complete stack fits
+1 GiB. Heap and cache settings do not bound total process RSS. The implementation
+uses the owning [PostgreSQL memory settings](https://www.postgresql.org/docs/17/runtime-config-resource.html),
+[MongoDB cache setting](https://www.mongodb.com/docs/manual/core/wiredtiger/),
+[Node heap setting](https://nodejs.org/docs/latest-v24.x/api/cli.html#--max-old-space-sizesize-in-mib),
+and [pinned RustFS runtime settings](https://github.com/rustfs/rustfs/blob/6de965ae3c965a78ff819fbcd7acd4aa44177d92/crates/config/src/constants/runtime.rs).
+
+Selecting the `system-helper` application also replaces `/usr/local/bin/system`
+atomically from that verified artifact. The running updater finishes from its
+existing executable; the next invocation uses the selected CLI. Compatible
+rollback and VM replacement resume reconcile this root launcher with the retained
+component selection, using the same verified artifacts and maintenance lease.

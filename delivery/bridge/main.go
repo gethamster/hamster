@@ -317,6 +317,21 @@ func execute(ctx context.Context, binary string, args ...string) ([]byte, error)
 }
 
 func main() {
+	value, present := os.LookupEnv("SYSTEM_SETUP_ONLY")
+	setup, err := setupEnabled(value, present)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if setup {
+		listen := os.Getenv("HORDE_BRIDGE_LISTEN")
+		if listen == "" {
+			listen = "127.0.0.1:8090"
+		}
+		if err := serveSetup(listen); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	configPath := os.Getenv("HORDE_BRIDGE_CONFIG")
 	if configPath == "" {
 		log.Fatal("HORDE_BRIDGE_CONFIG is required")

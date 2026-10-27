@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Producer integrity contracts; synthetic ELF headers never execute."""
+import importlib.util
+import json
+from pathlib import Path
+import struct
+import tarfile
+import tempfile
+import unittest
+
+spec = importlib.util.spec_from_file_location("native_host_amd64", Path(__file__).with_name("native-host-amd64.py"))
+producer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(producer)
+PIN = "a" * 40
+
+
+def elf(machine=62):
+    return b"\x7fELF\x02\x01" + b"\0" * 12 + struct.pack("<H", machine) + b"synthetic"
+
+
+class ProducerTests(unittest.TestCase):
+    def reference(self):
+        return {"completeSystem": True, "profile": {"artifacts": {
+            "agent": {"sourceCommit": "b" * 40}, "runs": {"sourceCommit": "c" * 40},
+            "horde": {"sourceCommit": "d" * 40}}}}
+
+    def test_plan_keeps_published_owner_pins_and_only_explicit_overrides(self):
+        catalog = self.reference()
+        before = json.dumps(catalog, sort_keys=True)
+        plan = producer.build_plan(catalog, PIN, "e" * 40)
+        self.assertEqual(plan["components"]["agent"]["sourceCommit"], PIN)
+        self.assertEqual(plan["components"]["runs"]["sourceCommit"], "e" * 40)
+        self.assertEqual(plan["components"]["horde"]["sourceCommit"], "d" * 40)
+        self.assertEqual(before, json.dumps(catalog, sort_keys=True))
+
+    def test_unsafe_artifact_names_never_escape_component_root(self):
+        catalog = self.reference()
+        catalog["profile"]["artifacts"]["../escape"] = {"sourceCommit": PIN}
+        with self.assertRaises(ValueError):
+            producer.build_plan(catalog, PIN)
+
+    def test_unmeasured_acquisition_receipts_cannot_attest_payload(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "payload"
+            root.mkdir()
+            (root / "bin").write_bytes(elf())
+            plan = {"components": {"horde": {"sourceCommit": PIN}}}
+            with self.assertRaises(ValueError):
+                producer.record_payload(plan, "horde", root, Path(temp) / "receipt.json",
+                                        [{"sha256": "f" * 64, "bytes": 1}])
+
+    def test_every_elf_is_checked_and_symlinks_are_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "main").write_bytes(elf())
+            self.assertEqual(producer.platform_files(root), ["main"])
+            (root / "foreign").write_bytes(elf(183))
+            with self.assertRaisesRegex(ValueError, "not Linux AMD64"):
+                producer.platform_files(root)
+            (root / "foreign").unlink()
+            (root / "alias").symlink_to(root / "main")
+            with self.assertRaisesRegex(ValueError, "link or special"):
+                producer.platform_files(root)
+
+    def test_archive_bytes_are_reproducible_and_have_no_links(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root = base / "payload"
+            (root / "bin").mkdir(parents=True)
+            (root / "bin/main").write_bytes(elf())
+            (root / "bin/main").chmod(0o755)
+            producer.archive_payload(root, base / "one.tar.gz")
+            producer.archive_payload(root, base / "two.tar.gz")
+            self.assertEqual(producer.sha(base / "one.tar.gz"), producer.sha(base / "two.tar.gz"))
+            with tarfile.open(base / "one.tar.gz") as archive:
+                self.assertEqual([(m.name, m.mode, m.mtime) for m in archive], [("bin/main", 0o755, 0)])
+
+    def test_missing_catalog_components_are_rejected_before_output(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "release"
+            plan = {"schemaVersion": 1, "platform": producer.PLATFORM, "components": {}}
+            with self.assertRaisesRegex(ValueError, "complete catalog"):
+                producer.assemble(self.reference(), plan, Path(temp), output)
+            self.assertFalse(output.exists())
+
+    def test_failed_assembly_never_exposes_a_partial_release_directory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            catalog = self.reference()
+            plan = producer.build_plan(catalog,PIN)
+            with self.assertRaises(OSError):
+                producer.assemble(catalog,plan,root / "missing-components",root / "release")
+            self.assertFalse((root / "release").exists())
+
+    def test_native_dependency_commands_point_at_their_actual_amd64_elfs(self):
+        catalog={"profile":{"services":{
+            "mongodb":{"executable":"bin/mongod","runtimeExecutable":"lib/ld-linux-aarch64.so.1"},
+            "rustfs":{"executable":"bin/rustfs","runtimeExecutable":"lib/ld-linux-aarch64.so.1","arguments":["server","data"]},
+            "postgres":{"executable":"bin/postgres","runtimeExecutable":"usr/lib/postgresql/17/bin/postgres"},
+            "walgit":{"executable":"bin/walgit-server","runtimeExecutable":"lib/ld-linux-aarch64.so.1"}}}}
+        producer.native_runtime_paths(catalog)
+        self.assertEqual(catalog["profile"]["services"]["mongodb"]["runtimeExecutable"],"bin/mongod")
+        self.assertEqual(catalog["profile"]["services"]["rustfs"]["runtimeExecutable"],"bin/rustfs")
+        self.assertEqual(catalog["profile"]["services"]["rustfs"]["arguments"],["server","data"])
+        self.assertEqual(catalog["profile"]["services"]["postgres"]["runtimeExecutable"],"bin/postgres")
+        self.assertEqual(catalog["profile"]["services"]["walgit"]["runtimeExecutable"],"libexec/system-native/walgit-server")
+
+    def test_clickstack_consumes_the_independently_selected_node_artifact(self):
+        catalog={"profile":{"services":{"web":{"artifact":"clickstack","executable":"bin/node",
+            "arguments":["{artifact}/web/packages/app/server.js"],"environment":{"APP":"{artifact}/app"}}}}}
+        producer.node_runtime(catalog)
+        service=catalog["profile"]["services"]["web"]
+        self.assertEqual(service["artifact"],"node")
+        self.assertEqual(service["executable"],"bin/node")
+        self.assertEqual(service["arguments"],["{artifact:clickstack}/web/packages/app/server.js"])
+        self.assertEqual(service["environment"]["APP"],"{artifact:clickstack}/app")
+
+    def test_native_distribution_manifest_has_only_measured_native_assets(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary)
+            (root / producer.CATALOG).write_text("catalog")
+            (root / "helper.tar.gz").write_bytes(b"verified helper")
+            (root / "provenance.json").write_text("{}")
+            catalog={"profile":{"artifacts":{"system-helper":{"archive":"helper.tar.gz","sourceCommit":PIN}}},
+                     "applications":{"manifest":{"applications":{"agent":{"local":{"sourceCommit":PIN}},
+                     "studio":{"sourceCommit":PIN}}}}}
+            evidence={"system-helper":{"inputs":[{"sourceCommit":PIN,"sourceTree":"b"*40}]}}
+            manifest=producer.distribution_manifest({"systemCommit":PIN},catalog,evidence,root,"0.1.12-native.1")
+            self.assertEqual(manifest["nativeCatalogs"]["local/linux-x86_64"]["asset"],producer.CATALOG)
+            self.assertEqual(manifest["cliPlatforms"][producer.TARGET]["asset"],"helper.tar.gz")
+            self.assertEqual(manifest["sourceTree"],"b"*40)
+            self.assertEqual(manifest["version"],"0.1.12-native.1")
+            self.assertNotIn("images",manifest)
+            self.assertNotIn("bootstrapSources",manifest)
+            self.assertEqual(manifest["assets"]["helper.tar.gz"]["sha256"],producer.sha(root / "helper.tar.gz"))
+
+    def test_complete_release_assembly_binds_native_apps_cli_archives_and_provenance(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temporary:
+            base=Path(temporary)
+            components=base / "components"
+            package="system-agent-0.1.0-"+producer.TARGET
+            names=["agent","studio","system-helper","walgit"]
+            catalog={"completeSystem":True,"schemaVersion":1,"profile":{"artifacts":{name:{"sourceCommit":PIN} for name in names},
+                "services":{"agent":{"artifact":"agent","executable":package+"/bin/native_package.py","runtimeExecutable":package+"/bin/system-agent","arguments":[],"environment":{}},
+                    "studio":{"artifact":"studio","executable":"studio/bin/foundry","arguments":[],"environment":{}},
+                    "walgit":{"artifact":"walgit","executable":"bin/walgit-server","arguments":[],"environment":{}}}},
+                "applications":{"agentPath":package,"studioPath":"studio","manifest":{"images":{"legacy":"not-native"},"applications":{"agent":{},"studio":{}}}}}
+            plan=producer.build_plan(catalog,PIN)
+            source=base / "source.tar"
+            source.write_bytes(b"synthetic source acquisition")
+            for name,paths in {"agent":[package+"/bin/system-agent"],"studio":["studio/bin/foundry"],
+                "system-helper":["bin/system","bin/system-worker","bin/system-admission"],
+                "walgit":["libexec/system-native/walgit-server"]}.items():
+                for namepath in paths:
+                    destination=components / name / namepath
+                    destination.parent.mkdir(parents=True,exist_ok=True)
+                    destination.write_bytes(elf())
+                    destination.chmod(0o755)
+            for name,path in [("agent",package+"/bin/native_package.py"),("walgit","bin/walgit-server")]:
+                destination=components / name / path
+                destination.parent.mkdir(parents=True,exist_ok=True)
+                destination.write_text("#!/bin/sh\nexit 0\n")
+                destination.chmod(0o755)
+            (components / "agent" / package / "manifest.json").write_text(json.dumps({
+                "platform":{"rustTarget":producer.TARGET},"source":{"gitCommit":PIN,"dirty":False},
+                "build":{"execution":{"profile":"local","sandboxBackend":"process"}},"artifacts":{},
+                "application":{"revision":"source:synthetic"},"adamSdk":{"gitRevision":"c"*40}}))
+            for name in names:
+                producer.record_payload(plan,name,components / name,components / (name+".provenance.json"),[{
+                    "path":str(source),"sha256":producer.sha(source),"bytes":source.stat().st_size,"sourceCommit":PIN,"sourceTree":"b"*40}])
+            with patch.object(producer.subprocess,"run"):
+                producer.assemble(catalog,plan,components,base / "release","0.1.12-native.1")
+            manifest=producer.load(base / "release/distribution-manifest.json")
+            assembled=producer.load(base / "release" / producer.CATALOG)
+            self.assertEqual(set(assembled["profile"]["artifacts"]),set(names))
+            self.assertEqual(assembled["applications"]["manifest"]["compositionProfile"],"native")
+            self.assertNotIn("images",assembled["applications"]["manifest"])
+            self.assertEqual(manifest["sourceCommit"],PIN)
+            self.assertEqual((base / "release/bin/system").read_bytes(),elf())
+            for name,row in manifest["assets"].items():
+                self.assertEqual(producer.sha(base / "release" / name),row["sha256"])
+
+
+if __name__ == "__main__":
+    unittest.main()
