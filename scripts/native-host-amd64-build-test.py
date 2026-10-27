@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 import importlib.util
+import io
+import json
 from pathlib import Path
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -11,6 +14,53 @@ spec.loader.exec_module(build)
 
 
 class SourceBuildTests(unittest.TestCase):
+    def agent_archive(self,base,members=None):
+        name="system-agent-0.1.0-"+build.producer.TARGET
+        archive=base / (name+".tar.gz")
+        with tarfile.open(archive,"w:gz") as output:
+            for relative,data,kind,link in members or [("bin/system-agent",b"binary",tarfile.REGTYPE,""),
+                ("manifest.json",b"{}",tarfile.REGTYPE,"")]:
+                member=tarfile.TarInfo(name+"/"+relative)
+                member.type,member.linkname=kind,link
+                if kind==tarfile.REGTYPE: member.size=len(data)
+                member.mode=0o755
+                output.addfile(member,io.BytesIO(data) if kind==tarfile.REGTYPE else None)
+        archive.with_suffix(".gz.sha256").write_text(build.producer.sha(archive)+"  "+archive.name+"\n")
+        return archive,name
+
+    def test_agent_owning_archive_materializes_without_rebuilding_software(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base=Path(temporary);archive,name=self.agent_archive(base)
+            manifest={"source":{"gitCommit":"a"*40},"artifacts":{"nativeDeploymentId":"build:owned"}}
+            with patch.object(build,"verify_owned_agent",return_value=manifest):
+                root,receipt=build.materialize_agent_package(base,base / "source","a"*40,build.producer.sha(archive))
+            self.assertEqual(root,base / name)
+            self.assertEqual((root / "bin/system-agent").read_bytes(),b"binary")
+            self.assertEqual(receipt["sha256"],build.producer.sha(archive))
+            self.assertEqual(receipt["sourceCommit"],"a"*40)
+            with patch.object(build,"verify_owned_agent") as verifier,self.assertRaisesRegex(ValueError,"SHA"):
+                build.materialize_agent_package(base,base / "source","a"*40,"b"*64)
+            verifier.assert_not_called()
+
+    def test_agent_archive_rejects_links_traversal_and_duplicate_paths(self):
+        cases=[[("../escape",b"",tarfile.REGTYPE,"")],[("link",b"",tarfile.SYMTYPE,"bin/system-agent")],
+               [("device",b"",tarfile.CHRTYPE,"")],[("same",b"a",tarfile.REGTYPE,""),("same",b"b",tarfile.REGTYPE,"")]]
+        for members in cases:
+            with self.subTest(members=members),tempfile.TemporaryDirectory() as temporary:
+                base=Path(temporary);archive,name=self.agent_archive(base,members)
+                with self.assertRaises(ValueError): build.extract_owned_agent(archive,base / "extract",name)
+
+    def test_agent_archive_expansion_is_bounded_before_any_payload_is_written(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base=Path(temporary);name="system-agent-0.1.0-"+build.producer.TARGET
+            member=tarfile.TarInfo(name+"/oversized")
+            member.size=4*1024**3+1
+            archive=base / "oversized.tar"
+            archive.write_bytes(member.tobuf(format=tarfile.GNU_FORMAT)+b"\0"*1024)
+            with self.assertRaisesRegex(ValueError,"bounds"):
+                build.extract_owned_agent(archive,base / "output",name)
+            self.assertFalse((base / "output" / name / "oversized").exists())
+
     def native_file(self,path,extra=b""):
         path.parent.mkdir(parents=True,exist_ok=True)
         path.write_bytes(b"\x7fELF\x02\x01"+b"\0"*12+b"\x3e\0"+extra)
