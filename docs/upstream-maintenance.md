@@ -301,8 +301,15 @@ history, zero Signals requests without a Signals token, and unchanged authorizat
 negatives. The required repository checks and three isolated PostgreSQL tests
 passed. Additional projection scenarios cover frozen briefs, previews, human
 acceptance, failed runs, source mismatch rejection and verified merge readback.
-The complete projection function covers 149 of 155 mapped lines and 352 of 383
+The complete projection function covers 150 of 155 mapped lines and 353 of 383
 code regions; the scoped-grant helper covers every mapped line and code region.
+The next natural 23:00 occurrence was claimed on time and made real Argon calls,
+but an older unresolved Build blocked worker admission. Maintenance bootstrap now
+includes scoped unresolved-operation metadata even when no backend Run exists.
+It preserves the old operation and dispatch fence, keeps other actors' operation
+identities private, and directs supervision to report blocked work and select
+only independently reconciled batches. The owning PostgreSQL regression passed;
+all four complete changed functions exceed 80% line and code-region coverage.
 Artifact qualification, the public reply/reload journey and publication remain
 pending. Before these upgrades, System 0.1.4
 retained SDK20 at `f347b6dd56a87dda5ce20811a76d3d0d484ead71`.

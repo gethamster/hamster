@@ -181,17 +181,24 @@ pub(crate) async fn bootstrap(
     if ids.len() > 100 {
         return Err(AppError::Unavailable("Maintenance work inventory exceeds the compact projection; reconcile the owning project before dispatch.".into()));
     }
+    let pending = pending_operations(state, ctx, bound.target, &ids).await?;
     let mut work = Vec::new();
     for id in ids {
-        work.push(
-            workspace::execute(
-                state,
-                ctx,
-                "workspace.context",
-                json!({"kind":"thread_delivery","id":id}),
-            )
-            .await?,
+        let projected = workspace::execute(
+            state,
+            ctx,
+            "workspace.context",
+            json!({"kind":"thread_delivery","id":id}),
+        )
+        .await?;
+        let mut fields = projected.as_object().ok_or(AppError::Forbidden)?.clone();
+        fields.insert(
+            "maintenanceDelivery".into(),
+            pending.get(&id).cloned().unwrap_or_else(
+                || json!({"blockedByUnresolvedOperation":false,"ownPendingOperations":[]}),
+            ),
         );
+        work.push(Value::Object(fields));
     }
     let current = approved(state, ctx).await?.ok_or(AppError::Forbidden)?;
     if current.identity != bound.identity || current.owner != bound.owner {
@@ -205,4 +212,37 @@ pub(crate) async fn bootstrap(
     ))
 }
 
-const INSTRUCTIONS: &str = "Use this server-derived current project and work inventory instead of broad discovery or historical version/count facts in the stored prompt. Load upstream-maintenance through load_skill; independent skill loading and child creation may share one tool-call round. First reconcile all supplied work, existing Run/operation identities and uncertain outcomes; never infer that an unavailable/uncertain Run is absent. Continue the existing Run through its owning workspace operations. For each new cohesive batch create one child work thread in this exact project, using a stable operationId, then Build using its returned current owning projection/version/review receipts once. Inspect only when that evidence is missing, stale or uncertain. Preserve operationId/payload/version on uncertain replies; inspect/reconcile rather than duplicate. Give the worker the approved objective and upstream-maintenance skill: it must reconcile active tasks, PRs, merges and releases before effects, then run cargo xtask upstream collect, check and report using task_summary.upstream_maintenance.binding.upstreams and collected_until. Write the exact heads file and use --heads-file and --until; an interrupted collection uses --resume with the same heads/cutoff. No replacement upstream heads, task/worker caps, new authority or budget. Preserve PR-only shipping and all human acceptance/repository protections. A submitted Build is admitted/running, never finished publication. Save the supervision report with invocation.finish using this exact invocation, actual current source versions and confirmed owning receipt references. State coverage, links and blockers honestly; an admitted or continuing Run is running and publication unverified. This pending supervision report does not claim asynchronous worker completion. Stop further effects on pause, revocation, expiry or exhausted budgets; independently admitted durable workers may continue only under their own still-valid authority. Keep unchanged observations quiet.";
+async fn pending_operations(
+    state: &AppState,
+    ctx: &ExecutionContext,
+    project: Uuid,
+    children: &[Uuid],
+) -> AppResult<BTreeMap<Uuid, Value>> {
+    let rows = sqlx::query("SELECT o.resource_id,o.actor_id,o.operation_id,o.action,o.state FROM backend_operations o JOIN resources r ON r.id=o.resource_id AND r.org_id=o.org_id WHERE o.org_id=$1 AND r.project_id=$2 AND r.id=ANY($3) AND authz_permission_valid($1,$4,r.id,'read',false,ARRAY[]::uuid[]) AND o.state IN ('dispatching','unknown') ORDER BY o.resource_id,o.updated_at,o.operation_id LIMIT 101")
+        .bind(ctx.organization_id).bind(project).bind(children).bind(ctx.actor_id)
+        .fetch_all(&state.pool).await?;
+    if rows.len() > 100 {
+        return Err(AppError::Unavailable("Maintenance pending operation inventory exceeds the compact projection; preserve the blocked work and report this hold.".into()));
+    }
+    let mut grouped: BTreeMap<Uuid, Vec<Value>> = BTreeMap::new();
+    for row in rows {
+        let entries = grouped.entry(row.get("resource_id")).or_default();
+        if row.get::<Uuid, _>("actor_id") == ctx.actor_id {
+            entries.push(json!({"operationId":row.get::<String,_>("operation_id"),
+                "action":row.get::<String,_>("action"),"state":row.get::<String,_>("state")}));
+        }
+    }
+    Ok(grouped
+        .into_iter()
+        .map(|(id, own)| {
+            (
+                id,
+                json!({
+                    "blockedByUnresolvedOperation":true,"ownPendingOperations":own
+                }),
+            )
+        })
+        .collect())
+}
+
+const INSTRUCTIONS: &str = "Use this server-derived current project and work inventory instead of broad discovery or historical version/count facts in the stored prompt. Load upstream-maintenance through load_skill; independent skill loading and child creation may share one tool-call round. First reconcile all supplied work, existing Run/operation identities and uncertain outcomes; never infer that an unavailable/uncertain Run is absent. Continue a real existing Run through its owning workspace operations. If maintenanceDelivery.blockedByUnresolvedOperation is true, preserve that child and all pending operation identities as blocked; never Build or retry a no-Run child behind this fence. The ownPendingOperations list intentionally omits other actors identities and request contents; an empty list does not clear the blocked flag. This inventory cannot settle an UNKNOWN operation. Reconcile the ledger, active tasks, PRs, merges and releases before selecting independent work. Create a new child only for a genuinely independent eligible batch whose scope does not duplicate blocked or active work; if eligibility or overlap is uncertain, submit nothing. For each such new cohesive batch create one child work thread in this exact project, using a stable operationId, then Build using its returned current owning projection/version/review receipts once. Inspect only when that evidence is missing, stale or uncertain. Preserve operationId/payload/version on uncertain replies; inspect/reconcile rather than duplicate. Give the worker the approved objective and upstream-maintenance skill: it must reconcile active tasks, PRs, merges and releases before effects, then run cargo xtask upstream collect, check and report using task_summary.upstream_maintenance.binding.upstreams and collected_until. Write the exact heads file and use --heads-file and --until; an interrupted collection uses --resume with the same heads/cutoff. No replacement upstream heads, task/worker caps, new authority or budget. Preserve PR-only shipping and all human acceptance/repository protections. A submitted Build is admitted/running, never finished publication. Save the supervision report with invocation.finish even when every batch is blocked or no new work is eligible, using this exact invocation and actual current source versions. Include only confirmed owning receipt references; a blocked-only report may have an empty receiptRefs list. Never manufacture a Build receipt or claim the blocked operation was settled. State coverage, links and blockers honestly; an admitted or continuing Run is running and publication unverified. This pending supervision report does not claim asynchronous worker completion. Stop further effects on pause, revocation, expiry or exhausted budgets; independently admitted durable workers may continue only under their own still-valid authority. Keep unchanged observations quiet.";

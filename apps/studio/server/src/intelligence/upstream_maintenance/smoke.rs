@@ -1,6 +1,8 @@
 //! Real owning PostgreSQL and HTTP boundaries; no model call or live repository write.
 use super::*;
 use crate::intelligence::guidance;
+#[path = "supervisor_smoke.rs"]
+mod supervisor_smoke;
 pub(super) async fn exercise(
     state: &AppState,
     actor: Uuid,
@@ -719,6 +721,7 @@ async fn budget_fixture_journeys(
         .unwrap();
     assert_eq!(bootstrap["work"].as_array().unwrap().len(), 1);
     assert_eq!(bootstrap["work"][0]["runId"], built["runId"]);
+    supervisor_smoke::unknown_without_run(state, ctx, claim, child, &built).await?;
     let sends = requests.lock().unwrap();
     assert_eq!(
         sends
