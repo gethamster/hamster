@@ -212,6 +212,10 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
             layout.path("credentials").to_string_lossy().into_owned(),
         ),
     ]);
+    // Optional shorter idle window for exercising workspace sleep and wake.
+    if let Some(idle) = env::var_os("FOUNDRY_WORKSPACE_IDLE_SECONDS") {
+        studio.env("FOUNDRY_WORKSPACE_IDLE_SECONDS", idle);
+    }
     studio
 }
 

@@ -313,6 +313,17 @@ async fn execute_authorized(
             authorize(state, grant, "read").await?;
             Ok(json!({"decisions":decisions}))
         }
+        // Before the first publication there is no revision: an empty corpus, not an error.
+        "knowledge.search" | "knowledge.list" | "knowledge.context"
+            if args["revision"].is_null() && head(state, grant.project_id).await?.is_none() =>
+        {
+            authorize(state, grant, "read").await?;
+            Ok(
+                json!({"revision":null,"results":[],"documents":[],"applicableDecisions":[],
+                "method":[],"openProposals":[],"historical":[],"openQuestions":[],"relatedWork":[],
+                "empty":true}),
+            )
+        }
         "knowledge.search" | "knowledge.list" | "knowledge.get" | "knowledge.neighbors" => {
             retrieval::execute(state, grant, operation, args, storage).await
         }

@@ -179,6 +179,17 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         b,
     };
 
+    // Regression (JOURNEY-01 trial 1): an empty project is an empty corpus.
+    let empty = w
+        .agent(&w.b, "knowledge.search", json!({"query":"anything"}))
+        .await?;
+    assert_eq!(empty["results"], json!([]));
+    assert!(empty["revision"].is_null());
+    let none = w
+        .agent(&w.b, "knowledge.context", json!({"request":"anything"}))
+        .await?;
+    assert_eq!(none["applicableDecisions"], json!([]));
+
     // Person A's agent teaches a decision; an unrelated control and the method.
     let (decision, control, method, feature, scope) = (
         Uuid::new_v4(),
