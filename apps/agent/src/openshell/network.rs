@@ -185,7 +185,7 @@ pub fn native(profile: &Profile) -> wire::VmPolicy {
                             port: endpoint.port.into(),
                             protocol: "tcp".into(),
                             tls: 1,
-                            enforcement: 1,
+                            enforcement: 0,
                             ..Default::default()
                         })
                     })
@@ -311,6 +311,22 @@ mod tests {
         let mut unknown = bytes;
         unknown.extend([0x32, 0]); // native middleware is outside this capability.
         assert!(wire::VmPolicy::decode(unknown.as_slice()).is_err());
+    }
+
+    #[test]
+    fn native_tcp_omits_l7_only_enforcement_for_pinned_gateway_admission() {
+        // OpenShell v0.1.6 openshell-policy/src/lib.rs rejects nonzero
+        // enforcement on explicit TCP in validate_explicit_tcp_additional_fields.
+        for rule in native(&ceiling()).0.network_policies.values() {
+            for endpoint in &rule.0.endpoints {
+                assert_eq!(endpoint.0.protocol, "tcp");
+                assert_eq!(endpoint.0.tls, 1);
+                assert_eq!(
+                    endpoint.0.enforcement, 0,
+                    "TCP transport must not author L7 enforcement"
+                );
+            }
+        }
     }
     #[test]
     fn sdk_domains_cannot_introduce_ports_transforms_or_allow_all() {
