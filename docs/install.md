@@ -226,6 +226,12 @@ Compose resource names. Register the corresponding Studio callback URL before
 signing in. Existing lower-level `system local` and component setup commands
 remain available to operators.
 
+Native installations seed their canonical repositories from the catalog's source
+files without requiring or injecting a Dockerfile. Foundry consumes the verified
+`sourceArtifact`, using its root when the catalog omits `sourcePath`; Local uses
+the bundled example sources. Existing clean repositories retain their commits,
+and source seeding refuses to overwrite uncommitted work.
+
 Cloud uses an explicit private configuration containing the stack and image lock;
 see [cloud setup](../distribution/cloud/README.md). Installation retains the
 existing production readiness gates. Existing installation receipts retain their

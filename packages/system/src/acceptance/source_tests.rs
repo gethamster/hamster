@@ -142,6 +142,99 @@ fn seed_repository_is_idempotent_but_rejects_dirty_work_and_symlinks() {
 }
 
 #[test]
+fn native_seed_preserves_source_without_requiring_or_injecting_dockerfile() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source");
+    fs::create_dir(&source)?;
+    fs::write(source.join("Cargo.toml"), "[workspace]\nmembers = []\n")?;
+    let script = source.join("check.sh");
+    fs::write(&script, "#!/bin/sh\nexit 0\n")?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+    fs::create_dir(source.join(".git"))?;
+    fs::write(source.join(".git/owner-private"), "do not copy")?;
+    fs::create_dir(source.join("target"))?;
+    fs::write(source.join("target/build-output"), "do not copy")?;
+    let destination = dir.path().join("seed");
+
+    let commit = seed_native_repository(&destination, &source)?;
+
+    assert!(valid_sha(&commit));
+    assert_eq!(
+        fs::read(destination.join("Cargo.toml"))?,
+        fs::read(source.join("Cargo.toml"))?
+    );
+    assert_eq!(
+        fs::metadata(destination.join("check.sh"))?
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755
+    );
+    assert!(!destination.join("Dockerfile").exists());
+    assert!(!destination.join(".git/owner-private").exists());
+    assert!(!destination.join("target").exists());
+    assert_eq!(git(&destination, &["status", "--porcelain"], None)?, "");
+    assert_eq!(
+        git(&destination, &["branch", "--show-current"], None)?,
+        "main"
+    );
+    Ok(())
+}
+
+#[test]
+fn native_seed_preserves_existing_repository_and_refuses_dirty_or_non_git_destinations()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source");
+    fs::create_dir(&source)?;
+    fs::write(source.join("code.rs"), "original source")?;
+    let destination = dir.path().join("seed");
+    let commit = seed_native_repository(&destination, &source)?;
+    fs::write(source.join("code.rs"), "changed upstream")?;
+
+    assert_eq!(seed_native_repository(&destination, &source)?, commit);
+    assert_eq!(
+        fs::read_to_string(destination.join("code.rs"))?,
+        "original source"
+    );
+    fs::write(destination.join("code.rs"), "operator work")?;
+    assert!(seed_native_repository(&destination, &source).is_err());
+    assert_eq!(
+        fs::read_to_string(destination.join("code.rs"))?,
+        "operator work"
+    );
+    let unrelated = dir.path().join("unrelated");
+    fs::create_dir(&unrelated)?;
+    fs::write(unrelated.join("data"), "preserve")?;
+    assert!(seed_native_repository(&unrelated, &source).is_err());
+    assert_eq!(fs::read_to_string(unrelated.join("data"))?, "preserve");
+    Ok(())
+}
+
+#[test]
+fn native_seed_rejects_linked_sources_members_and_destinations() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source");
+    fs::create_dir(&source)?;
+    fs::write(source.join("code.rs"), "source")?;
+    let linked_source = dir.path().join("linked-source");
+    symlink(&source, &linked_source)?;
+    assert!(seed_native_repository(&dir.path().join("seed"), &linked_source).is_err());
+    assert!(!dir.path().join("seed").exists());
+
+    let destination = dir.path().join("original");
+    let commit = seed_native_repository(&destination, &source)?;
+    let linked_destination = dir.path().join("linked-destination");
+    symlink(&destination, &linked_destination)?;
+    assert!(seed_native_repository(&linked_destination, &source).is_err());
+    assert_eq!(git(&destination, &["rev-parse", "HEAD"], None)?, commit);
+
+    symlink(source.join("code.rs"), source.join("linked-member"))?;
+    assert!(seed_native_repository(&dir.path().join("unsafe-seed"), &source).is_err());
+    Ok(())
+}
+
+#[test]
 fn foundry_recipe_requires_two_pinned_images() {
     let good = format!(
         "FROM golang@sha256:{} AS checks\nFROM gcr.io/distroless/static-debian12@sha256:{}\n",
