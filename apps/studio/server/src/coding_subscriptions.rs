@@ -350,7 +350,7 @@ mod tests {
     #[test]
     fn provider_name_matches_the_thread_minion_owner() {
         let member = Uuid::parse_str("0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0").unwrap();
-        // run_thread_minion_owner.py: 'claude-sub-' + actorId.replace('-', '')[:12]
+        // The minion owner attaches 'claude-sub-' + the first 12 hex digits of the actor ID.
         assert_eq!(claude_provider(member), "claude-sub-0f1e2d3c4b5a");
     }
 

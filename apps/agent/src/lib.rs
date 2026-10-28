@@ -40,3 +40,4 @@ pub mod outbound_connections;
 pub mod coding;
 pub mod knowledge_files;
 pub mod minion;
+pub mod minion_owner;

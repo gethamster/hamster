@@ -1,0 +1,507 @@
+//! Host lifecycle owner for thread minions and team workspaces (ADR 0005/0006).
+//!
+//! System records what each thread or project needs; this owner acts on it:
+//! it creates, wakes and stops the provider environment, uploads one
+//! generation's binding and derived key, and reports each transition back.
+//! It holds the lifecycle bearer and gateway configuration; neither enters a
+//! workload. System's generation checks refuse stale or concurrent owners.
+mod boot;
+mod config;
+mod ingress;
+mod openshell;
+mod state;
+
+use anyhow::{Context, Result, bail};
+use config::Config;
+use openshell::{Create, OpenShell};
+use serde_json::{Value, json};
+use state::{Record, Store, workspace_key};
+use std::{collections::HashMap, time::Duration};
+use tokio::process::Child;
+
+pub use ingress::main as ingress_main;
+
+/// Port the in-sandbox agent serves on.
+const AGENT_PORT: u16 = 18785;
+const ENTRY: &str = "/usr/local/bin/system-minion-entry";
+
+pub fn main(arguments: &[String]) -> i32 {
+    let outcome = Config::parse(arguments).and_then(|config| {
+        tokio::runtime::Runtime::new()?.block_on(async { Owner::new(config)?.run().await })
+    });
+    match outcome {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("minion owner: {error:#}");
+            1
+        }
+    }
+}
+
+struct Owner {
+    config: Config,
+    openshell: OpenShell,
+    store: Store,
+    http: reqwest::Client,
+    forwards: HashMap<String, Child>,
+}
+
+fn text<'a>(work: &'a Value, field: &str) -> Result<&'a str> {
+    work[field]
+        .as_str()
+        .with_context(|| format!("pending work omitted {field}"))
+}
+
+fn compact(id: &str) -> String {
+    id.chars().filter(|c| *c != '-').take(12).collect()
+}
+
+impl Owner {
+    fn new(config: Config) -> Result<Self> {
+        let openshell = OpenShell::new(
+            config.openshell_cli.clone(),
+            config.gateway.clone(),
+            Config::openshell_environment(),
+        )?;
+        Ok(Self {
+            store: Store::open(&config.root)?,
+            openshell,
+            http: reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(30))
+                .build()?,
+            forwards: HashMap::new(),
+            config,
+        })
+    }
+
+    async fn api(&self, body: Value) -> Result<Value> {
+        let url = format!(
+            "{}/internal/team/minions/lifecycle",
+            self.config.system_url.trim_end_matches('/')
+        );
+        let response = self
+            .http
+            .post(url)
+            .bearer_auth(&self.config.token)
+            .json(&body)
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let detail: String = response
+                .text()
+                .await
+                .unwrap_or_default()
+                .chars()
+                .take(200)
+                .collect();
+            bail!("lifecycle {} returned {status}: {detail}", body["action"]);
+        }
+        Ok(response.json().await?)
+    }
+
+    async fn run(mut self) -> Result<()> {
+        if self.config.restore {
+            self.restore().await;
+        }
+        loop {
+            self.supervise_forwards()?;
+            match self.api(json!({"action": "pending"})).await {
+                Ok(pending) => {
+                    for work in pending["work"].as_array().cloned().unwrap_or_default() {
+                        if let Err(error) = self.dispatch(&work).await {
+                            // System retains the request; the journal keeps the reason.
+                            self.store.record(json!({"event": "failed",
+                                "action": work["action"], "subject": work.get("threadId").or(work.get("projectId")),
+                                "error": format!("{error:#}").chars().take(300).collect::<String>()}));
+                        }
+                    }
+                }
+                Err(error) => {
+                    // System may be restarting; its durable requests stay pending.
+                    self.store.record(json!({"event": "poll_unavailable",
+                        "error": format!("{error:#}").chars().take(200).collect::<String>()}));
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(self.config.interval_ms)).await;
+        }
+    }
+
+    async fn dispatch(&mut self, work: &Value) -> Result<()> {
+        match text(work, "action")? {
+            "provision" => self.provision(work).await,
+            "wake" => self.wake(work).await,
+            "stop" => self.stop(work).await,
+            "provision_workspace" => self.provision_workspace(work).await,
+            other => bail!("unknown lifecycle action {other}"),
+        }
+    }
+
+    /// The lowest port from `base` not held by any record.
+    fn free_port(&self, base: u16) -> u16 {
+        let used: Vec<u16> = self.store.records.values().map(|r| r.port).collect();
+        (base..).find(|port| !used.contains(port)).unwrap_or(base)
+    }
+
+    async fn provision(&mut self, work: &Value) -> Result<()> {
+        let thread = text(work, "threadId")?;
+        if self.store.records.contains_key(thread) {
+            bail!("thread already has a provider record; reconcile explicitly");
+        }
+        let actor = text(work, "actorId")?;
+        let record = Record {
+            name: format!("tm-{}", compact(thread)),
+            port: self.free_port(self.config.first_port),
+            workspace_id: Some(text(work, "workspaceId")?.to_owned()),
+            member_id: Some(actor.to_owned()),
+            ..Record::default()
+        };
+        self.store.put(thread, record.clone())?;
+        // Coding sessions bill the member who started the thread (ADR 0006).
+        let member = format!("claude-sub-{}", compact(actor));
+        let subscribed = self.openshell.has_provider(&member).await?;
+        let providers: Vec<String> = std::iter::once("anthropic".to_owned())
+            .chain(subscribed.then_some(member.clone()))
+            .collect();
+        let sandbox = self
+            .openshell
+            .create(&Create {
+                name: &record.name,
+                image: &self.config.image,
+                policy: &self.config.policy,
+                providers: &providers,
+                command: &[ENTRY],
+            })
+            .await?;
+        let codex = boot::codex_auth(&self.config.root, actor).is_file();
+        self.store.update(thread, |r| Record {
+            sandbox_id: Some(sandbox.id.clone()),
+            claude_subscription: subscribed.then_some(member.clone()),
+            codex_sign_in: Some(codex),
+            ..r
+        })?;
+        self.store
+            .record(json!({"event": "created", "threadId": thread,
+            "sandboxName": record.name, "sandboxId": sandbox.id, "image": self.config.image,
+            "claudeSubscription": subscribed.then_some(member), "codexSignIn": codex}));
+        self.start_thread(thread, &sandbox.id, 1).await
+    }
+
+    async fn wake(&mut self, work: &Value) -> Result<()> {
+        let thread = text(work, "threadId")?;
+        let record = self.store.get(thread)?.clone();
+        let sandbox = record.sandbox_id.as_deref().unwrap_or_default();
+        if work["sandboxId"].as_str() != Some(sandbox) {
+            bail!("System and owner sandbox identities differ");
+        }
+        self.openshell.wake(&record.name, sandbox).await?;
+        let previous = work["generation"].as_i64().context("generation")?;
+        self.store
+            .record(json!({"event": "woke", "threadId": thread,
+            "sandboxId": sandbox, "previousGeneration": previous, "generation": previous + 1}));
+        self.start_thread(thread, sandbox, previous + 1).await
+    }
+
+    async fn start_thread(&mut self, thread: &str, sandbox: &str, generation: i64) -> Result<()> {
+        let started = std::time::Instant::now();
+        let record = self.store.get(thread)?.clone();
+        self.forward(thread)?;
+        let activation = self
+            .api(
+                json!({"action": "activate", "threadId": thread, "generation": generation,
+                "sandboxId": sandbox, "sandboxName": record.name,
+                "routeUrl": format!("http://127.0.0.1:{}/", record.port)}),
+            )
+            .await?;
+        let codex = (generation == 1)
+            .then(|| {
+                boot::codex_auth(
+                    &self.config.root,
+                    record.member_id.as_deref().unwrap_or("-"),
+                )
+            })
+            .filter(|path| path.is_file());
+        let binding = boot::Binding::thread(&activation, sandbox, &record.name, generation)?;
+        self.boot(&record.name, &binding, &activation, codex.as_deref())
+            .await?;
+        boot::healthy(&self.http, record.port, 240).await?;
+        self.api(json!({"action": "ready", "threadId": thread, "generation": generation}))
+            .await?;
+        self.store.update(thread, |r| Record {
+            sandbox_id: Some(sandbox.to_owned()),
+            generation: Some(generation),
+            binding_id: Some(binding.binding_id.clone()),
+            ..r
+        })?;
+        self.store.record(
+            json!({"event": "ready", "threadId": thread, "sandboxName": record.name,
+            "sandboxId": sandbox, "generation": generation, "bindingId": binding.binding_id,
+            "seconds": started.elapsed().as_secs_f64()}),
+        );
+        Ok(())
+    }
+
+    async fn stop(&mut self, work: &Value) -> Result<()> {
+        let thread = text(work, "threadId")?;
+        let generation = work["generation"].as_i64().context("generation")?;
+        let record = self.store.get(thread)?.clone();
+        let sandbox = record.sandbox_id.clone().context("no recorded sandbox")?;
+        self.api(json!({"action": "acknowledge", "threadId": thread, "generation": generation}))
+            .await?;
+        self.unforward(thread).await;
+        let stopped = self.openshell.stop(&record.name, &sandbox).await?;
+        let receipt = self
+            .api(
+                json!({"action": "stopped", "threadId": thread, "generation": generation,
+                "sandboxId": sandbox}),
+            )
+            .await?;
+        self.store.record(
+            json!({"event": "stopped", "threadId": thread, "sandboxId": sandbox,
+            "generation": generation, "phase": stopped.phase,
+            "draftCheckpoint": receipt["draftCheckpoint"]}),
+        );
+        Ok(())
+    }
+
+    async fn boot(
+        &self,
+        name: &str,
+        binding: &boot::Binding,
+        activation: &Value,
+        codex: Option<&std::path::Path>,
+    ) -> Result<()> {
+        let key = activation["key"]
+            .as_str()
+            .context("activation omitted key")?;
+        let files = boot::prepare(&self.config, binding, key, codex)?;
+        // The ready marker is uploaded last; the entry consumes this boot once.
+        for file in files.names() {
+            let remote = format!("/sandbox/.system-minion/boot/{file}");
+            self.openshell
+                .upload(name, &files.path(file), &remote)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// One team knowledge workspace per project, serving Chief sessions (ADR 0006).
+    async fn provision_workspace(&mut self, work: &Value) -> Result<()> {
+        let project = text(work, "projectId")?;
+        let key = workspace_key(project);
+        let generation = work["generation"].as_i64().context("generation")? + 1;
+        let prior = self.store.records.get(&key).cloned();
+        if prior.is_some() && work["replacing"].is_null() {
+            bail!("workspace already has a provider record; reconcile explicitly");
+        }
+        if let Some(sandbox) = prior.as_ref().and_then(|p| p.sandbox_id.clone()) {
+            // A lost agent in a surviving sandbox boots its next generation in
+            // place, keeping its identity and drafts.
+            match self.wake_workspace_in_place(&key, &sandbox).await {
+                Ok(()) => return self.boot_workspace(project, &sandbox, generation).await,
+                Err(error) => self.store.record(json!({"event": "workspace_in_place_unavailable",
+                    "projectId": project, "error": format!("{error:#}").chars().take(200).collect::<String>()})),
+            }
+        }
+        self.create_workspace(project, prior, generation).await
+    }
+
+    async fn wake_workspace_in_place(&mut self, key: &str, sandbox: &str) -> Result<()> {
+        let record = self.store.get(key)?.clone();
+        // A workspace created before the model key existed lacks the provider.
+        if record.model_provider != Some(true) && self.openshell.has_provider("anthropic").await? {
+            self.openshell
+                .ensure_attached(&record.name, "anthropic")
+                .await?;
+            self.openshell.restart(&record.name, sandbox).await?;
+            self.store.update(key, |r| Record {
+                model_provider: Some(true),
+                ..r
+            })?;
+            self.store
+                .record(json!({"event": "workspace_provider_attached",
+                "sandboxName": record.name, "provider": "anthropic"}));
+        }
+        self.openshell.wake(&record.name, sandbox).await
+    }
+
+    async fn create_workspace(
+        &mut self,
+        project: &str,
+        prior: Option<Record>,
+        generation: i64,
+    ) -> Result<()> {
+        let key = workspace_key(project);
+        let image = self
+            .config
+            .workspace_image
+            .clone()
+            .context("--workspace-image is required for team workspaces")?;
+        let policy = self
+            .config
+            .workspace_policy
+            .clone()
+            .context("--workspace-policy is required for team workspaces")?;
+        let replaced = match &prior {
+            Some(prior) => {
+                self.unforward(&key).await;
+                let retired = serde_json::to_value(Record {
+                    replaced: vec![],
+                    ..prior.clone()
+                })?;
+                prior.replaced.iter().cloned().chain([retired]).collect()
+            }
+            None => vec![],
+        };
+        let suffix = prior
+            .as_ref()
+            .map(|_| format!("-{generation}"))
+            .unwrap_or_default();
+        let record = Record {
+            name: format!("tw-{}{suffix}", compact(project)),
+            port: self.free_port(self.config.first_port + 40),
+            kind: Some("workspace".into()),
+            replaced,
+            model_provider: Some(self.openshell.has_provider("anthropic").await?),
+            ..Record::default()
+        };
+        self.store.put(&key, record.clone())?;
+        let sandbox = self
+            .openshell
+            .create(&Create {
+                name: &record.name,
+                image: &image,
+                policy: &policy,
+                providers: &["anthropic".to_owned()],
+                command: &[ENTRY, "/usr/local/bin/system-agent"],
+            })
+            .await?;
+        self.store.update(&key, |r| Record {
+            sandbox_id: Some(sandbox.id.clone()),
+            ..r
+        })?;
+        self.store
+            .record(json!({"event": "workspace_created", "projectId": project,
+            "sandboxName": record.name, "sandboxId": sandbox.id, "image": image}));
+        self.boot_workspace(project, &sandbox.id, generation).await
+    }
+
+    async fn boot_workspace(
+        &mut self,
+        project: &str,
+        sandbox: &str,
+        generation: i64,
+    ) -> Result<()> {
+        let key = workspace_key(project);
+        let started = std::time::Instant::now();
+        let record = self.store.get(&key)?.clone();
+        self.forward(&key)?;
+        let activation = self
+            .api(json!({"action": "workspace_activate", "projectId": project,
+                "generation": generation, "sandboxId": sandbox, "sandboxName": record.name,
+                "routeUrl": format!("http://127.0.0.1:{}/", record.port)}))
+            .await?;
+        let binding =
+            boot::Binding::workspace(&activation, project, sandbox, &record.name, generation)?;
+        self.boot(&record.name, &binding, &activation, None).await?;
+        boot::healthy(&self.http, record.port, 240).await?;
+        self.api(
+            json!({"action": "workspace_ready", "projectId": project, "generation": generation}),
+        )
+        .await?;
+        self.store.update(&key, |r| Record {
+            sandbox_id: Some(sandbox.to_owned()),
+            generation: Some(generation),
+            binding_id: Some(binding.binding_id.clone()),
+            ..r
+        })?;
+        self.store
+            .record(json!({"event": "workspace_ready", "projectId": project,
+            "sandboxName": record.name, "sandboxId": sandbox, "generation": generation,
+            "bindingId": binding.binding_id, "seconds": started.elapsed().as_secs_f64()}));
+        Ok(())
+    }
+
+    /// Restarted owner: re-establish forwards for generations still serving,
+    /// and record a workspace whose agent no longer serves as lost.
+    async fn restore(&mut self) {
+        let records: Vec<(String, Record)> = self
+            .store
+            .records
+            .iter()
+            .filter(|(_, r)| r.generation.is_some())
+            .map(|(k, r)| (k.clone(), r.clone()))
+            .collect();
+        for (key, record) in records {
+            let Ok(sandbox) = self.openshell.sandbox(&record.name).await else {
+                continue;
+            };
+            if sandbox.phase == "Ready" && self.forward(&key).is_err() {
+                continue;
+            }
+            if record.is_workspace() && boot::healthy(&self.http, record.port, 20).await.is_err() {
+                let project = key.trim_start_matches("workspace:");
+                let lost = self
+                    .api(json!({"action": "workspace_lost", "projectId": project,
+                        "generation": record.generation,
+                        "reason": "workspace agent not serving after owner restart"}))
+                    .await;
+                let event = match lost {
+                    Ok(_) => json!({"event": "workspace_lost", "projectId": project,
+                        "generation": record.generation}),
+                    Err(error) => json!({"event": "workspace_recovery_pending",
+                        "projectId": project, "error": format!("{error:#}")}),
+                };
+                self.store.record(event);
+            }
+        }
+    }
+
+    fn forward(&mut self, key: &str) -> Result<()> {
+        let record = self.store.get(key)?.clone();
+        boot::stop_recorded_forward(&record);
+        if let Some(mut child) = self.forwards.remove(key) {
+            let _ = child.start_kill();
+        }
+        let log = self
+            .config
+            .root
+            .join(format!("forward-{}.log", record.name));
+        let child = self
+            .openshell
+            .forward(&record.name, AGENT_PORT, record.port, &log)?;
+        let pid = child.id();
+        self.forwards.insert(key.to_owned(), child);
+        self.store.update(key, |r| Record {
+            forward_pid: pid,
+            ..r
+        })
+    }
+
+    async fn unforward(&mut self, key: &str) {
+        if let Some(mut child) = self.forwards.remove(key) {
+            let _ = child.kill().await;
+        } else if let Some(record) = self.store.records.get(key) {
+            // A previous owner process may have exited; stop only its exact forward.
+            boot::stop_recorded_forward(record);
+        }
+    }
+
+    /// Restarts a forward whose process exited while its generation still serves.
+    fn supervise_forwards(&mut self) -> Result<()> {
+        let exited: Vec<String> = self
+            .forwards
+            .iter_mut()
+            .filter_map(|(key, child)| matches!(child.try_wait(), Ok(Some(_))).then(|| key.clone()))
+            .collect();
+        for key in exited {
+            self.forwards.remove(&key);
+            self.store
+                .record(json!({"event": "forward_restarted", "subject": key}));
+            self.forward(&key)?;
+        }
+        Ok(())
+    }
+}

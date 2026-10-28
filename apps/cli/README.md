@@ -18,7 +18,7 @@ started thread gets a delivery minion in its own sandbox (ADR 0005/0006). When
 ready it opens Studio, signed in as the local founder. Ctrl-C stops the
 processes. Data, sandboxes and grants persist across runs.
 
-Requires Docker (OrbStack or Docker Desktop), Python 3 and Node. It downloads
+Requires Docker (OrbStack or Docker Desktop) and Node. It downloads
 OpenShell 0.1.6 on first run, verifying it against the release digest.
 
 Credentials come from a gitignored `.env` in the System checkout, the usual

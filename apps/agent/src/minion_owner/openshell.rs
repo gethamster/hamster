@@ -1,0 +1,261 @@
+//! Provider operations through OpenShell's own CLI on one configured gateway.
+//! The gateway credentials stay in the owner's private configuration; nothing
+//! here is placed in a workload.
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::Value;
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::process::{Child, Command};
+
+/// Gateway-visible state of one sandbox.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sandbox {
+    pub id: String,
+    pub phase: String,
+}
+
+/// What to run in a new environment.
+pub struct Create<'a> {
+    pub name: &'a str,
+    pub image: &'a str,
+    pub policy: &'a Path,
+    pub providers: &'a [String],
+    pub command: &'a [&'a str],
+}
+
+#[derive(Clone, Debug)]
+pub struct OpenShell {
+    cli: PathBuf,
+    gateway: String,
+    environment: Vec<(String, String)>,
+}
+
+/// Provider-safe sandbox names: lowercase letters, digits and '-'.
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 19
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+impl OpenShell {
+    /// Uses only the OpenShell configuration variables from `environment`.
+    pub fn new(cli: PathBuf, gateway: String, environment: Vec<(String, String)>) -> Result<Self> {
+        ensure!(cli.is_absolute(), "OpenShell CLI path must be absolute");
+        ensure!(!gateway.is_empty(), "OpenShell gateway name is required");
+        Ok(Self {
+            cli,
+            gateway,
+            environment,
+        })
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.cli);
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .envs(self.environment.iter().cloned())
+            .args(["--color", "never", "-g", &self.gateway])
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        command
+    }
+
+    async fn run(&self, args: &[&str]) -> Result<String> {
+        let output =
+            tokio::time::timeout(Duration::from_secs(300), self.command().args(args).output())
+                .await
+                .with_context(|| format!("openshell {} timed out", label(args)))??;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr);
+            bail!(
+                "openshell {} failed ({}): {}",
+                label(args),
+                output.status,
+                detail.trim().chars().take(300).collect::<String>()
+            );
+        }
+        Ok(String::from_utf8(output.stdout)?)
+    }
+
+    pub async fn sandbox(&self, name: &str) -> Result<Sandbox> {
+        let text = self.run(&["sandbox", "get", name, "-o", "json"]).await?;
+        let value: Value = serde_json::from_str(&text).context("sandbox get JSON")?;
+        let id = value["id"]
+            .as_str()
+            .context("OpenShell sandbox ID missing")?;
+        Ok(Sandbox {
+            id: id.into(),
+            phase: value["phase"].as_str().unwrap_or("Unknown").into(),
+        })
+    }
+
+    /// Creates a new environment; an existing sandbox name is never adopted.
+    pub async fn create(&self, spec: &Create<'_>) -> Result<Sandbox> {
+        ensure!(valid_name(spec.name), "invalid sandbox name {}", spec.name);
+        ensure!(
+            spec.policy.is_absolute() && !spec.command.is_empty(),
+            "creation requires an absolute policy and a command"
+        );
+        let policy = spec.policy.to_str().context("policy path must be UTF-8")?;
+        let mut args = vec![
+            "sandbox",
+            "create",
+            "--name",
+            spec.name,
+            "--from",
+            spec.image,
+            "--policy",
+            policy,
+            "--no-auto-providers",
+            "--detach",
+        ];
+        for provider in spec.providers {
+            args.extend(["--provider", provider.as_str()]);
+        }
+        args.push("--");
+        args.extend(spec.command);
+        self.run(&args).await?;
+        let created = self.sandbox(spec.name).await?;
+        self.wait_ready(spec.name, &created.id).await?;
+        Ok(Sandbox {
+            phase: "Ready".into(),
+            ..created
+        })
+    }
+
+    /// Starts the exact recorded sandbox if stopped and waits until it serves.
+    pub async fn wake(&self, name: &str, id: &str) -> Result<()> {
+        let current = self.sandbox(name).await?;
+        ensure!(
+            current.id == id,
+            "sandbox identity changed; explicit recovery is required"
+        );
+        if current.phase == "Stopped" {
+            self.run(&["sandbox", "start", name]).await?;
+        }
+        self.wait_ready(name, id).await
+    }
+
+    pub async fn stop(&self, name: &str, id: &str) -> Result<Sandbox> {
+        ensure!(
+            self.sandbox(name).await?.id == id,
+            "sandbox identity changed; refusing to stop another environment"
+        );
+        self.run(&["sandbox", "stop", name]).await?;
+        self.sandbox(name).await
+    }
+
+    pub async fn restart(&self, name: &str, id: &str) -> Result<()> {
+        self.run(&["sandbox", "stop", name]).await?;
+        self.wait(name, |s| s.phase != "Ready" && s.phase != "Stopping")
+            .await?;
+        self.run(&["sandbox", "start", name]).await?;
+        self.wait_ready(name, id).await
+    }
+
+    async fn wait_ready(&self, name: &str, id: &str) -> Result<()> {
+        let sandbox = self
+            .wait(name, |s| {
+                s.id != id || matches!(s.phase.as_str(), "Ready" | "Failed" | "Error")
+            })
+            .await?;
+        ensure!(sandbox.id == id, "OpenShell sandbox identity changed");
+        ensure!(
+            sandbox.phase == "Ready",
+            "OpenShell sandbox failed readiness"
+        );
+        Ok(())
+    }
+
+    async fn wait(&self, name: &str, done: impl Fn(&Sandbox) -> bool) -> Result<Sandbox> {
+        for _ in 0..480 {
+            let sandbox = self.sandbox(name).await?;
+            if done(&sandbox) {
+                return Ok(sandbox);
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        bail!("sandbox {name} did not reach the expected phase within two minutes")
+    }
+
+    pub async fn upload(&self, name: &str, local: &Path, remote: &str) -> Result<()> {
+        let local = local.to_str().context("upload path must be UTF-8")?;
+        self.run(&["sandbox", "upload", name, local, remote, "--no-git-ignore"])
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn has_provider(&self, provider: &str) -> Result<bool> {
+        Ok(first_columns(&self.run(&["provider", "list"]).await?).any(|c| c == provider))
+    }
+
+    pub async fn ensure_attached(&self, name: &str, provider: &str) -> Result<()> {
+        let attached = self.run(&["sandbox", "provider", "list", name]).await?;
+        if !first_columns(&attached).any(|c| c == provider) {
+            self.run(&["sandbox", "provider", "attach", name, provider, "--wait"])
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Forwards a loopback port to the sandbox's agent port until the child exits.
+    pub fn forward(
+        &self,
+        name: &str,
+        target_port: u16,
+        local_port: u16,
+        log: &Path,
+    ) -> Result<Child> {
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)?;
+        Ok(self
+            .command()
+            .args(["forward", "service", name, "--target-port"])
+            .arg(target_port.to_string())
+            .arg("--local")
+            .arg(format!("127.0.0.1:{local_port}"))
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?)
+    }
+}
+
+fn first_columns(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .filter_map(|line| line.split_whitespace().next())
+}
+
+fn label(args: &[&str]) -> String {
+    args.iter().take(2).copied().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_provider_safe() {
+        for name in ["tm-0123456789ab", "a", "tw-0123456789ab-2"] {
+            assert!(valid_name(name), "{name}");
+        }
+        for name in ["", "-x", "Upper", "a/b", "a_b", "01234567890123456789"] {
+            assert!(!valid_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn provider_listings_match_whole_first_columns() {
+        let listing = "NAME TYPE\nanthropic anthropic\nclaude-sub-abc claude\n";
+        assert!(first_columns(listing).any(|c| c == "anthropic"));
+        assert!(!first_columns(listing).any(|c| c == "claude"));
+    }
+}

@@ -12,8 +12,8 @@ observed results and limits. This is local evidence, not release qualification.
 | --- | --- | --- |
 | Studio/API fixture (`local_team`) | host | Postgres, service secret, lifecycle API |
 | Top-level Chief (`system-agent serve`) | host | MCP bridge; service secret; no thread work |
-| Lifecycle owner (`run_thread_minion_owner.py`) | host | lifecycle bearer, OpenShell gateway CLI state |
-| Minion ingress (`thread_minion_ingress.py`) | host | TLS key only; forwards one callback path |
+| Lifecycle owner (`system-agent minion-owner`) | host | lifecycle bearer, OpenShell gateway CLI state |
+| Minion ingress (`system-agent minion-ingress`) | host | TLS key only; forwards the scoped callback paths |
 | Thread minion (`system-minion-entry`) | thread sandbox | one generation's derived key, public CA |
 
 System derives `HMAC-SHA256(service secret, "system-thread-minion:v1:" + binding)`
@@ -26,125 +26,69 @@ callbacks, and System never falls back to the host runtime for them.
 Lifecycle: `requested → starting → active → suspend_requested → quiesced →
 suspending → suspended`, then a delivery records one wake request. The minion
 checkpoints and calls `team.suspend`; System observes the finished turn from Adam
-history (no inference); the owner acknowledges, stops exactly that generation
-with Adam's `adam-openshell-thread`, and records `stopped`. Each wake advances
-the Adam ownership generation; a concurrent owner is refused by its lease.
+history (no inference); the owner acknowledges, stops exactly that sandbox and
+records `stopped`. Each wake activates the next System generation; System refuses
+stale or concurrent activations, and the owner holds an exclusive lock on its
+runtime so a second owner cannot start.
 
-## Build
+## Run it
 
-Run from `/Users/maxtuzz/dev/supabuild/runs/local-foundation`.
-
-```sh
-export SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
-cargo build --config "$PWD/local-cargo.toml" --manifest-path repos/system/apps/agent/Cargo.toml --locked --offline --bin system-agent
-cargo build --manifest-path repos/system/apps/studio/server/Cargo.toml --locked --offline --example local_team
-cargo build --manifest-path repos/adam/Cargo.toml --locked --offline -p adam-sandbox-openshell --bin adam-openshell-thread
-# Images build from the folder holding system/ and adam/; the `override`
-# context holds adam-override.toml patching Adam to /src/adam (`cargo dev`
-# writes one to ~/.local/share/supabuild/dev/build/image).
-DOCKER_BUILDKIT=1 docker build -f repos/system/apps/studio/server/examples/thread-minion/Dockerfile \
-  --build-context override=<dir with adam-override.toml> -t supabuild/thread-minion:candidate repos
-docker image inspect supabuild/thread-minion:candidate --format '{{.Id}}'
-```
-
-For everyday development, `cargo dev` (see `apps/cli/README.md`) builds and runs
-this whole stack, including the team workspace, from one command.
-
-Use the printed immutable image ID below, never the tag. The image contains
-`/usr/local/share/system-minion/{source,binary}.sha256`. Copy host binaries into
-the private runtime and record their hashes before running them.
-
-## Start (each in its own terminal; check ports first)
-
-Use a new private runtime per candidate (here `/tmp/supabuild-thread-minion-01`)
-and ports that do not collide with the retained demo (18790/18791).
+`cargo dev` (see `apps/cli/README.md`) builds the images and runs the whole stack,
+including the owner and ingress. To run the owner by hand against another stack:
 
 ```sh
-R=/tmp/supabuild-thread-minion-01 F=/tmp/supabuild-local-foundation-runtime
-E=repos/system/apps/studio/server/examples
-python3 $E/run_local_team.py --runtime $R --foundation-runtime $F --binary $R/bin-final/local_team \
-  --web-dir repos/system/apps/studio/web/dist --port 18800 --agent-port 18801 \
-  --revision thread-minion-candidate --minion-provider openshell
-python3 $E/run_team_chief.py compile --runtime $R --foundation-runtime $F --binary $R/bin-final/system-agent \
-  --source repos/system/apps/agent --openshell-cli /tmp/supabuild-local-foundation-upstream/bin/openshell \
-  --workspace-image sha256:dd70dbe6de24fcb7427bf1cdf2e9d3d37c25eea90fc74bf57cccb2073c509d95 \
-  --port 18801 --system-port 18800 --revision thread-minion-candidate \
-  --transport-token /tmp/supabuild-team-alignment-trial2/transport-token
-python3 $E/run_team_chief.py serve ...same arguments...
-python3 $E/thread_minion_ingress.py --certificate $F/mcp-tls/server.pem --key $F/mcp-tls/server.key \
-  --port 18793 --system-port 18800
-python3 $E/run_thread_minion_owner.py --runtime $R --foundation-runtime $F \
-  --openshell-cli /tmp/supabuild-local-foundation-upstream/bin/openshell \
-  --thread-cli $R/bin-final/adam-openshell-thread --image sha256:<minion image ID> \
-  --policy $E/thread-minion/policy.yaml --system-port 18800
+SYSTEM_MINION_OWNER_TOKEN=<lifecycle bearer> XDG_CONFIG_HOME=… XDG_STATE_HOME=… \
+OPENSHELL_LOCAL_TLS_DIR=… system-agent minion-owner --runtime <private dir> \
+  --openshell-cli <openshell> --gateway <name> --image sha256:<minion image ID> \
+  --policy <thread-minion policy> --workspace-image sha256:<workspace image ID> \
+  --workspace-policy <team-workspace policy> --system-url http://127.0.0.1:<studio> \
+  --ingress-ca <ingress CA PEM> --ingress-url https://host.docker.internal:<ingress>/
+system-agent minion-ingress --certificate <PEM> --key <PEM> --port <ingress> \
+  --system-url http://127.0.0.1:<studio>
 ```
 
-The top-level Chief uses the existing local Anthropic relay only if it reasons;
-in this slice it served the MCP bridge and recorded no runs. Minions use the
-gateway's `anthropic` provider; the workload never receives the provider key.
-`policy.yaml` allows only `/usr/local/bin/system-agent` to reach the ingress and
-`api.anthropic.com`. Confirm with `openshell policy get NAME --full -o json`.
+The runtime directory holds `execution.json`, the owner's records
+(`owner-state.json`), its credential-free journal (`owner-journal.jsonl`) and
+members' Codex sign-ins under `credentials/<member>/`. Use immutable image IDs,
+never tags. Images contain `/usr/local/share/system-minion/{source,binary}.sha256`.
 
-## Connect actual clients
+Minions use the gateway's `anthropic` provider; the workload never receives the
+provider key. `policy.yaml` allows only `/usr/local/bin/system-minion` to reach the
+ingress and `api.anthropic.com`. Confirm with `openshell policy get NAME --full -o json`.
 
-`run_team_client.py` reads the candidate's fresh grants privately and never
-overwrites a transcript. Claude Code is member A (Local founder), Codex member B
-(Demo teammate). Use fresh log names.
+## Exercise it
 
-```sh
-python3 $E/run_team_client.py claude --runtime $R --mcp-url http://127.0.0.1:18801/eve/v1/mcp \
-  --log-name founder-1.jsonl --prompt 'threads.create ..., threads.command add_participant ..., team.start ...'
-python3 $E/run_team_client.py codex --runtime $R --mcp-url http://127.0.0.1:18801/eve/v1/mcp \
-  --log-name teammate-1.jsonl --prompt 'Read only. team.get for threadId ...'
-```
-
-Founder demo: create and share a thread, `team.start` with instructions to read,
-draft privately, ask the teammate one shared question and suspend. Watch the owner
-journal create/ready/stopped the thread sandbox. Both clients read `team.get`
-while the sandbox is `Stopped` (no wake, no model call). The teammate answers with
-`team.answer`; the owner wakes the next generation and the same Adam session
-continues from its preserved draft, then suspends again.
+Connect a client to Chief's MCP endpoint with a fixture grant, then: create and
+share a thread, `team.start` with instructions, and watch the owner journal record
+created/ready/stopped. Both members read `team.get` while the sandbox is `Stopped`
+(no wake, no model call). Answer a recorded question with `team.answer`; the owner
+wakes the next generation and the same Adam session continues, then suspends.
 
 Inspect without waking: `team.get`; `openshell sandbox get tm-…`; the owner's
 `owner-journal.jsonl`; and read-only SQL on `team_minion_environments`,
 `team_minion_bindings` and `team_minion_suspensions` in the candidate schema.
 Private Adam history lives in the sleeping sandbox; a transcript read returns
-unavailable rather than waking it.
-
-## Contract probe
-
-```sh
-python3 $E/run_team_delivery_check.py --foundation-runtime $F --log /tmp/<fresh>.log \
-  --contract generation_bindings_suspension_and_wake
-```
-
-It runs all migrations in a new schema, checks placement, starting/ready gating,
-activation replay and conflicts, derived-key callback verification, suspension
-receipts, quiescence/acknowledge/stop ordering, revocation, deduplicated wake and
-racing owners, then drops the schema.
+unavailable rather than waking it. The lifecycle contract itself is covered by
+`team_work::minion_tests` (run with `TEST_DATABASE_URL`).
 
 ## Coding subscriptions and the team workspace (ADR 0006)
 
-Store a member's subscriptions once (hidden input; nothing on argv or disk for
-Claude): `python3 $E/store_member_credentials.py --runtime $R --foundation-runtime $F
---openshell-cli … --member founder --claude [--codex-auth $CODEX_HOME/auth.json]`.
-Threads started by that member get a `claude-sub-…` provider; Codex needs a
-throwaway `CODEX_HOME=$(mktemp -d) codex login`. Under `cargo dev`, members
-connect these themselves in Studio (Settings, Coding subscriptions), which
-writes the same provider and file.
+Members connect their own Claude Code or Codex sign-in in Studio (Settings,
+Coding subscriptions). Threads a member starts get that member's `claude-sub-…`
+provider; a Codex sign-in is uploaded once into the first generation, since Codex
+refreshes its own tokens.
 
-Pass `--workspace-image` (built from `team-workspace/Dockerfile`) and
-`--workspace-policy $E/team-workspace/policy.yaml` to the owner, then place the
-project's Chief workspace with the lifecycle action `workspace_ensure
-{projectId}`. Members talk to Chief with `conversations.create` and
-`conversations.message`; Chief delegates delivery with `system_team_delegate`.
-Record `workspace_lost` to replace a workspace; drafts restore from checkpoints.
+The owner also places one Chief workspace per project after the lifecycle action
+`workspace_ensure {projectId}`. Members talk to Chief with `conversations.create`
+and `conversations.message`; Chief delegates delivery with `system_team_delegate`.
+A workspace whose agent stops serving is recorded `workspace_lost` and booted in
+place as its next generation; drafts restore from checkpoints after replacement.
 
 ## Not covered here
 
-Coding sessions (start/steer/inspect/cancel/resume) inside the thread sandbox,
-recipient inbox acknowledgement and crash-after-send recovery, external channels,
-replacement-sandbox recovery and Studio acceptance in this candidate are unrun.
-The first delivery to a newly booted minion currently needs one 30-second retry
-("session is starting"). Committed-runtime observations from minions stay in the
-sandbox spool because minions have no broker authority.
+The owner drives OpenShell through its CLI against one local gateway. Hosted
+placement through the tenant `sandbox-access` service, and the single-template
+guest image it requires, are not yet implemented. Recipient inbox acknowledgement
+and crash-after-send recovery, external channels and Studio acceptance are unrun.
+Committed-runtime observations from minions stay in the sandbox spool because
+minions have no broker authority.

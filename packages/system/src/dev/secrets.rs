@@ -88,8 +88,8 @@ pub fn execution(secrets: &Secrets, runtime_url: Option<String>) -> Value {
     json!({ secrets.organization.as_str(): entry })
 }
 
-/// Files read by run_thread_minion_owner.py and store_member_credentials.py,
-/// which treat the state directory as both their runtime and foundation runtime.
+/// Private runtime files: the minion owner reads execution.json; local tools
+/// and evaluations read the service and knowledge configuration.
 pub fn write_runtime_files(layout: &Layout, secrets: &Secrets) -> Result<()> {
     let write = |name: &str, value: Value| -> Result<()> {
         private_file(&layout.path(name), &serde_json::to_vec_pretty(&value)?)

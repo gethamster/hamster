@@ -1,0 +1,224 @@
+//! One generation's boot files: binding, derived key, public CA, and optionally
+//! the member's Codex sign-in. They live owner-only on the host until uploaded.
+use super::{
+    config::Config,
+    state::{Record, private_file},
+};
+use anyhow::{Context, Result, bail};
+use serde::Serialize;
+use serde_json::Value;
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+/// The `binding.json` the in-sandbox agent validates (see `crate::minion`).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Binding {
+    pub binding_id: String,
+    kind: &'static str,
+    thread_id: Option<String>,
+    workspace_id: String,
+    provider: &'static str,
+    sandbox_id: String,
+    sandbox_name: String,
+    generation: i64,
+    ca_file: &'static str,
+}
+
+const CA_FILE: &str = "/sandbox/.system-minion/current/ca.pem";
+
+fn field(activation: &Value, name: &str) -> Result<String> {
+    activation[name]
+        .as_str()
+        .map(str::to_owned)
+        .with_context(|| format!("activation omitted {name}"))
+}
+
+impl Binding {
+    pub fn thread(activation: &Value, sandbox: &str, name: &str, generation: i64) -> Result<Self> {
+        Ok(Self {
+            binding_id: field(activation, "bindingId")?,
+            kind: "thread",
+            thread_id: Some(field(activation, "threadId")?),
+            workspace_id: field(activation, "workspaceId")?,
+            provider: "openshell",
+            sandbox_id: sandbox.into(),
+            sandbox_name: name.into(),
+            generation,
+            ca_file: CA_FILE,
+        })
+    }
+
+    pub fn workspace(
+        activation: &Value,
+        project: &str,
+        sandbox: &str,
+        name: &str,
+        generation: i64,
+    ) -> Result<Self> {
+        Ok(Self {
+            binding_id: field(activation, "bindingId")?,
+            kind: "workspace",
+            thread_id: None,
+            workspace_id: project.into(),
+            provider: "openshell",
+            sandbox_id: sandbox.into(),
+            sandbox_name: name.into(),
+            generation,
+            ca_file: CA_FILE,
+        })
+    }
+}
+
+/// A private directory of boot files, removed when dropped.
+pub struct Files {
+    directory: PathBuf,
+    names: Vec<&'static str>,
+}
+
+impl Files {
+    /// Upload order; `ready` is always last.
+    pub fn names(&self) -> &[&'static str] {
+        &self.names
+    }
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.directory.join(name)
+    }
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+/// Single-quotes a value for the POSIX `.` in the sandbox entry script.
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', r"'\''"))
+}
+
+pub fn codex_auth(root: &Path, member: &str) -> PathBuf {
+    root.join("credentials")
+        .join(member)
+        .join("codex-auth.json")
+}
+
+pub fn prepare(
+    config: &Config,
+    binding: &Binding,
+    key: &str,
+    codex: Option<&Path>,
+) -> Result<Files> {
+    let directory = config
+        .root
+        .join(format!(".boot-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir(&directory)?;
+    std::fs::set_permissions(
+        &directory,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )?;
+    let mut files = Files {
+        directory,
+        names: vec![],
+    };
+    let execution = std::fs::read(config.root.join("execution.json")).context("execution.json")?;
+    let execution: Value = serde_json::from_slice(&execution)?;
+    let environment = [
+        ("ADAM_FOUNDRY_SERVICE_SECRET", key.to_owned()),
+        ("ADAM_FOUNDRY_TOOLS_URL", config.ingress_url.clone()),
+        (
+            "ADAM_PUBLIC_URL",
+            format!("http://127.0.0.1:{}", super::AGENT_PORT),
+        ),
+        (
+            "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON",
+            execution.to_string(),
+        ),
+    ]
+    .iter()
+    .map(|(name, value)| format!("{name}={}\n", shell_quote(value)))
+    .collect::<String>();
+    private_file(&files.path("ca.pem"), &std::fs::read(&config.ingress_ca)?)?;
+    private_file(&files.path("binding.json"), &serde_json::to_vec(binding)?)?;
+    private_file(&files.path("minion.env"), environment.as_bytes())?;
+    let mut names = vec!["ca.pem", "binding.json", "minion.env"];
+    if let Some(codex) = codex {
+        // Only the first generation: Codex refreshes its sign-in in the sandbox afterwards.
+        private_file(&files.path("codex-auth.json"), &std::fs::read(codex)?)?;
+        names.push("codex-auth.json");
+    }
+    private_file(
+        &files.path("ready"),
+        binding.generation.to_string().as_bytes(),
+    )?;
+    names.push("ready");
+    files.names = names;
+    Ok(files)
+}
+
+/// Any HTTP answer from the forwarded agent port means the agent is serving.
+pub async fn healthy(http: &reqwest::Client, port: u16, attempts: u32) -> Result<()> {
+    for _ in 0..attempts {
+        let probe = http
+            .get(format!("http://127.0.0.1:{port}/healthz"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await;
+        if probe.is_ok() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    bail!("agent on port {port} did not become ready")
+}
+
+/// Stops a forward a previous owner process recorded, only if it is still that
+/// exact `openshell forward service <name>` process.
+pub fn stop_recorded_forward(record: &Record) {
+    let Some(pid) = record.forward_pid else {
+        return;
+    };
+    let command = std::process::Command::new("ps")
+        .args(["-o", "command=", "-p", &pid.to_string()])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    if command.contains(&format!("forward service {} ", record.name)) {
+        let _ = std::process::Command::new("kill")
+            .arg(pid.to_string())
+            .status();
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn values_survive_posix_sourcing() {
+        assert_eq!(shell_quote("plain"), "'plain'");
+        assert_eq!(shell_quote(r#"{"a":"it's"}"#), r#"'{"a":"it'\''s"}'"#);
+    }
+
+    #[test]
+    fn bindings_match_the_minion_contract() {
+        let activation = json!({"bindingId": "b", "threadId": "t", "workspaceId": "w", "key": "k"});
+        let thread =
+            serde_json::to_value(Binding::thread(&activation, "s", "tm-x", 2).unwrap()).unwrap();
+        assert_eq!(thread["kind"], "thread");
+        assert_eq!(thread["caFile"], CA_FILE);
+        assert!(
+            thread.get("key").is_none(),
+            "the key travels only in minion.env"
+        );
+        let workspace =
+            serde_json::to_value(Binding::workspace(&activation, "p", "s", "tw-x", 1).unwrap())
+                .unwrap();
+        assert_eq!(workspace["threadId"], Value::Null);
+        assert_eq!(workspace["workspaceId"], "p");
+    }
+}

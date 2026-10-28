@@ -6,6 +6,16 @@ mod guidance_tests;
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    // Host-side provider lifecycle for thread minions and team workspaces.
+    match arguments.first().map(String::as_str) {
+        Some("minion-owner") => {
+            std::process::exit(system_agent::minion_owner::main(&arguments[1..]))
+        }
+        Some("minion-ingress") => {
+            std::process::exit(system_agent::minion_owner::ingress_main(&arguments[1..]))
+        }
+        _ => {}
+    }
     let starts_runtime = arguments.first().is_some_and(|command| {
         matches!(
             command.as_str(),

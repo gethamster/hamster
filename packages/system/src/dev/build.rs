@@ -16,7 +16,6 @@ use std::{
 pub struct Artifacts {
     pub studio: PathBuf,
     pub agent: PathBuf,
-    pub thread_cli: PathBuf,
     pub minion_image: String,
     pub workspace_image: String,
 }
@@ -235,17 +234,6 @@ pub fn all(layout: &Layout) -> Result<Artifacts> {
         &system.join("apps/agent/Cargo.toml"),
         &["--config", &config, "--bin", "system-agent"],
     )?;
-    cargo(
-        layout,
-        "Build Adam sandbox owner tool",
-        &layout.adam.join("Cargo.toml"),
-        &[
-            "-p",
-            "adam-sandbox-openshell",
-            "--bin",
-            "adam-openshell-thread",
-        ],
-    )?;
     let minion_image = image(
         layout,
         "Build thread minion image",
@@ -262,7 +250,6 @@ pub fn all(layout: &Layout) -> Result<Artifacts> {
     Ok(Artifacts {
         studio: system.join("apps/studio/server/target/debug/examples/local_team"),
         agent: system.join("apps/agent/target/debug/system-agent"),
-        thread_cli: layout.adam.join("target/debug/adam-openshell-thread"),
         minion_image,
         workspace_image,
     })

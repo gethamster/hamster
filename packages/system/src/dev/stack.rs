@@ -114,25 +114,6 @@ fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
             "SYSTEM_ANTHROPIC_TRANSPORT_TOKEN",
             secrets.transport_token.clone(),
         ),
-        ("SYSTEM_AGENT_SANDBOX_BACKEND", "openshell".into()),
-        (
-            "SYSTEM_OPENSHELL_CLI",
-            layout.openshell.to_string_lossy().into_owned(),
-        ),
-        ("SYSTEM_OPENSHELL_GATEWAY", GATEWAY.into()),
-        (
-            "SYSTEM_OPENSHELL_CONFIG_HOME",
-            layout.path("config").to_string_lossy().into_owned(),
-        ),
-        (
-            "SYSTEM_OPENSHELL_STATE_HOME",
-            layout.path("state").to_string_lossy().into_owned(),
-        ),
-        (
-            "SYSTEM_OPENSHELL_TLS_DIR",
-            layout.path("tls").to_string_lossy().into_owned(),
-        ),
-        ("SYSTEM_OPENSHELL_IMAGE", artifacts.workspace_image.clone()),
         (
             "SYSTEM_OBSERVATION_SPOOL",
             layout.path("observations").to_string_lossy().into_owned(),
@@ -234,49 +215,56 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
     studio
 }
 
-fn python(layout: &Layout, script: &str) -> Command {
-    let mut python = command("python3");
-    python.arg(layout.examples().join(script));
-    python
-}
-
-fn owner(layout: &Layout, artifacts: &Artifacts) -> Command {
-    let state = layout.state.to_string_lossy().into_owned();
-    let mut owner = python(layout, "run_thread_minion_owner.py");
+/// The host lifecycle owner (`system-agent minion-owner`): it holds the
+/// lifecycle bearer and gateway configuration; neither enters a workload.
+fn owner(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
+    let mut owner = command(&artifacts.agent);
+    openshell_env(&mut owner, layout);
     owner
-        .args([
-            "--runtime",
-            &state,
-            "--foundation-runtime",
-            &state,
-            "--gateway",
-            GATEWAY,
-        ])
+        .env("SYSTEM_MINION_OWNER_TOKEN", &secrets.service_secret)
+        .arg("minion-owner")
+        .arg("--runtime")
+        .arg(&layout.state)
         .arg("--openshell-cli")
         .arg(&layout.openshell)
-        .arg("--thread-cli")
-        .arg(&artifacts.thread_cli)
-        .args([
-            "--image",
-            &artifacts.minion_image,
-            "--workspace-image",
-            &artifacts.workspace_image,
-        ])
+        .args(["--gateway", GATEWAY])
+        .args(["--image", &artifacts.minion_image])
+        .args(["--workspace-image", &artifacts.workspace_image])
         .arg("--policy")
         .arg(layout.path("policies/thread-minion.yaml"))
         .arg("--workspace-policy")
         .arg(layout.path("policies/team-workspace.yaml"))
         .args([
-            "--system-port",
-            &ports::STUDIO.to_string(),
+            "--system-url",
+            &format!("http://127.0.0.1:{}", ports::STUDIO),
             "--first-port",
             &ports::SANDBOX_FORWARDS.to_string(),
         ])
-        .arg(format!(
-            "--ingress-url=https://host.docker.internal:{}/",
-            ports::INGRESS
-        ));
+        .arg("--ingress-ca")
+        .arg(layout.path("mcp-tls/ca.pem"))
+        .args([
+            "--ingress-url",
+            &format!("https://host.docker.internal:{}/", ports::INGRESS),
+        ]);
     owner
+}
+
+/// TLS ingress for sandbox callbacks; it holds only its TLS key.
+fn ingress(layout: &Layout, artifacts: &Artifacts) -> Command {
+    let mut ingress = command(&artifacts.agent);
+    ingress
+        .arg("minion-ingress")
+        .arg("--certificate")
+        .arg(layout.path("mcp-tls/server.pem"))
+        .arg("--key")
+        .arg(layout.path("mcp-tls/server.key"))
+        .args([
+            "--port",
+            &ports::INGRESS.to_string(),
+            "--system-url",
+            &format!("http://127.0.0.1:{}", ports::STUDIO),
+        ]);
+    ingress
 }
 
 fn web(layout: &Layout) -> Result<Command> {
@@ -410,19 +398,7 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
         "claude-subscription",
         "CLAUDE_CODE_OAUTH_TOKEN",
     )?;
-    let mut ingress = python(layout, "thread_minion_ingress.py");
-    ingress
-        .arg("--certificate")
-        .arg(layout.path("mcp-tls/server.pem"))
-        .arg("--key")
-        .arg(layout.path("mcp-tls/server.key"))
-        .args([
-            "--port",
-            &ports::INGRESS.to_string(),
-            "--system-port",
-            &ports::STUDIO.to_string(),
-        ]);
-    supervisor.spawn("ingress", &mut ingress)?;
+    supervisor.spawn("ingress", &mut ingress(layout, &artifacts))?;
     let mut chief_process = chief(layout, &secrets, &artifacts);
     chief_process
         .env("ADAM_FROZEN_ARTIFACTS", "1")
@@ -437,7 +413,7 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
         ]);
     supervisor.spawn("chief", &mut chief_process)?;
     wait_for(&mut supervisor, "chief", || listening(ports::CHIEF))?;
-    supervisor.spawn("owner", &mut owner(layout, &artifacts))?;
+    supervisor.spawn("owner", &mut owner(layout, &secrets, &artifacts))?;
     supervisor.spawn("web", &mut vite)?;
     wait_for(&mut supervisor, "web", || listening(ports::WEB))?;
     let project = fixture(layout)?["project"]
