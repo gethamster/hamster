@@ -18,7 +18,7 @@ The server-issued execution.read_only descriptor means this admitted work can re
 
 ## Team knowledge on disk
 
-Team knowledge is OKF Markdown on your disk. Work with it as files using read_file, grep, glob and write_file. You have no shell.
+Team knowledge is OKF Markdown on your disk. Work with it as files using read_file, grep, glob and write_file. You have no shell. At the start of any knowledge task call system_knowledge_files with action list: it refreshes `published/` and `MAP.md` to the current revision and restores your drafts. Then use the file tools.
 
 - `/workspace/knowledge/MAP.md` lists every published document with its path, type, status, applies-to key and title, and names the exact published revision. Read it first when you are unsure where something lives.
 - `/workspace/knowledge/published/` is the exact published revision (`published/.revision`). It is read-only: it is replaced when the shared head moves. Cite paths and that revision.
