@@ -19,7 +19,7 @@ enum Cleanup {
     None,
     Pending {
         rpc: Rpc,
-        request: wire::Create,
+        request: Box<wire::Create>,
     },
     Verified {
         rpc: Rpc,
@@ -55,9 +55,36 @@ impl State {
     }
 }
 impl Remote {
+    #[cfg(test)]
     pub async fn admit(&self, context: Context) -> Result<()> {
+        self.admit_network(context, super::Profile::empty()).await
+    }
+    #[cfg(test)]
+    pub async fn admit_network(&self, context: Context, network: super::Profile) -> Result<()> {
+        self.admit_restored_network(context, network.clone(), network)
+            .await
+    }
+    pub async fn admit_restored_network(
+        &self,
+        context: Context,
+        intent: super::Profile,
+        network: super::Profile,
+    ) -> Result<()> {
         let mut state = self.admission.lock().await;
         *state = state.pin(&context)?;
+        if let Some(initial) = self.initial_network.get() {
+            ensure!(
+                initial == &intent,
+                "OpenShell handle cannot change its initial network capability"
+            );
+        } else {
+            self.initial_network
+                .set(intent)
+                .map_err(|_| anyhow::anyhow!("network capability already pinned"))?;
+            self.admitted_network
+                .set(network)
+                .map_err(|_| anyhow::anyhow!("admitted network already pinned"))?;
+        }
         ensure!(
             !matches!(state.cleanup, Cleanup::Absent),
             "OpenShell sandbox was removed; use a new session identity"
@@ -129,7 +156,7 @@ impl Remote {
                         // Record dispatch intent before awaiting a result that could be lost.
                         *state = state.with_cleanup(Cleanup::Pending {
                             rpc: rpc.clone(),
-                            request: request.clone(),
+                            request: Box::new(request.clone()),
                         });
                         let response: wire::SandboxResponse = rpc
                             .unary(
@@ -182,7 +209,21 @@ impl Remote {
                 )
                 .await?;
         }
-        self.wait_ready(&rpc, &id, false).await?;
+        self.wait_ready(
+            &rpc,
+            &id,
+            false,
+            self.admitted_network
+                .get()
+                .ok_or_else(|| anyhow::anyhow!("network capability missing"))?,
+        )
+        .await?;
+        *self.network.write().await = Some(
+            self.admitted_network
+                .get()
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("network capability missing"))?,
+        );
         // Cleanup authority is already retained. Only this point admits execution.
         self.live_id
             .set(id)
@@ -196,7 +237,11 @@ impl Remote {
         wire::Create {
             spec: Some(wire::Spec {
                 template: None,
-                policy: Some(wire::VmPolicy { version: 1 }),
+                policy: Some(crate::openshell::network::native(
+                    self.admitted_network
+                        .get()
+                        .expect("admission pins network before creation"),
+                )),
                 command: vec![
                     "/bin/sh".into(),
                     "-c".into(),
@@ -215,7 +260,13 @@ impl Remote {
             request_id: stable_request(&self.name),
         }
     }
-    async fn wait_ready(&self, rpc: &Rpc, id: &str, resume: bool) -> Result<()> {
+    async fn wait_ready(
+        &self,
+        rpc: &Rpc,
+        id: &str,
+        resume: bool,
+        requested: &super::Profile,
+    ) -> Result<()> {
         let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
         let mut started = false;
         loop {
@@ -224,12 +275,30 @@ impl Remote {
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("OpenShell sandbox disappeared during admission"))?;
             rpc.verify(&sandbox, &self.name, Some(id))?;
+            ensure!(
+                crate::openshell::network::parse_native(
+                    sandbox
+                        .spec
+                        .as_ref()
+                        .and_then(|spec| spec.policy.as_ref())
+                        .ok_or_else(|| anyhow::anyhow!("native policy missing"))?
+                )? == *self
+                    .initial_network
+                    .get()
+                    .ok_or_else(|| anyhow::anyhow!("initial network capability missing"))?,
+                "OpenShell sandbox initial network capability differs from request"
+            );
             let phase = sandbox
                 .status
                 .as_ref()
                 .map(|status| status.phase)
                 .unwrap_or(0);
             if phase == 2 {
+                let version = sandbox
+                    .status
+                    .as_ref()
+                    .map_or(0, |status| status.current_policy_version);
+                self.verify_active_network(rpc, version, requested).await?;
                 return Ok(());
             }
             if resume && matches!(phase, 7 | 12) && !started {
@@ -258,9 +327,10 @@ impl Remote {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
-    pub(super) async fn ready(&self) -> Result<()> {
+    pub(super) async fn ready(&self, requested: &super::Profile) -> Result<()> {
         let rpc = self.rpc()?;
-        self.wait_ready(rpc, self.id().await?, true).await
+        self.wait_ready(rpc, self.id().await?, true, requested)
+            .await
     }
     pub(crate) async fn commit_initialization(&self) -> Result<()> {
         let mut state = self.admission.lock().await;

@@ -43,12 +43,18 @@ fn sandbox(phase: i32) -> wire::Sandbox {
             ..Default::default()
         }),
         spec: Some(wire::Spec {
+            policy: Some(crate::openshell::network::native(
+                &crate::openshell::network_profile::Profile::empty(),
+            )),
             template: Some(wire::Template {
                 image: Config::fixture().image,
             }),
             ..Default::default()
         }),
-        status: Some(wire::Status { phase }),
+        status: Some(wire::Status {
+            phase,
+            current_policy_version: 1,
+        }),
         provenance: Some(wire::Provenance {
             name: "system-agent".into(),
             resource_version: "1".into(),
@@ -81,6 +87,11 @@ impl tower::Service<http::Request<tonic::body::Body>> for Service {
         }
         Box::pin(async move {
             Ok(match method.as_str() {
+                "/openshell.v1.OpenShell/GetSandboxPolicyStatus" => {
+                    tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
+                        .unary(wire::LoadedPolicy, request)
+                        .await
+                }
                 "/openshell.v1.OpenShell/GetSandbox" => {
                     tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
                         .unary(Get(state), request)

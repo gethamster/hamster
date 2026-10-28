@@ -59,6 +59,7 @@ pub(crate) struct ServerState {
     output_closed: Arc<AtomicBool>,
     input_frames: Arc<AtomicUsize>,
     header_hold: Arc<std::sync::Mutex<Option<HeaderHold>>>,
+    initial_policy: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
     pub(crate) templates: Arc<
         tokio::sync::Mutex<
             std::collections::HashMap<
@@ -200,6 +201,7 @@ pub(crate) async fn fixture() -> Fixture {
         output_closed: Arc::new(AtomicBool::new(false)),
         input_frames: Arc::new(AtomicUsize::new(0)),
         header_hold: Default::default(),
+        initial_policy: Default::default(),
     };
     let routes = Router::new()
         .route(
@@ -271,6 +273,8 @@ pub(crate) async fn fixture() -> Fixture {
         gateway_endpoint: base.clone(),
         sandbox_image: format!("registry.example/guest@sha256:{}", "a".repeat(64)),
         sandbox_resource_profile: Default::default(),
+        network_profile_file: None,
+        network_profile: None,
         foundry_endpoint_template: format!("{base}/tenant/{{tenant}}/internal/sandbox/authorize"),
         google_audience: base,
         provisioner_emails: ["manager@example.iam.gserviceaccount.com".into()].into(),
@@ -558,6 +562,29 @@ async fn upstream(
             .body(Body::from_stream(stream))
             .expect("stream response")
     } else {
+        if let Some(policy) = state
+            .initial_policy
+            .lock()
+            .expect("fixture initial policy")
+            .clone()
+        {
+            return grpc(
+                RawSandboxResponse {
+                    sandbox: Some(RawSandbox {
+                        metadata: Some(ObjectMeta {
+                            id: "fixture-sandbox-id".into(),
+                            name: "job".into(),
+                            ..Default::default()
+                        }),
+                        spec: Some(RawSpec {
+                            policy: Some(policy),
+                        }),
+                    }),
+                }
+                .encode_to_vec(),
+                0,
+            );
+        }
         grpc(
             SandboxResponse {
                 sandbox: Some(Sandbox {
@@ -574,6 +601,25 @@ async fn upstream(
             0,
         )
     }
+}
+
+// Preserve unknown native policy bytes to exercise the real proxy decoder boundary.
+#[derive(Clone, PartialEq, prost::Message)]
+struct RawSandboxResponse {
+    #[prost(message, optional, tag = "1")]
+    sandbox: Option<RawSandbox>,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct RawSandbox {
+    #[prost(message, optional, tag = "1")]
+    metadata: Option<ObjectMeta>,
+    #[prost(message, optional, tag = "2")]
+    spec: Option<RawSpec>,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct RawSpec {
+    #[prost(bytes = "vec", optional, tag = "7")]
+    policy: Option<Vec<u8>>,
 }
 fn grpc(bytes: Vec<u8>, status: u32) -> Response<Body> {
     Response::builder()
@@ -595,6 +641,13 @@ fn scope(workspace: &str) -> Option<WorkspaceSelector> {
     })
 }
 fn request(f: &Fixture, method: &str, payload: Vec<u8>) -> http::Request<Body> {
+    let operation = if method == "UpdateConfig" {
+        system_sandbox_access::proto::openshell::v1::UpdateConfigRequest::decode(payload.as_slice())
+            .expect("update fixture")
+            .request_id
+    } else {
+        uuid::Uuid::new_v4().to_string()
+    };
     http::Request::builder()
         .method("POST")
         .uri(format!("/openshell.v1.OpenShell/{method}"))
@@ -609,7 +662,7 @@ fn request(f: &Fixture, method: &str, payload: Vec<u8>) -> http::Request<Body> {
             "x-foundry-conversation-id",
             uuid::Uuid::new_v4().to_string(),
         )
-        .header("x-foundry-operation-id", uuid::Uuid::new_v4().to_string())
+        .header("x-foundry-operation-id", operation)
         .header("x-openshell-sandbox-id", "fixture-sandbox-id")
         .body(Body::from(frame(payload)))
         .expect("test fixture succeeds")
@@ -664,6 +717,189 @@ async fn authorization_and_workspace_checks_precede_real_grpc_forwarding() {
             .is_empty()
     );
     assert_eq!(f.state.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn scoped_policy_updates_require_identity_and_operator_network_ceiling_before_forwarding() {
+    use system_sandbox_access::{
+        network_profile::Profile,
+        proto::openshell::{
+            sandbox::v1::{NetworkBinary, NetworkEndpoint, NetworkPolicyRule, SandboxPolicy},
+            v1::UpdateConfigRequest,
+        },
+    };
+    let mut f = fixture().await;
+    let profile_path = f._dir.path().join("network.json");
+    std::fs::write(
+        &profile_path,
+        br#"{"version":1,"tcp_allow":[{"host":"example.com","port":443}]}"#,
+    )
+    .expect("operator ceiling");
+    let config = Config {
+        network_profile: Some(Profile::load(&profile_path).expect("profile")),
+        network_profile_file: Some(profile_path),
+        ..f.app.config.as_ref().clone()
+    };
+    f.app.config = Arc::new(config);
+    let app = system_sandbox_access::router(f.app.clone());
+    let update = UpdateConfigRequest {
+        sandbox: "job".into(),
+        workspace_scope: scope("tenant-a"),
+        expected_resource_version: 1,
+        request_id: uuid::Uuid::new_v4().to_string(),
+        policy: Some(SandboxPolicy {
+            version: 1,
+            network_policies: [(
+                "tcp".into(),
+                NetworkPolicyRule {
+                    name: "tcp".into(),
+                    binaries: vec![NetworkBinary { path: "/**".into() }],
+                    endpoints: vec![NetworkEndpoint {
+                        host: "example.com".into(),
+                        port: 443,
+                        protocol: "tcp".into(),
+                        tls: 1,
+                        ..Default::default()
+                    }],
+                },
+            )]
+            .into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    *f.state
+        .initial_policy
+        .lock()
+        .expect("fixture initial policy") = Some(
+        update
+            .policy
+            .as_ref()
+            .expect("initial policy")
+            .encode_to_vec(),
+    );
+    let mut missing_identity = request(&f, "UpdateConfig", update.encode_to_vec());
+    missing_identity
+        .headers_mut()
+        .remove("x-openshell-sandbox-id");
+    assert_eq!(
+        app.clone()
+            .oneshot(missing_identity)
+            .await
+            .expect("response")
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(f.state.calls.load(Ordering::SeqCst), 0);
+    let mut mismatched_operation = request(&f, "UpdateConfig", update.encode_to_vec());
+    mismatched_operation.headers_mut().insert(
+        "x-foundry-operation-id",
+        uuid::Uuid::new_v4()
+            .to_string()
+            .parse()
+            .expect("operation header"),
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(mismatched_operation)
+            .await
+            .expect("response")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(f.state.calls.load(Ordering::SeqCst), 0);
+    let mut widened = update.clone();
+    widened
+        .policy
+        .as_mut()
+        .expect("policy")
+        .network_policies
+        .get_mut("tcp")
+        .expect("rule")
+        .endpoints[0]
+        .port = 22;
+    assert_eq!(
+        app.clone()
+            .oneshot(request(&f, "UpdateConfig", widened.encode_to_vec()))
+            .await
+            .expect("response")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(f.state.calls.load(Ordering::SeqCst), 0);
+    f.state.allowed.store(false, Ordering::SeqCst);
+    assert_eq!(
+        app.clone()
+            .oneshot(request(&f, "UpdateConfig", update.encode_to_vec()))
+            .await
+            .expect("response")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(f.state.calls.load(Ordering::SeqCst), 0);
+    f.state.allowed.store(true, Ordering::SeqCst);
+    let initial = f
+        .state
+        .initial_policy
+        .lock()
+        .expect("fixture initial policy")
+        .clone();
+    let mut unknown = initial.clone().expect("initial policy");
+    unknown.extend_from_slice(&[0x98, 0x06, 0x01]);
+    let unsupported = SandboxPolicy {
+        version: 1,
+        filesystem: Some(Default::default()),
+        ..Default::default()
+    }
+    .encode_to_vec();
+    for baseline in [
+        None,
+        Some(
+            SandboxPolicy {
+                version: 1,
+                ..Default::default()
+            }
+            .encode_to_vec(),
+        ),
+        Some(unknown),
+        Some(unsupported),
+    ] {
+        *f.state
+            .initial_policy
+            .lock()
+            .expect("fixture initial policy") = baseline;
+        let before = f.state.calls.load(Ordering::SeqCst);
+        assert_eq!(
+            app.clone()
+                .oneshot(request(&f, "UpdateConfig", update.encode_to_vec()))
+                .await
+                .expect("response")
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            f.state.calls.load(Ordering::SeqCst),
+            before + 1,
+            "baseline denial permits only the guarded read, never the update"
+        );
+    }
+    *f.state
+        .initial_policy
+        .lock()
+        .expect("fixture initial policy") = initial;
+    let before = f.state.calls.load(Ordering::SeqCst);
+    assert_eq!(
+        app.oneshot(request(&f, "UpdateConfig", update.encode_to_vec()))
+            .await
+            .expect("response")
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        f.state.calls.load(Ordering::SeqCst),
+        before + 2,
+        "UUID guard lookup precedes the authorized update"
+    );
 }
 
 #[tokio::test]
@@ -803,6 +1039,15 @@ async fn lifecycle_waiting_for_gateway_headers_is_cancelled_by_actual_authority_
     let payload = CreateSandboxRequest {
         name: "job".into(),
         workspace_scope: scope("tenant-a"),
+        spec: Some(system_sandbox_access::proto::openshell::v1::SandboxSpec {
+            policy: Some(
+                system_sandbox_access::proto::openshell::sandbox::v1::SandboxPolicy {
+                    version: 1,
+                    ..Default::default()
+                },
+            ),
+            ..Default::default()
+        }),
         ..Default::default()
     }
     .encode_to_vec();

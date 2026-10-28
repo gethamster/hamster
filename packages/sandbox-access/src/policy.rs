@@ -1,6 +1,11 @@
 //! Decode every admitted gRPC message before crossing the tenant boundary.
+use crate::network_profile::Profile;
 use anyhow::{Context, bail, ensure};
 use prost_reflect::{DescriptorPool, DynamicMessage, Value};
+
+#[path = "policy_network.rs"]
+mod network;
+use network::validate_network_policy;
 
 /// Maximum uncompressed request message, including individual stream chunks.
 pub const MAX_MESSAGE: usize = 16 * 1024 * 1024;
@@ -10,6 +15,10 @@ pub struct Operation {
     pub action: &'static str,
     pub sandbox_ref: String,
     pub method: String,
+    /// Scoped mutation replay identity, bound to the Foundry-authorized operation.
+    pub request_id: Option<String>,
+    /// Canonical policy requested by a scoped network mutation.
+    pub update_profile: Option<Profile>,
 }
 /// Per-call parser that prevents retargeting a bidirectional stream.
 pub struct Policy {
@@ -17,10 +26,19 @@ pub struct Policy {
     operation: Option<Operation>,
     workspace: String,
     method: String,
+    network_profile: Option<Profile>,
 }
 impl Policy {
     /// Select an explicitly supported method. Unknown and administrative methods are rejected.
     pub fn new(method: &str, workspace: &str) -> anyhow::Result<Self> {
+        Self::with_network_profile(method, workspace, None)
+    }
+    /// Bind network-changing calls to the immutable operator-selected ceiling.
+    pub fn with_network_profile(
+        method: &str,
+        workspace: &str,
+        profile: Option<&Profile>,
+    ) -> anyhow::Result<Self> {
         ensure!(
             [
                 "CreateSandbox",
@@ -31,7 +49,9 @@ impl Policy {
                 "ExecSandbox",
                 "ExecSandboxInteractive",
                 "ForwardTcp",
-                "CreateSshSession"
+                "CreateSshSession",
+                "UpdateConfig",
+                "GetSandboxPolicyStatus"
             ]
             .contains(&method),
             "unsupported method"
@@ -52,6 +72,7 @@ impl Policy {
             operation: None,
             workspace: workspace.to_owned(),
             method: method.to_owned(),
+            network_profile: profile.map(Profile::canonical).transpose()?,
         })
     }
     /// Validate one complete uncompressed protobuf message and retain its target.
@@ -123,10 +144,24 @@ impl Policy {
                 !target.has_field_by_name("service_exposures"),
                 "direct service exposure denied"
             );
+            let spec = nested(&target, "spec")?;
+            validate_network_policy(&nested(&spec, "policy")?, self.network_profile.as_ref())?;
+        }
+        let update_profile = if self.method == "UpdateConfig" {
+            network::validate_update(&target)?;
+            Some(validate_network_policy(
+                &nested(&target, "policy")?,
+                self.network_profile.as_ref(),
+            )?)
+        } else {
+            None
+        };
+        if self.method == "GetSandboxPolicyStatus" {
+            network::validate_status(&target)?;
         }
         let action = match self.method.as_str() {
             "CreateSandbox" => "create",
-            "GetSandbox" => "read",
+            "GetSandbox" | "GetSandboxPolicyStatus" => "read",
             "DeleteSandbox" => "delete",
             _ => "execute",
         };
@@ -134,11 +169,46 @@ impl Policy {
             action,
             sandbox_ref,
             method: self.method.clone(),
+            request_id: if self.method == "UpdateConfig" {
+                Some(text(&target, "request_id")?)
+            } else {
+                None
+            },
+            update_profile,
         };
         self.operation = Some(operation.clone());
         Ok(operation)
     }
 }
+
+/// Validate immutable native launch intent before allowing a network update.
+pub(crate) fn verify_network_subset(
+    bytes: &[u8],
+    requested: &Profile,
+    ceiling: Option<&Profile>,
+) -> anyhow::Result<()> {
+    ensure!(bytes.len() <= MAX_MESSAGE, "native launch policy too large");
+    let pool = DescriptorPool::decode(
+        include_bytes!(concat!(env!("OUT_DIR"), "/openshell.bin")).as_ref(),
+    )?;
+    let descriptor = pool
+        .get_message_by_name("openshell.sandbox.v1.SandboxPolicy")
+        .context("missing native policy descriptor")?;
+    let native = DynamicMessage::decode(descriptor, bytes)?;
+    let initial = validate_network_policy(&native, ceiling)?;
+    ensure!(
+        requested
+            .tcp_allow
+            .iter()
+            .all(|endpoint| initial.contains(endpoint)),
+        "network update exceeds immutable initial capability"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "policy_network_tests.rs"]
+mod network_tests;
 fn nested(message: &DynamicMessage, name: &str) -> anyhow::Result<DynamicMessage> {
     match message.get_field_by_name(name).as_deref() {
         Some(Value::Message(value)) if message.has_field_by_name(name) => Ok(value.clone()),

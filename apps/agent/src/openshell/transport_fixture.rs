@@ -37,6 +37,11 @@ impl tower::Service<http::Request<tonic::body::Body>> for Fixture {
         let capture = self.capture.clone();
         let helper_protocol = self.helper_protocol;
         Box::pin(async move {
+            if request.uri().path().ends_with("/GetSandboxPolicyStatus") {
+                return Ok(tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
+                    .unary(wire::LoadedPolicy, request)
+                    .await);
+            }
             if request.uri().path().ends_with("/ForwardTcp") {
                 let mut grpc = tonic::server::Grpc::new(tonic_prost::ProstCodec::default());
                 return Ok(grpc.streaming(ForwardFixture, request).await);
@@ -418,13 +423,18 @@ impl tonic::server::UnaryService<wire::Get> for GetFixture {
                     ..Default::default()
                 }),
                 spec: Some(wire::Spec {
-                    policy: None,
+                    policy: Some(crate::openshell::network::native(
+                        &crate::openshell::network_profile::Profile::empty(),
+                    )),
                     template: Some(wire::Template {
                         image: Config::fixture().image,
                     }),
                     ..Default::default()
                 }),
-                status: Some(wire::Status { phase: 2 }),
+                status: Some(wire::Status {
+                    phase: 2,
+                    current_policy_version: 1,
+                }),
                 provenance: Some(wire::Provenance {
                     name: "system-agent".into(),
                     resource_version: "1".into(),

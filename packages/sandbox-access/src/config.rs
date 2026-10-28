@@ -43,6 +43,12 @@ pub struct Config {
     /// Immutable operator capacity profile; existing deployments retain hosted defaults.
     #[serde(default)]
     pub sandbox_resource_profile: SandboxResourceProfile,
+    /// Optional operator-owned exact public TCP ceiling; absent means deny-all.
+    #[serde(default)]
+    pub network_profile_file: Option<PathBuf>,
+    /// Validated profile captured once at startup, never read from request data.
+    #[serde(skip)]
+    pub network_profile: Option<crate::network_profile::Profile>,
     pub foundry_endpoint_template: String,
     pub google_audience: String,
     pub provisioner_emails: BTreeSet<String>,
@@ -64,12 +70,34 @@ impl Config {
     pub fn load(path: &std::path::Path) -> anyhow::Result<Self> {
         let config: Self =
             serde_json::from_slice(&std::fs::read(path).context("read configuration")?)?;
+        let network_profile = config
+            .network_profile_file
+            .as_deref()
+            .map(crate::network_profile::Profile::load)
+            .transpose()?;
+        let config = Self {
+            network_profile,
+            ..config
+        };
         config.validate()?;
         Ok(config)
     }
     /// Reject insecure or ambiguous production endpoints.
     pub fn validate(&self) -> anyhow::Result<()> {
         validate_image(&self.sandbox_image)?;
+        ensure!(
+            self.network_profile_file
+                .as_ref()
+                .is_none_or(|path| path.is_absolute()),
+            "network profile path must be absolute"
+        );
+        ensure!(
+            self.network_profile_file.is_some() == self.network_profile.is_some(),
+            "network profile must be loaded before startup"
+        );
+        if let Some(profile) = &self.network_profile {
+            profile.canonical()?;
+        }
         ensure!(
             (1..=30).contains(&self.authorization_recheck_seconds),
             "authorization recheck must be within 30 seconds"
@@ -242,6 +270,60 @@ mod tests {
         assert_eq!(
             local.sandbox_resource_profile,
             SandboxResourceProfile::Local1Cpu2Gib
+        );
+    }
+
+    #[test]
+    fn operator_network_profile_is_loaded_once_and_caller_inline_data_is_rejected() {
+        let root = tempfile::tempdir().expect("private profile directory");
+        let profile = root.path().join("network.json");
+        let config = root.path().join("config.json");
+        std::fs::write(
+            &profile,
+            br#"{"version":1,"tcp_allow":[{"host":"example.com","port":443}]}"#,
+        )
+        .expect("profile");
+        let mut value = serde_json::json!({
+            "listen":"127.0.0.1:8080", "issuer":"https://localhost", "audience":"openshell-cli",
+            "gateway_endpoint":"https://localhost:29670", "sandbox_image":format!("registry.example/guest@sha256:{}", "a".repeat(64)),
+            "foundry_endpoint_template":"https://localhost/tenant/{tenant}/internal/sandbox/authorize",
+            "google_audience":"https://localhost", "provisioner_emails":["manager@example.iam.gserviceaccount.com"],
+            "state_dir":"/tmp/state", "signing_key_file":"/tmp/key", "jwks_file":"/tmp/jwks",
+            "signing_key_id":"test", "private_ca_file":"/tmp/ca", "admin_client_cert_file":"/tmp/cert",
+            "admin_client_key_file":"/tmp/key", "network_profile_file":profile
+        });
+        std::fs::write(&config, serde_json::to_vec(&value).expect("configuration"))
+            .expect("config");
+        let loaded = super::Config::load(&config).expect("operator configuration");
+        let digest = loaded
+            .network_profile
+            .as_ref()
+            .expect("captured profile")
+            .digest()
+            .expect("digest");
+        std::fs::write(&profile, br#"{"version":1,"tcp_allow":[]}"#).expect("replace profile");
+        assert_eq!(
+            loaded
+                .network_profile
+                .as_ref()
+                .expect("captured profile")
+                .digest()
+                .expect("digest"),
+            digest,
+            "an active process does not reload mutable file contents"
+        );
+        value["network_profile_file"] = "relative.json".into();
+        std::fs::write(&config, serde_json::to_vec(&value).expect("configuration"))
+            .expect("config");
+        assert!(super::Config::load(&config).is_err());
+        value
+            .as_object_mut()
+            .expect("object")
+            .remove("network_profile_file");
+        value["network_profile"] = serde_json::json!({"version":1,"tcp_allow":[]});
+        assert!(
+            serde_json::from_value::<super::Config>(value).is_err(),
+            "the loaded capability cannot be supplied as raw request/config data"
         );
     }
 }

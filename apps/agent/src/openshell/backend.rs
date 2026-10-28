@@ -136,9 +136,17 @@ impl SandboxBackend for OpenShellBackend {
                         }) as BoxError);
                     }
                 }
-                restored_identity = Some(Context::parse(
-                    &json!({"networkPolicy":"deny-all","identity":previous.get("identity").ok_or("persisted OpenShell identity is missing")?}),
-                )?);
+                let (intent, requested) = super::network::restore_metadata(
+                    &Value::Object(previous.clone()),
+                    config.network_profile.as_ref(),
+                )?;
+                restored_identity = Some((
+                    Context::parse(
+                        &json!({"networkPolicy":"deny-all","identity":previous.get("identity").ok_or("persisted OpenShell identity is missing")?}),
+                    )?,
+                    intent,
+                    requested,
+                ));
                 expected_id = Some(
                     previous
                         .get("id")
@@ -170,16 +178,31 @@ impl SandboxBackend for OpenShellBackend {
                 template: input.template_key,
                 seeds,
             };
-            if let Some(identity) = restored_identity {
-                handle.initialize(identity).await?;
+            if let Some((identity, intent, network)) = restored_identity {
+                handle.initialize_network(identity, intent, network).await?;
             }
             Ok(Box::new(handle) as Box<dyn SandboxBackendHandle>)
         })
     }
 }
 impl Handle {
-    async fn initialize(&self, context: Context) -> Result<(), BoxError> {
-        self.remote.admit(context).await?;
+    async fn initialize(
+        &self,
+        context: Context,
+        network: super::network_profile::Profile,
+    ) -> Result<(), BoxError> {
+        self.initialize_network(context, network.clone(), network)
+            .await
+    }
+    async fn initialize_network(
+        &self,
+        context: Context,
+        intent: super::network_profile::Profile,
+        network: super::network_profile::Profile,
+    ) -> Result<(), BoxError> {
+        self.remote
+            .admit_restored_network(context, intent, network)
+            .await?;
         let seeded: Result<(), BoxError> = async {
             let marker = "/sandbox/.system-template-ready";
             let expected = hash(serde_json::to_vec(&self.seeds)?);
@@ -226,16 +249,19 @@ impl SandboxBackendHandle for Handle {
         options: Option<Value>,
     ) -> BoxFuture<'_, Result<Arc<dyn SandboxSession>, BoxError>> {
         Box::pin(async move {
-            let context = Context::parse(
-                &options.ok_or("authenticated OpenShell session options required")?,
-            )?;
-            self.initialize(context).await?;
+            let options = options.ok_or("authenticated OpenShell session options required")?;
+            let context = Context::parse(&options)?;
+            let network =
+                super::network::select(&options, self.remote.config.network_profile.as_ref())?;
+            self.initialize(context, network).await?;
             Ok(self.session.clone())
         })
     }
     fn capture_state(&self) -> BoxFuture<'_, Result<SandboxBackendSessionState, BoxError>> {
         Box::pin(async move {
-            Ok(SandboxBackendSessionState {backend_name:"system-openshell".into(),session_key:self.key.clone(),metadata:json!({"name":self.remote.name,"id":self.remote.id().await?,"workspace":self.remote.config.workspace,"image":self.remote.config.image,"template":self.template,"workload_template":self.remote.config.workload_template,"template_version":self.remote.config.template_version,"identity":self.remote.identity()?}).as_object().ok_or("OpenShell state invalid")?.clone()})
+            let network = self.remote.current_network().await?;
+            let intent = self.remote.initial_network_intent()?;
+            Ok(SandboxBackendSessionState {backend_name:"system-openshell".into(),session_key:self.key.clone(),metadata:json!({"name":self.remote.name,"id":self.remote.id().await?,"workspace":self.remote.config.workspace,"image":self.remote.config.image,"template":self.template,"workload_template":self.remote.config.workload_template,"template_version":self.remote.config.template_version,"identity":self.remote.identity()?,"network_profile_sha256":self.remote.config.network_profile.as_ref().map(|profile|profile.digest()).transpose()?,"initial_network_intent":intent,"initial_network_intent_sha256":intent.digest()?,"requested_network_sha256":network.digest()?,"requested_network":network}).as_object().ok_or("OpenShell state invalid")?.clone()})
         })
     }
     fn delete(&self, options: SandboxDeleteOptions) -> BoxFuture<'_, Result<(), BoxError>> {
