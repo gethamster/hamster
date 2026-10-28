@@ -19,6 +19,7 @@ mod runtime;
 #[cfg(test)]
 mod tests;
 mod tiny;
+pub(crate) mod updates;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -163,25 +164,25 @@ fn read_receipt(state: &Path, scope: &str) -> Result<Receipt> {
 }
 
 fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::PermissionsExt;
+    let parent = path.parent().context("private file parent missing")?;
     let path = paths::under(
-        path.parent().context("private file parent missing")?,
+        parent,
         path.file_name()
             .context("private file name missing")?
             .to_str()
             .context("private path encoding invalid")?,
     )?;
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&path)?;
-    use std::os::unix::fs::PermissionsExt;
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o600))?;
     serde_json::to_writer_pretty(&mut file, value)?;
+    file.as_file().sync_all()?;
+    file.persist(&path).map_err(|error| error.error)?;
+    fs::File::open(parent)?.sync_all()?;
     Ok(())
 }
+
 fn platform() -> String {
     format!(
         "{}-{}",
@@ -374,6 +375,7 @@ fn install(options: &InstallOptions, state: &Path) -> Result<Catalog> {
     write_json(&manifest, &catalog.profile)?;
     native_profile::read_profile(&manifest)?;
     configure::write(&catalog, state)?;
+    updates::retain_input(options, state)?;
     write_json(
         &state.join("installation.json"),
         &Receipt {
@@ -393,6 +395,13 @@ pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
         "unsupported native lifecycle action"
     );
     let state = paths::state(&options.state, action == "install")?;
+    let _lease = if action == "status" {
+        None
+    } else {
+        let lease = crate::host_update::MaintenanceLease::acquire(&state)?;
+        updates::admit_lifecycle(action, &state)?;
+        Some(lease)
+    };
     let mut options = options.clone();
     let catalog = if action == "install" {
         install(&options, &state)?
@@ -412,6 +421,11 @@ pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
             let mut options = options.clone();
             options.state = state;
             provision::reconcile(&catalog, &options)?;
+            #[cfg(target_os = "macos")]
+            if action == "install" {
+                drop(_lease);
+                crate::host_update::register_install(&options, &options.state)?;
+            }
             Ok(status)
         }
         "stop" => runtime::stop(&catalog, &state),

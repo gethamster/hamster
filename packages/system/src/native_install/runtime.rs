@@ -227,8 +227,21 @@ fn after_owned_stop(catalog: &Catalog, name: &str) -> Result<()> {
     }
 }
 pub(super) fn start(catalog: &Catalog, state: &Path) -> Result<Value> {
+    start_selected(catalog, state, &catalog.order)
+}
+pub(super) fn start_selected(
+    catalog: &Catalog,
+    state: &Path,
+    selected: &[String],
+) -> Result<Value> {
+    ensure!(
+        selected
+            .iter()
+            .all(|name| catalog.profile.services.contains_key(name)),
+        "selected native service is missing"
+    );
     let mut processes = read(state)?;
-    for name in &catalog.order {
+    for name in catalog.order.iter().filter(|name| selected.contains(name)) {
         initialize(catalog, state, name)?;
         // Revalidate immutable bytes even when a service is already running.
         let mut command = native_profile::launch::command(&catalog.profile, name, state)?;
@@ -354,8 +367,22 @@ pub(super) fn status(catalog: &Catalog, state: &Path) -> Result<Value> {
     )
 }
 pub(super) fn stop(catalog: &Catalog, state: &Path) -> Result<Value> {
+    stop_selected(catalog, state, &catalog.order)
+}
+pub(super) fn stop_selected(catalog: &Catalog, state: &Path, selected: &[String]) -> Result<Value> {
+    ensure!(
+        selected
+            .iter()
+            .all(|name| catalog.profile.services.contains_key(name)),
+        "selected native service is missing"
+    );
     let mut processes = read(state)?;
-    for name in catalog.order.iter().rev() {
+    for name in catalog
+        .order
+        .iter()
+        .rev()
+        .filter(|name| selected.contains(name))
+    {
         if let Some(process) = processes.get(name)
             && alive(process)
         {

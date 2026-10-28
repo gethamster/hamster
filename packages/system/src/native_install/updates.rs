@@ -1,0 +1,432 @@
+//! Adapt the existing user-owned native runtime to the shared update transaction.
+use super::{
+    Catalog, Receipt, configure, native_profile, paths, read_receipt, recorded_offset, runtime,
+    validate, write_json,
+};
+use crate::install::{InstallOptions, ReleaseSource};
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
+
+const INPUT_FILE: &str = "native-install-input.json";
+
+fn catalog(path: &Path) -> Result<Catalog> {
+    let metadata = fs::symlink_metadata(path)?;
+    ensure!(
+        metadata.is_file() && metadata.len() <= 4 * 1024 * 1024,
+        "invalid native update catalog"
+    );
+    let catalog: Catalog = serde_json::from_slice(&fs::read(path)?)?;
+    validate(&catalog)?;
+    catalog.profile.validate()?;
+    Ok(catalog)
+}
+
+/// Return the authoritative installed catalog without disclosing unrelated private inputs.
+pub(crate) fn installed(state: &Path, scope: &str) -> Result<Value> {
+    let state = paths::state(state, false)?;
+    let receipt = read_receipt(&state, scope)?;
+    recorded_offset(&receipt)?;
+    Ok(serde_json::to_value(receipt.catalog)?)
+}
+
+/// Return the existing native process/readiness report with the shared health field.
+pub(crate) fn health(state: &Path, scope: &str) -> Result<Value> {
+    let state = paths::state(state, false)?;
+    let receipt = read_receipt(&state, scope)?;
+    let mut report = runtime::status(&receipt.catalog, &state)?;
+    report["healthy"] = report["ready"].clone();
+    Ok(report)
+}
+
+/// Check a signed baseline against the actual installed artifacts before adopting updates.
+pub(crate) fn validate_baseline(state: &Path, scope: &str, path: &Path) -> Result<()> {
+    let state = paths::state(state, false)?;
+    let receipt = read_receipt(&state, scope)?;
+    recorded_offset(&receipt)?;
+    let baseline = catalog(path)?;
+    ensure!(
+        receipt.catalog.profile.artifacts == baseline.profile.artifacts,
+        "installed artifacts differ from the signed baseline; adoption requires the exact installed release"
+    );
+    ensure!(
+        receipt.catalog.order == baseline.order,
+        "installed service order differs from signed baseline"
+    );
+    ensure!(
+        receipt
+            .catalog
+            .profile
+            .services
+            .keys()
+            .eq(baseline.profile.services.keys()),
+        "installed service set differs from signed baseline"
+    );
+    let raw = serde_json::to_value(&baseline.profile.services)?;
+    let actual = serde_json::to_value(&receipt.catalog.profile.services)?;
+    for (name, service) in raw.as_object().context("baseline services missing")? {
+        for field in [
+            "artifact",
+            "role",
+            "executable",
+            "runtimeExecutable",
+            "interpreter",
+            "inheritEnvironment",
+        ] {
+            ensure!(
+                service.get(field) == actual[name].get(field),
+                "installed launch identity differs from signed baseline: {name}"
+            );
+        }
+        let expected = service["arguments"]
+            .as_array()
+            .context("baseline arguments missing")?;
+        let arguments = actual[name]["arguments"]
+            .as_array()
+            .context("installed arguments missing")?;
+        ensure!(
+            expected.len() == arguments.len()
+                && expected.iter().zip(arguments).all(|(expected, actual)| {
+                    expected
+                        .as_str()
+                        .zip(actual.as_str())
+                        .is_some_and(|(expected, actual)| matches_template(expected, actual))
+                }),
+            "installed launch arguments differ from signed baseline: {name}"
+        );
+        for (key, value) in service["environment"]
+            .as_object()
+            .context("baseline environment missing")?
+        {
+            ensure!(
+                value
+                    .as_str()
+                    .zip(actual[name]["environment"][key].as_str())
+                    .is_some_and(|(expected, actual)| matches_template(expected, actual)),
+                "installed launch environment differs from signed baseline: {name}"
+            );
+        }
+    }
+    for artifact in baseline.profile.artifacts.values() {
+        native_profile::verify_prepared(
+            &paths::under(&state, &format!("artifacts/{}", artifact.sha256))?,
+            artifact,
+        )?;
+    }
+    Ok(())
+}
+
+fn matches_template(expected: &str, actual: &str) -> bool {
+    // The signed literal recipe is invariant; tenant-local generated values and
+    // installation paths are deliberately permitted only at declared substitutions.
+    let tokens = regex::Regex::new(r"\{(?:state|artifact:[a-z0-9_-]+|config:[A-Za-z0-9_.-]+|secret:[a-z0-9_-]+|uuid:[a-z0-9_-]+|credential:[a-z0-9_.-]+|port:[a-z0-9_/-]+)\}").expect("constant native token pattern");
+    let mut pattern = String::from("\\A");
+    let mut offset = 0;
+    for token in tokens.find_iter(expected) {
+        pattern.push_str(&regex::escape(&expected[offset..token.start()]));
+        pattern.push_str("(?s:.*)");
+        offset = token.end();
+    }
+    pattern.push_str(&regex::escape(&expected[offset..]));
+    pattern.push_str("\\z");
+    regex::Regex::new(&pattern).is_ok_and(|pattern| pattern.is_match(actual))
+}
+
+pub(super) fn retain_input(options: &InstallOptions, state: &Path) -> Result<()> {
+    if let Some(path) = &options.config {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = fs::symlink_metadata(path)?;
+        ensure!(
+            metadata.is_file()
+                && metadata.len() <= 64 * 1024
+                && metadata.permissions().mode() & 0o077 == 0,
+            "native input must be a private regular JSON file"
+        );
+        let input: Value = serde_json::from_slice(&fs::read(path)?)?;
+        ensure!(
+            input.is_object(),
+            "native private configuration must be an object"
+        );
+        write_json(&paths::under(state, INPUT_FILE)?, &input)?;
+    }
+    Ok(())
+}
+
+fn input(state: &Path, explicit: Option<&Path>) -> Result<tempfile::NamedTempFile> {
+    let source = explicit.map(Path::to_owned).or_else(|| {
+        let saved = state.join(INPUT_FILE);
+        saved.exists().then_some(saved)
+    });
+    let mut values = if let Some(path) = source {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = fs::symlink_metadata(&path)?;
+        ensure!(
+            metadata.is_file()
+                && metadata.len() <= 64 * 1024
+                && metadata.permissions().mode() & 0o077 == 0,
+            "native update input must be a private regular JSON file"
+        );
+        serde_json::from_slice::<Value>(&fs::read(path)?)?
+    } else {
+        serde_json::json!({})
+    };
+    ensure!(
+        values.is_object(),
+        "native update input must be a JSON object"
+    );
+    // The recorded installation and explicit configuration own credentials. An
+    // automatic update must not adopt an unrelated shell's provider login.
+    values["SYSTEM_CONFIG_INPUT_ONLY"] = serde_json::json!("1");
+    let file = tempfile::Builder::new()
+        .prefix(".update-input-")
+        .tempfile_in(state)?;
+    write_json(file.path(), &values)?;
+    Ok(file)
+}
+
+/// Apply an already verified staged catalog while restarting only the admitted services.
+/// The shared update engine owns the maintenance lease and rollback journal.
+pub(crate) fn apply(
+    state: &Path,
+    scope: &str,
+    path: &Path,
+    services: &[String],
+    private_input: Option<&Path>,
+) -> Result<Value> {
+    let state = paths::state(state, false)?;
+    let previous = read_receipt(&state, scope)?;
+    let offset = recorded_offset(&previous)?;
+    let mut next = catalog(path)?;
+    let selected: BTreeSet<_> = services.iter().collect();
+    ensure!(
+        selected.len() == services.len()
+            && services
+                .iter()
+                .all(|name| next.profile.services.contains_key(name)),
+        "update service selection is invalid"
+    );
+    ensure!(
+        previous
+            .catalog
+            .profile
+            .services
+            .keys()
+            .all(|name| next.profile.services.contains_key(name)),
+        "native update cannot remove installed services"
+    );
+    let parent = path.parent().context("staged catalog directory missing")?;
+    let profile = tempfile::NamedTempFile::new_in(parent)?;
+    write_json(profile.path(), &next.profile)?;
+    record_staging(&state, &next)?;
+    native_profile::prepare(profile.path(), &state)?;
+    let private_input = input(&state, private_input)?;
+    let options = InstallOptions {
+        scope: scope.into(),
+        state: state.clone(),
+        source: ReleaseSource::Directory(parent.into()),
+        port_offset: offset,
+        config: Some(private_input.path().to_owned()),
+    };
+    let original = RenderBackup::capture(&state)?;
+    let rendered = (|| -> Result<()> {
+        configure::render(&mut next, &options, &state)?;
+        for (name, service) in &next.profile.services {
+            if !selected.contains(name) {
+                ensure!(
+                    serde_json::to_value(service)?
+                        == serde_json::to_value(previous.catalog.profile.services.get(name))?
+                        && serde_json::to_value(next.readiness.get(name))?
+                            == serde_json::to_value(previous.catalog.readiness.get(name))?,
+                    "update changes an unselected native service: {name}"
+                );
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = rendered {
+        original.restore()?;
+        return Err(error);
+    }
+    // Configuration is rendered completely before stopping an owned process. A durable
+    // engine journal makes the following transition recoverable after interruption.
+    let existing: Vec<_> = services
+        .iter()
+        .filter(|name| previous.catalog.profile.services.contains_key(*name))
+        .cloned()
+        .collect();
+    runtime::stop_selected(&previous.catalog, &state, &existing)?;
+    configure::write(&next, &state)?;
+    write_json(
+        &state.join("installation.json"),
+        &Receipt {
+            schema_version: 1,
+            profile: "native".into(),
+            scope: scope.into(),
+            port_offset: Some(offset),
+            catalog: next.clone(),
+        },
+    )?;
+    let mut report = runtime::start_selected(&next, &state, services)?;
+    report["healthy"] = report["ready"].clone();
+    Ok(report)
+}
+
+const ARTIFACT_LEDGER: &str = "updates/portable-artifacts.json";
+
+fn artifact_ledger(state: &Path) -> Result<BTreeSet<String>> {
+    let path = paths::under(state, ARTIFACT_LEDGER)?;
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(error) => return Err(error.into()),
+    };
+    use std::os::unix::fs::PermissionsExt;
+    ensure!(
+        metadata.is_file()
+            && metadata.len() <= 128 * 1024
+            && metadata.permissions().mode() & 0o077 == 0,
+        "portable artifact ledger must be a bounded private regular file"
+    );
+    let ledger: BTreeSet<String> = serde_json::from_slice(&fs::read(&path)?)?;
+    ensure!(
+        ledger.len() <= 1024 && ledger.iter().all(|id| digest_id(id)),
+        "invalid portable artifact ledger"
+    );
+    Ok(ledger)
+}
+fn digest_id(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+fn record_staging(state: &Path, catalog: &Catalog) -> Result<()> {
+    let mut ledger = artifact_ledger(state)?;
+    for artifact in catalog.profile.artifacts.values() {
+        let root = paths::under(state, &format!("artifacts/{}", artifact.sha256))?;
+        if !root.exists() {
+            ledger.insert(artifact.sha256.clone());
+        }
+    }
+    ensure!(
+        ledger.len() <= 1024,
+        "portable artifact ledger budget reached; clean unreferenced versions before updating"
+    );
+    paths::private_directory(&paths::under(state, "updates")?)?;
+    // Record ownership before extraction so an interrupted staging directory remains
+    // reclaimable. Existing installation caches are never adopted into this ledger.
+    write_json(&paths::under(state, ARTIFACT_LEDGER)?, &ledger)
+}
+
+/// Reclaim only updater-created extracted artifacts not referenced by the shared engine.
+/// The caller holds the installation maintenance lease throughout selection and cleanup.
+pub(crate) fn cleanup(state: &Path, retained: &BTreeSet<String>) -> Result<()> {
+    let state = paths::state(state, false)?;
+    ensure!(
+        retained.iter().all(|id| digest_id(id)),
+        "invalid retained artifact identity"
+    );
+    let ledger = artifact_ledger(&state)?;
+    let mut remaining = BTreeSet::new();
+    for digest in ledger {
+        if retained.contains(&digest) {
+            remaining.insert(digest);
+            continue;
+        }
+        let path = paths::under(&state, &format!("artifacts/{digest}"))?;
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) => {
+                ensure!(
+                    metadata.is_dir() && !metadata.file_type().is_symlink(),
+                    "unexpected portable artifact cache entry"
+                );
+                fs::remove_dir_all(&path)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    if paths::under(&state, ARTIFACT_LEDGER)?.exists() {
+        write_json(&paths::under(&state, ARTIFACT_LEDGER)?, &remaining)?;
+    }
+    Ok(())
+}
+
+struct RenderBackup(Vec<(PathBuf, Option<Vec<u8>>)>);
+impl RenderBackup {
+    fn capture(state: &Path) -> Result<Self> {
+        let mut records = Vec::new();
+        for name in [
+            "native-generated.json",
+            "apps/runtime.json",
+            "config/native-git-proxy.json",
+        ] {
+            let path = paths::under(state, name)?;
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+            records.push((path, bytes));
+        }
+        Ok(Self(records))
+    }
+    fn restore(self) -> Result<()> {
+        use std::io::Write;
+        for (path, bytes) in self.0 {
+            if let Some(bytes) = bytes {
+                let parent = path
+                    .parent()
+                    .context("native configuration parent missing")?;
+                let mut file = tempfile::NamedTempFile::new_in(parent)?;
+                file.write_all(&bytes)?;
+                file.as_file().sync_all()?;
+                file.persist(&path).map_err(|error| error.error)?;
+                fs::File::open(parent)?.sync_all()?;
+            } else {
+                match fs::remove_file(&path) {
+                    Ok(()) => (),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Stop only processes owned by this installation; called with the update lease held.
+pub(crate) fn quiesce(state: &Path, scope: &str) -> Result<()> {
+    let state = paths::state(state, false)?;
+    runtime::stop(&read_receipt(&state, scope)?.catalog, &state)?;
+    Ok(())
+}
+
+/// Resume the recorded installed selection without reenrolling users or provider accounts.
+pub(crate) fn resume(state: &Path, scope: &str) -> Result<Value> {
+    let state = paths::state(state, false)?;
+    let mut report = runtime::start(&read_receipt(&state, scope)?.catalog, &state)?;
+    report["healthy"] = report["ready"].clone();
+    Ok(report)
+}
+
+pub(super) fn admit_lifecycle(action: &str, state: &Path) -> Result<()> {
+    for name in ["journal.json", "quiesced.json"] {
+        ensure!(
+            !paths::under(state, &format!("updates/{name}"))?.exists(),
+            "native maintenance is unfinished; recover with system update --rollback"
+        );
+    }
+    ensure!(
+        action != "install" || !paths::under(state, "updates/selection.json")?.exists(),
+        "this installation uses controlled updates; use system update instead of reinstalling"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
