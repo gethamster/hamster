@@ -2,6 +2,7 @@ use std::{env, net::SocketAddr, path::PathBuf};
 
 #[derive(Clone)]
 pub struct Config {
+    pub federation: crate::auth::federation::FederationConfig,
     pub bind: SocketAddr,
     pub database_url: String,
     pub public_origin: String,
@@ -32,6 +33,7 @@ impl Config {
 
     pub fn from_env() -> anyhow::Result<Self> {
         let config = Self {
+            federation: crate::auth::federation::FederationConfig::from_env()?,
             bind: env::var("FOUNDRY_BIND")
                 .unwrap_or_else(|_| "127.0.0.1:17310".into())
                 .parse()?,
@@ -93,6 +95,13 @@ impl Config {
             config.smoke_token.is_some(),
             config.local_container,
         )?;
+        anyhow::ensure!(
+            !config.federation.allow_loopback
+                || (config.bind.ip().is_loopback()
+                    && crate::auth::federation::config::origin(&config.public_origin, true)
+                        .is_ok_and(|url| url.scheme() == "http")),
+            "Federation loopback test mode requires a loopback-bound HTTP installation"
+        );
         crate::agent_access::validate_config(&config)?;
         Ok(config)
     }

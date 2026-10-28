@@ -1,0 +1,609 @@
+//! Privileged, idempotent workspace enrollment with deterministic tenant placement.
+use crate::{
+    ApiError, App,
+    proto::openshell::{
+        datamodel::v1::{WorkspaceSelector, workspace_selector},
+        v1::*,
+    },
+    store::Binding,
+};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::HashMap;
+use tonic::{
+    Request,
+    transport::{Certificate, Channel, ClientTlsConfig},
+};
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Enrollment {
+    pub workspace_id: Option<String>,
+    pub team_namespace: Option<String>,
+    pub sandbox_namespace: Option<String>,
+    pub tenant_principal: Option<String>,
+    pub foundry_endpoint: Option<String>,
+    pub foundry_ca_pem: Option<String>,
+}
+impl Enrollment {
+    fn validate(&self, b: &Binding) -> Result<(), ApiError> {
+        for (given, expected) in [
+            (&self.workspace_id, &b.workspace_id),
+            (&self.team_namespace, &b.team_namespace),
+            (&self.sandbox_namespace, &b.sandbox_namespace),
+            (&self.tenant_principal, &b.tenant_principal),
+        ] {
+            if given.as_ref().is_some_and(|v| v != expected) {
+                return Err(ApiError(StatusCode::CONFLICT, "placement_mismatch"));
+            }
+        }
+        Ok(())
+    }
+}
+pub(crate) fn scope(workspace: &str) -> Option<WorkspaceSelector> {
+    Some(WorkspaceSelector {
+        selection: Some(workspace_selector::Selection::Workspace(
+            workspace.to_owned(),
+        )),
+    })
+}
+pub(crate) async fn client(
+    app: &App,
+) -> Result<open_shell_client::OpenShellClient<Channel>, ApiError> {
+    let ca = std::fs::read(&app.config.private_ca_file)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?;
+    let channel = Channel::from_shared(app.config.gateway_endpoint.clone())
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "configuration_invalid"))?
+        .tls_config(ClientTlsConfig::new().ca_certificate(Certificate::from_pem(ca)))
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(10))
+        .connect()
+        .await
+        .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))?;
+    Ok(open_shell_client::OpenShellClient::new(channel))
+}
+fn request<T>(_app: &App, value: T) -> Result<Request<T>, ApiError> {
+    Ok(Request::new(value))
+}
+async fn admin_client(app: &App) -> Result<open_shell_client::OpenShellClient<Channel>, ApiError> {
+    let ca = std::fs::read(&app.config.private_ca_file)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?;
+    let certificate = std::fs::read(&app.config.admin_client_cert_file).map_err(|_| {
+        ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "admin_identity_unavailable",
+        )
+    })?;
+    let key = std::fs::read(&app.config.admin_client_key_file).map_err(|_| {
+        ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "admin_identity_unavailable",
+        )
+    })?;
+    let tls = ClientTlsConfig::new()
+        .ca_certificate(Certificate::from_pem(ca))
+        .identity(tonic::transport::Identity::from_pem(certificate, key));
+    let channel = Channel::from_shared(app.config.gateway_endpoint.clone())
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "configuration_invalid"))?
+        .tls_config(tls)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(10))
+        .connect()
+        .await
+        .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))?;
+    Ok(open_shell_client::OpenShellClient::new(channel))
+}
+
+fn remote(error: tonic::Status) -> ApiError {
+    match error.code() {
+        tonic::Code::FailedPrecondition | tonic::Code::AlreadyExists => {
+            ApiError(StatusCode::CONFLICT, "workspace_conflict")
+        }
+        _ => ApiError(StatusCode::BAD_GATEWAY, "gateway_operation_failed"),
+    }
+}
+
+/// Enroll one tenant; credential is returned only to the authenticated provisioner.
+pub async fn enroll(
+    State(app): State<App>,
+    Path(tenant): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<Enrollment>,
+) -> Result<axum::response::Response, ApiError> {
+    let _permit = app.limits.admit("platform-provisioner").await?;
+    app.identity
+        .provisioner(&app.config, &app.http, &headers)
+        .await?;
+    crate::config::tenant_name(&tenant)
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant"))?;
+    let _guard = app.store.mutation.lock().await;
+    let mut binding = app
+        .store
+        .prepare(&tenant)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
+    input.validate(&binding)?;
+    let endpoint = crate::proxy::foundry_endpoint(&app.config, &binding);
+    if input
+        .foundry_endpoint
+        .as_ref()
+        .is_some_and(|given| given != &endpoint)
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "foundry_endpoint_mismatch"));
+    }
+    if let Some(certificate) = input.foundry_ca_pem {
+        if certificate.len() > 65536
+            || certificate.contains("PRIVATE KEY")
+            || reqwest::Certificate::from_pem(certificate.as_bytes()).is_err()
+        {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "invalid_foundry_certificate",
+            ));
+        }
+        if binding
+            .foundry_ca_pem
+            .as_ref()
+            .is_some_and(|existing| existing != &certificate)
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "foundry_certificate_mismatch",
+            ));
+        }
+        binding.foundry_ca_pem = Some(certificate);
+    }
+    if binding.foundry_ca_pem.is_none() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "foundry_certificate_required",
+        ));
+    }
+
+    let mut client = admin_client(&app).await?;
+    let existing = client
+        .get_workspace(request(
+            &app,
+            GetWorkspaceRequest {
+                name: binding.workspace_id.clone(),
+            },
+        )?)
+        .await;
+    let workspace = match existing {
+        Ok(response) => response.into_inner().workspace,
+        Err(error) if error.code() == tonic::Code::NotFound => {
+            client
+                .create_workspace(request(
+                    &app,
+                    CreateWorkspaceRequest {
+                        name: binding.workspace_id.clone(),
+                        labels: HashMap::from([
+                            ("platform.tenant-id".into(), tenant.clone()),
+                            ("platform.managed-by".into(), "sandbox-access".into()),
+                        ]),
+                        request_id: String::new(),
+                    },
+                )?)
+                .await
+                .map_err(remote)?
+                .into_inner()
+                .workspace
+        }
+        Err(error) => return Err(remote(error)),
+    };
+    let metadata = workspace
+        .and_then(|w| w.metadata)
+        .ok_or(ApiError(StatusCode::BAD_GATEWAY, "invalid_workspace"))?;
+    if metadata.labels.get("platform.tenant-id") != Some(&tenant)
+        || metadata
+            .labels
+            .get("platform.managed-by")
+            .map(String::as_str)
+            != Some("sandbox-access")
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "workspace_not_owned"));
+    }
+    match client
+        .add_workspace_member(request(
+            &app,
+            AddWorkspaceMemberRequest {
+                workspace_scope: scope(&binding.workspace_id),
+                principal_subject: binding.tenant_principal.clone(),
+                role: WorkspaceRole::User as i32,
+                request_id: String::new(),
+            },
+        )?)
+        .await
+    {
+        Ok(_) => (),
+        Err(error) if error.code() == tonic::Code::AlreadyExists => {
+            let members = client
+                .list_workspace_members(request(
+                    &app,
+                    ListWorkspaceMembersRequest {
+                        workspace_scope: scope(&binding.workspace_id),
+                        page_size: 1000,
+                        page_token: String::new(),
+                    },
+                )?)
+                .await
+                .map_err(remote)?
+                .into_inner();
+            if !members.next_page_token.is_empty()
+                || !members.members.iter().any(|m| {
+                    m.principal_subject == binding.tenant_principal
+                        && m.role == WorkspaceRole::User as i32
+                })
+            {
+                return Err(ApiError(StatusCode::CONFLICT, "membership_mismatch"));
+            }
+        }
+        Err(error) => return Err(remote(error)),
+    }
+    let template_version =
+        crate::templates::ensure(&mut client, &binding, &app.config.sandbox_image).await?;
+    app.store
+        .publish(binding.clone())
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
+    let token = app
+        .store
+        .credential(&tenant)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
+    use axum::response::IntoResponse;
+    Ok(([("cache-control","no-store")], Json(
+        json!({"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,"team_namespace":binding.team_namespace,"sandbox_namespace":binding.sandbox_namespace,"tenant_principal":binding.tenant_principal,"service_token":token,"workload_template":crate::templates::NAME,"workload_template_version":template_version,"sandbox_image":app.config.sandbox_image}),
+    )).into_response())
+}
+
+/// Delete an empty, owned workspace before removing its durable tenant identity.
+pub async fn remove(
+    State(app): State<App>,
+    Path(tenant): Path<String>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let _permit = app.limits.admit("platform-provisioner").await?;
+    app.identity
+        .provisioner(&app.config, &app.http, &headers)
+        .await?;
+    let _guard = app.store.mutation.lock().await;
+    let Some(binding) = app
+        .store
+        .binding(&tenant)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?
+    else {
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    let mut client = admin_client(&app).await?;
+    let list = client
+        .list_sandboxes(request(
+            &app,
+            ListSandboxesRequest {
+                workspace_scope: scope(&binding.workspace_id),
+                page_size: 1,
+                page_token: String::new(),
+                label_selector: String::new(),
+            },
+        )?)
+        .await;
+    match list {
+        Ok(response) => {
+            let list = response.into_inner();
+            if !list.sandboxes.is_empty() {
+                return Err(ApiError(StatusCode::CONFLICT, "workspace_not_empty"));
+            }
+        }
+        Err(error) if error.code() == tonic::Code::NotFound => (),
+        Err(error) => return Err(remote(error)),
+    }
+    crate::templates::remove(&mut client, &binding, &app.config.sandbox_image).await?;
+    let remove_member = client
+        .remove_workspace_member(request(
+            &app,
+            RemoveWorkspaceMemberRequest {
+                workspace_scope: scope(&binding.workspace_id),
+                principal_subject: binding.tenant_principal.clone(),
+                allow_missing: true,
+                request_id: String::new(),
+            },
+        )?)
+        .await;
+    if let Err(error) = remove_member
+        && error.code() != tonic::Code::NotFound
+    {
+        return Err(remote(error));
+    }
+    client
+        .delete_workspace(request(
+            &app,
+            DeleteWorkspaceRequest {
+                name: binding.workspace_id,
+                allow_missing: true,
+                request_id: String::new(),
+            },
+        )?)
+        .await
+        .map_err(remote)?;
+    app.store
+        .remove(&tenant)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Readiness includes an actual gateway health RPC, without issuing workload authority.
+pub async fn ready(State(app): State<App>) -> Result<StatusCode, ApiError> {
+    client(&app)
+        .await?
+        .health(HealthRequest {})
+        .await
+        .map_err(remote)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn authenticated_enrollment_is_durable_idempotent_and_scoped() {
+        let fixture = crate::test_fixture::fixture().await;
+        let key_path = fixture._dir.path().join("server.key");
+        let output = std::process::Command::new("openssl")
+            .args([
+                "rsa",
+                "-in",
+                key_path.to_str().expect("test path"),
+                "-modulus",
+                "-noout",
+            ])
+            .output()
+            .expect("public RSA modulus");
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).expect("public modulus");
+        let modulus = hex::decode(
+            text.trim()
+                .strip_prefix("Modulus=")
+                .expect("modulus output"),
+        )
+        .expect("public modulus");
+        let key = json!({"kty":"RSA","n":URL_SAFE_NO_PAD.encode(modulus),"e":"AQAB","kid":"google-test","alg":"RS256","use":"sig"});
+        fixture
+            .app
+            .identity
+            .seed_google_keys(
+                serde_json::from_value(json!({"keys":[key]})).expect("public test key"),
+            )
+            .await;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_secs();
+        let claims = json!({"iss":"https://accounts.google.com","aud":fixture.app.config.google_audience,"sub":"test-service-account","email":"manager@example.iam.gserviceaccount.com","email_verified":true,"exp":now+300});
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
+        header.kid = Some("google-test".into());
+        let signer = jsonwebtoken::EncodingKey::from_rsa_pem(
+            &std::fs::read(key_path).expect("test private key"),
+        )
+        .expect("test signing key");
+        let token =
+            jsonwebtoken::encode(&header, &claims, &signer).expect("test Google-shaped token");
+        let mut wrong = claims.clone();
+        wrong["aud"] = json!("wrong-audience");
+        let wrong = jsonwebtoken::encode(&header, &wrong, &signer).expect("wrong audience token");
+        let app = crate::router(fixture.app.clone());
+        let cert = std::fs::read_to_string(&fixture.app.config.private_ca_file)
+            .expect("public certificate");
+        let body = json!({"foundry_ca_pem":cert});
+        let call = |method: &str, credential: &str, body: &serde_json::Value| {
+            Request::builder()
+                .method(method)
+                .uri("/v1/tenants/tenant-c/workspace")
+                .header("authorization", format!("Bearer {credential}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("request")
+        };
+        assert_eq!(
+            app.clone()
+                .oneshot(call("PUT", &wrong, &body))
+                .await
+                .expect("response")
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let first = app
+            .clone()
+            .oneshot(call("PUT", &token, &body))
+            .await
+            .expect("response");
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(first.headers()["cache-control"], "no-store");
+        let first: serde_json::Value =
+            serde_json::from_slice(&first.into_body().collect().await.expect("body").to_bytes())
+                .expect("enrollment");
+        assert_eq!(first["workspace_id"], "tenant-c");
+        assert_eq!(first["tenant_principal"], "tenant:tenant-c");
+        assert_eq!(first["workload_template"], "system-agent");
+        assert_eq!(first["workload_template_version"], "1");
+        assert_eq!(
+            first["sandbox_image"],
+            format!("registry.example/guest@sha256:{}", "a".repeat(64))
+        );
+        let retry = app
+            .clone()
+            .oneshot(call("PUT", &token, &body))
+            .await
+            .expect("response");
+        assert_eq!(retry.status(), StatusCode::OK);
+        let retry: serde_json::Value =
+            serde_json::from_slice(&retry.into_body().collect().await.expect("body").to_bytes())
+                .expect("retry");
+        assert_eq!(first["service_token"], retry["service_token"]);
+        assert_eq!(
+            first["workload_template_version"],
+            retry["workload_template_version"]
+        );
+        let template_key = "tenant-c/system-agent";
+        let original = fixture
+            .state
+            .templates
+            .lock()
+            .await
+            .get(template_key)
+            .expect("owned template")
+            .clone();
+        let workload = original
+            .spec
+            .as_ref()
+            .expect("template spec")
+            .workload
+            .as_ref()
+            .expect("workload");
+        assert_eq!(workload.resources.as_ref().expect("resources").cpu, "2");
+        assert_eq!(
+            workload.resources.as_ref().expect("resources").memory,
+            "4Gi"
+        );
+        for field in [
+            "image",
+            "cpu",
+            "memory",
+            "environment",
+            "owner",
+            "workspace",
+            "version",
+            "driver",
+        ] {
+            let mut changed = original.clone();
+            let metadata = changed.metadata.as_mut().expect("metadata");
+            let spec = changed.spec.as_mut().expect("spec");
+            let workload = spec.workload.as_mut().expect("workload");
+            match field {
+                "image" => {
+                    workload.image = format!("registry.example/other@sha256:{}", "b".repeat(64))
+                }
+                "cpu" => workload.resources.as_mut().expect("resources").cpu = "3".into(),
+                "memory" => workload.resources.as_mut().expect("resources").memory = "8Gi".into(),
+                "environment" => {
+                    workload.environment.insert("UNTRUSTED".into(), "1".into());
+                }
+                "owner" => {
+                    metadata
+                        .labels
+                        .insert("platform.tenant-id".into(), "other".into());
+                }
+                "workspace" => metadata.workspace = "other".into(),
+                "version" => metadata.resource_version = 0,
+                "driver" => spec.driver_config = Some(Default::default()),
+                _ => unreachable!("known test field"),
+            }
+            fixture
+                .state
+                .templates
+                .lock()
+                .await
+                .insert(template_key.into(), changed.clone());
+            assert_eq!(
+                app.clone()
+                    .oneshot(call("PUT", &token, &body))
+                    .await
+                    .expect("conflicting template response")
+                    .status(),
+                StatusCode::CONFLICT,
+                "changed {field} must not be adopted"
+            );
+            assert_eq!(
+                fixture.state.templates.lock().await.get(template_key),
+                Some(&changed),
+                "enrollment must not overwrite {field}"
+            );
+        }
+        let untrusted =
+            json!({"foundry_ca_pem":body["foundry_ca_pem"],"sandbox_image":"caller-controlled"});
+        assert_eq!(
+            app.clone()
+                .oneshot(call("PUT", &token, &untrusted))
+                .await
+                .expect("invalid enrollment")
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            app.clone()
+                .oneshot(call("DELETE", &token, &json!({})))
+                .await
+                .expect("conflicting delete")
+                .status(),
+            StatusCode::CONFLICT
+        );
+        fixture
+            .state
+            .templates
+            .lock()
+            .await
+            .insert(template_key.into(), original);
+        let bad = json!({"foundry_ca_pem":body["foundry_ca_pem"],"workspace_id":"another-tenant"});
+        assert_eq!(
+            app.clone()
+                .oneshot(call("PUT", &token, &bad))
+                .await
+                .expect("response")
+                .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/ready")
+                        .body(Body::empty())
+                        .expect("request")
+                )
+                .await
+                .expect("health")
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            app.clone()
+                .oneshot(call("DELETE", &token, &json!({})))
+                .await
+                .expect("response")
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        assert!(
+            fixture
+                .app
+                .store
+                .authenticate(first["service_token"].as_str().expect("token"))
+                .expect("lookup")
+                .is_none()
+        );
+        assert!(
+            !fixture
+                .state
+                .templates
+                .lock()
+                .await
+                .contains_key(template_key),
+            "owned template must be removed before workspace"
+        );
+        assert_eq!(
+            app.oneshot(call("DELETE", &token, &json!({})))
+                .await
+                .expect("retry")
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+}

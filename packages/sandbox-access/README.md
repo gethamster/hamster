@@ -1,0 +1,181 @@
+# Private sandbox access
+
+`system-sandbox-access` is the private authorization and transport boundary
+between tenant System services and an unmodified OpenShell **v0.1.6** gateway.
+It is not a human login service. Shared dashboard federation owns login;
+tenant Foundry owns current Casbin authorization.
+
+## Deployment
+
+Run exactly one replica with a **Recreate** update strategy and a dedicated,
+encrypted persistent volume mounted at `/data`; use `/data/state` as the owned state subdirectory. The process must run as an
+unprivileged user. Its per-sandbox in-memory read/write fences protect name
+replacement during active calls; multiple replicas require a distributed fence
+and shared transactional store before they can be enabled.
+
+Set `SANDBOX_ACCESS_CONFIG` to a mounted JSON file:
+
+```json
+{
+  "listen": "0.0.0.0:8080",
+  "issuer": "https://sandbox-access.internal.tryhamster.dev",
+  "audience": "openshell-cli",
+  "gateway_endpoint": "https://openshell.internal.tryhamster.dev",
+  "sandbox_image": "registry.example/qualified-guest@sha256:REPLACE_WITH_64_LOWERCASE_HEX_DIGEST",
+  "foundry_endpoint_template": "https://studio-internal.{team_namespace}.svc.cluster.local/internal/sandbox/authorize",
+  "google_audience": "https://sandbox-access.internal.tryhamster.dev",
+  "provisioner_emails": ["tenant-manager@oss-dashboard-512906.iam.gserviceaccount.com"],
+  "state_dir": "/data/state",
+  "signing_key_file": "/run/identity/signing-key.pem",
+  "jwks_file": "/run/identity/jwks.json",
+  "signing_key_id": "platform-1",
+  "private_ca_file": "/run/identity/ca.crt",
+  "admin_client_cert_file": "/run/openshell-admin/tls.crt",
+  "admin_client_key_file": "/run/openshell-admin/tls.key",
+  "authorization_recheck_seconds": 30
+}
+```
+
+The signing key is P-256 **PKCS8 PEM**. Explicit named-curve parameters are
+required when generating with LibreSSL: `genpkey -algorithm EC -pkeyopt
+ec_paramgen_curve:P-256 -pkeyopt ec_param_enc:named_curve`. Store the key privately;
+the example is an algorithm specification, not a request to print it.
+`jwks.json` contains matching public EC keys, including `kty`, `crv`, `x`, `y`,
+`kid`, `alg: ES256`, and `use: sig`. Private JWK parameters are rejected. Startup
+signs and verifies a token to reject mismatched key mounts. The signing-key file
+must not be readable by other users (0400 or 0440 with the process group).
+
+The outer private TLS proxy must preserve HTTP/2 gRPC on
+`/openshell.v1.OpenShell/` using `grpc_pass`, while ordinary JSON/discovery routes
+use HTTP proxying. Do not expose port 8080 directly outside its pod. The gateway
+must trust the private CA for OIDC discovery and configure this issuer, audience,
+`realm_access.roles`, user role `openshell-user`, and scopes claim `scope`.
+Enable the gateway mTLS operator principal and mount the separate operator
+certificate/key only into this service. Provisioning RPCs use that separate
+mutually authenticated channel with **no Authorization header**; ordinary tenant
+RPCs never attach it. The operator certificate must carry `OU=operator`.
+Gateway client credentials are never passed to tenant System services.
+
+`/health` and `/healthz` report process health. `/ready` performs an actual
+OpenShell Health RPC over verified TLS. Health does not establish tenant
+authorization or sandbox-runtime qualification.
+
+## Enrollment
+
+Only the configured Google service account can call
+`PUT /v1/tenants/{id}/workspace` or `DELETE` on that path. ID tokens must have
+the exact configured audience, a trusted Google issuer, an RS256 signature,
+and a verified allowlisted service-account email.
+
+Provision the tenant namespaces, its internal Foundry TLS endpoint and
+`studio-tls` secret before enrollment. A PUT body is:
+
+```json
+{
+  "workspace_id": "1h31c",
+  "team_namespace": "team-1h31c",
+  "sandbox_namespace": "sandbox-1h31c",
+  "tenant_principal": "tenant:1h31c",
+  "foundry_endpoint": "https://studio-internal.team-1h31c.svc.cluster.local/internal/sandbox/authorize",
+  "foundry_ca_pem": "PUBLIC CERTIFICATE PEM"
+}
+```
+
+Placement is derived from the tenant path parameter. Supplied placement fields
+must match; arbitrary namespaces and destinations are rejected. Workspace IDs
+retain the full valid tenant ID. IDs over 55 characters use the first 24 hex
+characters of SHA-256 only for the namespace suffix. Certificate pins cannot be
+changed through an idempotent retry.
+
+The service creates an owned OpenShell workspace and grants its tenant principal
+**Workspace User** membership. It also creates the workspace's `system-agent`
+workload template from the operator-configured, digest-pinned `sandbox_image`,
+with exactly 2 CPU, 4 GiB memory, no injected environment, no GPU, and no driver
+configuration overrides. Enrollment callers cannot choose the image or template.
+Existing templates must match that shape, workspace and platform ownership;
+conflicts return 409 without overwriting anything. The template's observed
+positive resource version is returned as a decimal string.
+
+It persists a random credential before the
+upstream effect and publishes enrollment only after confirmation. A response
+contains placement fields plus `service_token`, `workload_template` (`system-agent`),
+`workload_template_version`, and `sandbox_image`, marked `Cache-Control: no-store`.
+The authorized provisioner must materialize this token into the tenant's private
+Kubernetes Secret without logging the body. Identical retries return the same
+credential; they never silently rotate it.
+
+On the volume, `bindings.json` holds public placement/certificates and token
+hashes. Separate mode-0600 files hold the credentials. Files are atomically
+renamed and fsynced before acknowledgement. Partial enrollment reuses the saved
+credential; missing/inconsistent enrolled state fails closed on restart.
+
+DELETE rejects a nonempty workspace. It verifies ownership and shape before
+removing the managed template, confirms its absence, then removes workspace/member
+records, tombstones the tenant and removes its credentials. It never deletes a
+foreign or modified template. Namespace,
+workload and storage deletion remains with tenant-manager/IaC. A deleted tenant
+ID cannot be re-enrolled, preserving the platform's non-reuse rule.
+
+## Tenant transport and authorization
+
+The service preserves the native OpenShell gRPC wire protocol. System can import
+`proto::openshell::v1` from this crate. Every request carries:
+
+- `Authorization: Bearer <tenant credential>`
+- `x-foundry-actor-id`, `x-foundry-organization-id`,
+  `x-foundry-conversation-id`, `x-foundry-operation-id`: nonzero UUIDs
+- Optional `x-foundry-project-id`: existing backend routing label
+- Optional `x-foundry-external-grant-id`: existing delegated-grant UUID
+- `x-openshell-sandbox-id`: immutable sandbox ID after initial creation/lookup
+
+Supported methods are Create/Get/Delete/Start/StopSandbox, ExecSandbox,
+ExecSandboxInteractive, ForwardTcp and CreateSshSession. Administrative,
+credential, cross-workspace listing, and unknown RPCs are denied. All create
+requests must choose an explicit sandbox name. Direct public service exposures
+are rejected; previews use authorized forwarding.
+
+The proxy decodes every protobuf message, checks the named workspace against
+enrollment, and prevents a bidirectional stream from changing its initial
+target. It uses the actual protobuf sandbox name for authorization. Before
+post-creation operations it checks the immutable sandbox ID. A shared fence
+allows concurrent exec while excluding create/delete for that name until active
+streams finish. Privileged direct gateway administration remains trusted.
+
+Foundry's `/internal/sandbox/authorize` endpoint requires this tenant's separate
+service token (`FOUNDRY_SANDBOX_ACCESS_TOKEN`) and deployment tenant ID
+(`FOUNDRY_SANDBOX_ACCESS_TENANT`). It resolves the actual project from the stored
+conversation, checks current Casbin permission under the organization revision
+lock, and reserves a durable sandbox-name binding on creation. Callers cannot
+substitute another conversation or unbound sandbox. Delegated agent grants are
+checked for expiry and revocation and narrow the authorization view.
+
+The proxy uses only the enrolled tenant certificate to verify its private
+Foundry connection. An independent per-call watchdog checks enrollment and
+Foundry permission even when the client stops consuming response data. It
+checks at least every 25 seconds with a five-second authority deadline, and
+cancels both request and response directions on failure. A bounded response
+producer drops the upstream stream independently of client backpressure. Gatekeeper calls are limited to 120/minute per tenant, with 128 total
+concurrent calls; uncompressed protobuf messages are bounded to 16 MiB.
+
+## Verification and limits
+
+```sh
+./packages/sandbox-access/scripts/check.sh
+cargo doc --manifest-path packages/sandbox-access/Cargo.toml --no-deps
+TEST_DATABASE_URL=postgresql://... cargo test --manifest-path apps/studio/server/Cargo.toml \
+  postgres_authority_binds_names_and_observes_revocation -- --ignored
+```
+
+The repository check script and CI both invoke this check, which runs formatting,
+locked tests, and Clippy with warnings denied.
+
+The local TLS/HTTP2 tests exercise actual network requests, downstream token
+verification, cross-workspace denial before forwarding, and mid-stream
+revocation. The PostgreSQL test creates and removes an isolated schema and
+tests real HTTP authorization, sandbox binding, and membership revocation.
+They do not claim hosted Kata isolation, real Google customer sign-in, or a
+complete deployed System flow; those remain deployment acceptance gates.
+
+This service does not implement VM filesystem, process or egress enforcement.
+The OpenShell adapter/runtime must qualify those independently before admitting
+untrusted workloads. Copying a valid policy is not proof of enforcement.

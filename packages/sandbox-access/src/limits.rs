@@ -1,0 +1,43 @@
+//! Bounded per-identity admission and concurrent streaming limits.
+use crate::ApiError;
+use axum::http::StatusCode;
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+
+/// Fixed-window admission. Keys are only enrolled tenants or the provisioner.
+#[derive(Clone)]
+pub struct Limits {
+    windows: Arc<Mutex<HashMap<String, (Instant, u32)>>>,
+    streams: Arc<Semaphore>,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            windows: Arc::new(Mutex::new(HashMap::new())),
+            streams: Arc::new(Semaphore::new(128)),
+        }
+    }
+}
+impl Limits {
+    /// Enforce 120 operations per minute for a validated identity and 128 active calls.
+    pub async fn admit(&self, key: &str) -> Result<OwnedSemaphorePermit, ApiError> {
+        let mut windows = self.windows.lock().await;
+        windows.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(60));
+        if windows.len() > 1001 && !windows.contains_key(key) {
+            return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "rate_limited"));
+        }
+        let entry = windows.entry(key.to_owned()).or_insert((Instant::now(), 0));
+        if entry.1 >= 120 {
+            return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "rate_limited"));
+        }
+        entry.1 += 1;
+        self.streams
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "concurrency_limited"))
+    }
+}

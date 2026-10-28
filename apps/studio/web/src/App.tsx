@@ -32,6 +32,7 @@ import { DecisionRequest } from "./DecisionRequest";
 import { useIntelligence } from "./agent-intelligence";
 import { IntelligenceInbox } from "./IntelligenceInbox";
 import { IntelligenceRecordView, intelligenceRecordIcon } from "./IntelligenceRecords";
+import { HostedDashboard } from "./auth/HostedDashboard";
 type Thread = any;
 type ThreadKind = "goal" | "initiative" | "work";
 
@@ -43,6 +44,7 @@ function conversationResource(node: any): string {
 }
 
 export default function App() {
+  const { session } = useAuth();
   const [documentId, setDocumentId] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("document"));
   const [decisionId, setDecisionId] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("decision"));
   useEffect(() => {
@@ -54,6 +56,7 @@ export default function App() {
     window.addEventListener("hashchange", route);
     return () => window.removeEventListener("hashchange", route);
   }, []);
+  if (session.federationMode === 'dashboard') return <HostedDashboard />;
   if (decisionId !== null) return <DecisionRequest key={decisionId} decisionId={decisionId} />;
   return documentId === null ? <WorkspaceApp /> : <SharedDocument key={documentId} documentId={documentId} />;
 }

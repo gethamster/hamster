@@ -63,6 +63,7 @@ async fn scoped_pool(url: &str, schema: &str) -> anyhow::Result<PgPool> {
 async fn state(pool: PgPool, url: &str, secret: &str) -> anyhow::Result<AppState> {
     Ok(AppState {
         config: Arc::new(crate::config::Config {
+            federation: Default::default(),
             bind: "127.0.0.1:0".parse()?,
             database_url: url.into(),
             public_origin: "http://localhost".into(),

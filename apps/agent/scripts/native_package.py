@@ -16,7 +16,7 @@ import tarfile
 import tempfile
 
 APPLICATION = "system-agent"
-SOURCE_ROOTS = ("src", "agent", "extensions", "evals")
+SOURCE_ROOTS = ("src", "agent", "extensions", "evals", "vendor")
 SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs")
 # Reviewed qualification source participates in the same authored identity as
 # Rust and native agent sources; this is not a general Python payload allowance.
@@ -61,6 +61,9 @@ def source_files(root, generated=False):
         for path in sorted((root / name).rglob("*")):
             require(not path.is_symlink(), "Authored source must not contain symlinks")
             if path.is_file():
+                if name == "vendor" and path.name == "Cargo.lock":
+                    # The application lock owns resolution; dependency test locks are disposable.
+                    continue
                 require("private" not in path.relative_to(root).parts,
                         "Private state cannot enter authored snapshot")
                 derived = name == "extensions" and path.name in ("_manifest.json", "discovery-manifest.json")
@@ -68,6 +71,8 @@ def source_files(root, generated=False):
                     continue
                 require(path.suffix in (".rs", ".md", ".toml") or path.name == ".gitignore"
                         or path.relative_to(root).as_posix() in QUALIFICATION_SOURCE_FILES
+                        or (name == "vendor" and path.name in ("LICENSE.txt", "NOTICE.txt"))
+                        or path.relative_to(root).as_posix() in ("vendor/upstream-sha256.json", "vendor/audit.json", "vendor/active-dependencies.json")
                         or (derived and generated), "Unrecognized authored source file")
                 paths.append(path)
     require(all(path.is_file() for path in paths), "Required application source missing")
@@ -298,7 +303,7 @@ def verify(root, expected_manifest=None):
                 for name, fields in keys.items()), "Unknown package identity fields")
     execution = manifest["build"]["execution"]
     require(set(execution) in ({"profile", "modelProvider", "modelId", "contextWindowTokens"}, {"sandboxBackend", "profile", "modelProvider", "modelId", "contextWindowTokens"})
-            and execution.get("sandboxBackend", "docker") in ("docker", "process", "ax")
+            and execution.get("sandboxBackend", "docker") in ("docker", "process", "ax", "openshell")
             and execution["profile"] in ("foundry", "local")
             and execution["modelProvider"] in ("chatgpt", "openai", "tuara")
             and valid_model_id(execution["modelId"], execution["modelProvider"])
@@ -434,7 +439,7 @@ def launch(args):
         backend = execution["sandboxBackend"]
         require("ADAM_SANDBOX" not in env or env["ADAM_SANDBOX"] == backend,
                 "Runtime SDK backend disagrees with compiled package")
-        if backend != "ax":
+        if backend not in ("ax", "openshell"):
             env["ADAM_SANDBOX"] = backend
     validate_owner_routes(manifest, env)
     state = pathlib.Path(env.get("SYSTEM_AGENT_STATE_DIR", ""))
@@ -469,7 +474,7 @@ def main():
     package.add_argument("--target-dir")
     package.add_argument("--profile", choices=("release", "dev"), default="release")
     package.add_argument("--allow-dirty", action="store_true")
-    package.add_argument("--sandbox-backend", choices=("docker", "process", "ax"), default="docker")
+    package.add_argument("--sandbox-backend", choices=("docker", "process", "ax", "openshell"), default="docker")
     package.add_argument("--execution-profile", choices=("foundry", "local"), default="foundry")
     package.add_argument("--model-provider", choices=("openai", "chatgpt", "tuara"), default="chatgpt")
     package.add_argument("--model-id")

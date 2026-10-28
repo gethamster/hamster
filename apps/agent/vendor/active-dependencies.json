@@ -1,0 +1,4018 @@
+{
+  "dependency_kinds": [
+    "normal",
+    "build",
+    "dev"
+  ],
+  "lock_sha256": "59241c42b9580b7369d93ac7aabce49db6d58273299ffe2c144bebf5958e8291",
+  "manifest_sha256": "bdfe9c1a6abf4e9bde915ee04bf7e678763f0296a01e2ca2718c441a16013894",
+  "metadata_note": "Cargo metadata includes uncompiled optional SQLx dependency edges; selected feature graph is established by cargo tree.",
+  "selection_method": "cargo tree --locked --offline --target TARGET --edges normal,build,dev --prefix none --format {p}",
+  "sqlx_selected_features": {
+    "sqlx": [
+      "_rt-tokio",
+      "_sqlite",
+      "chrono",
+      "derive",
+      "macros",
+      "migrate",
+      "postgres",
+      "runtime-tokio",
+      "sqlite",
+      "sqlx-macros",
+      "sqlx-postgres",
+      "sqlx-sqlite"
+    ],
+    "sqlx-macros-core": [
+      "_rt-tokio",
+      "_sqlite",
+      "chrono",
+      "default",
+      "derive",
+      "macros",
+      "migrate",
+      "postgres",
+      "sqlite",
+      "sqlx-postgres",
+      "sqlx-sqlite",
+      "tokio"
+    ]
+  },
+  "target": "x86_64-unknown-linux-gnu",
+  "targets": {
+    "aarch64-unknown-linux-gnu": {
+      "packages": [
+        {
+          "name": "adam",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-build",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-catalog",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-channel",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-channel-auth",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-channel-eve",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-channel-mcp",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-channel-slack",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-compiler",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-connections",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-context",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-definitions",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-discover",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-extension",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-harness",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-host",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-instrumentation",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-instrumentation-runtime",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-macros",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-memory",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-model",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-oauth",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-protocol",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-registry",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-runtime",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-sandbox",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-sandbox-docker",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-sandbox-egress",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-sandbox-process",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-self-modification",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-session",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-subagents",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-tasks",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-tools",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-tracing",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-workflow",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-workflow-program",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adler2",
+          "version": "2.0.1"
+        },
+        {
+          "name": "aead",
+          "version": "0.5.2"
+        },
+        {
+          "name": "ahash",
+          "version": "0.8.12"
+        },
+        {
+          "name": "aho-corasick",
+          "version": "1.1.5"
+        },
+        {
+          "name": "allocator-api2",
+          "version": "0.2.21"
+        },
+        {
+          "name": "ambient-authority",
+          "version": "0.0.2"
+        },
+        {
+          "name": "anyhow",
+          "version": "1.0.104"
+        },
+        {
+          "name": "arc-swap",
+          "version": "1.9.2"
+        },
+        {
+          "name": "arrayvec",
+          "version": "0.5.2"
+        },
+        {
+          "name": "arrayvec",
+          "version": "0.7.8"
+        },
+        {
+          "name": "asn1-rs",
+          "version": "0.7.2"
+        },
+        {
+          "name": "asn1-rs-derive",
+          "version": "0.6.0"
+        },
+        {
+          "name": "asn1-rs-impl",
+          "version": "0.2.0"
+        },
+        {
+          "name": "async-compression",
+          "version": "0.4.50"
+        },
+        {
+          "name": "async-stream",
+          "version": "0.3.6"
+        },
+        {
+          "name": "async-stream-impl",
+          "version": "0.3.6"
+        },
+        {
+          "name": "async-trait",
+          "version": "0.1.92"
+        },
+        {
+          "name": "atoi",
+          "version": "2.0.0"
+        },
+        {
+          "name": "atomic-waker",
+          "version": "1.1.2"
+        },
+        {
+          "name": "autocfg",
+          "version": "1.5.1"
+        },
+        {
+          "name": "aws-lc-rs",
+          "version": "1.18.1"
+        },
+        {
+          "name": "aws-lc-sys",
+          "version": "0.45.0"
+        },
+        {
+          "name": "axum",
+          "version": "0.8.9"
+        },
+        {
+          "name": "axum-core",
+          "version": "0.5.6"
+        },
+        {
+          "name": "base16ct",
+          "version": "1.0.0"
+        },
+        {
+          "name": "base64",
+          "version": "0.13.1"
+        },
+        {
+          "name": "base64",
+          "version": "0.22.1"
+        },
+        {
+          "name": "base64",
+          "version": "0.23.1"
+        },
+        {
+          "name": "base64ct",
+          "version": "1.8.3"
+        },
+        {
+          "name": "bit-set",
+          "version": "0.8.0"
+        },
+        {
+          "name": "bit-vec",
+          "version": "0.8.0"
+        },
+        {
+          "name": "bitflags",
+          "version": "1.3.2"
+        },
+        {
+          "name": "bitflags",
+          "version": "2.13.2"
+        },
+        {
+          "name": "blake3",
+          "version": "1.8.7"
+        },
+        {
+          "name": "block-buffer",
+          "version": "0.10.4"
+        },
+        {
+          "name": "block-buffer",
+          "version": "0.12.1"
+        },
+        {
+          "name": "bollard",
+          "version": "0.21.1"
+        },
+        {
+          "name": "bollard-stubs",
+          "version": "1.53.1-rc.29.3.1"
+        },
+        {
+          "name": "borrow-or-share",
+          "version": "0.2.4"
+        },
+        {
+          "name": "bufstream",
+          "version": "0.1.4"
+        },
+        {
+          "name": "bytecount",
+          "version": "0.6.9"
+        },
+        {
+          "name": "byteorder",
+          "version": "1.5.0"
+        },
+        {
+          "name": "bytes",
+          "version": "1.12.1"
+        },
+        {
+          "name": "camino",
+          "version": "1.2.6"
+        },
+        {
+          "name": "cap-primitives",
+          "version": "4.0.3"
+        },
+        {
+          "name": "cap-std",
+          "version": "4.0.3"
+        },
+        {
+          "name": "cargo-platform",
+          "version": "0.3.3"
+        },
+        {
+          "name": "cargo_metadata",
+          "version": "0.23.1"
+        },
+        {
+          "name": "cc",
+          "version": "1.5.1"
+        },
+        {
+          "name": "cfg-if",
+          "version": "1.0.5"
+        },
+        {
+          "name": "cfg_aliases",
+          "version": "0.2.2"
+        },
+        {
+          "name": "chacha20",
+          "version": "0.9.1"
+        },
+        {
+          "name": "chacha20poly1305",
+          "version": "0.10.1"
+        },
+        {
+          "name": "charset",
+          "version": "0.1.5"
+        },
+        {
+          "name": "chrono",
+          "version": "0.4.45"
+        },
+        {
+          "name": "cipher",
+          "version": "0.4.4"
+        },
+        {
+          "name": "cmake",
+          "version": "0.1.58"
+        },
+        {
+          "name": "cmov",
+          "version": "0.5.4"
+        },
+        {
+          "name": "compression-codecs",
+          "version": "0.4.45"
+        },
+        {
+          "name": "compression-core",
+          "version": "0.4.33"
+        },
+        {
+          "name": "const-oid",
+          "version": "0.10.2"
+        },
+        {
+          "name": "constant_time_eq",
+          "version": "0.4.2"
+        },
+        {
+          "name": "core-foundation-sys",
+          "version": "0.8.7"
+        },
+        {
+          "name": "cpubits",
+          "version": "0.1.1"
+        },
+        {
+          "name": "cpufeatures",
+          "version": "0.2.17"
+        },
+        {
+          "name": "cpufeatures",
+          "version": "0.3.1"
+        },
+        {
+          "name": "crc",
+          "version": "3.4.0"
+        },
+        {
+          "name": "crc-catalog",
+          "version": "2.5.0"
+        },
+        {
+          "name": "crc32fast",
+          "version": "1.5.2"
+        },
+        {
+          "name": "croner",
+          "version": "2.2.0"
+        },
+        {
+          "name": "crossbeam-queue",
+          "version": "0.3.14"
+        },
+        {
+          "name": "crossbeam-utils",
+          "version": "0.8.23"
+        },
+        {
+          "name": "crypto-bigint",
+          "version": "0.7.8"
+        },
+        {
+          "name": "crypto-common",
+          "version": "0.1.7"
+        },
+        {
+          "name": "crypto-common",
+          "version": "0.2.2"
+        },
+        {
+          "name": "ctutils",
+          "version": "0.4.5"
+        },
+        {
+          "name": "darling",
+          "version": "0.24.1"
+        },
+        {
+          "name": "darling_core",
+          "version": "0.24.1"
+        },
+        {
+          "name": "darling_macro",
+          "version": "0.24.1"
+        },
+        {
+          "name": "data-encoding",
+          "version": "2.11.1"
+        },
+        {
+          "name": "der",
+          "version": "0.8.2"
+        },
+        {
+          "name": "der-parser",
+          "version": "10.0.0"
+        },
+        {
+          "name": "deranged",
+          "version": "0.5.8"
+        },
+        {
+          "name": "digest",
+          "version": "0.10.7"
+        },
+        {
+          "name": "digest",
+          "version": "0.11.3"
+        },
+        {
+          "name": "displaydoc",
+          "version": "0.2.7"
+        },
+        {
+          "name": "dotenvy",
+          "version": "0.15.7"
+        },
+        {
+          "name": "dunce",
+          "version": "1.0.5"
+        },
+        {
+          "name": "dyn-clone",
+          "version": "1.0.20"
+        },
+        {
+          "name": "ecdsa",
+          "version": "0.17.0"
+        },
+        {
+          "name": "either",
+          "version": "1.18.0"
+        },
+        {
+          "name": "elliptic-curve",
+          "version": "0.14.2"
+        },
+        {
+          "name": "email-encoding",
+          "version": "0.4.2"
+        },
+        {
+          "name": "email_address",
+          "version": "0.2.9"
+        },
+        {
+          "name": "encoding_rs",
+          "version": "0.8.42"
+        },
+        {
+          "name": "equivalent",
+          "version": "1.0.2"
+        },
+        {
+          "name": "errno",
+          "version": "0.3.14"
+        },
+        {
+          "name": "event-listener",
+          "version": "5.4.2"
+        },
+        {
+          "name": "fancy-regex",
+          "version": "0.19.2"
+        },
+        {
+          "name": "fastrand",
+          "version": "2.5.0"
+        },
+        {
+          "name": "ferralk-glob",
+          "version": "1.1.0"
+        },
+        {
+          "name": "ff",
+          "version": "0.14.0"
+        },
+        {
+          "name": "filetime",
+          "version": "0.2.29"
+        },
+        {
+          "name": "find-msvc-tools",
+          "version": "0.1.14"
+        },
+        {
+          "name": "flate2",
+          "version": "1.1.10"
+        },
+        {
+          "name": "fluent-uri",
+          "version": "0.4.1"
+        },
+        {
+          "name": "flume",
+          "version": "0.11.1"
+        },
+        {
+          "name": "fnv",
+          "version": "1.0.7"
+        },
+        {
+          "name": "foldhash",
+          "version": "0.1.5"
+        },
+        {
+          "name": "foldhash",
+          "version": "0.2.0"
+        },
+        {
+          "name": "foreign-types",
+          "version": "0.3.2"
+        },
+        {
+          "name": "foreign-types-shared",
+          "version": "0.1.1"
+        },
+        {
+          "name": "form_urlencoded",
+          "version": "1.2.2"
+        },
+        {
+          "name": "fraction",
+          "version": "0.17.0"
+        },
+        {
+          "name": "fs-set-times",
+          "version": "0.20.3"
+        },
+        {
+          "name": "fs4",
+          "version": "1.1.0"
+        },
+        {
+          "name": "fs_extra",
+          "version": "1.3.0"
+        },
+        {
+          "name": "futures",
+          "version": "0.3.34"
+        },
+        {
+          "name": "futures-channel",
+          "version": "0.3.34"
+        },
+        {
+          "name": "futures-core",
+          "version": "0.3.34"
+        },
+        {
+          "name": "futures-executor",
+          "version": "0.3.34"
+        },
+        {
+          "name": "futures-intrusive",
+          "version": "0.5.0"
+        },
+        {
+          "name": "futures-io",
+          "version": "0.3.34"
+        },
+        {
+          "name": "futures-macro",
+          "version": "0.3.34"
+        },
+        {
+          "name": "futures-sink",
+          "version": "0.3.34"
+        },
+        {
+          "name": "futures-task",
+          "version": "0.3.34"
+        },
+        {
+          "name": "futures-util",
+          "version": "0.3.34"
+        },
+        {
+          "name": "generic-array",
+          "version": "0.14.7"
+        },
+        {
+          "name": "getrandom",
+          "version": "0.2.17"
+        },
+        {
+          "name": "getrandom",
+          "version": "0.3.4"
+        },
+        {
+          "name": "getrandom",
+          "version": "0.4.3"
+        },
+        {
+          "name": "group",
+          "version": "0.14.0"
+        },
+        {
+          "name": "h2",
+          "version": "0.4.19"
+        },
+        {
+          "name": "hashbrown",
+          "version": "0.15.5"
+        },
+        {
+          "name": "hashbrown",
+          "version": "0.17.1"
+        },
+        {
+          "name": "hashlink",
+          "version": "0.10.0"
+        },
+        {
+          "name": "heck",
+          "version": "0.5.0"
+        },
+        {
+          "name": "hex",
+          "version": "0.4.3"
+        },
+        {
+          "name": "hkdf",
+          "version": "0.12.4"
+        },
+        {
+          "name": "hmac",
+          "version": "0.12.1"
+        },
+        {
+          "name": "hmac",
+          "version": "0.13.0"
+        },
+        {
+          "name": "home",
+          "version": "0.5.12"
+        },
+        {
+          "name": "htmd",
+          "version": "0.5.5"
+        },
+        {
+          "name": "html5ever",
+          "version": "0.38.0"
+        },
+        {
+          "name": "http",
+          "version": "1.5.0"
+        },
+        {
+          "name": "http-body",
+          "version": "1.1.0"
+        },
+        {
+          "name": "http-body-util",
+          "version": "0.1.5"
+        },
+        {
+          "name": "http-serde",
+          "version": "2.1.1"
+        },
+        {
+          "name": "httparse",
+          "version": "1.10.1"
+        },
+        {
+          "name": "httpdate",
+          "version": "1.0.3"
+        },
+        {
+          "name": "humantime",
+          "version": "2.4.0"
+        },
+        {
+          "name": "hybrid-array",
+          "version": "0.4.15"
+        },
+        {
+          "name": "hyper",
+          "version": "1.11.1"
+        },
+        {
+          "name": "hyper-rustls",
+          "version": "0.27.10"
+        },
+        {
+          "name": "hyper-timeout",
+          "version": "0.5.2"
+        },
+        {
+          "name": "hyper-util",
+          "version": "0.1.21"
+        },
+        {
+          "name": "hyperlocal",
+          "version": "0.9.1"
+        },
+        {
+          "name": "iana-time-zone",
+          "version": "0.1.65"
+        },
+        {
+          "name": "icu_collator",
+          "version": "2.3.1"
+        },
+        {
+          "name": "icu_collator_data",
+          "version": "2.3.0"
+        },
+        {
+          "name": "icu_collections",
+          "version": "2.3.0"
+        },
+        {
+          "name": "icu_locale_core",
+          "version": "2.3.0"
+        },
+        {
+          "name": "icu_locale_fallback",
+          "version": "2.3.0"
+        },
+        {
+          "name": "icu_locale_fallback_data",
+          "version": "2.3.0"
+        },
+        {
+          "name": "icu_normalizer",
+          "version": "2.3.0"
+        },
+        {
+          "name": "icu_normalizer_data",
+          "version": "2.3.0"
+        },
+        {
+          "name": "icu_properties",
+          "version": "2.3.0"
+        },
+        {
+          "name": "icu_properties_data",
+          "version": "2.3.0"
+        },
+        {
+          "name": "icu_provider",
+          "version": "2.3.1"
+        },
+        {
+          "name": "ident_case",
+          "version": "1.0.1"
+        },
+        {
+          "name": "idna",
+          "version": "1.1.0"
+        },
+        {
+          "name": "idna_adapter",
+          "version": "1.2.2"
+        },
+        {
+          "name": "imap",
+          "version": "2.4.1"
+        },
+        {
+          "name": "imap-proto",
+          "version": "0.10.2"
+        },
+        {
+          "name": "indexmap",
+          "version": "2.14.2"
+        },
+        {
+          "name": "inout",
+          "version": "0.1.4"
+        },
+        {
+          "name": "inventory",
+          "version": "0.3.24"
+        },
+        {
+          "name": "io-extras",
+          "version": "0.19.0"
+        },
+        {
+          "name": "io-lifetimes",
+          "version": "2.0.4"
+        },
+        {
+          "name": "io-lifetimes",
+          "version": "3.0.1"
+        },
+        {
+          "name": "ipnet",
+          "version": "2.12.2"
+        },
+        {
+          "name": "itertools",
+          "version": "0.13.0"
+        },
+        {
+          "name": "itertools",
+          "version": "0.14.0"
+        },
+        {
+          "name": "itoa",
+          "version": "1.0.18"
+        },
+        {
+          "name": "jobserver",
+          "version": "0.1.35"
+        },
+        {
+          "name": "jsonschema",
+          "version": "0.57.0"
+        },
+        {
+          "name": "jsonschema-regex",
+          "version": "0.57.0"
+        },
+        {
+          "name": "jsonschema-value",
+          "version": "0.57.0"
+        },
+        {
+          "name": "jsonwebtoken",
+          "version": "10.4.0"
+        },
+        {
+          "name": "jsonwebtoken",
+          "version": "9.3.1"
+        },
+        {
+          "name": "lazy_static",
+          "version": "1.5.1"
+        },
+        {
+          "name": "lettre",
+          "version": "0.11.23"
+        },
+        {
+          "name": "lexical-core",
+          "version": "0.7.6"
+        },
+        {
+          "name": "libc",
+          "version": "0.2.189"
+        },
+        {
+          "name": "libsqlite3-sys",
+          "version": "0.30.1"
+        },
+        {
+          "name": "linux-raw-sys",
+          "version": "0.12.1"
+        },
+        {
+          "name": "litemap",
+          "version": "0.8.3"
+        },
+        {
+          "name": "lock_api",
+          "version": "0.4.14"
+        },
+        {
+          "name": "log",
+          "version": "0.4.34"
+        },
+        {
+          "name": "mailparse",
+          "version": "0.16.1"
+        },
+        {
+          "name": "markup5ever",
+          "version": "0.38.0"
+        },
+        {
+          "name": "markup5ever_rcdom",
+          "version": "0.38.0+unofficial"
+        },
+        {
+          "name": "matchers",
+          "version": "0.2.0"
+        },
+        {
+          "name": "matchit",
+          "version": "0.8.4"
+        },
+        {
+          "name": "maybe-owned",
+          "version": "0.3.4"
+        },
+        {
+          "name": "md-5",
+          "version": "0.10.6"
+        },
+        {
+          "name": "memchr",
+          "version": "2.8.3"
+        },
+        {
+          "name": "memo-map",
+          "version": "0.3.4"
+        },
+        {
+          "name": "micromap",
+          "version": "0.3.0"
+        },
+        {
+          "name": "mime",
+          "version": "0.3.17"
+        },
+        {
+          "name": "mime_guess",
+          "version": "2.0.5"
+        },
+        {
+          "name": "minijinja",
+          "version": "2.24.0"
+        },
+        {
+          "name": "minimal-lexical",
+          "version": "0.2.1"
+        },
+        {
+          "name": "miniz_oxide",
+          "version": "0.9.1"
+        },
+        {
+          "name": "mio",
+          "version": "1.2.3"
+        },
+        {
+          "name": "multiversion_no_op",
+          "version": "1.0.0"
+        },
+        {
+          "name": "native-tls",
+          "version": "0.2.18"
+        },
+        {
+          "name": "new_debug_unreachable",
+          "version": "1.0.6"
+        },
+        {
+          "name": "nix",
+          "version": "0.31.3"
+        },
+        {
+          "name": "nom",
+          "version": "5.1.3"
+        },
+        {
+          "name": "nom",
+          "version": "7.1.3"
+        },
+        {
+          "name": "nom",
+          "version": "8.0.0"
+        },
+        {
+          "name": "nu-ansi-term",
+          "version": "0.50.3"
+        },
+        {
+          "name": "num",
+          "version": "0.4.3"
+        },
+        {
+          "name": "num-bigint",
+          "version": "0.4.8"
+        },
+        {
+          "name": "num-cmp",
+          "version": "0.1.0"
+        },
+        {
+          "name": "num-complex",
+          "version": "0.4.6"
+        },
+        {
+          "name": "num-conv",
+          "version": "0.2.2"
+        },
+        {
+          "name": "num-integer",
+          "version": "0.1.47"
+        },
+        {
+          "name": "num-iter",
+          "version": "0.1.46"
+        },
+        {
+          "name": "num-rational",
+          "version": "0.4.2"
+        },
+        {
+          "name": "num-traits",
+          "version": "0.2.19"
+        },
+        {
+          "name": "oauth2",
+          "version": "5.0.0"
+        },
+        {
+          "name": "object_store",
+          "version": "0.11.2"
+        },
+        {
+          "name": "octocrab",
+          "version": "0.54.2"
+        },
+        {
+          "name": "oid-registry",
+          "version": "0.8.1"
+        },
+        {
+          "name": "once_cell",
+          "version": "1.21.4"
+        },
+        {
+          "name": "opaque-debug",
+          "version": "0.3.1"
+        },
+        {
+          "name": "openssl",
+          "version": "0.10.81"
+        },
+        {
+          "name": "openssl-macros",
+          "version": "0.1.1"
+        },
+        {
+          "name": "openssl-probe",
+          "version": "0.2.1"
+        },
+        {
+          "name": "openssl-sys",
+          "version": "0.9.117"
+        },
+        {
+          "name": "opentelemetry",
+          "version": "0.31.0"
+        },
+        {
+          "name": "opentelemetry-http",
+          "version": "0.31.0"
+        },
+        {
+          "name": "opentelemetry-otlp",
+          "version": "0.31.1"
+        },
+        {
+          "name": "opentelemetry-proto",
+          "version": "0.31.0"
+        },
+        {
+          "name": "opentelemetry-semantic-conventions",
+          "version": "0.31.0"
+        },
+        {
+          "name": "opentelemetry_sdk",
+          "version": "0.31.0"
+        },
+        {
+          "name": "outref",
+          "version": "0.5.2"
+        },
+        {
+          "name": "p521",
+          "version": "0.14.0"
+        },
+        {
+          "name": "parking",
+          "version": "2.2.1"
+        },
+        {
+          "name": "parking_lot",
+          "version": "0.12.5"
+        },
+        {
+          "name": "parking_lot_core",
+          "version": "0.9.12"
+        },
+        {
+          "name": "pastey",
+          "version": "0.2.3"
+        },
+        {
+          "name": "pem",
+          "version": "3.0.6"
+        },
+        {
+          "name": "pem",
+          "version": "4.0.0"
+        },
+        {
+          "name": "pem-rfc7468",
+          "version": "1.0.0"
+        },
+        {
+          "name": "percent-encoding",
+          "version": "2.3.2"
+        },
+        {
+          "name": "phf",
+          "version": "0.13.1"
+        },
+        {
+          "name": "phf_codegen",
+          "version": "0.13.1"
+        },
+        {
+          "name": "phf_generator",
+          "version": "0.13.1"
+        },
+        {
+          "name": "phf_macros",
+          "version": "0.13.1"
+        },
+        {
+          "name": "phf_shared",
+          "version": "0.13.1"
+        },
+        {
+          "name": "pin-project",
+          "version": "1.1.13"
+        },
+        {
+          "name": "pin-project-internal",
+          "version": "1.1.13"
+        },
+        {
+          "name": "pin-project-lite",
+          "version": "0.2.17"
+        },
+        {
+          "name": "pkcs8",
+          "version": "0.11.0"
+        },
+        {
+          "name": "pkg-config",
+          "version": "0.3.34"
+        },
+        {
+          "name": "poly1305",
+          "version": "0.8.0"
+        },
+        {
+          "name": "potential_utf",
+          "version": "0.1.6"
+        },
+        {
+          "name": "powerfmt",
+          "version": "0.2.0"
+        },
+        {
+          "name": "ppv-lite86",
+          "version": "0.2.21"
+        },
+        {
+          "name": "precomputed-hash",
+          "version": "0.1.1"
+        },
+        {
+          "name": "primefield",
+          "version": "0.14.0"
+        },
+        {
+          "name": "primeorder",
+          "version": "0.14.0"
+        },
+        {
+          "name": "proc-macro2",
+          "version": "1.0.107"
+        },
+        {
+          "name": "process-wrap",
+          "version": "10.0.1"
+        },
+        {
+          "name": "prost",
+          "version": "0.14.4"
+        },
+        {
+          "name": "prost-derive",
+          "version": "0.14.4"
+        },
+        {
+          "name": "quick-xml",
+          "version": "0.42.0"
+        },
+        {
+          "name": "quote",
+          "version": "1.0.47"
+        },
+        {
+          "name": "quoted_printable",
+          "version": "0.5.2"
+        },
+        {
+          "name": "rand",
+          "version": "0.8.8"
+        },
+        {
+          "name": "rand",
+          "version": "0.9.5"
+        },
+        {
+          "name": "rand_chacha",
+          "version": "0.3.1"
+        },
+        {
+          "name": "rand_chacha",
+          "version": "0.9.0"
+        },
+        {
+          "name": "rand_core",
+          "version": "0.10.1"
+        },
+        {
+          "name": "rand_core",
+          "version": "0.6.4"
+        },
+        {
+          "name": "rand_core",
+          "version": "0.9.5"
+        },
+        {
+          "name": "rcgen",
+          "version": "0.14.10"
+        },
+        {
+          "name": "ref-cast",
+          "version": "1.0.27"
+        },
+        {
+          "name": "ref-cast-impl",
+          "version": "1.0.27"
+        },
+        {
+          "name": "referencing",
+          "version": "0.57.0"
+        },
+        {
+          "name": "regex",
+          "version": "1.13.1"
+        },
+        {
+          "name": "regex-automata",
+          "version": "0.4.18"
+        },
+        {
+          "name": "regex-syntax",
+          "version": "0.8.11"
+        },
+        {
+          "name": "reqwest",
+          "version": "0.12.28"
+        },
+        {
+          "name": "reqwest",
+          "version": "0.13.5"
+        },
+        {
+          "name": "rfc6979",
+          "version": "0.6.0"
+        },
+        {
+          "name": "ring",
+          "version": "0.17.14"
+        },
+        {
+          "name": "rmcp",
+          "version": "3.5.0"
+        },
+        {
+          "name": "rmcp-macros",
+          "version": "3.5.0"
+        },
+        {
+          "name": "rquickjs",
+          "version": "0.14.0"
+        },
+        {
+          "name": "rquickjs-core",
+          "version": "0.14.0"
+        },
+        {
+          "name": "rquickjs-sys",
+          "version": "0.14.0"
+        },
+        {
+          "name": "rust-embed",
+          "version": "8.12.0"
+        },
+        {
+          "name": "rust-embed-impl",
+          "version": "8.12.0"
+        },
+        {
+          "name": "rust-embed-utils",
+          "version": "8.12.0"
+        },
+        {
+          "name": "rusticata-macros",
+          "version": "4.1.0"
+        },
+        {
+          "name": "rustix",
+          "version": "1.1.5"
+        },
+        {
+          "name": "rustix-linux-procfs",
+          "version": "0.1.1"
+        },
+        {
+          "name": "rustls",
+          "version": "0.23.46"
+        },
+        {
+          "name": "rustls-native-certs",
+          "version": "0.8.4"
+        },
+        {
+          "name": "rustls-pemfile",
+          "version": "2.2.0"
+        },
+        {
+          "name": "rustls-pki-types",
+          "version": "1.15.1"
+        },
+        {
+          "name": "rustls-platform-verifier",
+          "version": "0.7.1"
+        },
+        {
+          "name": "rustls-webpki",
+          "version": "0.103.16"
+        },
+        {
+          "name": "rustversion",
+          "version": "1.0.23"
+        },
+        {
+          "name": "ryu",
+          "version": "1.0.23"
+        },
+        {
+          "name": "same-file",
+          "version": "1.0.6"
+        },
+        {
+          "name": "schemars",
+          "version": "1.2.2"
+        },
+        {
+          "name": "schemars_derive",
+          "version": "1.2.2"
+        },
+        {
+          "name": "scopeguard",
+          "version": "1.2.0"
+        },
+        {
+          "name": "sec1",
+          "version": "0.8.1"
+        },
+        {
+          "name": "secrecy",
+          "version": "0.10.3"
+        },
+        {
+          "name": "semver",
+          "version": "1.0.28"
+        },
+        {
+          "name": "serde",
+          "version": "1.0.229"
+        },
+        {
+          "name": "serde_core",
+          "version": "1.0.229"
+        },
+        {
+          "name": "serde_derive",
+          "version": "1.0.229"
+        },
+        {
+          "name": "serde_derive_internals",
+          "version": "0.30.0"
+        },
+        {
+          "name": "serde_json",
+          "version": "1.0.151"
+        },
+        {
+          "name": "serde_path_to_error",
+          "version": "0.1.20"
+        },
+        {
+          "name": "serde_repr",
+          "version": "0.1.21"
+        },
+        {
+          "name": "serde_spanned",
+          "version": "0.6.9"
+        },
+        {
+          "name": "serde_urlencoded",
+          "version": "0.7.1"
+        },
+        {
+          "name": "serde_yaml",
+          "version": "0.9.34+deprecated"
+        },
+        {
+          "name": "sha1",
+          "version": "0.10.7"
+        },
+        {
+          "name": "sha2",
+          "version": "0.10.9"
+        },
+        {
+          "name": "sha2",
+          "version": "0.11.0"
+        },
+        {
+          "name": "sharded-slab",
+          "version": "0.1.7"
+        },
+        {
+          "name": "shlex",
+          "version": "2.0.1"
+        },
+        {
+          "name": "signal-hook-registry",
+          "version": "1.4.8"
+        },
+        {
+          "name": "signature",
+          "version": "2.2.0"
+        },
+        {
+          "name": "signature",
+          "version": "3.0.0"
+        },
+        {
+          "name": "simd-adler32",
+          "version": "0.3.10"
+        },
+        {
+          "name": "simdutf8",
+          "version": "0.1.5"
+        },
+        {
+          "name": "simple_asn1",
+          "version": "0.6.4"
+        },
+        {
+          "name": "siphasher",
+          "version": "1.0.4"
+        },
+        {
+          "name": "slab",
+          "version": "0.4.12"
+        },
+        {
+          "name": "smallvec",
+          "version": "1.16.2"
+        },
+        {
+          "name": "snafu",
+          "version": "0.8.9"
+        },
+        {
+          "name": "snafu-derive",
+          "version": "0.8.9"
+        },
+        {
+          "name": "socket2",
+          "version": "0.6.5"
+        },
+        {
+          "name": "spin",
+          "version": "0.9.9"
+        },
+        {
+          "name": "spki",
+          "version": "0.8.1"
+        },
+        {
+          "name": "sqlx",
+          "version": "0.8.6"
+        },
+        {
+          "name": "sqlx-core",
+          "version": "0.8.6"
+        },
+        {
+          "name": "sqlx-macros",
+          "version": "0.8.6"
+        },
+        {
+          "name": "sqlx-macros-core",
+          "version": "0.8.6"
+        },
+        {
+          "name": "sqlx-postgres",
+          "version": "0.8.6"
+        },
+        {
+          "name": "sqlx-sqlite",
+          "version": "0.8.6"
+        },
+        {
+          "name": "sse-stream",
+          "version": "0.2.6"
+        },
+        {
+          "name": "stable_deref_trait",
+          "version": "1.2.1"
+        },
+        {
+          "name": "static_assertions",
+          "version": "1.1.0"
+        },
+        {
+          "name": "string_cache",
+          "version": "0.9.0"
+        },
+        {
+          "name": "string_cache_codegen",
+          "version": "0.6.1"
+        },
+        {
+          "name": "stringprep",
+          "version": "0.1.5"
+        },
+        {
+          "name": "strsim",
+          "version": "0.11.1"
+        },
+        {
+          "name": "strum",
+          "version": "0.28.0"
+        },
+        {
+          "name": "strum_macros",
+          "version": "0.28.0"
+        },
+        {
+          "name": "subtle",
+          "version": "2.6.1"
+        },
+        {
+          "name": "syn",
+          "version": "2.0.119"
+        },
+        {
+          "name": "syn",
+          "version": "3.0.6"
+        },
+        {
+          "name": "sync_wrapper",
+          "version": "1.0.2"
+        },
+        {
+          "name": "synstructure",
+          "version": "0.13.2"
+        },
+        {
+          "name": "synstructure",
+          "version": "0.14.0"
+        },
+        {
+          "name": "system-agent",
+          "version": "0.1.0"
+        },
+        {
+          "name": "system-shared",
+          "version": "0.1.0"
+        },
+        {
+          "name": "tempfile",
+          "version": "3.27.0"
+        },
+        {
+          "name": "tendril",
+          "version": "0.5.1"
+        },
+        {
+          "name": "thiserror",
+          "version": "1.0.69"
+        },
+        {
+          "name": "thiserror",
+          "version": "2.0.21"
+        },
+        {
+          "name": "thiserror-impl",
+          "version": "1.0.69"
+        },
+        {
+          "name": "thiserror-impl",
+          "version": "2.0.21"
+        },
+        {
+          "name": "thread_local",
+          "version": "1.1.10"
+        },
+        {
+          "name": "time",
+          "version": "0.3.55"
+        },
+        {
+          "name": "time-core",
+          "version": "0.1.9"
+        },
+        {
+          "name": "time-macros",
+          "version": "0.2.32"
+        },
+        {
+          "name": "tinystr",
+          "version": "0.8.4"
+        },
+        {
+          "name": "tinyvec",
+          "version": "1.13.3"
+        },
+        {
+          "name": "tokio",
+          "version": "1.53.3"
+        },
+        {
+          "name": "tokio-macros",
+          "version": "2.7.2"
+        },
+        {
+          "name": "tokio-native-tls",
+          "version": "0.3.1"
+        },
+        {
+          "name": "tokio-rustls",
+          "version": "0.26.6"
+        },
+        {
+          "name": "tokio-stream",
+          "version": "0.1.19"
+        },
+        {
+          "name": "tokio-tungstenite",
+          "version": "0.29.0"
+        },
+        {
+          "name": "tokio-util",
+          "version": "0.7.19"
+        },
+        {
+          "name": "toml",
+          "version": "0.8.23"
+        },
+        {
+          "name": "toml_datetime",
+          "version": "0.6.11"
+        },
+        {
+          "name": "toml_edit",
+          "version": "0.22.27"
+        },
+        {
+          "name": "toml_write",
+          "version": "0.1.2"
+        },
+        {
+          "name": "tonic",
+          "version": "0.14.6"
+        },
+        {
+          "name": "tonic-prost",
+          "version": "0.14.6"
+        },
+        {
+          "name": "tower",
+          "version": "0.5.3"
+        },
+        {
+          "name": "tower-http",
+          "version": "0.6.11"
+        },
+        {
+          "name": "tower-layer",
+          "version": "0.3.3"
+        },
+        {
+          "name": "tower-service",
+          "version": "0.3.3"
+        },
+        {
+          "name": "tracing",
+          "version": "0.1.44"
+        },
+        {
+          "name": "tracing-attributes",
+          "version": "0.1.31"
+        },
+        {
+          "name": "tracing-core",
+          "version": "0.1.36"
+        },
+        {
+          "name": "tracing-log",
+          "version": "0.2.0"
+        },
+        {
+          "name": "tracing-opentelemetry",
+          "version": "0.32.1"
+        },
+        {
+          "name": "tracing-subscriber",
+          "version": "0.3.23"
+        },
+        {
+          "name": "try-lock",
+          "version": "0.2.5"
+        },
+        {
+          "name": "tungstenite",
+          "version": "0.29.0"
+        },
+        {
+          "name": "typenum",
+          "version": "1.20.1"
+        },
+        {
+          "name": "unicase",
+          "version": "2.9.0"
+        },
+        {
+          "name": "unicode-bidi",
+          "version": "0.3.18"
+        },
+        {
+          "name": "unicode-general-category",
+          "version": "1.1.0"
+        },
+        {
+          "name": "unicode-ident",
+          "version": "1.0.26"
+        },
+        {
+          "name": "unicode-normalization",
+          "version": "0.1.25"
+        },
+        {
+          "name": "unicode-properties",
+          "version": "0.1.4"
+        },
+        {
+          "name": "universal-hash",
+          "version": "0.5.1"
+        },
+        {
+          "name": "unsafe-libyaml",
+          "version": "0.2.11"
+        },
+        {
+          "name": "untrusted",
+          "version": "0.7.1"
+        },
+        {
+          "name": "untrusted",
+          "version": "0.9.0"
+        },
+        {
+          "name": "url",
+          "version": "2.5.8"
+        },
+        {
+          "name": "utf16_iter",
+          "version": "1.0.5"
+        },
+        {
+          "name": "utf8_iter",
+          "version": "1.0.4"
+        },
+        {
+          "name": "uuid",
+          "version": "1.26.1"
+        },
+        {
+          "name": "uuid-simd",
+          "version": "0.8.0"
+        },
+        {
+          "name": "vcpkg",
+          "version": "0.2.15"
+        },
+        {
+          "name": "version_check",
+          "version": "0.9.5"
+        },
+        {
+          "name": "vsimd",
+          "version": "0.8.0"
+        },
+        {
+          "name": "walkdir",
+          "version": "2.5.0"
+        },
+        {
+          "name": "want",
+          "version": "0.3.1"
+        },
+        {
+          "name": "web-time",
+          "version": "1.1.0"
+        },
+        {
+          "name": "web_atoms",
+          "version": "0.2.6"
+        },
+        {
+          "name": "webpki-roots",
+          "version": "1.0.10"
+        },
+        {
+          "name": "whoami",
+          "version": "1.6.1"
+        },
+        {
+          "name": "winnow",
+          "version": "0.7.15"
+        },
+        {
+          "name": "wnaf",
+          "version": "0.14.1"
+        },
+        {
+          "name": "write16",
+          "version": "1.0.0"
+        },
+        {
+          "name": "writeable",
+          "version": "0.6.4"
+        },
+        {
+          "name": "x509-parser",
+          "version": "0.18.1"
+        },
+        {
+          "name": "xml5ever",
+          "version": "0.38.0"
+        },
+        {
+          "name": "yasna",
+          "version": "0.6.0"
+        },
+        {
+          "name": "yoke",
+          "version": "0.8.3"
+        },
+        {
+          "name": "yoke-derive",
+          "version": "0.8.4"
+        },
+        {
+          "name": "zerocopy",
+          "version": "0.8.59"
+        },
+        {
+          "name": "zerofrom",
+          "version": "0.1.8"
+        },
+        {
+          "name": "zerofrom-derive",
+          "version": "0.1.8"
+        },
+        {
+          "name": "zeroize",
+          "version": "1.9.0"
+        },
+        {
+          "name": "zeroize_derive",
+          "version": "1.5.0"
+        },
+        {
+          "name": "zerotrie",
+          "version": "0.2.5"
+        },
+        {
+          "name": "zerovec",
+          "version": "0.11.8"
+        },
+        {
+          "name": "zerovec-derive",
+          "version": "0.11.6"
+        },
+        {
+          "name": "zmij",
+          "version": "1.0.23"
+        }
+      ],
+      "rsa_selected": false
+    },
+    "x86_64-unknown-linux-gnu": {
+      "packages": [
+        {
+          "name": "adam",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-build",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-catalog",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-channel",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-channel-auth",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-channel-eve",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-channel-mcp",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-channel-slack",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-compiler",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-connections",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-context",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-definitions",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-discover",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-extension",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-harness",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-host",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-instrumentation",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-instrumentation-runtime",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-macros",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-memory",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-model",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-oauth",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-protocol",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-registry",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-runtime",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-sandbox",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-sandbox-docker",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-sandbox-egress",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-sandbox-process",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-self-modification",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-session",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-subagents",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-tasks",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-tools",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-tracing",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-workflow",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adam-workflow-program",
+          "version": "0.1.27"
+        },
+        {
+          "name": "adler2",
+          "version": "2.0.1"
+        },
+        {
+          "name": "aead",
+          "version": "0.5.2"
+        },
+        {
+          "name": "ahash",
+          "version": "0.8.12"
+        },
+        {
+          "name": "aho-corasick",
+          "version": "1.1.5"
+        },
+        {
+          "name": "allocator-api2",
+          "version": "0.2.21"
+        },
+        {
+          "name": "ambient-authority",
+          "version": "0.0.2"
+        },
+        {
+          "name": "anyhow",
+          "version": "1.0.104"
+        },
+        {
+          "name": "arc-swap",
+          "version": "1.9.2"
+        },
+        {
+          "name": "arrayvec",
+          "version": "0.5.2"
+        },
+        {
+          "name": "arrayvec",
+          "version": "0.7.8"
+        },
+        {
+          "name": "asn1-rs",
+          "version": "0.7.2"
+        },
+        {
+          "name": "asn1-rs-derive",
+          "version": "0.6.0"
+        },
+        {
+          "name": "asn1-rs-impl",
+          "version": "0.2.0"
+        },
+        {
+          "name": "async-compression",
+          "version": "0.4.50"
+        },
+        {
+          "name": "async-stream",
+          "version": "0.3.6"
+        },
+        {
+          "name": "async-stream-impl",
+          "version": "0.3.6"
+        },
+        {
+          "name": "async-trait",
+          "version": "0.1.92"
+        },
+        {
+          "name": "atoi",
+          "version": "2.0.0"
+        },
+        {
+          "name": "atomic-waker",
+          "version": "1.1.2"
+        },
+        {
+          "name": "autocfg",
+          "version": "1.5.1"
+        },
+        {
+          "name": "aws-lc-rs",
+          "version": "1.18.1"
+        },
+        {
+          "name": "aws-lc-sys",
+          "version": "0.45.0"
+        },
+        {
+          "name": "axum",
+          "version": "0.8.9"
+        },
+        {
+          "name": "axum-core",
+          "version": "0.5.6"
+        },
+        {
+          "name": "base16ct",
+          "version": "1.0.0"
+        },
+        {
+          "name": "base64",
+          "version": "0.13.1"
+        },
+        {
+          "name": "base64",
+          "version": "0.22.1"
+        },
+        {
+          "name": "base64",
+          "version": "0.23.1"
+        },
+        {
+          "name": "base64ct",
+          "version": "1.8.3"
+        },
+        {
+          "name": "bit-set",
+          "version": "0.8.0"
+        },
+        {
+          "name": "bit-vec",
+          "version": "0.8.0"
+        },
+        {
+          "name": "bitflags",
+          "version": "1.3.2"
+        },
+        {
+          "name": "bitflags",
+          "version": "2.13.2"
+        },
+        {
+          "name": "blake3",
+          "version": "1.8.7"
+        },
+        {
+          "name": "block-buffer",
+          "version": "0.10.4"
+        },
+        {
+          "name": "block-buffer",
+          "version": "0.12.1"
+        },
+        {
+          "name": "bollard",
+          "version": "0.21.1"
+        },
+        {
+          "name": "bollard-stubs",
+          "version": "1.53.1-rc.29.3.1"
+        },
+        {
+          "name": "borrow-or-share",
+          "version": "0.2.4"
+        },
+        {
+          "name": "bufstream",
+          "version": "0.1.4"
+        },
+        {
+          "name": "bytecount",
+          "version": "0.6.9"
+        },
+        {
+          "name": "byteorder",
+          "version": "1.5.0"
+        },
+        {
+          "name": "bytes",
+          "version": "1.12.1"
+        },
+        {
+          "name": "camino",
+          "version": "1.2.6"
+        },
+        {
+          "name": "cap-primitives",
+          "version": "4.0.3"
+        },
+        {
+          "name": "cap-std",
+          "version": "4.0.3"
+        },
+        {
+          "name": "cargo-platform",
+          "version": "0.3.3"
+        },
+        {
+          "name": "cargo_metadata",
+          "version": "0.23.1"
+        },
+        {
+          "name": "cc",
+          "version": "1.5.1"
+        },
+        {
+          "name": "cfg-if",
+          "version": "1.0.5"
+        },
+        {
+          "name": "cfg_aliases",
+          "version": "0.2.2"
+        },
+        {
+          "name": "chacha20",
+          "version": "0.9.1"
+        },
+        {
+          "name": "chacha20poly1305",
+          "version": "0.10.1"
+        },
+        {
+          "name": "charset",
+          "version": "0.1.5"
+        },
+        {
+          "name": "chrono",
+          "version": "0.4.45"
+        },
+        {
+          "name": "cipher",
+          "version": "0.4.4"
+        },
+        {
+          "name": "cmake",
+          "version": "0.1.58"
+        },
+        {
+          "name": "cmov",
+          "version": "0.5.4"
+        },
+        {
+          "name": "compression-codecs",
+          "version": "0.4.45"
+        },
+        {
+          "name": "compression-core",
+          "version": "0.4.33"
+        },
+        {
+          "name": "const-oid",
+          "version": "0.10.2"
+        },
+        {
+          "name": "constant_time_eq",
+          "version": "0.4.2"
+        },
+        {
+          "name": "core-foundation-sys",
+          "version": "0.8.7"
+        },
+        {
+          "name": "core_detect",
+          "version": "1.0.0"
+        },
+        {
+          "name": "cpubits",
+          "version": "0.1.1"
+        },
+        {
+          "name": "cpufeatures",
+          "version": "0.2.17"
+        },
+        {
+          "name": "cpufeatures",
+          "version": "0.3.1"
+        },
+        {
+          "name": "crc",
+          "version": "3.4.0"
+        },
+        {
+          "name": "crc-catalog",
+          "version": "2.5.0"
+        },
+        {
+          "name": "crc32fast",
+          "version": "1.5.2"
+        },
+        {
+          "name": "croner",
+          "version": "2.2.0"
+        },
+        {
+          "name": "crossbeam-queue",
+          "version": "0.3.14"
+        },
+        {
+          "name": "crossbeam-utils",
+          "version": "0.8.23"
+        },
+        {
+          "name": "crypto-bigint",
+          "version": "0.7.8"
+        },
+        {
+          "name": "crypto-common",
+          "version": "0.1.7"
+        },
+        {
+          "name": "crypto-common",
+          "version": "0.2.2"
+        },
+        {
+          "name": "ctutils",
+          "version": "0.4.5"
+        },
+        {
+          "name": "darling",
+          "version": "0.24.1"
+        },
+        {
+          "name": "darling_core",
+          "version": "0.24.1"
+        },
+        {
+          "name": "darling_macro",
+          "version": "0.24.1"
+        },
+        {
+          "name": "data-encoding",
+          "version": "2.11.1"
+        },
+        {
+          "name": "der",
+          "version": "0.8.2"
+        },
+        {
+          "name": "der-parser",
+          "version": "10.0.0"
+        },
+        {
+          "name": "deranged",
+          "version": "0.5.8"
+        },
+        {
+          "name": "digest",
+          "version": "0.10.7"
+        },
+        {
+          "name": "digest",
+          "version": "0.11.3"
+        },
+        {
+          "name": "displaydoc",
+          "version": "0.2.7"
+        },
+        {
+          "name": "dotenvy",
+          "version": "0.15.7"
+        },
+        {
+          "name": "dunce",
+          "version": "1.0.5"
+        },
+        {
+          "name": "dyn-clone",
+          "version": "1.0.20"
+        },
+        {
+          "name": "ecdsa",
+          "version": "0.17.0"
+        },
+        {
+          "name": "either",
+          "version": "1.18.0"
+        },
+        {
+          "name": "elliptic-curve",
+          "version": "0.14.2"
+        },
+        {
+          "name": "email-encoding",
+          "version": "0.4.2"
+        },
+        {
+          "name": "email_address",
+          "version": "0.2.9"
+        },
+        {
+          "name": "encoding_rs",
+          "version": "0.8.42"
+        },
+        {
+          "name": "equivalent",
+          "version": "1.0.2"
+        },
+        {
+          "name": "errno",
+          "version": "0.3.14"
+        },
+        {
+          "name": "event-listener",
+          "version": "5.4.2"
+        },
+        {
+          "name": "fancy-regex",
+          "version": "0.19.2"
+        },
+        {
+          "name": "fastrand",
+          "version": "2.5.0"
+        },
+        {
+          "name": "ferralk-glob",
+          "version": "1.1.0"
+        },
+        {
+          "name": "ff",
+          "version": "0.14.0"
+        },
+        {
+          "name": "filetime",
+          "version": "0.2.29"
+        },
+        {
+          "name": "find-msvc-tools",
+          "version": "0.1.14"
+        },
+        {
+          "name": "flate2",
+          "version": "1.1.10"
+        },
+        {
+          "name": "fluent-uri",
+          "version": "0.4.1"
+        },
+        {
+          "name": "flume",
+          "version": "0.11.1"
+        },
+        {
+          "name": "fnv",
+          "version": "1.0.7"
+        },
+        {
+          "name": "foldhash",
+          "version": "0.1.5"
+        },
+        {
+          "name": "foldhash",
+          "version": "0.2.0"
+        },
+        {
+          "name": "foreign-types",
+          "version": "0.3.2"
+        },
+        {
+          "name": "foreign-types-shared",
+          "version": "0.1.1"
+        },
+        {
+          "name": "form_urlencoded",
+          "version": "1.2.2"
+        },
+        {
+          "name": "fraction",
+          "version": "0.17.0"
+        },
+        {
+          "name": "fs-set-times",
+          "version": "0.20.3"
+        },
+        {
+          "name": "fs4",
+          "version": "1.1.0"
+        },
+        {
+          "name": "fs_extra",
+          "version": "1.3.0"
+        },
+        {
+          "name": "futures",
+          "version": "0.3.34"
+        },
+        {
+          "name": "futures-channel",
+          "version": "0.3.34"
+        },
+        {
+          "name": "futures-core",
+          "version": "0.3.34"
+        },
+        {
+          "name": "futures-executor",
+          "version": "0.3.34"
+        },
+        {
+          "name": "futures-intrusive",
+          "version": "0.5.0"
+        },
+        {
+          "name": "futures-io",
+          "version": "0.3.34"
+        },
+        {
+          "name": "futures-macro",
+          "version": "0.3.34"
+        },
+        {
+          "name": "futures-sink",
+          "version": "0.3.34"
+        },
+        {
+          "name": "futures-task",
+          "version": "0.3.34"
+        },
+        {
+          "name": "futures-util",
+          "version": "0.3.34"
+        },
+        {
+          "name": "generic-array",
+          "version": "0.14.7"
+        },
+        {
+          "name": "getrandom",
+          "version": "0.2.17"
+        },
+        {
+          "name": "getrandom",
+          "version": "0.3.4"
+        },
+        {
+          "name": "getrandom",
+          "version": "0.4.3"
+        },
+        {
+          "name": "group",
+          "version": "0.14.0"
+        },
+        {
+          "name": "h2",
+          "version": "0.4.19"
+        },
+        {
+          "name": "hashbrown",
+          "version": "0.15.5"
+        },
+        {
+          "name": "hashbrown",
+          "version": "0.17.1"
+        },
+        {
+          "name": "hashlink",
+          "version": "0.10.0"
+        },
+        {
+          "name": "heck",
+          "version": "0.5.0"
+        },
+        {
+          "name": "hex",
+          "version": "0.4.3"
+        },
+        {
+          "name": "hkdf",
+          "version": "0.12.4"
+        },
+        {
+          "name": "hmac",
+          "version": "0.12.1"
+        },
+        {
+          "name": "hmac",
+          "version": "0.13.0"
+        },
+        {
+          "name": "home",
+          "version": "0.5.12"
+        },
+        {
+          "name": "htmd",
+          "version": "0.5.5"
+        },
+        {
+          "name": "html5ever",
+          "version": "0.38.0"
+        },
+        {
+          "name": "http",
+          "version": "1.5.0"
+        },
+        {
+          "name": "http-body",
+          "version": "1.1.0"
+        },
+        {
+          "name": "http-body-util",
+          "version": "0.1.5"
+        },
+        {
+          "name": "http-serde",
+          "version": "2.1.1"
+        },
+        {
+          "name": "httparse",
+          "version": "1.10.1"
+        },
+        {
+          "name": "httpdate",
+          "version": "1.0.3"
+        },
+        {
+          "name": "humantime",
+          "version": "2.4.0"
+        },
+        {
+          "name": "hybrid-array",
+          "version": "0.4.15"
+        },
+        {
+          "name": "hyper",
+          "version": "1.11.1"
+        },
+        {
+          "name": "hyper-rustls",
+          "version": "0.27.10"
+        },
+        {
+          "name": "hyper-timeout",
+          "version": "0.5.2"
+        },
+        {
+          "name": "hyper-util",
+          "version": "0.1.21"
+        },
+        {
+          "name": "hyperlocal",
+          "version": "0.9.1"
+        },
+        {
+          "name": "iana-time-zone",
+          "version": "0.1.65"
+        },
+        {
+          "name": "icu_collator",
+          "version": "2.3.1"
+        },
+        {
+          "name": "icu_collator_data",
+          "version": "2.3.0"
+        },
+        {
+          "name": "icu_collections",
+          "version": "2.3.0"
+        },
+        {
+          "name": "icu_locale_core",
+          "version": "2.3.0"
+        },
+        {
+          "name": "icu_locale_fallback",
+          "version": "2.3.0"
+        },
+        {
+          "name": "icu_locale_fallback_data",
+          "version": "2.3.0"
+        },
+        {
+          "name": "icu_normalizer",
+          "version": "2.3.0"
+        },
+        {
+          "name": "icu_normalizer_data",
+          "version": "2.3.0"
+        },
+        {
+          "name": "icu_properties",
+          "version": "2.3.0"
+        },
+        {
+          "name": "icu_properties_data",
+          "version": "2.3.0"
+        },
+        {
+          "name": "icu_provider",
+          "version": "2.3.1"
+        },
+        {
+          "name": "ident_case",
+          "version": "1.0.1"
+        },
+        {
+          "name": "idna",
+          "version": "1.1.0"
+        },
+        {
+          "name": "idna_adapter",
+          "version": "1.2.2"
+        },
+        {
+          "name": "imap",
+          "version": "2.4.1"
+        },
+        {
+          "name": "imap-proto",
+          "version": "0.10.2"
+        },
+        {
+          "name": "indexmap",
+          "version": "2.14.2"
+        },
+        {
+          "name": "inout",
+          "version": "0.1.4"
+        },
+        {
+          "name": "inventory",
+          "version": "0.3.24"
+        },
+        {
+          "name": "io-extras",
+          "version": "0.19.0"
+        },
+        {
+          "name": "io-lifetimes",
+          "version": "2.0.4"
+        },
+        {
+          "name": "io-lifetimes",
+          "version": "3.0.1"
+        },
+        {
+          "name": "ipnet",
+          "version": "2.12.2"
+        },
+        {
+          "name": "itertools",
+          "version": "0.13.0"
+        },
+        {
+          "name": "itertools",
+          "version": "0.14.0"
+        },
+        {
+          "name": "itoa",
+          "version": "1.0.18"
+        },
+        {
+          "name": "jobserver",
+          "version": "0.1.35"
+        },
+        {
+          "name": "jsonschema",
+          "version": "0.57.0"
+        },
+        {
+          "name": "jsonschema-regex",
+          "version": "0.57.0"
+        },
+        {
+          "name": "jsonschema-value",
+          "version": "0.57.0"
+        },
+        {
+          "name": "jsonwebtoken",
+          "version": "10.4.0"
+        },
+        {
+          "name": "jsonwebtoken",
+          "version": "9.3.1"
+        },
+        {
+          "name": "lazy_static",
+          "version": "1.5.1"
+        },
+        {
+          "name": "lettre",
+          "version": "0.11.23"
+        },
+        {
+          "name": "lexical-core",
+          "version": "0.7.6"
+        },
+        {
+          "name": "libc",
+          "version": "0.2.189"
+        },
+        {
+          "name": "libsqlite3-sys",
+          "version": "0.30.1"
+        },
+        {
+          "name": "linux-raw-sys",
+          "version": "0.12.1"
+        },
+        {
+          "name": "litemap",
+          "version": "0.8.3"
+        },
+        {
+          "name": "lock_api",
+          "version": "0.4.14"
+        },
+        {
+          "name": "log",
+          "version": "0.4.34"
+        },
+        {
+          "name": "mailparse",
+          "version": "0.16.1"
+        },
+        {
+          "name": "markup5ever",
+          "version": "0.38.0"
+        },
+        {
+          "name": "markup5ever_rcdom",
+          "version": "0.38.0+unofficial"
+        },
+        {
+          "name": "matchers",
+          "version": "0.2.0"
+        },
+        {
+          "name": "matchit",
+          "version": "0.8.4"
+        },
+        {
+          "name": "maybe-owned",
+          "version": "0.3.4"
+        },
+        {
+          "name": "md-5",
+          "version": "0.10.6"
+        },
+        {
+          "name": "memchr",
+          "version": "2.8.3"
+        },
+        {
+          "name": "memo-map",
+          "version": "0.3.4"
+        },
+        {
+          "name": "micromap",
+          "version": "0.3.0"
+        },
+        {
+          "name": "mime",
+          "version": "0.3.17"
+        },
+        {
+          "name": "mime_guess",
+          "version": "2.0.5"
+        },
+        {
+          "name": "minijinja",
+          "version": "2.24.0"
+        },
+        {
+          "name": "minimal-lexical",
+          "version": "0.2.1"
+        },
+        {
+          "name": "miniz_oxide",
+          "version": "0.9.1"
+        },
+        {
+          "name": "mio",
+          "version": "1.2.3"
+        },
+        {
+          "name": "multiversion_no_op",
+          "version": "1.0.0"
+        },
+        {
+          "name": "native-tls",
+          "version": "0.2.18"
+        },
+        {
+          "name": "new_debug_unreachable",
+          "version": "1.0.6"
+        },
+        {
+          "name": "nix",
+          "version": "0.31.3"
+        },
+        {
+          "name": "nom",
+          "version": "5.1.3"
+        },
+        {
+          "name": "nom",
+          "version": "7.1.3"
+        },
+        {
+          "name": "nom",
+          "version": "8.0.0"
+        },
+        {
+          "name": "nu-ansi-term",
+          "version": "0.50.3"
+        },
+        {
+          "name": "num",
+          "version": "0.4.3"
+        },
+        {
+          "name": "num-bigint",
+          "version": "0.4.8"
+        },
+        {
+          "name": "num-cmp",
+          "version": "0.1.0"
+        },
+        {
+          "name": "num-complex",
+          "version": "0.4.6"
+        },
+        {
+          "name": "num-conv",
+          "version": "0.2.2"
+        },
+        {
+          "name": "num-integer",
+          "version": "0.1.47"
+        },
+        {
+          "name": "num-iter",
+          "version": "0.1.46"
+        },
+        {
+          "name": "num-rational",
+          "version": "0.4.2"
+        },
+        {
+          "name": "num-traits",
+          "version": "0.2.19"
+        },
+        {
+          "name": "oauth2",
+          "version": "5.0.0"
+        },
+        {
+          "name": "object_store",
+          "version": "0.11.2"
+        },
+        {
+          "name": "octocrab",
+          "version": "0.54.2"
+        },
+        {
+          "name": "oid-registry",
+          "version": "0.8.1"
+        },
+        {
+          "name": "once_cell",
+          "version": "1.21.4"
+        },
+        {
+          "name": "opaque-debug",
+          "version": "0.3.1"
+        },
+        {
+          "name": "openssl",
+          "version": "0.10.81"
+        },
+        {
+          "name": "openssl-macros",
+          "version": "0.1.1"
+        },
+        {
+          "name": "openssl-probe",
+          "version": "0.2.1"
+        },
+        {
+          "name": "openssl-sys",
+          "version": "0.9.117"
+        },
+        {
+          "name": "opentelemetry",
+          "version": "0.31.0"
+        },
+        {
+          "name": "opentelemetry-http",
+          "version": "0.31.0"
+        },
+        {
+          "name": "opentelemetry-otlp",
+          "version": "0.31.1"
+        },
+        {
+          "name": "opentelemetry-proto",
+          "version": "0.31.0"
+        },
+        {
+          "name": "opentelemetry-semantic-conventions",
+          "version": "0.31.0"
+        },
+        {
+          "name": "opentelemetry_sdk",
+          "version": "0.31.0"
+        },
+        {
+          "name": "outref",
+          "version": "0.5.2"
+        },
+        {
+          "name": "p521",
+          "version": "0.14.0"
+        },
+        {
+          "name": "parking",
+          "version": "2.2.1"
+        },
+        {
+          "name": "parking_lot",
+          "version": "0.12.5"
+        },
+        {
+          "name": "parking_lot_core",
+          "version": "0.9.12"
+        },
+        {
+          "name": "pastey",
+          "version": "0.2.3"
+        },
+        {
+          "name": "pem",
+          "version": "3.0.6"
+        },
+        {
+          "name": "pem",
+          "version": "4.0.0"
+        },
+        {
+          "name": "pem-rfc7468",
+          "version": "1.0.0"
+        },
+        {
+          "name": "percent-encoding",
+          "version": "2.3.2"
+        },
+        {
+          "name": "phf",
+          "version": "0.13.1"
+        },
+        {
+          "name": "phf_codegen",
+          "version": "0.13.1"
+        },
+        {
+          "name": "phf_generator",
+          "version": "0.13.1"
+        },
+        {
+          "name": "phf_macros",
+          "version": "0.13.1"
+        },
+        {
+          "name": "phf_shared",
+          "version": "0.13.1"
+        },
+        {
+          "name": "pin-project",
+          "version": "1.1.13"
+        },
+        {
+          "name": "pin-project-internal",
+          "version": "1.1.13"
+        },
+        {
+          "name": "pin-project-lite",
+          "version": "0.2.17"
+        },
+        {
+          "name": "pkcs8",
+          "version": "0.11.0"
+        },
+        {
+          "name": "pkg-config",
+          "version": "0.3.34"
+        },
+        {
+          "name": "poly1305",
+          "version": "0.8.0"
+        },
+        {
+          "name": "potential_utf",
+          "version": "0.1.6"
+        },
+        {
+          "name": "powerfmt",
+          "version": "0.2.0"
+        },
+        {
+          "name": "ppv-lite86",
+          "version": "0.2.21"
+        },
+        {
+          "name": "precomputed-hash",
+          "version": "0.1.1"
+        },
+        {
+          "name": "primefield",
+          "version": "0.14.0"
+        },
+        {
+          "name": "primeorder",
+          "version": "0.14.0"
+        },
+        {
+          "name": "proc-macro2",
+          "version": "1.0.107"
+        },
+        {
+          "name": "process-wrap",
+          "version": "10.0.1"
+        },
+        {
+          "name": "prost",
+          "version": "0.14.4"
+        },
+        {
+          "name": "prost-derive",
+          "version": "0.14.4"
+        },
+        {
+          "name": "quick-xml",
+          "version": "0.42.0"
+        },
+        {
+          "name": "quote",
+          "version": "1.0.47"
+        },
+        {
+          "name": "quoted_printable",
+          "version": "0.5.2"
+        },
+        {
+          "name": "rand",
+          "version": "0.8.8"
+        },
+        {
+          "name": "rand",
+          "version": "0.9.5"
+        },
+        {
+          "name": "rand_chacha",
+          "version": "0.3.1"
+        },
+        {
+          "name": "rand_chacha",
+          "version": "0.9.0"
+        },
+        {
+          "name": "rand_core",
+          "version": "0.10.1"
+        },
+        {
+          "name": "rand_core",
+          "version": "0.6.4"
+        },
+        {
+          "name": "rand_core",
+          "version": "0.9.5"
+        },
+        {
+          "name": "rcgen",
+          "version": "0.14.10"
+        },
+        {
+          "name": "ref-cast",
+          "version": "1.0.27"
+        },
+        {
+          "name": "ref-cast-impl",
+          "version": "1.0.27"
+        },
+        {
+          "name": "referencing",
+          "version": "0.57.0"
+        },
+        {
+          "name": "regex",
+          "version": "1.13.1"
+        },
+        {
+          "name": "regex-automata",
+          "version": "0.4.18"
+        },
+        {
+          "name": "regex-syntax",
+          "version": "0.8.11"
+        },
+        {
+          "name": "reqwest",
+          "version": "0.12.28"
+        },
+        {
+          "name": "reqwest",
+          "version": "0.13.5"
+        },
+        {
+          "name": "rfc6979",
+          "version": "0.6.0"
+        },
+        {
+          "name": "ring",
+          "version": "0.17.14"
+        },
+        {
+          "name": "rmcp",
+          "version": "3.5.0"
+        },
+        {
+          "name": "rmcp-macros",
+          "version": "3.5.0"
+        },
+        {
+          "name": "rquickjs",
+          "version": "0.14.0"
+        },
+        {
+          "name": "rquickjs-core",
+          "version": "0.14.0"
+        },
+        {
+          "name": "rquickjs-sys",
+          "version": "0.14.0"
+        },
+        {
+          "name": "rust-embed",
+          "version": "8.12.0"
+        },
+        {
+          "name": "rust-embed-impl",
+          "version": "8.12.0"
+        },
+        {
+          "name": "rust-embed-utils",
+          "version": "8.12.0"
+        },
+        {
+          "name": "rusticata-macros",
+          "version": "4.1.0"
+        },
+        {
+          "name": "rustix",
+          "version": "1.1.5"
+        },
+        {
+          "name": "rustix-linux-procfs",
+          "version": "0.1.1"
+        },
+        {
+          "name": "rustls",
+          "version": "0.23.46"
+        },
+        {
+          "name": "rustls-native-certs",
+          "version": "0.8.4"
+        },
+        {
+          "name": "rustls-pemfile",
+          "version": "2.2.0"
+        },
+        {
+          "name": "rustls-pki-types",
+          "version": "1.15.1"
+        },
+        {
+          "name": "rustls-platform-verifier",
+          "version": "0.7.1"
+        },
+        {
+          "name": "rustls-webpki",
+          "version": "0.103.16"
+        },
+        {
+          "name": "rustversion",
+          "version": "1.0.23"
+        },
+        {
+          "name": "ryu",
+          "version": "1.0.23"
+        },
+        {
+          "name": "same-file",
+          "version": "1.0.6"
+        },
+        {
+          "name": "schemars",
+          "version": "1.2.2"
+        },
+        {
+          "name": "schemars_derive",
+          "version": "1.2.2"
+        },
+        {
+          "name": "scopeguard",
+          "version": "1.2.0"
+        },
+        {
+          "name": "sec1",
+          "version": "0.8.1"
+        },
+        {
+          "name": "secrecy",
+          "version": "0.10.3"
+        },
+        {
+          "name": "semver",
+          "version": "1.0.28"
+        },
+        {
+          "name": "serde",
+          "version": "1.0.229"
+        },
+        {
+          "name": "serde_core",
+          "version": "1.0.229"
+        },
+        {
+          "name": "serde_derive",
+          "version": "1.0.229"
+        },
+        {
+          "name": "serde_derive_internals",
+          "version": "0.30.0"
+        },
+        {
+          "name": "serde_json",
+          "version": "1.0.151"
+        },
+        {
+          "name": "serde_path_to_error",
+          "version": "0.1.20"
+        },
+        {
+          "name": "serde_repr",
+          "version": "0.1.21"
+        },
+        {
+          "name": "serde_spanned",
+          "version": "0.6.9"
+        },
+        {
+          "name": "serde_urlencoded",
+          "version": "0.7.1"
+        },
+        {
+          "name": "serde_yaml",
+          "version": "0.9.34+deprecated"
+        },
+        {
+          "name": "sha1",
+          "version": "0.10.7"
+        },
+        {
+          "name": "sha2",
+          "version": "0.10.9"
+        },
+        {
+          "name": "sha2",
+          "version": "0.11.0"
+        },
+        {
+          "name": "sharded-slab",
+          "version": "0.1.7"
+        },
+        {
+          "name": "shlex",
+          "version": "2.0.1"
+        },
+        {
+          "name": "signal-hook-registry",
+          "version": "1.4.8"
+        },
+        {
+          "name": "signature",
+          "version": "2.2.0"
+        },
+        {
+          "name": "signature",
+          "version": "3.0.0"
+        },
+        {
+          "name": "simd-adler32",
+          "version": "0.3.10"
+        },
+        {
+          "name": "simdutf8",
+          "version": "0.1.5"
+        },
+        {
+          "name": "simple_asn1",
+          "version": "0.6.4"
+        },
+        {
+          "name": "siphasher",
+          "version": "1.0.4"
+        },
+        {
+          "name": "slab",
+          "version": "0.4.12"
+        },
+        {
+          "name": "smallvec",
+          "version": "1.16.2"
+        },
+        {
+          "name": "snafu",
+          "version": "0.8.9"
+        },
+        {
+          "name": "snafu-derive",
+          "version": "0.8.9"
+        },
+        {
+          "name": "socket2",
+          "version": "0.6.5"
+        },
+        {
+          "name": "spin",
+          "version": "0.9.9"
+        },
+        {
+          "name": "spki",
+          "version": "0.8.1"
+        },
+        {
+          "name": "sqlx",
+          "version": "0.8.6"
+        },
+        {
+          "name": "sqlx-core",
+          "version": "0.8.6"
+        },
+        {
+          "name": "sqlx-macros",
+          "version": "0.8.6"
+        },
+        {
+          "name": "sqlx-macros-core",
+          "version": "0.8.6"
+        },
+        {
+          "name": "sqlx-postgres",
+          "version": "0.8.6"
+        },
+        {
+          "name": "sqlx-sqlite",
+          "version": "0.8.6"
+        },
+        {
+          "name": "sse-stream",
+          "version": "0.2.6"
+        },
+        {
+          "name": "stable_deref_trait",
+          "version": "1.2.1"
+        },
+        {
+          "name": "static_assertions",
+          "version": "1.1.0"
+        },
+        {
+          "name": "string_cache",
+          "version": "0.9.0"
+        },
+        {
+          "name": "string_cache_codegen",
+          "version": "0.6.1"
+        },
+        {
+          "name": "stringprep",
+          "version": "0.1.5"
+        },
+        {
+          "name": "strsim",
+          "version": "0.11.1"
+        },
+        {
+          "name": "strum",
+          "version": "0.28.0"
+        },
+        {
+          "name": "strum_macros",
+          "version": "0.28.0"
+        },
+        {
+          "name": "subtle",
+          "version": "2.6.1"
+        },
+        {
+          "name": "syn",
+          "version": "2.0.119"
+        },
+        {
+          "name": "syn",
+          "version": "3.0.6"
+        },
+        {
+          "name": "sync_wrapper",
+          "version": "1.0.2"
+        },
+        {
+          "name": "synstructure",
+          "version": "0.13.2"
+        },
+        {
+          "name": "synstructure",
+          "version": "0.14.0"
+        },
+        {
+          "name": "system-agent",
+          "version": "0.1.0"
+        },
+        {
+          "name": "system-shared",
+          "version": "0.1.0"
+        },
+        {
+          "name": "tempfile",
+          "version": "3.27.0"
+        },
+        {
+          "name": "tendril",
+          "version": "0.5.1"
+        },
+        {
+          "name": "thiserror",
+          "version": "1.0.69"
+        },
+        {
+          "name": "thiserror",
+          "version": "2.0.21"
+        },
+        {
+          "name": "thiserror-impl",
+          "version": "1.0.69"
+        },
+        {
+          "name": "thiserror-impl",
+          "version": "2.0.21"
+        },
+        {
+          "name": "thread_local",
+          "version": "1.1.10"
+        },
+        {
+          "name": "time",
+          "version": "0.3.55"
+        },
+        {
+          "name": "time-core",
+          "version": "0.1.9"
+        },
+        {
+          "name": "time-macros",
+          "version": "0.2.32"
+        },
+        {
+          "name": "tinystr",
+          "version": "0.8.4"
+        },
+        {
+          "name": "tinyvec",
+          "version": "1.13.3"
+        },
+        {
+          "name": "tokio",
+          "version": "1.53.3"
+        },
+        {
+          "name": "tokio-macros",
+          "version": "2.7.2"
+        },
+        {
+          "name": "tokio-native-tls",
+          "version": "0.3.1"
+        },
+        {
+          "name": "tokio-rustls",
+          "version": "0.26.6"
+        },
+        {
+          "name": "tokio-stream",
+          "version": "0.1.19"
+        },
+        {
+          "name": "tokio-tungstenite",
+          "version": "0.29.0"
+        },
+        {
+          "name": "tokio-util",
+          "version": "0.7.19"
+        },
+        {
+          "name": "toml",
+          "version": "0.8.23"
+        },
+        {
+          "name": "toml_datetime",
+          "version": "0.6.11"
+        },
+        {
+          "name": "toml_edit",
+          "version": "0.22.27"
+        },
+        {
+          "name": "toml_write",
+          "version": "0.1.2"
+        },
+        {
+          "name": "tonic",
+          "version": "0.14.6"
+        },
+        {
+          "name": "tonic-prost",
+          "version": "0.14.6"
+        },
+        {
+          "name": "tower",
+          "version": "0.5.3"
+        },
+        {
+          "name": "tower-http",
+          "version": "0.6.11"
+        },
+        {
+          "name": "tower-layer",
+          "version": "0.3.3"
+        },
+        {
+          "name": "tower-service",
+          "version": "0.3.3"
+        },
+        {
+          "name": "tracing",
+          "version": "0.1.44"
+        },
+        {
+          "name": "tracing-attributes",
+          "version": "0.1.31"
+        },
+        {
+          "name": "tracing-core",
+          "version": "0.1.36"
+        },
+        {
+          "name": "tracing-log",
+          "version": "0.2.0"
+        },
+        {
+          "name": "tracing-opentelemetry",
+          "version": "0.32.1"
+        },
+        {
+          "name": "tracing-subscriber",
+          "version": "0.3.23"
+        },
+        {
+          "name": "try-lock",
+          "version": "0.2.5"
+        },
+        {
+          "name": "tungstenite",
+          "version": "0.29.0"
+        },
+        {
+          "name": "typenum",
+          "version": "1.20.1"
+        },
+        {
+          "name": "unicase",
+          "version": "2.9.0"
+        },
+        {
+          "name": "unicode-bidi",
+          "version": "0.3.18"
+        },
+        {
+          "name": "unicode-general-category",
+          "version": "1.1.0"
+        },
+        {
+          "name": "unicode-ident",
+          "version": "1.0.26"
+        },
+        {
+          "name": "unicode-normalization",
+          "version": "0.1.25"
+        },
+        {
+          "name": "unicode-properties",
+          "version": "0.1.4"
+        },
+        {
+          "name": "universal-hash",
+          "version": "0.5.1"
+        },
+        {
+          "name": "unsafe-libyaml",
+          "version": "0.2.11"
+        },
+        {
+          "name": "untrusted",
+          "version": "0.7.1"
+        },
+        {
+          "name": "untrusted",
+          "version": "0.9.0"
+        },
+        {
+          "name": "url",
+          "version": "2.5.8"
+        },
+        {
+          "name": "utf16_iter",
+          "version": "1.0.5"
+        },
+        {
+          "name": "utf8_iter",
+          "version": "1.0.4"
+        },
+        {
+          "name": "uuid",
+          "version": "1.26.1"
+        },
+        {
+          "name": "uuid-simd",
+          "version": "0.8.0"
+        },
+        {
+          "name": "vcpkg",
+          "version": "0.2.15"
+        },
+        {
+          "name": "version_check",
+          "version": "0.9.5"
+        },
+        {
+          "name": "vsimd",
+          "version": "0.8.0"
+        },
+        {
+          "name": "walkdir",
+          "version": "2.5.0"
+        },
+        {
+          "name": "want",
+          "version": "0.3.1"
+        },
+        {
+          "name": "web-time",
+          "version": "1.1.0"
+        },
+        {
+          "name": "web_atoms",
+          "version": "0.2.6"
+        },
+        {
+          "name": "webpki-roots",
+          "version": "1.0.10"
+        },
+        {
+          "name": "whoami",
+          "version": "1.6.1"
+        },
+        {
+          "name": "winnow",
+          "version": "0.7.15"
+        },
+        {
+          "name": "wnaf",
+          "version": "0.14.1"
+        },
+        {
+          "name": "write16",
+          "version": "1.0.0"
+        },
+        {
+          "name": "writeable",
+          "version": "0.6.4"
+        },
+        {
+          "name": "x509-parser",
+          "version": "0.18.1"
+        },
+        {
+          "name": "xml5ever",
+          "version": "0.38.0"
+        },
+        {
+          "name": "yasna",
+          "version": "0.6.0"
+        },
+        {
+          "name": "yoke",
+          "version": "0.8.3"
+        },
+        {
+          "name": "yoke-derive",
+          "version": "0.8.4"
+        },
+        {
+          "name": "zerocopy",
+          "version": "0.8.59"
+        },
+        {
+          "name": "zerofrom",
+          "version": "0.1.8"
+        },
+        {
+          "name": "zerofrom-derive",
+          "version": "0.1.8"
+        },
+        {
+          "name": "zeroize",
+          "version": "1.9.0"
+        },
+        {
+          "name": "zeroize_derive",
+          "version": "1.5.0"
+        },
+        {
+          "name": "zerotrie",
+          "version": "0.2.5"
+        },
+        {
+          "name": "zerovec",
+          "version": "0.11.8"
+        },
+        {
+          "name": "zerovec-derive",
+          "version": "0.11.6"
+        },
+        {
+          "name": "zmij",
+          "version": "1.0.23"
+        }
+      ],
+      "rsa_selected": false
+    }
+  }
+}
