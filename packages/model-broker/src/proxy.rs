@@ -1,0 +1,258 @@
+use crate::{
+    config::{self, Tenant},
+    contract::{ClaimRequest, Lease, Outcome},
+    policy, stream,
+};
+use axum::{
+    Router,
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use subtle::ConstantTimeEq;
+use tokio_util::sync::CancellationToken;
+use zeroize::Zeroizing;
+
+/// Broker uses immutable operator enrollment and Foundry's durable single-use admission.
+#[derive(Clone)]
+pub struct Broker {
+    pub(crate) tenants: Arc<Vec<Arc<Tenant>>>,
+    pub(crate) client: reqwest::Client,
+}
+impl Broker {
+    /// Build only after configuration and all enrolled identities have been validated.
+    pub fn new(config: crate::Config) -> anyhow::Result<Self> {
+        Ok(Self {
+            tenants: Arc::new(config.build()?),
+            client: config::client()?,
+        })
+    }
+    /// Fixed inference routes; unsupported provider capabilities have no handler.
+    pub fn router(self) -> Router {
+        Router::new()
+            .route("/healthz", get(|| async { StatusCode::OK }))
+            .route("/readyz", get(ready))
+            .route("/openai/v1/responses", post(openai))
+            .route("/anthropic/v1/messages", post(anthropic))
+            .layer(DefaultBodyLimit::max(policy::MAX_INPUT_BYTES))
+            .with_state(self)
+    }
+}
+async fn ready(State(broker): State<Broker>) -> StatusCode {
+    if broker.tenants.iter().any(|t| !t.connections.is_empty()) {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+async fn openai(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
+    execute(broker, "openai.responses", headers, bytes).await
+}
+async fn anthropic(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
+    execute(broker, "anthropic.messages", headers, bytes).await
+}
+async fn execute(
+    broker: Broker,
+    route: &'static str,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Response {
+    match admit(broker,route,headers,bytes).await {
+        Ok(response)=>response,
+        Err(status)=>(status,axum::Json(serde_json::json!({"error":{"message":"Model request denied or unavailable.","type":"model_broker_error"}}))).into_response(),
+    }
+}
+pub(crate) fn bearer<'a>(headers: &'a HeaderMap, key: &str) -> Result<&'a str, StatusCode> {
+    if headers.get_all(key).iter().count() != 1 {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    headers
+        .get(key)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .filter(|s| !s.is_empty() && s.len() <= 256 && s.bytes().all(|c| c.is_ascii_graphic()))
+        .ok_or(StatusCode::UNAUTHORIZED)
+}
+async fn admit(
+    broker: Broker,
+    route: &'static str,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Result<Response, StatusCode> {
+    let service = bearer(&headers, "x-model-service-authorization")?;
+    if service.len() != 64 || !service.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let hash = hex::encode(Sha256::digest(service.as_bytes()));
+    let tenant = broker
+        .tenants
+        .iter()
+        .find(|t| bool::from(t.ingress_hash.as_bytes().ct_eq(hash.as_bytes())))
+        .cloned()
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let capacity = tenant
+        .capacity
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    {
+        let now = tokio::time::Instant::now();
+        let mut rate = tenant.rate.lock().await;
+        let recent: Vec<_> = rate
+            .iter()
+            .copied()
+            .filter(|at| now.duration_since(*at) < std::time::Duration::from_secs(60))
+            .collect();
+        if recent.len() >= 60 {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        *rate = recent.into_iter().chain(std::iter::once(now)).collect();
+    }
+    let permit = bearer(&headers, "authorization")?;
+    let request = policy::inspect(route, &bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let claim = ClaimRequest {
+        tenant_id: &tenant.id,
+        permit,
+        route,
+        model_id: &request.model,
+        wire_sha256: hex::encode(Sha256::digest(&bytes)),
+        input_bytes: bytes.len() as u64,
+        max_output_tokens: request.max_output,
+    };
+    let lease: Lease = tenant
+        .authority
+        .post("/internal/models/claim", &claim)
+        .await
+        .map_err(|_| StatusCode::FORBIDDEN)?;
+    validate_lease(&lease, &tenant, route, &request, bytes.len())
+        .map_err(|_| StatusCode::FORBIDDEN)?;
+    let connection = tenant
+        .connections
+        .iter()
+        .find(|c| {
+            c.id == lease.connection_id
+                && c.revision == lease.connection_revision
+                && c.route == route
+                && c.models.contains(&lease.model_id)
+        })
+        .ok_or(StatusCode::FORBIDDEN)?;
+    let cancel = CancellationToken::new();
+    let cancel_guard = cancel.clone().drop_guard();
+    let watchdog = stream::watch(tenant.clone(), lease.clone(), cancel.clone());
+    let source = connection.source.clone();
+    let endpoint = connection.endpoint.clone();
+    let upstream = async {
+        let mut rejected: Option<Zeroizing<String>> = None;
+        for _ in 0..2 {
+            let credential = source
+                .resolve(rejected.as_deref().map(|s| s.as_str()), &cancel)
+                .await?;
+            let response = broker
+                .client
+                .post(&endpoint)
+                .bearer_auth(credential.as_str())
+                .header("content-type", "application/json")
+                .header("accept", "text/event-stream")
+                .header("anthropic-version", "2023-06-01")
+                .body(bytes.clone())
+                .send()
+                .await?;
+            if response.status() != StatusCode::UNAUTHORIZED || rejected.is_some() {
+                return Ok::<_, anyhow::Error>(response);
+            }
+            rejected = Some(Zeroizing::new(credential.as_str().to_owned()));
+        }
+        anyhow::bail!("provider authorization unavailable")
+    };
+    let response =
+        tokio::select! { biased; _=cancel.cancelled()=>None,response=upstream=>response.ok(), };
+    let Some(response) = response else {
+        cancel.cancel();
+        watchdog.abort();
+        stream::complete(&tenant, &lease, Outcome::Unknown, 0, None).await;
+        return Err(StatusCode::BAD_GATEWAY);
+    };
+    if !response.status().is_success()
+        || response
+            .headers()
+            .get("content-type")
+            .and_then(|h| h.to_str().ok())
+            .is_none_or(|s| !s.starts_with("text/event-stream"))
+    {
+        cancel.cancel();
+        watchdog.abort();
+        drop(response);
+        stream::complete(&tenant, &lease, Outcome::Failed, 0, None).await;
+        return Err(StatusCode::BAD_GATEWAY);
+    }
+    cancel_guard.disarm();
+    let body = stream::relay(response, tenant, lease, cancel, watchdog, capacity);
+    Ok((
+        [
+            ("content-type", "text/event-stream"),
+            ("cache-control", "no-store"),
+        ],
+        Body::from_stream(body),
+    )
+        .into_response())
+}
+fn validate_lease(
+    lease: &Lease,
+    tenant: &Tenant,
+    route: &str,
+    request: &policy::Request,
+    bytes: usize,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        lease.tenant_id == tenant.id
+            && !lease.call_id.is_nil()
+            && !lease.lease_id.is_nil()
+            && !lease.organization_id.is_nil()
+            && !lease.actor_id.is_nil()
+            && !lease.conversation_id.is_nil()
+            && !lease.session_id.is_empty()
+            && lease.session_id.len() <= 256
+            && lease.invocation_id.is_none_or(|id| !id.is_nil())
+    );
+    anyhow::ensure!(
+        lease.provider == route
+            && lease.model_id == request.model
+            && lease.budget_kind == "bounded_calls"
+    );
+    anyhow::ensure!(
+        lease.deadline_unix_ms > now_ms()
+            && lease.deadline_unix_ms <= now_ms().saturating_add(policy::MAX_LEASE_MS)
+    );
+    anyhow::ensure!(
+        bytes as u64 <= lease.max_input_bytes
+            && lease.max_input_bytes <= policy::MAX_INPUT_BYTES as u64
+            && lease.max_output_bytes > 0
+            && lease.max_output_bytes <= policy::MAX_OUTPUT_BYTES
+            && request.max_output <= lease.max_output_tokens
+            && lease.max_output_tokens <= policy::MAX_OUTPUT_TOKENS
+    );
+    Ok(())
+}
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .try_into()
+        .unwrap_or(u64::MAX)
+}
+pub(crate) async fn authorized(tenant: &Tenant, lease: &Lease) -> bool {
+    tenant
+        .authority
+        .post::<_, Value>("/internal/models/authorize", &lease.binding())
+        .await
+        .is_ok_and(|v| v == serde_json::json!({"authorized":true}))
+}

@@ -1,0 +1,176 @@
+use crate::{
+    config::Tenant,
+    contract::{Completion, Lease, Outcome},
+    proxy,
+};
+use bytes::Bytes;
+use futures::{Stream, StreamExt};
+use serde_json::Value;
+use std::{io, sync::Arc, time::Duration};
+use tokio::{
+    sync::{OwnedSemaphorePermit, mpsc},
+    task::JoinHandle,
+};
+use tokio_util::sync::CancellationToken;
+
+pub(crate) fn watch(
+    tenant: Arc<Tenant>,
+    lease: Lease,
+    cancel: CancellationToken,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let deadline = tokio::time::sleep(Duration::from_millis(
+            lease.deadline_unix_ms.saturating_sub(proxy::now_ms()),
+        ));
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! { biased; _=cancel.cancelled()=>break, _=&mut deadline=>{cancel.cancel();break;}, _=tokio::time::sleep(Duration::from_secs(20))=>{} }
+            let live = tokio::select! { biased; _=cancel.cancelled()=>break,_=&mut deadline=>false,live=proxy::authorized(&tenant,&lease)=>live, };
+            if !live {
+                cancel.cancel();
+                break;
+            }
+        }
+    })
+}
+
+pub(crate) fn relay(
+    response: reqwest::Response,
+    tenant: Arc<Tenant>,
+    lease: Lease,
+    cancel: CancellationToken,
+    watchdog: JoinHandle<()>,
+    capacity: OwnedSemaphorePermit,
+) -> impl Stream<Item = Result<Bytes, io::Error>> + Send + 'static {
+    let (send, mut receive) = mpsc::channel(2);
+    tokio::spawn(async move {
+        let _capacity = capacity;
+        let _cancel = cancel.clone().drop_guard();
+        let mut upstream = response.bytes_stream();
+        let mut bytes = 0_u64;
+        let mut usage = Usage::default();
+        let outcome = loop {
+            let chunk = tokio::select! { biased; _=send.closed()=>break Outcome::Cancelled, _=cancel.cancelled()=>break Outcome::Cancelled,chunk=upstream.next()=>chunk, };
+            let Some(chunk) = chunk else {
+                break if usage.receipt().is_some() {
+                    Outcome::Completed
+                } else {
+                    Outcome::Unknown
+                };
+            };
+            let Ok(chunk) = chunk else {
+                break Outcome::Unknown;
+            };
+            bytes = bytes.saturating_add(chunk.len() as u64);
+            if bytes > lease.max_output_bytes || usage.push(&chunk, &lease.provider).is_err() {
+                break Outcome::Failed;
+            }
+            if tokio::select! {biased;_=cancel.cancelled()=>true,result=send.send(Ok(chunk))=>result.is_err(),}
+            {
+                break Outcome::Cancelled;
+            }
+        };
+        cancel.cancel();
+        watchdog.abort();
+        // Close upstream before settlement: an accounting outage cannot extend execution.
+        drop(upstream);
+        if !matches!(outcome, Outcome::Completed) {
+            let _ = send.try_send(Err(io::Error::other("Model stream interrupted.")));
+        }
+        complete(&tenant, &lease, outcome, bytes, usage.receipt()).await;
+    });
+    async_stream::stream! {while let Some(chunk)=receive.recv().await {yield chunk;}}
+}
+pub(crate) async fn complete(
+    tenant: &Tenant,
+    lease: &Lease,
+    outcome: Outcome,
+    bytes: u64,
+    usage: Option<(u64, u64)>,
+) {
+    let receipt = Completion {
+        binding: lease.binding(),
+        outcome,
+        output_bytes: bytes,
+        input_tokens: usage.map(|u| u.0),
+        output_tokens: usage.map(|u| u.1),
+    };
+    if tenant
+        .authority
+        .post::<_, Value>("/internal/models/complete", &receipt)
+        .await
+        .is_err()
+    {
+        // Foundry retains the conservative reservation. Never fabricate success or refund.
+        tracing::warn!(call_id=%lease.call_id,"Model accounting needs reconciliation");
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Usage {
+    pending: Vec<u8>,
+    pub terminal: bool,
+    input: Option<u64>,
+    output: Option<u64>,
+}
+impl Usage {
+    pub fn receipt(&self) -> Option<(u64, u64)> {
+        self.terminal
+            .then(|| Some((self.input?, self.output?)))
+            .flatten()
+    }
+    pub fn push(&mut self, bytes: &[u8], provider: &str) -> anyhow::Result<()> {
+        for byte in bytes {
+            self.pending.push(*byte);
+            anyhow::ensure!(self.pending.len() <= 256 * 1024, "oversized event");
+            if self.pending.ends_with(b"\n\n") || self.pending.ends_with(b"\r\n\r\n") {
+                let event = std::mem::take(&mut self.pending);
+                let text = std::str::from_utf8(&event)?;
+                let data = text
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("data:").map(str::trim_start))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if data.is_empty() || data == "[DONE]" {
+                    continue;
+                }
+                let value: Value = serde_json::from_str(&data)?;
+                match (provider, value["type"].as_str()) {
+                    ("openai.responses", Some("response.completed")) => {
+                        anyhow::ensure!(!self.terminal, "duplicate terminal receipt");
+                        self.input = value["response"]["usage"]["input_tokens"].as_u64();
+                        self.output = value["response"]["usage"]["output_tokens"].as_u64();
+                        self.terminal = true;
+                    }
+                    ("anthropic.messages", Some("message_start")) => {
+                        let usage = &value["message"]["usage"];
+                        self.input = usage["input_tokens"]
+                            .as_u64()
+                            .and_then(|n| {
+                                n.checked_add(
+                                    usage["cache_creation_input_tokens"].as_u64().unwrap_or(0),
+                                )
+                            })
+                            .and_then(|n| {
+                                n.checked_add(
+                                    usage["cache_read_input_tokens"].as_u64().unwrap_or(0),
+                                )
+                            });
+                    }
+                    ("anthropic.messages", Some("message_delta")) => {
+                        self.output = value["usage"]["output_tokens"].as_u64()
+                    }
+                    ("anthropic.messages", Some("message_stop")) => {
+                        anyhow::ensure!(!self.terminal, "duplicate terminal receipt");
+                        self.terminal = true;
+                    }
+                    (_, Some("error" | "response.failed" | "response.incomplete")) => {
+                        anyhow::bail!("provider execution failed")
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,486 @@
+//! Request-scoped hosted inference. Provider and cloud credentials remain in the trusted broker.
+#![allow(clippy::result_large_err)]
+use adam::model::{
+    ModelError, ModelRequest, ModelResult, ModelStream, SharedModel,
+    model_auth::{
+        protocol::{CredentialKind, DevelopmentModelCredential},
+        transport::{ModelAuth, ModelCredentialSource},
+    },
+    providers::{AnthropicModel, OpenAiResponsesModel},
+};
+use adam::{BoxFuture, CancelToken};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    path::Path,
+    sync::{Arc, OnceLock},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+static CONFIG: OnceLock<Option<Config>> = OnceLock::new();
+struct Config {
+    url: String,
+    service: String,
+    client: reqwest::Client,
+}
+struct PermitSource(String);
+struct NoDirectProvider;
+impl ModelCredentialSource for NoDirectProvider {
+    fn resolve<'a>(
+        &'a self,
+        _: Option<&'a str>,
+        _: Option<&'a CancelToken>,
+    ) -> BoxFuture<'a, ModelResult<DevelopmentModelCredential>> {
+        Box::pin(async {
+            Err(ModelError::config(
+                "Direct provider credentials are unavailable in hosted broker mode.",
+            ))
+        })
+    }
+    fn retry_unauthorized(&self, _: &DevelopmentModelCredential) -> bool {
+        false
+    }
+}
+impl ModelCredentialSource for PermitSource {
+    fn resolve<'a>(
+        &'a self,
+        _rejected: Option<&'a str>,
+        abort: Option<&'a CancelToken>,
+    ) -> BoxFuture<'a, ModelResult<DevelopmentModelCredential>> {
+        Box::pin(async move {
+            if abort.is_some_and(CancelToken::is_cancelled) {
+                return Err(ModelError::Aborted);
+            }
+            Ok(DevelopmentModelCredential::new(
+                CredentialKind::Oidc,
+                &self.0,
+            ))
+        })
+    }
+    fn retry_unauthorized(&self, _: &DevelopmentModelCredential) -> bool {
+        false
+    }
+}
+/// Validate once before serving; absence preserves standalone authentication and budgets.
+pub(crate) fn configure() -> Result<(), String> {
+    let url = match std::env::var("SYSTEM_AGENT_MODEL_BROKER_URL") {
+        Ok(url) => Some(url),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => return Err("Invalid model broker configuration.".into()),
+    };
+    let config = match url {
+        None => None,
+        Some(url) => {
+            if std::env::var("SYSTEM_AGENT_NATIVE_BUDGETS").as_deref() != Ok("1")
+                || std::env::var_os("SYSTEM_AGENT_MODEL_FEDERATION_JSON").is_some()
+                || std::env::var("EVE_DEV").as_deref() == Ok("1")
+                || std::env::var("EVE_MOCK_AUTHORED_MODELS").as_deref() == Ok("1")
+            {
+                return Err("Hosted model broker requires deployed native budgets and exclusive credential ownership.".into());
+            }
+            let file = std::env::var("SYSTEM_AGENT_MODEL_BROKER_TOKEN_FILE")
+                .map_err(|_| "Model broker service credential is required.")?;
+            let ca_file = std::env::var("SYSTEM_AGENT_MODEL_BROKER_CA_FILE")
+                .map_err(|_| "Model broker CA is required.")?;
+            let ca = read_ca(Path::new(&ca_file))?;
+            Some(Config::parse(&url, read_service(Path::new(&file))?, &ca)?)
+        }
+    };
+    if config.is_some() {
+        // Resolve authored provider identities without granting direct provider transport.
+        // The budget wrapper replaces these clients only after Foundry issues a call permit.
+        adam::model::model_auth::host_source::install_host_credential_factory(Some(Arc::new(
+            |provider| {
+                matches!(provider, "openai" | "anthropic")
+                    .then(|| Arc::new(NoDirectProvider) as Arc<dyn ModelCredentialSource>)
+            },
+        )));
+    }
+    CONFIG
+        .set(config)
+        .map_err(|_| "Model broker configured more than once.".to_owned())
+}
+impl Config {
+    fn parse(raw: &str, service: String, ca: &[u8]) -> Result<Self, String> {
+        let url = url::Url::parse(raw).map_err(|_| "Invalid model broker endpoint.")?;
+        if url.scheme() != "https"
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || url.path() != "/"
+            || service.len() != 64
+            || !service.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            return Err("Invalid model broker configuration.".into());
+        }
+        let roots =
+            reqwest::Certificate::from_pem_bundle(ca).map_err(|_| "Invalid broker CA bundle.")?;
+        if roots.is_empty() {
+            return Err("Model broker CA bundle is empty.".into());
+        }
+        let mut builder = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(3))
+            .tls_built_in_root_certs(false);
+        for root in roots {
+            builder = builder.add_root_certificate(root);
+        }
+        Ok(Self {
+            url: raw.trim_end_matches('/').to_owned(),
+            service,
+            client: builder
+                .build()
+                .map_err(|_| "Model broker TLS transport unavailable.")?,
+        })
+    }
+}
+fn read_ca(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    if !path.is_absolute() {
+        return Err("Model broker CA must use an absolute path.".into());
+    }
+    let file = std::fs::File::open(path).map_err(|_| "Model broker CA unavailable.")?;
+    if !file
+        .metadata()
+        .map_err(|_| "Model broker CA unavailable.")?
+        .is_file()
+    {
+        return Err("Invalid broker CA file.".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(256 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Model broker CA unavailable.")?;
+    if bytes.len() > 256 * 1024 {
+        return Err("Model broker CA too large.".into());
+    }
+    Ok(bytes)
+}
+fn read_service(path: &Path) -> Result<String, String> {
+    use std::{
+        io::Read,
+        os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    };
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|_| "Model broker credential unavailable.")?;
+    let meta = file
+        .metadata()
+        .map_err(|_| "Model broker credential unavailable.")?;
+    if !path.is_absolute()
+        || !meta.is_file()
+        || meta.len() > 256
+        || meta.permissions().mode() & 0o077 != 0
+    {
+        return Err("Model broker credential must be a private regular file.".into());
+    }
+    let mut value = String::new();
+    file.take(257)
+        .read_to_string(&mut value)
+        .map_err(|_| "Model broker credential unavailable.")?;
+    Ok(value.trim().to_owned())
+}
+pub(crate) fn enabled() -> bool {
+    CONFIG.get().is_some_and(Option::is_some)
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Receipt {
+    call_id: String,
+    call_permit: String,
+    connection_id: uuid::Uuid,
+    connection_revision: u64,
+    output_tokens: u64,
+    output_bytes: u64,
+    policy: Policy,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Policy {
+    kind: String,
+    deadline_unix_ms: u64,
+    max_input_bytes: u64,
+    max_output_bytes: u64,
+}
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .try_into()
+        .unwrap_or(u64::MAX)
+}
+fn validate_receipt(receipt: &Receipt, call: &str, input: usize) -> ModelResult<()> {
+    if receipt.call_id != call
+        || receipt.connection_id.is_nil()
+        || receipt.connection_revision == 0
+        || !(32..=256).contains(&receipt.call_permit.len())
+        || !receipt.call_permit.bytes().all(|b| b.is_ascii_graphic())
+        || receipt.policy.kind != "bounded_calls"
+        || receipt.policy.deadline_unix_ms <= now_ms()
+        || receipt.policy.deadline_unix_ms > now_ms().saturating_add(30 * 60 * 1000)
+        || receipt.policy.max_input_bytes < input as u64
+        || receipt.output_bytes == 0
+        || receipt.output_bytes > receipt.policy.max_output_bytes
+        || receipt.output_tokens == 0
+        || receipt.output_tokens > 64_000
+    {
+        return Err(ModelError::config("Invalid hosted model reservation."));
+    }
+    Ok(())
+}
+/// Reserve even interactive calls; Foundry denies absent finite policies and unsupported strict modes.
+pub(crate) async fn stream(
+    model: SharedModel,
+    mut request: ModelRequest,
+    scope: Value,
+    bytes: Vec<u8>,
+) -> ModelResult<ModelStream> {
+    let config = CONFIG
+        .get()
+        .and_then(Option::as_ref)
+        .ok_or_else(|| ModelError::config("Model broker is unavailable."))?;
+    if !matches!(model.provider(), "openai.responses" | "anthropic.messages")
+        || !request.headers.is_empty()
+    {
+        return Err(ModelError::config(
+            "Hosted inference requires supported stateless transport and host-owned headers.",
+        ));
+    }
+    let call = uuid::Uuid::new_v4().to_string();
+    let args = json!({"scope":scope,"hostedBroker":true,"callId":call,"requestHash":format!("{:x}",Sha256::digest(&bytes)),"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":null,"requestedOutputTokens":request.max_output_tokens.unwrap_or(4096).min(64_000)});
+    let receipt: Receipt = serde_json::from_value(
+        crate::client::FoundryClient::broker_execute("budget.reserve", args)
+            .await
+            .map_err(|_| ModelError::config("Hosted model reservation denied."))?,
+    )
+    .map_err(|_| ModelError::config("Invalid hosted model reservation."))?;
+    validate_receipt(&receipt, &call, bytes.len())?;
+    request.max_output_tokens = Some(receipt.output_tokens);
+    let abort = CancelToken::any(request.abort.clone());
+    request.abort = Some(abort.clone());
+    let auth = ModelAuth::Source(Arc::new(PermitSource(receipt.call_permit)));
+    let service = format!("Bearer {}", config.service);
+    let remote: SharedModel = match model.provider() {
+        "openai.responses" => Arc::new(
+            OpenAiResponsesModel::new(model.model_id(), auth)
+                .with_base_url(format!("{}/openai/v1", config.url))
+                .with_http_client(config.client.clone())
+                .with_header("x-model-service-authorization", service),
+        ),
+        "anthropic.messages" => Arc::new(
+            AnthropicModel::new(model.model_id(), auth)
+                .with_base_url(format!("{}/anthropic/v1", config.url))
+                .with_http_client(config.client.clone())
+                .with_header("x-model-service-authorization", service),
+        ),
+        _ => unreachable!("provider validated before reservation"),
+    };
+    let deadline = Duration::from_millis(receipt.policy.deadline_unix_ms.saturating_sub(now_ms()));
+    // No replay or local settlement: broker owns single admission and wire accounting.
+    tokio::select! {biased;_=abort.cancelled()=>Err(ModelError::Aborted),_=tokio::time::sleep(deadline)=>{abort.cancel();Err(ModelError::Aborted)},result=remote.stream(request)=>result,}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const TEST_CA: &str = r#"-----BEGIN CERTIFICATE-----
+MIICtDCCAZwCCQDq6fVF6hkE7DANBgkqhkiG9w0BAQsFADAcMRowGAYDVQQDDBFN
+b2RlbEJyb2tlclRlc3RDQTAeFw0yNjEwMjgxNDU0MDBaFw0zNjEwMjUxNDU0MDBa
+MBwxGjAYBgNVBAMMEU1vZGVsQnJva2VyVGVzdENBMIIBIjANBgkqhkiG9w0BAQEF
+AAOCAQ8AMIIBCgKCAQEAtrOtEO8fMFLi44XmWUDx9240Uyod0UKoyVejtF2LPdfs
+O+M/bzvbtxlH3eFVJ73kgkX4OvgL7raybJrQsVg0VUPwe/r1JPY9ni3NHrJIKUXE
+TtuZVWWc/Fd6qxByB38Kbj6qSja16FJDsIPykAn51sDsAe8jSt8NU5ihyiftWCKT
+vBj98A/MQa77BFTcWOXQVAfOpwgMHPp2fwvyOJ2gxXx29rvptSTueDbCxHzBR0v+
+1tpygJxNp+DZ8ksEahU7S1/JDPa4HdW9vW/AXiQGHsfeOfHFhYM6AuMpYI/6ynhx
+Ds7nqlqgrRgAZqF0CBuXxDRwAlDAmwuLJZFFdFvTrQIDAQABMA0GCSqGSIb3DQEB
+CwUAA4IBAQA2ULMQ21U7ubAJpUNegZmlKPaw9i9gH3PeDai+APnzMKjNwh9DWQCK
+LyeZnUeaQ3dlU0JL/NIROLRMDz8PlEYNHnrsqEFcnXbbYBLiQhvjDT497kG+w75F
+Ze/vkyeQKYDG0iA0e+WtNntss6wnvU/Aiuw8G4f82xnxDefU30haGb0t2vGOgeBx
+8wwSdqcWkfJck8QrKM/W0tbPLHoc3aDDewvKd3dfFllWVbjL2kJfjbYn+1wkBwsv
+xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
+6Hl8VVfK+X4V3dERkGSD0CGx3PdPUW/T
+-----END CERTIFICATE-----
+"#;
+    #[test]
+    fn endpoints_and_service_credentials_are_fixed_and_private() {
+        assert!(
+            Config::parse(
+                "https://broker.internal/",
+                "a".repeat(64),
+                TEST_CA.as_bytes()
+            )
+            .is_ok()
+        );
+        for url in [
+            "http://broker/",
+            "https://user@broker/",
+            "https://broker/path",
+            "https://broker/?url=evil",
+            "https://broker/#x",
+        ] {
+            assert!(Config::parse(url, "a".repeat(64), TEST_CA.as_bytes()).is_err());
+        }
+        assert!(Config::parse("https://broker/", "short".into(), TEST_CA.as_bytes()).is_err());
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), "a".repeat(64)).unwrap();
+        assert_eq!(read_service(file.path()).unwrap(), "a".repeat(64));
+    }
+    #[tokio::test]
+    async fn permits_are_real_bearers_with_no_retry_or_cancel_fallback() {
+        let source = PermitSource("opaque-reservation-permit".into());
+        let credential = source.resolve(None, None).await.unwrap();
+        assert_eq!(credential.token, "opaque-reservation-permit");
+        assert!(!source.retry_unauthorized(&credential));
+        let abort = CancelToken::new();
+        abort.cancel();
+        assert!(source.resolve(None, Some(&abort)).await.is_err());
+    }
+    #[test]
+    fn paid_calls_require_current_finite_bounded_receipts() {
+        let valid = json!({"callId":"call","callPermit":"a".repeat(64),"connectionId":uuid::Uuid::new_v4(),"connectionRevision":1,"outputTokens":512,"outputBytes":4096,"policy":{"kind":"bounded_calls","deadlineUnixMs":now_ms()+60_000,"maxInputBytes":4096,"maxOutputBytes":4096}});
+        assert!(
+            validate_receipt(&serde_json::from_value(valid.clone()).unwrap(), "call", 128).is_ok()
+        );
+        for patch in [
+            json!({"callId":"wrong"}),
+            json!({"outputTokens":0}),
+            json!({"connectionRevision":0}),
+            json!({"policy":{"kind":"unmetered","deadlineUnixMs":now_ms()+60_000,"maxInputBytes":4096,"maxOutputBytes":4096}}),
+        ] {
+            let mut value = valid.clone();
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            assert!(
+                validate_receipt(&serde_json::from_value(value).unwrap(), "call", 128).is_err()
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tls_tests {
+    use super::*;
+    use adam::model::LanguageModel;
+    use futures::StreamExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::{
+        TlsAcceptor,
+        rustls::{
+            self,
+            pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
+        },
+    };
+
+    #[tokio::test]
+    async fn injected_client_trusts_the_second_bundle_certificate_and_rejects_untrusted_tls() {
+        let leaf = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let other = rcgen::generate_simple_self_signed(vec!["unrelated.invalid".into()]).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf.cert.der().clone()],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf.signing_key.serialize_der())),
+        )
+        .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            let mut served = 0;
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let Ok(mut socket) = acceptor.accept(socket).await else {
+                    continue;
+                };
+                let mut request = vec![0_u8; 16384];
+                let read = socket.read(&mut request).await.unwrap();
+                let request = String::from_utf8_lossy(&request[..read]);
+                assert!(
+                    request.starts_with("POST /openai/v1/responses")
+                        || request.starts_with("POST /anthropic/v1/messages")
+                );
+                assert!(
+                    request
+                        .to_ascii_lowercase()
+                        .contains("authorization: bearer opaque-real-call-permit")
+                );
+                assert!(
+                    request
+                        .to_ascii_lowercase()
+                        .contains("x-model-service-authorization: bearer")
+                );
+                let body = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_test\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":2,\"output_tokens\":3}}}\n\n";
+                let body = if request.starts_with("POST /anthropic") {
+                    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_test\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-test\",\"usage\":{\"input_tokens\":2,\"output_tokens\":0}}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\ndata: {\"type\":\"message_stop\"}\n\n"
+                } else {
+                    body
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+                socket.shutdown().await.unwrap();
+                served += 1;
+                if served == 2 {
+                    break;
+                }
+            }
+        });
+        let root = format!("https://localhost:{port}");
+        assert!(
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .get(&root)
+                .send()
+                .await
+                .is_err()
+        );
+        let bundle = format!("{}{}", other.cert.pem(), leaf.cert.pem());
+        let configured = Config::parse(&root, "a".repeat(64), bundle.as_bytes()).unwrap();
+        let model = OpenAiResponsesModel::new(
+            "gpt-test",
+            ModelAuth::Source(Arc::new(PermitSource("opaque-real-call-permit".into()))),
+        )
+        .with_base_url(format!("{root}/openai/v1"))
+        .with_http_client(configured.client.clone())
+        .with_header(
+            "x-model-service-authorization",
+            format!("Bearer {}", configured.service),
+        );
+        let mut stream = model.stream(ModelRequest::default()).await.unwrap();
+        while let Some(part) = stream.next().await {
+            part.unwrap();
+        }
+        let model = AnthropicModel::new(
+            "claude-haiku-4-5",
+            ModelAuth::Source(Arc::new(PermitSource("opaque-real-call-permit".into()))),
+        )
+        .with_base_url(format!("{root}/anthropic/v1"))
+        .with_http_client(configured.client.clone())
+        .with_header(
+            "x-model-service-authorization",
+            format!("Bearer {}", configured.service),
+        );
+        let mut stream = model.stream(ModelRequest::default()).await.unwrap();
+        while let Some(part) = stream.next().await {
+            part.unwrap();
+        }
+        task.await.unwrap();
+    }
+}
