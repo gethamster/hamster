@@ -627,6 +627,15 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     .await?;
     assert_eq!(phase(pool.clone()).await, "suspended");
     assert!(
+        lifecycle_action(
+            &state,
+            &json!({"action":"workspace_lost","projectId":project,"generation":2,"reason":"owner restart"})
+        )
+        .await
+        .is_err(),
+        "a sleeping workspace is not recorded lost on owner restart (JOURNEY-01)"
+    );
+    assert!(
         crate::team_work::workspace::route(&state, chief)
             .await
             .is_err()
