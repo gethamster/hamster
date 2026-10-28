@@ -39,6 +39,8 @@ struct FixtureConfig {
     tls_certificate_file: PathBuf,
     tls_key_file: PathBuf,
     sandbox_image: String,
+    #[serde(default)]
+    network_profile_file: Option<PathBuf>,
 }
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = OpenOptions::new()
@@ -98,8 +100,12 @@ impl FixtureConfig {
             gateway_endpoint: self.gateway_endpoint.clone(),
             sandbox_image: self.sandbox_image.clone(),
             sandbox_resource_profile: SandboxResourceProfile::Local1Cpu2Gib,
-            network_profile_file: None,
-            network_profile: None,
+            network_profile_file: self.network_profile_file.clone(),
+            network_profile: self
+                .network_profile_file
+                .as_deref()
+                .map(crate::network_profile::Profile::load)
+                .transpose()?,
             foundry_endpoint_template: format!(
                 "{issuer}/dogfood/tenant/{{tenant}}/internal/sandbox/authorize"
             ),
@@ -181,8 +187,12 @@ async fn serve_real_gateway() -> Result<()> {
                 Err(error)=>return Err(error.context("real gateway operator enrollment failed")),
             }
         };
-        let options=authority.session_options();
-        let environment=json!({
+        let mut options=authority.session_options();
+        if let Some(profile)=&app.config.network_profile {
+            options["networkPolicy"]="managed-public-tcp-v1".into();
+            options["networkProfileSha256"]=profile.digest()?.into();
+        }
+        let mut environment=json!({
             "SYSTEM_AGENT_OPENSHELL_ENDPOINT":app.config.issuer,
             "SYSTEM_AGENT_OPENSHELL_WORKSPACE":binding.workspace_id,
             "SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE":"system-agent",
@@ -193,6 +203,9 @@ async fn serve_real_gateway() -> Result<()> {
             "SYSTEM_AGENT_STATE_DIR":fixture.root.join("system-state"),
             "SYSTEM_TEST_OPENSHELL_SESSION_OPTIONS":options.to_string(),
         });
+        if let Some(path)=&fixture.network_profile_file {
+            environment["SYSTEM_AGENT_OPENSHELL_NETWORK_PROFILE_FILE"]=json!(path);
+        }
         fs::DirBuilder::new().mode(0o700).create(fixture.root.join("system-state"))?;
         write_private(&fixture.root.join("consumer-env.json"),&serde_json::to_vec_pretty(&environment)?)?;
         println!("{}",json!({"event":"enrollment-ready","receipt":fixture.root.join("consumer-env.json"),"template_version":template_version}));

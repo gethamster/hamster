@@ -52,6 +52,16 @@ of compact JSON in `version,tcp_allow` order, with endpoints in `host,port`
 order, lowercase DNS names, and sorted, deduplicated host/port pairs. This
 semantic identity is separate from the gateway's serialized native policy hash.
 
+With this profile configured, workspace enrollment adds the separate
+`tenant:<tenant_id>:network-policy` principal as Workspace Admin in that tenant's
+workspace. The ordinary `tenant:<tenant_id>` principal remains Workspace User.
+The access proxy uses the broker principal with only `config:write` for validated,
+Foundry-authorized network updates, because the stock gateway requires both that
+scope and the Admin role. Other sandbox RPCs keep ordinary tenant authority.
+Enrollment and adoption require the exact configured membership set, and snapshot
+evidence includes both subjects and their actual roles. Without the profile, the
+expected set contains only the tenant User.
+
 Operator opt-in makes the authenticated session hook explicitly select
 `networkPolicy: "managed-public-tcp-v1"` and `networkProfileSha256`. An explicit
 caller `deny-all` remains empty even when this profile is configured. Callers may

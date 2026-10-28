@@ -2,8 +2,7 @@
 mod backend;
 mod config;
 mod network;
-#[path = "../../../../packages/sandbox-access/src/network_profile.rs"]
-mod network_profile;
+use system_sandbox_network_profile as network_profile;
 mod preview;
 mod rpc;
 mod session;

@@ -40,6 +40,13 @@ flags do not make a development package release evidence. Sources changing durin
 the build cause packaging to fail. `--target-dir` selects a build cache; no
 arbitrary prebuilt executable can be supplied.
 
+Local Rust dependencies must be inside the authored snapshot. The shared sandbox
+network profile crate lives under `extensions/sandbox-network-profile`, so it is
+transported with the native application instead of importing a sibling repository
+path. The native check script builds an isolated copy through the same staging
+function and runs that copy's actual `adam-compile`, reusing the selected Cargo
+cache without a model invocation.
+
 The archive contains:
 
 - `bin/system-agent` and `bin/native_package.py`.

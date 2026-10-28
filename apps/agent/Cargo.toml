@@ -16,6 +16,7 @@ tonic-prost = "0.14"
 axum = "0.8"
 system-shared = { path = "extensions/system-shared" }
 system-model-federation = { path = "extensions/model-federation" }
+system-sandbox-network-profile = { path = "extensions/sandbox-network-profile" }
 adam-harness = { git = "https://github.com/gethamster/adam.git", rev = "8f1527e09477d4bc0e516dd4e9ce1e551705e330" }
 adam-connections = { git = "https://github.com/gethamster/adam.git", rev = "8f1527e09477d4bc0e516dd4e9ce1e551705e330" }
 adam-channel-slack = { git = "https://github.com/gethamster/adam.git", rev = "8f1527e09477d4bc0e516dd4e9ce1e551705e330" }

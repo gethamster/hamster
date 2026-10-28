@@ -20,6 +20,15 @@ use tonic::{
     transport::{Certificate, Channel, ClientTlsConfig},
 };
 
+#[path = "provision_membership.rs"]
+mod membership;
+pub(crate) use membership::ensure_members;
+pub(crate) use membership::{expected_members, network_policy_principal, verify_members};
+
+#[cfg(test)]
+#[path = "provision_membership_tests.rs"]
+mod membership_tests;
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Enrollment {
@@ -135,6 +144,7 @@ pub async fn enroll(
         .prepare(&tenant)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
     input.validate(&binding)?;
+    let _expected_members = expected_members(&binding, app.config.network_profile.is_some())?;
     let endpoint = crate::proxy::foundry_endpoint(&app.config, &binding);
     if input
         .foundry_endpoint
@@ -215,43 +225,7 @@ pub async fn enroll(
     {
         return Err(ApiError(StatusCode::CONFLICT, "workspace_not_owned"));
     }
-    match client
-        .add_workspace_member(request(
-            &app,
-            AddWorkspaceMemberRequest {
-                workspace_scope: scope(&binding.workspace_id),
-                principal_subject: binding.tenant_principal.clone(),
-                role: WorkspaceRole::User as i32,
-                request_id: String::new(),
-            },
-        )?)
-        .await
-    {
-        Ok(_) => (),
-        Err(error) if error.code() == tonic::Code::AlreadyExists => {
-            let members = client
-                .list_workspace_members(request(
-                    &app,
-                    ListWorkspaceMembersRequest {
-                        workspace_scope: scope(&binding.workspace_id),
-                        page_size: 1000,
-                        page_token: String::new(),
-                    },
-                )?)
-                .await
-                .map_err(remote)?
-                .into_inner();
-            if !members.next_page_token.is_empty()
-                || !members.members.iter().any(|m| {
-                    m.principal_subject == binding.tenant_principal
-                        && m.role == WorkspaceRole::User as i32
-                })
-            {
-                return Err(ApiError(StatusCode::CONFLICT, "membership_mismatch"));
-            }
-        }
-        Err(error) => return Err(remote(error)),
-    }
+    ensure_members(&mut client, &binding, app.config.network_profile.is_some()).await?;
     let template_version = crate::templates::ensure(
         &mut client,
         &binding,
@@ -312,6 +286,7 @@ pub async fn remove(
         Err(error) if error.code() == tonic::Code::NotFound => (),
         Err(error) => return Err(remote(error)),
     }
+    membership::verify_removal(&mut client, &binding).await?;
     crate::templates::remove(
         &mut client,
         &binding,
@@ -319,22 +294,7 @@ pub async fn remove(
         app.config.sandbox_resource_profile,
     )
     .await?;
-    let remove_member = client
-        .remove_workspace_member(request(
-            &app,
-            RemoveWorkspaceMemberRequest {
-                workspace_scope: scope(&binding.workspace_id),
-                principal_subject: binding.tenant_principal.clone(),
-                allow_missing: true,
-                request_id: String::new(),
-            },
-        )?)
-        .await;
-    if let Err(error) = remove_member
-        && error.code() != tonic::Code::NotFound
-    {
-        return Err(remote(error));
-    }
+    membership::remove_members(&mut client, &binding).await?;
     client
         .delete_workspace(request(
             &app,
