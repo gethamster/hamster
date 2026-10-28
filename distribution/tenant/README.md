@@ -143,3 +143,11 @@ Live readiness remains separate: run the stock gateway/adapter with approved
 policy, prove the System-to-sandbox flow and cross-tenant denial, test restart,
 backup and revocation, then retain the resulting artifact identities and
 acceptance evidence before switching the public tenant route.
+
+## Hosted prerelease
+
+`v0.1.14-tenant.1` publishes this hosted-platform source and immutable native-image
+provenance. It does not replace the native desktop/VM installation catalog or
+GitHub's global Latest release. The release assets distinguish component checks
+from live deployment acceptance, including the unverified provider-login and
+Kata isolation gates. Retain the existing release channels for native installers.

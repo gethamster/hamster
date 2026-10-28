@@ -34,3 +34,5 @@ fi
 # Each application retains its own lockfile and dependency/build cache.
 CARGO_TARGET_DIR="${SYSTEM_STUDIO_TARGET_DIR:-$repo_root/apps/studio/server/target}" ./apps/studio/scripts/check.sh "$@"
 CARGO_TARGET_DIR="${SYSTEM_AGENT_TARGET_DIR:-$repo_root/apps/agent/target}" ./apps/agent/scripts/check.sh
+
+CARGO_TARGET_DIR="${SYSTEM_SANDBOX_ACCESS_TARGET_DIR:-${SYSTEM_AGENT_TARGET_DIR:-$repo_root/apps/agent/target}}" ./packages/sandbox-access/scripts/check.sh

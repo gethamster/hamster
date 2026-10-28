@@ -148,12 +148,14 @@ concurrent calls; uncompressed protobuf messages are bounded to 16 MiB.
 ## Verification and limits
 
 ```sh
-cargo test --manifest-path packages/sandbox-access/Cargo.toml
-cargo clippy --manifest-path packages/sandbox-access/Cargo.toml --all-targets -- -D warnings
+./packages/sandbox-access/scripts/check.sh
 cargo doc --manifest-path packages/sandbox-access/Cargo.toml --no-deps
 TEST_DATABASE_URL=postgresql://... cargo test --manifest-path apps/studio/server/Cargo.toml \
   postgres_authority_binds_names_and_observes_revocation -- --ignored
 ```
+
+The repository check script and CI both invoke this check, which runs formatting,
+locked tests, and Clippy with warnings denied.
 
 The local TLS/HTTP2 tests exercise actual network requests, downstream token
 verification, cross-workspace denial before forwarding, and mid-stream
