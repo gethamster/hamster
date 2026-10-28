@@ -103,6 +103,8 @@ impl Config {
             "Federation loopback test mode requires a loopback-bound HTTP installation"
         );
         crate::agent_access::validate_config(&config)?;
+        crate::model_access::config::from_env()
+            .map_err(|_| anyhow::anyhow!("Invalid hosted model configuration"))?;
         Ok(config)
     }
 }

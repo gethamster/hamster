@@ -1,0 +1,45 @@
+// Real isolated Foundry/PostgreSQL flow; enrollment attestation is a fixture, not provider-login evidence.
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+const base = process.env.FOUNDRY_PUBLIC_ORIGIN;
+const smoke = process.env.FOUNDRY_SMOKE_TOKEN;
+const authority = process.env.FOUNDRY_MODEL_BROKER_AUTHORITY;
+assert.ok(base && smoke && authority, 'Provide an isolated loopback Foundry and its fixture configuration.');
+assert.ok(new URL(base).hostname === 'localhost' || new URL(base).hostname === '127.0.0.1');
+const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
+const context = await browser.newContext({ baseURL: base, viewport: { width: 1440, height: 1000 } });
+try {
+  const login = await context.request.post('/auth/smoke', { headers: { 'X-Foundry-Smoke-Token': smoke, Origin: base }, data: { identity: `model-browser-${crypto.randomUUID()}`, name: 'Model connection browser' } });
+  assert.equal(login.status(), 200);
+  const session = await (await context.request.get('/auth/session')).json();
+  const org = session.organizations[0].id;
+  const page = await context.newPage();
+  const errors = []; page.on('pageerror', error => errors.push(error.message));
+  await page.goto('/');
+  await page.getByRole('button', { name: /Account menu for/ }).click();
+  await page.getByRole('menuitem', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Models', exact: true }).click();
+  const panel = page.getByRole('region', { name: 'Model connections' });
+  await panel.getByRole('button', { name: 'Add connection', exact: true }).click();
+  await panel.getByRole('textbox', { name: 'Connection name', exact: true }).fill('Customer OpenAI');
+  await panel.getByRole('button', { name: 'Add', exact: true }).click();
+  await panel.getByText('Setup required', { exact: true }).waitFor();
+  const reference = await panel.getByRole('textbox', { name: 'Setup reference' }).inputValue();
+  const now = new Date(Date.now() - 1000).toISOString();
+  const enrollment = { tenant_id: process.env.FOUNDRY_MODEL_TENANT_ID, organization_id: org, connection_id: reference, connection_revision: 1, provider: 'openai.responses', ownership: 'customer', enrollment_id: 'isolated-browser-no-provider-call', google_subject: '103490330938874148679', exchange_verified_at: now, inference_verified_at: now };
+  const denied = await context.request.post('/internal/models/connections/enroll', { data: enrollment });
+  assert.equal(denied.status(), 401, 'A browser session cannot attest provider verification.');
+  const admitted = await context.request.post('/internal/models/connections/enroll', { headers: { Authorization: `Bearer ${authority}` }, data: enrollment });
+  assert.equal(admitted.status(), 200);
+  await panel.getByRole('button', { name: 'Refresh model connections' }).click();
+  await panel.getByText('Available', { exact: true }).waitFor();
+  await panel.getByRole('button', { name: 'Use connection', exact: true }).click();
+  await panel.getByText('Selected', { exact: true }).waitFor();
+  await page.screenshot({ path: process.env.MODEL_CONNECTION_SCREENSHOT || '/Users/andrew/.codex/tmp/model-foundry-connections.png' });
+  await panel.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await panel.getByText('Revoked', { exact: true }).waitFor();
+  const persisted = await (await context.request.get(`/api/v1/organizations/${org}/model-connections`)).json();
+  assert.equal(persisted.connections.find(item => item.id === reference).state, 'revoked');
+  assert.equal(errors.length, 0, errors.join('\n'));
+  console.log(JSON.stringify({ ok: true, checks: ['admin creates pending customer API record', 'browser cannot enroll provider target', 'broker-attested connection selected', 'connection revoked', 'durable PostgreSQL state', 'no browser errors'], providerVerification: 'not exercised; enrollment attestation is an isolated fixture' }));
+} finally { await context.close(); await browser.close(); }

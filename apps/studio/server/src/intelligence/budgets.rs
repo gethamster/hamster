@@ -27,7 +27,10 @@ fn nonnegative(value: &Value, key: &str) -> AppResult<i64> {
         .ok_or_else(|| AppError::Invalid(format!("Invalid {key}.")))
 }
 
-async fn scoped(state: &AppState, scope: &Value) -> AppResult<(AppState, ExecutionContext)> {
+pub(crate) async fn scoped(
+    state: &AppState,
+    scope: &Value,
+) -> AppResult<(AppState, ExecutionContext)> {
     let mut state = state.clone();
     let org = id(scope, "organizationId")?;
     let actor = id(scope, "actorId")?;
@@ -62,7 +65,10 @@ async fn scoped(state: &AppState, scope: &Value) -> AppResult<(AppState, Executi
     Ok((state, context))
 }
 
-async fn active(state: &AppState, context: &ExecutionContext) -> AppResult<Option<PgRow>> {
+pub(crate) async fn active(
+    state: &AppState,
+    context: &ExecutionContext,
+) -> AppResult<Option<PgRow>> {
     let Some(grant) = context.automation_grant_id else {
         return Ok(None);
     };
@@ -79,6 +85,18 @@ fn policy(row: &PgRow) -> Value {
 
 /// This entry point is only mounted on the authenticated native broker, never model tools.
 pub async fn execute(state: &AppState, capability: &str, args: Value) -> AppResult<Value> {
+    if capability == "budget.reserve" && crate::model_access::config::from_env()?.is_some() {
+        return crate::model_access::reserve(state, &args).await;
+    }
+    execute_legacy(state, capability, args, false).await
+}
+
+pub(crate) async fn execute_legacy(
+    state: &AppState,
+    capability: &str,
+    args: Value,
+    hosted: bool,
+) -> AppResult<Value> {
     if capability == "budget.settle" {
         return settle(state, &args).await;
     }
@@ -95,6 +113,11 @@ pub async fn execute(state: &AppState, capability: &str, args: Value) -> AppResu
     }
     if capability != "budget.reserve" {
         return Err(AppError::Forbidden);
+    }
+    if hosted && row.get::<String, _>("budget_kind") != "bounded_calls" {
+        return Err(AppError::Invalid(
+            "Hosted strict token counting is not configured.".into(),
+        ));
     }
     let call = id(&args, "callId")?;
     let hash = text(&args, "requestHash", 64)?;
@@ -156,8 +179,8 @@ pub async fn execute(state: &AppState, capability: &str, args: Value) -> AppResu
         requested,
         provider,
     )?;
-    sqlx::query("INSERT INTO intelligence_model_calls(id,invocation_id,session_id,request_hash,provider,model_id,input_bytes,input_reserved,output_reserved,output_bytes_reserved) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
-        .bind(call).bind(row.get::<Uuid,_>("id")).bind(session).bind(hash).bind(provider).bind(model).bind(bytes).bind(exact.unwrap_or(0)).bind(output).bind(output_bytes).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO intelligence_model_calls(id,invocation_id,session_id,request_hash,provider,model_id,input_bytes,input_reserved,output_reserved,output_bytes_reserved,hosted_broker) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
+        .bind(call).bind(row.get::<Uuid,_>("id")).bind(session).bind(hash).bind(provider).bind(model).bind(bytes).bind(exact.unwrap_or(0)).bind(output).bind(output_bytes).bind(hosted).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(
         json!({"callId":call,"outputTokens":output,"outputBytes":output_bytes,"policy":policy(&locked)}),
@@ -271,6 +294,9 @@ async fn settle(state: &AppState, args: &Value) -> AppResult<Value> {
     {
         return Err(AppError::Forbidden);
     }
+    if row.get::<bool, _>("hosted_broker") {
+        return Err(AppError::Forbidden);
+    }
     let strict = row.get::<String, _>("budget_kind") == "strict_tokens";
     if strict && tokens.is_none() {
         return Err(AppError::Invalid(
@@ -360,4 +386,4 @@ mod tests {
 
 #[cfg(test)]
 #[path = "budgets/smoke.rs"]
-mod smoke;
+pub(crate) mod smoke;
