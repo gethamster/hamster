@@ -6,6 +6,7 @@ pub mod limits;
 pub mod policy;
 pub mod provision;
 pub mod proxy;
+mod snapshot;
 pub mod store;
 mod templates;
 
@@ -77,7 +78,9 @@ pub fn router(app: App) -> Router {
         .route("/.well-known/jwks.json", get(identity::jwks))
         .route(
             "/v1/tenants/{tenant}/workspace",
-            put(provision::enroll).delete(provision::remove),
+            put(provision::enroll)
+                .delete(provision::remove)
+                .get(snapshot::read),
         )
         .route("/openshell.v1.OpenShell/{method}", post(proxy::forward))
         .with_state(app)
@@ -95,3 +98,7 @@ impl axum::response::IntoResponse for ApiError {
             .into_response()
     }
 }
+
+#[cfg(test)]
+#[path = "snapshot_tests.rs"]
+mod snapshot_tests;

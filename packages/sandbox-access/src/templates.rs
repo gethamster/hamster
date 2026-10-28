@@ -83,6 +83,19 @@ async fn get(
     }
 }
 
+/// Inspect and verify an existing immutable template without preparing or changing it.
+pub(crate) async fn inspect(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    config: &crate::config::Config,
+) -> Result<(SandboxWorkloadTemplate, String), ApiError> {
+    let template = get(client, binding)
+        .await?
+        .ok_or(ApiError(StatusCode::CONFLICT, "template_missing"))?;
+    let version = verify(&template, binding, &config.sandbox_image)?;
+    Ok((template, version))
+}
+
 pub(crate) async fn ensure(
     client: &mut open_shell_client::OpenShellClient<Channel>,
     binding: &Binding,

@@ -179,3 +179,43 @@ complete deployed System flow; those remain deployment acceptance gates.
 This service does not implement VM filesystem, process or egress enforcement.
 The OpenShell adapter/runtime must qualify those independently before admitting
 untrusted workloads. Copying a valid policy is not proof of enforcement.
+
+## Read-only workspace adoption
+
+`GET /v1/tenants/<tenant>/workspace` accepts the same Google OIDC provisioner
+identity and admission limits as enrollment. It reads the durable binding and
+private credential fingerprint, then uses operator mTLS for current gateway
+`GetWorkspace`, `ListWorkspaceMembers`, and `GetSandboxTemplate` calls. It never
+prepares credentials, enrolls a workspace, or repairs a template. Responses,
+including errors, use `Cache-Control: no-store`.
+
+Successful responses contain `schema_version: 1`, `tenant_id`, `workspace_id`,
+`team_namespace`, `sandbox_namespace`, `tenant_principal`, `foundry_endpoint`,
+`foundry_ca_sha256`, `service_token_sha256`, `workload_template`,
+`workload_template_version`, `sandbox_image`, `gateway_endpoint`,
+`gateway_ca_sha256`, `gateway_issuer`, `gateway_audience`, `template_sha256`, and
+`snapshot_sha256`. The nested `workspace` contains `id`, `name`,
+`resource_version`, `labels`, and `members`; each member has `principal_subject`
+and `role`. Versions are decimal strings. Credentials, PEM certificates and
+private keys are never returned.
+
+The live workspace must be active, have a stable nonempty ID and positive
+version, retain platform ownership labels, and have exactly the tenant's single
+`user` member. The immutable template must match the configured pinned image
+and resource profile. A second collection compares the complete workspace,
+membership and template objects, rejecting observed drift even when the workspace
+version stays unchanged.
+`template_sha256` binds the verified template metadata and complete supported
+specification. `snapshot_sha256` hashes the entire response except itself, using
+recursive sorted object keys, compact UTF-8 JSON and lowercase SHA-256 hex.
+Certificate hashes cover exact mounted/stored public PEM bytes, including
+newlines. Membership and template evidence are included because a workspace
+version alone does not describe their changes.
+
+Only a missing durable registration returns HTTP 404 with
+`error.code=workspace_binding_not_found`. A missing live workspace or template,
+foreign/elevated member, malformed result, unsupported RPC or outage fails
+closed with a conflict or gateway/service error. An unsupported HTTP route must
+never be interpreted as absence. Adoption must compare the complete expected
+placement and pins, then repeat the read and compare the fingerprint at commit;
+a read does not reserve gateway state against subsequent changes.

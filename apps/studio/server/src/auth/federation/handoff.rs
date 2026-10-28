@@ -40,7 +40,7 @@ fn digest(value: &str) -> String {
     super::super::hash(value)
 }
 
-fn platform(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
+pub(super) fn platform(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
     dashboard(state)?;
     let expected = state
         .config
@@ -92,12 +92,24 @@ pub struct Registration {
     bootstrap_provider: Option<String>,
     bootstrap_issuer: Option<String>,
 }
+// Conditional adoption is deliberately insert-only; an absent row cannot be locked.
+fn create_only(headers: &HeaderMap) -> AppResult<bool> {
+    let mut conditions = headers.get_all(header::IF_NONE_MATCH).iter();
+    match (conditions.next(), conditions.next()) {
+        (None, None) => Ok(false),
+        (Some(value), None) if value == "*" => Ok(true),
+        _ => Err(AppError::Invalid(
+            "Invalid registration precondition.".into(),
+        )),
+    }
+}
 pub async fn register(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(input): Json<Registration>,
 ) -> AppResult<Json<Value>> {
     platform(&state, &headers)?;
+    let create_only = create_only(&headers)?;
     if !identifier(&input.tenant_id)
         || input.organization_id.is_nil()
         || input.service_token.len() < 32
@@ -108,6 +120,27 @@ pub async fn register(
     origin(&input.origin, state.config.federation.allow_loopback)
         .map_err(|_| AppError::Invalid("Invalid tenant origin.".into()))?;
     let mut tx = state.pool.begin().await?;
+    // Serialize registration of this tenant even when no row exists yet. The unique
+    // insert below remains the authoritative protection against other writers.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(&input.tenant_id)
+        .execute(&mut *tx)
+        .await?;
+    let existing: Option<Uuid> =
+        sqlx::query_scalar("SELECT org_id FROM federation_tenants WHERE tenant_id=$1 FOR UPDATE")
+            .bind(&input.tenant_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if create_only && existing.is_some() {
+        return Err(AppError::Conflict(
+            "Tenant registration already exists.".into(),
+        ));
+    }
+    if existing.is_some_and(|id| id != input.organization_id) {
+        return Err(AppError::Conflict(
+            "Registered tenant organization cannot change.".into(),
+        ));
+    }
     sqlx::query(
         "INSERT INTO organizations(id,name,slug) VALUES($1,$2,$3) ON CONFLICT(id) DO NOTHING",
     )
@@ -116,18 +149,23 @@ pub async fn register(
     .bind(format!("tenant-{}", input.tenant_id))
     .execute(&mut *tx)
     .await?;
-    let existing: Option<Uuid> =
-        sqlx::query_scalar("SELECT org_id FROM federation_tenants WHERE tenant_id=$1 FOR UPDATE")
-            .bind(&input.tenant_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    if existing.is_some_and(|id| id != input.organization_id) {
+    let statement = if create_only {
+        "INSERT INTO federation_tenants(tenant_id,org_id,origin,token_hash) VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id) DO NOTHING"
+    } else {
+        "INSERT INTO federation_tenants(tenant_id,org_id,origin,token_hash) VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id) DO UPDATE SET origin=excluded.origin,token_hash=excluded.token_hash,active=true"
+    };
+    let inserted = sqlx::query(statement)
+        .bind(&input.tenant_id)
+        .bind(input.organization_id)
+        .bind(&input.origin)
+        .bind(digest(&input.service_token))
+        .execute(&mut *tx)
+        .await?;
+    if create_only && inserted.rows_affected() != 1 {
         return Err(AppError::Conflict(
-            "Registered tenant organization cannot change.".into(),
+            "Tenant registration already exists.".into(),
         ));
     }
-    sqlx::query("INSERT INTO federation_tenants(tenant_id,org_id,origin,token_hash) VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id) DO UPDATE SET origin=excluded.origin,token_hash=excluded.token_hash,active=true")
-        .bind(&input.tenant_id).bind(input.organization_id).bind(&input.origin).bind(digest(&input.service_token)).execute(&mut *tx).await?;
     if let Some(subject) = input.bootstrap_subject {
         let provider = input.bootstrap_provider.unwrap_or_else(|| "google".into());
         let issuer = input

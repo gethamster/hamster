@@ -1,3 +1,5 @@
+#[path = "read.rs"]
+mod read;
 use super::{
     config::{Mode, Provider},
     handoff, identity, oidc,
@@ -36,7 +38,7 @@ pub fn router() -> Router<AppState> {
         .route("/internal/federation/tenants", post(handoff::register))
         .route(
             "/internal/federation/tenants/{id}",
-            axum::routing::delete(handoff::revoke),
+            get(read::registration).delete(handoff::revoke),
         )
         .route("/internal/federation/handoffs", post(handoff::create))
         .route("/internal/federation/exchange", post(handoff::exchange))
@@ -216,3 +218,7 @@ async fn tenants(State(state): State<AppState>, user: CurrentUser) -> AppResult<
         json!({"tenants":rows.iter().map(|r|json!({"id":r.get::<String,_>("tenant_id"),"name":r.get::<String,_>("name"),"url":format!("{}/auth/login",r.get::<String,_>("origin"))})).collect::<Vec<_>>()}),
     ))
 }
+
+#[cfg(test)]
+#[path = "read_tests.rs"]
+mod read_tests;

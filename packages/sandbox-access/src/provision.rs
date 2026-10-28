@@ -71,7 +71,9 @@ pub(crate) async fn client(
 fn request<T>(_app: &App, value: T) -> Result<Request<T>, ApiError> {
     Ok(Request::new(value))
 }
-async fn admin_client(app: &App) -> Result<open_shell_client::OpenShellClient<Channel>, ApiError> {
+pub(crate) async fn admin_client(
+    app: &App,
+) -> Result<open_shell_client::OpenShellClient<Channel>, ApiError> {
     let ca = std::fs::read(&app.config.private_ca_file)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?;
     let certificate = std::fs::read(&app.config.admin_client_cert_file).map_err(|_| {
