@@ -240,6 +240,12 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
                     "Only the current generation can be recorded lost.".into(),
                 ));
             }
+            // A stopped idle workspace is asleep, not lost: it wakes on demand.
+            if matches!(phase.as_str(), "suspended" | "stopping") {
+                return Err(AppError::Conflict(
+                    "A suspended workspace is not lost; it wakes on the next message.".into(),
+                ));
+            }
             sqlx::query("UPDATE team_workspace_bindings SET state='revoked',revoked_at=now(),revoke_reason='provider_lost' WHERE project_id=$1 AND state='active'")
                 .bind(project).execute(&mut *tx).await?;
             sqlx::query("UPDATE team_workspaces SET phase='lost',lost_reason=$2,updated_at=now() WHERE project_id=$1")
