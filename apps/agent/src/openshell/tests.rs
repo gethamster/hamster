@@ -89,3 +89,6 @@ async fn cancellation_precedes_any_reconnect_or_resume() {
         Err(error) => assert!(error.to_string().contains("cancelled")),
     }
 }
+
+#[path = "live_tests.rs"]
+mod live_tests;

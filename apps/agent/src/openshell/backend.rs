@@ -38,6 +38,11 @@ fn hash(value: impl AsRef<[u8]>) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+fn sandbox_name(workspace: &str, session_key: &str) -> String {
+    // OpenShell v0.1.6 limits routed names to 19 bytes. Full authenticated
+    // workspace/conversation/UUID checks still guard adoption and operations.
+    format!("s{}", &hash(format!("{workspace}/{session_key}"))[..18])
+}
 fn template_path(config: &Config, key: &str) -> std::path::PathBuf {
     config.state.join("templates").join(hash(key))
 }
@@ -113,10 +118,7 @@ impl SandboxBackend for OpenShellBackend {
     ) -> BoxFuture<'_, Result<Box<dyn SandboxBackendHandle>, BoxError>> {
         Box::pin(async move {
             let config = Arc::new(Config::from_env()?);
-            let name = format!(
-                "system-{}",
-                &hash(format!("{}/{}", config.workspace, input.session_key))[..40]
-            );
+            let name = sandbox_name(&config.workspace, &input.session_key);
             let mut expected_id = None;
             let mut restored_identity = None;
             if let Some(previous) = &input.existing_metadata {
@@ -178,27 +180,40 @@ impl SandboxBackend for OpenShellBackend {
 impl Handle {
     async fn initialize(&self, context: Context) -> Result<(), BoxError> {
         self.remote.admit(context).await?;
-        let marker = "/sandbox/.system-template-ready";
-        let expected = hash(serde_json::to_vec(&self.seeds)?);
-        match self
-            .session
-            .read_text_file(adam::SandboxReadTextFileOptions {
-                path: marker.into(),
-                ..Default::default()
-            })
-            .await?
-        {
-            Some(actual) if actual == expected => {}
-            Some(_) => return Err("OpenShell seed template marker mismatch".into()),
-            None => {
-                for seed in &self.seeds {
-                    self.session
-                        .write_binary_file(&seed.path, seed.bytes.clone().into())
-                        .await?;
+        let seeded: Result<(), BoxError> = async {
+            let marker = "/sandbox/.system-template-ready";
+            let expected = hash(serde_json::to_vec(&self.seeds)?);
+            match self
+                .session
+                .read_text_file(adam::SandboxReadTextFileOptions {
+                    path: marker.into(),
+                    ..Default::default()
+                })
+                .await?
+            {
+                Some(actual) if actual == expected => {}
+                Some(_) => return Err("OpenShell seed template marker mismatch".into()),
+                None => {
+                    for seed in &self.seeds {
+                        self.session
+                            .write_binary_file(&seed.path, seed.bytes.clone().into())
+                            .await?;
+                    }
+                    self.session.write_text_file(marker, expected).await?;
                 }
-                self.session.write_text_file(marker, expected).await?;
             }
+            Ok(())
         }
+        .await;
+        if let Err(error) = seeded {
+            return match self.remote.compensate_newly_created().await {
+                Ok(_) => Err(error),
+                Err(cleanup) => {
+                    Err(format!("{error}; OpenShell cleanup unverified: {cleanup}").into())
+                }
+            };
+        }
+        self.remote.commit_initialization().await?;
         Ok(())
     }
 }
@@ -236,5 +251,45 @@ impl SandboxBackendHandle for Handle {
     }
     fn shutdown(&self) -> BoxFuture<'_, Result<(), BoxError>> {
         self.stop()
+    }
+}
+
+#[cfg(test)]
+pub(super) fn test_handle(remote: Arc<Remote>) -> Box<dyn SandboxBackendHandle> {
+    Box::new(Handle {
+        session: adam_sandbox::build_sandbox_session(remote.clone()),
+        remote,
+        key: "admission-fixture".into(),
+        template: None,
+        seeds: Vec::new(),
+    })
+}
+
+#[cfg(test)]
+mod name_tests {
+    #[test]
+    fn canonical_names_fit_pinned_gateway_routes_with_72_digest_bits() {
+        let name = super::sandbox_name("local-dogfood", "session/with:arbitrary-input");
+        assert_eq!(
+            name.len(),
+            19,
+            "OpenShell v0.1.6 routable names are limited to 19 bytes"
+        );
+        let digest = name.strip_prefix('s').expect("System sandbox prefix");
+        assert_eq!(digest.len(), 18, "retain at least 72 SHA-256 digest bits");
+        assert!(
+            digest
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        );
+        assert_eq!(
+            name,
+            super::sandbox_name("local-dogfood", "session/with:arbitrary-input")
+        );
+        assert_ne!(
+            name,
+            super::sandbox_name("other-workspace", "session/with:arbitrary-input")
+        );
+        assert_ne!(name, super::sandbox_name("local-dogfood", "other-session"));
     }
 }

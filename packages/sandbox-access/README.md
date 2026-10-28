@@ -96,6 +96,13 @@ Existing templates must match that shape, workspace and platform ownership;
 conflicts return 409 without overwriting anything. The template's observed
 positive resource version is returned as a decimal string.
 
+The operator-only `sandbox_resource_profile` configuration defaults to
+`hosted-2cpu-4gib`, preserving the existing template. A local installation may
+select `local-1cpu-2gib` for the qualified lightweight Kata VM. Both profiles
+require exact immutable resource, image, environment and ownership matching.
+Enrollment requests cannot select or enlarge resources. Switching this setting
+does not adopt or overwrite an existing template with different capacities.
+
 It persists a random credential before the
 upstream effect and publishes enrollment only after confirmation. A response
 contains placement fields plus `service_token`, `workload_template` (`system-agent`),
@@ -156,6 +163,13 @@ checks at least every 25 seconds with a five-second authority deadline, and
 cancels both request and response directions on failure. A bounded response
 producer drops the upstream stream independently of client backpressure. Gatekeeper calls are limited to 120/minute per tenant, with 128 total
 concurrent calls; uncompressed protobuf messages are bounded to 16 MiB.
+
+Gateway response headers have a 720-second deadline for Create/Start/Stop/Delete
+Sandbox so real VM provisioning can complete. Other methods retain a 30-second
+header deadline. The independent authorization watchdog remains active throughout
+the wait and cancels it on revocation; a longer lifecycle deadline does not
+extend credentials or suppress authority checks. Clients should allow a small
+margin beyond the proxy deadline to receive its bounded failure response.
 
 ## Verification and limits
 

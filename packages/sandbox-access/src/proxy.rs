@@ -184,10 +184,8 @@ pub async fn forward(
         .header("authorization", format!("Bearer {token}"))
         .body(request_body)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "upstream_unavailable"))?;
-    let response=tokio::select!{
-        _=cancellation.cancelled()=>return Err(ApiError(StatusCode::FORBIDDEN,"authorization_revoked")),
-        response=tokio::time::timeout(Duration::from_secs(30),app.upstream.0.request(upstream))=>response,
-    }.map_err(|_|ApiError(StatusCode::GATEWAY_TIMEOUT,"upstream_timeout"))?.map_err(|_|ApiError(StatusCode::BAD_GATEWAY,"upstream_unavailable"))?;
+    let response =
+        receive_upstream_headers(&method, &cancellation, app.upstream.0.request(upstream)).await?;
     let (parts, mut body) = response.into_parts();
     let (sender, receiver) = tokio::sync::mpsc::channel(1);
     tokio::spawn(async move {
@@ -219,6 +217,32 @@ pub async fn forward(
         parts,
         Body::new(StreamBody::new(stream)),
     ))
+}
+
+async fn receive_upstream_headers<F, T, E>(
+    method: &str,
+    cancellation: &tokio_util::sync::CancellationToken,
+    response: F,
+) -> Result<T, ApiError>
+where
+    F: std::future::Future<Output = Result<T, E>>,
+{
+    // A real VM launch can outlast an ordinary RPC. Keep this longer window
+    // limited to lifecycle methods; the independent authority watcher still
+    // cancels this wait immediately when its bounded recheck fails.
+    let deadline = match method {
+        "CreateSandbox" | "StartSandbox" | "StopSandbox" | "DeleteSandbox" => {
+            Duration::from_secs(720)
+        }
+        _ => Duration::from_secs(30),
+    };
+    tokio::select! {
+        biased;
+        _=cancellation.cancelled()=>Err(ApiError(StatusCode::FORBIDDEN,"authorization_revoked")),
+        response=tokio::time::timeout(deadline,response)=>response
+            .map_err(|_|ApiError(StatusCode::GATEWAY_TIMEOUT,"upstream_timeout"))?
+            .map_err(|_|ApiError(StatusCode::BAD_GATEWAY,"upstream_unavailable")),
+    }
 }
 
 async fn verify_sandbox_id(
@@ -353,4 +377,110 @@ pub fn foundry_endpoint(config: &crate::config::Config, binding: &Binding) -> St
         .foundry_endpoint_template
         .replace("{tenant}", &binding.tenant_id)
         .replace("{team_namespace}", &binding.team_namespace)
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_lifecycle_response_waits_past_the_ordinary_rpc_deadline() {
+        for method in [
+            "CreateSandbox",
+            "StartSandbox",
+            "StopSandbox",
+            "DeleteSandbox",
+        ] {
+            let (sender, receiver) = tokio::sync::oneshot::channel::<u8>();
+            let cancellation = CancellationToken::new();
+            let waiting = tokio::spawn(async move {
+                receive_upstream_headers(method, &cancellation, receiver).await
+            });
+            tokio::task::yield_now().await;
+            tokio::time::advance(Duration::from_secs(35)).await;
+            tokio::task::yield_now().await;
+            assert!(
+                !waiting.is_finished(),
+                "{method} must allow an actual VM boot beyond thirty seconds"
+            );
+            sender.send(7).expect("lifecycle request remains active");
+            assert_eq!(
+                waiting
+                    .await
+                    .expect("lifecycle waiter joins")
+                    .expect("lifecycle response"),
+                7
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lifecycle_header_wait_still_has_a_hard_deadline() {
+        let (sender, receiver) = tokio::sync::oneshot::channel::<u8>();
+        let waiting = tokio::spawn(async move {
+            receive_upstream_headers("CreateSandbox", &CancellationToken::new(), receiver).await
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(719)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            !waiting.is_finished(),
+            "lifecycle deadline must cover bounded driver provisioning"
+        );
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let error = waiting
+            .await
+            .expect("lifecycle waiter joins")
+            .expect_err("hung lifecycle is bounded");
+        assert_eq!(error.0, StatusCode::GATEWAY_TIMEOUT);
+        assert!(sender.is_closed(), "timed-out upstream future is dropped");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ordinary_rpc_header_wait_keeps_its_short_deadline() {
+        let (sender, receiver) = tokio::sync::oneshot::channel::<u8>();
+        let waiting = tokio::spawn(async move {
+            receive_upstream_headers("GetSandbox", &CancellationToken::new(), receiver).await
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(29)).await;
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert_eq!(
+            waiting
+                .await
+                .expect("read waiter joins")
+                .expect_err("hung read is bounded")
+                .0,
+            StatusCode::GATEWAY_TIMEOUT
+        );
+        assert!(sender.is_closed());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn revocation_interrupts_the_long_header_wait_and_drops_the_request() {
+        let (sender, receiver) = tokio::sync::oneshot::channel::<u8>();
+        let cancellation = CancellationToken::new();
+        let watch = cancellation.clone();
+        let waiting = tokio::spawn(async move {
+            receive_upstream_headers("CreateSandbox", &watch, receiver).await
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(35)).await;
+        cancellation.cancel();
+        assert_eq!(
+            waiting
+                .await
+                .expect("revoked waiter joins")
+                .expect_err("revoked lifecycle must close")
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert!(
+            sender.is_closed(),
+            "revocation drops pending upstream request"
+        );
+    }
 }

@@ -1,6 +1,7 @@
 //! Operator-owned, immutable workload templates for newly enrolled tenants.
 use crate::{
     ApiError,
+    config::SandboxResourceProfile,
     proto::openshell::{datamodel::v1::ObjectMeta, v1::*},
     store::Binding,
 };
@@ -10,7 +11,11 @@ use tonic::transport::Channel;
 
 pub(crate) const NAME: &str = "system-agent";
 
-fn expected(binding: &Binding, image: &str) -> SandboxWorkloadTemplate {
+fn expected(
+    binding: &Binding,
+    image: &str,
+    profile: SandboxResourceProfile,
+) -> SandboxWorkloadTemplate {
     SandboxWorkloadTemplate {
         metadata: Some(ObjectMeta {
             name: NAME.into(),
@@ -25,11 +30,7 @@ fn expected(binding: &Binding, image: &str) -> SandboxWorkloadTemplate {
             workload: Some(SandboxWorkloadConfig {
                 image: image.into(),
                 environment: HashMap::new(),
-                resources: Some(SandboxResources {
-                    cpu: "2".into(),
-                    memory: "4Gi".into(),
-                    gpu: None,
-                }),
+                resources: Some(profile.resources()),
             }),
             ..Default::default()
         }),
@@ -40,8 +41,9 @@ fn verify(
     template: &SandboxWorkloadTemplate,
     binding: &Binding,
     image: &str,
+    profile: SandboxResourceProfile,
 ) -> Result<String, ApiError> {
-    let target = expected(binding, image);
+    let target = expected(binding, image, profile);
     let metadata = template
         .metadata
         .as_ref()
@@ -87,6 +89,7 @@ pub(crate) async fn ensure(
     client: &mut open_shell_client::OpenShellClient<Channel>,
     binding: &Binding,
     image: &str,
+    profile: SandboxResourceProfile,
 ) -> Result<String, ApiError> {
     let template = if let Some(template) = get(client, binding).await? {
         template
@@ -94,7 +97,7 @@ pub(crate) async fn ensure(
         match client
             .create_sandbox_template(CreateSandboxTemplateRequest {
                 workspace_scope: crate::provision::scope(&binding.workspace_id),
-                template: Some(expected(binding, image)),
+                template: Some(expected(binding, image, profile)),
                 request_id: String::new(),
             })
             .await
@@ -110,18 +113,19 @@ pub(crate) async fn ensure(
             Err(_) => return Err(ApiError(StatusCode::BAD_GATEWAY, "template_create_failed")),
         }
     };
-    verify(&template, binding, image)
+    verify(&template, binding, image, profile)
 }
 
 pub(crate) async fn remove(
     client: &mut open_shell_client::OpenShellClient<Channel>,
     binding: &Binding,
     image: &str,
+    profile: SandboxResourceProfile,
 ) -> Result<(), ApiError> {
     let Some(template) = get(client, binding).await? else {
         return Ok(());
     };
-    verify(&template, binding, image)?;
+    verify(&template, binding, image, profile)?;
     let result = client
         .delete_sandbox_template(DeleteSandboxTemplateRequest {
             workspace_scope: crate::provision::scope(&binding.workspace_id),
@@ -145,4 +149,48 @@ pub(crate) async fn remove(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::SandboxResourceProfile;
+
+    #[test]
+    fn operator_profiles_pin_exact_resources_and_cannot_adopt_other_shapes() {
+        let binding = Binding::for_tenant("local-dogfood", "fixture").expect("valid test fixture");
+        for (profile, cpu, memory) in [
+            (SandboxResourceProfile::Hosted2Cpu4Gib, "2", "4Gi"),
+            (SandboxResourceProfile::Local1Cpu2Gib, "1", "2Gi"),
+        ] {
+            let template = expected(&binding, "registry.example/guest", profile);
+            let resources = template
+                .spec
+                .as_ref()
+                .expect("valid test fixture")
+                .workload
+                .as_ref()
+                .expect("valid test fixture")
+                .resources
+                .as_ref()
+                .expect("valid test fixture");
+            assert_eq!(resources.cpu, cpu);
+            assert_eq!(resources.memory, memory);
+            let mut observed = template.clone();
+            let metadata = observed.metadata.as_mut().expect("valid test fixture");
+            metadata.id = "observed-id".into();
+            metadata.resource_version = 7;
+            assert_eq!(
+                verify(&observed, &binding, "registry.example/guest", profile)
+                    .expect("valid test fixture"),
+                "7"
+            );
+            let other = match profile {
+                SandboxResourceProfile::Hosted2Cpu4Gib => SandboxResourceProfile::Local1Cpu2Gib,
+                SandboxResourceProfile::Local1Cpu2Gib => SandboxResourceProfile::Hosted2Cpu4Gib,
+            };
+            assert!(verify(&observed, &binding, "registry.example/guest", other).is_err());
+            assert!(verify(&observed, &binding, "registry.example/other", profile).is_err());
+        }
+    }
 }

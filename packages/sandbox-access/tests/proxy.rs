@@ -5,7 +5,6 @@ use axum::{
     http::{Response, StatusCode},
     routing::post,
 };
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
 use http_body_util::BodyExt;
 use hyper_util::{
@@ -40,8 +39,17 @@ use system_sandbox_access::{
 };
 use tower::ServiceExt;
 
+#[path = "support/signer.rs"]
+pub(crate) mod signer;
+
 #[derive(Clone)]
 struct ClientAuthenticated(bool);
+#[derive(Clone)]
+struct HeaderHold {
+    method: &'static str,
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
 #[derive(Clone)]
 pub(crate) struct ServerState {
     allowed: Arc<AtomicBool>,
@@ -50,6 +58,7 @@ pub(crate) struct ServerState {
     input_closed: Arc<AtomicBool>,
     output_closed: Arc<AtomicBool>,
     input_frames: Arc<AtomicUsize>,
+    header_hold: Arc<std::sync::Mutex<Option<HeaderHold>>>,
     pub(crate) templates: Arc<
         tokio::sync::Mutex<
             std::collections::HashMap<
@@ -91,6 +100,40 @@ fn openssl(args: &[&str]) {
 }
 fn p(path: &Path) -> &str {
     path.to_str().expect("test fixture succeeds")
+}
+
+fn fixture_signing_key(path: &Path) -> Value {
+    signer::write(path, "test").expect("canonical private test signer")
+}
+
+#[test]
+fn fresh_fixture_signers_always_work_with_the_strict_es256_provider() {
+    let root = tempfile::tempdir().expect("private signer regression directory");
+    for sample in 0..2048 {
+        let path = root.path().join(format!("signer-{sample}.pem"));
+        let jwk = fixture_signing_key(&path);
+        let key = jsonwebtoken::EncodingKey::from_ec_pem(
+            &std::fs::read(&path).expect("private test signer"),
+        )
+        .expect("valid PKCS8 PEM signer");
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES256);
+        header.kid = Some("test".into());
+        let signed =
+            jsonwebtoken::encode(&header, &json!({"sub":"fixture","exp":4102444800u64}), &key)
+                .unwrap_or_else(|_| {
+                    panic!("sample {sample} must be accepted by the actual strict ES256 provider")
+                });
+        let public = jsonwebtoken::DecodingKey::from_jwk(
+            &serde_json::from_value(jwk).expect("test public JWK"),
+        )
+        .expect("test public signing key");
+        jsonwebtoken::decode::<Value>(
+            &signed,
+            &public,
+            &jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::ES256),
+        )
+        .expect("JWT verifies with the actual generated public coordinates");
+    }
 }
 
 pub(crate) async fn fixture() -> Fixture {
@@ -142,27 +185,9 @@ pub(crate) async fn fixture() -> Fixture {
         "-days",
         "1",
     ]);
-    openssl(&[
-        "genpkey",
-        "-algorithm",
-        "EC",
-        "-pkeyopt",
-        "ec_paramgen_curve:P-256",
-        "-pkeyopt",
-        "ec_param_enc:named_curve",
-        "-out",
-        p(&key),
-    ]);
+    let jwk = fixture_signing_key(&key);
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))
         .expect("private test key");
-    let output = std::process::Command::new(openssl_binary())
-        .args(["pkey", "-in", p(&key), "-pubout", "-outform", "DER"])
-        .output()
-        .expect("test fixture succeeds");
-    assert!(output.status.success());
-    let public = &output.stdout[output.stdout.len() - 65..];
-    assert_eq!(public[0], 4);
-    let jwk = json!({"kty":"EC","crv":"P-256","x":URL_SAFE_NO_PAD.encode(&public[1..33]),"y":URL_SAFE_NO_PAD.encode(&public[33..]),"kid":"test","alg":"ES256","use":"sig"});
     std::fs::write(&jwks, json!({"keys":[jwk.clone()]}).to_string())
         .expect("test fixture succeeds");
     let state = ServerState {
@@ -174,6 +199,7 @@ pub(crate) async fn fixture() -> Fixture {
         input_closed: Arc::new(AtomicBool::new(false)),
         output_closed: Arc::new(AtomicBool::new(false)),
         input_frames: Arc::new(AtomicUsize::new(0)),
+        header_hold: Default::default(),
     };
     let routes = Router::new()
         .route(
@@ -244,6 +270,7 @@ pub(crate) async fn fixture() -> Fixture {
         audience: "openshell".into(),
         gateway_endpoint: base.clone(),
         sandbox_image: format!("registry.example/guest@sha256:{}", "a".repeat(64)),
+        sandbox_resource_profile: Default::default(),
         foundry_endpoint_template: format!("{base}/tenant/{{tenant}}/internal/sandbox/authorize"),
         google_audience: base,
         provisioner_emails: ["manager@example.iam.gserviceaccount.com".into()].into(),
@@ -335,6 +362,17 @@ async fn upstream(
         .expect("signed scoped identity")
         .claims
     };
+    let hold = state
+        .header_hold
+        .lock()
+        .expect("fixture header hold lock")
+        .clone();
+    if let Some(hold) = hold
+        && hold.method == method
+    {
+        hold.entered.notify_one();
+        hold.release.notified().await;
+    }
     if method == "ExecSandboxInteractive" {
         assert_eq!(claims["realm_access"]["roles"], json!(["openshell-user"]));
         let mut input = request.into_body();
@@ -746,4 +784,44 @@ fn selected_workspace(scope: Option<WorkspaceSelector>) -> String {
         workspace_selector::Selection::Workspace(name) => name,
         _ => panic!("explicit workspace required"),
     }
+}
+
+#[tokio::test]
+async fn lifecycle_waiting_for_gateway_headers_is_cancelled_by_actual_authority_revocation() {
+    use system_sandbox_access::proto::openshell::v1::CreateSandboxRequest;
+    let fixture = fixture().await;
+    let hold = HeaderHold {
+        method: "CreateSandbox",
+        entered: Arc::new(tokio::sync::Notify::new()),
+        release: Arc::new(tokio::sync::Notify::new()),
+    };
+    *fixture
+        .state
+        .header_hold
+        .lock()
+        .expect("fixture header hold lock") = Some(hold.clone());
+    let payload = CreateSandboxRequest {
+        name: "job".into(),
+        workspace_scope: scope("tenant-a"),
+        ..Default::default()
+    }
+    .encode_to_vec();
+    let mut request = request(&fixture, "CreateSandbox", payload);
+    request.headers_mut().remove("x-openshell-sandbox-id");
+    let app = system_sandbox_access::router(fixture.app.clone());
+    let response = tokio::spawn(async move { app.oneshot(request).await.expect("proxy response") });
+    tokio::time::timeout(Duration::from_secs(3), hold.entered.notified())
+        .await
+        .expect("real authenticated upstream reached and holding response headers");
+    assert!(
+        !response.is_finished(),
+        "no headers are available from the held gateway"
+    );
+    fixture.state.allowed.store(false, Ordering::SeqCst);
+    let response = tokio::time::timeout(Duration::from_secs(4), response)
+        .await
+        .expect("authority recheck cancels lifecycle while gateway headers remain unavailable")
+        .expect("proxy response joins");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    hold.release.notify_one();
 }
