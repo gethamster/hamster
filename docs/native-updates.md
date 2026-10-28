@@ -1,10 +1,18 @@
-# Native tenant updates
+# Native updates
 
-Native tenant hosts reconcile signed releases without Docker or Kubernetes. The systemd backend uses the existing native service catalog for commands, dependencies, configuration, and readiness. The VM image supplies the initial installer and baked verification key. Selecting the `system-helper` application also atomically replaces the root CLI from the verified artifact; host protocol compatibility remains required. Application and dependency artifacts can change independently in place.
+Native installations share one update planner, signature verifier, artifact cache,
+pin store, transaction journal, and rollback implementation. The macOS adapter
+uses the existing user-owned native processes; the Linux tenant adapter uses
+systemd. Both consume the existing native catalog for commands, dependencies,
+configuration, and readiness. Application and dependency artifacts can change
+independently in place. Updates never authorize a database or authored-agent
+ownership migration implicitly.
 
 ## Operator commands
 
-Run these as root on a Linux tenant host. `--host-config PATH` selects a configuration other than `/etc/system/host.json`.
+Run these as the installation owner on an Apple Silicon Mac. Local is the default
+scope. Add `--scope foundry` for a Foundry installation or `--state-dir PATH` for
+an installation outside its default directory.
 
 ```sh
 system update --status
@@ -18,6 +26,37 @@ system update --unpin --component studio
 system update --rollback
 ```
 
+Existing installations need a signed baseline before their first update:
+
+```sh
+system update --adopt --version BASELINE_RELEASE
+```
+
+The baseline must describe the installed archives, source identities, and
+platform exactly. Adoption retains the installation's scope, port offset,
+configuration, credentials, and data. A mismatch holds adoption before any
+service changes. Installing a distribution that includes signed update metadata
+registers its baseline automatically. An older distribution without that
+metadata remains usable, but cannot update until a matching signed baseline is
+available.
+
+Use `--config /private/path/system.json` when rendering an update requires an
+explicit private installer input that the installation has not retained. An
+update cannot invent credentials or change an existing account or authored
+owner. The same private configuration requirements apply to a fresh install.
+
+Mac update commands discover signed metadata through the selected GitHub
+release. For offline operation, `--release-dir PATH` selects a release mirror
+whose layout is `PATH/RELEASE_TAG/ASSET_NAME`. It must contain the same signed
+metadata and checksum-matching artifacts. An offline mirror does not bypass
+verification or allow a different trust key.
+
+On a Linux tenant, run the shared commands as root. `--host-config PATH` selects
+a configuration other than `/etc/system/host.json`. Its VM image supplies the
+initial installer and trusted verification key. Selecting `system-helper` also
+atomically replaces the root CLI from the verified artifact; host protocol
+compatibility remains required.
+
 `system update` follows the configured stable channel. `--version RELEASE_ID` selects an immutable release for planning or applying. Automatic application refuses a generation downgrade; use the compatible rollback operation to restore the previous selection. A component or dependency selector changes only that artifact and its affected services. Incompatible global configuration changes require a complete release or an explicit migration.
 
 Pinning saves an artifact-to-release selection; the next reconciliation applies it after verification. Other artifacts continue to follow the channel. A local CLI pin takes precedence over the dashboard's desired pin for the same artifact, until explicitly unpinned. Pins survive reboot and VM replacement. Composing releases requires matching dependency order and global configuration, intersecting schema ranges, and a consistent authored owner. An incompatible combination stays held.
@@ -26,7 +65,21 @@ A targeted Studio update changes `studioArtifact`, `studioPath`, and the Studio 
 
 ## Release trust and acquisition
 
-The baked `/etc/system` public key verifies a schema-1 envelope containing `key_id`, base64 `payload`, and base64 DER ECDSA-P256/SHA-256 `signature`. Verification covers the exact decoded payload bytes before JSON interpretation. The release names the Linux AMD64 platform, immutable catalog, application/dependency versions, SHA-256 checksums, byte sizes, recorded source commits, compatibility policy, and optional qualified VM image.
+The trusted public key verifies a schema-1 envelope containing `key_id`, base64
+`payload`, and base64 DER ECDSA-P256/SHA-256 `signature`. Verification covers the
+exact decoded payload bytes before JSON interpretation. Each release names one
+platform, an immutable catalog, application/dependency versions, SHA-256
+checksums, byte sizes, recorded source commits, and compatibility policy. A
+Linux tenant release may also name a qualified VM image. A release for another
+platform is rejected before artifact staging or service changes.
+
+The Mac adapter accepts immutable assets from
+`https://github.com/gethamster/system/releases/download/RELEASE_TAG/ASSET_NAME`.
+Each scope has its own signed `system-update-SCOPE-darwin-arm64.json` envelope.
+The normal update target is the latest published release; an explicit
+`--version RELEASE_TAG` selects an immutable release. The private repository
+uses the existing authenticated `gh` client. Mac installations do not need a
+GCP account, service-account key, tenant project, or dashboard status record.
 
 Guests read artifacts only from `gs://oss-foundry-system-artifacts/`. The stable envelope is `channels/stable.json`; pinned releases resolve to `releases/<release-id>/manifest.json`. The canary tenant `1h31c` may explicitly select `channels/candidate.json`; other tenants reject that channel. Every image includes its own signed `manifest.json` and catalog in the distribution directory so initial receipts and rollback retain verified provenance.
 
@@ -36,19 +89,31 @@ The archive cache has a 3 GiB ceiling and requires an additional 512 MiB of free
 
 ## Durable state and recovery
 
-Control records live in the persistent data disk's `updates/` directory. The parent state directory is owned by root and traversable by the service group, so service identities cannot replace updater state. Receipts are mode `0600`; prepared executable directories are read-only to services. Writes use a private temporary file, file synchronization, atomic rename, and parent-directory synchronization.
+Control records live in the installation's `updates/` directory. Mac
+installations keep them in their existing private state directory, normally
+`~/.local/share/hamster-system/local` or `foundry`. Linux tenants keep them on
+the persistent data disk; the parent is owned by root and traversable by the
+service group, so service identities cannot replace updater state. Receipts
+are mode `0600`. Writes use a private temporary file, file synchronization,
+atomic rename, and parent-directory synchronization.
 
 Before changing services, the updater records the prior selection, proposed selection, affected services, and operation identity in `journal.json`. Selected versions are committed only after affected services and the complete catalog pass health checks. A failed application attempts rollback only when the signed release permits backward-compatible rollback. Rollback reconstructs the previous selection from verified signed manifests and checks artifact provenance again.
 
 A failed release is held from further timer retries, and a manual rollback holds the rolled-back release. A different selected catalog can proceed; an explicit `system update` retries after operator review. The committed release generation high-water mark survives rollback to prevent signed channel replay from lowering the automatic update floor.
 
-An interrupted update leaves its journal durable and blocks further application updates, OS maintenance, and VM replacement. `system update --rollback` performs explicit recovery. If rollback health checks fail, the journal remains and the host reports `recovery_required`.
+An interrupted update leaves its journal durable and blocks competing
+application and lifecycle mutations. On Linux it also blocks OS maintenance
+and VM replacement. `system update --rollback` performs explicit recovery. If
+rollback health checks fail, the journal remains and status reports
+`recovery_required`.
 
 Signed schema ranges are admission requirements. A required schema that the host cannot observe stays held; the updater never substitutes an assumed version. Authored-owner mismatches and releases marked incompatible also stay held. Selecting Agent cannot change its retained authored `sourceRevision`, including when the release omits an owner compatibility field. Agent software releases that change this identity remain held until an explicit owner migration exists; unrelated Studio updates retain Agent metadata and may proceed. Publishing a stable channel does not authorize an unsupported migration. Release publishers must assert backward compatibility only after testing it; schema-changing work requires its explicit migration path.
 
 ## Dashboard reconciliation and replacement
 
-The timer checks desired state every minute with jitter. Desired records are stored at:
+The Linux tenant timer checks desired state every minute with jitter. Mac
+updates run through the local CLI and do not use this dashboard polling path.
+Desired tenant records are stored at:
 
 ```text
 gs://oss-foundry-tenant-state/control/runtime/<tenant>/desired.json
@@ -72,4 +137,55 @@ Reports include the persistent installation UUID, actual GCE instance ID and boo
 
 Rust tests cover signature tampering, wrong trust keys, platform and catalog binding, streaming checksum/size checks, HTTP metadata authentication, conditional status writes, targeted application/dependency selection, pins, pause, quiescence, failed readiness rollback, durable interruption recovery, unsupported schemas, owner gates, and receipt tampering. Local mocks exercise the update protocol without changing a real host.
 
+Mac release qualification must additionally exercise a complete native
+installation, signed-baseline adoption, real component and dependency changes,
+unaffected process identities, pins, failed health checks, interruption recovery,
+and persistence after restart. Synthetic catalogs do not qualify a distributable
+Mac release. Keep the qualification installation separate from existing users'
+state and credentials.
+
 These tests do not qualify a VM tier. Complete-catalog startup, the 30-minute memory/swap observation, real OS patch/reboot, data-disk replacement, unique first-boot credentials, and the public Studio browser outcome require the separate GCP qualification run.
+
+## Producing Mac update metadata
+
+`scripts/portable-native-release.py` assembles the same schema-1 release payload
+used by the shared engine. It retains the complete native catalog and its
+recorded source identities. It does not build binaries, qualify a runtime,
+publish assets, or promote a channel.
+
+```sh
+python3 scripts/portable-native-release.py \
+  --catalog /private/candidate/system-native-local-darwin-arm64.json \
+  --scope local --release-id RELEASE_TAG --generation GENERATION \
+  --system-version VERSION --artifacts /private/candidate \
+  --backward-compatible --output /private/update-metadata
+```
+
+This writes a canonical catalog and
+`system-update-local-darwin-arm64.payload.json`. Sign those exact payload bytes
+with the release signing key outside this script. Repeat the same command with
+`--signature /private/signature.der --public-key /private/release-public-key.pem`
+to verify the P256/SHA256 signature and write
+`system-update-local-darwin-arm64.json`. Existing output files must match
+byte-for-byte; the producer never overwrites a different release.
+
+`--artifacts` verifies actual archive hashes and lengths before metadata
+assembly. Omitting it produces metadata without attesting locally acquired
+archive bytes; published candidates still require archive and runtime
+qualification. The installer checks archive contents and executable
+architecture independently.
+
+Use `--asset-release EXISTING_TAG` to reference unchanged archives from an
+existing immutable release. `--artifact-overrides FILE` accepts an object keyed
+by artifact ID, with optional `kind`, `version`, and `release` fields. Known
+catalog IDs have an application/dependency classification; an unknown ID
+requires an explicit kind. Without an explicit version, the artifact's version
+is its full `sha256-DIGEST` identity. These values never replace its actual
+`sourceCommit` or checksum.
+
+Backward compatibility is false unless `--backward-compatible` is explicit.
+Assert it only after testing the rollback path. `--schema-ranges FILE` supplies
+the observed compatible schema ranges; missing ranges do not authorize a
+migration. Repeat assembly for the Foundry scope with its own catalog and
+qualification evidence. Publish metadata and assets only after the full
+candidate passes the appropriate release gates.
