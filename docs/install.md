@@ -158,6 +158,38 @@ private configuration. Repeating installation preserves generated credentials
 and workspace configuration. These commands manage only the selected
 installation's recorded resources and application processes.
 
+Apple Silicon native installations support component and dependency updates
+through the same transactional engine as Linux tenant hosts:
+
+```sh
+system update --plan
+system update --component studio
+system update --dependency postgresql
+system update --pin --component studio --version RELEASE_TAG
+system update --unpin --component studio
+system update --rollback
+```
+
+Run these as the installation owner. Local is the default scope; add
+`--scope foundry` or `--state-dir PATH` to select another installation. The
+updater preserves persistent data, existing credentials, and the recorded port
+offset. It verifies signed release metadata and restarts only affected services.
+Unsupported schema or authored-agent ownership changes remain held.
+
+A fresh distribution with signed update metadata registers its baseline during
+installation. An older native installation needs a matching signed baseline:
+
+```sh
+system update --adopt --version BASELINE_RELEASE
+```
+
+Adoption validates the installed artifact identities before registering update
+state; it does not reinstall the product or replace its credentials. Subsequent
+`system update` commands follow the latest published Mac release. Private
+GitHub releases use the existing `gh` authentication; local users do not need
+GCP credentials. See [native updates](native-updates.md) for offline mirrors,
+pinning, rollback, release production, and qualification requirements.
+
 Docker upgrades preserve conversations owned by an older authored agent revision:
 the original verified package, listener, and state remain available, while new
 conversations use the selected revision. Studio changes the connection transport

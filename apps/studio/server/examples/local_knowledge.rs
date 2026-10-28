@@ -62,6 +62,7 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(Config {
+            federation: Default::default(),
             bind: "127.0.0.1:18780".parse()?,
             database_url: url,
             public_origin: "http://localhost:18780".into(),

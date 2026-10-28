@@ -1,5 +1,5 @@
 use super::*;
-use crate::host_update::model::ArtifactKind;
+use crate::{host_update::model::ArtifactKind, native_host::Config};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use p256::{
     ecdsa::{Signature, SigningKey, signature::Signer},
@@ -43,9 +43,13 @@ impl Host for MockHost {
         Ok(self.catalog.borrow().clone())
     }
     fn health(&self) -> Result<Value> {
-        Ok(
-            json!({"healthy":!self.stopped.get(),"services":{"studio":{"healthy":!self.stopped.get()},"database":{"healthy":!self.stopped.get()}}}),
-        )
+        let services = self.catalog.borrow()["profile"]["services"]
+            .as_object()
+            .expect("fixture services")
+            .keys()
+            .map(|name| (name.clone(), json!({"healthy":!self.stopped.get()})))
+            .collect::<serde_json::Map<_, _>>();
+        Ok(json!({"healthy":!self.stopped.get(),"services":services}))
     }
     fn apply(&self, path: &Path, services: &[String]) -> Result<Value> {
         self.calls.borrow_mut().push(services.to_vec());
@@ -315,3 +319,6 @@ fn paused_poll_acknowledges_without_update_and_quiesce_persists() {
 }
 
 mod safety;
+
+mod platform;
+mod rollback;

@@ -1,0 +1,5 @@
+apiVersion: v2
+name: system-tenant
+version: 0.1.0
+description: Private System services for a tenant on a shared Kubernetes cluster
+type: application

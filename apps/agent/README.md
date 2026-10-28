@@ -7,6 +7,8 @@ continuing work; Horde executes coding; Releases verifies promotion; Signals
 supplies findings. This application has no direct access to those products' databases.
 
 System is the sole development source for this application, under `apps/agent`.
+The [shared engineering guidance](docs/guidance.md) is canonical here and is also
+packaged for external agents through the System plugin.
 From this directory, build and validate with `./scripts/check.sh`. Start the generated native binary
 with `target/debug/system-agent serve --port 17511` after configuring its private
 Studio connection and model execution profile. Use Adam's normal durable runtime

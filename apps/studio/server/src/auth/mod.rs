@@ -1,5 +1,6 @@
 //! Foundry-owned authentication, adapted from Adam browser_auth.rs/auth.rs.
 //! Google credentials and opaque browser sessions never reach Adam.
+pub mod federation;
 mod google;
 mod limits;
 mod local_link;
@@ -141,6 +142,16 @@ async fn authenticated(
     if kind == "smoke" && state.config.smoke_token.is_none() {
         return Err(AppError::Unauthorized);
     }
+    if kind == "federation"
+        && !federation::identity_session_active(state, row.get("id"), row.get("user_id")).await?
+    {
+        return Err(AppError::Unauthorized);
+    }
+    if kind == "tenant"
+        && !federation::tenant_session_active(state, row.get("id"), row.get("user_id")).await?
+    {
+        return Err(AppError::Unauthorized);
+    }
     if kind == "google" {
         let subject: String = row.get("google_subject");
         if state.config.bootstrap_subject.as_deref() != Some(subject.as_str()) {
@@ -159,6 +170,7 @@ async fn authenticated(
 }
 pub fn router() -> Router<AppState> {
     Router::new()
+        .merge(federation::router())
         .route("/auth/login", get(login))
         .route("/auth/callback", get(callback))
         .route("/auth/session", get(session))
@@ -175,7 +187,16 @@ async fn no_store(request: axum::extract::Request, next: axum::middleware::Next)
         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     response
 }
-async fn login(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
+async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<federation::routes::LoginQuery>,
+) -> AppResult<Response> {
+    if state.config.federation.mode != federation::config::Mode::Off
+        || !state.config.federation.providers.is_empty()
+    {
+        return federation::login(state, headers, query).await;
+    }
     let client_id = state.config.google_client_id.as_deref().ok_or_else(|| {
         AppError::Unavailable("Google sign-in is not configured for this installation.".into())
     })?;
@@ -255,6 +276,11 @@ async fn callback(
     headers: HeaderMap,
     Query(input): Query<Callback>,
 ) -> AppResult<Response> {
+    if state.config.federation.mode != federation::config::Mode::Off
+        || !state.config.federation.providers.is_empty()
+    {
+        return federation::callback(state, headers, input.code, input.state, input.error).await;
+    }
     if input.error.is_some() {
         return Err(AppError::Unauthorized);
     }
@@ -415,7 +441,7 @@ async fn session(State(state): State<AppState>, user: CurrentUser) -> AppResult<
     let projects = state.authz.accessible_projects(user.user_id).await?;
     Ok(response(
         StatusCode::OK,
-        json!({"user":{"id":row.get::<Uuid,_>("id"),"name":row.get::<String,_>("name"),"email":row.get::<Option<String>,_>("email")},"csrfToken":row.get::<String,_>("csrf_token"),"organizations":organizations,"projects":projects}),
+        json!({"user":{"id":row.get::<Uuid,_>("id"),"name":row.get::<String,_>("name"),"email":row.get::<Option<String>,_>("email")},"csrfToken":row.get::<String,_>("csrf_token"),"organizations":organizations,"projects":projects,"federationMode":state.config.federation.mode}),
     ))
 }
 async fn logout(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
@@ -495,6 +521,12 @@ pub async fn session_active(state: &AppState, session_id: Uuid, user_id: Uuid) -
     let kind: String = row.get("login_kind");
     if kind == "smoke" {
         return Ok(state.config.smoke_token.is_some());
+    }
+    if kind == "federation" {
+        return federation::identity_session_active(state, session_id, user_id).await;
+    }
+    if kind == "tenant" {
+        return federation::tenant_session_active(state, session_id, user_id).await;
     }
     let subject: String = row.get("google_subject");
     if state.config.bootstrap_subject.as_deref() == Some(subject.as_str()) {

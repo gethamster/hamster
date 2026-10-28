@@ -41,6 +41,38 @@ fn generates_all_units_from_catalog_order_without_secrets() -> Result<()> {
     Ok(())
 }
 #[test]
+fn minute_update_timer_bounds_coalescing_within_observation_freshness() -> Result<()> {
+    let catalog = json!({"order":["agent"]});
+    let units = units::render(&config(), &catalog)?;
+    let timer = &units["system-native-update.timer"];
+    let seconds = |key: &str| -> Result<Option<u64>> {
+        timer
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("{key}=")))
+            .map(|value| {
+                Ok(value
+                    .strip_suffix('s')
+                    .context("timer duration must use seconds")?
+                    .parse()?)
+            })
+            .transpose()
+    };
+    let interval = seconds("OnUnitActiveSec")?.context("update interval missing")?;
+    let jitter = seconds("RandomizedDelaySec")?.context("update jitter missing")?;
+    // systemd defaults AccuracySec to one minute when the unit omits it.
+    let accuracy = seconds("AccuracySec")?.unwrap_or(60);
+    assert_eq!(interval, 60);
+    assert_eq!(jitter, 15);
+    assert!(
+        interval + jitter + accuracy <= 90,
+        "update scheduling allowance {}s exceeds the 90s observation window",
+        interval + jitter + accuracy
+    );
+    assert_eq!(accuracy, 1);
+    Ok(())
+}
+
+#[test]
 fn unit_generation_rejects_service_injection_and_duplicate_order() {
     for order in [json!(["bad\nExecStart=evil"]), json!(["studio", "studio"])] {
         assert!(units::render(&config(), &json!({"order":order})).is_err());
@@ -197,6 +229,10 @@ fn host_fixture() -> Result<(tempfile::TempDir, PathBuf, Config)> {
     config::private_json(&config.catalog_path, &catalog)?;
     let path = root.join("host.json");
     config::private_json(&path, &config)?;
+    // Model a fully verified legacy image cache, rather than a missing payload.
+    let profile = config.release_dir.join("fixture-profile.json");
+    fs::write(&profile, serde_json::to_vec(&catalog["profile"])?)?;
+    crate::native_profile::prepare(&profile, &config.state_dir.join("updates/prepared"))?;
     Ok((temp, path, config))
 }
 #[test]
@@ -315,6 +351,8 @@ fn host_dispatch_validates_exact_arguments_and_serializes_lifecycle() -> Result<
 
 #[test]
 fn native_host_initializers_are_verified_once_and_reject_modified_software() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let _backend = mock::Guard::new();
     let (_temp, _path, config) = host_fixture()?;
     let mut catalog: Value = serde_json::from_slice(&fs::read(&config.catalog_path)?)?;
     catalog["initialise"] = json!([{"service":"postgres","executable":"bin/service","arguments":[],"unlessExists":"data/postgres/setup-marker"}]);
@@ -332,6 +370,8 @@ fn native_host_initializers_are_verified_once_and_reject_modified_software() -> 
         .join("updates/prepared/artifacts")
         .join(digest)
         .join("bin/service");
+    // Model an unprivileged-writable code path, not a trusted root administrator.
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o777))?;
     fs::write(program, b"#!/bin/sh\nexit 42\n")?;
     crate::native_install::host::initialize(&config, &catalog, "postgres")?;
     fs::remove_file(marker)?;
@@ -621,5 +661,66 @@ fn selected_system_helper_replaces_root_cli_atomically_and_rollback_restores_it(
     fs::write(&target, b"prior CLI must survive failed staging")?;
     assert!(apply_catalog(&path, &config.catalog_path, &["admission".into()]).is_err());
     assert_eq!(fs::read(target)?, b"prior CLI must survive failed staging");
+    Ok(())
+}
+
+#[test]
+fn untrusted_empty_prepared_parents_are_not_repaired_or_staged() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let _backend = mock::Guard::new();
+    for relative in ["updates", "updates/prepared", "updates/prepared/artifacts"] {
+        let (_temp, path, config) = host_fixture()?;
+        let artifacts = config.state_dir.join("updates/prepared/artifacts");
+        fs::remove_dir_all(&artifacts)?;
+        fs::create_dir(&artifacts)?;
+        let untrusted = config.state_dir.join(relative);
+        fs::set_permissions(&untrusted, fs::Permissions::from_mode(0o777))?;
+        let before = fs::read_dir(config.state_dir.join("updates"))?.count();
+        assert!(
+            crate::native_install::host::prepare_updates(&config, &config.catalog_path).is_err()
+        );
+        assert_eq!(
+            fs::read_dir(config.state_dir.join("updates"))?.count(),
+            before
+        );
+        assert!(lifecycle::bootstrap(&path).is_err());
+        assert_eq!(
+            fs::metadata(&untrusted)?.permissions().mode() & 0o777,
+            0o777
+        );
+        fs::set_permissions(&untrusted, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+#[test]
+fn untrusted_receipt_is_not_promoted_by_bootstrap_permission_repair() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let _backend = mock::Guard::new();
+    let (_temp, path, config) = host_fixture()?;
+    let catalog = crate::native_install::host::load(&config.catalog_path)?;
+    let digest = catalog["profile"]["artifacts"]["service"]["sha256"]
+        .as_str()
+        .unwrap();
+    let receipt = config
+        .state_dir
+        .join("updates/prepared/artifacts")
+        .join(digest)
+        .join("receipt.json");
+    fs::set_permissions(&receipt, fs::Permissions::from_mode(0o666))?;
+    assert!(lifecycle::bootstrap(&path).is_err());
+    assert_eq!(fs::metadata(receipt)?.permissions().mode() & 0o777, 0o666);
+    Ok(())
+}
+#[test]
+fn image_prepare_does_not_fix_an_untrusted_empty_artifacts_parent() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let _backend = mock::Guard::new();
+    let (temp, _path, config) = host_fixture()?;
+    let destination = temp.path().canonicalize()?.join("image-prepared");
+    let artifacts = destination.join("artifacts");
+    fs::create_dir_all(&artifacts)?;
+    fs::set_permissions(&artifacts, fs::Permissions::from_mode(0o777))?;
+    assert!(crate::native_install::host::prepare(&config.catalog_path, &destination).is_err());
+    assert_eq!(fs::metadata(artifacts)?.permissions().mode() & 0o777, 0o777);
     Ok(())
 }

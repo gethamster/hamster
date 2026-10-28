@@ -42,6 +42,7 @@ pub const RESOURCE_KINDS: &[&str] = &[
     "measure",
     "memory",
     "skill",
+    "sandbox",
 ];
 const MODEL: &str = include_str!("model.conf");
 #[derive(Clone)]

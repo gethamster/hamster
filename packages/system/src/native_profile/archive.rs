@@ -17,6 +17,16 @@ struct Receipt {
     artifact: Artifact,
     files: BTreeMap<String, String>,
 }
+#[cfg(test)]
+thread_local! { static DECODES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+pub(super) fn reset_decodes() {
+    DECODES.with(|value| value.set(0));
+}
+#[cfg(test)]
+pub(super) fn decodes() -> u64 {
+    DECODES.with(std::cell::Cell::get)
+}
 pub(super) fn digest(path: &Path) -> Result<String> {
     let mut file = File::open(path)?;
     let mut digest = Sha256::new();
@@ -185,6 +195,8 @@ fn decode<T>(
     limits: Limits,
     consume: impl FnOnce(&mut Bounded<std::process::ChildStdout>) -> Result<T>,
 ) -> Result<T> {
+    #[cfg(test)]
+    DECODES.with(|value| value.set(value.get() + 1));
     let mut child = Command::new("gzip")
         .arg("-dc")
         .arg(path)
@@ -248,6 +260,8 @@ fn metadata(entry: &mut tar::Entry<'_, impl Read>, limits: Limits) -> Result<Opt
 fn preflight(reader: &mut impl Read, limits: Limits) -> Result<u64> {
     let mut archive = tar::Archive::new(reader);
     let mut count = 0u64;
+    let mut filesystem_entries = 0u64;
+    let mut extension_entries = 0u64;
     let mut declared = 0u64;
     let mut metadata_bytes = 0u64;
     let mut pending_size = None;
@@ -257,8 +271,8 @@ fn preflight(reader: &mut impl Read, limits: Limits) -> Result<u64> {
             .checked_add(1)
             .context("native entry count overflow")?;
         ensure!(
-            count <= limits.entries,
-            "native archive has too many entries"
+            count <= limits.raw_entries,
+            "native archive has too many raw headers"
         );
         let kind = entry.header().entry_type();
         let size = entry.size();
@@ -277,6 +291,13 @@ fn preflight(reader: &mut impl Read, limits: Limits) -> Result<u64> {
             "native archives permit only directories, regular files and bounded name metadata"
         );
         if extension {
+            extension_entries = extension_entries
+                .checked_add(1)
+                .context("native metadata entry count overflow")?;
+            ensure!(
+                extension_entries <= limits.extension_entries,
+                "native archive has too many metadata entries"
+            );
             ensure!(
                 size <= limits.entry_metadata_bytes,
                 "native archive metadata entry exceeds limit"
@@ -299,6 +320,13 @@ fn preflight(reader: &mut impl Read, limits: Limits) -> Result<u64> {
                 }
             }
         } else {
+            filesystem_entries = filesystem_entries
+                .checked_add(1)
+                .context("native filesystem entry count overflow")?;
+            ensure!(
+                filesystem_entries <= limits.entries,
+                "native archive has too many filesystem entries"
+            );
             ensure!(
                 pending_size.take().is_none_or(|pax| pax == size),
                 "native PAX and tar file sizes disagree"
@@ -323,9 +351,13 @@ fn stream(
     expected: &Platform,
     extraction: Option<&Path>,
 ) -> Result<BTreeMap<String, String>> {
-    bounded_stream(path, expected, extraction, Limits::DEFAULT, &|path| {
-        Ok(fs2::available_space(path)?)
-    })
+    bounded_stream(
+        path,
+        expected,
+        extraction,
+        Limits::for_platform(expected),
+        &|path| Ok(fs2::available_space(path)?),
+    )
 }
 fn entries(
     reader: impl Read,
@@ -515,6 +547,8 @@ struct Limits {
     stream_bytes: u64,
     file_bytes: u64,
     entries: u64,
+    raw_entries: u64,
+    extension_entries: u64,
     metadata_bytes: u64,
     entry_metadata_bytes: u64,
     path_bytes: usize,
@@ -526,6 +560,8 @@ impl Limits {
         stream_bytes: 4 * 1024 * 1024 * 1024,
         file_bytes: 4 * 1024 * 1024 * 1024,
         entries: 100_000,
+        raw_entries: 100_000,
+        extension_entries: 100_000,
         metadata_bytes: 16 * 1024 * 1024,
         entry_metadata_bytes: 64 * 1024,
         path_bytes: 4096,
@@ -533,6 +569,19 @@ impl Limits {
         // Retain legacy producer padding (including the existing 2 MiB case), with a hard ceiling.
         padding_bytes: 16 * 1024 * 1024,
     };
+    fn for_platform(platform: &Platform) -> Self {
+        if platform.os == "darwin" {
+            // macOS archives legitimately carry one PAX metadata header per file or
+            // directory. Keep the same filesystem and metadata budgets; permit
+            // only the separately bounded header overhead. Linux stays unchanged.
+            Self {
+                raw_entries: 200_000,
+                ..Self::DEFAULT
+            }
+        } else {
+            Self::DEFAULT
+        }
+    }
 }
 fn bounded_stream(
     path: &Path,
@@ -549,5 +598,9 @@ fn bounded_stream(
         entries(reader, expected, extraction, limits, available)
     })
 }
+mod trusted;
+pub(super) use trusted::{
+    executable as verify_host_executable, parent as verify_host_parent, verify as verify_host,
+};
 #[cfg(test)]
 mod tests;

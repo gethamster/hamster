@@ -1,0 +1,384 @@
+use super::*;
+use crate::intelligence::{ExecutionContext, budgets, coordination};
+use chrono::{DateTime, Duration, Utc};
+use sqlx::{PgConnection, Row, postgres::PgRow};
+
+pub(super) async fn reserve(
+    state: &AppState,
+    cfg: &config::Config,
+    args: &Value,
+) -> AppResult<Value> {
+    if args["hostedBroker"] != true {
+        return Err(AppError::Forbidden);
+    }
+    let request_hash = text(args, "requestHash", 64)?;
+    if request_hash.len() != 64 || !request_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(AppError::Forbidden);
+    }
+    let provider = text(args, "provider", 128)?;
+    route(provider)?;
+    let model = text(args, "modelId", 256)?;
+    let call = id(args, "callId")?;
+    let (scoped, context) = budgets::scoped(state, &args["scope"]).await?;
+    let automation = budgets::active(&scoped, &context).await?;
+    let legacy = if automation.is_some() {
+        Some(budgets::execute_legacy(&scoped, "budget.reserve", args.clone(), true).await?)
+    } else {
+        None
+    };
+    let mut tx = state.pool.begin().await?;
+    scoped
+        .authz
+        .check_in_tx(
+            &mut tx,
+            context.actor_id,
+            context.organization_id,
+            context.conversation_id.ok_or(AppError::Forbidden)?,
+            "comment",
+        )
+        .await?;
+    let connection=sqlx::query("SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND state='active' AND is_default FOR SHARE").bind(context.organization_id).bind(&cfg.tenant).bind(provider).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
+    if let Some(actor) = connection.get::<Option<Uuid>, _>("authorized_by") {
+        connections::admin(&scoped, &mut tx, actor, context.organization_id).await?;
+    } else {
+        return Err(AppError::Forbidden);
+    }
+    let (invocation, budget, deadline, input, output, max_tokens) = if let Some(legacy) = legacy {
+        let invocation = id(&legacy["policy"], "invocationId")?;
+        let policy = &legacy["policy"];
+        let deadline = text(policy, "deadlineAt", 64)?
+            .parse::<DateTime<Utc>>()
+            .map_err(|_| AppError::Forbidden)?;
+        // Existing automation reservation remains charged even if permit issuance fails.
+        (
+            Some(invocation),
+            None,
+            deadline,
+            number(policy, "maxInputBytes")?,
+            number(&legacy, "outputBytes")?,
+            cfg.policy.max_output_tokens,
+        )
+    } else {
+        let budget = Uuid::new_v4();
+        let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
+        sqlx::query("INSERT INTO model_interactive_budgets(id,org_id,conversation_id,max_calls,max_input_bytes,max_output_bytes,max_output_tokens,deadline) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(org_id,conversation_id) DO NOTHING")
+   .bind(budget).bind(context.organization_id).bind(conversation).bind(cfg.policy.max_calls).bind(cfg.policy.max_input_bytes).bind(cfg.policy.max_output_bytes).bind(cfg.policy.max_output_tokens).bind(Utc::now()+Duration::seconds(cfg.policy.duration_seconds)).execute(&mut *tx).await?;
+        let row=sqlx::query("SELECT * FROM model_interactive_budgets WHERE org_id=$1 AND conversation_id=$2 FOR UPDATE").bind(context.organization_id).bind(conversation).fetch_one(&mut *tx).await?;
+        let budget: Uuid = row.get("id");
+        let totals=sqlx::query("SELECT count(*) AS calls,coalesce(sum(coalesce(wire_input_bytes,input_reserved)),0)::bigint AS input,coalesce(sum(CASE WHEN completion->>'outcome'='completed' THEN (completion->>'output_bytes')::bigint ELSE output_reserved END),0)::bigint AS output FROM model_call_permits WHERE interactive_budget_id=$1").bind(budget).fetch_one(&mut *tx).await?;
+        let input = row
+            .get::<i64, _>("max_input_bytes")
+            .checked_sub(totals.get("input"))
+            .filter(|n| *n > 0)
+            .ok_or_else(exhausted)?;
+        let output = row
+            .get::<i64, _>("max_output_bytes")
+            .checked_sub(totals.get("output"))
+            .filter(|n| *n > 0)
+            .ok_or_else(exhausted)?;
+        if totals.get::<i64, _>("calls") >= i64::from(row.get::<i32, _>("max_calls"))
+            || row.get::<DateTime<Utc>, _>("deadline") <= Utc::now()
+            || number(args, "inputBytes")? > input
+        {
+            return Err(exhausted());
+        }
+        (
+            None,
+            Some(budget),
+            row.get("deadline"),
+            input,
+            output,
+            row.get("max_output_tokens"),
+        )
+    };
+    let aggregate = aggregate(&mut tx, cfg, context.organization_id).await?;
+    let totals=sqlx::query("SELECT count(*) AS calls,coalesce(sum(coalesce(wire_input_bytes,input_reserved)),0)::bigint AS input,coalesce(sum(CASE WHEN completion->>'outcome'='completed' THEN (completion->>'output_bytes')::bigint ELSE output_reserved END),0)::bigint AS output FROM model_call_permits WHERE aggregate_budget_id=$1").bind(aggregate.get::<Uuid,_>("id")).fetch_one(&mut *tx).await?;
+    if totals.get::<i64, _>("calls") >= aggregate.get::<i64, _>("max_calls") {
+        return Err(exhausted());
+    }
+    let input = input.min(
+        aggregate
+            .get::<i64, _>("max_input_bytes")
+            .checked_sub(totals.get("input"))
+            .filter(|n| *n > 0)
+            .ok_or_else(exhausted)?,
+    );
+    let output = output.min(
+        aggregate
+            .get::<i64, _>("max_output_bytes")
+            .checked_sub(totals.get("output"))
+            .filter(|n| *n > 0)
+            .ok_or_else(exhausted)?,
+    );
+    if number(args, "inputBytes")? > input {
+        return Err(exhausted());
+    }
+    let input = input.min(2_097_152);
+    let output = output.min(16_777_216);
+    let deadline = deadline
+        .min(aggregate.get("deadline"))
+        .min(Utc::now() + Duration::minutes(30));
+    let requested = number(args, "requestedOutputTokens")?;
+    let max_tokens = if requested > 0 {
+        max_tokens.min(requested)
+    } else {
+        max_tokens
+    };
+    let max_tokens = max_tokens.min(64_000);
+    let permit = random()?;
+    let expires = (Utc::now() + Duration::seconds(60)).min(deadline);
+    sqlx::query("INSERT INTO model_call_permits(aggregate_budget_id,call_id,tenant_id,org_id,actor_id,conversation_id,session_id,scope,invocation_id,interactive_budget_id,connection_id,connection_revision,provider,model_id,permit_hash,permit_expires_at,deadline,input_reserved,output_reserved,max_output_tokens,request_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)")
+ .bind(aggregate.get::<Uuid,_>("id")).bind(call).bind(&cfg.tenant).bind(context.organization_id).bind(context.actor_id).bind(context.conversation_id).bind(text(&args["scope"],"sessionId",256)?).bind(&args["scope"]).bind(invocation).bind(budget).bind(connection.get::<Uuid,_>("id")).bind(connection.get::<i64,_>("revision")).bind(provider).bind(model).bind(hash(&permit)).bind(expires).bind(deadline).bind(input).bind(output).bind(max_tokens).bind(request_hash).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(
+        json!({"callId":call,"callPermit":permit,"connectionId":connection.get::<Uuid,_>("id"),"connectionRevision":connection.get::<i64,_>("revision"),"outputTokens":max_tokens,"outputBytes":output,"policy":{"kind":"bounded_calls","invocationId":invocation,"deadlineUnixMs":deadline.timestamp_millis(),"maxInputBytes":input,"maxOutputBytes":output}}),
+    )
+}
+async fn aggregate(conn: &mut PgConnection, cfg: &config::Config, org: Uuid) -> AppResult<PgRow> {
+    // Organization lock serializes across window/config changes; an overlapping
+    // existing window remains authoritative instead of being reset by a new policy.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,713502332))")
+        .bind(&cfg.tenant)
+        .execute(&mut *conn)
+        .await?;
+    let existing=sqlx::query("SELECT * FROM model_aggregate_budgets WHERE tenant_id=$1 AND deadline>now() ORDER BY window_start LIMIT 1 FOR UPDATE").bind(&cfg.tenant).fetch_optional(&mut *conn).await?;
+    if let Some(row) = existing {
+        return Ok(row);
+    }
+    let seconds = cfg.policy.aggregate.window_seconds;
+    let start =
+        chrono::DateTime::from_timestamp(Utc::now().timestamp().div_euclid(seconds) * seconds, 0)
+            .ok_or(AppError::Forbidden)?;
+    let end = start + Duration::seconds(seconds);
+    sqlx::query("INSERT INTO model_aggregate_budgets(id,org_id,window_start,deadline,max_calls,max_input_bytes,max_output_bytes,tenant_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(tenant_id,window_start) DO NOTHING").bind(Uuid::new_v4()).bind(org).bind(start).bind(end).bind(cfg.policy.aggregate.max_calls).bind(cfg.policy.aggregate.max_input_bytes).bind(cfg.policy.aggregate.max_output_bytes).bind(&cfg.tenant).execute(&mut *conn).await?;
+    Ok(sqlx::query(
+        "SELECT * FROM model_aggregate_budgets WHERE tenant_id=$1 AND window_start=$2 FOR UPDATE",
+    )
+    .bind(&cfg.tenant)
+    .bind(start)
+    .fetch_one(&mut *conn)
+    .await?)
+}
+fn exhausted() -> AppError {
+    AppError::Conflict("The hosted model budget is exhausted.".into())
+}
+async fn context(state: &AppState, row: &PgRow) -> AppResult<(AppState, ExecutionContext)> {
+    budgets::scoped(state, &row.get::<Value, _>("scope")).await
+}
+async fn authorized(
+    state: &AppState,
+    context: &ExecutionContext,
+    conn: &mut PgConnection,
+    row: &PgRow,
+) -> AppResult<()> {
+    state
+        .authz
+        .check_in_tx(
+            conn,
+            context.actor_id,
+            context.organization_id,
+            context.conversation_id.ok_or(AppError::Forbidden)?,
+            "comment",
+        )
+        .await?;
+    if row.get::<DateTime<Utc>, _>("deadline") <= Utc::now()
+        || row.get::<Option<Value>, _>("completion").is_some()
+    {
+        return Err(AppError::Forbidden);
+    }
+    if let Some(invocation) = row.get::<Option<Uuid>, _>("invocation_id") {
+        let current = sqlx::query("SELECT * FROM intelligence_invocations WHERE id=$1 FOR UPDATE")
+            .bind(invocation)
+            .fetch_one(&mut *conn)
+            .await?;
+        coordination::signal_closure::lifecycle_authorized_in_tx(state, conn, context, &current)
+            .await?;
+        if current.get::<String, _>("state") != "running"
+            || current.get::<DateTime<Utc>, _>("deadline") <= Utc::now()
+        {
+            return Err(AppError::Forbidden);
+        }
+    }
+    connections::valid(state, conn, row).await?;
+    Ok(())
+}
+fn binding(cfg: &config::Config, row: &PgRow, args: &Value) -> AppResult<()> {
+    if text(args, "tenant_id", 128)? != cfg.tenant
+        || row.get::<String, _>("tenant_id") != cfg.tenant
+        || row.get::<Option<Uuid>, _>("lease_id") != Some(id(args, "lease_id")?)
+        || row.get::<Uuid, _>("connection_id") != id(args, "connection_id")?
+        || row.get::<i64, _>("connection_revision") != number(args, "connection_revision")?
+    {
+        return Err(AppError::Forbidden);
+    }
+    Ok(())
+}
+fn projection(row: &PgRow, lease: Uuid) -> Value {
+    json!({"tenant_id":row.get::<String,_>("tenant_id"),"call_id":row.get::<Uuid,_>("call_id"),"lease_id":lease,"organization_id":row.get::<Uuid,_>("org_id"),"actor_id":row.get::<Uuid,_>("actor_id"),"conversation_id":row.get::<Uuid,_>("conversation_id"),"session_id":row.get::<String,_>("session_id"),"invocation_id":row.get::<Option<Uuid>,_>("invocation_id"),"provider":row.get::<String,_>("provider"),"model_id":row.get::<String,_>("model_id"),"connection_id":row.get::<Uuid,_>("connection_id"),"connection_revision":row.get::<i64,_>("connection_revision"),"budget_kind":"bounded_calls","deadline_unix_ms":row.get::<DateTime<Utc>,_>("deadline").timestamp_millis(),"max_input_bytes":row.get::<i64,_>("input_reserved"),"max_output_bytes":row.get::<i64,_>("output_reserved"),"max_output_tokens":row.get::<i64,_>("max_output_tokens")})
+}
+
+pub(super) async fn claim(
+    state: &AppState,
+    cfg: &config::Config,
+    args: &Value,
+) -> AppResult<Value> {
+    if text(args, "tenant_id", 128)? != cfg.tenant {
+        return Err(AppError::Forbidden);
+    }
+    let token = text(args, "permit", 43)?;
+    if token.len() != 43 {
+        return Err(AppError::Forbidden);
+    }
+    let row = sqlx::query("SELECT * FROM model_call_permits WHERE permit_hash=$1 AND tenant_id=$2")
+        .bind(hash(token))
+        .bind(&cfg.tenant)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or(AppError::Forbidden)?;
+    let (scoped, context) = context(state, &row).await?;
+    let mut tx = state.pool.begin().await?;
+    authorized(&scoped, &context, &mut tx, &row).await?;
+    // Lock order: organization authorization, optional invocation, interactive budget, call.
+    if let Some(b) = row.get::<Option<Uuid>, _>("interactive_budget_id") {
+        sqlx::query("SELECT id FROM model_interactive_budgets WHERE id=$1 FOR UPDATE")
+            .bind(b)
+            .fetch_one(&mut *tx)
+            .await?;
+    }
+    let row = sqlx::query("SELECT * FROM model_call_permits WHERE call_id=$1 FOR UPDATE")
+        .bind(row.get::<Uuid, _>("call_id"))
+        .fetch_one(&mut *tx)
+        .await?;
+    let wire = text(args, "wire_sha256", 64)?;
+    let bytes = number(args, "input_bytes")?;
+    if wire.len() != 64
+        || !wire.bytes().all(|b| b.is_ascii_hexdigit())
+        || row.get::<Option<Uuid>, _>("lease_id").is_some()
+        || row.get::<DateTime<Utc>, _>("permit_expires_at") <= Utc::now()
+        || text(args, "route", 128)? != row.get::<String, _>("provider")
+        || text(args, "model_id", 256)? != row.get::<String, _>("model_id")
+        || bytes > row.get::<i64, _>("input_reserved")
+        || number(args, "max_output_tokens")? <= 0
+        || number(args, "max_output_tokens")? > row.get::<i64, _>("max_output_tokens")
+    {
+        return Err(AppError::Forbidden);
+    }
+    if let Some(invocation) = row.get::<Option<Uuid>, _>("invocation_id") {
+        let remaining:i64=sqlx::query_scalar("SELECT i.max_input_bytes-coalesce(sum(c.input_bytes) FILTER(WHERE c.id<>$2),0)::bigint FROM intelligence_invocations i LEFT JOIN intelligence_model_calls c ON c.invocation_id=i.id WHERE i.id=$1 GROUP BY i.id").bind(invocation).bind(row.get::<Uuid,_>("call_id")).fetch_one(&mut *tx).await?;
+        if bytes > remaining {
+            return Err(exhausted());
+        }
+        sqlx::query(
+            "UPDATE intelligence_model_calls SET input_bytes=$2 WHERE id=$1 AND hosted_broker",
+        )
+        .bind(row.get::<Uuid, _>("call_id"))
+        .bind(bytes)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let lease = Uuid::new_v4();
+    sqlx::query("UPDATE model_call_permits SET lease_id=$2,wire_sha256=$3,wire_input_bytes=$4,claimed_at=now() WHERE call_id=$1").bind(row.get::<Uuid,_>("call_id")).bind(lease).bind(wire).bind(bytes).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(projection(&row, lease))
+}
+pub(super) async fn authorize(
+    state: &AppState,
+    cfg: &config::Config,
+    args: &Value,
+) -> AppResult<Value> {
+    let row = sqlx::query("SELECT * FROM model_call_permits WHERE call_id=$1")
+        .bind(id(args, "call_id")?)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or(AppError::Forbidden)?;
+    binding(cfg, &row, args)?;
+    let (scoped, context) = context(state, &row).await?;
+    let mut tx = state.pool.begin().await?;
+    authorized(&scoped, &context, &mut tx, &row).await?;
+    let current = sqlx::query(
+        "SELECT completion,deadline FROM model_call_permits WHERE call_id=$1 FOR SHARE",
+    )
+    .bind(row.get::<Uuid, _>("call_id"))
+    .fetch_one(&mut *tx)
+    .await?;
+    if current.get::<Option<Value>, _>("completion").is_some()
+        || current.get::<DateTime<Utc>, _>("deadline") <= Utc::now()
+    {
+        return Err(AppError::Forbidden);
+    }
+    tx.commit().await?;
+    Ok(json!({"authorized":true}))
+}
+/// Only the broker may refund a completed send. Unknown/cancelled/failed keeps full reservation.
+pub(super) async fn complete(
+    state: &AppState,
+    cfg: &config::Config,
+    args: &Value,
+) -> AppResult<Value> {
+    let call = id(args, "call_id")?;
+    let row = sqlx::query("SELECT * FROM model_call_permits WHERE call_id=$1")
+        .bind(call)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or(AppError::Forbidden)?;
+    binding(cfg, &row, args)?;
+    let mut tx = state.pool.begin().await?;
+    // Completion never needs fresh resource authority; it can only account the bound send.
+    if let Some(invocation) = row.get::<Option<Uuid>, _>("invocation_id") {
+        sqlx::query("SELECT id FROM intelligence_invocations WHERE id=$1 FOR UPDATE")
+            .bind(invocation)
+            .fetch_one(&mut *tx)
+            .await?;
+    }
+    if let Some(budget) = row.get::<Option<Uuid>, _>("interactive_budget_id") {
+        sqlx::query("SELECT id FROM model_interactive_budgets WHERE id=$1 FOR UPDATE")
+            .bind(budget)
+            .fetch_one(&mut *tx)
+            .await?;
+    }
+    let row = sqlx::query("SELECT * FROM model_call_permits WHERE call_id=$1 FOR UPDATE")
+        .bind(call)
+        .fetch_one(&mut *tx)
+        .await?;
+    let outcome = text(args, "outcome", 16)?;
+    if !matches!(outcome, "completed" | "cancelled" | "failed" | "unknown") {
+        return Err(AppError::Forbidden);
+    }
+    let output = number(args, "output_bytes")?;
+    let tokens = match (
+        args["input_tokens"].as_i64(),
+        args["output_tokens"].as_i64(),
+    ) {
+        (Some(a), Some(b)) if a >= 0 && b >= 0 => Some((a, b)),
+        (None, None) if args["input_tokens"].is_null() && args["output_tokens"].is_null() => None,
+        _ => return Err(AppError::Forbidden),
+    };
+    if outcome == "completed" && tokens.is_none() {
+        return Err(AppError::Forbidden);
+    }
+    let receipt = json!({"outcome":outcome,"output_bytes":output,"input_tokens":tokens.map(|t|t.0),"output_tokens":tokens.map(|t|t.1)});
+    if let Some(old) = row.get::<Option<Value>, _>("completion") {
+        if old != receipt {
+            return Err(AppError::Conflict(
+                "Model accounting receipt changed.".into(),
+            ));
+        }
+        return Ok(json!({"settled":true}));
+    }
+    if outcome == "completed" && output > row.get::<i64, _>("output_reserved") {
+        return Err(AppError::Forbidden);
+    }
+    if outcome == "completed" && row.get::<Option<Uuid>, _>("invocation_id").is_some() {
+        sqlx::query("UPDATE intelligence_model_calls SET output_bytes_actual=$2,bytes_settled_at=now() WHERE id=$1 AND hosted_broker").bind(call).bind(output).execute(&mut *tx).await?;
+        if let Some((input, output)) = tokens {
+            sqlx::query("UPDATE intelligence_model_calls SET state='settled',input_actual=$2,output_actual=$3,settled_at=now() WHERE id=$1 AND hosted_broker").bind(call).bind(input).bind(output).execute(&mut *tx).await?;
+        }
+    }
+    sqlx::query("UPDATE model_call_permits SET completion=$2 WHERE call_id=$1")
+        .bind(call)
+        .bind(receipt)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(json!({"settled":true}))
+}

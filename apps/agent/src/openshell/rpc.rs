@@ -1,0 +1,328 @@
+use super::{
+    config::{Config, Context},
+    wire,
+};
+use anyhow::{Result, ensure};
+use prost::Message;
+use std::{sync::Arc, time::Duration};
+use tonic::{
+    Request,
+    client::Grpc,
+    transport::{Certificate, Channel, ClientTlsConfig, Endpoint},
+};
+use tonic_prost::ProstCodec;
+
+#[derive(Clone)]
+pub struct Rpc {
+    pub config: Arc<Config>,
+    pub context: Context,
+    pub sandbox_id: Option<String>,
+    channel: Channel,
+}
+impl Rpc {
+    pub async fn connect(config: Arc<Config>, context: Context) -> Result<Self> {
+        let mut endpoint = Endpoint::from_shared(config.endpoint.clone())?
+            .connect_timeout(Duration::from_secs(10));
+        if config.endpoint.starts_with("https://") {
+            let mut tls = ClientTlsConfig::new().with_webpki_roots();
+            if let Some(path) = &config.ca_file {
+                tls = tls.ca_certificate(Certificate::from_pem(tokio::fs::read(path).await?));
+            }
+            endpoint = endpoint.tls_config(tls)?;
+        }
+        let channel = endpoint
+            .connect()
+            .await
+            .map_err(|_| anyhow::anyhow!("OpenShell access connection failed"))?;
+        Ok(Self {
+            config,
+            context,
+            sandbox_id: None,
+            channel,
+        })
+    }
+    pub fn scope(&self) -> Option<wire::Workspace> {
+        Some(wire::Workspace {
+            workspace: self.config.workspace.clone(),
+        })
+    }
+    fn request<T>(&self, value: T, operation: &str) -> Result<Request<T>> {
+        let mut request = Request::new(value);
+        for (name, value) in [
+            ("authorization", format!("Bearer {}", self.config.token)),
+            ("x-foundry-actor-id", self.context.actor_id.clone()),
+            (
+                "x-foundry-organization-id",
+                self.context.organization_id.clone(),
+            ),
+            (
+                "x-foundry-conversation-id",
+                self.context.conversation_id.clone(),
+            ),
+            ("x-foundry-project-id", self.context.project_id.clone()),
+            ("x-foundry-operation-id", operation.to_owned()),
+        ] {
+            let mut value = value.parse::<tonic::metadata::MetadataValue<_>>()?;
+            value.set_sensitive(true);
+            request.metadata_mut().insert(name, value);
+        }
+        if let Some(grant) = &self.context.external_grant_id {
+            let mut value = grant.parse::<tonic::metadata::MetadataValue<_>>()?;
+            value.set_sensitive(true);
+            request
+                .metadata_mut()
+                .insert("x-foundry-external-grant-id", value);
+        }
+        if let Some(id) = &self.sandbox_id {
+            request
+                .metadata_mut()
+                .insert("x-openshell-sandbox-id", id.parse()?);
+        }
+        Ok(request)
+    }
+    pub async fn unary<B, T>(&self, method: &'static str, body: B, operation: &str) -> Result<T>
+    where
+        B: Message + Default + Send + Sync + 'static,
+        T: Message + Default + Send + Sync + 'static,
+    {
+        let mut client = Grpc::new(self.channel.clone()).max_decoding_message_size(4 * 1024 * 1024);
+        client
+            .ready()
+            .await
+            .map_err(|_| anyhow::anyhow!("OpenShell access unavailable"))?;
+        let request = self.request(body, operation)?;
+        tokio::time::timeout(
+            unary_timeout(method),
+            client.unary(
+                request,
+                http::uri::PathAndQuery::from_static(method),
+                ProstCodec::<B, T>::default(),
+            ),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("OpenShell request timed out"))?
+        .map(|r| r.into_inner())
+        .map_err(|status| anyhow::anyhow!("OpenShell access returned {}", status.code()))
+    }
+    pub async fn find(&self, name: &str) -> Result<Option<wire::Sandbox>> {
+        let body = wire::Get {
+            name: name.into(),
+            workspace_scope: self.scope(),
+        };
+        let mut client = Grpc::new(self.channel.clone());
+        client
+            .ready()
+            .await
+            .map_err(|_| anyhow::anyhow!("OpenShell access unavailable"))?;
+        let request = self.request(body, &uuid::Uuid::new_v4().to_string())?;
+        let result = tokio::time::timeout(
+            Duration::from_secs(30),
+            client.unary(
+                request,
+                http::uri::PathAndQuery::from_static("/openshell.v1.OpenShell/GetSandbox"),
+                ProstCodec::<wire::Get, wire::SandboxResponse>::default(),
+            ),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("OpenShell lookup timed out"))?;
+        match result {
+            Ok(response) => {
+                Ok(Some(response.into_inner().sandbox.ok_or_else(|| {
+                    anyhow::anyhow!("OpenShell response omitted sandbox")
+                })?))
+            }
+            Err(status) if status.code() == tonic::Code::NotFound => Ok(None),
+            Err(status) => Err(anyhow::anyhow!(
+                "OpenShell lookup returned {}",
+                status.code()
+            )),
+        }
+    }
+    pub async fn exec(
+        &self,
+        mut request: wire::Exec,
+    ) -> Result<(
+        tokio::sync::mpsc::Sender<wire::Input>,
+        tonic::Streaming<wire::Event>,
+    )> {
+        let operation = request.request_id.clone();
+        let (sender, receiver) = tokio::sync::mpsc::channel(8);
+        // Interactive OpenShell reads initial input from subsequent stdin frames.
+        // Keep it in the stream so large initial input cannot fill the channel
+        // before the HTTP request starts or race later interactive writes.
+        let initial_stdin = bytes::Bytes::from(std::mem::take(&mut request.stdin));
+        let initial = futures::stream::once(async move {
+            wire::Input {
+                payload: Some(wire::input::Payload::Start(request)),
+            }
+        });
+        let stdin = futures::stream::unfold(initial_stdin, |mut remaining| async move {
+            if remaining.is_empty() {
+                return None;
+            }
+            let chunk = remaining.split_to(remaining.len().min(65536));
+            Some((
+                wire::Input {
+                    payload: Some(wire::input::Payload::Stdin(chunk.to_vec())),
+                },
+                remaining,
+            ))
+        });
+        let interactive = futures::stream::unfold(receiver, |mut receiver| async move {
+            receiver.recv().await.map(|value| (value, receiver))
+        });
+        use futures::StreamExt;
+        let stream = initial.chain(stdin).chain(interactive);
+        let request = self.request(stream, &operation)?;
+        let mut client = Grpc::new(self.channel.clone()).max_decoding_message_size(4 * 1024 * 1024);
+        client
+            .ready()
+            .await
+            .map_err(|_| anyhow::anyhow!("OpenShell access unavailable"))?;
+        let response = tokio::time::timeout(
+            Duration::from_secs(30),
+            client.streaming(
+                request,
+                http::uri::PathAndQuery::from_static(
+                    "/openshell.v1.OpenShell/ExecSandboxInteractive",
+                ),
+                ProstCodec::<wire::Input, wire::Event>::default(),
+            ),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("OpenShell execution start timed out"))?
+        .map_err(|status| anyhow::anyhow!("OpenShell execution returned {}", status.code()))?;
+        Ok((sender, response.into_inner()))
+    }
+    pub async fn forward(
+        &self,
+        name: &str,
+        port: u16,
+        input: adam::BoxStream<'static, bytes::Bytes>,
+    ) -> Result<adam::BoxStream<'static, Result<bytes::Bytes, adam::BoxError>>> {
+        use futures::{StreamExt, TryStreamExt};
+        let initial = wire::ForwardFrame {
+            payload: Some(wire::forward::Payload::Init(wire::ForwardInit {
+                sandbox: name.into(),
+                workspace: self.config.workspace.clone(),
+                tcp: Some(wire::TcpTarget {
+                    host: "127.0.0.1".into(),
+                    port: port.into(),
+                }),
+            })),
+        };
+        let frames = futures::stream::once(async move { initial }).chain(input.map(|bytes| {
+            wire::ForwardFrame {
+                payload: Some(wire::forward::Payload::Data(bytes.to_vec())),
+            }
+        }));
+        let request = self.request(frames, &uuid::Uuid::new_v4().to_string())?;
+        let mut client = Grpc::new(self.channel.clone()).max_decoding_message_size(4 * 1024 * 1024);
+        client
+            .ready()
+            .await
+            .map_err(|_| anyhow::anyhow!("OpenShell access unavailable"))?;
+        let response = tokio::time::timeout(
+            Duration::from_secs(30),
+            client.streaming(
+                request,
+                http::uri::PathAndQuery::from_static("/openshell.v1.OpenShell/ForwardTcp"),
+                ProstCodec::<wire::ForwardFrame, wire::ForwardFrame>::default(),
+            ),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("OpenShell preview connection timed out"))?
+        .map_err(|status| anyhow::anyhow!("OpenShell preview returned {}", status.code()))?;
+        Ok(Box::pin(
+            response
+                .into_inner()
+                .map_err(|status| {
+                    adam::BoxError::from(format!(
+                        "OpenShell preview stream returned {}",
+                        status.code()
+                    ))
+                })
+                .and_then(|frame| async move {
+                    match frame.payload {
+                        Some(wire::forward::Payload::Data(data)) => Ok(bytes::Bytes::from(data)),
+                        _ => Err(adam::BoxError::from("invalid OpenShell preview response")),
+                    }
+                }),
+        ))
+    }
+    pub fn verify(
+        &self,
+        sandbox: &wire::Sandbox,
+        name: &str,
+        expected_id: Option<&str>,
+    ) -> Result<String> {
+        let meta = sandbox
+            .metadata
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("OpenShell metadata missing"))?;
+        ensure!(
+            meta.name == name
+                && meta.workspace == self.config.workspace
+                && uuid::Uuid::parse_str(&meta.id).is_ok(),
+            "OpenShell sandbox identity mismatch"
+        );
+        ensure!(
+            expected_id.is_none_or(|id| id == meta.id),
+            "OpenShell sandbox was replaced"
+        );
+        ensure!(
+            sandbox
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.template.as_ref())
+                .is_some_and(|template| template.image == self.config.image),
+            "OpenShell guest image differs from approved image"
+        );
+        ensure!(
+            sandbox
+                .provenance
+                .as_ref()
+                .is_some_and(|source| source.name == self.config.workload_template
+                    && source.resource_version == self.config.template_version),
+            "OpenShell workload template differs from approved template"
+        );
+        Ok(meta.id.clone())
+    }
+}
+
+fn unary_timeout(method: &str) -> Duration {
+    match method {
+        "/openshell.v1.OpenShell/CreateSandbox"
+        | "/openshell.v1.OpenShell/StartSandbox"
+        | "/openshell.v1.OpenShell/StopSandbox"
+        | "/openshell.v1.OpenShell/DeleteSandbox" => Duration::from_secs(750),
+        _ => Duration::from_secs(30),
+    }
+}
+#[cfg(test)]
+mod timeout_tests {
+    #[test]
+    fn only_lifecycle_calls_receive_the_bounded_proxy_margin() {
+        for method in [
+            "CreateSandbox",
+            "StartSandbox",
+            "StopSandbox",
+            "DeleteSandbox",
+        ] {
+            assert_eq!(
+                super::unary_timeout(&format!("/openshell.v1.OpenShell/{method}")),
+                std::time::Duration::from_secs(750)
+            );
+        }
+        for method in [
+            "/openshell.v1.OpenShell/GetSandbox",
+            "/other/CreateSandbox",
+            "unknown",
+        ] {
+            assert_eq!(
+                super::unary_timeout(method),
+                std::time::Duration::from_secs(30)
+            );
+        }
+    }
+}

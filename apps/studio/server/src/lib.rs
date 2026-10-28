@@ -9,6 +9,7 @@ mod http;
 pub mod integrations;
 pub mod intelligence;
 pub mod knowledge_files;
+pub mod model_access;
 pub mod workspace;
 
 use axum::{Router, extract::DefaultBodyLimit, routing::get};
@@ -46,6 +47,7 @@ pub fn router(state: AppState) -> Router {
         .merge(integrations::external_agents::router())
         .merge(authz::router())
         .merge(coding_subscriptions::router())
+        .merge(model_access::router())
         .merge(documents::router())
         .merge(knowledge_files::router())
         .merge(team_work::minion::router())

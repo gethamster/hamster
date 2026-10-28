@@ -1,12 +1,12 @@
 ---
 name: dependency-planning
-description: Turn agreed product and architecture inputs into bounded owned work with dependencies and meaningful verification.
+description: Plan the smallest complete outcome as bounded owned work with real dependencies and meaningful verification.
 ---
 
 # Dependency Planning
 
-Read the current source artifacts and their versions. Decompose by coherent outcome and necessary technical dependencies, with one owner per mutation scope. Each item needs inputs, exact scope, deliverable, dependencies, and evidence that proves its intended behavior. Keep independent work parallel and dependent work ordered.
+Read the current source artifacts and their versions. Plan a complete user operation, not speculative foundations for later work. Keep ordinary changes direct. Where decomposition helps, give each item a coherent outcome or necessary dependency, one owner, exact scope, required inputs, and evidence of completion. Remove tasks that do not advance the requested outcome.
 
-Use verified repository facts for paths, symbols, and commands. State unknown facts as prerequisite research rather than inventing implementation detail. Prefer meaningful smoke and end-to-end outcomes initially; add coverage only for a material risk or explicit requirement. Avoid review-only work as a substitute for implementation and speculative chores unrelated to the outcome.
+Parallelize independent work only when the expected benefit exceeds coordination, context transfer, and integration costs. Do not turn every skill or specialist into a compulsory stage. Keep one integration owner and one owner for shared contracts or environments. A publication or staging queue needs its bottleneck removed, not more coding agents.
 
-Respect host-owned execution mechanics. Do not instruct a coding child to push, integrate, or release unless explicitly assigned that responsibility. Save plan and task references through native tools. A saved or accepted plan is not a dispatched run. Refresh stale source versions before re-planning and preserve completed work.
+Verify repository facts before naming paths, symbols, or commands. Choose the cheapest checks that could expose the actual failure, including integration evidence when boundaries matter and the repository's required gates. Prefer meaningful smoke and end-to-end outcomes over coverage expansion; do not prohibit useful unit tests. Avoid tests that only mirror implementation shape. Assign push, integration, and release responsibilities explicitly, preserve completed work, and refresh changed inputs before replanning. Saving a plan does not dispatch it.

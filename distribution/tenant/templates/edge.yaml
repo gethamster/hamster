@@ -1,0 +1,38 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: studio-edge}
+data:
+  nginx.conf: |
+    worker_processes 1;
+    error_log /dev/stderr warn;
+    pid /tmp/nginx.pid;
+    events { worker_connections 256; }
+    http {
+      access_log off;
+      client_body_temp_path /tmp/client;
+      proxy_temp_path /tmp/proxy;
+      fastcgi_temp_path /tmp/fastcgi;
+      uwsgi_temp_path /tmp/uwsgi;
+      scgi_temp_path /tmp/scgi;
+      proxy_read_timeout 300s;
+      server {
+        listen 8081;
+        location ^~ /internal { return 404; }
+        location / {
+          proxy_set_header Host $host;
+          proxy_set_header X-Forwarded-Proto https;
+          proxy_pass http://127.0.0.1:8080;
+        }
+      }
+      server {
+        listen 8443 ssl;
+        ssl_certificate /etc/studio-tls/tls.crt;
+        ssl_certificate_key /etc/studio-tls/tls.key;
+        ssl_protocols TLSv1.2 TLSv1.3;
+        location / {
+          proxy_set_header Host $host;
+          proxy_set_header X-Forwarded-Proto https;
+          proxy_pass http://127.0.0.1:8080;
+        }
+      }
+    }

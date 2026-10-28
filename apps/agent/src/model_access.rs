@@ -30,6 +30,8 @@ fn validate_tuara_key(key: Option<&str>) -> ModelAuthResult<()> {
 /// Install before Adam's normal entry point. The deployment retains an installed broker.
 #[allow(clippy::disallowed_methods)] // Process bootstrap, before the runtime starts.
 pub fn install_from_env() -> ModelAuthResult<()> {
+    crate::model_broker::configure().map_err(ModelAuthError::message)?;
+    crate::model_access_federation::install().map_err(ModelAuthError::message)?;
     let provider = crate::execution::ExecutionConfig::from_env()
         .map_err(|_| ModelAuthError::message("Invalid System model configuration."))?
         .provider;

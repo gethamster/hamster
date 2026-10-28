@@ -1,5 +1,6 @@
 import { setCurrentUserId } from "./approval-identity.mjs";
 export type Session = {
+  federationMode?: 'off' | 'dashboard' | 'tenant';
   user: { id: string; name: string; email: string | null };
   csrfToken: string;
   organizations: { id: string; name: string }[];

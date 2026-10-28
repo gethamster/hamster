@@ -1,12 +1,12 @@
 ---
 name: architecture-decisions
-description: Design technical boundaries and record consequential decisions from verified contracts and repository evidence.
+description: Resolve consequential technical choices from verified contracts, existing ownership, and the simplest design that completes the requested operation.
 ---
 
 # Architecture Decisions
 
-Begin with the product outcome and current verified contracts. Identify component ownership, actor and audience flow, data lifecycle, integration boundaries, failure modes, recovery, compatibility, and migration needs. Mark proposed APIs and paths as proposals until verified.
+Start with the successful user operation and inspect its existing implementation and owner. Prefer extending that mechanism. A new service, queue, cache, abstraction, retry layer, configuration option, or check needs a concrete requirement or demonstrated failure that a simpler change cannot address. Future flexibility alone is insufficient. Remove superseded mechanisms within the change's scope.
 
-For a consequential choice, compare credible alternatives against the actual constraints. Record the decision, rationale, evidence, tradeoffs, owner, affected artifacts, unresolved risks, and conditions for revisiting it. Keep the design no broader than the outcome requires. Do not import a legacy architecture because a previous product used it.
+Reason through relevant concurrency, interruption, recovery, latency, data ownership, and compatibility. Every new refusal or stop condition needs a concrete reason and, when recovery is expected, a path to resume. Keep independent operations available when a dependency fails. Preserve identity and uncertain commitments until reconciled. Measure contention and redundant work before adding retries, concurrency, caches, or longer deadlines.
 
-Persist decisions or design changes through the authorized native tool and use its returned version and state. A recorded decision is neither execution permission nor artifact acceptance. If an input-bound human decision is needed, present the concrete alternatives and preserve the returned decision handle; do not simulate its response.
+For a consequential choice, recommend an implementable approach and compare only credible alternatives that affect the decision. Record the rationale, evidence, owner, affected contracts, and material tradeoffs in the existing decision surface. Ordinary edits do not require a new architecture record. Mark unverified APIs and paths as proposals. Update affected current-state documentation and treat published identifier changes as compatibility work, not copy editing.

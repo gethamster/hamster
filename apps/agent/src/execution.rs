@@ -195,29 +195,9 @@ pub fn sandbox() -> Export {
             .expect("Valid sandbox backend configuration")
             .as_deref()
         {
-            Some("openshell") => Some(adam::SandboxBackendSource::Value(Arc::new(
-                adam_sandbox_openshell::OpenShellBackend::new(
-                    adam_sandbox_openshell::OpenShellConfig {
-                        cli: std::env::var("SYSTEM_OPENSHELL_CLI")
-                            .expect("SYSTEM_OPENSHELL_CLI required")
-                            .into(),
-                        gateway: std::env::var("SYSTEM_OPENSHELL_GATEWAY")
-                            .expect("SYSTEM_OPENSHELL_GATEWAY required"),
-                        config_home: std::env::var("SYSTEM_OPENSHELL_CONFIG_HOME")
-                            .expect("SYSTEM_OPENSHELL_CONFIG_HOME required")
-                            .into(),
-                        state_home: std::env::var("SYSTEM_OPENSHELL_STATE_HOME")
-                            .expect("SYSTEM_OPENSHELL_STATE_HOME required")
-                            .into(),
-                        tls_directory: std::env::var("SYSTEM_OPENSHELL_TLS_DIR")
-                            .expect("SYSTEM_OPENSHELL_TLS_DIR required")
-                            .into(),
-                        image: std::env::var("SYSTEM_OPENSHELL_IMAGE")
-                            .expect("SYSTEM_OPENSHELL_IMAGE required"),
-                    },
-                )
-                .expect("Valid operator OpenShell configuration"),
-            ))),
+            Some("openshell") => Some(adam::SandboxBackendSource::Factory(Arc::new(|| {
+                Arc::new(crate::openshell::OpenShellBackend)
+            }))),
             Some("ax") => Some(adam::SandboxBackendSource::Factory(Arc::new(|| {
                 Arc::new(crate::ax::AxBackend)
             }))),
@@ -235,7 +215,14 @@ pub fn sandbox() -> Export {
         ),
         on_session: Some(Arc::new(|ctx: adam::SandboxSessionContext| {
             Box::pin(async move {
-                (ctx.use_session)(Some(serde_json::json!({"networkPolicy": "deny-all"}))).await?;
+                let options = if std::env::var("SYSTEM_AGENT_SANDBOX_BACKEND").as_deref()
+                    == Ok("openshell")
+                {
+                    crate::openshell::session_options(&ctx)?
+                } else {
+                    serde_json::json!({"networkPolicy": "deny-all"})
+                };
+                (ctx.use_session)(Some(options)).await?;
                 Ok(())
             })
         })),

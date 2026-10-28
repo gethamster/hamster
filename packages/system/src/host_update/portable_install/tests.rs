@@ -1,0 +1,256 @@
+use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use p256::{
+    ecdsa::{Signature, SigningKey, signature::Signer},
+    pkcs8::{EncodePublicKey, LineEnding},
+};
+use serde_json::{Value, json};
+use std::{cell::RefCell, collections::BTreeMap, io::Write};
+
+struct Fixture {
+    directory: tempfile::TempDir,
+    key: SigningKey,
+    pem: String,
+    catalog: Vec<u8>,
+    manifest: Value,
+    objects: BTreeMap<String, Vec<u8>>,
+    calls: RefCell<Vec<String>>,
+}
+impl Fixture {
+    fn new() -> Result<Self> {
+        let key = SigningKey::from_bytes((&[11u8; 32]).into())?;
+        let pem = key.verifying_key().to_public_key_pem(LineEnding::LF)?;
+        let artifact = b"synthetic artifact; never executed".to_vec();
+        let sha = hash(&artifact);
+        let catalog = serde_json::to_vec(&json!({
+            "completeSystem":true,
+            "profile":{"artifacts":{"studio":{"archive":"studio.tar.gz","sha256":sha,"bytes":artifact.len(),"sourceCommit":"a".repeat(40),"platform":{"os":"darwin","architecture":"arm64"}}},
+                "services":{"studio":{"artifact":"studio","arguments":[]}}}
+        }))?;
+        let manifest = json!({
+            "schema_version":1,"generation":1,"release_id":"v1","system_version":"1",
+            "platform":"darwin-arm64",
+            "catalog":{"uri":"https://github.com/gethamster/system/releases/download/v1/system-native-local-darwin-arm64.json","sha256":hash(&catalog),"bytes":catalog.len()},
+            "artifacts":{"studio":{"kind":"application","version":"1","uri":"https://github.com/gethamster/system/releases/download/v1/studio.tar.gz","sha256":sha,"bytes":artifact.len(),"source_commit":"a".repeat(40)}},
+            "compatibility":{"host_protocol_min":1,"host_protocol_max":1,"backward_compatible":true,"store_schema_ranges":{}}
+        });
+        let mut fixture = Self {
+            directory: tempfile::tempdir()?,
+            key,
+            pem,
+            catalog,
+            manifest,
+            objects: BTreeMap::new(),
+            calls: RefCell::new(Vec::new()),
+        };
+        fixture.objects.insert(
+            "https://github.com/gethamster/system/releases/download/v1/studio.tar.gz".into(),
+            artifact,
+        );
+        fixture.refresh()?;
+        Ok(fixture)
+    }
+    fn envelope(&self) -> Result<Vec<u8>> {
+        let bytes = serde_json::to_vec(&self.manifest)?;
+        let signature: Signature = self.key.sign(&bytes);
+        Ok(serde_json::to_vec(
+            &json!({"schema_version":1,"key_id":"test-key","payload":STANDARD.encode(bytes),"signature":STANDARD.encode(signature.to_der().as_bytes())}),
+        )?)
+    }
+    fn refresh(&mut self) -> Result<()> {
+        self.objects
+            .insert(self.immutable_manifest_uri("v1")?, self.envelope()?);
+        self.objects.insert(
+            self.manifest["catalog"]["uri"]
+                .as_str()
+                .context("catalog uri")?
+                .into(),
+            self.catalog.clone(),
+        );
+        Ok(())
+    }
+    fn staging(&self) -> Result<PathBuf> {
+        Ok(self.directory.path().canonicalize()?.join("staging"))
+    }
+    fn write_directory(&self) -> Result<PathBuf> {
+        let path = self.directory.path().canonicalize()?.join("release");
+        paths::private_directory(&path)?;
+        fs::write(
+            path.join("system-update-local-darwin-arm64.json"),
+            self.envelope()?,
+        )?;
+        fs::write(
+            path.join("system-native-local-darwin-arm64.json"),
+            &self.catalog,
+        )?;
+        Ok(path)
+    }
+}
+impl Storage for Fixture {
+    fn fetch_uri(&self, uri: &str, _: u64, output: &mut dyn Write) -> Result<bool> {
+        self.calls.borrow_mut().push(uri.into());
+        match self.objects.get(uri) {
+            Some(bytes) => {
+                output.write_all(bytes)?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+    fn immutable_manifest_uri(&self, id: &str) -> Result<String> {
+        Ok(format!(
+            "https://github.com/gethamster/system/releases/download/{id}/system-update-local-darwin-arm64.json"
+        ))
+    }
+    fn fetch(&self, _: &str, _: &str, _: u64, _: &mut dyn Write) -> Result<bool> {
+        anyhow::bail!("GCS must never be requested by a portable install")
+    }
+    fn report(&self, _: &str, _: &str, _: &[u8]) -> Result<()> {
+        anyhow::bail!("portable installs must never report to GCS")
+    }
+}
+
+#[test]
+fn downloads_signed_catalog_and_artifacts_without_execution() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let result = acquire_from("v1", "local", &fixture.staging()?, &fixture, &fixture.pem)?
+        .context("signed install")?;
+    assert_eq!(result.envelope, fixture.envelope()?);
+    assert_eq!(fs::read(&result.catalog_path)?, fixture.catalog);
+    assert_eq!(
+        fs::read(
+            result
+                .catalog_path
+                .parent()
+                .context("catalog parent")?
+                .join("studio.tar.gz")
+        )?,
+        b"synthetic artifact; never executed"
+    );
+    assert_eq!(
+        fixture.calls.borrow().len(),
+        3,
+        "one envelope, catalog, and archive fetch"
+    );
+    Ok(())
+}
+
+#[test]
+fn absent_metadata_leaves_legacy_install_staging_untouched() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    fixture.objects.clear();
+    let staging = fixture.staging()?;
+    assert!(acquire_from("v1", "local", &staging, &fixture, &fixture.pem)?.is_none());
+    assert!(!staging.exists(), "absence must not create update state");
+    Ok(())
+}
+
+#[test]
+fn signature_platform_release_and_scope_fail_before_catalog_fetch() -> Result<()> {
+    for failure in ["signature", "platform", "release", "scope"] {
+        let mut fixture = Fixture::new()?;
+        match failure {
+            "signature" => {
+                fixture
+                    .objects
+                    .insert(fixture.immutable_manifest_uri("v1")?, b"{}".to_vec());
+            }
+            "platform" => {
+                fixture.manifest["platform"] = "linux-x86_64".into();
+                fixture.refresh()?;
+            }
+            "release" => {
+                fixture.manifest["release_id"] = "v2".into();
+                fixture.refresh()?;
+            }
+            "scope" => {
+                fixture.manifest["catalog"]["uri"] = "https://github.com/gethamster/system/releases/download/v1/system-native-foundry-darwin-arm64.json".into();
+                fixture.refresh()?;
+            }
+            _ => unreachable!(),
+        }
+        let staging = fixture.staging()?;
+        assert!(
+            acquire_from("v1", "local", &staging, &fixture, &fixture.pem).is_err(),
+            "reject {failure}"
+        );
+        assert_eq!(
+            fixture.calls.borrow().len(),
+            1,
+            "reject {failure} before catalog access"
+        );
+        assert!(!staging.exists(), "reject {failure} before staging");
+    }
+    Ok(())
+}
+
+#[test]
+fn catalog_hash_or_platform_mismatch_blocks_archive_acquisition() -> Result<()> {
+    for failure in ["hash", "platform"] {
+        let mut fixture = Fixture::new()?;
+        if failure == "hash" {
+            fixture.catalog.push(b' ');
+        } else {
+            let mut value: Value = serde_json::from_slice(&fixture.catalog)?;
+            value["profile"]["artifacts"]["studio"]["platform"]["os"] = "linux".into();
+            fixture.catalog = serde_json::to_vec(&value)?;
+            fixture.manifest["catalog"]["sha256"] = hash(&fixture.catalog).into();
+            fixture.manifest["catalog"]["bytes"] = fixture.catalog.len().into();
+        }
+        fixture.refresh()?;
+        assert!(
+            acquire_from("v1", "local", &fixture.staging()?, &fixture, &fixture.pem).is_err(),
+            "reject {failure}"
+        );
+        assert_eq!(
+            fixture.calls.borrow().len(),
+            2,
+            "no archive fetched for {failure}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn directory_verifies_signed_catalog_and_retains_original_envelope() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let root = fixture.write_directory()?;
+    let result = directory_with_key(&root, "local", &fixture.pem)?.context("signed directory")?;
+    assert_eq!(result.envelope, fixture.envelope()?);
+    assert_eq!(
+        result.catalog_path,
+        root.join("system-native-local-darwin-arm64.json")
+    );
+    assert!(directory_with_key(&root, "foundry", &fixture.pem)?.is_none());
+    fs::write(&result.catalog_path, b"tampered")?;
+    assert!(directory_with_key(&root, "local", &fixture.pem).is_err());
+    Ok(())
+}
+
+#[test]
+fn directory_rejects_symlinks_oversize_and_unsigned_metadata() -> Result<()> {
+    for failure in ["symlink", "oversize", "unsigned"] {
+        let fixture = Fixture::new()?;
+        let root = fixture.write_directory()?;
+        let manifest = root.join("system-update-local-darwin-arm64.json");
+        match failure {
+            "symlink" => {
+                let catalog = root.join("system-native-local-darwin-arm64.json");
+                fs::rename(&catalog, root.join("actual.json"))?;
+                std::os::unix::fs::symlink(root.join("actual.json"), catalog)?;
+            }
+            "oversize" => {
+                fs::write(&manifest, vec![b' '; MAX_MANIFEST_BYTES + 1])?;
+            }
+            "unsigned" => {
+                fs::write(&manifest, b"{}")?;
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            directory_with_key(&root, "local", &fixture.pem).is_err(),
+            "reject {failure}"
+        );
+    }
+    Ok(())
+}

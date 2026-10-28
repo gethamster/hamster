@@ -1,5 +1,6 @@
 pub mod ax;
 pub mod execution;
+pub mod openshell;
 
 pub mod contracts;
 
@@ -19,6 +20,8 @@ pub mod dispatcher;
 pub mod memory;
 
 pub mod model_access;
+mod model_access_federation;
+mod model_broker;
 
 pub mod guidance;
 

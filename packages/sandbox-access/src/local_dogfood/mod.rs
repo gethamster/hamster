@@ -1,0 +1,209 @@
+//! Explicit local test stack: production access service, real OpenShell gateway,
+//! and a scoped fixture authorization authority. Never compiled into the server.
+mod authority;
+mod seed;
+mod tls;
+
+use crate::{
+    App,
+    config::{Config, SandboxResourceProfile},
+    identity::Identity,
+    proxy::Upstream,
+    store::Store,
+};
+use anyhow::{Context, Result, ensure};
+use axum::{Router, routing::post};
+use serde::Deserialize;
+use serde_json::json;
+use std::{
+    collections::BTreeSet,
+    fs::{self, OpenOptions},
+    io::Write,
+    net::SocketAddr,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tokio_util::sync::CancellationToken;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FixtureConfig {
+    root: PathBuf,
+    listen: SocketAddr,
+    gateway_endpoint: String,
+    gateway_ca_file: PathBuf,
+    operator_certificate_file: PathBuf,
+    operator_key_file: PathBuf,
+    tls_certificate_file: PathBuf,
+    tls_key_file: PathBuf,
+    sandbox_image: String,
+}
+fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::File::open(path.parent().context("private file parent missing")?)?.sync_all()?;
+    Ok(())
+}
+impl FixtureConfig {
+    fn load() -> Result<Self> {
+        let path = std::env::var_os("SANDBOX_DOGFOOD_CONFIG")
+            .context("SANDBOX_DOGFOOD_CONFIG must name the private local fixture configuration")?;
+        let value: Self = serde_json::from_slice(&fs::read(path)?)?;
+        ensure!(
+            value.root.is_absolute() && !value.root.exists(),
+            "fixture root must be a new absolute directory"
+        );
+        ensure!(
+            value.listen.ip().is_loopback() && value.listen.port() != 0,
+            "fixture listener must use a fixed loopback port"
+        );
+        let endpoint = url::Url::parse(&value.gateway_endpoint)?;
+        ensure!(
+            endpoint.scheme() == "https"
+                && endpoint
+                    .host_str()
+                    .and_then(|host| host.parse::<std::net::IpAddr>().ok())
+                    .is_some_and(|ip| ip.is_loopback()),
+            "fixture gateway must use verified TLS on numeric loopback"
+        );
+        for path in [
+            &value.gateway_ca_file,
+            &value.operator_certificate_file,
+            &value.operator_key_file,
+            &value.tls_certificate_file,
+            &value.tls_key_file,
+        ] {
+            ensure!(
+                path.is_absolute() && path.is_file(),
+                "fixture PKI paths must be existing absolute files"
+            );
+        }
+        tls::validate_operator_key(&value.operator_key_file)?;
+        Ok(value)
+    }
+    fn app_config(&self) -> Result<Config> {
+        let (signing_key_file, jwks_file) = tls::signer(&self.root)?;
+        let issuer = format!("https://{}", self.listen);
+        let config = Config {
+            listen: self.listen,
+            issuer: issuer.clone(),
+            audience: "openshell-cli".into(),
+            gateway_endpoint: self.gateway_endpoint.clone(),
+            sandbox_image: self.sandbox_image.clone(),
+            sandbox_resource_profile: SandboxResourceProfile::Local1Cpu2Gib,
+            foundry_endpoint_template: format!(
+                "{issuer}/dogfood/tenant/{{tenant}}/internal/sandbox/authorize"
+            ),
+            google_audience: issuer,
+            provisioner_emails: BTreeSet::from([
+                "unused-local-provisioner@example.iam.gserviceaccount.com".into(),
+            ]),
+            state_dir: self.root.join("access-state"),
+            signing_key_file,
+            jwks_file,
+            signing_key_id: "local-dogfood".into(),
+            private_ca_file: self.gateway_ca_file.clone(),
+            admin_client_cert_file: self.operator_certificate_file.clone(),
+            admin_client_key_file: self.operator_key_file.clone(),
+            authorization_recheck_seconds: 1,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires explicit local TLS PKI, real OpenShell gateway, adapter and Kata VM; serves until root/stop exists"]
+async fn serve_real_gateway() -> Result<()> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let fixture = FixtureConfig::load()?;
+    fs::DirBuilder::new().mode(0o700).create(&fixture.root)?;
+    let config = fixture.app_config()?;
+    let ca = fs::read(&config.private_ca_file)?;
+    let store = Store::open(&config.state_dir)?;
+    let mut binding = store.prepare("local-dogfood")?;
+    binding.foundry_ca_pem = Some(String::from_utf8(ca.clone())?);
+    let credential = store.credential(&binding.tenant_id)?;
+    let authority = authority::Authority::new(
+        binding.tenant_id.clone(),
+        credential.clone(),
+        fixture.root.join("revoked"),
+    );
+    let app = App {
+        identity: Identity::load(&config)?,
+        http: reqwest::Client::builder()
+            .add_root_certificate(reqwest::Certificate::from_pem(&ca)?)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()?,
+        upstream: Upstream::new(&ca)?,
+        store,
+        config: Arc::new(config),
+        limits: Default::default(),
+        fences: Default::default(),
+    };
+    let captured = authority.clone();
+    let routes = crate::router(app.clone()).merge(Router::new().route(
+        "/dogfood/tenant/{tenant}/internal/sandbox/authorize",
+        post(move |path, headers, body| {
+            let authority = captured.clone();
+            async move { authority.authorize(path, headers, body).await }
+        }),
+    ));
+    let listener = tokio::net::TcpListener::bind(fixture.listen).await?;
+    let cancel = CancellationToken::new();
+    let server = tls::serve(
+        listener,
+        &fixture.tls_certificate_file,
+        &fixture.tls_key_file,
+        routes,
+        cancel.clone(),
+    )?;
+    println!(
+        "{}",
+        json!({"event":"issuer-ready","issuer":app.config.issuer})
+    );
+    let outcome=async {
+        let deadline=tokio::time::Instant::now()+Duration::from_secs(120);
+        let template_version=loop {
+            match seed::seed(&app,&binding).await {
+                Ok(version)=>break version,
+                Err(_) if tokio::time::Instant::now()<deadline=>tokio::time::sleep(Duration::from_millis(500)).await,
+                Err(error)=>return Err(error.context("real gateway operator enrollment failed")),
+            }
+        };
+        let options=authority.session_options();
+        let environment=json!({
+            "SYSTEM_AGENT_OPENSHELL_ENDPOINT":app.config.issuer,
+            "SYSTEM_AGENT_OPENSHELL_WORKSPACE":binding.workspace_id,
+            "SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE":"system-agent",
+            "SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE_VERSION":template_version,
+            "SYSTEM_AGENT_OPENSHELL_IMAGE":app.config.sandbox_image,
+            "SYSTEM_AGENT_OPENSHELL_TOKEN":credential,
+            "SYSTEM_AGENT_OPENSHELL_CA_FILE":fixture.gateway_ca_file,
+            "SYSTEM_AGENT_STATE_DIR":fixture.root.join("system-state"),
+            "SYSTEM_TEST_OPENSHELL_SESSION_OPTIONS":options.to_string(),
+        });
+        fs::DirBuilder::new().mode(0o700).create(fixture.root.join("system-state"))?;
+        write_private(&fixture.root.join("consumer-env.json"),&serde_json::to_vec_pretty(&environment)?)?;
+        println!("{}",json!({"event":"enrollment-ready","receipt":fixture.root.join("consumer-env.json"),"template_version":template_version}));
+        let deadline=tokio::time::Instant::now()+Duration::from_secs(1800);
+        while !fixture.root.join("stop").exists() {
+            ensure!(tokio::time::Instant::now()<deadline,"local dogfood fixture lifetime expired");
+            ensure!(!server.is_finished(),"fixture TLS server stopped unexpectedly");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        write_private(&fixture.root.join("authority-evidence.json"),&serde_json::to_vec_pretty(&authority.counts())?)?;
+        Ok(())
+    }.await;
+    cancel.cancel();
+    server.await?;
+    outcome
+}

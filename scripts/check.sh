@@ -19,6 +19,7 @@ cargo clippy --locked --all-targets -- -D warnings
 node --test signals/tests/native_listeners.test.mjs
 python3 distribution/check_modules.py
 python3 -W error distribution/runtime/test_runtime.py
+python3 scripts/portable-native-release-test.py
 (cd delivery/bridge && go test -mod=readonly ./... && go vet -mod=readonly ./...)
 (cd signals/probes/clickstack-sdk-canary && go test -mod=readonly -race -cover ./... && go vet -mod=readonly ./...)
 helm lint signals/charts/clickhouse
@@ -33,3 +34,6 @@ fi
 # Each application retains its own lockfile and dependency/build cache.
 CARGO_TARGET_DIR="${SYSTEM_STUDIO_TARGET_DIR:-$repo_root/apps/studio/server/target}" ./apps/studio/scripts/check.sh "$@"
 CARGO_TARGET_DIR="${SYSTEM_AGENT_TARGET_DIR:-$repo_root/apps/agent/target}" ./apps/agent/scripts/check.sh
+
+CARGO_TARGET_DIR="${SYSTEM_SANDBOX_ACCESS_TARGET_DIR:-${SYSTEM_AGENT_TARGET_DIR:-$repo_root/apps/agent/target}}" ./packages/sandbox-access/scripts/check.sh
+CARGO_TARGET_DIR="${SYSTEM_MODEL_BROKER_TARGET_DIR:-${SYSTEM_AGENT_TARGET_DIR:-$repo_root/apps/agent/target}}" ./packages/model-broker/scripts/check.sh

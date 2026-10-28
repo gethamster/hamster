@@ -1,0 +1,716 @@
+use super::*;
+use serde_json::json;
+
+#[test]
+fn provider_requests_reject_external_state_tools_and_uncapped_generation() {
+    let valid =
+        json!({"model":"gpt-test","input":"hi","stream":true,"max_output_tokens":12,"store":false});
+    assert!(policy::inspect("openai.responses", &serde_json::to_vec(&valid).unwrap()).is_ok());
+    for patch in [
+        json!({"previous_response_id":"other-tenant"}),
+        json!({"background":true}),
+        json!({"tools":[{"type":"web_search"}]}),
+        json!({"max_output_tokens":0}),
+        json!({"store":true}),
+        json!({"input":[{"type":"input_image","image_url":"https://private"}]}),
+    ] {
+        let mut input = valid.clone();
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        assert!(
+            policy::inspect("openai.responses", &serde_json::to_vec(&input).unwrap()).is_err(),
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn service_headers_reject_duplicate_and_malformed_credentials() {
+    let mut headers = axum::http::HeaderMap::new();
+    assert!(proxy::bearer(&headers, "authorization").is_err());
+    headers.insert("authorization", "Bearer abc".parse().unwrap());
+    assert_eq!(proxy::bearer(&headers, "authorization").unwrap(), "abc");
+    headers.append("authorization", "Bearer def".parse().unwrap());
+    assert!(proxy::bearer(&headers, "authorization").is_err());
+}
+
+use axum::{
+    body::{Body, to_bytes},
+    http::{Request, StatusCode},
+};
+use std::sync::Arc;
+use tower::ServiceExt;
+use uuid::Uuid;
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{header, method, path},
+};
+
+struct Fixture {
+    broker: Broker,
+    foundry: MockServer,
+    upstream: MockServer,
+    call: Uuid,
+    connection: Uuid,
+}
+impl Fixture {
+    async fn new() -> Self {
+        let foundry = MockServer::start().await;
+        let upstream = MockServer::start().await;
+        let connection = Uuid::new_v4();
+        let call = Uuid::new_v4();
+        let tenant = super::config::Tenant {
+            id: "one".to_owned(),
+            ingress_hash: hex::encode(sha2::Sha256::digest("a".repeat(64).as_bytes())),
+            authority: super::authority::Authority {
+                client: reqwest::Client::new(),
+                base: foundry.uri(),
+                token: zeroize::Zeroizing::new("authority-only".to_owned()),
+            },
+            connections: vec![super::config::Connection {
+                id: connection,
+                revision: 1,
+                route: "openai.responses",
+                models: vec!["gpt-test".to_owned()],
+                source: Arc::new(super::config::CredentialSource::Fixed),
+                endpoint: format!("{}/v1/responses", upstream.uri()),
+            }],
+            capacity: Arc::new(tokio::sync::Semaphore::new(4)),
+            rate: tokio::sync::Mutex::new(Vec::new()),
+        };
+        Self {
+            broker: Broker {
+                tenants: Arc::new(vec![Arc::new(tenant)]),
+                client: reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .unwrap(),
+            },
+            foundry,
+            upstream,
+            call,
+            connection,
+        }
+    }
+    fn lease(&self) -> serde_json::Value {
+        json!({"tenant_id":"one","call_id":self.call,"lease_id":Uuid::new_v4(),"organization_id":Uuid::new_v4(),"actor_id":Uuid::new_v4(),"conversation_id":Uuid::new_v4(),"session_id":"session","invocation_id":null,"provider":"openai.responses","model_id":"gpt-test","connection_id":self.connection,"connection_revision":1,"budget_kind":"bounded_calls","deadline_unix_ms":super::proxy::now_ms()+60_000,"max_input_bytes":1024,"max_output_bytes":4096,"max_output_tokens":12})
+    }
+    async fn claim(&self, lease: serde_json::Value) {
+        Mock::given(method("POST"))
+            .and(path("/internal/models/claim"))
+            .and(header("authorization", "Bearer authority-only"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(lease))
+            .expect(1)
+            .mount(&self.foundry)
+            .await;
+    }
+    async fn completion(&self) {
+        Mock::given(path("/internal/models/complete"))
+            .and(header("authorization", "Bearer authority-only"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"settled":true})))
+            .mount(&self.foundry)
+            .await;
+    }
+    async fn upstream(&self, body: &str) {
+        Mock::given(path("/v1/responses"))
+            .and(header("authorization", "Bearer test-provider-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .mount(&self.upstream)
+            .await;
+    }
+    fn request(&self) -> Request<Body> {
+        Request::post("/openai/v1/responses").header("authorization","Bearer opaque-permit").header("x-model-service-authorization",format!("Bearer {}","a".repeat(64))).header("content-type","application/json").body(Body::from(json!({"model":"gpt-test","input":"hello","stream":true,"max_output_tokens":12,"store":false}).to_string())).unwrap()
+    }
+}
+use sha2::Digest;
+const TERMINAL: &str = "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":2,\"output_tokens\":3}}}\n\n";
+
+#[tokio::test]
+async fn real_http_flow_claims_once_strips_credentials_and_settles_verified_usage() {
+    let f = Fixture::new().await;
+    f.claim(f.lease()).await;
+    f.completion().await;
+    f.upstream(TERMINAL).await;
+    let response = f
+        .broker
+        .clone()
+        .router()
+        .oneshot(f.request())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        to_bytes(response.into_body(), 8192).await.unwrap(),
+        TERMINAL
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let requests = f.foundry.received_requests().await.unwrap();
+    let claim: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(claim["tenant_id"], "one");
+    assert_eq!(claim["permit"], "opaque-permit");
+    assert_eq!(claim["wire_sha256"].as_str().unwrap().len(), 64);
+    let complete = requests
+        .iter()
+        .find(|r| r.url.path() == "/internal/models/complete")
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&complete.body).unwrap();
+    assert_eq!(body["outcome"], "completed");
+    assert_eq!(body["input_tokens"], 2);
+    assert_eq!(body["output_tokens"], 3);
+    let requests = f.upstream.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0]
+            .headers
+            .get("x-model-service-authorization")
+            .is_none()
+    );
+    assert!(!String::from_utf8_lossy(&requests[0].body).contains("opaque-permit"));
+}
+
+#[tokio::test]
+async fn mismatched_connection_revision_denies_before_credential_or_upstream_access() {
+    let f = Fixture::new().await;
+    let mut lease = f.lease();
+    lease["connection_revision"] = 2.into();
+    f.claim(lease).await;
+    let response = f
+        .broker
+        .clone()
+        .router()
+        .oneshot(f.request())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(f.upstream.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn tenant_mismatch_strict_tokens_expiry_and_model_forgery_fail_closed() {
+    for patch in [
+        json!({"tenant_id":"two"}),
+        json!({"budget_kind":"strict_tokens"}),
+        json!({"deadline_unix_ms":1}),
+        json!({"model_id":"gpt-other"}),
+        json!({"max_output_tokens":1}),
+        json!({"max_input_bytes":1}),
+    ] {
+        let f = Fixture::new().await;
+        let mut lease = f.lease();
+        lease
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        f.claim(lease).await;
+        assert_eq!(
+            f.broker
+                .clone()
+                .router()
+                .oneshot(f.request())
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN,
+            "{patch}"
+        );
+        assert!(f.upstream.received_requests().await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn missing_or_cross_tenant_service_auth_never_reaches_foundry() {
+    for token in [None, Some("b".repeat(64)), Some("short".to_owned())] {
+        let f = Fixture::new().await;
+        let mut request = f.request();
+        request
+            .headers_mut()
+            .remove("x-model-service-authorization");
+        if let Some(token) = token {
+            request.headers_mut().insert(
+                "x-model-service-authorization",
+                format!("Bearer {token}").parse().unwrap(),
+            );
+        }
+        assert_eq!(
+            f.broker
+                .clone()
+                .router()
+                .oneshot(request)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert!(f.foundry.received_requests().await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn provider_failures_are_sanitized_and_unknown_usage_is_not_fabricated() {
+    let f = Fixture::new().await;
+    f.claim(f.lease()).await;
+    f.completion().await;
+    Mock::given(path("/v1/responses"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("secret-provider-diagnostic"))
+        .mount(&f.upstream)
+        .await;
+    let response = f
+        .broker
+        .clone()
+        .router()
+        .oneshot(f.request())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert!(
+        !String::from_utf8_lossy(&to_bytes(response.into_body(), 8192).await.unwrap())
+            .contains("secret-provider")
+    );
+    let requests = f.foundry.received_requests().await.unwrap();
+    let receipt: serde_json::Value = serde_json::from_slice(
+        &requests
+            .iter()
+            .find(|r| r.url.path() == "/internal/models/complete")
+            .unwrap()
+            .body,
+    )
+    .unwrap();
+    assert!(receipt["input_tokens"].is_null());
+    assert_eq!(receipt["outcome"], "failed");
+}
+
+#[tokio::test]
+async fn output_limits_interrupt_stream_and_retain_failure_accounting() {
+    let f = Fixture::new().await;
+    let mut lease = f.lease();
+    lease["max_output_bytes"] = 10.into();
+    f.claim(lease).await;
+    f.completion().await;
+    f.upstream(TERMINAL).await;
+    let response = f
+        .broker
+        .clone()
+        .router()
+        .oneshot(f.request())
+        .await
+        .unwrap();
+    assert!(to_bytes(response.into_body(), 8192).await.is_err());
+}
+
+#[test]
+fn event_parser_handles_split_receipts_and_anthropic_cached_input() {
+    let mut usage = super::stream::Usage::default();
+    for byte in TERMINAL.as_bytes() {
+        usage.push(&[*byte], "openai.responses").unwrap();
+    }
+    assert_eq!(usage.receipt(), Some((2, 3)));
+    assert!(usage.push(TERMINAL.as_bytes(), "openai.responses").is_err());
+    let mut usage = super::stream::Usage::default();
+    usage.push(b"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":2,\"cache_read_input_tokens\":4,\"cache_creation_input_tokens\":3}}}\r\n\r\n","anthropic.messages").unwrap();
+    assert_eq!(usage.receipt(), None);
+    usage.push(b"data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":9}}\n\ndata: {\"type\":\"message_stop\"}\n\n","anthropic.messages").unwrap();
+    assert_eq!(usage.receipt(), Some((9, 9)));
+}
+
+#[test]
+fn openai_storage_must_be_explicitly_disabled() {
+    for store in [None, Some(serde_json::Value::Null), Some(json!(true))] {
+        let mut body =
+            json!({"model":"gpt-test","input":"hi","stream":true,"max_output_tokens":12});
+        if let Some(store) = store {
+            body["store"] = store;
+        }
+        assert!(policy::inspect("openai.responses", &serde_json::to_vec(&body).unwrap()).is_err());
+    }
+}
+
+#[tokio::test]
+async fn terminal_without_valid_usage_keeps_the_reservation_unknown() {
+    let f = Fixture::new().await;
+    f.claim(f.lease()).await;
+    f.completion().await;
+    f.upstream(
+        "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":2}}}\n\n",
+    )
+    .await;
+    let response = f
+        .broker
+        .clone()
+        .router()
+        .oneshot(f.request())
+        .await
+        .unwrap();
+    assert!(to_bytes(response.into_body(), 8192).await.is_err());
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let requests = f.foundry.received_requests().await.unwrap();
+    let receipt: serde_json::Value = serde_json::from_slice(
+        &requests
+            .iter()
+            .find(|r| r.url.path() == "/internal/models/complete")
+            .unwrap()
+            .body,
+    )
+    .unwrap();
+    assert_eq!(receipt["outcome"], "unknown");
+    assert!(receipt["input_tokens"].is_null());
+    assert!(receipt["output_tokens"].is_null());
+}
+
+const TEST_CA: &str = r#"-----BEGIN CERTIFICATE-----
+MIICtDCCAZwCCQDq6fVF6hkE7DANBgkqhkiG9w0BAQsFADAcMRowGAYDVQQDDBFN
+b2RlbEJyb2tlclRlc3RDQTAeFw0yNjEwMjgxNDU0MDBaFw0zNjEwMjUxNDU0MDBa
+MBwxGjAYBgNVBAMMEU1vZGVsQnJva2VyVGVzdENBMIIBIjANBgkqhkiG9w0BAQEF
+AAOCAQ8AMIIBCgKCAQEAtrOtEO8fMFLi44XmWUDx9240Uyod0UKoyVejtF2LPdfs
+O+M/bzvbtxlH3eFVJ73kgkX4OvgL7raybJrQsVg0VUPwe/r1JPY9ni3NHrJIKUXE
+TtuZVWWc/Fd6qxByB38Kbj6qSja16FJDsIPykAn51sDsAe8jSt8NU5ihyiftWCKT
+vBj98A/MQa77BFTcWOXQVAfOpwgMHPp2fwvyOJ2gxXx29rvptSTueDbCxHzBR0v+
+1tpygJxNp+DZ8ksEahU7S1/JDPa4HdW9vW/AXiQGHsfeOfHFhYM6AuMpYI/6ynhx
+Ds7nqlqgrRgAZqF0CBuXxDRwAlDAmwuLJZFFdFvTrQIDAQABMA0GCSqGSIb3DQEB
+CwUAA4IBAQA2ULMQ21U7ubAJpUNegZmlKPaw9i9gH3PeDai+APnzMKjNwh9DWQCK
+LyeZnUeaQ3dlU0JL/NIROLRMDz8PlEYNHnrsqEFcnXbbYBLiQhvjDT497kG+w75F
+Ze/vkyeQKYDG0iA0e+WtNntss6wnvU/Aiuw8G4f82xnxDefU30haGb0t2vGOgeBx
+8wwSdqcWkfJck8QrKM/W0tbPLHoc3aDDewvKd3dfFllWVbjL2kJfjbYn+1wkBwsv
+xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
+6Hl8VVfK+X4V3dERkGSD0CGx3PdPUW/T
+-----END CERTIFICATE-----
+"#;
+
+fn config_value(authority: &std::path::Path) -> serde_json::Value {
+    json!({"google_subject":"103490330938874148670","google_email":"platform-models@project.iam.gserviceaccount.com","tenants":[{"tenant_id":"one","ingress_token_sha256":hex::encode(sha2::Sha256::digest("a".repeat(64).as_bytes())),"foundry_url":"https://foundry.test/","foundry_ca_pem":TEST_CA,"foundry_authority_file":authority,"connections":[{"id":Uuid::new_v4(),"revision":1,"verified":true,"models":["gpt-test"],"federation":{"tenant":"one","owner":{"kind":"platform"},"google_subject":"103490330938874148670","google_email":"platform-models@project.iam.gserviceaccount.com","provider":{"kind":"openai","identity_provider_id":"idp_test","service_account_id":"sa_test"}}}]}]})
+}
+#[test]
+fn enrollment_is_operator_bound_and_authority_credentials_are_separate() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), "b".repeat(64)).unwrap();
+    let valid = config_value(file.path());
+    let config: Config = serde_json::from_value(valid.clone()).unwrap();
+    assert_eq!(config.build().unwrap().len(), 1);
+    std::fs::write(file.path(), "a".repeat(64)).unwrap();
+    let config: Config = serde_json::from_value(valid.clone()).unwrap();
+    assert!(config.build().is_err());
+    std::fs::write(file.path(), "b".repeat(64)).unwrap();
+    for patch in [
+        json!({"revision":0}),
+        json!({"models":[]}),
+        json!({"federation":{"tenant":"other","owner":{"kind":"platform"},"google_subject":"103490330938874148670","google_email":"platform-models@project.iam.gserviceaccount.com","provider":{"kind":"openai","identity_provider_id":"idp_test","service_account_id":"sa_test"}}}),
+    ] {
+        let mut value = valid.clone();
+        value["tenants"][0]["connections"][0]
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        assert!(
+            serde_json::from_value::<Config>(value)
+                .unwrap()
+                .build()
+                .is_err()
+        );
+    }
+    let file2 = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file2.path(), "c".repeat(64)).unwrap();
+    let mut value = valid.clone();
+    let mut two = value["tenants"][0].clone();
+    two["tenant_id"] = "two".into();
+    two["ingress_token_sha256"] =
+        hex::encode(sha2::Sha256::digest("c".repeat(64).as_bytes())).into();
+    two["connections"][0]["federation"]["tenant"] = "two".into();
+    value["tenants"].as_array_mut().unwrap().push(two);
+    // The first Foundry authority equals the second tenant's ingress credential.
+    std::fs::write(file.path(), "c".repeat(64)).unwrap();
+    assert!(
+        serde_json::from_value::<Config>(value)
+            .unwrap()
+            .build()
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn pending_platform_starts_dark_and_readiness_never_advertises_activation() {
+    let config:Config=serde_json::from_value(json!({"google_subject":"103490330938874148670","google_email":"platform@project.iam.gserviceaccount.com","tenants":[]})).unwrap();
+    let broker = Broker::new(config).unwrap();
+    let response = broker
+        .clone()
+        .router()
+        .oneshot(Request::get("/readyz").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let response = broker
+        .router()
+        .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let f = Fixture::new().await;
+    assert_eq!(
+        f.broker
+            .router()
+            .oneshot(Request::get("/readyz").body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+}
+
+#[test]
+fn private_configuration_rejects_symlinks_shared_files_and_oversize_reads() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("config.json");
+    std::fs::write(&file, "{}").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(Config::read(&file).is_err());
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(super::config::private_file(&file, 1).is_err());
+    let link = directory.path().join("symlink");
+    symlink(&file, &link).unwrap();
+    assert!(super::config::private_file(&link, 16).is_err());
+    assert!(super::config::private_file(std::path::Path::new("relative"), 16).is_err());
+}
+
+#[tokio::test]
+async fn per_tenant_burst_limit_precedes_any_authority_or_provider_work() {
+    let f = Fixture::new().await;
+    for _ in 0..60 {
+        let mut request = f.request();
+        request.headers_mut().remove("authorization");
+        assert_eq!(
+            f.broker
+                .clone()
+                .router()
+                .oneshot(request)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        f.broker
+            .clone()
+            .router()
+            .oneshot(f.request())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert!(f.foundry.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn customer_identity_token_is_generated_only_for_enrolled_target_and_audience() {
+    use system_model_federation::IdentitySource;
+    let server = MockServer::start().await;
+    Mock::given(path("/token"))
+        .and(header("metadata-flavor", "Google"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("metadata-flavor", "Google")
+                .set_body_json(json!({"access_token":"cloud-access-token"})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(path(
+        "/iam/customer@project.iam.gserviceaccount.com:generateIdToken",
+    ))
+    .and(header("authorization", "Bearer cloud-access-token"))
+    .respond_with(
+        ResponseTemplate::new(200).set_body_json(json!({"token":"signed-customer-identity"})),
+    )
+    .mount(&server)
+    .await;
+    let mut source = super::identity::GoogleIdentity::new(Some(
+        "customer@project.iam.gserviceaccount.com".into(),
+    ))
+    .unwrap();
+    source.metadata_url = format!("{}/token", server.uri());
+    source.iam_base = format!("{}/iam", server.uri());
+    let token = source
+        .token(
+            "https://api.anthropic.com",
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(token, "signed-customer-identity");
+    let requests = server.received_requests().await.unwrap();
+    let iam = &requests[1];
+    let body: serde_json::Value = serde_json::from_slice(&iam.body).unwrap();
+    assert_eq!(
+        body,
+        json!({"audience":"https://api.anthropic.com","includeEmail":true})
+    );
+    let cancel = tokio_util::sync::CancellationToken::new();
+    cancel.cancel();
+    assert!(
+        source
+            .token("https://api.anthropic.com", &cancel)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn missing_metadata_proof_fails_before_customer_impersonation() {
+    use system_model_federation::IdentitySource;
+    let server = MockServer::start().await;
+    Mock::given(path("/token"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"access_token":"must-not-use"})),
+        )
+        .mount(&server)
+        .await;
+    let mut source = super::identity::GoogleIdentity::new(Some(
+        "customer@project.iam.gserviceaccount.com".into(),
+    ))
+    .unwrap();
+    source.metadata_url = format!("{}/token", server.uri());
+    source.iam_base = format!("{}/iam", server.uri());
+    assert!(
+        source
+            .token(
+                "https://api.openai.com/v1",
+                &tokio_util::sync::CancellationToken::new()
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn revocation_interrupts_stalled_provider_headers_within_thirty_seconds() {
+    let f = Fixture::new().await;
+    f.claim(f.lease()).await;
+    f.completion().await;
+    Mock::given(path("/internal/models/authorize"))
+        .respond_with(ResponseTemplate::new(403))
+        .expect(1)
+        .mount(&f.foundry)
+        .await;
+    Mock::given(path("/v1/responses"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(std::time::Duration::from_secs(60))
+                .set_body_raw(TERMINAL, "text/event-stream"),
+        )
+        .mount(&f.upstream)
+        .await;
+    let started = std::time::Instant::now();
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(29),
+        f.broker.clone().router().oneshot(f.request()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+}
+
+#[tokio::test]
+async fn revocation_closes_a_stalled_established_stream() {
+    let mut f = Fixture::new().await;
+    f.claim(f.lease()).await;
+    f.completion().await;
+    Mock::given(path("/internal/models/authorize"))
+        .respond_with(ResponseTemplate::new(403))
+        .expect(1)
+        .mount(&f.foundry)
+        .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app=axum::Router::new().route("/v1/responses",axum::routing::post(||async {
+        let stream=async_stream::stream! {yield Ok::<_,std::io::Error>(bytes::Bytes::from_static(b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n"));std::future::pending::<()>().await;};
+        ([("content-type","text/event-stream")],Body::from_stream(stream))
+    }));
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    Arc::get_mut(&mut Arc::get_mut(&mut f.broker.tenants).unwrap()[0])
+        .unwrap()
+        .connections[0]
+        .endpoint = format!("http://{address}/v1/responses");
+    let response = f
+        .broker
+        .clone()
+        .router()
+        .oneshot(f.request())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(29),
+            to_bytes(response.into_body(), 8192)
+        )
+        .await
+        .unwrap()
+        .is_err()
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn dropping_an_unread_backpressured_body_cancels_and_settles() {
+    let mut f = Fixture::new().await;
+    let mut lease = f.lease();
+    lease["max_output_bytes"] = (16 * 1024 * 1024).into();
+    f.claim(lease).await;
+    f.completion().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app=axum::Router::new().route("/v1/responses",axum::routing::post(||async {
+        let stream=async_stream::stream! {for _ in 0..64 {yield Ok::<_,std::io::Error>(bytes::Bytes::from(format!("data: {{\"type\":\"response.output_text.delta\",\"delta\":\"{}\"}}\n\n","a".repeat(1000))));}std::future::pending::<()>().await;};
+        ([("content-type","text/event-stream")],Body::from_stream(stream))
+    }));
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    Arc::get_mut(&mut Arc::get_mut(&mut f.broker.tenants).unwrap()[0])
+        .unwrap()
+        .connections[0]
+        .endpoint = format!("http://{address}/v1/responses");
+    let response = f
+        .broker
+        .clone()
+        .router()
+        .oneshot(f.request())
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        !f.foundry
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.url.path() == "/internal/models/complete")
+    );
+    drop(response);
+    let receipt = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        loop {
+            if let Some(request) = f
+                .foundry
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .find(|r| r.url.path() == "/internal/models/complete")
+            {
+                break serde_json::from_slice::<serde_json::Value>(&request.body).unwrap();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(receipt["outcome"], "cancelled");
+    assert!(receipt["input_tokens"].is_null());
+    task.abort();
+}

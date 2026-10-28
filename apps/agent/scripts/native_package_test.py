@@ -68,6 +68,24 @@ class AuthoredSourceInventoryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "symlinks"):
                 package.source_files(root)
 
+    def test_vendor_sources_and_licenses_are_hashed_but_test_locks_are_not(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            self.minimal_source(root)
+            vendor = root / "vendor/example"
+            (vendor / "src").mkdir(parents=True)
+            (vendor / "src/lib.rs").write_text("// reviewed vendor source\n")
+            (vendor / "LICENSE.txt").write_text("license\n")
+            (vendor / "Cargo.toml").write_text("[package]\nname='example'\n")
+            (vendor / "Cargo.lock").write_text("standalone test lock\n")
+            inventory = package.source_files(root)
+            self.assertIn("vendor/example/src/lib.rs", inventory)
+            self.assertIn("vendor/example/LICENSE.txt", inventory)
+            self.assertNotIn("vendor/example/Cargo.lock", inventory)
+            (vendor / "credentials.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "Unrecognized authored source"):
+                package.source_files(root)
+
 
 class PrivateRuntimePathTests(unittest.TestCase):
     def test_rejects_sibling_apps_and_symlinked_checkout_paths(self):
@@ -121,6 +139,14 @@ class NativeDeploymentIdentityTests(unittest.TestCase):
         package.validate_owner_routes(manifest, {"ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON": json.dumps({
             "tenant": {"applicationId": package.APPLICATION, "revision": "source:test"}})})
 
+    def test_anthropic_cli_accepts_the_native_api_provider(self):
+        from unittest.mock import patch
+        with patch.object(sys, "argv", ["native_package.py", "build", "--model-provider", "anthropic"]):
+            with patch.object(package, "build") as build:
+                package.main()
+                self.assertEqual(build.call_args.args[0].model_provider, "anthropic")
+                self.assertEqual(build.call_args.args[0].model_id, "claude-sonnet-5")
+
     def test_tuara_cli_defaults_to_the_exact_argon_model_before_building(self):
         from unittest.mock import patch
         with patch.object(sys, "argv", ["native_package.py", "build", "--model-provider", "tuara"]):
@@ -150,6 +176,7 @@ class NativeDeploymentIdentityTests(unittest.TestCase):
         self.assertEqual(package.execution_environment(execution)["SYSTEM_AGENT_SANDBOX_BACKEND"], "docker")
         self.assertEqual(package.execution_environment({**execution, "sandboxBackend":"process"})["SYSTEM_AGENT_SANDBOX_BACKEND"], "process")
         self.assertEqual(package.execution_environment({**execution, "sandboxBackend":"ax"})["SYSTEM_AGENT_SANDBOX_BACKEND"], "ax")
+        self.assertEqual(package.execution_environment({**execution, "sandboxBackend":"openshell"})["SYSTEM_AGENT_SANDBOX_BACKEND"], "openshell")
 
     def test_package_identity_selects_sdk_source_graph_not_compiled_manifest(self):
         metadata = {"compile":{"manifest":{"sha256":"a" * 64}},

@@ -1,0 +1,116 @@
+{{- include "tenant.validate" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: studio
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.studio.replicas }}
+  selector:
+    matchLabels: {app.kubernetes.io/name: studio}
+  template:
+    metadata:
+      labels:
+        {{- include "tenant.labels" . | nindent 8 }}
+        app.kubernetes.io/name: studio
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: studio
+          image: {{ .Values.images.studio | quote }}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          ports: [{name: app, containerPort: 8080}]
+          envFrom:
+            - secretRef: {name: {{ .Values.secrets.environment | quote }}}
+          env:
+            - {name: DATABASE_URL, valueFrom: {secretKeyRef: {name: {{ .Values.secrets.database | quote }}, key: DATABASE_URL}}}
+            - {name: FOUNDRY_BIND, value: "0.0.0.0:8080"}
+            - {name: FOUNDRY_WEB_DIR, value: /app/web}
+            - {name: FOUNDRY_INSTALLATION, value: cloud}
+            - {name: FOUNDRY_PUBLIC_ORIGIN, value: {{ .Values.publicOrigin | quote }}}
+            - {name: FOUNDRY_FEDERATION_MODE, value: tenant}
+            - {name: FOUNDRY_FEDERATION_DASHBOARD_ORIGIN, value: {{ .Values.dashboardOrigin | quote }}}
+            - {name: FOUNDRY_FEDERATION_TENANT_ID, value: {{ .Values.tenantId | quote }}}
+          readinessProbe: {httpGet: {path: /healthz, port: app}}
+          livenessProbe: {httpGet: {path: /healthz, port: app}, initialDelaySeconds: 30}
+          resources: {requests: {cpu: 250m, memory: 256Mi}, limits: {cpu: "1", memory: 1Gi}}
+          volumeMounts: [{name: temporary, mountPath: /tmp}]
+        - name: tenant-edge
+          image: {{ .Values.images.nginx | quote }}
+          command: [/usr/sbin/nginx, -c, /etc/nginx/platform.conf, -g, "daemon off;"]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          ports: [{name: http, containerPort: 8081}, {name: private-tls, containerPort: 8443}]
+          readinessProbe: {httpGet: {path: /healthz, port: http}}
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 500m, memory: 128Mi}}
+          volumeMounts:
+            - {name: temporary, mountPath: /tmp}
+            - {name: edge-config, mountPath: /etc/nginx/platform.conf, subPath: nginx.conf, readOnly: true}
+            - {name: studio-tls, mountPath: /etc/studio-tls, readOnly: true}
+      volumes:
+        - name: temporary
+          emptyDir: {sizeLimit: 256Mi}
+        - name: edge-config
+          configMap: {name: studio-edge}
+        - name: studio-tls
+          secret: {secretName: {{ .Values.secrets.studioTls | quote }}, defaultMode: 0440}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: native-agent
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  serviceName: native-agent
+  selector:
+    matchLabels: {app.kubernetes.io/name: native-agent}
+  template:
+    metadata:
+      labels:
+        {{- include "tenant.labels" . | nindent 8 }}
+        app.kubernetes.io/name: native-agent
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: native-agent
+          image: {{ .Values.images.agent | quote }}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          ports: [{name: http, containerPort: 8080}]
+          envFrom:
+            - secretRef: {name: {{ .Values.secrets.environment | quote }}}
+            - secretRef: {name: {{ .Values.secrets.sandboxAccess | quote }}}
+          env:
+            - {name: SYSTEM_AGENT_SANDBOX_BACKEND, value: openshell}
+            - {name: SYSTEM_AGENT_EXPECTED_DEPLOYMENT_ID, value: {{ .Values.native.deploymentId | quote }}}
+            - {name: SYSTEM_AGENT_STATE_DIR, value: /data/native}
+            - {name: ADAM_DB, value: /data/native/native-adam.db}
+            - {name: SYSTEM_OBSERVATION_SPOOL, value: /data/native/observations.jsonl}
+            - {name: ADAM_FOUNDRY_TOOLS_URL, value: "http://studio-app.{{ .Release.Namespace }}.svc.cluster.local:8080"}
+            - {name: SYSTEM_AGENT_OPENSHELL_ENDPOINT, value: {{ .Values.native.sandboxEndpoint | quote }}}
+            - {name: SYSTEM_AGENT_OPENSHELL_WORKSPACE, value: {{ .Values.native.workspace | default .Values.tenantId | quote }}}
+            - {name: SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE, value: {{ .Values.native.workloadTemplate | quote }}}
+            - {name: SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE_VERSION, value: {{ .Values.native.workloadTemplateVersion | quote }}}
+            - {name: SYSTEM_AGENT_OPENSHELL_IMAGE, value: {{ .Values.native.guestImage | quote }}}
+            - {name: SYSTEM_AGENT_OPENSHELL_CA_FILE, value: /etc/platform/ca.crt}
+          readinessProbe: {httpGet: {path: /eve/v1/health, port: http}}
+          livenessProbe: {httpGet: {path: /eve/v1/health, port: http}, initialDelaySeconds: 60}
+          resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: "2", memory: 2Gi}}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: temporary, mountPath: /tmp}
+            - {name: platform-ca, mountPath: /etc/platform, readOnly: true}
+      volumes:
+        - name: temporary
+          emptyDir: {sizeLimit: 256Mi}
+        - name: platform-ca
+          secret: {secretName: {{ .Values.secrets.platformCa | quote }}, defaultMode: 0444}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: "{{ .Values.native.storageGi }}Gi"}}

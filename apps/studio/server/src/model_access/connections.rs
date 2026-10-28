@@ -1,0 +1,132 @@
+use super::*;
+use chrono::{DateTime, Utc};
+use sqlx::{PgConnection, Row, postgres::PgRow};
+pub(super) fn projection(row: &PgRow) -> Value {
+    json!({"id":row.get::<Uuid,_>("id"),"provider":row.get::<String,_>("provider"),"ownership":row.get::<String,_>("ownership"),"label":row.get::<String,_>("label"),"revision":row.get::<i64,_>("revision"),"state":row.get::<String,_>("state"),"selected":row.get::<bool,_>("is_default")})
+}
+pub(super) async fn admin(
+    state: &AppState,
+    conn: &mut PgConnection,
+    actor: Uuid,
+    org: Uuid,
+) -> AppResult<()> {
+    state
+        .authz
+        .check_in_tx(conn, actor, org, org, "manage_org")
+        .await
+}
+pub(super) fn validate_enrollment(value: &Value, tenant: &str) -> AppResult<()> {
+    if text(value, "tenant_id", 128)? != tenant {
+        return Err(AppError::Forbidden);
+    }
+    route(text(value, "provider", 128)?)?;
+    if !matches!(text(value, "ownership", 16)?, "platform" | "customer")
+        || number(value, "connection_revision")? < 1
+    {
+        return Err(AppError::Forbidden);
+    }
+    let subject = text(value, "google_subject", 32)?;
+    if subject.len() < 10 || !subject.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(AppError::Forbidden);
+    }
+    let enrollment = text(value, "enrollment_id", 128)?;
+    if !enrollment
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
+    {
+        return Err(AppError::Forbidden);
+    }
+    for key in ["exchange_verified_at", "inference_verified_at"] {
+        let time = text(value, key, 64)?
+            .parse::<DateTime<Utc>>()
+            .map_err(|_| AppError::Forbidden)?;
+        if time > Utc::now() || time < Utc::now() - chrono::Duration::hours(24) {
+            return Err(AppError::Forbidden);
+        }
+    }
+    Ok(())
+}
+/// Only an independently authenticated broker can attest an enrollment it actually tested.
+pub(super) async fn enroll(
+    state: &AppState,
+    cfg: &config::Config,
+    args: &Value,
+) -> AppResult<Value> {
+    validate_enrollment(args, &cfg.tenant)?;
+    let org = id(args, "organization_id")?;
+    let connection = id(args, "connection_id")?;
+    let provider = text(args, "provider", 128)?;
+    let owner = text(args, "ownership", 16)?;
+    let revision = number(args, "connection_revision")?;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
+        .bind(org)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::Forbidden)?;
+    // Lock every hosted enrollment update, including platform entries: customers must
+    // never reuse the platform subject or another tenant's subject.
+    sqlx::query("SELECT pg_advisory_xact_lock(713502331)")
+        .execute(&mut *tx)
+        .await?;
+    let subject = text(args, "google_subject", 32)?;
+    let conflict:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM model_connections WHERE google_subject=$1 AND id<>$2 AND ((ownership='customer' OR $3='customer') AND (org_id<>$4 OR ownership<>$3)))").bind(subject).bind(connection).bind(owner).bind(org).fetch_one(&mut *tx).await?;
+    if conflict {
+        return Err(AppError::Forbidden);
+    }
+    let current = sqlx::query("SELECT * FROM model_connections WHERE id=$1 FOR UPDATE")
+        .bind(connection)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if let Some(row) = &current {
+        if row.get::<Uuid, _>("org_id") != org
+            || row.get::<String, _>("tenant_id") != cfg.tenant
+            || row.get::<String, _>("provider") != provider
+            || row.get::<String, _>("ownership") != owner
+            || row.get::<String, _>("state") == "revoked"
+            || row.get::<i64, _>("revision") != revision
+        {
+            return Err(AppError::Forbidden);
+        }
+        if row.get::<String, _>("state") == "active" {
+            return Err(AppError::Conflict(
+                "Enroll a new connection to replace a verified target.".into(),
+            ));
+        }
+    } else if owner != "platform" || revision != 1 {
+        return Err(AppError::Forbidden);
+    }
+    if current.is_none() {
+        sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label) VALUES($1,$2,$3,$4,'platform',$5)").bind(connection).bind(org).bind(&cfg.tenant).bind(provider).bind(if provider=="openai.responses"{"Platform OpenAI"}else{"Platform Claude"}).execute(&mut *tx).await?;
+    }
+    let row=sqlx::query("UPDATE model_connections SET state='active',enrollment_id=$2,google_subject=$3,exchange_verified_at=$4,inference_verified_at=$5,updated_at=now() WHERE id=$1 RETURNING *")
+ .bind(connection).bind(text(args,"enrollment_id",128)?).bind(subject).bind(text(args,"exchange_verified_at",64)?.parse::<DateTime<Utc>>().map_err(|_|AppError::Forbidden)?).bind(text(args,"inference_verified_at",64)?.parse::<DateTime<Utc>>().map_err(|_|AppError::Forbidden)?).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(projection(&row))
+}
+pub(super) async fn valid(
+    state: &AppState,
+    conn: &mut PgConnection,
+    call: &PgRow,
+) -> AppResult<PgRow> {
+    let row = sqlx::query("SELECT * FROM model_connections WHERE id=$1 AND org_id=$2 FOR SHARE")
+        .bind(call.get::<Uuid, _>("connection_id"))
+        .bind(call.get::<Uuid, _>("org_id"))
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(AppError::Forbidden)?;
+    if row.get::<String, _>("tenant_id") != call.get::<String, _>("tenant_id")
+        || row.get::<String, _>("provider") != call.get::<String, _>("provider")
+        || row.get::<String, _>("state") != "active"
+        || row.get::<i64, _>("revision") != call.get::<i64, _>("connection_revision")
+        || !row.get::<bool, _>("is_default")
+    {
+        return Err(AppError::Forbidden);
+    }
+    if let Some(actor) = row.get::<Option<Uuid>, _>("authorized_by") {
+        admin(state, conn, actor, row.get("org_id")).await?;
+    } else {
+        return Err(AppError::Forbidden);
+    }
+    Ok(row)
+}

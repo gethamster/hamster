@@ -4,6 +4,20 @@ use crate::native_host::Config;
 use std::process::Command;
 
 pub(crate) const PREPARED: &str = "/opt/system/prepared";
+
+/// Reject pre-existing untrusted update ancestors before a caller can repair modes.
+pub(crate) fn verify_update_parents(config: &Config) -> Result<()> {
+    native_profile::verify_host_parent(&config.state_dir)?;
+    for relative in ["updates", "updates/prepared", "updates/prepared/artifacts"] {
+        let path = paths::under(&config.state_dir, relative)?;
+        match fs::symlink_metadata(&path) {
+            Ok(_) => native_profile::verify_host_parent(&path)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
 pub(crate) fn load(path: &Path) -> Result<Value> {
     ensure!(
         fs::metadata(path)?.len() < 4 * 1024 * 1024,
@@ -16,6 +30,18 @@ pub(crate) fn load(path: &Path) -> Result<Value> {
 }
 pub(crate) fn prepare(path: &Path, destination: &Path) -> Result<Value> {
     let catalog: Catalog = serde_json::from_value(load(path)?)?;
+    native_profile::verify_host_parent(destination.parent().context("prepared parent missing")?)?;
+    native_profile::verify_host_cache(destination)?;
+    if destination.exists() {
+        for artifact in catalog.profile.artifacts.values() {
+            let root = destination.join("artifacts").join(&artifact.sha256);
+            match fs::symlink_metadata(&root) {
+                Ok(_) => native_profile::verify_host_prepared(&root, artifact)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
     let parent = path.parent().context("catalog parent missing")?;
     let manifest = tempfile::NamedTempFile::new_in(parent)?;
     write_json(manifest.path(), &catalog.profile)?;
@@ -25,13 +51,16 @@ pub(crate) fn prepare_updates(config: &Config, path: &Path) -> Result<Value> {
     use std::os::unix::fs::PermissionsExt;
     let catalog: Catalog = serde_json::from_value(load(path)?)?;
     let updates = paths::under(&config.state_dir, "updates")?;
+    verify_update_parents(config)?;
     fs::create_dir_all(&updates)?;
+    native_profile::verify_host_parent(&updates)?;
+    let destination = updates.join("prepared");
+    native_profile::verify_host_cache(&destination)?;
     let temporary = tempfile::tempdir_in(&updates)?;
     let manifest =
         tempfile::NamedTempFile::new_in(path.parent().context("catalog parent missing")?)?;
     write_json(manifest.path(), &catalog.profile)?;
-    let destination = updates.join("prepared");
-    let report = native_profile::prepare_cached(
+    let report = native_profile::prepare_cached_host(
         manifest.path(),
         temporary.path(),
         &[PathBuf::from(PREPARED), destination.clone()],
@@ -60,10 +89,12 @@ pub(crate) fn artifact_parent(config: &Config, catalog: &Value, name: &str) -> R
         .context("host artifact identity missing")?;
     paths::relative(digest)?;
     let baked = Path::new(PREPARED).join("artifacts");
-    if baked.join(digest).is_dir() {
-        Ok(baked)
-    } else {
-        Ok(config.state_dir.join("updates/prepared/artifacts"))
+    match fs::symlink_metadata(baked.join(digest)) {
+        Ok(_) => Ok(baked),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(config.state_dir.join("updates/prepared/artifacts"))
+        }
+        Err(error) => Err(error.into()),
     }
 }
 pub(crate) fn render(config: &Config, path: &Path) -> Result<Value> {
@@ -96,6 +127,86 @@ pub(crate) fn render(config: &Config, path: &Path) -> Result<Value> {
     configure::write(&catalog, &config.state_dir)?;
     Ok(serde_json::to_value(catalog)?)
 }
+
+/// Validate selected roots before ownership or permission correction can confer trust.
+pub(crate) fn verify_roots(config: &Config, catalog: &Value) -> Result<()> {
+    let parsed: Catalog = serde_json::from_value(catalog.clone())?;
+    let bases = [
+        PathBuf::from(PREPARED),
+        config.state_dir.join("updates/prepared"),
+    ];
+    for base in &bases {
+        native_profile::verify_host_cache(base)?;
+    }
+    for artifact in parsed.profile.artifacts.values() {
+        let mut found = false;
+        for base in &bases {
+            let root = base.join("artifacts").join(&artifact.sha256);
+            match fs::symlink_metadata(&root) {
+                Ok(_) => {
+                    native_profile::verify_host_prepared(&root, artifact)?;
+                    found = true;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        ensure!(found, "selected host artifact has not been prepared");
+    }
+    Ok(())
+}
+pub(crate) fn selected_roots(config: &Config, catalog: &Value) -> Result<Vec<PathBuf>> {
+    let parsed: Catalog = serde_json::from_value(catalog.clone())?;
+    parsed
+        .profile
+        .artifacts
+        .iter()
+        .map(|(name, artifact)| Ok(artifact_parent(config, catalog, name)?.join(&artifact.sha256)))
+        .collect()
+}
+fn verify_service_references(
+    config: &Config,
+    profile: &native_profile::Profile,
+    name: &str,
+) -> Result<()> {
+    fn references(value: &Value, root: &str, token: &str) -> bool {
+        match value {
+            Value::String(value) => {
+                value.contains(token)
+                    || value.match_indices(root).any(|(index, _)| {
+                        value[index + root.len()..]
+                            .chars()
+                            .next()
+                            .is_none_or(|next| matches!(next, '/' | ':' | ';' | ' ' | '\t' | '\n'))
+                    })
+            }
+            Value::Array(values) => values.iter().any(|value| references(value, root, token)),
+            Value::Object(values) => values.values().any(|value| references(value, root, token)),
+            _ => false,
+        }
+    }
+    let service = profile
+        .services
+        .get(name)
+        .context("unknown service references")?;
+    let raw = json!({"profile":profile});
+    let value = serde_json::to_value(service)?;
+    for (id, artifact) in &profile.artifacts {
+        if id == &service.artifact {
+            continue;
+        } // The launcher checks its own root once.
+        let root = artifact_parent(config, &raw, id)?.join(&artifact.sha256);
+        if references(
+            &value,
+            root.to_str().context("invalid artifact root")?,
+            &format!("{{artifact:{id}}}"),
+        ) {
+            native_profile::verify_host_prepared(&root, artifact)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn execute(config: &Config, catalog: &Value, name: &str) -> Result<()> {
     use std::os::unix::process::CommandExt;
     let catalog: Catalog = serde_json::from_value(catalog.clone())?;
@@ -104,8 +215,9 @@ pub(crate) fn execute(config: &Config, catalog: &Value, name: &str) -> Result<()
         .services
         .get(name)
         .context("unknown host service")?;
+    verify_service_references(config, &catalog.profile, name)?;
     let parent = artifact_parent(config, &serde_json::to_value(&catalog)?, &service.artifact)?;
-    let mut command = native_profile::launch::command_with_artifacts(
+    let mut command = native_profile::launch::command_for_host(
         &catalog.profile,
         name,
         &config.state_dir,
@@ -138,13 +250,14 @@ pub(crate) fn initialize(config: &Config, catalog: &Value, name: &str) -> Result
             service.runtime_executable = None;
         }
         service.environment.extend(init.environment.clone());
-        let parent = artifact_parent(config, &serde_json::to_value(&catalog)?, &service.artifact)?;
-        let mut command: Command = native_profile::launch::command_with_artifacts(
-            &profile,
-            name,
-            &config.state_dir,
-            &parent,
+        verify_service_references(config, &profile, name)?;
+        let parent = artifact_parent(
+            config,
+            &serde_json::to_value(&catalog)?,
+            &profile.services[name].artifact,
         )?;
+        let mut command: Command =
+            native_profile::launch::command_for_host(&profile, name, &config.state_dir, &parent)?;
         ensure!(
             command.status()?.success(),
             "native host initializer failed for {name}"
@@ -241,3 +354,6 @@ pub(crate) fn install_cli(config: &Config, catalog: &Value, target: &Path) -> Re
     fs::File::open(parent)?.sync_all()?;
     Ok(())
 }
+
+#[cfg(test)]
+mod fast_tests;

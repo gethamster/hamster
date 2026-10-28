@@ -1,22 +1,24 @@
+use super::super::model::ReleaseManifest;
 use super::*;
 use sha2::{Digest, Sha256};
 impl Engine<'_> {
     pub fn initialise(&self) -> Result<Selection> {
         let mut selection = self.state.selection()?;
         plan::validate_selection(&selection)?;
-        if selection.current.is_some() {
+        if let Some(current) = &selection.current {
+            self.verify_receipt(current)?;
             return Ok(selection);
         }
         ensure!(
             !self.state.path("journal.json")?.exists(),
             "interrupted update requires recovery"
         );
-        let baked = stage::baked(
+        let baked = self.checked_platform(stage::baked(
             &self.state,
             &self.config.release_dir,
             &self.config.catalog_path,
             &self.pem,
-        )?;
+        )?)?;
         let installed = self.host.installed()?;
         ensure!(
             installed["profile"]["artifacts"] == baked.catalog["profile"]["artifacts"],
@@ -46,15 +48,15 @@ impl Engine<'_> {
             &self.pem,
             &self.config.catalog_path,
         )? {
-            return Ok(cached);
+            return self.checked_platform(cached);
         }
-        let uri = super::super::compose::immutable_manifest(id)?;
+        let uri = self.source.immutable_manifest_uri(id)?;
         let value = stage::resolve(self.source, &self.state, &uri, &self.pem)?;
         ensure!(
             value.release.release_id == id,
             "immutable release object identity mismatch"
         );
-        Ok(value)
+        self.checked_platform(value)
     }
     pub(super) fn selected_release(
         &self,
@@ -62,7 +64,8 @@ impl Engine<'_> {
         pins: &BTreeMap<String, String>,
         selection: &Selection,
     ) -> Result<Resolved> {
-        let base = stage::resolve(self.source, &self.state, uri, &self.pem)?;
+        let base =
+            self.checked_platform(stage::resolve(self.source, &self.state, uri, &self.pem)?)?;
         let mut effective = pins.clone();
         effective.extend(selection.pins.clone());
         let mut resolved = BTreeMap::new();
@@ -220,6 +223,9 @@ impl Engine<'_> {
         )
     }
     pub(super) fn verify_receipt(&self, applied: &Applied) -> Result<()> {
+        self.verified_receipt(applied).map(|_| ())
+    }
+    fn verified_receipt(&self, applied: &Applied) -> Result<ReleaseManifest> {
         let base = self.resolve_release(&applied.release_id)?;
         let mut pins = BTreeMap::new();
         for (id, pin) in &applied.artifacts {
@@ -262,7 +268,7 @@ impl Engine<'_> {
                 || applied.catalog_sha256 == canonical,
             "receipt catalog digest mismatch"
         );
-        Ok(())
+        Ok(reconstructed.release)
     }
     fn restore(&self, journal: &Journal) -> Result<Value> {
         ensure!(
@@ -313,6 +319,27 @@ impl Engine<'_> {
             .previous
             .as_ref()
             .context("no previous release available")?;
+        let signed_current = self.verified_receipt(current)?;
+        ensure!(
+            signed_current.compatibility.backward_compatible,
+            "signed current release does not permit compatible rollback"
+        );
+        let target = self.verified_receipt(previous)?;
+        let services =
+            plan::rollback_services(current, previous, &target, &self.host.installed()?)?;
+        if services.is_empty() {
+            ensure!(
+                current.artifacts == previous.artifacts && current.catalog == previous.catalog,
+                "rollback has binding changes without a restartable service; explicit reconciliation required"
+            );
+            ensure!(
+                self.host.health()?["healthy"] == true,
+                "unchanged rollback selection is unhealthy"
+            );
+            return Ok(
+                json!({"status":"ready","changed":false,"retained_release_id":current.release_id}),
+            );
+        }
         self.state.write(
             "held-release.json",
             &super::super::state::HeldRelease {
@@ -322,14 +349,9 @@ impl Engine<'_> {
         let before = Selection {
             current: Some(previous.clone()),
             previous: Some(current.clone()),
+            highest_generation: selected.highest_generation.max(current.generation),
             ..selected.clone()
         };
-        let services = current.catalog["profile"]["services"]
-            .as_object()
-            .context("services missing")?
-            .keys()
-            .cloned()
-            .collect();
         let journal = Journal {
             schema_version: 1,
             operation_id: uuid::Uuid::new_v4().to_string(),

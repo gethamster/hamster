@@ -1,0 +1,4 @@
+Adam OAuth
+Source: https://github.com/gethamster/adam/tree/8f1527e09477d4bc0e516dd4e9ce1e551705e330/crates/adam-oauth
+Licensed Apache-2.0 as declared by the pinned workspace.
+Local metadata-discovery security backport; see ../PATCHES.md.

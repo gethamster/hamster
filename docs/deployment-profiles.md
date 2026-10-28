@@ -1,5 +1,41 @@
 # Deployment profiles
 
+## OpenShell guest compatibility and qualification
+
+The tenant-scoped `system-openshell` sandbox backend uses the Rust
+`/usr/local/bin/kata-workspace` guest executable for process control and file
+operations. It requires `protocol` to return exactly
+`openshell-kata-workspace/1` followed by a newline before starting user work.
+Missing or incompatible helpers fail explicitly; there is no Python fallback.
+The version exchange checks API compatibility, while the adapter's external VM
+and network controls establish isolation.
+
+The helper preserves argument vectors, binary stdin/stdout, exit status and
+owned process cancellation. File operations remain confined to `/sandbox` and
+use bounded, hash-checked atomic writes. The immutable guest image installed by
+the operator must include this helper for both local and hosted launchers.
+
+Normal tests check the outgoing command contract and reject incompatible
+helpers. The real Linux helper fixture is an explicit integration gate using
+`SYSTEM_TEST_KATA_WORKSPACE_BINARY`. The separate ignored live product-backend
+test uses the production access service and actual OpenShell/Kata:
+
+```sh
+cargo test --manifest-path apps/agent/Cargo.toml --locked --lib \
+  openshell::tests::live_tests::live_system_backend_uses_real_gateway_and_kata \
+  -- --ignored --exact --nocapture --test-threads=1
+```
+
+Supply the ordinary `SYSTEM_AGENT_OPENSHELL_*` configuration and private
+`SYSTEM_AGENT_STATE_DIR`, plus `SYSTEM_TEST_OPENSHELL_SESSION_OPTIONS` containing
+the authenticated identity and `deny-all` network policy. Keep credentials in
+private environment files; the test emits only nonsecret check results. It
+exercises seed files, command streams, cancellation, offline Docker/Compose,
+preview, stop/start persistence and deletion. An ignored test or a fake gRPC
+fixture does not establish that this live gate passed.
+
+## Distribution profiles
+
 System has one product architecture and three deployment profiles. Studio,
 Discovery, Delivery, Releases, and Signals keep the same APIs, credentials,
 state ownership, and signed review decisions in each profile. Foundations and

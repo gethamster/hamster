@@ -1,5 +1,7 @@
 adam::skill! {
-    description: "Clarify an unclear System request into an actionable outcome, scope, constraints, and evidence of success without premature artifact creation.",
+    description: include_str!("../../../skills/outcome-discovery/SKILL.md")
+        .lines().find_map(|line| line.strip_prefix("description: "))
+        .expect("authored skill has a single-line description"),
     markdown: include_str!("../../../skills/outcome-discovery/SKILL.md")
         .splitn(3, "---").nth(2).expect("authored skill has frontmatter").trim(),
 }

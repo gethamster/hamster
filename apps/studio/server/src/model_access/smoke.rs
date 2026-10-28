@@ -1,0 +1,581 @@
+//! Real HTTP, Casbin and PostgreSQL regression; no provider/model success fixtures.
+use super::*;
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode},
+};
+use sqlx::{
+    PgPool, Row,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
+use std::{str::FromStr, sync::Arc};
+use tower::ServiceExt;
+const AUTH: &str = "isolated-broker-authority-not-a-production-secret";
+pub(super) fn config() -> config::Config {
+    config::Config::new(
+        "tenant-fixture".into(),
+        AUTH.into(),
+        config::Policy {
+            max_calls: 4,
+            max_input_bytes: 8192,
+            max_output_bytes: 4096,
+            max_output_tokens: 1024,
+            duration_seconds: 3600,
+            aggregate: config::Aggregate {
+                max_calls: 6,
+                max_input_bytes: 16_384,
+                max_output_bytes: 8192,
+                window_seconds: 3600,
+            },
+        },
+    )
+    .unwrap()
+}
+async fn body(r: axum::response::Response) -> Value {
+    serde_json::from_slice(&to_bytes(r.into_body(), 1_048_576).await.unwrap()).unwrap()
+}
+async fn http(
+    app: &Router,
+    path: &str,
+    data: Value,
+    auth: Option<&str>,
+    cookie: &str,
+    csrf: &str,
+) -> axum::response::Response {
+    let mut r = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("content-type", "application/json")
+        .header("origin", "http://localhost:18782")
+        .header("cookie", cookie)
+        .header("x-foundry-csrf", csrf);
+    if let Some(a) = auth {
+        r = r.header("authorization", format!("Bearer {a}"));
+    }
+    app.clone()
+        .oneshot(r.body(Body::from(data.to_string())).unwrap())
+        .await
+        .unwrap()
+}
+async fn get(app: &Router, path: &str, cookie: &str) -> axum::response::Response {
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .uri(path)
+                .header("cookie", cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+pub(super) async fn seed(pool: PgPool) -> anyhow::Result<(AppState, Router, String, Value)> {
+    let state = AppState {
+        pool: pool.clone(),
+        config: Arc::new(crate::config::Config {
+            federation: Default::default(),
+            bind: "127.0.0.1:18782".parse()?,
+            database_url: "isolated".into(),
+            public_origin: "http://localhost:18782".into(),
+            web_dir: "/nonexistent".into(),
+            google_client_id: None,
+            google_client_secret: None,
+            bootstrap_subject: None,
+            installation: "model-smoke".into(),
+            smoke_token: Some("isolated-smoke-identity-token-0000000000".into()),
+            local_container: false,
+            agent_mcp_url: None,
+            agent_oauth_clients: vec![],
+            adam_service_secret: None,
+        }),
+        authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+        documents: Arc::new(crate::documents::DocumentHub::new(pool).await?),
+    };
+    let app = Router::new()
+        .merge(crate::auth::router())
+        .merge(routes::router_with_config(Some(config())))
+        .with_state(state.clone());
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/auth/smoke")
+                .header("content-type", "application/json")
+                .header(
+                    "x-foundry-smoke-token",
+                    "isolated-smoke-identity-token-0000000000",
+                )
+                .body(Body::from(
+                    json!({"identity":"model-access-owner"}).to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(r.status(), StatusCode::OK);
+    let cookie = r
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .find_map(|v| {
+            let s = v.to_str().ok()?;
+            s.contains("foundry-session-")
+                .then(|| s.split(';').next().unwrap().to_owned())
+        })
+        .unwrap();
+    let session = body(get(&app, "/auth/session", &cookie).await).await;
+    Ok((state, app, cookie, session))
+}
+async fn conversation(state: &AppState, actor: Uuid, org: Uuid) -> anyhow::Result<Value> {
+    let thread = Uuid::new_v4();
+    let conversation = Uuid::new_v4();
+    let session = Uuid::new_v4().to_string();
+    for (id, parent, kind) in [
+        (thread, org, "thread"),
+        (conversation, thread, "conversation"),
+    ] {
+        sqlx::query(
+            "INSERT INTO resources(id,org_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$4,$5)",
+        )
+        .bind(id)
+        .bind(org)
+        .bind(parent)
+        .bind(kind)
+        .bind(actor)
+        .execute(&state.pool)
+        .await?;
+    }
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,creator_id,creation_operation,adam_session_id,application_id,execution_tenant,execution_project,runtime_url,application_revision) VALUES($1,$2,$3,$4,$5,$6,'system-agent','tenant-fixture','chief','http://127.0.0.1:1/','model-fixture')").bind(conversation).bind(org).bind(thread).bind(actor).bind(Uuid::new_v4().to_string()).bind(&session).execute(&state.pool).await?;
+    Ok(
+        json!({"organizationId":org,"actorId":actor,"conversationId":conversation,"sessionId":session,"rootSessionId":session}),
+    )
+}
+fn reserve(scope: &Value) -> Value {
+    json!({"hostedBroker":true,"scope":scope,"callId":Uuid::new_v4(),"requestHash":"a".repeat(64),"provider":"openai.responses","modelId":"fixture-no-provider-call","inputBytes":500,"requestedOutputTokens":1024})
+}
+pub(super) fn enrollment(org: Uuid, id: Uuid, owner: &str) -> Value {
+    let now = chrono::Utc::now() - chrono::Duration::seconds(1);
+    json!({"tenant_id":"tenant-fixture","organization_id":org,"connection_id":id,"connection_revision":1,"provider":"openai.responses","ownership":owner,"enrollment_id":"verified-isolated-fixture","google_subject":"103490330938874148670","exchange_verified_at":now,"inference_verified_at":now})
+}
+pub(super) fn claim(permit: &Value) -> Value {
+    json!({"tenant_id":"tenant-fixture","permit":permit["callPermit"],"route":"openai.responses","model_id":"fixture-no-provider-call","wire_sha256":"b".repeat(64),"input_bytes":800,"max_output_tokens":1024})
+}
+pub(super) fn binding(claim: &Value) -> Value {
+    json!({"tenant_id":claim["tenant_id"],"call_id":claim["call_id"],"lease_id":claim["lease_id"],"connection_id":claim["connection_id"],"connection_revision":claim["connection_revision"]})
+}
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; creates and drops a schema"]
+async fn postgres_hosted_model_admission_http_smoke() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    let admin = PgPool::connect(&url).await?;
+    let schema = format!("model_access_{}", Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        .execute(&admin)
+        .await?;
+    let opts = PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]);
+    let pool = PgPoolOptions::new()
+        .max_connections(10)
+        .connect_with(opts)
+        .await?;
+    let result = exercise(pool.clone()).await;
+    pool.close().await;
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await?;
+    result
+}
+async fn exercise(pool: PgPool) -> anyhow::Result<()> {
+    sqlx::migrate!().run(&pool).await?;
+    let (state, app, cookie, session) = seed(pool.clone()).await?;
+    let cfg = config();
+    let actor = id(&session["user"], "id")?;
+    let org = id(&session["organizations"][0], "id")?;
+    let csrf = text(&session, "csrfToken", 128)?;
+    let path = format!("/api/v1/organizations/{org}/model-connections");
+    assert_eq!(
+        get(&app, &path, "").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let pending = Uuid::new_v4();
+    let create =
+        json!({"operationId":pending,"provider":"openai.responses","label":"Customer account"});
+    assert_eq!(
+        http(&app, &path, create.clone(), None, &cookie, "")
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        http(&app, &path, create.clone(), None, &cookie, csrf)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        http(&app, &path, create.clone(), None, &cookie, csrf)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let mut forged = create.clone();
+    forged["google_subject"] = json!("103490330938874148670");
+    assert_eq!(
+        http(&app, &path, forged, None, &cookie, csrf)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let scope = conversation(&state, actor, org).await?;
+    assert!(
+        permits::reserve(&state, &cfg, &reserve(&scope))
+            .await
+            .is_err()
+    );
+    let change = format!("{path}/{pending}");
+    assert_eq!(
+        http(
+            &app,
+            &change,
+            json!({"action":"select","revision":1}),
+            None,
+            &cookie,
+            csrf
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    let enroll = enrollment(org, pending, "customer");
+    assert_eq!(
+        http(
+            &app,
+            "/internal/models/connections/enroll",
+            enroll.clone(),
+            Some("wrong-native-ingress-secret"),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let mut unverified = enroll.clone();
+    unverified["inference_verified_at"] = Value::Null;
+    assert_eq!(
+        http(
+            &app,
+            "/internal/models/connections/enroll",
+            unverified,
+            Some(AUTH),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        http(
+            &app,
+            "/internal/models/connections/enroll",
+            enroll.clone(),
+            Some(AUTH),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        http(
+            &app,
+            "/internal/models/connections/enroll",
+            enroll,
+            Some(AUTH),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        http(
+            &app,
+            &change,
+            json!({"action":"select","revision":1}),
+            None,
+            &cookie,
+            csrf
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let permit = permits::reserve(&state, &cfg, &reserve(&scope)).await?;
+    let stored: String =
+        sqlx::query_scalar("SELECT permit_hash FROM model_call_permits WHERE call_id=$1")
+            .bind(id(&permit, "callId")?)
+            .fetch_one(&pool)
+            .await?;
+    assert_ne!(stored, permit["callPermit"].as_str().unwrap());
+    assert_eq!(stored, hash(text(&permit, "callPermit", 43)?));
+    assert!(
+        permits::reserve(&state, &cfg, &reserve(&scope))
+            .await
+            .is_err()
+    ); // pending owns full remaining conversation output
+    let request = claim(&permit);
+    let mut wrong = request.clone();
+    wrong["tenant_id"] = json!("another-tenant");
+    assert_eq!(
+        http(&app, "/internal/models/claim", wrong, Some(AUTH), "", "")
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let mut wrong = request.clone();
+    wrong["max_output_tokens"] = json!(1025);
+    assert_eq!(
+        http(&app, "/internal/models/claim", wrong, Some(AUTH), "", "")
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let (a, b) = tokio::join!(
+        http(
+            &app,
+            "/internal/models/claim",
+            request.clone(),
+            Some(AUTH),
+            "",
+            ""
+        ),
+        http(
+            &app,
+            "/internal/models/claim",
+            request.clone(),
+            Some(AUTH),
+            "",
+            ""
+        )
+    );
+    let good = if a.status() == StatusCode::OK {
+        assert_eq!(b.status(), StatusCode::FORBIDDEN);
+        a
+    } else {
+        assert_eq!(a.status(), StatusCode::FORBIDDEN);
+        assert_eq!(b.status(), StatusCode::OK);
+        b
+    };
+    let claimed = body(good).await;
+    assert_eq!(claimed["actor_id"], scope["actorId"]);
+    assert_eq!(claimed["invocation_id"], Value::Null);
+    assert_eq!(
+        http(
+            &app,
+            "/internal/models/authorize",
+            binding(&claimed),
+            Some(AUTH),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let row =
+        sqlx::query("SELECT wire_sha256,wire_input_bytes FROM model_call_permits WHERE call_id=$1")
+            .bind(id(&permit, "callId")?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(row.get::<String, _>("wire_sha256"), "b".repeat(64));
+    assert_eq!(row.get::<i64, _>("wire_input_bytes"), 800);
+    // Current Casbin membership revocation terminates authorization, while a bound receipt may finish.
+    sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
+        .bind(org)
+        .bind(actor)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        http(
+            &app,
+            "/internal/models/authorize",
+            binding(&claimed),
+            Some(AUTH),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    let mut complete = binding(&claimed);
+    complete["outcome"] = json!("completed");
+    complete["output_bytes"] = json!(100);
+    complete["input_tokens"] = json!(50);
+    complete["output_tokens"] = json!(20);
+    assert_eq!(
+        http(
+            &app,
+            "/internal/models/complete",
+            complete.clone(),
+            Some(AUTH),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        http(
+            &app,
+            "/internal/models/complete",
+            complete.clone(),
+            Some(AUTH),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let mut changed = complete.clone();
+    changed["output_bytes"] = json!(101);
+    assert_eq!(
+        http(
+            &app,
+            "/internal/models/complete",
+            changed,
+            Some(AUTH),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    sqlx::query("UPDATE memberships SET active=true WHERE org_id=$1 AND user_id=$2")
+        .bind(org)
+        .bind(actor)
+        .execute(&pool)
+        .await?;
+    let second = permits::reserve(&state, &cfg, &reserve(&scope)).await?;
+    let claimed = permits::claim(&state, &cfg, &claim(&second)).await?;
+    assert_eq!(
+        http(
+            &app,
+            &change,
+            json!({"action":"revoke","revision":1}),
+            None,
+            &cookie,
+            csrf
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert!(
+        permits::authorize(&state, &cfg, &binding(&claimed))
+            .await
+            .is_err()
+    );
+    let mut unknown = binding(&claimed);
+    unknown["outcome"] = json!("unknown");
+    unknown["output_bytes"] = json!(0);
+    permits::complete(&state, &cfg, &unknown).await?;
+    let output: i64 =
+        sqlx::query_scalar("SELECT output_reserved FROM model_call_permits WHERE call_id=$1")
+            .bind(id(&second, "callId")?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(output, 3996);
+    // No new identity can reactivate a revoked connection, and no customer can adopt platform subject.
+    assert!(
+        connections::enroll(&state, &cfg, &enrollment(org, pending, "customer"))
+            .await
+            .is_err()
+    );
+    let platform = Uuid::new_v4();
+    let mut platform_enrollment = enrollment(org, platform, "platform");
+    assert!(
+        connections::enroll(&state, &cfg, &platform_enrollment)
+            .await
+            .is_err()
+    );
+    platform_enrollment["google_subject"] = json!("103490330938874148671");
+    assert!(
+        connections::enroll(&state, &cfg, &platform_enrollment)
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        http(
+            &app,
+            &format!("{path}/{platform}"),
+            json!({"action":"select","revision":1}),
+            None,
+            &cookie,
+            csrf
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let scope2 = conversation(&state, actor, org).await?;
+    let _third = permits::reserve(&state, &cfg, &reserve(&scope2)).await?;
+    let scope3 = conversation(&state, actor, org).await?;
+    assert!(
+        permits::reserve(&state, &cfg, &reserve(&scope3))
+            .await
+            .is_err()
+    ); // Aggregate exhausted by pending full input reservations.
+    // A second organization in this same trusted tenant cannot reset aggregate spend.
+    let org2 = Uuid::new_v4();
+    let role = Uuid::new_v4();
+    sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Second org',$2)")
+        .bind(org2)
+        .bind(org2.to_string())
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(org2)
+        .bind(actor)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2)")
+        .bind(org2)
+        .bind(actor)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Model fixture administrator',$3)").bind(role).bind(org2).bind(crate::authz::ACTIONS).execute(&pool).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable) VALUES($1,$2,$2,'user',$3,$4,'allow',true)").bind(Uuid::new_v4()).bind(org2).bind(actor).bind(role).execute(&pool).await?;
+    let platform2 = Uuid::new_v4();
+    let mut enroll2 = enrollment(org2, platform2, "platform");
+    enroll2["google_subject"] = json!("103490330938874148671");
+    connections::enroll(&state, &cfg, &enroll2).await?;
+    sqlx::query("UPDATE model_connections SET is_default=true,authorized_by=$2 WHERE id=$1")
+        .bind(platform2)
+        .bind(actor)
+        .execute(&pool)
+        .await?;
+    let scope4 = conversation(&state, actor, org2).await?;
+    assert!(
+        permits::reserve(&state, &cfg, &reserve(&scope4))
+            .await
+            .is_err()
+    );
+    let aggregate_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM model_aggregate_budgets WHERE tenant_id='tenant-fixture'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(aggregate_count, 1);
+    let rows = body(get(&app, &path, &cookie).await).await;
+    assert_eq!(rows["connections"].as_array().unwrap().len(), 2);
+    let public = serde_json::to_string(&rows)?;
+    assert!(!public.contains("google_subject") && !public.contains(AUTH));
+    Ok(())
+}

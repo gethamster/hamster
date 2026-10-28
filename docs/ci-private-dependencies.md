@@ -1,0 +1,28 @@
+# Private native dependency checks
+
+The dependency graph check uses the exact Adam 0.1.27 Git source, not a saved
+resolution result. System and Adam are private repositories; System's readers
+were verified to already have Adam read access before publishing the cache.
+GitHub disables deploy keys on Adam, and a System Actions token cannot read a
+separate private repository. No credential or repository-policy change is used.
+
+The private `ci-dependency-adam-0.1.27` prerelease in System contains a shallow
+bare Git snapshot of upstream commit
+`8f1527e09477d4bc0e516dd4e9ce1e551705e330`. The reviewed
+`.github/adam-source-cache.json` pins the asset SHA-256 and Git tree. The snapshot
+contains the one source revision, no remotes, credentials, Git hooks, or external
+object alternates. It is a build dependency cache, not a System product release.
+
+CI downloads the asset with its existing System-only read token. Before Cargo
+runs, the wrapper verifies its checksum, safely extracts regular files within a
+bounded temporary directory, checks the exact commit/tree and shallow boundary,
+and runs Git fsck. It then redirects only the pinned Adam repository URL to that
+local snapshot. All Git network transports are disabled and the GitHub token is
+removed from Cargo's environment. A missing or invalid cache fails the check;
+it never falls back to accepting recorded dependency-graph evidence.
+
+When updating Adam, prepare a new shallow snapshot from its verified upstream
+commit, strip hooks and remote configuration, and verify that all System readers
+still have access to the private source. Publish a new cache identity and update
+the checksum, source revision, and tree together under review. Do not replace
+existing cache assets. Keep GitHub's global Latest product release unchanged.

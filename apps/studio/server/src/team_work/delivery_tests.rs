@@ -29,12 +29,13 @@ async fn ordered_delivery_and_authorized_recovery() -> anyhow::Result<()> {
 
 async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     // Exercise the upgrade with outstanding legacy messages, not only empty tables.
-    for migration in sqlx::migrate!().iter().filter(|m| m.version < 35) {
+    for migration in sqlx::migrate!().iter().filter(|m| m.version < 38) {
         sqlx::raw_sql(&migration.sql).execute(pool).await?;
     }
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
+            federation: Default::default(),
             bind: "127.0.0.1:0".parse()?,
             database_url: url,
             public_origin: "http://localhost".into(),
@@ -94,7 +95,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .await?;
     tx.commit().await?;
     sqlx::raw_sql(include_str!(
-        "../../migrations/0035_team_delivery_order.sql"
+        "../../migrations/0038_team_delivery_order.sql"
     ))
     .execute(pool)
     .await?;
@@ -105,7 +106,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .await?;
     assert_eq!(legacy_state, "legacy_order_unverified");
     // Continue the upgrade through later migrations before exercising current code.
-    for migration in sqlx::migrate!().iter().filter(|m| m.version > 35) {
+    for migration in sqlx::migrate!().iter().filter(|m| m.version > 38) {
         sqlx::raw_sql(&migration.sql).execute(pool).await?;
     }
     assert!(

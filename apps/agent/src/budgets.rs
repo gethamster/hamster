@@ -285,6 +285,11 @@ impl LanguageModel for BudgetedModel {
         Box::pin(async move {
             let (client, auth) = scope()?;
             let scope = client.broker_scope();
+            if crate::model_broker::enabled() {
+                let bytes = request_bytes(&request, Some(&auth))?;
+                return crate::model_broker::stream(self.inner.clone(), request, scope, bytes)
+                    .await;
+            }
             let original = policy(&scope).await?;
             if original.kind == "unmetered" {
                 return self.inner.stream(request).await;

@@ -533,11 +533,10 @@ mod lifecycle_tests {
     #[test]
     fn native_listener_persists_across_clean_restart() {
         let (dir, store) = fixture();
-        // Keep the port reserved until the server takes ownership. Dropping an
-        // ephemeral listener before spawning lets another parallel test steal it.
+        // Keep the port reserved across both service instances. Each instance
+        // owns a clone so parallel tests cannot steal the address during restart.
         let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = reserved.local_addr().unwrap();
-        let mut reserved = Some(reserved);
         let mut config = store.config.clone();
         config.listen = port;
         let path = dir.path().join("config.json");
@@ -553,9 +552,9 @@ mod lifecycle_tests {
             let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let child_stop = stop.clone();
             let config_path = path.clone();
-            let listener = reserved.take();
+            let listener = reserved.try_clone().unwrap();
             let service = std::thread::spawn(move || {
-                serve_with_listener(&config_path, &child_stop, listener).unwrap()
+                serve_with_listener(&config_path, &child_stop, Some(listener)).unwrap()
             });
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             loop {
@@ -588,6 +587,11 @@ mod lifecycle_tests {
             }
             stop.store(true, std::sync::atomic::Ordering::Release);
             service.join().unwrap();
+            assert_eq!(
+                TcpListener::bind(port).unwrap_err().kind(),
+                std::io::ErrorKind::AddrInUse,
+                "the test must keep its port reserved between service instances"
+            );
         }
     }
     #[test]

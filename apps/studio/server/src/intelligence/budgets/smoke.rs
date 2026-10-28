@@ -31,6 +31,7 @@ async fn state(pool: PgPool) -> anyhow::Result<AppState> {
     Ok(AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
+            federation: Default::default(),
             bind: "127.0.0.1:0".parse()?,
             database_url: "isolated-regression".into(),
             public_origin: "http://localhost".into(),
@@ -49,7 +50,7 @@ async fn state(pool: PgPool) -> anyhow::Result<AppState> {
         documents: Arc::new(crate::documents::DocumentHub::new(pool).await?),
     })
 }
-async fn fixture(
+pub(crate) async fn fixture(
     state: &AppState,
     kind: &str,
 ) -> anyhow::Result<(ExecutionContext, Value, Uuid, Uuid)> {

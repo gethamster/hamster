@@ -1,0 +1,24 @@
+# Context contains only the two verified Git bundles and the tracked Dockerfile.
+steps:
+  - id: native-openshell
+    name: gcr.io/cloud-builders/docker@sha256:0aca0f95e1ba8f9107263d3e9782d5ce99a5b60d35b3f8985e4534b65552636f
+    env: ['DOCKER_BUILDKIT=1']
+    args:
+      - build
+      - --target=runtime
+      - --build-arg=SYSTEM_SOURCE_COMMIT=${_SOURCE_COMMIT}
+      - --build-arg=EXECUTION_PROFILE=foundry
+      - --build-arg=SANDBOX_BACKEND=openshell
+      - --build-arg=MODEL_PROVIDER=${_MODEL_PROVIDER}
+      - --build-arg=MODEL_ID=${_MODEL_ID}
+      - --label=org.opencontainers.image.revision=${_SOURCE_COMMIT}
+      - --tag=${_AGENT_IMAGE}
+      - .
+images: ['${_AGENT_IMAGE}']
+substitutions:
+  _MODEL_PROVIDER: openai
+  _MODEL_ID: gpt-6.1-sol
+options:
+  logging: CLOUD_LOGGING_ONLY
+  machineType: E2_HIGHCPU_32
+timeout: 3600s

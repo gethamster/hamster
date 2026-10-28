@@ -1,0 +1,486 @@
+//! Authenticated HTTP/2 proxy that validates protobuf targets and revokes live streams.
+use crate::{
+    ApiError, App,
+    identity::{ContextClaims, bearer},
+    policy::{MAX_MESSAGE, Operation, Policy},
+    store::Binding,
+};
+use anyhow::{Context, ensure};
+use axum::{
+    body::Body,
+    extract::{Path, State},
+    http::{Request, Response, StatusCode},
+};
+use bytes::{Bytes, BytesMut};
+use http_body_util::{BodyExt, StreamBody};
+use hyper_rustls::HttpsConnector;
+use hyper_util::{
+    client::legacy::{Client, connect::HttpConnector},
+    rt::TokioExecutor,
+};
+use rustls::pki_types::pem::PemObject;
+use serde_json::json;
+use std::{io, time::Duration};
+
+/// Pooled TLS HTTP/2 transport to the fixed private OpenShell gateway.
+#[derive(Clone)]
+pub struct Upstream(pub Client<HttpsConnector<HttpConnector>, Body>);
+impl Upstream {
+    /// Trust the pinned private gateway CA; do not disable certificate verification.
+    pub fn new(ca: &[u8]) -> anyhow::Result<Self> {
+        let mut roots = rustls::RootCertStore::empty();
+        for certificate in rustls::pki_types::CertificateDer::pem_slice_iter(ca) {
+            roots.add(certificate?)?;
+        }
+        ensure!(!roots.is_empty(), "gateway CA required");
+        let tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let connector = hyper_rustls::HttpsConnectorBuilder::new()
+            .with_tls_config(tls)
+            .https_only()
+            .enable_http2()
+            .build();
+        Ok(Self(
+            Client::builder(TokioExecutor::new())
+                .http2_only(true)
+                .build(connector),
+        ))
+    }
+}
+
+/// Proxy a whitelisted OpenShell RPC while preserving gRPC response trailers.
+pub async fn forward(
+    State(app): State<App>,
+    Path(method): Path<String>,
+    request: Request<Body>,
+) -> Result<Response<Body>, ApiError> {
+    let headers = request.headers();
+    if headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_none_or(|v| !v.starts_with("application/grpc"))
+    {
+        return Err(ApiError(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "grpc_required",
+        ));
+    }
+    let token = bearer(headers)?;
+    let binding = app
+        .store
+        .authenticate(token)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?
+        .ok_or(ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))?;
+    let permit = app.limits.admit(&binding.tenant_id).await?;
+    let context = ContextClaims::parse(headers)?;
+    let expected_id = match headers.get("x-openshell-sandbox-id") {
+        Some(value) => {
+            crate::identity::ensure_single(headers, "x-openshell-sandbox-id")?;
+            Some(
+                value
+                    .to_str()
+                    .ok()
+                    .filter(|v| {
+                        !v.is_empty()
+                            && v.len() <= 128
+                            && v.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                    })
+                    .ok_or(ApiError(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_sandbox_identity",
+                    ))?
+                    .to_owned(),
+            )
+        }
+        None => None,
+    };
+    if !["CreateSandbox", "GetSandbox"].contains(&method.as_str()) && expected_id.is_none() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "sandbox_identity_required",
+        ));
+    }
+    let mut policy = Policy::new(&method, &binding.workspace_id)
+        .map_err(|_| ApiError(StatusCode::FORBIDDEN, "method_denied"))?;
+    let (_, body) = request.into_parts();
+    let mut framed = Framed {
+        body,
+        buffer: BytesMut::new(),
+    };
+    let first = tokio::time::timeout(Duration::from_secs(10), framed.message())
+        .await
+        .map_err(|_| ApiError(StatusCode::REQUEST_TIMEOUT, "request_timeout"))?
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_message"))?
+        .ok_or(ApiError(StatusCode::BAD_REQUEST, "missing_message"))?;
+    let operation = policy
+        .accept(&first[5..])
+        .map_err(|_| ApiError(StatusCode::FORBIDDEN, "target_denied"))?;
+    let fence = app
+        .fences
+        .acquire(&binding.tenant_id, &operation.sandbox_ref, &method)
+        .await;
+    authorize(&app, &binding, &context, &operation)
+        .await
+        .map_err(|_| ApiError(StatusCode::FORBIDDEN, "authorization_denied"))?;
+    if let Some(expected) = expected_id {
+        verify_sandbox_id(&app, &binding, &operation, &expected).await?;
+    }
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    let lifetime = cancellation.clone().drop_guard();
+    let watch_cancel = cancellation.clone();
+    let watch_app = app.clone();
+    let watch_binding = binding.clone();
+    let watch_context = context.clone();
+    let watch_operation = operation.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(
+            watch_app.config.authorization_recheck_seconds.min(25),
+        ));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        interval.tick().await;
+        loop {
+            tokio::select! {
+                _=watch_cancel.cancelled()=>break,
+                _=interval.tick()=>{
+                    let check=tokio::time::timeout(Duration::from_secs(5),authorize(&watch_app,&watch_binding,&watch_context,&watch_operation)).await;
+                    if !matches!(check,Ok(Ok(()))){watch_cancel.cancel();break;}
+                }
+            }
+        }
+    });
+    let input_cancel = cancellation.clone();
+    let stream = async_stream::try_stream! {
+        if input_cancel.is_cancelled(){Err(io::Error::other("authorization revoked"))?;}
+        yield first;
+        loop {
+            let message=tokio::select!{
+                _=input_cancel.cancelled()=>Err(io::Error::other("authorization revoked")),
+                message=framed.message()=>message,
+            }?;
+            let Some(message)=message else{break};
+            if let Err(error)=policy.accept(&message[5..]){input_cancel.cancel();Err(io::Error::other(error))?;}
+            yield message;
+        }
+    };
+    let request_body = Body::from_stream(Box::pin(stream)
+        as std::pin::Pin<Box<dyn futures::Stream<Item = Result<Bytes, io::Error>> + Send>>);
+    let token = app
+        .identity
+        .token(&binding.tenant_principal, "sandbox:read sandbox:write")
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?;
+    let upstream = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "{}/openshell.v1.OpenShell/{method}",
+            app.config.gateway_endpoint.trim_end_matches('/')
+        ))
+        .header("content-type", "application/grpc")
+        .header("te", "trailers")
+        .header("authorization", format!("Bearer {token}"))
+        .body(request_body)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "upstream_unavailable"))?;
+    let response =
+        receive_upstream_headers(&method, &cancellation, app.upstream.0.request(upstream)).await?;
+    let (parts, mut body) = response.into_parts();
+    let (sender, receiver) = tokio::sync::mpsc::channel(1);
+    tokio::spawn(async move {
+        let _lifetime = lifetime;
+        let _permit = permit;
+        let _fence = fence;
+        loop {
+            let next = tokio::select! {
+                _=cancellation.cancelled()=>{let _=sender.try_send(Err(io::Error::other("authorization revoked")));break},
+                _=sender.closed()=>break,
+                frame=body.frame()=>frame,
+            };
+            let Some(frame) = next else { break };
+            let failed = frame.is_err();
+            let frame = frame.map_err(io::Error::other);
+            let sent = tokio::select! {
+                _=cancellation.cancelled()=>false,
+                sent=sender.send(frame)=>sent.is_ok(),
+            };
+            if !sent || failed {
+                break;
+            }
+        }
+    });
+    let stream = futures::stream::unfold(receiver, |mut receiver| async move {
+        receiver.recv().await.map(|frame| (frame, receiver))
+    });
+    Ok(Response::from_parts(
+        parts,
+        Body::new(StreamBody::new(stream)),
+    ))
+}
+
+async fn receive_upstream_headers<F, T, E>(
+    method: &str,
+    cancellation: &tokio_util::sync::CancellationToken,
+    response: F,
+) -> Result<T, ApiError>
+where
+    F: std::future::Future<Output = Result<T, E>>,
+{
+    // A real VM launch can outlast an ordinary RPC. Keep this longer window
+    // limited to lifecycle methods; the independent authority watcher still
+    // cancels this wait immediately when its bounded recheck fails.
+    let deadline = match method {
+        "CreateSandbox" | "StartSandbox" | "StopSandbox" | "DeleteSandbox" => {
+            Duration::from_secs(720)
+        }
+        _ => Duration::from_secs(30),
+    };
+    tokio::select! {
+        biased;
+        _=cancellation.cancelled()=>Err(ApiError(StatusCode::FORBIDDEN,"authorization_revoked")),
+        response=tokio::time::timeout(deadline,response)=>response
+            .map_err(|_|ApiError(StatusCode::GATEWAY_TIMEOUT,"upstream_timeout"))?
+            .map_err(|_|ApiError(StatusCode::BAD_GATEWAY,"upstream_unavailable")),
+    }
+}
+
+async fn verify_sandbox_id(
+    app: &App,
+    binding: &Binding,
+    operation: &Operation,
+    expected: &str,
+) -> Result<(), ApiError> {
+    use crate::proto::openshell::v1::GetSandboxRequest;
+    let token = app
+        .identity
+        .token(&binding.tenant_principal, "sandbox:read")
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?;
+    let mut request = tonic::Request::new(GetSandboxRequest {
+        name: operation.sandbox_ref.clone(),
+        workspace_scope: crate::provision::scope(&binding.workspace_id),
+    });
+    request.metadata_mut().insert(
+        "authorization",
+        format!("Bearer {token}")
+            .parse()
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?,
+    );
+    let response = crate::provision::client(app)
+        .await?
+        .get_sandbox(request)
+        .await
+        .map_err(|_| ApiError(StatusCode::CONFLICT, "sandbox_identity_unavailable"))?
+        .into_inner();
+    let id = response
+        .sandbox
+        .and_then(|s| s.metadata)
+        .map(|m| m.id)
+        .ok_or(ApiError(
+            StatusCode::BAD_GATEWAY,
+            "invalid_sandbox_identity",
+        ))?;
+    if id != expected {
+        return Err(ApiError(StatusCode::CONFLICT, "sandbox_identity_changed"));
+    }
+    Ok(())
+}
+
+/// Re-read enrollment and ask the owning Foundry for current authorization.
+pub async fn authorize(
+    app: &App,
+    binding: &Binding,
+    context: &ContextClaims,
+    operation: &Operation,
+) -> anyhow::Result<()> {
+    let current = app
+        .store
+        .binding(&binding.tenant_id)?
+        .context("tenant no longer enrolled")?;
+    ensure!(current == *binding, "tenant identity changed");
+    let credential = app.store.credential(&binding.tenant_id)?;
+    let mut body = context.value();
+    let object = body.as_object_mut().context("invalid context")?;
+    object.insert("action".into(), json!(operation.action));
+    object.insert("sandbox_ref".into(), json!(operation.sandbox_ref));
+    object.insert("tenant_id".into(), json!(binding.tenant_id));
+    let certificate = binding
+        .foundry_ca_pem
+        .as_ref()
+        .context("tenant authorization certificate missing")?;
+    let client = reqwest::Client::builder()
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(reqwest::Certificate::from_pem(certificate.as_bytes())?)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    let response = client
+        .post(foundry_endpoint(&app.config, binding))
+        .bearer_auth(credential)
+        .json(&body)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .context("authorization unavailable")?;
+    ensure!(response.status().is_success(), "authorization denied");
+    let bytes = response.bytes().await?;
+    ensure!(bytes.len() <= 16384, "invalid authorization response");
+    let result: serde_json::Value = serde_json::from_slice(&bytes)?;
+    ensure!(
+        result.get("authorized") == Some(&json!(true)),
+        "authorization denied"
+    );
+    Ok(())
+}
+
+struct Framed {
+    body: Body,
+    buffer: BytesMut,
+}
+impl Framed {
+    async fn message(&mut self) -> io::Result<Option<Bytes>> {
+        loop {
+            if self.buffer.len() >= 5 {
+                if self.buffer[0] != 0 {
+                    return Err(io::Error::other("compressed request denied"));
+                }
+                let length =
+                    u32::from_be_bytes(self.buffer[1..5].try_into().map_err(io::Error::other)?)
+                        as usize;
+                if length > MAX_MESSAGE {
+                    return Err(io::Error::other("message too large"));
+                }
+                if self.buffer.len() >= length + 5 {
+                    return Ok(Some(self.buffer.split_to(length + 5).freeze()));
+                }
+            }
+            match self.body.frame().await {
+                Some(frame) => {
+                    let frame = frame.map_err(io::Error::other)?;
+                    if let Ok(data) = frame.into_data() {
+                        if self.buffer.len() + data.len() > MAX_MESSAGE * 2 + 10 {
+                            return Err(io::Error::other("buffer limit exceeded"));
+                        }
+                        self.buffer.extend_from_slice(&data);
+                    }
+                }
+                None if self.buffer.is_empty() => return Ok(None),
+                None => return Err(io::Error::other("incomplete message")),
+            }
+        }
+    }
+}
+
+/// Resolve a fixed tenant authorization destination from registered placement.
+pub fn foundry_endpoint(config: &crate::config::Config, binding: &Binding) -> String {
+    config
+        .foundry_endpoint_template
+        .replace("{tenant}", &binding.tenant_id)
+        .replace("{team_namespace}", &binding.team_namespace)
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_lifecycle_response_waits_past_the_ordinary_rpc_deadline() {
+        for method in [
+            "CreateSandbox",
+            "StartSandbox",
+            "StopSandbox",
+            "DeleteSandbox",
+        ] {
+            let (sender, receiver) = tokio::sync::oneshot::channel::<u8>();
+            let cancellation = CancellationToken::new();
+            let waiting = tokio::spawn(async move {
+                receive_upstream_headers(method, &cancellation, receiver).await
+            });
+            tokio::task::yield_now().await;
+            tokio::time::advance(Duration::from_secs(35)).await;
+            tokio::task::yield_now().await;
+            assert!(
+                !waiting.is_finished(),
+                "{method} must allow an actual VM boot beyond thirty seconds"
+            );
+            sender.send(7).expect("lifecycle request remains active");
+            assert_eq!(
+                waiting
+                    .await
+                    .expect("lifecycle waiter joins")
+                    .expect("lifecycle response"),
+                7
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lifecycle_header_wait_still_has_a_hard_deadline() {
+        let (sender, receiver) = tokio::sync::oneshot::channel::<u8>();
+        let waiting = tokio::spawn(async move {
+            receive_upstream_headers("CreateSandbox", &CancellationToken::new(), receiver).await
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(719)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            !waiting.is_finished(),
+            "lifecycle deadline must cover bounded driver provisioning"
+        );
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let error = waiting
+            .await
+            .expect("lifecycle waiter joins")
+            .expect_err("hung lifecycle is bounded");
+        assert_eq!(error.0, StatusCode::GATEWAY_TIMEOUT);
+        assert!(sender.is_closed(), "timed-out upstream future is dropped");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ordinary_rpc_header_wait_keeps_its_short_deadline() {
+        let (sender, receiver) = tokio::sync::oneshot::channel::<u8>();
+        let waiting = tokio::spawn(async move {
+            receive_upstream_headers("GetSandbox", &CancellationToken::new(), receiver).await
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(29)).await;
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert_eq!(
+            waiting
+                .await
+                .expect("read waiter joins")
+                .expect_err("hung read is bounded")
+                .0,
+            StatusCode::GATEWAY_TIMEOUT
+        );
+        assert!(sender.is_closed());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn revocation_interrupts_the_long_header_wait_and_drops_the_request() {
+        let (sender, receiver) = tokio::sync::oneshot::channel::<u8>();
+        let cancellation = CancellationToken::new();
+        let watch = cancellation.clone();
+        let waiting = tokio::spawn(async move {
+            receive_upstream_headers("CreateSandbox", &watch, receiver).await
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(35)).await;
+        cancellation.cancel();
+        assert_eq!(
+            waiting
+                .await
+                .expect("revoked waiter joins")
+                .expect_err("revoked lifecycle must close")
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert!(
+            sender.is_closed(),
+            "revocation drops pending upstream request"
+        );
+    }
+}

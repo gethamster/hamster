@@ -127,6 +127,14 @@ pub(crate) fn input(p: &PreparedInstall) -> Result<Environment> {
     } else {
         Environment::new()
     };
+    let input_only = values.remove("SYSTEM_CONFIG_INPUT_ONLY");
+    ensure!(
+        input_only.as_deref().is_none_or(|value| value == "1"),
+        "invalid private configuration input policy"
+    );
+    if input_only.is_some() {
+        return Ok(values);
+    }
     for key in [
         "FOUNDRY_GOOGLE_CLIENT_ID",
         "FOUNDRY_GOOGLE_CLIENT_SECRET",

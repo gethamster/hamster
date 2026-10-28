@@ -1,0 +1,482 @@
+//! User-owned native installations use the shared signed update transaction engine.
+use super::{
+    cli::{self, Action},
+    engine::{Engine, Host, UpdateConfig},
+    model::{MAX_MANIFEST_BYTES, identifier},
+    portable_source::GithubStorage,
+    source::Storage,
+    state::MaintenanceLease,
+};
+use crate::{native_install::updates, native_profile::paths};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+pub(super) const PUBLIC_KEY: &str =
+    include_str!("../../../../distribution/native/release-public-key.pem");
+const CONFIG_FILE: &str = "native-update.json";
+
+#[derive(Debug)]
+struct Options {
+    scope: String,
+    state: PathBuf,
+    adopt: bool,
+    mirror: Option<PathBuf>,
+    private_config: Option<PathBuf>,
+    update: cli::Options,
+}
+
+fn options(args: &[String]) -> Result<Options> {
+    let mut scope = None;
+    let mut state = None;
+    let mut mirror = None;
+    let mut private_config = None;
+    let mut adopt = false;
+    let mut shared = Vec::new();
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let slot = match arg.as_str() {
+            "--scope" => Some(&mut scope),
+            "--state-dir" => Some(&mut state),
+            "--release-dir" => Some(&mut mirror),
+            "--config" => Some(&mut private_config),
+            "--host-config" => anyhow::bail!("--host-config requires a managed Linux host"),
+            "--adopt" => {
+                ensure!(!adopt, "duplicate adoption request");
+                adopt = true;
+                None
+            }
+            _ => {
+                shared.push(arg.clone());
+                None
+            }
+        };
+        if let Some(slot) = slot {
+            ensure!(slot.is_none(), "duplicate {arg}");
+            *slot = Some(
+                iter.next()
+                    .with_context(|| format!("{arg} requires a value"))?
+                    .clone(),
+            );
+        }
+    }
+    let scope = scope.unwrap_or_else(|| "local".into());
+    ensure!(
+        ["local", "foundry"].contains(&scope.as_str()),
+        "invalid installation scope"
+    );
+    let state = state.map(PathBuf::from).unwrap_or_else(|| {
+        PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+            .join(".local/share/hamster-system")
+            .join(&scope)
+    });
+    ensure!(state.is_absolute(), "native state path must be absolute");
+    let update = cli::options(&shared)?;
+    if adopt {
+        ensure!(
+            update.action == Action::Apply
+                && update.request.artifact.is_none()
+                && update.version.is_some(),
+            "adoption requires only --adopt --version RELEASE_ID"
+        );
+    }
+    Ok(Options {
+        scope,
+        state,
+        adopt,
+        mirror: mirror.map(PathBuf::from),
+        private_config: private_config.map(PathBuf::from),
+        update,
+    })
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Configuration {
+    schema_version: u32,
+    scope: String,
+    baseline_release: String,
+}
+
+struct PortableHost<'a> {
+    state: &'a Path,
+    scope: &'a str,
+    private_config: Option<&'a Path>,
+}
+impl Host for PortableHost<'_> {
+    fn platform(&self) -> &str {
+        platform()
+    }
+    fn installed(&self) -> Result<Value> {
+        updates::installed(self.state, self.scope)
+    }
+    fn health(&self) -> Result<Value> {
+        updates::health(self.state, self.scope)
+    }
+    fn apply(&self, catalog: &Path, services: &[String]) -> Result<Value> {
+        let report = updates::apply(
+            self.state,
+            self.scope,
+            catalog,
+            services,
+            self.private_config,
+        )?;
+        let selected: Value = serde_json::from_slice(&fs::read(catalog)?)?;
+        if services
+            .iter()
+            .any(|name| selected["profile"]["services"][name]["artifact"] == "system-helper")
+        {
+            super::portable_launcher::stage_selected(self.state, &selected)?;
+        }
+        Ok(report)
+    }
+    fn cleanup(&self, retained: &std::collections::BTreeSet<String>) -> Result<()> {
+        updates::cleanup(self.state, retained)?;
+        super::portable_launcher::cleanup(self.state, retained)
+    }
+    fn quiesce(&self) -> Result<()> {
+        updates::quiesce(self.state, self.scope).map(|_| ())
+    }
+    fn resume(&self) -> Result<Value> {
+        updates::resume(self.state, self.scope)
+    }
+}
+
+fn platform() -> &'static str {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "darwin-arm64",
+        ("linux", "aarch64") => "linux-arm64",
+        ("linux", "x86_64") => "linux-x86_64",
+        _ => "unsupported",
+    }
+}
+
+fn private_read(path: &Path) -> Result<Vec<u8>> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::symlink_metadata(path)?;
+    ensure!(
+        metadata.is_file()
+            && metadata.uid() == unsafe { libc::geteuid() }
+            && metadata.mode() & 0o077 == 0
+            && metadata.len() <= MAX_MANIFEST_BYTES as u64,
+        "native update configuration must be an owned private regular file"
+    );
+    Ok(fs::read(path)?)
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::{io::Write, os::unix::fs::PermissionsExt};
+    let parent = path.parent().context("update file parent missing")?;
+    paths::under(
+        parent,
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .context("invalid filename")?,
+    )?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    temporary
+        .as_file()
+        .set_permissions(fs::Permissions::from_mode(0o600))?;
+    temporary.write_all(bytes)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path).map_err(|e| e.error)?;
+    fs::File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+fn engine_config(state: &Path, config: &Configuration) -> Result<UpdateConfig> {
+    ensure!(
+        config.schema_version == 1 && identifier(&config.baseline_release),
+        "invalid native update configuration"
+    );
+    let baseline = paths::under(
+        state,
+        &format!("updates/bootstrap/{}", config.baseline_release),
+    )?;
+    Ok(UpdateConfig {
+        state_dir: state.to_owned(),
+        release_dir: baseline.clone(),
+        catalog_path: baseline.join("catalog.json"),
+        trusted_public_key: baseline.join("release-public-key.pem"),
+        update_manifest_uri: String::new(),
+        tenant_id: String::new(),
+        installation_id: String::new(),
+        status_bucket: String::new(),
+    })
+}
+
+fn adopt(
+    options: &Options,
+    source: &GithubStorage,
+    state: &Path,
+    public_key: &str,
+) -> Result<Value> {
+    let release = options
+        .update
+        .version
+        .as_ref()
+        .context("baseline release required")?;
+    let uri = source.immutable_manifest_uri(release)?;
+    let mut envelope = Vec::new();
+    ensure!(
+        source.fetch_uri(&uri, MAX_MANIFEST_BYTES as u64, &mut envelope)?,
+        "signed baseline release is unavailable"
+    );
+    let manifest = super::verify_envelope(&envelope, public_key)?;
+    ensure!(
+        manifest.release_id == *release && manifest.platform == platform(),
+        "baseline identity or platform does not match this installation"
+    );
+    let mut catalog = Vec::new();
+    ensure!(
+        source.fetch_uri(&manifest.catalog.uri, manifest.catalog.bytes, &mut catalog)?,
+        "baseline catalog is unavailable"
+    );
+    adopt_verified(options, source, state, &envelope, &catalog, public_key)
+}
+
+fn adopt_verified(
+    options: &Options,
+    source: &GithubStorage,
+    state: &Path,
+    envelope: &[u8],
+    catalog: &[u8],
+    public_key: &str,
+) -> Result<Value> {
+    let release = options
+        .update
+        .version
+        .as_ref()
+        .context("baseline release required")?;
+    let manifest = super::verify_envelope(envelope, public_key)?;
+    ensure!(
+        manifest.release_id == *release && manifest.platform == platform(),
+        "baseline identity or platform does not match this installation"
+    );
+    use sha2::{Digest, Sha256};
+    ensure!(
+        catalog.len() as u64 == manifest.catalog.bytes
+            && format!("{:x}", Sha256::digest(catalog)) == manifest.catalog.sha256,
+        "baseline catalog checksum or size mismatch"
+    );
+    let value: Value = serde_json::from_slice(catalog)?;
+    super::plan::validate_catalog(&value, &manifest)?;
+    let _lease = MaintenanceLease::acquire(state)?;
+    ensure!(
+        !paths::under(state, CONFIG_FILE)?.exists(),
+        "installation already has an update baseline"
+    );
+    ensure!(
+        !state.join("updates/journal.json").exists(),
+        "interrupted update requires recovery"
+    );
+    let config = Configuration {
+        schema_version: 1,
+        scope: options.scope.clone(),
+        baseline_release: release.clone(),
+    };
+    let engine_config = engine_config(state, &config)?;
+    paths::private_directory(&engine_config.release_dir)?;
+    write_private(&engine_config.catalog_path, catalog)?;
+    // This verifies installed executable receipts and every signed artifact before adoption.
+    updates::validate_baseline(state, &options.scope, &engine_config.catalog_path)?;
+    write_private(&engine_config.release_dir.join("manifest.json"), envelope)?;
+    write_private(&engine_config.trusted_public_key, public_key.as_bytes())?;
+    let host = PortableHost {
+        state,
+        scope: &options.scope,
+        private_config: options.private_config.as_deref(),
+    };
+    let engine = Engine::new(&engine_config, source, &host)?;
+    engine.initialise()?;
+    write_private(
+        &paths::under(state, CONFIG_FILE)?,
+        &serde_json::to_vec(&config)?,
+    )?;
+    Ok(json!({"status":"adopted","release_id":release,"platform":platform(),"scope":options.scope}))
+}
+
+/// Register the exact signed metadata already authenticated by acquisition.
+pub(crate) fn register_install(
+    input: &crate::install::InstallOptions,
+    state: &Path,
+) -> Result<Option<Value>> {
+    if platform() != "darwin-arm64" || paths::under(state, CONFIG_FILE)?.exists() {
+        return Ok(None);
+    }
+    let envelope_path = paths::under(state, "native-installed-release.json")?;
+    let catalog_path = paths::under(state, "native-installed-catalog.json")?;
+    if !envelope_path.exists() {
+        return Ok(None);
+    }
+    let envelope = private_read(&envelope_path)?;
+    let catalog = private_read(&catalog_path)?;
+    let manifest = super::verify_envelope(&envelope, PUBLIC_KEY)?;
+    let source = GithubStorage::new(&input.scope, None)?;
+    let options = Options {
+        scope: input.scope.clone(),
+        state: state.to_owned(),
+        adopt: true,
+        mirror: None,
+        private_config: input.config.clone(),
+        update: cli::options(&["--version".into(), manifest.release_id])?,
+    };
+    adopt_verified(&options, &source, state, &envelope, &catalog, PUBLIC_KEY).map(Some)
+}
+
+fn selected_command(launcher: &Path, args: &[String]) -> std::process::Command {
+    let mut command = std::process::Command::new(launcher);
+    command.args(args);
+    command
+}
+
+/// Forward installation commands to the signature-verified selected CLI.
+pub(crate) fn dispatch(args: &[String]) -> Result<()> {
+    if platform() != "darwin-arm64" {
+        return Ok(());
+    }
+    let Some(action) = args.first().map(String::as_str) else {
+        return Ok(());
+    };
+    let (scope, state, mirror) = if action == "update" {
+        let options = options(&args[1..])?;
+        if options.adopt {
+            return Ok(());
+        }
+        (options.scope, options.state, options.mirror)
+    } else if ["install", "start", "stop", "status"].contains(&action) {
+        let mut native = args.to_vec();
+        if native
+            .get(1)
+            .is_some_and(|v| ["native", "docker", "cloud"].contains(&v.as_str()))
+        {
+            if native[1] != "native" {
+                return Ok(());
+            }
+            native.remove(1);
+        }
+        let (_, options) = crate::install::parse(&native)?;
+        (options.scope, options.state, None)
+    } else {
+        return Ok(());
+    };
+    if !state.join(CONFIG_FILE).is_file() || state.join("updates/journal.json").exists() {
+        return Ok(());
+    }
+    let state = paths::state(&state, false)?;
+    let config: Configuration =
+        serde_json::from_slice(&private_read(&paths::under(&state, CONFIG_FILE)?)?)?;
+    ensure!(
+        config.scope == scope,
+        "native update scope differs from the installed scope"
+    );
+    let source = GithubStorage::new(&scope, mirror)?;
+    let config = engine_config(&state, &config)?;
+    ensure!(
+        private_read(&config.trusted_public_key)? == PUBLIC_KEY.as_bytes(),
+        "native update trust anchor differs from this System release"
+    );
+    let host = PortableHost {
+        state: &state,
+        scope: &scope,
+        private_config: None,
+    };
+    let engine = Engine::new(config, &source, &host)?;
+    let selected = engine.selected_catalog()?;
+    let baseline: Value = serde_json::from_slice(&fs::read(&engine.config.catalog_path)?)?;
+    // Legacy baseline helpers predate portable updates; the bootstrap remains their controller.
+    if selected["profile"]["artifacts"]["system-helper"]["sha256"]
+        == baseline["profile"]["artifacts"]["system-helper"]["sha256"]
+    {
+        return Ok(());
+    }
+    if let Some(launcher) = super::portable_launcher::stage_selected(&state, &selected)?
+        && std::env::current_exe()?.canonicalize()? != launcher.canonicalize()?
+    {
+        use std::os::unix::process::CommandExt;
+        let error = selected_command(&launcher, args).exec();
+        return Err(error).context("cannot execute selected System CLI");
+    }
+    Ok(())
+}
+
+pub(super) fn run(args: &[String]) -> Result<Value> {
+    run_with_key(args, PUBLIC_KEY)
+}
+
+fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
+    ensure!(
+        platform() == "darwin-arm64",
+        "portable signed updates currently require Apple Silicon macOS"
+    );
+    ensure!(
+        unsafe { libc::geteuid() } != 0,
+        "run local System updates as the installation owner, without sudo"
+    );
+    let options = options(args)?;
+    let state = paths::state(&options.state, false)?;
+    // Verify that this is a native installation before acquiring or creating update state.
+    updates::installed(&state, &options.scope)?;
+    let source = GithubStorage::new(&options.scope, options.mirror.clone())?;
+    if options.adopt {
+        return adopt(&options, &source, &state, public_key);
+    }
+    let path = paths::under(&state, CONFIG_FILE)?;
+    ensure!(
+        path.exists(),
+        "adopt this installation's signed baseline first: system update --adopt --version RELEASE_ID (retain --scope and --state-dir when applicable)"
+    );
+    let config: Configuration = serde_json::from_slice(&private_read(&path)?)?;
+    ensure!(
+        config.scope == options.scope,
+        "native update scope differs from the installed scope"
+    );
+    let engine_config = engine_config(&state, &config)?;
+    ensure!(
+        private_read(&engine_config.trusted_public_key)? == public_key.as_bytes(),
+        "native update trust anchor differs from this System release"
+    );
+    let host = PortableHost {
+        state: &state,
+        scope: &options.scope,
+        private_config: options.private_config.as_deref(),
+    };
+    let engine = Engine::new(engine_config, &source, &host)?;
+    match options.update.action {
+        Action::Status => engine.status(),
+        Action::Rollback => engine.rollback(),
+        Action::Pin | Action::Unpin => engine.pin(
+            &options
+                .update
+                .request
+                .artifact
+                .context("component required")?
+                .0,
+            options.update.version.as_deref(),
+        ),
+        Action::Plan | Action::Apply | Action::Poll => {
+            let release = match options.update.version {
+                Some(id) => id,
+                None => source.latest_release()?,
+            };
+            let uri = source.immutable_manifest_uri(&release)?;
+            if options.update.action == Action::Plan {
+                engine.plan(&uri, &options.update.request, &BTreeMap::new())
+            } else {
+                ensure!(
+                    options.update.action != Action::Poll,
+                    "fleet polling is available only on managed Linux hosts"
+                );
+                engine.apply(&uri, &options.update.request, &BTreeMap::new())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

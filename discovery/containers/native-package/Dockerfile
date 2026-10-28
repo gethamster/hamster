@@ -23,6 +23,22 @@ RUN --mount=type=cache,id=system-native-linux-registry,target=/usr/local/cargo/r
     && for archive in /packages/*.tar.gz; do tar -xzf "$archive" -C /packages; done \
     && for package in /packages/system-agent-*; do \
          if [ -d "$package" ]; then python3 apps/agent/scripts/native_package.py verify --package "$package"; fi; \
+       done \
+    && mkdir -p /runtime-package \
+    && for package in /packages/system-agent-*; do \
+         if [ -d "$package" ]; then cp -a "$package/." /runtime-package/; fi; \
        done
+
+# Explicit runtime target keeps the existing default artifact-export contract.
+FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251 AS runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 ca-certificates libssl3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 10001 --user-group --no-create-home system-native
+COPY --from=package /runtime-package/ /opt/system-native/
+USER 10001:10001
+EXPOSE 8080
+ENTRYPOINT ["python3", "/opt/system-native/bin/native_package.py", "launch", "--package", "/opt/system-native", "--", "--host", "0.0.0.0", "--port", "8080"]
+
 FROM scratch AS artifacts
 COPY --from=package /packages/ /

@@ -115,6 +115,7 @@ impl Engine<'_> {
                 }
             }
         }
+        self.host.cleanup(&artifacts)?;
         remove_children(&self.state.path("cache")?, &artifacts, false)?;
         remove_children(&self.state.path("staged")?, &catalogs, true)?;
         // Prepared binaries stay on the persistent disk only while current, rollback, pin, or journal references them.

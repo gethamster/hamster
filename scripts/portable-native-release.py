@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Assemble signed native update metadata without rebuilding or promoting artifacts.
+
+This producer preserves its input catalog and source identities. Qualification,
+external signing, and release publication are separate operations.
+"""
+import argparse
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import tempfile
+
+PREFIX = 'https://github.com/gethamster/system/releases/download/'
+IDENTIFIER = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?\Z')
+HEX = re.compile(r'[0-9a-f]+\Z')
+MAX_MANIFEST = 2 * 1024 * 1024
+MAX_ARTIFACT = 2 * 1024 * 1024 * 1024
+APPLICATIONS = {'agent', 'bridge', 'clickstack', 'discovery', 'horde', 'releases', 'runs', 'signals', 'studio', 'system-helper', 'walgit'}
+DEPENDENCIES = {'clickhouse', 'codex', 'go', 'mongodb', 'native-tools', 'node', 'postgresql', 'rust', 'rustfs'}
+REQUIRED_SERVICES = {'admission', 'agent', 'bridge', 'clickhouse', 'clickstack', 'clickstack-api', 'discovery', 'horde', 'horde-setup', 'mongodb', 'postgres', 'releases', 'runs', 'rustfs', 'signals', 'studio', 'walgit'}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def identifier(value):
+    return isinstance(value, str) and IDENTIFIER.fullmatch(value) is not None
+
+
+def encode(value):
+    """Canonical payload bytes; the signer must sign exactly these bytes."""
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=True, allow_nan=False).encode() + b'\n'
+
+
+def load(path):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            require(key not in result, 'duplicate JSON key')
+            result[key] = value
+        return result
+    p = Path(path)
+    require(p.is_file() and not p.is_symlink(), 'JSON input must be a regular file')
+    require(p.stat().st_size <= MAX_MANIFEST, 'JSON input exceeds size bound')
+    return json.loads(p.read_bytes(), object_pairs_hook=unique,
+                      parse_constant=lambda _: (_ for _ in ()).throw(ValueError('nonfinite JSON value')))
+
+
+def digest(path):
+    value = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            value.update(block)
+    return value.hexdigest()
+
+
+def positive(value, limit):
+    return type(value) is int and 0 < value <= limit
+
+
+def flat_asset(name):
+    return identifier(name) and name not in {'.', '..'}
+
+
+def relative(name):
+    return isinstance(name, str) and bool(name) and not name.startswith('/') and '\\' not in name and all(p not in {'', '.', '..'} for p in name.split('/')) and not any(ord(c) < 32 for c in name)
+
+
+def validate_catalog(catalog):
+    require(isinstance(catalog, dict) and type(catalog.get('schemaVersion')) is int and catalog['schemaVersion'] == 1 and catalog.get('completeSystem') is True, 'complete schema-1 native catalog required')
+    profile = catalog.get('profile', {})
+    require(isinstance(profile, dict) and type(profile.get('schemaVersion')) is int and profile['schemaVersion'] == 1, 'native profile protocol must be 1')
+    artifacts, services = profile.get('artifacts'), profile.get('services')
+    require(isinstance(artifacts, dict) and 0 < len(artifacts) <= 64, 'native artifacts required')
+    require(isinstance(services, dict) and REQUIRED_SERVICES.issubset(services) and len(services) <= 64, 'complete native service catalog required')
+    require(isinstance(catalog.get('order'), list) and len(catalog['order']) == len(services) and set(catalog['order']) == set(services), 'native service order must include each service once')
+    names = set()
+    for name, artifact in artifacts.items():
+        require(identifier(name) and isinstance(artifact, dict), 'invalid native artifact identity')
+        archive = artifact.get('archive')
+        require(flat_asset(archive) and archive not in names, 'native archive must have a unique flat filename')
+        names.add(archive)
+        require(artifact.get('platform') == {'os': 'darwin', 'architecture': 'arm64'}, 'native archive platform must be darwin-arm64')
+        require(isinstance(artifact.get('sha256'), str) and len(artifact['sha256']) == 64 and HEX.fullmatch(artifact['sha256']), 'invalid native archive checksum')
+        require(isinstance(artifact.get('sourceCommit'), str) and len(artifact['sourceCommit']) == 40 and HEX.fullmatch(artifact['sourceCommit']), 'native archive requires exact source commit')
+        require(positive(artifact.get('bytes'), MAX_ARTIFACT), 'invalid native archive byte length')
+    for name, service in services.items():
+        require(identifier(name) and isinstance(service, dict) and service.get('artifact') in artifacts, 'native service references missing artifact')
+        require(relative(service.get('executable')), 'native service executable must be relative')
+        arguments = service.get('arguments', [])
+        require(isinstance(arguments, list) and all(isinstance(a, str) and '\0' not in a for a in arguments), 'invalid native service arguments')
+    for file in catalog.get('files', []):
+        require(isinstance(file, dict) and relative(file.get('path')) and isinstance(file.get('content'), str), 'invalid native configuration file')
+    for init in catalog.get('initialise', []):
+        require(isinstance(init, dict) and init.get('service') in services and relative(init.get('unlessExists')), 'invalid native initializer')
+    readiness = catalog.get('readiness', {})
+    require(isinstance(readiness, dict) and set(readiness).issubset(services), 'invalid native readiness service')
+    require(len(encode(catalog)) <= MAX_MANIFEST, 'native catalog exceeds size bound')
+    return artifacts
+
+
+def validate_ranges(ranges):
+    require(isinstance(ranges, dict), 'schema ranges must be an object')
+    for name, interval in ranges.items():
+        require(identifier(name) and isinstance(interval, dict) and set(interval) == {'min', 'max'}, 'invalid schema range')
+        low, high = interval['min'], interval['max']
+        require(type(low) is int and type(high) is int and 0 <= low <= high <= 2**64 - 1, 'invalid schema range')
+
+
+def build_payload(catalog, *, scope, release_id, generation, system_version,
+                  asset_release=None, artifacts=None, artifact_overrides=None,
+                  backward_compatible=False, schema_ranges=None):
+    require(scope in {'local', 'foundry'}, 'invalid native installation scope')
+    require(identifier(release_id) and identifier(system_version), 'invalid release identity')
+    require(positive(generation, 2**64 - 1), 'invalid release generation')
+    require(type(backward_compatible) is bool, 'explicit compatibility value required')
+    asset_release = release_id if asset_release is None else asset_release
+    require(identifier(asset_release), 'invalid asset release identity')
+    catalog_artifacts = validate_catalog(catalog)
+    overrides = {} if artifact_overrides is None else artifact_overrides
+    require(isinstance(overrides, dict) and set(overrides).issubset(catalog_artifacts), 'unknown artifact override')
+    ranges = {} if schema_ranges is None else schema_ranges
+    validate_ranges(ranges)
+    pins = {}
+    for name, artifact in catalog_artifacts.items():
+        override = overrides.get(name, {})
+        require(isinstance(override, dict) and set(override).issubset({'kind', 'version', 'release'}), 'invalid artifact override fields')
+        default_kind = 'application' if name in APPLICATIONS else 'dependency' if name in DEPENDENCIES else None
+        kind = override.get('kind', default_kind)
+        require(kind in {'application', 'dependency'}, 'artifact kind must be explicit for unknown components')
+        version = override.get('version', 'sha256-' + artifact['sha256'])
+        tag = override.get('release', asset_release)
+        require(identifier(version) and identifier(tag), 'invalid artifact version or release')
+        if artifacts is not None:
+            path = Path(artifacts) / artifact['archive']
+            require(not path.is_symlink() and path.is_file() and stat.S_ISREG(path.stat().st_mode), 'artifact must be a regular file')
+            require(path.stat().st_size == artifact['bytes'] and digest(path) == artifact['sha256'], 'native archive checksum or length differs from catalog')
+        pins[name] = {'kind': kind, 'version': version,
+                      'uri': PREFIX + tag + '/' + artifact['archive'],
+                      'sha256': artifact['sha256'], 'bytes': artifact['bytes'],
+                      'source_commit': artifact['sourceCommit']}
+    owner = catalog.get('applications', {}).get('manifest', {}).get('applications', {}).get('agent', {}).get(scope, {}).get('sourceRevision')
+    require(owner is None or isinstance(owner, str) and 0 < len(owner) <= 256 and not any(ord(c) < 32 for c in owner), 'invalid authored owner identity')
+    encoded = encode(catalog)
+    return {'schema_version': 1, 'generation': generation, 'release_id': release_id,
+            'system_version': system_version, 'platform': 'darwin-arm64',
+            'catalog': {'uri': PREFIX + release_id + f'/system-native-{scope}-darwin-arm64.json',
+                        'sha256': hashlib.sha256(encoded).hexdigest(), 'bytes': len(encoded)},
+            'artifacts': pins, 'compatibility': {'host_protocol_min': 1, 'host_protocol_max': 1,
+                'backward_compatible': backward_compatible, 'store_schema_ranges': ranges,
+                'authored_owner_revision': owner}}
+
+
+def signed_envelope(payload, signature, public_key, key_id):
+    require(identifier(key_id), 'invalid signing key identity')
+    signature, public_key = Path(signature), Path(public_key)
+    require(signature.is_file() and not signature.is_symlink() and 8 <= signature.stat().st_size <= 80, 'invalid DER signature file')
+    require(public_key.is_file() and not public_key.is_symlink() and public_key.stat().st_size <= 16384, 'invalid public key file')
+    key_check = subprocess.run(['openssl', 'pkey', '-pubin', '-in', str(public_key), '-text', '-noout'], capture_output=True, check=False)
+    require(key_check.returncode == 0 and b'ASN1 OID: prime256v1' in key_check.stdout, 'signature requires a P256 public key')
+    with tempfile.TemporaryDirectory(prefix='system-release-verify-') as temp:
+        path = Path(temp) / 'payload.json'
+        path.write_bytes(encode(payload))
+        result = subprocess.run(['openssl', 'dgst', '-sha256', '-verify', str(public_key.resolve()), '-signature', str(signature.resolve()), str(path)], capture_output=True, check=False)
+        require(result.returncode == 0, 'signature does not verify the exact release payload')
+    return {'schema_version': 1, 'key_id': key_id, 'payload': base64.b64encode(encode(payload)).decode(), 'signature': base64.b64encode(signature.read_bytes()).decode()}
+
+
+def write_release(output, catalog, payload, *, scope, signature=None, public_key=None, key_id='system-release'):
+    require(scope in {'local', 'foundry'}, 'invalid native installation scope')
+    require((signature is None) == (public_key is None), 'signature and public key must be supplied together')
+    prefix = f'system-update-{scope}-darwin-arm64'
+    outputs = {f'system-native-{scope}-darwin-arm64.json': encode(catalog), prefix + '.payload.json': encode(payload)}
+    require(payload['catalog']['sha256'] == hashlib.sha256(encode(catalog)).hexdigest() and payload['catalog']['bytes'] == len(encode(catalog)), 'payload catalog binding mismatch')
+    if signature is not None:
+        outputs[prefix + '.json'] = encode(signed_envelope(payload, signature, public_key, key_id))
+    root = Path(output)
+    require(not root.is_symlink(), 'output directory cannot be a symlink')
+    # Check all conflicts before creating or changing any output.
+    for name, data in outputs.items():
+        path = root / name
+        if path.exists() or path.is_symlink():
+            require(path.is_file() and not path.is_symlink() and path.read_bytes() == data, 'existing output differs; immutable release not overwritten')
+    root.mkdir(parents=True, exist_ok=True)
+    for name, data in outputs.items():
+        path = root / name
+        if path.exists():
+            continue
+        with tempfile.NamedTemporaryFile(prefix='.release-', dir=root, delete=False) as file:
+            temporary = Path(file.name)
+            try:
+                file.write(data)
+                file.flush()
+                os.fsync(file.fileno())
+                # link is exclusive: a concurrent publisher cannot be overwritten.
+                os.link(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
+    return list(outputs)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--catalog', type=Path, required=True)
+    parser.add_argument('--scope', choices=['local', 'foundry'], default='local')
+    parser.add_argument('--release-id', required=True)
+    parser.add_argument('--generation', type=int, required=True)
+    parser.add_argument('--system-version', required=True)
+    parser.add_argument('--asset-release')
+    parser.add_argument('--artifacts', type=Path)
+    parser.add_argument('--artifact-overrides', type=Path)
+    parser.add_argument('--schema-ranges', type=Path)
+    parser.add_argument('--backward-compatible', action='store_true')
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--signature', type=Path)
+    parser.add_argument('--public-key', type=Path)
+    parser.add_argument('--key-id', default='system-release')
+    args = parser.parse_args()
+    try:
+        catalog = load(args.catalog)
+        payload = build_payload(catalog, scope=args.scope, release_id=args.release_id,
+            generation=args.generation, system_version=args.system_version,
+            asset_release=args.asset_release, artifacts=args.artifacts,
+            artifact_overrides=load(args.artifact_overrides) if args.artifact_overrides else None,
+            schema_ranges=load(args.schema_ranges) if args.schema_ranges else None,
+            backward_compatible=args.backward_compatible)
+        files = write_release(args.output, catalog, payload, scope=args.scope,
+            signature=args.signature, public_key=args.public_key, key_id=args.key_id)
+        print(json.dumps({'files': files, 'signed': args.signature is not None,
+            'archive_bytes_checked': args.artifacts is not None,
+            'runtime_qualified': False, 'published': False}))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        parser.exit(1, f'portable native release: {error}\n')
+
+
+if __name__ == '__main__':
+    main()

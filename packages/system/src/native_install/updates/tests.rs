@@ -1,0 +1,426 @@
+use super::*;
+use crate::install::{InstallOptions, ReleaseSource};
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{fs, path::Path, process::Command};
+
+struct Installation {
+    root: tempfile::TempDir,
+    state: std::path::PathBuf,
+    catalog: Value,
+    baseline: std::path::PathBuf,
+}
+impl Drop for Installation {
+    fn drop(&mut self) {
+        let _ = quiesce(&self.state, "local");
+    }
+}
+fn archive(root: &Path) -> Result<Vec<u8>> {
+    fs::write(
+        root.join("service.rs"),
+        "fn main() { loop { std::thread::sleep(std::time::Duration::from_secs(1)); } }",
+    )?;
+    ensure!(
+        Command::new("rustc")
+            .arg(root.join("service.rs"))
+            .arg("-o")
+            .arg(root.join("service"))
+            .status()?
+            .success(),
+        "compile fixture"
+    );
+    let bytes = fs::read(root.join("service"))?;
+    let file = fs::File::create(root.join("service.tar"))?;
+    let mut tar = tar::Builder::new(file);
+    let mut header = tar::Header::new_gnu();
+    header.set_size(bytes.len() as u64);
+    header.set_mode(0o700);
+    header.set_cksum();
+    tar.append_data(&mut header, "service", &bytes[..])?;
+    tar.finish()?;
+    ensure!(
+        Command::new("gzip")
+            .arg(root.join("service.tar"))
+            .status()?
+            .success(),
+        "compress fixture"
+    );
+    Ok(fs::read(root.join("service.tar.gz"))?)
+}
+fn installation() -> Result<Installation> {
+    installation_with_services(2)
+}
+fn installation_with_services(count: usize) -> Result<Installation> {
+    let root = tempfile::tempdir()?;
+    let source = root.path().canonicalize()?.join("release");
+    fs::create_dir(&source)?;
+    let bytes = archive(&source)?;
+    let artifact = json!({"archive":"service.tar.gz","sha256":format!("{:x}",Sha256::digest(&bytes)),"bytes":bytes.len(),"platform":{"os":if cfg!(target_os="macos") {"darwin"}else{"linux"},"architecture":std::env::consts::ARCH},"sourceCommit":"1".repeat(40)});
+    let service = |id: &str| json!({"artifact":id,"role":"service","executable":"service","arguments":[],"ports":{},"stateDirectories":[],"environment":{},"inheritEnvironment":[]});
+    let mut catalog = json!({"schemaVersion":1,"profile":{"schemaVersion":1,"name":"portable-test","artifacts":{"one":artifact,"two":artifact},"services":{"one":service("one"),"two":service("two")}},"order":["one","two"],"files":[{"path":"config/private","content":"{secret:password}:{config:custom.token}","overwrite":false}],"initialise":[],"readiness":{}});
+    for index in 2..count {
+        let name = format!("service-{index}");
+        catalog["profile"]["services"][&name] = service("two");
+        catalog["order"].as_array_mut().unwrap().push(json!(name));
+    }
+    let baseline = source.join("native.json");
+    fs::write(&baseline, serde_json::to_vec(&catalog)?)?;
+    let state = root.path().canonicalize()?.join("state with spaces");
+    let input = root.path().canonicalize()?.join("private.json");
+    fs::write(&input, br#"{"custom":{"token":"kept"}}"#)?;
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&input, fs::Permissions::from_mode(0o600))?;
+    let options = InstallOptions {
+        scope: "local".into(),
+        state: state.clone(),
+        source: ReleaseSource::Directory(source),
+        port_offset: 1250,
+        config: Some(input),
+    };
+    crate::native_install::run("install", &options)?;
+    Ok(Installation {
+        root,
+        state,
+        catalog,
+        baseline,
+    })
+}
+
+#[test]
+fn portable_update_preserves_unaffected_process_credentials_and_offset() -> Result<()> {
+    let installation = installation()?;
+    validate_baseline(&installation.state, "local", &installation.baseline)?;
+    let before: Value =
+        serde_json::from_slice(&fs::read(installation.state.join("processes.json"))?)?;
+    let credentials = fs::read(installation.state.join("native-generated.json"))?;
+    let secret = fs::read(installation.state.join("config/private"))?;
+    let mut revised = installation.catalog.clone();
+    let source = installation.root.path().canonicalize()?.join("release");
+    let mut bytes = fs::read(source.join("service.tar.gz"))?;
+    bytes[4] ^= 1;
+    fs::write(source.join("updated.tar.gz"), &bytes)?;
+    revised["profile"]["artifacts"]["one"]["archive"] = json!("updated.tar.gz");
+    revised["profile"]["artifacts"]["one"]["sha256"] =
+        json!(format!("{:x}", Sha256::digest(&bytes)));
+    let candidate = source.join("candidate.json");
+    fs::write(&candidate, serde_json::to_vec(&revised)?)?;
+    assert_eq!(
+        apply(
+            &installation.state,
+            "local",
+            &candidate,
+            &["one".into()],
+            None
+        )?["healthy"],
+        true
+    );
+    let after: Value =
+        serde_json::from_slice(&fs::read(installation.state.join("processes.json"))?)?;
+    assert_ne!(before["one"]["pid"], after["one"]["pid"]);
+    assert_eq!(before["two"], after["two"]);
+    assert_eq!(
+        fs::read(installation.state.join("native-generated.json"))?,
+        credentials
+    );
+    assert_eq!(fs::read(installation.state.join("config/private"))?, secret);
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(installation.state.join("installation.json"))?)?;
+    assert_eq!(receipt["portOffset"], 1250);
+    assert_eq!(health(&installation.state, "local")?["healthy"], true);
+    // A compatible rollback uses the same renderer and restores only the affected process.
+    assert_eq!(
+        apply(
+            &installation.state,
+            "local",
+            &installation.baseline,
+            &["one".into()],
+            None
+        )?["healthy"],
+        true
+    );
+    assert_eq!(
+        installed(&installation.state, "local")?["profile"]["artifacts"],
+        installation.catalog["profile"]["artifacts"]
+    );
+    let restored: Value =
+        serde_json::from_slice(&fs::read(installation.state.join("processes.json"))?)?;
+    assert_eq!(after["two"], restored["two"]);
+    Ok(())
+}
+
+#[test]
+fn portable_adapter_rejects_unselected_service_changes_and_mismatched_baselines() -> Result<()> {
+    let installation = installation()?;
+    let mut revised = installation.catalog.clone();
+    revised["profile"]["services"]["two"]["arguments"] = json!(["changed"]);
+    let candidate = installation
+        .root
+        .path()
+        .canonicalize()?
+        .join("release/candidate.json");
+    fs::write(&candidate, serde_json::to_vec(&revised)?)?;
+    let before = fs::read(installation.state.join("processes.json"))?;
+    assert!(
+        apply(
+            &installation.state,
+            "local",
+            &candidate,
+            &["one".into()],
+            None
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(installation.state.join("processes.json"))?, before);
+    revised["profile"]["artifacts"]["one"]["sha256"] = json!("a".repeat(64));
+    fs::write(&candidate, serde_json::to_vec(&revised)?)?;
+    assert!(validate_baseline(&installation.state, "local", &candidate).is_err());
+    assert!(installed(&installation.state, "foundry").is_err());
+    Ok(())
+}
+
+#[test]
+fn native_lifecycle_holds_during_updates_and_serializes_maintenance() -> Result<()> {
+    let installation = installation()?;
+    let options = InstallOptions {
+        scope: "local".into(),
+        state: installation.state.clone(),
+        source: ReleaseSource::Directory(installation.root.path().canonicalize()?.join("release")),
+        port_offset: 1250,
+        config: None,
+    };
+    let lease = crate::host_update::MaintenanceLease::acquire(&installation.state)?;
+    assert!(crate::native_install::run("stop", &options).is_err());
+    drop(lease);
+    fs::create_dir_all(installation.state.join("updates"))?;
+    fs::write(installation.state.join("updates/journal.json"), b"{}")?;
+    for action in ["install", "start", "stop"] {
+        assert!(
+            crate::native_install::run(action, &options).is_err(),
+            "must hold {action}"
+        );
+    }
+    assert_eq!(
+        crate::native_install::run("status", &options)?["ready"],
+        true
+    );
+    fs::remove_file(installation.state.join("updates/journal.json"))?;
+    fs::write(installation.state.join("updates/selection.json"), b"{}")?;
+    assert!(crate::native_install::run("install", &options).is_err());
+    assert_eq!(
+        crate::native_install::run("start", &options)?["ready"],
+        true
+    );
+    Ok(())
+}
+
+#[test]
+fn complete_seventeen_service_fixture_keeps_unselected_processes() -> Result<()> {
+    let installation = installation_with_services(17)?;
+    let before: Value =
+        serde_json::from_slice(&fs::read(installation.state.join("processes.json"))?)?;
+    assert_eq!(before.as_object().unwrap().len(), 17);
+    assert_eq!(health(&installation.state, "local")?["healthy"], true);
+    apply(
+        &installation.state,
+        "local",
+        &installation.baseline,
+        &["one".into()],
+        None,
+    )?;
+    let after: Value =
+        serde_json::from_slice(&fs::read(installation.state.join("processes.json"))?)?;
+    for (name, process) in before.as_object().unwrap() {
+        if name != "one" {
+            assert_eq!(&after[name], process, "unselected {name}");
+        }
+    }
+    assert_ne!(before["one"]["pid"], after["one"]["pid"]);
+    assert!(
+        installation
+            .state
+            .join("native-install-input.json")
+            .is_file()
+    );
+    Ok(())
+}
+
+#[test]
+fn baseline_adoption_rejects_modified_launch_identity_and_literal_arguments() -> Result<()> {
+    let installation = installation()?;
+    let receipt_path = installation.state.join("installation.json");
+    let original: Value = serde_json::from_slice(&fs::read(&receipt_path)?)?;
+    for (field, value) in [
+        ("executable", json!("other")),
+        ("role", json!("agent")),
+        ("arguments", json!(["--injected"])),
+    ] {
+        let mut changed = original.clone();
+        changed["catalog"]["profile"]["services"]["one"][field] = value;
+        fs::write(&receipt_path, serde_json::to_vec(&changed)?)?;
+        assert!(
+            validate_baseline(&installation.state, "local", &installation.baseline).is_err(),
+            "must reject changed {field}"
+        );
+    }
+    fs::write(receipt_path, serde_json::to_vec(&original)?)?;
+    Ok(())
+}
+
+#[test]
+fn failed_render_restores_generated_credentials_before_any_process_change() -> Result<()> {
+    let installation = installation()?;
+    let before = fs::read(installation.state.join("native-generated.json"))?;
+    let processes = fs::read(installation.state.join("processes.json"))?;
+    let mut next = installation.catalog.clone();
+    next["profile"]["services"]["two"]["environment"]["CHANGED"] = json!("{secret:new-key}");
+    let path = installation
+        .root
+        .path()
+        .canonicalize()?
+        .join("release/rejected.json");
+    fs::write(&path, serde_json::to_vec(&next)?)?;
+    assert!(apply(&installation.state, "local", &path, &["one".into()], None).is_err());
+    assert_eq!(
+        fs::read(installation.state.join("native-generated.json"))?,
+        before
+    );
+    assert_eq!(
+        fs::read(installation.state.join("processes.json"))?,
+        processes
+    );
+    Ok(())
+}
+
+#[test]
+fn cleanup_only_reclaims_owned_unselected_expanded_artifacts() -> Result<()> {
+    use std::collections::BTreeSet;
+    let installation = installation()?;
+    let source = installation.root.path().canonicalize()?.join("release");
+    let original = fs::read(source.join("service.tar.gz"))?;
+    let baseline = installation.catalog["profile"]["artifacts"]["one"]["sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut owned = Vec::new();
+    for revision in [2u8, 3] {
+        let mut bytes = original.clone();
+        bytes[4] ^= revision;
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        owned.push(digest.clone());
+        fs::write(source.join("updated.tar.gz"), &bytes)?;
+        let mut candidate = installation.catalog.clone();
+        candidate["profile"]["artifacts"]["one"]["archive"] = json!("updated.tar.gz");
+        candidate["profile"]["artifacts"]["one"]["sha256"] = json!(digest);
+        let path = source.join("candidate.json");
+        fs::write(&path, serde_json::to_vec(&candidate)?)?;
+        apply(&installation.state, "local", &path, &["one".into()], None)?;
+    }
+    apply(
+        &installation.state,
+        "local",
+        &installation.baseline,
+        &["one".into()],
+        None,
+    )?;
+    let unrelated = installation.state.join("artifacts").join("f".repeat(64));
+    fs::create_dir(&unrelated)?;
+    cleanup(
+        &installation.state,
+        &BTreeSet::from([baseline.clone(), owned[1].clone()]),
+    )?;
+    assert!(
+        installation
+            .state
+            .join("artifacts")
+            .join(&baseline)
+            .is_dir()
+    );
+    assert!(
+        !installation
+            .state
+            .join("artifacts")
+            .join(&owned[0])
+            .exists()
+    );
+    assert!(
+        installation
+            .state
+            .join("artifacts")
+            .join(&owned[1])
+            .is_dir()
+    );
+    assert!(unrelated.is_dir());
+    cleanup(&installation.state, &BTreeSet::from([baseline]))?;
+    assert!(
+        !installation
+            .state
+            .join("artifacts")
+            .join(&owned[1])
+            .exists()
+    );
+    assert!(unrelated.is_dir());
+    Ok(())
+}
+
+#[test]
+fn cleanup_rejects_linked_owned_directory_without_touching_its_target() -> Result<()> {
+    use std::collections::BTreeSet;
+    let root = tempfile::tempdir()?;
+    let state = root.path().canonicalize()?.join("state");
+    fs::create_dir_all(state.join("updates"))?;
+    fs::create_dir_all(state.join("artifacts"))?;
+    let digest = "a".repeat(64);
+    let outside = root.path().canonicalize()?.join("outside");
+    fs::create_dir(&outside)?;
+    fs::write(outside.join("keep"), b"retained")?;
+    std::os::unix::fs::symlink(&outside, state.join("artifacts").join(&digest))?;
+    super::write_json(
+        &state.join("updates/portable-artifacts.json"),
+        &BTreeSet::from([digest]),
+    )?;
+    assert!(cleanup(&state, &BTreeSet::new()).is_err());
+    assert_eq!(fs::read(outside.join("keep"))?, b"retained");
+    Ok(())
+}
+
+#[test]
+fn baseline_template_preserves_literal_arguments_and_only_declared_substitutions() {
+    assert!(matches_template(
+        "--state={state}/data",
+        "--state=/private/a/data"
+    ));
+    assert!(!matches_template(
+        "--state={state}/data",
+        "--state=/private/a/other"
+    ));
+    assert!(!matches_template("--listen=127.0.0.1", "--listen=0.0.0.0"));
+    assert!(!matches_template("{unknown}", "anything"));
+    assert!(matches_template(
+        "--secret={secret:token}",
+        "--secret=unique"
+    ));
+}
+
+#[test]
+fn update_inputs_are_private_and_never_use_ambient_provider_credentials() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let state = root.path().canonicalize()?;
+    let input = super::input(&state, None)?;
+    let value: Value = serde_json::from_slice(&fs::read(input.path())?)?;
+    assert_eq!(value, json!({"SYSTEM_CONFIG_INPUT_ONLY":"1"}));
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(fs::metadata(input.path())?.permissions().mode() & 0o077, 0);
+    let input_path = input.path().to_owned();
+    drop(input);
+    assert!(!input_path.exists());
+    super::write_json(
+        &state.join("native-install-input.json"),
+        &json!({"custom":{"token":"kept"}}),
+    )?;
+    let input = super::input(&state, None)?;
+    let value: Value = serde_json::from_slice(&fs::read(input.path())?)?;
+    assert_eq!(value["custom"]["token"], "kept");
+    assert_eq!(value["SYSTEM_CONFIG_INPUT_ONLY"], "1");
+    Ok(())
+}
