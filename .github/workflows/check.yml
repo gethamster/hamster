@@ -125,3 +125,20 @@ jobs:
           workspaces: packages/sandbox-access
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./packages/sandbox-access/scripts/check.sh
+  model-broker:
+    runs-on: gethamster-arc
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/model-broker
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: ./packages/model-broker/scripts/check.sh
