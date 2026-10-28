@@ -198,6 +198,29 @@ fn platform() -> String {
         }
     )
 }
+fn qualified_release(
+    version: &str,
+    scope: &str,
+    lookup: impl FnOnce(&str) -> Result<Option<String>>,
+) -> Result<String> {
+    let valid = |value: &str| {
+        !value.is_empty()
+            && value.len() <= 128
+            && !value.starts_with('-')
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    };
+    ensure!(valid(version), "invalid native release version");
+    let selected = if cfg!(target_os = "macos") && version == "latest" {
+        lookup(scope)?.unwrap_or_else(|| version.into())
+    } else {
+        version.into()
+    };
+    ensure!(valid(&selected), "invalid qualified native release version");
+    Ok(selected)
+}
+
 fn acquire(options: &InstallOptions, state: &Path) -> Result<PathBuf> {
     match &options.source {
         ReleaseSource::Directory(root) => {
@@ -218,19 +241,16 @@ fn acquire(options: &InstallOptions, state: &Path) -> Result<PathBuf> {
             }
         }
         ReleaseSource::Github(version) => {
-            ensure!(
-                version == "latest"
-                    || (!version.starts_with('-')
-                        && version
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))),
-                "invalid native release version"
-            );
+            let version = qualified_release(
+                version,
+                &options.scope,
+                crate::host_update::latest_portable_release,
+            )?;
             let root = paths::under(state, "download")?;
             paths::private_directory(&root)?;
             let staging = tempfile::tempdir_in(&root)?.keep();
             let filename = format!("system-native-{}-{}.json", options.scope, platform());
-            download(version, &filename, &staging)?;
+            download(&version, &filename, &staging)?;
             let path = staging.join(filename);
             ensure!(
                 fs::metadata(&path)?.len() < 4 * 1024 * 1024,
@@ -244,7 +264,7 @@ fn acquire(options: &InstallOptions, state: &Path) -> Result<PathBuf> {
                     !artifact.archive.contains('/'),
                     "published native assets must use flat archive names"
                 );
-                download(version, &artifact.archive, &staging)?;
+                download(&version, &artifact.archive, &staging)?;
             }
             Ok(path)
         }
@@ -431,5 +451,53 @@ pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
         "stop" => runtime::stop(&catalog, &state),
         "status" => runtime::status(&catalog, &state),
         _ => bail!("unsupported action"),
+    }
+}
+
+#[cfg(test)]
+mod release_selection_tests {
+    use super::*;
+    #[test]
+    fn native_latest_resolves_once_for_all_release_assets() -> Result<()> {
+        let calls = std::cell::Cell::new(0);
+        let selected = qualified_release("latest", "local", |scope| {
+            assert_eq!(scope, "local");
+            calls.set(calls.get() + 1);
+            Ok(Some("v0.1.13".into()))
+        })?;
+        if cfg!(target_os = "macos") {
+            assert_eq!(selected, "v0.1.13");
+            assert_eq!(calls.get(), 1);
+        } else {
+            assert_eq!(selected, "latest");
+            assert_eq!(calls.get(), 0);
+        }
+        assert_eq!(
+            qualified_release("latest", "local", |_| Ok(None))?,
+            "latest"
+        );
+        assert_eq!(
+            qualified_release("v0.1.11", "local", |_| anyhow::bail!(
+                "explicit release must not invoke lookup"
+            ))?,
+            "v0.1.11"
+        );
+        Ok(())
+    }
+    #[test]
+    fn malformed_release_selection_is_rejected_before_download() {
+        for version in ["", "--repo", "../escape", "v0.1.13;touch"] {
+            assert!(
+                qualified_release(version, "local", |_| panic!(
+                    "invalid input cannot invoke lookup"
+                ))
+                .is_err()
+            );
+        }
+        if cfg!(target_os = "macos") {
+            assert!(
+                qualified_release("latest", "local", |_| Ok(Some("../escape".into()))).is_err()
+            );
+        }
     }
 }
