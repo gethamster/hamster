@@ -16,102 +16,12 @@ use std::{
 };
 use tokio::sync::{Notify, OnceCell};
 
+#[path = "session_admission.rs"]
+mod admission;
+
 const MAX_OUTPUT: usize = 64 * 1024 * 1024;
-const CONTROL: &str = r#"import json,os,subprocess,sys
-root='/sandbox/.system-processes';os.makedirs(root,mode=0o700,exist_ok=True)
-path=root+'/'+sys.argv[1]+'.json'
-p=subprocess.Popen(json.loads(sys.argv[2]),start_new_session=True)
-try:
- start=open('/proc/'+str(p.pid)+'/stat').read().rsplit(')',1)[1].split()[19]
- with open(path,'x') as f: json.dump({'pid':p.pid,'start':start},f)
- result=p.wait();sys.exit(result if result>=0 else 128-result)
-finally:
- try: os.unlink(path)
- except FileNotFoundError: pass
-"#;
-const KILL: &str = r#"import json,os,signal,sys
-path='/sandbox/.system-processes/'+sys.argv[1]+'.json'
-try:
- with open(path) as f: p=json.load(f)
- current=open('/proc/'+str(p['pid'])+'/stat').read().rsplit(')',1)[1].split()[19]
- if current!=p['start'] or os.getpgid(p['pid'])!=p['pid']: sys.exit(1)
- os.killpg(p['pid'],signal.SIGKILL)
-except (FileNotFoundError,ProcessLookupError): pass
-"#;
-const PATH_PARENT: &str = r#"import os,stat,sys
-# Resolve each directory relative to a pinned descriptor without following links.
-def parent(path,create=False):
- if not path.startswith('/sandbox/'):raise ValueError('workspace path required')
- parts=path[len('/sandbox/'):].split('/')
- if any(p in ('','.','..') for p in parts):raise ValueError('invalid path component')
- fd=os.open('/sandbox',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
- try:
-  for part in parts[:-1]:
-   if create:
-    try:os.mkdir(part,mode=0o700,dir_fd=fd)
-    except FileExistsError:pass
-   nxt=os.open(part,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
-   os.close(fd);fd=nxt
-  return fd,parts[-1]
- except:
-  os.close(fd);raise
-"#;
-const READ: &str = r#"try:
- directory,name=parent(sys.argv[1])
- try:
-  fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory)
-  with os.fdopen(fd,'rb') as f:
-   if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):raise ValueError('regular file required')
-   while True:
-    b=f.read(65536)
-    if not b:break
-    sys.stdout.buffer.write(b)
- finally:os.close(directory)
-except FileNotFoundError:sys.exit(66)
-"#;
-const WRITE: &str = r#"import hashlib,struct,uuid
-def exact(n):
- b=bytearray()
- while len(b)<n:
-  part=sys.stdin.buffer.read(n-len(b))
-  if not part:raise ValueError('incomplete upload')
-  b.extend(part)
- return bytes(b)
-directory,name=parent(sys.argv[1],True)
-tmp='.system-upload-'+str(uuid.uuid4())
-try:
- fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=directory)
- with os.fdopen(fd,'wb') as f:
-  total=0;digest=hashlib.sha256()
-  while True:
-   size=struct.unpack('!I',exact(4))[0]
-   if size==0:break
-   total+=size
-   if size>65536 or total>67108864:raise ValueError('file limit')
-   b=exact(size);digest.update(b);f.write(b)
-  if exact(32)!=digest.digest():raise ValueError('upload digest mismatch')
-  if sys.stdin.buffer.read(1):raise ValueError('unexpected upload data')
-  f.flush();os.fsync(f.fileno())
- os.replace(tmp,name,src_dir_fd=directory,dst_dir_fd=directory)
- os.fsync(directory)
-finally:
- try:os.unlink(tmp,dir_fd=directory)
- except FileNotFoundError:pass
- os.close(directory)
-"#;
-const REMOVE: &str = r#"import shutil
-try:
- directory,name=parent(sys.argv[1])
- try:
-  mode=os.stat(name,dir_fd=directory,follow_symlinks=False).st_mode
-  if stat.S_ISDIR(mode):
-   if sys.argv[2]=='true':shutil.rmtree(name,dir_fd=directory)
-   else:os.rmdir(name,dir_fd=directory)
-  else:os.unlink(name,dir_fd=directory)
- finally:os.close(directory)
-except FileNotFoundError:
- if sys.argv[3]!='true':raise
-"#;
+const WORKSPACE_HELPER: &str = "/usr/local/bin/kata-workspace";
+const WORKSPACE_PROTOCOL: &[u8] = b"openshell-kata-workspace/1\n";
 
 pub struct Remote {
     pub config: Arc<Config>,
@@ -119,6 +29,8 @@ pub struct Remote {
     expected_id: Option<String>,
     rpc: OnceCell<Rpc>,
     live_id: OnceCell<String>,
+    helper_ready: OnceCell<()>,
+    admission: tokio::sync::Mutex<admission::State>,
 }
 impl Remote {
     pub fn new(config: Arc<Config>, name: String, expected_id: Option<String>) -> Self {
@@ -128,96 +40,9 @@ impl Remote {
             expected_id,
             rpc: OnceCell::new(),
             live_id: OnceCell::new(),
+            helper_ready: OnceCell::new(),
+            admission: tokio::sync::Mutex::new(admission::State::default()),
         }
-    }
-    pub async fn admit(&self, context: Context) -> Result<()> {
-        let rpc = self
-            .rpc
-            .get_or_try_init(|| async {
-                let mut rpc = Rpc::connect(self.config.clone(), context.clone()).await?;
-                let sandbox = match rpc.find(&self.name).await? {
-                    Some(sandbox) => sandbox,
-                    None => {
-                        ensure!(
-                            self.expected_id.is_none(),
-                            "persisted OpenShell sandbox no longer exists"
-                        );
-                        let response: wire::SandboxResponse = rpc
-                            .unary(
-                                "/openshell.v1.OpenShell/CreateSandbox",
-                                wire::Create {
-                                    spec: Some(wire::Spec {
-                                        template: None,
-                                        policy: Some(wire::VmPolicy { version: 1 }),
-                                    }),
-                                    name: self.name.clone(),
-                                    labels: [(
-                                        "system.horde.sh/conversation".into(),
-                                        context.conversation_id.clone(),
-                                    )]
-                                    .into(),
-                                    workload_template: self.config.workload_template.clone(),
-                                    workspace_scope: rpc.scope(),
-                                    request_id: stable_request(&self.name),
-                                },
-                                &stable_request(&self.name),
-                            )
-                            .await?;
-                        response
-                            .sandbox
-                            .ok_or_else(|| anyhow::anyhow!("OpenShell creation omitted sandbox"))?
-                    }
-                };
-                let id = rpc.verify(&sandbox, &self.name, self.expected_id.as_deref())?;
-                if sandbox
-                    .status
-                    .as_ref()
-                    .is_some_and(|status| matches!(status.phase, 7 | 12))
-                {
-                    let _: wire::SandboxResponse = rpc
-                        .unary(
-                            "/openshell.v1.OpenShell/StartSandbox",
-                            wire::Lifecycle {
-                                name: self.name.clone(),
-                                workspace_scope: rpc.scope(),
-                                request_id: uuid::Uuid::new_v4().to_string(),
-                            },
-                            &uuid::Uuid::new_v4().to_string(),
-                        )
-                        .await?;
-                }
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
-                loop {
-                    let observed = rpc.find(&self.name).await?.ok_or_else(|| {
-                        anyhow::anyhow!("OpenShell sandbox disappeared during admission")
-                    })?;
-                    rpc.verify(&observed, &self.name, Some(&id))?;
-                    let phase = observed.status.as_ref().map(|s| s.phase).unwrap_or(0);
-                    if phase == 2 {
-                        break;
-                    }
-                    ensure!(
-                        !matches!(phase, 3 | 4 | 9),
-                        "OpenShell sandbox failed admission"
-                    );
-                    ensure!(
-                        tokio::time::Instant::now() < deadline,
-                        "OpenShell sandbox readiness deadline exceeded"
-                    );
-                    tokio::time::sleep(Duration::from_millis(250)).await;
-                }
-                rpc.sandbox_id = Some(id.clone());
-                self.live_id
-                    .set(id)
-                    .map_err(|_| anyhow::anyhow!("OpenShell identity already set"))?;
-                Ok::<_, anyhow::Error>(rpc)
-            })
-            .await?;
-        ensure!(
-            rpc.context == context,
-            "OpenShell handle cannot change its authenticated owner"
-        );
-        Ok(())
     }
     fn rpc(&self) -> Result<&Rpc> {
         self.rpc
@@ -233,98 +58,6 @@ impl Remote {
             .map(String::as_str)
             .ok_or_else(|| anyhow::anyhow!("OpenShell session has not been admitted"))
     }
-    pub async fn stop(&self) -> Result<()> {
-        if let Some(rpc) = self.rpc.get() {
-            let observed = rpc
-                .find(&self.name)
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("OpenShell sandbox missing before stop"))?;
-            rpc.verify(&observed, &self.name, Some(self.id().await?))?;
-            let operation = uuid::Uuid::new_v4().to_string();
-            let _: wire::SandboxResponse = rpc
-                .unary(
-                    "/openshell.v1.OpenShell/StopSandbox",
-                    wire::Lifecycle {
-                        name: self.name.clone(),
-                        workspace_scope: rpc.scope(),
-                        request_id: operation.clone(),
-                    },
-                    &operation,
-                )
-                .await?;
-        }
-        Ok(())
-    }
-    pub async fn delete(&self) -> Result<()> {
-        if let Some(rpc) = self.rpc.get() {
-            if let Some(observed) = rpc.find(&self.name).await? {
-                rpc.verify(&observed, &self.name, Some(self.id().await?))?;
-            }
-            let operation = uuid::Uuid::new_v4().to_string();
-            let result: wire::Deleted = rpc
-                .unary(
-                    "/openshell.v1.OpenShell/DeleteSandbox",
-                    wire::Delete {
-                        name: self.name.clone(),
-                        workspace_scope: rpc.scope(),
-                        allow_missing: true,
-                        request_id: operation.clone(),
-                    },
-                    &operation,
-                )
-                .await?;
-            ensure!(
-                result.sandbox_id.is_empty() || result.sandbox_id == self.id().await?,
-                "OpenShell deletion identity mismatch"
-            );
-        }
-        Ok(())
-    }
-    async fn ready(&self) -> Result<()> {
-        let rpc = self.rpc()?;
-        let id = self.id().await?;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
-        let mut started = false;
-        loop {
-            let sandbox = rpc
-                .find(&self.name)
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("OpenShell sandbox is absent"))?;
-            rpc.verify(&sandbox, &self.name, Some(id))?;
-            let phase = sandbox
-                .status
-                .as_ref()
-                .map(|status| status.phase)
-                .unwrap_or(0);
-            if phase == 2 {
-                return Ok(());
-            }
-            if matches!(phase, 7 | 12) && !started {
-                let operation = uuid::Uuid::new_v4().to_string();
-                let _: wire::SandboxResponse = rpc
-                    .unary(
-                        "/openshell.v1.OpenShell/StartSandbox",
-                        wire::Lifecycle {
-                            name: self.name.clone(),
-                            workspace_scope: rpc.scope(),
-                            request_id: operation.clone(),
-                        },
-                        &operation,
-                    )
-                    .await?;
-                started = true;
-            }
-            ensure!(
-                !matches!(phase, 3 | 4 | 9),
-                "OpenShell sandbox cannot resume"
-            );
-            ensure!(
-                tokio::time::Instant::now() < deadline,
-                "OpenShell sandbox resume deadline exceeded"
-            );
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-    }
     fn command(&self, options: SandboxSpawnOptions, id: &str) -> Result<wire::Exec> {
         ensure!(
             !options.cmd.is_empty() && options.cmd.len() <= 4096,
@@ -335,9 +68,8 @@ impl Remote {
         Ok(wire::Exec {
             sandbox: self.name.clone(),
             command: vec![
-                "python3".into(),
-                "-c".into(),
-                CONTROL.into(),
+                WORKSPACE_HELPER.into(),
+                "run".into(),
                 id.into(),
                 serde_json::to_string(&command)?,
             ],
@@ -353,6 +85,54 @@ impl Remote {
             workspace_scope: self.rpc()?.scope(),
         })
     }
+    async fn verify_helper(&self) -> Result<()> {
+        let rpc = self.rpc()?;
+        let request = wire::Exec {
+            sandbox: self.name.clone(),
+            command: vec![WORKSPACE_HELPER.into(), "protocol".into()],
+            workdir: "/sandbox".into(),
+            no_login_shell: true,
+            workspace_scope: rpc.scope(),
+            request_id: uuid::Uuid::new_v4().to_string(),
+            execution_timeout: Some(wire::Duration {
+                seconds: 10,
+                nanos: 0,
+            }),
+            ..Default::default()
+        };
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let (sender, mut events) = rpc.exec(request).await?;
+            drop(sender);
+            let mut identity = Vec::new();
+            while let Some(event) = events.message().await.map_err(|status| {
+                anyhow::anyhow!(
+                    "OpenShell guest workspace helper check returned {}",
+                    status.code()
+                )
+            })? {
+                match event.payload {
+                    Some(wire::event::Payload::Stdout(bytes)) => {
+                        ensure!(
+                            identity.len() + bytes.data.len() <= 64,
+                            "OpenShell guest workspace helper returned an invalid protocol"
+                        );
+                        identity.extend(bytes.data);
+                    }
+                    Some(wire::event::Payload::Exit(exit)) => {
+                        ensure!(
+                            exit.exit_code == 0 && identity == WORKSPACE_PROTOCOL,
+                            "OpenShell guest workspace helper is unavailable or incompatible"
+                        );
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+            }
+            anyhow::bail!("OpenShell guest workspace helper returned no exit status")
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("OpenShell guest workspace helper check timed out"))?
+    }
     async fn start(&self, options: SandboxSpawnOptions) -> Result<Process> {
         ensure!(
             !options
@@ -362,6 +142,17 @@ impl Remote {
             "OpenShell command cancelled"
         );
         self.ready().await?;
+        // This checks the guest API version for compatibility, not isolation.
+        self.helper_ready
+            .get_or_try_init(|| self.verify_helper())
+            .await?;
+        ensure!(
+            !options
+                .abort
+                .as_ref()
+                .is_some_and(|token| token.is_cancelled()),
+            "OpenShell command cancelled"
+        );
         let id = uuid::Uuid::new_v4().to_string();
         let request = self.command(options.clone(), &id)?;
         let rpc = self.rpc()?.clone();
@@ -586,7 +377,7 @@ impl SandboxProcess for Process {
 async fn kill(rpc: &Rpc, name: &str, id: &str) -> Result<()> {
     let request = wire::Exec {
         sandbox: name.into(),
-        command: vec!["python3".into(), "-c".into(), KILL.into(), id.into()],
+        command: vec![WORKSPACE_HELPER.into(), "kill".into(), id.into()],
         workdir: "/sandbox".into(),
         no_login_shell: true,
         workspace_scope: rpc.scope(),
@@ -640,8 +431,8 @@ impl InternalSandboxSession for Remote {
         Box::pin(async move {
             let process = self
                 .start(SandboxSpawnOptions {
-                    cmd: "python3".into(),
-                    args: vec!["-c".into(), format!("{PATH_PARENT}{READ}"), path?],
+                    cmd: WORKSPACE_HELPER.into(),
+                    args: vec!["read".into(), path?],
                     ..Default::default()
                 })
                 .await?;
@@ -675,8 +466,8 @@ impl InternalSandboxSession for Remote {
         Box::pin(async move {
             let process = self
                 .start(SandboxSpawnOptions {
-                    cmd: "python3".into(),
-                    args: vec!["-c".into(), format!("{PATH_PARENT}{WRITE}"), path?],
+                    cmd: WORKSPACE_HELPER.into(),
+                    args: vec!["write".into(), path?],
                     ..Default::default()
                 })
                 .await?;
@@ -732,10 +523,9 @@ impl InternalSandboxSession for Remote {
             }
             let process = self
                 .start(SandboxSpawnOptions {
-                    cmd: "python3".into(),
+                    cmd: WORKSPACE_HELPER.into(),
                     args: vec![
-                        "-c".into(),
-                        format!("{PATH_PARENT}{REMOVE}"),
+                        "remove".into(),
                         path,
                         options.recursive.to_string(),
                         options.force.to_string(),
@@ -771,3 +561,7 @@ impl InternalSandboxSession for Remote {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "session_admission_tests.rs"]
+mod admission_tests;

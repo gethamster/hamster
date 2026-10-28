@@ -92,7 +92,7 @@ impl Rpc {
             .map_err(|_| anyhow::anyhow!("OpenShell access unavailable"))?;
         let request = self.request(body, operation)?;
         tokio::time::timeout(
-            Duration::from_secs(30),
+            unary_timeout(method),
             client.unary(
                 request,
                 http::uri::PathAndQuery::from_static(method),
@@ -140,21 +140,39 @@ impl Rpc {
     }
     pub async fn exec(
         &self,
-        request: wire::Exec,
+        mut request: wire::Exec,
     ) -> Result<(
         tokio::sync::mpsc::Sender<wire::Input>,
         tonic::Streaming<wire::Event>,
     )> {
         let operation = request.request_id.clone();
         let (sender, receiver) = tokio::sync::mpsc::channel(8);
-        sender
-            .send(wire::Input {
+        // Interactive OpenShell reads initial input from subsequent stdin frames.
+        // Keep it in the stream so large initial input cannot fill the channel
+        // before the HTTP request starts or race later interactive writes.
+        let initial_stdin = bytes::Bytes::from(std::mem::take(&mut request.stdin));
+        let initial = futures::stream::once(async move {
+            wire::Input {
                 payload: Some(wire::input::Payload::Start(request)),
-            })
-            .await?;
-        let stream = futures::stream::unfold(receiver, |mut receiver| async move {
+            }
+        });
+        let stdin = futures::stream::unfold(initial_stdin, |mut remaining| async move {
+            if remaining.is_empty() {
+                return None;
+            }
+            let chunk = remaining.split_to(remaining.len().min(65536));
+            Some((
+                wire::Input {
+                    payload: Some(wire::input::Payload::Stdin(chunk.to_vec())),
+                },
+                remaining,
+            ))
+        });
+        let interactive = futures::stream::unfold(receiver, |mut receiver| async move {
             receiver.recv().await.map(|value| (value, receiver))
         });
+        use futures::StreamExt;
+        let stream = initial.chain(stdin).chain(interactive);
         let request = self.request(stream, &operation)?;
         let mut client = Grpc::new(self.channel.clone()).max_decoding_message_size(4 * 1024 * 1024);
         client
@@ -269,5 +287,42 @@ impl Rpc {
             "OpenShell workload template differs from approved template"
         );
         Ok(meta.id.clone())
+    }
+}
+
+fn unary_timeout(method: &str) -> Duration {
+    match method {
+        "/openshell.v1.OpenShell/CreateSandbox"
+        | "/openshell.v1.OpenShell/StartSandbox"
+        | "/openshell.v1.OpenShell/StopSandbox"
+        | "/openshell.v1.OpenShell/DeleteSandbox" => Duration::from_secs(750),
+        _ => Duration::from_secs(30),
+    }
+}
+#[cfg(test)]
+mod timeout_tests {
+    #[test]
+    fn only_lifecycle_calls_receive_the_bounded_proxy_margin() {
+        for method in [
+            "CreateSandbox",
+            "StartSandbox",
+            "StopSandbox",
+            "DeleteSandbox",
+        ] {
+            assert_eq!(
+                super::unary_timeout(&format!("/openshell.v1.OpenShell/{method}")),
+                std::time::Duration::from_secs(750)
+            );
+        }
+        for method in [
+            "/openshell.v1.OpenShell/GetSandbox",
+            "/other/CreateSandbox",
+            "unknown",
+        ] {
+            assert_eq!(
+                super::unary_timeout(method),
+                std::time::Duration::from_secs(30)
+            );
+        }
     }
 }

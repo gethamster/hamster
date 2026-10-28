@@ -1,403 +1,40 @@
-use super::{
-    config::{Config, Context},
-    rpc::Rpc,
-    wire,
-};
+use super::wire;
 use bytes::Bytes;
-use futures::Stream;
-use std::{
-    pin::Pin,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    task::{Context as PollContext, Poll},
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
 };
-use tonic::{Request, Response, Status};
+#[path = "transport_fixture.rs"]
+mod fixture;
+use fixture::{fixture, fixture_options, fixture_with_creation};
 
-#[derive(Clone)]
-struct Fixture {
-    root: Arc<tempfile::TempDir>,
-    creation: Option<Arc<AtomicBool>>,
-}
-impl tonic::server::NamedService for Fixture {
-    const NAME: &'static str = "openshell.v1.OpenShell";
-}
-impl tower::Service<http::Request<tonic::body::Body>> for Fixture {
-    type Response = http::Response<tonic::body::Body>;
-    type Error = std::convert::Infallible;
-    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
-    fn poll_ready(&mut self, _: &mut PollContext<'_>) -> Poll<Result<(), Self::Error>> {
-        Poll::Ready(Ok(()))
-    }
-    fn call(&mut self, request: http::Request<tonic::body::Body>) -> Self::Future {
-        let root = self.root.clone();
-        let creation = self.creation.clone();
-        Box::pin(async move {
-            if request.uri().path().ends_with("/ForwardTcp") {
-                let mut grpc = tonic::server::Grpc::new(tonic_prost::ProstCodec::default());
-                return Ok(grpc.streaming(ForwardFixture, request).await);
-            }
-            if request.uri().path().ends_with("/GetSandbox") {
-                let mut grpc = tonic::server::Grpc::new(tonic_prost::ProstCodec::default());
-                if creation
-                    .as_ref()
-                    .is_some_and(|state| !state.load(Ordering::SeqCst))
-                {
-                    return Ok(grpc.unary(MissingFixture, request).await);
-                }
-                return Ok(grpc.unary(GetFixture, request).await);
-            }
-            if request.uri().path().ends_with("/CreateSandbox") {
-                let mut grpc = tonic::server::Grpc::new(tonic_prost::ProstCodec::default());
-                return Ok(grpc.unary(CreateFixture(creation.unwrap()), request).await);
-            }
-            let mut grpc = tonic::server::Grpc::new(tonic_prost::ProstCodec::default());
-            Ok(grpc.streaming(ExecFixture { root }, request).await)
-        })
-    }
-}
-struct ExecFixture {
-    root: Arc<tempfile::TempDir>,
-}
-impl tonic::server::StreamingService<wire::Input> for ExecFixture {
-    type Response = wire::Event;
-    type ResponseStream = Pin<Box<dyn Stream<Item = Result<wire::Event, Status>> + Send>>;
-    type Future =
-        Pin<Box<dyn Future<Output = Result<Response<Self::ResponseStream>, Status>> + Send>>;
-    fn call(&mut self, request: Request<tonic::Streaming<wire::Input>>) -> Self::Future {
-        let root = self.root.clone();
-        Box::pin(async move {
-            if request
-                .metadata()
-                .get("authorization")
-                .and_then(|v| v.to_str().ok())
-                != Some("Bearer test-token-000000000000000000000000")
-            {
-                return Err(Status::unauthenticated("denied"));
-            }
-            for key in [
-                "x-foundry-actor-id",
-                "x-foundry-organization-id",
-                "x-foundry-conversation-id",
-                "x-foundry-operation-id",
-            ] {
-                if !request
-                    .metadata()
-                    .get(key)
-                    .and_then(|v| v.to_str().ok())
-                    .is_some_and(|v| uuid::Uuid::parse_str(v).is_ok())
-                {
-                    return Err(Status::permission_denied("context missing"));
-                }
-            }
-            let mut input = request.into_inner();
-            let first = input
-                .message()
-                .await?
-                .ok_or_else(|| Status::invalid_argument("start required"))?;
-            let Some(wire::input::Payload::Start(mut start)) = first.payload else {
-                return Err(Status::invalid_argument("start required"));
-            };
-            if start.workspace_scope.as_ref().map(|s| s.workspace.as_str()) != Some("test") {
-                return Err(Status::permission_denied("workspace"));
-            }
-            let prefix = root.path().to_string_lossy();
-            start.command = start
-                .command
-                .iter()
-                .map(|arg| {
-                    let arg=arg.replace("/sandbox", &prefix);
-                    if cfg!(target_os="macos") && arg.contains("'/proc/'") {
-                        format!("import subprocess\n{}",arg
-                            .replace("open('/proc/'+str(p.pid)+'/stat').read().rsplit(')',1)[1].split()[19]", "subprocess.check_output(['ps','-o','lstart=','-p',str(p.pid)],text=True).strip()")
-                            .replace("open('/proc/'+str(p['pid'])+'/stat').read().rsplit(')',1)[1].split()[19]", "subprocess.check_output(['ps','-o','lstart=','-p',str(p['pid'])],text=True).strip()"))
-                    } else {arg}
-                })
-                .collect();
-            let (tx, rx) = tokio::sync::mpsc::channel(8);
-            tokio::spawn(async move {
-                use tokio::io::{AsyncReadExt, AsyncWriteExt};
-                let mut command = tokio::process::Command::new(&start.command[0]);
-                command
-                    .current_dir(root.path())
-                    .args(&start.command[1..])
-                    .stdin(std::process::Stdio::piped())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::piped())
-                    .kill_on_drop(true);
-                let mut child = command.spawn().unwrap();
-                let mut stdin = child.stdin.take().unwrap();
-                let mut stdout = child.stdout.take().unwrap();
-                let mut stderr = child.stderr.take().unwrap();
-                let writer = tokio::spawn(async move {
-                    stdin.write_all(&start.stdin).await.unwrap();
-                    while let Some(frame) = input.message().await.unwrap() {
-                        if let Some(wire::input::Payload::Stdin(data)) = frame.payload {
-                            stdin.write_all(&data).await.unwrap();
-                        }
-                    }
-                    stdin.shutdown().await.unwrap();
-                });
-                let out = tx.clone();
-                let stdout_task = tokio::spawn(async move {
-                    let mut bytes = [0u8; 32768];
-                    loop {
-                        let n = stdout.read(&mut bytes).await.unwrap();
-                        if n == 0 {
-                            break;
-                        }
-                        if out
-                            .send(Ok(wire::Event {
-                                payload: Some(wire::event::Payload::Stdout(wire::Bytes {
-                                    data: bytes[..n].to_vec(),
-                                })),
-                            }))
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                });
-                let err = tx.clone();
-                let stderr_task = tokio::spawn(async move {
-                    let mut bytes = [0u8; 32768];
-                    loop {
-                        let n = stderr.read(&mut bytes).await.unwrap();
-                        if n == 0 {
-                            break;
-                        }
-                        if err
-                            .send(Ok(wire::Event {
-                                payload: Some(wire::event::Payload::Stderr(wire::Bytes {
-                                    data: bytes[..n].to_vec(),
-                                })),
-                            }))
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                });
-                let status = child.wait().await.unwrap();
-                writer.abort();
-                let _ = writer.await;
-                let _ = stdout_task.await;
-                let _ = stderr_task.await;
-                let _ = tx
-                    .send(Ok(wire::Event {
-                        payload: Some(wire::event::Payload::Exit(wire::Exit {
-                            exit_code: status.code().unwrap_or(137),
-                        })),
-                    }))
-                    .await;
-            });
-            Ok(Response::new(
-                Box::pin(futures::stream::unfold(rx, |mut rx| async move {
-                    rx.recv().await.map(|value| (value, rx))
-                })) as Self::ResponseStream,
-            ))
-        })
-    }
-}
-struct ForwardFixture;
-impl tonic::server::StreamingService<wire::ForwardFrame> for ForwardFixture {
-    type Response = wire::ForwardFrame;
-    type ResponseStream = Pin<Box<dyn Stream<Item = Result<wire::ForwardFrame, Status>> + Send>>;
-    type Future =
-        Pin<Box<dyn Future<Output = Result<Response<Self::ResponseStream>, Status>> + Send>>;
-    fn call(&mut self, request: Request<tonic::Streaming<wire::ForwardFrame>>) -> Self::Future {
-        Box::pin(async move {
-            if request.metadata().get("x-openshell-sandbox-id").is_none() {
-                return Err(Status::permission_denied("sandbox identity required"));
-            }
-            let mut frames = request.into_inner();
-            let first = frames
-                .message()
-                .await?
-                .ok_or_else(|| Status::invalid_argument("initial frame required"))?;
-            let Some(wire::forward::Payload::Init(init)) = first.payload else {
-                return Err(Status::invalid_argument("initial frame required"));
-            };
-            let target = init
-                .tcp
-                .ok_or_else(|| Status::invalid_argument("TCP target required"))?;
-            if target.host != "127.0.0.1"
-                || target.port == 0
-                || target.port > 65535
-                || init.workspace != "test"
-            {
-                return Err(Status::permission_denied("target denied"));
-            }
-            let tcp = tokio::net::TcpStream::connect(("127.0.0.1", target.port as u16))
-                .await
-                .map_err(|_| Status::unavailable("target unavailable"))?;
-            let (mut reader, mut writer) = tcp.into_split();
-            let (sender, receiver) = tokio::sync::mpsc::channel(8);
-            tokio::spawn(async move {
-                use tokio::io::{AsyncReadExt, AsyncWriteExt};
-                let input = tokio::spawn(async move {
-                    while let Some(frame) = frames.message().await.unwrap() {
-                        if let Some(wire::forward::Payload::Data(data)) = frame.payload {
-                            writer.write_all(&data).await.unwrap();
-                        }
-                    }
-                    writer.shutdown().await.unwrap();
-                });
-                let mut bytes = [0u8; 16384];
-                loop {
-                    let count = reader.read(&mut bytes).await.unwrap();
-                    if count == 0 {
-                        break;
-                    }
-                    if sender
-                        .send(Ok(wire::ForwardFrame {
-                            payload: Some(wire::forward::Payload::Data(bytes[..count].to_vec())),
-                        }))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                input.abort();
-            });
-            Ok(Response::new(Box::pin(futures::stream::unfold(
-                receiver,
-                |mut receiver| async move { receiver.recv().await.map(|value| (value, receiver)) },
-            )) as Self::ResponseStream))
-        })
-    }
-}
-// Decode the spec as raw bytes to verify field presence independently of the client model.
-#[derive(Clone, PartialEq, prost::Message)]
-struct ObservedCreate {
-    #[prost(bytes = "vec", tag = "1")]
-    spec: Vec<u8>,
-    #[prost(string, tag = "2")]
-    name: String,
-    #[prost(string, tag = "6")]
-    workload_template: String,
-    #[prost(message, optional, tag = "7")]
-    workspace_scope: Option<wire::Workspace>,
-}
-struct MissingFixture;
-impl tonic::server::UnaryService<wire::Get> for MissingFixture {
-    type Response = wire::SandboxResponse;
-    type Future = std::future::Ready<Result<Response<Self::Response>, Status>>;
-    fn call(&mut self, _: Request<wire::Get>) -> Self::Future {
-        std::future::ready(Err(Status::not_found("not created")))
-    }
-}
-struct CreateFixture(Arc<AtomicBool>);
-impl tonic::server::UnaryService<ObservedCreate> for CreateFixture {
-    type Response = wire::SandboxResponse;
-    type Future = std::future::Ready<Result<Response<Self::Response>, Status>>;
-    fn call(&mut self, request: Request<ObservedCreate>) -> Self::Future {
-        let body = request.into_inner();
-        // SandboxSpec.policy (tag 7), length 2, SandboxPolicy.version (tag 1) = 1.
-        // No filesystem, process, network, or inline template fields are present.
-        if body.spec != [0x3a, 0x02, 0x08, 0x01]
-            || body.workload_template != "system-agent"
-            || body
-                .workspace_scope
-                .as_ref()
-                .map(|scope| scope.workspace.as_str())
-                != Some("test")
-        {
-            return std::future::ready(Err(Status::invalid_argument("strict VM policy required")));
-        }
-        self.0.store(true, Ordering::SeqCst);
-        GetFixture.call(Request::new(wire::Get {
-            name: body.name,
-            workspace_scope: body.workspace_scope,
-        }))
-    }
-}
-struct GetFixture;
-impl tonic::server::UnaryService<wire::Get> for GetFixture {
-    type Response = wire::SandboxResponse;
-    type Future = std::future::Ready<Result<Response<Self::Response>, Status>>;
-    fn call(&mut self, request: Request<wire::Get>) -> Self::Future {
-        let body = request.into_inner();
-        std::future::ready(Ok(Response::new(wire::SandboxResponse {
-            sandbox: Some(wire::Sandbox {
-                metadata: Some(wire::Meta {
-                    id: "00000000-0000-4000-8000-000000000099".into(),
-                    name: body.name,
-                    workspace: "test".into(),
-                    ..Default::default()
-                }),
-                spec: Some(wire::Spec {
-                    policy: None,
-                    template: Some(wire::Template {
-                        image: Config::fixture().image,
-                    }),
-                }),
-                status: Some(wire::Status { phase: 2 }),
-                provenance: Some(wire::Provenance {
-                    name: "system-agent".into(),
-                    resource_version: "1".into(),
-                }),
-            }),
-        })))
-    }
-}
-async fn fixture() -> (Rpc, tokio::task::JoinHandle<()>) {
-    fixture_with_creation(None).await
-}
-async fn fixture_with_creation(
-    creation: Option<Arc<AtomicBool>>,
-) -> (Rpc, tokio::task::JoinHandle<()>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let incoming = futures::stream::unfold(listener, |listener| async move {
-        Some((listener.accept().await.map(|v| v.0), listener))
-    });
-    let server = tokio::spawn(async move {
-        tonic::transport::Server::builder()
-            .add_service(Fixture {
-                root: Arc::new(tempfile::tempdir().unwrap()),
-                creation,
-            })
-            .serve_with_incoming(incoming)
-            .await
-            .unwrap();
-    });
-    let mut config = Config::fixture();
-    config.endpoint = format!("http://{address}");
-    let rpc = Rpc::connect(
-        Arc::new(config),
-        Context {
-            actor_id: "00000000-0000-4000-8000-000000000001".into(),
-            organization_id: "00000000-0000-4000-8000-000000000002".into(),
-            conversation_id: "00000000-0000-4000-8000-000000000003".into(),
-            project_id: "chief".into(),
-            external_grant_id: None,
-        },
-    )
-    .await
-    .unwrap();
-    (rpc, server)
-}
 #[tokio::test]
 async fn native_grpc_stream_roundtrips_binary_stdin_stdout_and_exit() {
     let (rpc, server) = fixture().await;
     let input = Bytes::from((0..512 * 1024).map(|i| (i % 251) as u8).collect::<Vec<_>>());
-    let (sender,mut output)=rpc.exec(wire::Exec{sandbox:"system-test".into(),command:vec!["python3".into(),"-c".into(),"import sys;sys.stdout.buffer.write(sys.stdin.buffer.read());sys.stderr.write('finished');sys.exit(7)".into()],workspace_scope:rpc.scope(),request_id:uuid::Uuid::new_v4().to_string(),..Default::default()}).await.unwrap();
+    let (sender, mut output) = rpc
+        .exec(wire::Exec {
+            sandbox: "system-test".into(),
+            command: vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "cat; printf finished >&2; exit 7".into(),
+            ],
+            stdin: input.to_vec(),
+            workspace_scope: rpc.scope(),
+            request_id: uuid::Uuid::new_v4().to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     let writer = tokio::spawn({
-        let input = input.clone();
         async move {
-            for chunk in input.chunks(32768) {
-                sender
-                    .send(wire::Input {
-                        payload: Some(wire::input::Payload::Stdin(chunk.to_vec())),
-                    })
-                    .await
-                    .unwrap();
-            }
+            sender
+                .send(wire::Input {
+                    payload: Some(wire::input::Payload::Stdin(b"interactive-tail".to_vec())),
+                })
+                .await
+                .unwrap();
         }
     });
     let mut actual = Vec::new();
@@ -412,7 +49,9 @@ async fn native_grpc_stream_roundtrips_binary_stdin_stdout_and_exit() {
         }
     }
     writer.await.unwrap();
-    assert_eq!(actual, input);
+    assert_eq!(actual.len(), input.len() + b"interactive-tail".len());
+    assert!(actual.starts_with(&input));
+    assert!(actual.ends_with(b"interactive-tail"));
     assert_eq!(stderr, b"finished");
     assert_eq!(exit, Some(7));
     server.abort();
@@ -472,7 +111,9 @@ async fn resume_rejects_replaced_identity_and_changed_template() {
     server.abort();
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
+#[ignore = "requires the real Linux kata-workspace binary via SYSTEM_TEST_KATA_WORKSPACE_BINARY"]
 async fn resumed_remote_transfers_binary_files_and_cancels_real_process_group() {
     use adam::{InternalSandboxSession, SandboxSpawnOptions};
     let (rpc, server) = fixture().await;
@@ -516,7 +157,17 @@ async fn resumed_remote_transfers_binary_files_and_cancels_real_process_group() 
         bytes,
         "failed uploads cannot replace an existing file"
     );
-    let link=session.run(SandboxSpawnOptions{cmd:"python3".into(),args:vec!["-c".into(),"import os;os.symlink('/etc/passwd','/sandbox/file-link');os.symlink('/tmp','/sandbox/directory-link')".into()],..Default::default()}).await.unwrap();
+    let link = session
+        .run(SandboxSpawnOptions {
+            cmd: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "ln -s /etc/passwd /sandbox/file-link; ln -s /tmp /sandbox/directory-link".into(),
+            ],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     assert_eq!(link.exit_code, 0);
     assert!(session.read_binary_file("file-link").await.is_err());
     assert!(
@@ -528,11 +179,8 @@ async fn resumed_remote_transfers_binary_files_and_cancels_real_process_group() 
 
     let process = remote
         .spawn(SandboxSpawnOptions {
-            cmd: "python3".into(),
-            args: vec![
-                "-c".into(),
-                "import time;print('ready',flush=True);time.sleep(60)".into(),
-            ],
+            cmd: "/bin/sh".into(),
+            args: vec!["-c".into(), "printf 'ready\n'; sleep 60".into()],
             ..Default::default()
         })
         .await
@@ -605,4 +253,175 @@ async fn create_sends_versioned_vm_policy_without_overriding_workload_template()
     server.abort();
     result.expect("strict adapter must accept the encoded creation policy");
     assert!(creation.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn native_operations_use_the_pinned_rust_workspace_helper_contract() {
+    use adam::{InternalSandboxSession, SandboxRemovePathOptions, SandboxSpawnOptions};
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let (rpc, server) =
+        fixture_options(None, Some(captured.clone()), "openshell-kata-workspace/1\n").await;
+    let remote = Arc::new(super::session::Remote::new(
+        rpc.config.clone(),
+        "system-test".into(),
+        None,
+    ));
+    remote.admit(rpc.context.clone()).await.unwrap();
+    let argument = "literal 'quoted'; $(not-a-shell)";
+    let process = remote
+        .spawn(SandboxSpawnOptions {
+            cmd: "/bin/echo".into(),
+            args: vec![argument.into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    process.kill().await.unwrap();
+    process.close_stdin().await.unwrap();
+    assert_eq!(process.wait().await.unwrap(), 0);
+    let session = adam_sandbox::build_sandbox_session(remote);
+    session
+        .write_binary_file("src/data.bin", Bytes::from_static(b"binary\0data"))
+        .await
+        .unwrap();
+    assert_eq!(
+        session
+            .read_binary_file("src/data.bin")
+            .await
+            .unwrap()
+            .unwrap(),
+        Bytes::new()
+    );
+    session
+        .remove_path(SandboxRemovePathOptions {
+            path: "src/data.bin".into(),
+            recursive: false,
+            force: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let requests = captured.lock().unwrap();
+    assert_eq!(requests.len(), 6);
+    assert_eq!(
+        requests[0].command,
+        ["/usr/local/bin/kata-workspace", "protocol"]
+    );
+    let requests = &requests[1..];
+    for request in requests.iter() {
+        assert_eq!(request.command[0], "/usr/local/bin/kata-workspace");
+        assert!(request.no_login_shell);
+        assert_eq!(request.workspace_scope.as_ref().unwrap().workspace, "test");
+        assert!(request.command.iter().all(|arg| arg != "python3"));
+    }
+    assert_eq!(requests[0].command[1], "run");
+    uuid::Uuid::parse_str(&requests[0].command[2]).unwrap();
+    let command: Vec<String> = serde_json::from_str(&requests[0].command[3]).unwrap();
+    assert_eq!(command, ["/bin/echo", argument]);
+    assert_eq!(
+        requests[1].command,
+        [
+            "/usr/local/bin/kata-workspace",
+            "kill",
+            &requests[0].command[2]
+        ]
+    );
+    for (request, expected) in requests[2..].iter().zip([
+        vec![
+            "/usr/local/bin/kata-workspace",
+            "write",
+            "/sandbox/src/data.bin",
+        ],
+        vec![
+            "/usr/local/bin/kata-workspace",
+            "read",
+            "/sandbox/src/data.bin",
+        ],
+        vec![
+            "/usr/local/bin/kata-workspace",
+            "remove",
+            "/sandbox/src/data.bin",
+            "false",
+            "true",
+        ],
+    ]) {
+        assert_eq!(request.command[1], "run");
+        let command: Vec<String> = serde_json::from_str(&request.command[3]).unwrap();
+        assert_eq!(command, expected);
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn an_incompatible_guest_helper_never_starts_user_commands() {
+    use adam::{InternalSandboxSession, SandboxSpawnOptions};
+    for protocol in [
+        "",
+        "openshell-kata-workspace/2\n",
+        "openshell-kata-workspace/1\nextra",
+    ] {
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let (rpc, server) = fixture_options(None, Some(captured.clone()), protocol).await;
+        let remote = super::session::Remote::new(rpc.config.clone(), "system-test".into(), None);
+        remote.admit(rpc.context.clone()).await.unwrap();
+        let error = match remote
+            .spawn(SandboxSpawnOptions {
+                cmd: "/bin/true".into(),
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(_) => panic!("incompatible guest helper must not admit a process"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("workspace helper"));
+        assert_eq!(captured.lock().unwrap().len(), 1);
+        server.abort();
+    }
+}
+
+#[test]
+fn tls_client_selects_a_provider_in_a_fresh_process() {
+    const CHILD: &str = "SYSTEM_TEST_OPENSHELL_TLS_PROVIDER_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "openshell::transport_tests::tls_client_selects_a_provider_in_a_fresh_process",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "fresh-process TLS client regression failed"
+        );
+        return;
+    }
+    assert!(tokio_rustls::rustls::crypto::CryptoProvider::get_default().is_none());
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let (config, context, server, certificates) = fixture::tls_fixture().await;
+        let rpc = super::rpc::Rpc::connect(Arc::new(config.clone()), context.clone())
+            .await
+            .unwrap();
+        assert!(rpc.find("system-test").await.unwrap().is_some());
+        let other = rcgen::generate_simple_self_signed(vec!["unrelated.invalid".into()]).unwrap();
+        let wrong_ca = certificates.path().join("wrong-ca.pem");
+        std::fs::write(&wrong_ca, other.cert.pem()).unwrap();
+        let wrong = super::config::Config {
+            ca_file: Some(wrong_ca),
+            ..config
+        };
+        assert!(
+            super::rpc::Rpc::connect(Arc::new(wrong), context)
+                .await
+                .is_err()
+        );
+        assert!(
+            tokio_rustls::rustls::crypto::CryptoProvider::get_default().is_none(),
+            "client must not install a global provider"
+        );
+        server.abort();
+    });
 }
