@@ -11,6 +11,12 @@ use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
+
+// A locked, delayed, blocked or exhausted predecessor remains an ordering barrier.
+// SKIP LOCKED can select another thread, never a later message of the same thread.
+const NEXT_DELIVERY: &str = "SELECT d.id,d.text,d.thread_id,d.question_id,d.origin_actor_id,d.origin_grant_id,d.attempts,d.retry_after_attempt,w.grant_id,w.actor_id,w.conversation_id,w.org_id,w.project_id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id WHERE d.state='queued' AND d.next_attempt_at<=now() AND NOT EXISTS(SELECT 1 FROM team_deliveries prior WHERE prior.thread_id=d.thread_id AND prior.sequence<d.sequence AND prior.state<>'delivered') ORDER BY d.sequence FOR UPDATE OF d SKIP LOCKED LIMIT 1";
+const DELIVERY_ATTEMPTS: i32 = 5;
+
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
     crate::workspace::payload_id(args, key)
 }
@@ -55,6 +61,18 @@ pub(crate) async fn status(
     .await?;
     let questions = sqlx::query("SELECT id,question,respondent_id,answer,answered_by,answered_at FROM team_questions WHERE thread_id=$1 ORDER BY id")
         .bind(thread).fetch_all(&state.pool).await?;
+    let deliveries = sqlx::query("SELECT id,sequence,state,attempts,failure_code FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence")
+        .bind(thread).fetch_all(&state.pool).await?;
+    let deliveries: Vec<Value> = deliveries
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<Uuid,_>("id"), "sequence": r.get::<i64,_>("sequence"),
+                "state": r.get::<String,_>("state"), "attempts": r.get::<i32,_>("attempts"),
+                "failureCode": r.get::<Option<String>,_>("failure_code")
+            })
+        })
+        .collect();
     let audience = crate::intelligence::browser_context(state, actor, org, Some(thread))
         .await?
         .audience;
@@ -70,7 +88,7 @@ pub(crate) async fn status(
         }
     }
     Ok(
-        json!({"threadId":thread,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
+        json!({"threadId":thread,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
     )
 }
 pub(crate) async fn external(
@@ -179,6 +197,40 @@ pub(crate) async fn external(
             sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,origin_actor_id,origin_grant_id,operation_id) VALUES($1,$2,$3,$4,$5,$6)")
                 .bind(Uuid::new_v4()).bind(thread).bind(message).bind(grant.actor_id).bind(grant.id).bind(op).execute(&mut *tx).await?;
             sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1").bind(thread).execute(&mut *tx).await?;
+        }
+    } else if operation == "team.retry" {
+        state
+            .authz
+            .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, "execute")
+            .await?;
+        let delivery = id(args, "deliveryId")?;
+        let prior = sqlx::query("SELECT delivery_id,grant_id FROM team_delivery_retries WHERE thread_id=$1 AND actor_id=$2 AND operation_id=$3")
+            .bind(thread).bind(grant.actor_id).bind(op).fetch_optional(&mut *tx).await?;
+        if let Some(prior) = prior {
+            if prior.get::<Uuid, _>("delivery_id") != delivery
+                || prior.get::<Uuid, _>("grant_id") != grant.id
+            {
+                return Err(AppError::Conflict("Retry identity changed.".into()));
+            }
+        } else {
+            let owner_id: Uuid =
+                sqlx::query_scalar("SELECT grant_id FROM team_work WHERE thread_id=$1")
+                    .bind(thread)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            let owner = agent_access::active_grant(state, owner_id).await?;
+            authorize(state, &owner, thread, "execute").await?;
+            let changed = sqlx::query("UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts,failure_code=NULL,next_attempt_at=now() WHERE id IN (SELECT id FROM team_deliveries WHERE id=$1 AND thread_id=$2 AND state='exhausted' FOR UPDATE SKIP LOCKED)")
+                .bind(delivery).bind(thread).execute(&mut *tx).await?;
+            if changed.rows_affected() != 1 {
+                return Err(AppError::Conflict("Only an exhausted delivery can be retried; authority or terminal-session blocks require reconciliation.".into()));
+            }
+            sqlx::query("INSERT INTO team_delivery_retries(thread_id,actor_id,operation_id,delivery_id,grant_id) VALUES($1,$2,$3,$4,$5)")
+                .bind(thread).bind(grant.actor_id).bind(op).bind(delivery).bind(grant.id).execute(&mut *tx).await?;
+            sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1")
+                .bind(thread)
+                .execute(&mut *tx)
+                .await?;
         }
     } else if operation == "team.answer" {
         let owner_grant: Uuid =
@@ -439,7 +491,7 @@ pub(crate) async fn native(
 /// A worker holds a database lock across admission; a crash releases it for exact replay.
 pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
     let mut tx = state.pool.begin().await?;
-    let row = sqlx::query("SELECT d.id,d.text,d.thread_id,d.question_id,d.origin_actor_id,d.origin_grant_id,w.grant_id,w.actor_id,w.conversation_id,w.org_id,w.project_id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id WHERE d.state='queued' AND d.next_attempt_at<=now() ORDER BY d.next_attempt_at,d.id FOR UPDATE OF d SKIP LOCKED LIMIT 1").fetch_optional(&mut *tx).await?;
+    let row = sqlx::query(NEXT_DELIVERY).fetch_optional(&mut *tx).await?;
     let Some(row) = row else {
         return Ok(false);
     };
@@ -498,7 +550,7 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
     }
     .await;
     if result.is_ok() {
-        sqlx::query("UPDATE team_deliveries SET state='delivered',attempts=attempts+1 WHERE id=$1")
+        sqlx::query("UPDATE team_deliveries SET state='delivered',attempts=attempts+1,failure_code=NULL WHERE id=$1")
             .bind(delivery)
             .execute(&mut *tx)
             .await?;
@@ -510,16 +562,32 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
             | AppError::NotFound
             | AppError::AgentSessionEnded)
     ) {
-        sqlx::query("UPDATE team_deliveries SET state='blocked',attempts=attempts+1 WHERE id=$1")
+        sqlx::query("UPDATE team_deliveries SET state='blocked',attempts=attempts+1,failure_code='authority_or_session' WHERE id=$1")
             .bind(delivery)
             .execute(&mut *tx)
             .await?;
         sqlx::query("UPDATE team_work SET state='blocked',progress='Continuation requires renewed authority or session reconciliation.',updated_at=now() WHERE thread_id=$1").bind(thread).execute(&mut *tx).await?;
     } else {
-        sqlx::query("UPDATE team_deliveries SET attempts=attempts+1,next_attempt_at=now()+interval '30 seconds' WHERE id=$1").bind(delivery).execute(&mut *tx).await?;
+        record_transient_failure(&mut tx, delivery, thread).await?;
     }
     tx.commit().await?;
     result.map(|_| true)
+}
+
+/// Retain the immutable delivery identity across bounded retry cycles.
+async fn record_transient_failure(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    delivery: Uuid,
+    thread: Uuid,
+) -> AppResult<()> {
+    // The caller owns the delivery row lock. Never expose raw transport errors.
+    let exhausted: bool = sqlx::query_scalar("UPDATE team_deliveries SET attempts=attempts+1,state=CASE WHEN attempts-retry_after_attempt+1 >= $2 THEN 'exhausted' ELSE 'queued' END,failure_code='transport_unavailable',next_attempt_at=now()+interval '30 seconds' WHERE id=$1 RETURNING state='exhausted'")
+        .bind(delivery).bind(DELIVERY_ATTEMPTS).fetch_one(&mut **tx).await?;
+    if exhausted {
+        sqlx::query("UPDATE team_work SET state='blocked',progress='Message delivery exhausted its retry budget. An authorized teammate can retry the retained delivery.',updated_at=now() WHERE thread_id=$1")
+            .bind(thread).execute(&mut **tx).await?;
+    }
+    Ok(())
 }
 
 /// Background reconciliation projects lifecycle only; private event bodies stay private.
@@ -603,3 +671,6 @@ mod tests {
         assert_eq!(observed_lifecycle(&batched, 2), "ready");
     }
 }
+
+#[cfg(test)]
+mod delivery_tests;

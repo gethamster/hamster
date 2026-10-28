@@ -5,6 +5,7 @@ type SharedWork = {
   state?: string | null;
   progress?: string | null;
   workspace?: { phase: string; generation: number; draftCheckpoint?: string | null; hydratedRevision?: string | null } | null;
+  deliveries?: { id: string; state: string; attempts: number }[];
   questions: { id: string; question: string; respondentId: string; answer?: string | null; answeredBy?: string | null }[];
 };
 type Decision = { acceptanceId: string; applicability: string; fileId: string; revision: string; acceptedAt: string };
@@ -35,6 +36,7 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
     <h3>Shared work</h3>
     {work?.workspace && <p>{work.workspace.phase === "suspended" ? "Workspace paused · private draft saved" : work.workspace.phase === "suspending" ? "Saving draft and pausing workspace" : "Workspace available"}</p>}
     {work?.state && <p>{work.state}{work.progress ? ` · ${work.progress}` : ""}</p>}
+    {work?.deliveries?.filter(delivery => delivery.state === "exhausted").map(delivery => <p key={delivery.id}>Message delivery paused after {delivery.attempts} attempts. An authorized teammate can retry this delivery through their connected agent.</p>)}
     {work?.questions.map(question => <div key={question.id}>
       <p><strong>{question.question}</strong></p>
       <p>{question.answer ? `${member(question.answeredBy)} answered: ${question.answer}` : `Waiting for ${member(question.respondentId)}`}</p>

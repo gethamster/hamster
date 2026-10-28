@@ -236,6 +236,7 @@ pub const OPERATIONS: &[&str] = &[
     "team.get",
     "team.answer",
     "team.message",
+    "team.retry",
     "knowledge.publish",
     "knowledge.read",
     "knowledge.accepted",
