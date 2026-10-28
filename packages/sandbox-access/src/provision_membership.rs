@@ -1,13 +1,18 @@
 //! Exact tenant workspace membership, including a separate policy-only broker subject.
 use super::{remote, scope};
-use crate::{ApiError, proto::openshell::v1::*, store::Binding};
+use crate::{ApiError, config::DeploymentProfile, proto::openshell::v1::*, store::Binding};
 use axum::http::StatusCode;
 use std::collections::BTreeSet;
 use tonic::transport::Channel;
 
 /// Derive a distinct broker subject without accepting caller-selected authority.
-pub(crate) fn network_policy_principal(binding: &Binding) -> Result<String, ApiError> {
-    crate::config::tenant_name(&binding.tenant_id).map_err(|_| mismatch("binding_invalid"))?;
+pub(crate) fn network_policy_principal(
+    binding: &Binding,
+    deployment_profile: DeploymentProfile,
+) -> Result<String, ApiError> {
+    deployment_profile
+        .tenant_name(&binding.tenant_id)
+        .map_err(|_| mismatch("binding_invalid"))?;
     if binding.workspace_id != binding.tenant_id
         || binding.tenant_principal != format!("tenant:{}", binding.tenant_id)
     {
@@ -24,8 +29,9 @@ pub(crate) fn network_policy_principal(binding: &Binding) -> Result<String, ApiE
 pub(crate) fn expected_members(
     binding: &Binding,
     network_enabled: bool,
+    deployment_profile: DeploymentProfile,
 ) -> Result<Vec<WorkspaceMember>, ApiError> {
-    let network = network_policy_principal(binding)?;
+    let network = network_policy_principal(binding, deployment_profile)?;
     let user = WorkspaceMember {
         principal_subject: binding.tenant_principal.clone(),
         role: WorkspaceRole::User as i32,
@@ -52,8 +58,9 @@ pub(crate) fn verify_members(
     binding: &Binding,
     network_enabled: bool,
     response: ListWorkspaceMembersResponse,
+    deployment_profile: DeploymentProfile,
 ) -> Result<Vec<WorkspaceMember>, ApiError> {
-    let expected = expected_members(binding, network_enabled)?;
+    let expected = expected_members(binding, network_enabled, deployment_profile)?;
     validate_subset(&expected, &response)?;
     if response.members.len() != expected.len() {
         return Err(mismatch("membership_mismatch"));
@@ -68,8 +75,9 @@ pub(crate) async fn ensure_members(
     client: &mut open_shell_client::OpenShellClient<Channel>,
     binding: &Binding,
     network_enabled: bool,
+    deployment_profile: DeploymentProfile,
 ) -> Result<(), ApiError> {
-    let expected = expected_members(binding, network_enabled)?;
+    let expected = expected_members(binding, network_enabled, deployment_profile)?;
     let existing = read_members(client, binding).await?;
     validate_subset(&expected, &existing)?;
     for member in expected.iter().filter(|expected| {
@@ -96,6 +104,7 @@ pub(crate) async fn ensure_members(
         binding,
         network_enabled,
         read_members(client, binding).await?,
+        deployment_profile,
     )?;
     Ok(())
 }
@@ -104,8 +113,9 @@ pub(crate) async fn ensure_members(
 pub(super) async fn verify_removal(
     client: &mut open_shell_client::OpenShellClient<Channel>,
     binding: &Binding,
+    deployment_profile: DeploymentProfile,
 ) -> Result<bool, ApiError> {
-    let expected = expected_members(binding, true)?;
+    let expected = expected_members(binding, true, deployment_profile)?;
     let workspace = match client
         .get_workspace(GetWorkspaceRequest {
             name: binding.workspace_id.clone(),
@@ -137,11 +147,12 @@ pub(super) async fn verify_removal(
 pub(crate) async fn remove_members(
     client: &mut open_shell_client::OpenShellClient<Channel>,
     binding: &Binding,
+    deployment_profile: DeploymentProfile,
 ) -> Result<(), ApiError> {
-    if !verify_removal(client, binding).await? {
+    if !verify_removal(client, binding, deployment_profile).await? {
         return Ok(());
     }
-    for member in expected_members(binding, true)? {
+    for member in expected_members(binding, true, deployment_profile)? {
         let removed = client
             .remove_workspace_member(RemoveWorkspaceMemberRequest {
                 workspace_scope: scope(&binding.workspace_id),

@@ -57,9 +57,14 @@ pub(super) async fn seed(app: &App, binding: &Binding) -> Result<String> {
                 == Some("sandbox-access"),
         "refusing foreign workspace"
     );
-    crate::provision::ensure_members(&mut client, binding, config.network_profile.is_some())
-        .await
-        .map_err(|error| anyhow::anyhow!("fixture membership enrollment rejected: {}", error.1))?;
+    crate::provision::ensure_members(
+        &mut client,
+        binding,
+        config.network_profile.is_some(),
+        config.deployment_profile,
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!("fixture membership enrollment rejected: {}", error.1))?;
     let version = crate::templates::ensure(
         &mut client,
         binding,

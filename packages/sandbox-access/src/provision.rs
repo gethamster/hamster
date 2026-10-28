@@ -146,7 +146,11 @@ pub async fn enroll(
         .prepare(&tenant)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
     input.validate(&binding)?;
-    let _expected_members = expected_members(&binding, app.config.network_profile.is_some())?;
+    let _expected_members = expected_members(
+        &binding,
+        app.config.network_profile.is_some(),
+        app.config.deployment_profile,
+    )?;
     let endpoint = crate::proxy::foundry_endpoint(&app.config, &binding);
     if input
         .foundry_endpoint
@@ -227,7 +231,13 @@ pub async fn enroll(
     {
         return Err(ApiError(StatusCode::CONFLICT, "workspace_not_owned"));
     }
-    ensure_members(&mut client, &binding, app.config.network_profile.is_some()).await?;
+    ensure_members(
+        &mut client,
+        &binding,
+        app.config.network_profile.is_some(),
+        app.config.deployment_profile,
+    )
+    .await?;
     let template_version = crate::templates::ensure(
         &mut client,
         &binding,
@@ -288,7 +298,7 @@ pub async fn remove(
         Err(error) if error.code() == tonic::Code::NotFound => (),
         Err(error) => return Err(remote(error)),
     }
-    membership::verify_removal(&mut client, &binding).await?;
+    membership::verify_removal(&mut client, &binding, app.config.deployment_profile).await?;
     crate::templates::remove(
         &mut client,
         &binding,
@@ -296,7 +306,7 @@ pub async fn remove(
         app.config.sandbox_resource_profile,
     )
     .await?;
-    membership::remove_members(&mut client, &binding).await?;
+    membership::remove_members(&mut client, &binding, app.config.deployment_profile).await?;
     client
         .delete_workspace(request(
             &app,

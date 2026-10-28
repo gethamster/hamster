@@ -152,7 +152,7 @@ pub async fn forward(
             return Err(ApiError(StatusCode::FORBIDDEN, "network_update_denied"));
         }
         (
-            crate::provision::network_policy_principal(&binding)?,
+            crate::provision::network_policy_principal(&binding, app.config.deployment_profile)?,
             "config:write",
         )
     } else {

@@ -64,12 +64,24 @@ async fn snapshot(app: &App, tenant: &str) -> Result<Value, ApiError> {
     let mut client = provision::admin_client(app).await?;
     let workspace = workspace(&mut client, &binding).await?;
     let network_enabled = app.config.network_profile.is_some();
-    let members = members(&mut client, &binding, network_enabled).await?;
+    let members = members(
+        &mut client,
+        &binding,
+        network_enabled,
+        app.config.deployment_profile,
+    )
+    .await?;
     let (template, version) = templates::inspect(&mut client, &binding, &app.config).await?;
     // Workspace revisions do not establish member/template stability. Compare a
     // second complete collection before hashing; this is optimistic, not a lock.
     let confirmed_workspace = self::workspace(&mut client, &binding).await?;
-    let confirmed_members = self::members(&mut client, &binding, network_enabled).await?;
+    let confirmed_members = self::members(
+        &mut client,
+        &binding,
+        network_enabled,
+        app.config.deployment_profile,
+    )
+    .await?;
     let (confirmed_template, confirmed_version) =
         templates::inspect(&mut client, &binding, &app.config).await?;
     if confirmed_workspace != workspace
@@ -121,6 +133,7 @@ async fn members(
     client: &mut open_shell_client::OpenShellClient<tonic::transport::Channel>,
     binding: &Binding,
     network_enabled: bool,
+    deployment_profile: crate::config::DeploymentProfile,
 ) -> Result<Vec<WorkspaceMember>, ApiError> {
     let members = client
         .list_workspace_members(ListWorkspaceMembersRequest {
@@ -131,7 +144,7 @@ async fn members(
         .await
         .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "membership_lookup_failed"))?
         .into_inner();
-    provision::verify_members(binding, network_enabled, members)
+    provision::verify_members(binding, network_enabled, members, deployment_profile)
 }
 fn evidence(
     app: &App,
