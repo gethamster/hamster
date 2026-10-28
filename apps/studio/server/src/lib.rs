@@ -46,6 +46,7 @@ pub fn router(state: AppState) -> Router {
         .merge(authz::router())
         .merge(documents::router())
         .merge(knowledge_files::router())
+        .merge(team_work::minion::router())
         .merge(integrations::router())
         .merge(intelligence::router())
         .merge(workspace::router())

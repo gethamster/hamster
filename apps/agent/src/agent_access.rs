@@ -54,6 +54,11 @@ impl FoundryAccess {
 
     #[allow(clippy::disallowed_methods)] // Configuration is resolved outside durable workflow bodies.
     pub fn configured() -> anyhow::Result<Self> {
+        // Private owner operations accept only System's service bearer.
+        anyhow::ensure!(
+            !crate::minion::active(),
+            "Private Foundry operations are unavailable to thread minions"
+        );
         Self::new(
             &std::env::var("ADAM_FOUNDRY_TOOLS_URL")?,
             &std::env::var("ADAM_FOUNDRY_SERVICE_SECRET")?,

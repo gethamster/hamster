@@ -356,6 +356,11 @@ impl FoundryClient {
     }
     /// Channel and schedule broker; this is never exposed as a model tool.
     pub async fn broker_execute(capability: &str, arguments: Value) -> anyhow::Result<Value> {
+        // Admission, delivery and lifecycle stay with System outside the thread sandbox.
+        anyhow::ensure!(
+            !crate::minion::active(),
+            "Thread minions have no broker authority"
+        );
         anyhow::ensure!(
             matches!(
                 capability,
@@ -526,12 +531,14 @@ impl FoundryClient {
             _ => anyhow::bail!("Invalid external grant identity"),
         };
         Ok(Self {
-            http: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(std::time::Duration::from_secs(5))
-                .timeout(std::time::Duration::from_secs(75))
-                .build()?,
+            http: crate::minion::http_client(
+                reqwest::Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .connect_timeout(std::time::Duration::from_secs(5))
+                    .timeout(std::time::Duration::from_secs(75)),
+            )?
+            .build()?,
             base,
             organization,
             conversation,
@@ -599,10 +606,18 @@ impl FoundryClient {
                 &self.conversation,
                 "operations",
             ]);
-        let response = self
+        let mut request = self
             .http
             .post(endpoint)
-            .header("x-adam-tool-assertion", token)
+            .header("x-adam-tool-assertion", token);
+        if let Some(binding) = crate::minion::binding()? {
+            // Selects System's per-generation key; the binding grants nothing by itself.
+            request = request.header(
+                crate::minion::BINDING_HEADER,
+                binding.binding_id.to_string(),
+            );
+        }
+        let response = request
             .json(&json!({"capability":capability,"arguments":arguments}))
             .send()
             .await?;

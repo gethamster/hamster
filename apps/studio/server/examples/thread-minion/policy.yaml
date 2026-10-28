@@ -1,0 +1,28 @@
+version: 1
+filesystem_policy:
+  include_workdir: true
+  read_only: [/bin, /usr, /lib, /proc, /dev/urandom, /etc]
+  read_write: [/tmp, /dev/null]
+landlock:
+  compatibility: hard_requirement
+network_policies:
+  system_minion_ingress:
+    name: system_minion_ingress
+    binaries:
+      - path: /usr/local/bin/system-agent
+    endpoints:
+      - host: host.docker.internal
+        port: 18793
+        tls: skip
+  # The provider-composed rule admits only the provider's known binaries. The
+  # attached provider still supplies the credential; the workload never holds it.
+  anthropic_api:
+    name: anthropic_api
+    binaries:
+      - path: /usr/local/bin/system-agent
+    endpoints:
+      - host: api.anthropic.com
+        port: 443
+        protocol: rest
+        access: read-write
+        enforcement: enforce

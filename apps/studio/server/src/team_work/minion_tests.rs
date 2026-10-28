@@ -1,0 +1,360 @@
+//! PostgreSQL contract probe for thread-minion placement. It drives the owning
+//! lifecycle and callback verification code, not a model, client or sandbox.
+use super::*;
+use sqlx::{
+    PgPool,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
+use std::str::FromStr;
+
+const SECRET: &str = "contract-service-secret-only-for-this-isolated-schema-0123456789";
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn generation_bindings_suspension_and_wake() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    // SAFETY: this ignored contract test runs alone in its own process invocation.
+    unsafe {
+        std::env::set_var("FOUNDRY_ADAM_SERVICE_SECRET", SECRET);
+        std::env::set_var("FOUNDRY_TEAM_MINION_PROVIDER", "openshell");
+    }
+    let admin = PgPool::connect(&url).await?;
+    let schema = format!("team_minion_{}", Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        .execute(&admin)
+        .await?;
+    let pool = PgPoolOptions::new()
+        .max_connections(8)
+        .connect_with(PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]))
+        .await?;
+    let result = exercise(&pool, url).await;
+    pool.close().await;
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await?;
+    result
+}
+
+fn assertion(key: &str, org: Uuid, conversation: Uuid, actor: Uuid, grant: Uuid) -> String {
+    let now = chrono::Utc::now().timestamp() as u64;
+    jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+        &json!({"iss":"adam","aud":"foundry-tools","sub":format!("foundry:{org}:{conversation}"),
+            "iat":now,"exp":now+60,"organization_id":org,"conversation_id":conversation,
+            "actor_id":actor,"session_id":"minion-session","external_grant_id":grant}),
+        &jsonwebtoken::EncodingKey::from_secret(key.as_bytes()),
+    )
+    .unwrap()
+}
+
+fn headers(token: &str, binding: Option<Uuid>) -> axum::http::HeaderMap {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("x-adam-tool-assertion", token.parse().unwrap());
+    if let Some(binding) = binding {
+        headers.insert(BINDING_HEADER, binding.to_string().parse().unwrap());
+    }
+    headers
+}
+
+async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
+    sqlx::migrate!().run(pool).await?;
+    let state = AppState {
+        pool: pool.clone(),
+        config: Arc::new(crate::config::Config {
+            bind: "127.0.0.1:0".parse()?,
+            database_url: url,
+            public_origin: "http://localhost".into(),
+            web_dir: "web/dist".into(),
+            google_client_id: None,
+            google_client_secret: None,
+            bootstrap_subject: None,
+            installation: "minion-contract".into(),
+            smoke_token: None,
+            local_container: false,
+            agent_mcp_url: None,
+            agent_oauth_clients: vec![],
+            adam_service_secret: Some(SECRET.into()),
+        }),
+        authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
+    };
+    let actor = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Minion contract')")
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+    let project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Minion','minion')")
+        .bind(project)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(actor).execute(&mut *tx).await?;
+    let grant = Uuid::new_v4();
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Contract',$5,now()+interval '1 hour')")
+        .bind(grant).bind(actor).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+    let (thread, conversation, unplaced, unplaced_conversation) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    for (thread, conversation) in [(thread, conversation), (unplaced, unplaced_conversation)] {
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
+            .bind(thread).bind(org).bind(project).bind(actor).bind(conversation).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Minion','Contract')").bind(thread).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,adam_session_id) VALUES($1,$2,$3,$4,$5,$6,'minion-session')")
+            .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(thread.to_string()).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")
+            .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).execute(&mut *tx).await?;
+    }
+    place_in_tx(&mut tx, thread).await?;
+    place_in_tx(&mut tx, thread).await?; // Placement is idempotent.
+    tx.commit().await?;
+
+    // Unprovisioned work waits without spending retry budget; ordinary work proceeds.
+    let mut tx = pool.begin().await?;
+    assert!(!admission_ready(&mut tx, thread).await?);
+    assert!(admission_ready(&mut tx, unplaced).await?);
+    tx.commit().await?;
+    let pending = lifecycle_action(&state, &json!({"action":"pending"})).await?;
+    assert_eq!(pending["work"][0]["action"], "provision");
+    assert!(
+        route(&state, conversation).await.is_err(),
+        "no fallback route"
+    );
+    assert!(route(&state, unplaced_conversation).await?.is_none());
+
+    let activate = |generation: i64, sandbox: &str, port: u16| {
+        json!({"action":"activate","threadId":thread,"generation":generation,"sandboxId":sandbox,
+            "sandboxName":"tm-contract","routeUrl":format!("http://127.0.0.1:{port}/")})
+    };
+    for invalid in [
+        json!({"action":"activate","threadId":thread,"generation":1,"sandboxId":"sb","sandboxName":"tm","routeUrl":"http://example.com/"}),
+        json!({"action":"activate","threadId":thread,"generation":0,"sandboxId":"sb","sandboxName":"tm","routeUrl":"http://127.0.0.1:1/"}),
+    ] {
+        assert!(lifecycle_action(&state, &invalid).await.is_err());
+    }
+    let first = lifecycle_action(&state, &activate(1, "sandbox-a", 18810)).await?;
+    let replay = lifecycle_action(&state, &activate(1, "sandbox-a", 18810)).await?;
+    assert_eq!(first["bindingId"], replay["bindingId"], "activation replay");
+    assert!(matches!(
+        lifecycle_action(&state, &activate(1, "sandbox-b", 18811)).await,
+        Err(AppError::Conflict(_))
+    ));
+    let b1: Uuid = serde_json::from_value(first["bindingId"].clone())?;
+    let k1 = first["key"].as_str().unwrap().to_owned();
+    assert_eq!(k1, binding_key(SECRET, b1)?);
+    let mut tx = pool.begin().await?;
+    assert!(
+        !admission_ready(&mut tx, thread).await?,
+        "starting holds deliveries"
+    );
+    tx.commit().await?;
+    lifecycle_action(
+        &state,
+        &json!({"action":"ready","threadId":thread,"generation":1}),
+    )
+    .await?;
+    let mut tx = pool.begin().await?;
+    assert!(admission_ready(&mut tx, thread).await?);
+    tx.commit().await?;
+    let routed = route(&state, conversation).await?.unwrap();
+    assert_eq!((routed.binding, routed.key.as_str()), (b1, k1.as_str()));
+    assert_eq!(routed.url, "http://127.0.0.1:18810/");
+
+    // Callback verification: only the binding's derived key, for its own conversation.
+    let verify = |token: String, binding: Option<Uuid>, id: Uuid| {
+        let state = state.clone();
+        async move { crate::intelligence::verify_native(&state, &headers(&token, binding), id).await }
+    };
+    assert_eq!(
+        verify(
+            assertion(&k1, org, conversation, actor, grant),
+            Some(b1),
+            conversation
+        )
+        .await?,
+        Some(b1)
+    );
+    for (token, binding, id) in [
+        (
+            assertion(SECRET, org, conversation, actor, grant),
+            Some(b1),
+            conversation,
+        ),
+        (
+            assertion(SECRET, org, conversation, actor, grant),
+            None,
+            conversation,
+        ),
+        (
+            assertion(&k1, org, conversation, Uuid::new_v4(), grant),
+            Some(b1),
+            conversation,
+        ),
+        (
+            assertion(&k1, org, unplaced_conversation, actor, grant),
+            Some(b1),
+            unplaced_conversation,
+        ),
+        (
+            assertion(&k1, org, conversation, actor, grant),
+            Some(Uuid::new_v4()),
+            conversation,
+        ),
+    ] {
+        assert!(verify(token, binding, id).await.is_err());
+    }
+    assert_eq!(
+        verify(
+            assertion(SECRET, org, unplaced_conversation, actor, grant),
+            None,
+            unplaced_conversation
+        )
+        .await?,
+        None,
+        "host-placed work keeps the service path"
+    );
+
+    // Suspension: the minion requests; System observes quiescence; the owner acknowledges.
+    let (binding, _) = active(&state, b1).await?;
+    let checkpoint = "a".repeat(64);
+    let request =
+        json!({"operationId":"minion-suspend-1","generation":1,"draftCheckpoint":checkpoint});
+    let mut tx = pool.begin().await?;
+    assert!(matches!(
+        request_suspension(
+            &mut tx,
+            &binding,
+            &json!({"operationId":"minion-suspend-1","generation":2,"draftCheckpoint":checkpoint})
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    request_suspension(&mut tx, &binding, &request).await?;
+    request_suspension(&mut tx, &binding, &request).await?;
+    assert!(matches!(
+        request_suspension(&mut tx, &binding, &json!({"operationId":"minion-suspend-1","generation":1,"draftCheckpoint":"b".repeat(64)})).await,
+        Err(AppError::Conflict(_))
+    ));
+    tx.commit().await?;
+    let ack = json!({"action":"acknowledge","threadId":thread,"generation":1});
+    assert!(matches!(
+        lifecycle_action(&state, &ack).await,
+        Err(AppError::Conflict(_))
+    ));
+    // Quiescence is observed from Adam history by reconcile_one in the live path.
+    sqlx::query("UPDATE team_minion_environments SET phase='quiesced' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        lifecycle_action(&state, &json!({"action":"pending"})).await?["work"][0]["action"],
+        "stop"
+    );
+    lifecycle_action(&state, &ack).await?;
+    assert!(
+        active(&state, b1).await.is_err(),
+        "acknowledged key is revoked"
+    );
+    assert!(route(&state, conversation).await.is_err());
+    sqlx::query("UPDATE team_work SET workspace_observation=$2 WHERE thread_id=$1")
+        .bind(thread)
+        .bind(json!({"sessionId":"minion-session","provider":"openshell","sandboxId":"sandbox-a","generation":1,"phase":"suspending","draftCheckpoint":null}))
+        .execute(pool)
+        .await?;
+    let stopped =
+        json!({"action":"stopped","threadId":thread,"generation":1,"sandboxId":"sandbox-a"});
+    assert!(
+        lifecycle_action(
+            &state,
+            &json!({"action":"stopped","threadId":thread,"generation":1,"sandboxId":"sandbox-b"})
+        )
+        .await
+        .is_err()
+    );
+    lifecycle_action(&state, &stopped).await?;
+    let observed: Value =
+        sqlx::query_scalar("SELECT workspace_observation FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(observed["phase"], "suspended");
+    assert_eq!(observed["draftCheckpoint"], checkpoint);
+
+    // Stored status leaves it asleep until a delivery records one wake request.
+    status(&state, actor, org, thread).await?;
+    assert!(
+        lifecycle_action(&state, &json!({"action":"pending"})).await?["work"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    for _ in 0..2 {
+        let mut tx = pool.begin().await?;
+        assert!(!admission_ready(&mut tx, thread).await?);
+        tx.commit().await?;
+    }
+    let pending = lifecycle_action(&state, &json!({"action":"pending"})).await?;
+    assert_eq!(
+        pending["work"].as_array().unwrap().len(),
+        1,
+        "one deduplicated wake"
+    );
+    assert_eq!(pending["work"][0]["action"], "wake");
+
+    // Concurrent owners: one advances the generation; stale and racing owners conflict.
+    let (second, third) = (
+        activate(2, "sandbox-a", 18812),
+        activate(3, "sandbox-a", 18813),
+    );
+    let (a, b) = tokio::join!(
+        lifecycle_action(&state, &second),
+        lifecycle_action(&state, &third),
+    );
+    assert!(a.is_ok() != b.is_ok(), "exactly one wake owner");
+    let winner = a.or(b)?;
+    let generation = winner["generation"].as_i64().unwrap();
+    assert!(
+        lifecycle_action(&state, &activate(1, "sandbox-a", 18814))
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        lifecycle_action(
+            &state,
+            &activate(generation + 1, "sandbox-replacement", 18815)
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    let b2: Uuid = serde_json::from_value(winner["bindingId"].clone())?;
+    assert_ne!(b1, b2);
+    assert!(
+        verify(
+            assertion(&k1, org, conversation, actor, grant),
+            Some(b1),
+            conversation
+        )
+        .await
+        .is_err(),
+        "old generation fenced"
+    );
+    let k2 = winner["key"].as_str().unwrap().to_owned();
+    assert_eq!(
+        verify(
+            assertion(&k2, org, conversation, actor, grant),
+            Some(b2),
+            conversation
+        )
+        .await?,
+        Some(b2)
+    );
+    let suspensions: i64 = sqlx::query_scalar("SELECT count(*) FROM team_minion_suspensions WHERE thread_id=$1 AND acknowledged_at IS NOT NULL AND stopped_at IS NOT NULL")
+        .bind(thread).fetch_one(pool).await?;
+    assert_eq!(suspensions, 1);
+    Ok(())
+}

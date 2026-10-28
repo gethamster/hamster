@@ -12,6 +12,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('client', choices=['claude', 'codex'])
 parser.add_argument('--runtime', type=Path, required=True)
 parser.add_argument('--prompt', required=True)
+parser.add_argument('--mcp-url', default='http://127.0.0.1:18791/eve/v1/mcp')
 parser.add_argument('--log-name', required=True, help='Fresh filename; existing logs are never overwritten')
 args = parser.parse_args()
 root = args.runtime.resolve()
@@ -36,7 +37,7 @@ if args.client == 'claude':
     fd = os.open(config, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'w') as file:
         json.dump({'mcpServers': {'supabuild': {'type': 'http',
-                  'url': 'http://127.0.0.1:18791/eve/v1/mcp',
+                  'url': args.mcp_url,
                   'headers': {'Authorization': 'Bearer ' + member['token']}}}}, file)
     command = [binary, '--setting-sources', '', '--tools', '', '--strict-mcp-config',
                '--mcp-config', str(config), '--allowedTools', 'mcp__supabuild__system_workflow',
@@ -46,14 +47,15 @@ else:
     environment['SUPABUILD_DEMO_TEAM_TOKEN'] = member['token']
     command = [binary, 'exec', '--ignore-user-config', '--ephemeral', '--skip-git-repo-check',
                '--sandbox', 'read-only', '--disable', 'shell_tool', '--json', '-C', '/tmp',
-               '-c', 'mcp_servers.supabuild.url="http://127.0.0.1:18791/eve/v1/mcp"',
+               '-c', f'mcp_servers.supabuild.url="{args.mcp_url}"',
                '-c', 'mcp_servers.supabuild.bearer_token_env_var="SUPABUILD_DEMO_TEAM_TOKEN"',
                '-c', 'mcp_servers.supabuild.enabled_tools=["system_workflow"]',
                '-c', 'mcp_servers.supabuild.required=true',
                '-c', 'mcp_servers.supabuild.tools.system_workflow.approval_mode="approve"', prompt]
 fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 with os.fdopen(fd, 'w') as file:
-    result = subprocess.run(command, env=environment, stdout=file, stderr=subprocess.STDOUT)
+    # Clients wait on an inherited open stdin; product prompts are passed as arguments.
+    result = subprocess.run(command, env=environment, stdin=subprocess.DEVNULL, stdout=file, stderr=subprocess.STDOUT)
 print(json.dumps({'client': args.client, 'actor': member['actor'], 'exit': result.returncode,
                   'completedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(),
                   'privateLog': str(log), 'acceptance': 'Inspect actual tool results; exit alone is not acceptance.'}))

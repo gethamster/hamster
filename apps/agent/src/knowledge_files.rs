@@ -80,6 +80,13 @@ fn file_path(path: &str) -> anyhow::Result<String> {
     );
     Ok(format!("/workspace/knowledge/{path}"))
 }
+/// Report the provider sandbox, not the local working-copy session key, inside a minion.
+fn sandbox_id(sandbox: &dyn RuntimeSandboxSession) -> String {
+    match crate::minion::binding() {
+        Ok(Some(binding)) => binding.sandbox_id.clone(),
+        _ => sandbox.id().to_owned(),
+    }
+}
 async fn save(sandbox: &dyn RuntimeSandboxSession, copy: &Copy) -> anyhow::Result<()> {
     sandbox
         .write_text_file(STATE, serde_json::to_string(copy)?)
@@ -121,11 +128,16 @@ pub async fn execute(
         .get_sandbox()
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    let ownership = sandbox
+    let ownership = match sandbox
         .acquire_operation_lease()
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))?
-        .context("Filesystem knowledge requires provider-owned operation fencing")?;
+    {
+        Some(lease) => lease,
+        // Inside the thread environment, the owner's generation record fences effects.
+        None if crate::minion::active() => crate::minion::operation_lease()?,
+        None => anyhow::bail!("Filesystem knowledge requires provider-owned operation fencing"),
+    };
     if let Input::Accepted { applicability } = &input {
         let accepted = client
             .execute("knowledge.accepted", json!({"applicability":applicability}))
@@ -161,7 +173,7 @@ pub async fn execute(
             );
         }
         observe(&client, sandbox.as_ref(), "active").await?;
-        return Ok(json!({"accepted":accepted,"sandboxId":sandbox.id()}));
+        return Ok(json!({"accepted":accepted,"sandboxId":sandbox_id(sandbox.as_ref())}));
     }
     let saved = sandbox
         .read_binary_file(STATE)
@@ -208,6 +220,26 @@ pub async fn execute(
         }
         save(sandbox.as_ref(), &copy).await?;
         observe(&client, sandbox.as_ref(), "suspending").await?;
+        if let Some(binding) = crate::minion::binding()? {
+            // A minion cannot stop its own compute. It records the checkpoint and
+            // requests suspension; the external owner stops it after acknowledgement.
+            let saved = sandbox
+                .read_binary_file(STATE)
+                .await
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?
+                .context("Draft checkpoint missing; suspension refused")?;
+            let receipt = client
+                .execute(
+                    "team.suspend",
+                    json!({"operationId":format!("minion-suspend:{}",binding.binding_id),
+                        "generation":binding.generation,
+                        "draftCheckpoint":format!("{:x}",Sha256::digest(&saved))}),
+                )
+                .await?;
+            return Ok(
+                json!({"suspensionRequested":true,"draftPublished":false,"receipt":receipt,"sandboxId":binding.sandbox_id}),
+            );
+        }
         drop(ownership);
         sandbox
             .stop()
@@ -278,7 +310,7 @@ pub async fn execute(
                 file.content = String::from_utf8(bytes.to_vec())?;
             }
             Ok(
-                json!({"baseRevision":copy.revision,"sharedRevision":shared_revision,"requiresReconciliation":shared_revision != copy.revision.as_deref(),"files":copy.files,"sandboxId":sandbox.id()}),
+                json!({"baseRevision":copy.revision,"sharedRevision":shared_revision,"requiresReconciliation":shared_revision != copy.revision.as_deref(),"files":copy.files,"sandboxId":sandbox_id(sandbox.as_ref())}),
             )
         }
         Input::Edit { id, path, content } => {
@@ -318,7 +350,7 @@ pub async fn execute(
                 .map_err(|e| anyhow::anyhow!(e.to_string()))?;
             save(sandbox.as_ref(), &copy).await?;
             Ok(
-                json!({"draft":true,"baseRevision":copy.revision,"path":local,"sandboxId":sandbox.id()}),
+                json!({"draft":true,"baseRevision":copy.revision,"path":local,"sandboxId":sandbox_id(sandbox.as_ref())}),
             )
         }
         Input::Checkpoint { operation_id } => {
@@ -372,7 +404,9 @@ pub async fn execute(
                     .into(),
             );
             save(sandbox.as_ref(), &copy).await?;
-            Ok(json!({"publication":receipt,"accepted":false,"sandboxId":sandbox.id()}))
+            Ok(
+                json!({"publication":receipt,"accepted":false,"sandboxId":sandbox_id(sandbox.as_ref())}),
+            )
         }
     };
     if result.is_ok() {
@@ -402,17 +436,38 @@ async fn observe_saved(
     if !authority.capabilities.iter().any(|c| c == "team.workspace") {
         return Ok(());
     }
-    let provider = sandbox
-        .capture_state()
-        .await
-        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let (backend, id, name, generation) = if let Some(binding) = crate::minion::binding()? {
+        // The local process backend is only the working-copy view of this thread sandbox.
+        (
+            binding.provider.clone(),
+            binding.sandbox_id.clone(),
+            json!(binding.sandbox_name),
+            json!(binding.generation),
+        )
+    } else {
+        let provider = sandbox
+            .capture_state()
+            .await
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        (
+            provider.backend_name,
+            sandbox.id().to_owned(),
+            json!(provider.metadata.get("name")),
+            json!(provider.metadata.get("ownershipGeneration")),
+        )
+    };
     let copy: Option<Copy> = saved.map(serde_json::from_slice).transpose()?;
-    client.execute("team.workspace", json!({
-        "provider":provider.backend_name,"sandboxId":sandbox.id(),"sandboxName":provider.metadata.get("name"),
-        "generation":provider.metadata.get("ownershipGeneration"),"phase":phase,
-        "hydratedRevision":copy.as_ref().and_then(|c|c.revision.as_ref()),
-        "draftCheckpoint":saved.map(|bytes|format!("{:x}",Sha256::digest(bytes)))
-    })).await?;
+    client
+        .execute(
+            "team.workspace",
+            json!({
+                "provider":backend,"sandboxId":id,"sandboxName":name,
+                "generation":generation,"phase":phase,
+                "hydratedRevision":copy.as_ref().and_then(|c|c.revision.as_ref()),
+                "draftCheckpoint":saved.map(|bytes|format!("{:x}",Sha256::digest(bytes)))
+            }),
+        )
+        .await?;
     Ok(())
 }
 // Three-way reconciliation preserves independent edits and refuses overlapping changes.

@@ -1,0 +1,12 @@
+*
+!local-cargo.toml
+!repos/adam
+!repos/system/apps/agent
+!repos/system/apps/studio/server/examples/thread-minion/entry.sh
+**/.git
+**/target
+**/.adam
+**/node_modules
+**/.env
+**/.env.*
+**/.DS_Store

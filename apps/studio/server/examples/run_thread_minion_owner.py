@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Local host lifecycle owner for ADR 0005 thread minions on OpenShell.
+
+The owner holds the System lifecycle bearer and OpenShell gateway configuration;
+neither enters a workload. Adam's adam-openshell-thread owns provider generations.
+Each start uploads only that generation's binding, derived key and public CA.
+It records provider identities and timings without credentials or transcripts.
+"""
+import argparse
+import datetime
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+MINION_PORT = 18785
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+class Owner:
+    def __init__(self, args):
+        self.args = args
+        self.root = args.runtime.resolve()
+        foundation = args.foundation_runtime.resolve()
+        self.secret = json.loads((foundation / 'mcp-service.env.json').read_text())['ADAM_FOUNDRY_SERVICE_SECRET']
+        self.ca = foundation / 'mcp-tls/ca.pem'
+        self.openshell = {
+            'cli': str(args.openshell_cli.resolve()), 'gateway': 'local-foundation',
+            'config-home': str(foundation / 'config'), 'state-home': str(foundation / 'state'),
+            'tls-dir': str(foundation / 'tls'), 'image': args.image}
+        self.cli_env = {'PATH': '/usr/bin:/bin:/usr/sbin:/sbin',
+                        'XDG_CONFIG_HOME': self.openshell['config-home'],
+                        'XDG_STATE_HOME': self.openshell['state-home'],
+                        'OPENSHELL_LOCAL_TLS_DIR': self.openshell['tls-dir']}
+        self.execution = json.loads((self.root / 'execution.json').read_text())
+        self.state_path = self.root / 'owner-state.json'
+        self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
+        self.journal = self.root / 'owner-journal.jsonl'
+        self.forwards = {}
+
+    def record(self, **event):
+        event['at'] = now()
+        with self.journal.open('a') as journal:
+            journal.write(json.dumps(event) + '\n')
+        print(json.dumps(event), flush=True)
+
+    def save(self):
+        temporary = self.state_path.with_suffix('.tmp')
+        temporary.write_text(json.dumps(self.state, indent=2))
+        temporary.chmod(0o600)
+        temporary.replace(self.state_path)
+
+    def api(self, body):
+        request = urllib.request.Request(
+            f'http://127.0.0.1:{self.args.system_port}/internal/team/minions/lifecycle',
+            data=json.dumps(body).encode(), method='POST',
+            headers={'Authorization': 'Bearer ' + self.secret, 'Content-Type': 'application/json'})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            raise RuntimeError(f'lifecycle {body["action"]} returned {error.code}') from None
+
+    def thread(self, action, *rest):
+        command = [str(self.args.thread_cli.resolve()), action]
+        for key, value in self.openshell.items():
+            command += ['--' + key, value]
+        result = subprocess.run(command + list(rest), env=self.cli_env, capture_output=True, text=True, timeout=300)
+        if result.returncode != 0:
+            raise RuntimeError(f'adam-openshell-thread {action} failed: {result.stderr.strip()[:300]}')
+        return json.loads(result.stdout)
+
+    def cli(self, *args):
+        result = subprocess.run([self.openshell['cli'], '--color', 'never', '-g', 'local-foundation', *args],
+                                env=self.cli_env, capture_output=True, text=True, timeout=120)
+        if result.returncode != 0:
+            raise RuntimeError(f'openshell {args[0]} {args[1]} failed ({result.returncode})')
+        return result.stdout
+
+    def forward(self, name, port):
+        self.unforward(name)
+        log = (self.root / f'forward-{name}.log').open('ab')
+        process = subprocess.Popen([self.openshell['cli'], '-g', 'local-foundation', 'forward', 'service',
+                                    name, '--target-port', str(MINION_PORT), '--local', f'127.0.0.1:{port}'],
+                                   env=self.cli_env, stdout=log, stderr=subprocess.STDOUT)
+        self.forwards[name] = process
+        record = next(r for r in self.state.values() if r['name'] == name)
+        record['forwardPid'] = process.pid
+        self.save()
+
+    def unforward(self, name):
+        process = self.forwards.pop(name, None)
+        if process:
+            process.terminate()
+            process.wait(timeout=10)
+            return
+        # A previous owner process may have exited; stop only its exact recorded forward.
+        record = next((r for r in self.state.values() if r['name'] == name), {})
+        pid = record.get('forwardPid')
+        if pid:
+            command = subprocess.run(['ps', '-o', 'command=', '-p', str(pid)], capture_output=True, text=True).stdout
+            if f'forward service {name} ' in command:
+                os.kill(pid, 15)
+                time.sleep(0.5)
+
+    def boot(self, name, environment, activation):
+        values = {
+            'ADAM_FOUNDRY_SERVICE_SECRET': activation['key'],
+            'ADAM_FOUNDRY_TOOLS_URL': self.args.ingress_url,
+            'ADAM_PUBLIC_URL': f'http://127.0.0.1:{MINION_PORT}',
+            'ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON': json.dumps(self.execution),
+        }
+        binding = {'bindingId': activation['bindingId'], 'threadId': activation['threadId'],
+                   'workspaceId': activation['workspaceId'], 'provider': 'openshell',
+                   'sandboxId': environment['sandboxId'], 'sandboxName': name,
+                   'generation': environment['generation'],
+                   'caFile': '/sandbox/.system-minion/current/ca.pem'}
+        with tempfile.TemporaryDirectory(dir=self.root) as directory:
+            directory = Path(directory)
+            (directory / 'minion.env').write_text(''.join(f'{k}={shlex.quote(v)}\n' for k, v in values.items()))
+            (directory / 'binding.json').write_text(json.dumps(binding))
+            (directory / 'ca.pem').write_bytes(self.ca.read_bytes())
+            (directory / 'ready').write_text(str(environment['generation']))
+            for file in directory.iterdir():
+                file.chmod(0o600)
+            # The ready marker is uploaded last; the entry consumes this boot once.
+            for file in ['ca.pem', 'binding.json', 'minion.env', 'ready']:
+                self.cli('sandbox', 'upload', name, str(directory / file),
+                         f'/sandbox/.system-minion/boot/{file}', '--no-git-ignore')
+
+    def healthy(self, port):
+        for _ in range(240):
+            try:
+                with urllib.request.urlopen(f'http://127.0.0.1:{port}/healthz', timeout=2):
+                    return
+            except urllib.error.HTTPError:
+                return
+            except (OSError, urllib.error.URLError):
+                time.sleep(0.5)
+        raise RuntimeError('minion did not become ready')
+
+    def start(self, work, environment):
+        thread = work['threadId']
+        record = self.state[thread]
+        started = time.monotonic()
+        self.forward(record['name'], record['port'])
+        activation = self.api({'action': 'activate', 'threadId': thread,
+                               'generation': environment['generation'],
+                               'sandboxId': environment['sandboxId'], 'sandboxName': record['name'],
+                               'routeUrl': f'http://127.0.0.1:{record["port"]}/'})
+        self.boot(record['name'], environment, activation)
+        self.healthy(record['port'])
+        self.api({'action': 'ready', 'threadId': thread, 'generation': environment['generation']})
+        record.update(sandboxId=environment['sandboxId'], generation=environment['generation'],
+                      bindingId=activation['bindingId'])
+        self.save()
+        self.record(event='ready', threadId=thread, sandboxName=record['name'],
+                    sandboxId=environment['sandboxId'], generation=environment['generation'],
+                    bindingId=activation['bindingId'], seconds=round(time.monotonic() - started, 2))
+
+    def provision(self, work):
+        thread = work['threadId']
+        if thread in self.state:
+            raise RuntimeError('thread already has a provider record; reconcile explicitly')
+        name = 'tm-' + thread.replace('-', '')[:12]
+        port = self.args.first_port + len(self.state)
+        self.state[thread] = {'name': name, 'port': port, 'workspaceId': work['workspaceId']}
+        self.save()
+        environment = self.thread('create', '--name', name, '--policy', str(self.args.policy.resolve()),
+                                  '--provider', 'anthropic', '--', '/usr/local/bin/system-minion-entry')
+        self.record(event='created', threadId=thread, sandboxName=name, sandboxId=environment['sandboxId'],
+                    generation=environment['generation'], image=self.args.image)
+        self.start(work, environment)
+
+    def wake(self, work):
+        record = self.state[work['threadId']]
+        if record.get('sandboxId') != work['sandboxId']:
+            raise RuntimeError('System and owner sandbox identities differ')
+        environment = self.thread('wake', '--name', record['name'], '--sandbox-id', record['sandboxId'],
+                                  '--generation', str(work['generation']))
+        self.record(event='woke', threadId=work['threadId'], sandboxId=environment['sandboxId'],
+                    previousGeneration=work['generation'], generation=environment['generation'])
+        self.start(work, environment)
+
+    def stop(self, work):
+        thread, generation = work['threadId'], work['generation']
+        record = self.state[thread]
+        self.api({'action': 'acknowledge', 'threadId': thread, 'generation': generation})
+        self.unforward(record['name'])
+        environment = self.thread('stop', '--name', record['name'], '--sandbox-id', record['sandboxId'],
+                                  '--generation', str(generation))
+        receipt = self.api({'action': 'stopped', 'threadId': thread, 'generation': generation,
+                            'sandboxId': record['sandboxId']})
+        self.record(event='stopped', threadId=thread, sandboxId=record['sandboxId'], generation=generation,
+                    phase=environment['phase'], draftCheckpoint=receipt['draftCheckpoint'])
+
+    def run(self):
+        for thread, record in ([] if self.args.no_restore else self.state.items()):
+            # Restarted owner: re-establish forwards for generations still serving.
+            if record.get('generation'):
+                try:
+                    phase = json.loads(self.cli('sandbox', 'get', record['name'], '-o', 'json'))['phase']
+                except RuntimeError:
+                    continue
+                if phase == 'Ready':
+                    self.forward(record['name'], record['port'])
+        while True:
+            try:
+                pending = self.api({'action': 'pending'})['work']
+            except (OSError, RuntimeError) as error:
+                # System may be restarting; its durable requests remain pending.
+                self.record(event='poll_unavailable', error=str(error)[:200])
+                time.sleep(max(self.args.interval, 2))
+                continue
+            for work in pending:
+                try:
+                    getattr(self, work['action'])(work)
+                except Exception as error:  # Keep the journal; System retains the request.
+                    self.record(event='failed', action=work['action'], threadId=work['threadId'],
+                                error=str(error)[:300])
+            time.sleep(self.args.interval)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--runtime', type=Path, required=True)
+    parser.add_argument('--foundation-runtime', type=Path, required=True)
+    parser.add_argument('--openshell-cli', type=Path, required=True)
+    parser.add_argument('--thread-cli', type=Path, required=True, help='Adam adam-openshell-thread binary')
+    parser.add_argument('--image', required=True, help='Immutable minion image digest')
+    parser.add_argument('--policy', type=Path, required=True)
+    parser.add_argument('--system-port', type=int, required=True)
+    parser.add_argument('--ingress-url', default='https://host.docker.internal:18793/')
+    parser.add_argument('--first-port', type=int, default=18810)
+    parser.add_argument('--interval', type=float, default=1.0)
+    parser.add_argument('--no-restore', action='store_true',
+                        help='Do not re-establish forwards on start (e.g. a competing owner)')
+    args = parser.parse_args()
+    if not args.image.startswith('sha256:') or len(args.image) != 71:
+        parser.error('Use the immutable image ID.')
+    os.umask(0o077)
+    Owner(args).run()
+
+
+if __name__ == '__main__':
+    main()

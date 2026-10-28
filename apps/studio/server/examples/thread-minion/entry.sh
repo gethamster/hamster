@@ -1,0 +1,31 @@
+#!/bin/sh
+# Boot exactly one owner-prepared generation of the thread minion.
+# The external lifecycle owner uploads boot/ after each provider start. A consumed
+# boot is never reused, so a restarted sandbox waits for its new generation binding.
+set -eu
+umask 077
+state=/sandbox/.system-minion
+mkdir -p "$state/observations"
+chmod 700 "$state" "$state/observations"
+while [ ! -f "$state/boot/ready" ]; do sleep 1; done
+rm -rf "$state/current"
+mv "$state/boot" "$state/current"
+chmod 700 "$state/current"
+chmod 600 "$state/current/"*
+set -a
+. "$state/current/minion.env"
+set +a
+SYSTEM_MINION_CONFIG="$state/current/binding.json"
+SYSTEM_AGENT_INTERNAL_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+SYSTEM_AGENT_PROFILE=local
+SYSTEM_AGENT_MODEL_PROVIDER=anthropic
+SYSTEM_AGENT_MODEL_ID=claude-sonnet-5
+SYSTEM_AGENT_SANDBOX_BACKEND=process
+SYSTEM_OBSERVATION_SPOOL="$state/observations"
+ADAM_FROZEN_ARTIFACTS=1
+ADAM_COMPATIBLE_DEPLOYMENTS_JSON='[]'
+export SYSTEM_MINION_CONFIG SYSTEM_AGENT_INTERNAL_SECRET SYSTEM_AGENT_PROFILE \
+  SYSTEM_AGENT_MODEL_PROVIDER SYSTEM_AGENT_MODEL_ID SYSTEM_AGENT_SANDBOX_BACKEND \
+  SYSTEM_OBSERVATION_SPOOL ADAM_FROZEN_ARTIFACTS ADAM_COMPATIBLE_DEPLOYMENTS_JSON
+exec /usr/local/bin/system-agent serve --cwd /sandbox --bind 127.0.0.1:18785 \
+  --public-url "$ADAM_PUBLIC_URL" --no-schedules

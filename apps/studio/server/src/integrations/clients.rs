@@ -188,12 +188,25 @@ impl Clients {
             application_id: Some(conversation.application_id.clone()),
             application_revision: conversation.application_revision.clone(),
         };
+        // A thread minion verifies only its own generation's derived key.
+        let key = conversation
+            .minion
+            .as_ref()
+            .map_or(self.secret.as_str(), |route| route.key.as_str());
         let assertion = jsonwebtoken::encode(
             &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
             &claim,
-            &jsonwebtoken::EncodingKey::from_secret(self.secret.as_bytes()),
+            &jsonwebtoken::EncodingKey::from_secret(key.as_bytes()),
         )
         .map_err(|_| AppError::Unavailable("Agent authentication is unavailable.".into()))?;
+        if let Some(route) = &conversation.minion {
+            return Ok(self
+                .http
+                .request(method, endpoint(&base(&route.url)?, segments)?)
+                .header("x-foundry-assertion", assertion)
+                .header("x-adam-tenant", &conversation.tenant)
+                .header("x-adam-project", &conversation.backend_project));
+        }
         let owner_url = base(&conversation.runtime_url)?;
         let alias_transport = if conversation.application_id == "system-agent" {
             self.owner_aliases.transport(

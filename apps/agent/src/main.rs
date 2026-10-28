@@ -33,7 +33,8 @@ fn main() {
                 std::process::exit(2);
             }
         }
-        let validation = system_agent::execution::ExecutionConfig::from_env()
+        let validation = system_agent::minion::validate_startup()
+            .and_then(|_| system_agent::execution::ExecutionConfig::from_env())
             .and_then(|_| {
                 system_agent::model_access::install_from_env().map_err(anyhow::Error::msg)
             })

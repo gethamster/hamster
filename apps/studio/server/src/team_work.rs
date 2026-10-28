@@ -169,6 +169,7 @@ pub(crate) async fn external(
             sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
                 .bind(thread).bind(grant.org_id).bind(grant.project_id).bind(conversation).bind(grant.actor_id).bind(grant.id).bind(op).bind(hash).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO team_deliveries(id,thread_id,text) VALUES($1,$2,$3)").bind(Uuid::new_v4()).bind(thread).bind(message).execute(&mut *tx).await?;
+            minion::place_in_tx(&mut tx, thread).await?;
         }
     } else if operation == "team.message" {
         state
@@ -327,6 +328,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.question"
                 | "team.get"
                 | "team.workspace"
+                | "team.suspend"
         )
     });
     Ok(())
@@ -351,6 +353,7 @@ pub(crate) async fn native(
         return Err(AppError::Forbidden);
     }
     let thread: Uuid = row.get("thread_id");
+    let binding = minion_binding(state, &args, thread).await?;
     if operation == "team.get" {
         return status(state, context.actor_id, context.organization_id, thread).await;
     }
@@ -369,7 +372,10 @@ pub(crate) async fn native(
         .bind(thread)
         .fetch_one(&mut *tx)
         .await?;
-    if operation == "team.workspace" {
+    if operation == "team.suspend" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        minion::request_suspension(&mut tx, binding, &args).await?;
+    } else if operation == "team.workspace" {
         let session = text(&args, "_executionId", 256)?;
         let expected: Option<String> =
             sqlx::query_scalar("SELECT adam_session_id FROM agent_conversations WHERE id=$1")
@@ -390,6 +396,19 @@ pub(crate) async fn native(
         let provider = text(&args, "provider", 32)?;
         let sandbox = text(&args, "sandboxId", 256)?;
         let name = text(&args, "sandboxName", 256)?;
+        if let Some(binding) = &binding {
+            // The owner-recorded provider identity, not the workload, defines the binding.
+            if provider != "openshell"
+                || sandbox != binding.sandbox_id
+                || name != binding.sandbox_name
+                || i64::try_from(generation).ok() != Some(binding.generation)
+                || phase == "suspended"
+            {
+                return Err(AppError::Conflict(
+                    "Workspace observation differs from the active thread generation.".into(),
+                ));
+            }
+        }
         let checkpoint = args.get("draftCheckpoint").cloned().unwrap_or(Value::Null);
         if !checkpoint.is_null()
             && checkpoint
@@ -487,6 +506,33 @@ pub(crate) async fn native(
     tx.commit().await?;
     status(state, context.actor_id, context.organization_id, thread).await
 }
+/// Only System inserts this argument after verifying the binding header.
+async fn minion_binding(
+    state: &AppState,
+    args: &Value,
+    thread: Uuid,
+) -> AppResult<Option<minion::Binding>> {
+    let placed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM team_minion_environments WHERE thread_id=$1)",
+    )
+    .bind(thread)
+    .fetch_one(&state.pool)
+    .await?;
+    let Some(id) = args.get("_minionBinding") else {
+        // A minion-placed thread accepts effects only from its current generation.
+        return if placed {
+            Err(AppError::Forbidden)
+        } else {
+            Ok(None)
+        };
+    };
+    let id: Uuid = serde_json::from_value(id.clone()).map_err(|_| AppError::Forbidden)?;
+    let (binding, _) = minion::active(state, id).await?;
+    if binding.thread != thread {
+        return Err(AppError::Forbidden);
+    }
+    Ok(Some(binding))
+}
 /// Replay-safe dispatch uses the owning conversation's persisted delivery IDs.
 /// A worker holds a database lock across admission; a crash releases it for exact replay.
 pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
@@ -497,6 +543,17 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
     };
     let delivery: Uuid = row.get("id");
     let thread: Uuid = row.get("thread_id");
+    if !minion::admission_ready(&mut tx, thread).await? {
+        // Hold this delivery (and its successors) without spending retry budget.
+        sqlx::query(
+            "UPDATE team_deliveries SET next_attempt_at=now()+interval '2 seconds' WHERE id=$1",
+        )
+        .bind(delivery)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Ok(false);
+    }
     let result = async {
         let grant_id = row.get("grant_id");
         let guard = agent_access::operation_guard(state, grant_id).await?;
@@ -593,7 +650,8 @@ async fn record_transient_failure(
 /// Background reconciliation projects lifecycle only; private event bodies stay private.
 /// Direct status requests never call this function or contact Adam.
 pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
-    let row = sqlx::query("SELECT thread_id,conversation_id,actor_id,grant_id,updated_at FROM team_work WHERE state='running' AND updated_at<now()-interval '5 seconds' ORDER BY updated_at LIMIT 1")
+    // A sleeping thread environment is not contacted; its stored state is authoritative.
+    let row = sqlx::query("SELECT thread_id,conversation_id,actor_id,grant_id,updated_at FROM team_work WHERE state='running' AND updated_at<now()-interval '5 seconds' AND NOT EXISTS(SELECT 1 FROM team_minion_environments e WHERE e.thread_id=team_work.thread_id AND e.phase NOT IN ('active','suspend_requested')) ORDER BY updated_at LIMIT 1")
         .fetch_optional(&state.pool).await?;
     let Some(row) = row else {
         return Ok(false);
@@ -674,3 +732,4 @@ mod tests {
 
 #[cfg(test)]
 mod delivery_tests;
+pub mod minion;

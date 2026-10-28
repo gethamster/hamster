@@ -73,6 +73,8 @@ pub struct Conversation {
     pub runtime_url: String,
     pub application_revision: Option<String>,
     pub native_external_grant: Option<Uuid>,
+    /// Present for minion-placed work: route and sign for its current generation.
+    pub minion: Option<crate::team_work::minion::Route>,
 }
 impl Conversation {
     fn projection(&self) -> Value {
@@ -170,6 +172,7 @@ pub async fn load(
         runtime_url,
         application_revision: row.get("application_revision"),
         native_external_grant,
+        minion: crate::team_work::minion::route(state, id).await?,
     })
 }
 #[derive(Deserialize)]

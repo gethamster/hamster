@@ -59,12 +59,18 @@ async fn main() -> anyhow::Result<()> {
         .connect_with(PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]))
         .await?;
     sqlx::migrate!().run(&pool).await?;
+    // Defaults retain the original fixture ports; a new candidate selects its own.
+    let bind = std::env::var("SYSTEM_TEAM_BIND").unwrap_or_else(|_| "127.0.0.1:18790".into());
+    let agent = std::env::var("SYSTEM_TEAM_AGENT_ORIGIN")
+        .unwrap_or_else(|_| "http://127.0.0.1:18791".into());
+    let public = std::env::var("SYSTEM_TEAM_PUBLIC_ORIGIN")
+        .unwrap_or_else(|_| "http://localhost:18790".into());
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(Config {
-            bind: "127.0.0.1:18790".parse()?,
+            bind: bind.parse()?,
             database_url: url,
-            public_origin: "http://localhost:18790".into(),
+            public_origin: public,
             web_dir: std::env::var("FOUNDRY_WEB_DIR")
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|_| root.join("web")),
@@ -74,7 +80,7 @@ async fn main() -> anyhow::Result<()> {
             installation: "team-alignment".into(),
             smoke_token: Some(std::env::var("FOUNDRY_SMOKE_TOKEN")?),
             local_container: false,
-            agent_mcp_url: Some("http://127.0.0.1:18791/eve/v1/mcp".into()),
+            agent_mcp_url: Some(format!("{agent}/eve/v1/mcp")),
             agent_oauth_clients: vec![],
             adam_service_secret: Some(std::env::var("ADAM_FOUNDRY_SERVICE_SECRET")?),
         }),
@@ -146,11 +152,14 @@ async fn main() -> anyhow::Result<()> {
             if let Err(error) = foundry::team_work::reconcile_one(&worker_state).await {
                 tracing::warn!(%error, "Team lifecycle reconciliation pending");
             }
+            if let Err(error) = foundry::team_work::minion::reconcile_one(&worker_state).await {
+                eprintln!("Thread minion quiescence pending: {error}");
+            }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     });
     let listener = tokio::net::TcpListener::bind(state.config.bind).await?;
-    println!("Local team fixture ready on 127.0.0.1:18790; client grants retained privately.");
+    println!("Local team fixture ready on {bind}; client grants retained privately.");
     axum::serve(listener, foundry::router(state))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

@@ -108,9 +108,64 @@ struct Claims {
     specialist: Option<String>,
 }
 
-fn native_assertion(headers: &HeaderMap, id: Uuid) -> AppResult<Claims> {
-    let secret =
-        std::env::var("FOUNDRY_ADAM_SERVICE_SECRET").map_err(|_| AppError::Unauthorized)?;
+/// Verify a native callback. A thread minion presents its binding and signs with
+/// that generation's derived key; every other caller uses the service secret.
+async fn native_claims(
+    state: &AppState,
+    headers: &HeaderMap,
+    id: Uuid,
+) -> AppResult<(Claims, Option<crate::team_work::minion::Binding>)> {
+    let Some(binding) = crate::team_work::minion::requested_binding(headers)? else {
+        let placed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_minion_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE w.conversation_id=$1)")
+            .bind(id).fetch_one(&state.pool).await?;
+        if placed {
+            // Minion-placed work accepts effects only from its current sandbox generation.
+            return Err(AppError::Forbidden);
+        }
+        let secret =
+            std::env::var("FOUNDRY_ADAM_SERVICE_SECRET").map_err(|_| AppError::Unauthorized)?;
+        return Ok((native_assertion(headers, id, &secret)?, None));
+    };
+    let (binding, key) = crate::team_work::minion::active(state, binding).await?;
+    let claims = native_assertion(headers, id, &key)?;
+    if binding.conversation != id
+        || binding.org != claims.organization_id
+        || binding.actor != claims.actor_id
+        || claims.external_grant_id != Some(binding.grant)
+        || claims.specialist.is_some()
+    {
+        return Err(AppError::Forbidden);
+    }
+    Ok((claims, Some(binding)))
+}
+
+/// Callback verification seam for contract tests; returns the verified binding.
+#[cfg(test)]
+pub(crate) async fn verify_native(
+    state: &AppState,
+    headers: &HeaderMap,
+    id: Uuid,
+) -> AppResult<Option<Uuid>> {
+    Ok(native_claims(state, headers, id).await?.1.map(|b| b.id))
+}
+
+/// Thread-scoped minion authority, independent of the broader conversation catalog.
+fn minion_permits(capability: &str) -> bool {
+    matches!(
+        capability,
+        "context"
+            | "knowledge.read"
+            | "knowledge.publish"
+            | "knowledge.accepted"
+            | "team.progress"
+            | "team.question"
+            | "team.get"
+            | "team.workspace"
+            | "team.suspend"
+    )
+}
+
+fn native_assertion(headers: &HeaderMap, id: Uuid, secret: &str) -> AppResult<Claims> {
     if secret.len() < 32 {
         return Err(AppError::Unauthorized);
     }
@@ -488,6 +543,7 @@ fn capability_catalog() -> Vec<String> {
         "team.question",
         "team.get",
         "team.workspace",
+        "team.suspend",
         "knowledge.read",
         "knowledge.accepted",
         "knowledge.publish",
@@ -562,7 +618,10 @@ async fn native_operation(
     headers: HeaderMap,
     Json(input): Json<Operation>,
 ) -> AppResult<Json<Value>> {
-    let claims = native_assertion(&headers, id)?;
+    let (claims, minion) = native_claims(&state, &headers, id).await?;
+    if minion.is_some() && !minion_permits(&input.capability) {
+        return Err(AppError::Forbidden);
+    }
     let guard = match claims.external_grant_id {
         Some(grant) => Some(crate::agent_access::operation_guard(&state, grant).await?),
         None => None,
@@ -632,6 +691,17 @@ async fn native_operation(
         }
     }
     let mut arguments = input.arguments;
+    if let Some(arguments) = arguments.as_object_mut() {
+        // Server-verified binding only; never accept it from tool or model input.
+        arguments.remove("_minionBinding");
+        // Only team operations consume it; other capabilities keep strict arguments.
+        if let Some(binding) = minion
+            .as_ref()
+            .filter(|_| input.capability.starts_with("team."))
+        {
+            arguments.insert("_minionBinding".into(), serde_json::json!(binding.id));
+        }
+    }
     if input.capability == "team.workspace" {
         arguments
             .as_object_mut()

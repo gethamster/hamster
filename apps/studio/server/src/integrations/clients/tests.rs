@@ -110,6 +110,7 @@ fn legacy_dns_transport_retains_original_signed_conversation_identity() {
         runtime_url: legacy.runtime_url.clone(),
         session: Some("saved-session".into()),
         native_external_grant: None,
+        minion: None,
     };
     for url in [&legacy.runtime_url, &canonical.runtime_url] {
         conversation.runtime_url = url.clone();
