@@ -1,0 +1,102 @@
+# Foundry model admission
+
+Foundry owns connection selection and call accounting; the central trusted broker
+owns provider identities, token exchange and provider HTTP. This layer stores no
+provider credentials. Normal System ingress and the existing signed native broker
+callback cannot call the new model claim, authorization or completion routes.
+
+## Operator configuration
+
+Hosted mode requires all three values:
+
+- `FOUNDRY_MODEL_TENANT_ID`: trusted placement, ASCII letters/digits/hyphen, 1–128 characters.
+- `FOUNDRY_MODEL_BROKER_AUTHORITY`: independent 32–256 printable ASCII secret.
+  Inject directly into the Studio Pod from a separate `model-broker-authority`
+  Secret's `authority` key. Never put it in `studio-env`, which tenant provisioning
+  copies into `native-env`. It must differ from `FOUNDRY_ADAM_SERVICE_SECRET`.
+- `FOUNDRY_MODEL_INTERACTIVE_POLICY_JSON`: a finite operator policy, for example:
+
+```json
+{"max_calls":20,"max_input_bytes":4194304,"max_output_bytes":1048576,"max_output_tokens":4096,"duration_seconds":3600,"aggregate":{"max_calls":200,"max_input_bytes":67108864,"max_output_bytes":16777216,"window_seconds":3600}}
+```
+
+All policy fields are required and unknown fields are rejected. Conversation
+limits are 1–100 calls, 1 KiB–64 MiB input, 1 KiB–16 MiB output, 1–65536 requested output
+tokens and 60–3600 seconds. Aggregate limits are 1–10000 calls, 1 KiB–1 GiB input,
+1 KiB–256 MiB output and 60–3600 seconds. Effective grants use the smaller remaining
+aggregate/conversation allowances and broker pilot ceilings: 2 MiB input, 16 MiB
+output, 64000 requested output tokens and 30 minutes. These are bounded call/byte
+limits, with no currency or exact total-token promise.
+
+The aggregate key is the trusted tenant plus a fixed UTC window, across every
+organization and conversation, including automation. A transaction serializes
+window admission; overlapping existing windows retain their immutable original
+limits after configuration changes. Opening a conversation or organization never
+resets the tenant allowance. Conversation limits/deadline are also immutable.
+Omitting every setting preserves standalone legacy behavior. Partial/invalid
+hosted configuration fails startup; hosted admission never grants unmetered calls.
+
+## Connections
+
+Organization administrators use Settings → Models to request a customer API
+connection, select an active connection per provider, or revoke one. Creating a
+record stores only a label/provider and returns its setup reference. It cannot
+activate an identity or accept cloud/provider account IDs as authority.
+
+A separate broker-authenticated `POST /internal/models/connections/enroll`
+attests a broker-owned verified connection binding:
+
+```json
+{"tenant_id":"<placement>","organization_id":"<uuid>","connection_id":"<uuid>","connection_revision":1,"provider":"openai.responses","ownership":"customer","enrollment_id":"<broker-owned reference>","google_subject":"<numeric Google subject>","exchange_verified_at":"<RFC3339>","inference_verified_at":"<RFC3339>"}
+```
+
+The broker/operator must actually verify exchange and inference first. The route
+requires independent broker authority, recent verification timestamps and the
+existing admin-created customer record. It trusts that authority's attestation;
+local fixtures do not verify a real provider. A platform alias can be enrolled by
+that operator authority directly and then selected by an administrator. Replacing
+an active target requires a new connection; revoked connections cannot reactivate.
+Customer subjects cannot be reused by another organization or platform billing,
+including historical revoked records. Customer billing requires a dedicated
+provisioner-enrolled tenant Google identity; a shared platform Google identity is
+insufficient. The broker independently resolves the exact connection UUID/revision
+to its operator-owned target. Browser/runtime requests cannot supply that target.
+
+## Calls and recovery
+
+The native signed `budget.reserve` capability with `hostedBroker:true` obtains a
+finite reservation and a random one-use call permit. PostgreSQL stores only its
+SHA256. The permit binds tenant, organization, actor, conversation, session,
+automation invocation if present, call, provider/model, selected connection
+revision, limits and deadline. Its unclaimed lifetime is at most 60 seconds.
+
+Broker-only `POST /internal/models/claim` consumes it atomically, binds the actual
+provider wire SHA256 and wire byte count and returns a unique lease. The native
+abstract request digest remains a separate audit field; it is never compared to
+provider JSON. Concurrent/replayed claims cannot grant another send, including
+when the first response is lost. Live Casbin, external-grant, conversation,
+automation lifecycle and connection selection are checked at claim and through
+`/internal/models/authorize`. The broker must recheck at least every 30 seconds and
+stop on any denial, timeout or authorization outage.
+
+Only the bound broker lease may call `/internal/models/complete`. A completed
+receipt requires both valid provider token counters and a bounded byte count;
+missing receipt, failure, cancellation or unknown send retains the complete
+reservation. Completion is idempotent for the exact receipt and may record usage
+after revocation. It creates no new resource access. Existing native
+`budget.settle` cannot settle/refund hosted broker calls.
+
+Automation first reserves through the existing immutable invocation/grant budget
+and then issues the model permit. If permit issuance is interrupted, the original
+reservation remains charged and no send permission was issued. Operators must
+reconcile the original operation; replay never grants another send. Existing
+standalone automation semantics remain unchanged. Hosted `strict_tokens` is
+rejected until an authorized provider counting flow exists.
+
+Migration 0032 is additive. A rollout must deploy the migration before enabling
+native broker mode, separately inject Studio-only authority and native ingress,
+enroll/verify/select the provider binding, and qualify the exact broker/System
+artifacts. Removing hosted configuration is not an authorization rollback for
+already-paid or unknown calls; preserve the ledger. Do not claim provider login,
+consumer OAuth support, real inference or live billing qualification from these
+unit, HTTP/database or isolated browser fixtures.

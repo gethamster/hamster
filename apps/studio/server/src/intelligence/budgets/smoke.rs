@@ -50,7 +50,7 @@ async fn state(pool: PgPool) -> anyhow::Result<AppState> {
         documents: Arc::new(crate::documents::DocumentHub::new(pool).await?),
     })
 }
-async fn fixture(
+pub(crate) async fn fixture(
     state: &AppState,
     kind: &str,
 ) -> anyhow::Result<(ExecutionContext, Value, Uuid, Uuid)> {

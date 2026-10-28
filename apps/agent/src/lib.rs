@@ -21,6 +21,7 @@ pub mod memory;
 
 pub mod model_access;
 mod model_access_federation;
+mod model_broker;
 
 pub mod guidance;
 

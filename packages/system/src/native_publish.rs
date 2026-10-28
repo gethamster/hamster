@@ -365,6 +365,31 @@ pub fn run(value: Value) -> Result<Value> {
     );
     publish(&request, &std::env::current_dir()?, &store)
 }
+// Keep the publication lease in one owned guard for every return path.
+struct PublicationLock(File);
+
+impl Drop for PublicationLock {
+    fn drop(&mut self) {
+        // A parallel fork can inherit this open-file description until exec.
+        // Closing our descriptor alone may therefore leave a completed lease held.
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
+fn publication_lock(path: &Path) -> Result<PublicationLock> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    file.try_lock_exclusive()
+        .context("native publication already in progress")?;
+    Ok(PublicationLock(file))
+}
+
 fn publish(request: &Request, workspace: &Path, store: &Path) -> Result<Value> {
     ensure!(
         store.is_absolute(),
@@ -401,16 +426,7 @@ fn publish(request: &Request, workspace: &Path, store: &Path) -> Result<Value> {
         request.tree_sha,
         request.recipe_hash
     ]))?);
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(receipts.join(format!("{identity}.lock")))?;
-    lock.try_lock_exclusive()
-        .context("native publication already in progress")?;
+    let _lock = publication_lock(&receipts.join(format!("{identity}.lock")))?;
     let receipt_path = receipts.join(format!("{identity}.json"));
     if receipt_path.exists() {
         ensure!(
@@ -509,6 +525,31 @@ fn publish(request: &Request, workspace: &Path, store: &Path) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn completed_publication_releases_lock_with_an_inherited_file_description() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("publication.lock");
+        let owner = publication_lock(&path).unwrap();
+        // dup and fork retain the same open-file description. A parallel process
+        // spawn may keep this alive until exec closes its CLOEXEC descriptors.
+        let inherited = owner.0.try_clone().unwrap();
+        assert!(
+            publication_lock(&path).is_err(),
+            "live publishers must remain exclusive"
+        );
+        drop(owner);
+        let next = publication_lock(&path).expect(
+            "a completed publisher must release its lease before inherited descriptors close",
+        );
+        drop(inherited);
+        assert!(
+            publication_lock(&path).is_err(),
+            "closing the old description must not unlock the next owner"
+        );
+        drop(next);
+        assert!(publication_lock(&path).is_ok());
+    }
+
     #[test]
     fn admission_reservations_bind_exact_build_and_canonical_retry_ordinal() {
         for key in [

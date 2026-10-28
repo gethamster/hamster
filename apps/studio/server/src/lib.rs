@@ -7,6 +7,7 @@ pub mod error;
 mod http;
 pub mod integrations;
 pub mod intelligence;
+pub mod model_access;
 pub mod workspace;
 
 use axum::{Router, extract::DefaultBodyLimit, routing::get};
@@ -43,6 +44,7 @@ pub fn router(state: AppState) -> Router {
         .merge(agent_access::router())
         .merge(integrations::external_agents::router())
         .merge(authz::router())
+        .merge(model_access::router())
         .merge(documents::router())
         .merge(integrations::router())
         .merge(intelligence::router())
