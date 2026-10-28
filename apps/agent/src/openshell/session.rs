@@ -350,7 +350,6 @@ impl Remote {
         })
     }
     async fn start(&self, options: SandboxSpawnOptions) -> Result<Process> {
-        self.ready().await?;
         ensure!(
             !options
                 .abort
@@ -358,6 +357,7 @@ impl Remote {
                 .is_some_and(|token| token.is_cancelled()),
             "OpenShell command cancelled"
         );
+        self.ready().await?;
         let id = uuid::Uuid::new_v4().to_string();
         let request = self.command(options.clone(), &id)?;
         let rpc = self.rpc()?.clone();
@@ -416,9 +416,18 @@ impl Remote {
             let rpc = rpc.clone();
             let id = id.clone();
             let name = self.name.clone();
+            let output = output.clone();
             tokio::spawn(async move {
                 token.cancelled().await;
-                let _ = kill(&rpc, &name, &id).await;
+                if kill(&rpc, &name, &id).await.is_err() {
+                    output
+                        .state
+                        .lock()
+                        .expect("OpenShell output lock poisoned")
+                        .error =
+                        Some("OpenShell process cancellation could not be confirmed".into());
+                    output.changed.notify_waiters();
+                }
             })
         });
         Ok(Process {

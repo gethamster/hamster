@@ -66,3 +66,26 @@ async fn anonymous_session_cannot_start_remote_work() {
     assert!(result.is_err());
     assert!(remote.id().await.is_err());
 }
+
+#[tokio::test]
+async fn cancellation_precedes_any_reconnect_or_resume() {
+    use adam::InternalSandboxSession;
+    let remote = super::session::Remote::new(
+        std::sync::Arc::new(Config::fixture()),
+        "sandbox".into(),
+        None,
+    );
+    let token = adam::CancelToken::new();
+    token.cancel();
+    let result = remote
+        .spawn(adam::SandboxSpawnOptions {
+            cmd: "true".into(),
+            abort: Some(token),
+            ..Default::default()
+        })
+        .await;
+    match result {
+        Ok(_) => panic!("cancelled command must not start"),
+        Err(error) => assert!(error.to_string().contains("cancelled")),
+    }
+}
