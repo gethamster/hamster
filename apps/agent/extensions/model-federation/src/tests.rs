@@ -406,3 +406,22 @@ async fn expiration_triggers_a_new_exchange_and_redirects_never_leak_identity() 
     );
     assert!(foreign.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn already_cancelled_caller_never_receives_a_ready_cached_credential() {
+    let (f, server, _) = harness(openai()).await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(reply(&openai(), "token")))
+        .expect(1)
+        .mount(&server)
+        .await;
+    f.resolve(None, &CancellationToken::new()).await.unwrap();
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    for _ in 0..128 {
+        assert_eq!(
+            f.resolve(None, &cancel).await.unwrap_err(),
+            Error::Cancelled
+        );
+    }
+}

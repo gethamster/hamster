@@ -79,7 +79,11 @@ impl Federation {
         rejected: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<Credential> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         tokio::select! {
+            biased;
             _=cancel.cancelled()=>Err(Error::Cancelled),
             result=tokio::time::timeout(Duration::from_secs(10),self.resolve_inner(rejected,cancel))=>result.map_err(|_|Error::Timeout)?,
         }

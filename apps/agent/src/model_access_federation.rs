@@ -14,9 +14,13 @@ impl ModelCredentialSource for Source {
         abort: Option<&'a CancelToken>,
     ) -> BoxFuture<'a, ModelResult<DevelopmentModelCredential>> {
         Box::pin(async move {
+            if abort.is_some_and(CancelToken::is_cancelled) {
+                return Err(ModelError::Aborted);
+            }
             let cancellation = tokio_util::sync::CancellationToken::new();
             let response = match abort {
                 Some(abort) => tokio::select! {
+                    biased;
                     _=abort.cancelled()=>return Err(ModelError::Aborted),
                     response=self.0.resolve(rejected,&cancellation)=>response,
                 },
