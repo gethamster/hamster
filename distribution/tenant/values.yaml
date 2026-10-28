@@ -1,0 +1,26 @@
+tenantId: ""
+publicOrigin: ""
+dashboardOrigin: https://tryhamster.dev
+images:
+  studio: ""
+  agent: ""
+  nginx: ""
+secrets:
+  environment: system-environment
+  database: postgres
+  sandboxAccess: sandbox-access
+  platformCa: platform-ca
+  studioTls: studio-tls
+native:
+  applicationRevision: ""
+  deploymentId: ""
+  storageGi: 20
+  sandboxEndpoint: https://sandbox-access.internal.tryhamster.dev
+  workspace: ""
+  workloadTemplate: system-agent
+  workloadTemplateVersion: ""
+  guestImage: ""
+studio:
+  replicas: 1
+# PostgreSQL, namespace isolation, service identities and public NEGs belong to
+# the enclosing infrastructure module. This chart consumes their existing state.

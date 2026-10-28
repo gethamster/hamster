@@ -1,0 +1,220 @@
+use adam::SandboxSessionContext;
+use adam_protocol::AuthAttributeValue;
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{env, path::PathBuf};
+use url::Url;
+
+#[derive(Clone)]
+pub struct Config {
+    pub endpoint: String,
+    pub workspace: String,
+    pub workload_template: String,
+    pub template_version: String,
+    pub image: String,
+    pub token: String,
+    pub ca_file: Option<PathBuf>,
+    pub state: PathBuf,
+}
+impl Config {
+    pub fn from_env() -> Result<Self> {
+        let value = Self {
+            endpoint: env::var("SYSTEM_AGENT_OPENSHELL_ENDPOINT")?,
+            workspace: env::var("SYSTEM_AGENT_OPENSHELL_WORKSPACE")?,
+            workload_template: env::var("SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE")?,
+            template_version: env::var("SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE_VERSION")?,
+            image: env::var("SYSTEM_AGENT_OPENSHELL_IMAGE")?,
+            token: env::var("SYSTEM_AGENT_OPENSHELL_TOKEN")?,
+            ca_file: env::var("SYSTEM_AGENT_OPENSHELL_CA_FILE")
+                .ok()
+                .map(PathBuf::from),
+            state: PathBuf::from(env::var("SYSTEM_AGENT_STATE_DIR")?).join("openshell"),
+        };
+        value.validate()?;
+        Ok(value)
+    }
+    pub fn validate(&self) -> Result<()> {
+        let endpoint = Url::parse(&self.endpoint)?;
+        ensure!(
+            endpoint.scheme() == "https"
+                || (endpoint.scheme() == "http"
+                    && endpoint
+                        .host_str()
+                        .is_some_and(|host| matches!(host, "localhost" | "127.0.0.1" | "[::1]"))),
+            "OpenShell access requires TLS outside loopback"
+        );
+        ensure!(
+            endpoint.username().is_empty()
+                && endpoint.password().is_none()
+                && endpoint.path() == "/"
+                && endpoint.query().is_none()
+                && endpoint.fragment().is_none(),
+            "OpenShell access endpoint must be an origin"
+        );
+        for name in [&self.workspace, &self.workload_template] {
+            ensure!(
+                !name.is_empty()
+                    && name.len() <= 63
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                    && !name.starts_with('-')
+                    && !name.ends_with('-'),
+                "invalid OpenShell workspace or template"
+            );
+        }
+        ensure!(
+            !self.template_version.is_empty()
+                && self.template_version.len() <= 128
+                && !self.template_version.chars().any(char::is_control),
+            "invalid OpenShell template version"
+        );
+        let (image, digest) = self
+            .image
+            .rsplit_once("@sha256:")
+            .ok_or_else(|| anyhow::anyhow!("OpenShell guest image must be pinned"))?;
+        ensure!(
+            !image.is_empty()
+                && digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "invalid OpenShell image digest"
+        );
+        ensure!(
+            self.token.len() >= 32
+                && self.token.len() <= 8192
+                && !self.token.chars().any(char::is_control),
+            "invalid OpenShell service credential"
+        );
+        ensure!(
+            self.state.is_absolute(),
+            "OpenShell state path must be absolute"
+        );
+        ensure!(
+            self.ca_file.as_ref().is_none_or(|path| path.is_absolute()),
+            "OpenShell CA path must be absolute"
+        );
+        Ok(())
+    }
+    #[cfg(test)]
+    pub fn fixture() -> Self {
+        Self {
+            endpoint: "http://127.0.0.1:8080".into(),
+            workspace: "test".into(),
+            workload_template: "system-agent".into(),
+            template_version: "1".into(),
+            image: format!("registry.invalid/guest@sha256:{}", "a".repeat(64)),
+            token: "test-token-000000000000000000000000".into(),
+            ca_file: None,
+            state: "/tmp/system-openshell-tests".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Context {
+    pub actor_id: String,
+    pub organization_id: String,
+    pub conversation_id: String,
+    pub project_id: String,
+    pub external_grant_id: Option<String>,
+}
+impl Context {
+    pub fn parse(value: &Value) -> Result<Self> {
+        ensure!(
+            value.get("networkPolicy").and_then(Value::as_str) == Some("deny-all"),
+            "OpenShell requires the approved deny-all profile"
+        );
+        let context: Self = serde_json::from_value(
+            value
+                .get("identity")
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("authenticated sandbox identity is required"))?,
+        )?;
+        for id in [
+            &context.actor_id,
+            &context.organization_id,
+            &context.conversation_id,
+        ] {
+            ensure!(
+                uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == *id),
+                "invalid authenticated sandbox identity"
+            );
+        }
+        ensure!(
+            context.external_grant_id.as_ref().is_none_or(
+                |id| uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == *id)
+            ),
+            "invalid external sandbox grant"
+        );
+        ensure!(
+            !context.project_id.is_empty()
+                && context.project_id.len() <= 128
+                && !context.project_id.chars().any(char::is_control),
+            "invalid sandbox project identity"
+        );
+        Ok(context)
+    }
+}
+
+/// Carries verified Foundry session identity into the lazy sandbox admission step.
+///
+/// # Errors
+/// Rejects anonymous sessions and sessions not authenticated by Foundry.
+pub fn session_options(context: &SandboxSessionContext) -> Result<Value> {
+    let auth =
+        context.session.auth.current.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("authenticated Foundry session required for OpenShell")
+        })?;
+    ensure!(
+        auth.authenticator == "foundry-service" && auth.issuer.as_deref() == Some("foundry"),
+        "Foundry authentication required for OpenShell"
+    );
+    let read = |key: &str| -> Result<&str> {
+        match auth.attributes.get(key) {
+            Some(AuthAttributeValue::One(value)) => Ok(value),
+            _ => anyhow::bail!("missing authenticated OpenShell identity: {key}"),
+        }
+    };
+    if auth.attributes.contains_key("foundry_automation_grant_id") {
+        anyhow::bail!("OpenShell automation grants are not yet supported by the access service");
+    }
+    let external_grant_id = match auth.attributes.get("foundry_external_grant_id") {
+        Some(AuthAttributeValue::One(value)) => Some(value.as_str()),
+        None => None,
+        _ => anyhow::bail!("invalid external sandbox grant"),
+    };
+    let value = json!({"networkPolicy":"deny-all", "identity": {
+        "actor_id":read("foundry_actor_id")?,
+        "organization_id":read("foundry_organization_id")?,
+        "conversation_id":read("foundry_conversation_id")?,
+        "project_id":read("browser_project_id")?,
+        "external_grant_id":external_grant_id
+    }});
+    Context::parse(&value)?;
+    Ok(value)
+}
+
+pub fn confined_path(path: &str) -> Result<String> {
+    ensure!(
+        !path.is_empty()
+            && path.len() <= 4096
+            && !path.chars().any(char::is_control)
+            && !path.contains('\\'),
+        "invalid sandbox path"
+    );
+    let resolved = if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("/sandbox/{path}")
+    };
+    ensure!(
+        (resolved == "/sandbox" || resolved.starts_with("/sandbox/"))
+            && resolved.split('/').all(|part| !matches!(part, "." | "..")),
+        "sandbox path is outside the workspace"
+    );
+    Ok(resolved)
+}

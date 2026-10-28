@@ -298,7 +298,7 @@ def verify(root, expected_manifest=None):
                 for name, fields in keys.items()), "Unknown package identity fields")
     execution = manifest["build"]["execution"]
     require(set(execution) in ({"profile", "modelProvider", "modelId", "contextWindowTokens"}, {"sandboxBackend", "profile", "modelProvider", "modelId", "contextWindowTokens"})
-            and execution.get("sandboxBackend", "docker") in ("docker", "process", "ax")
+            and execution.get("sandboxBackend", "docker") in ("docker", "process", "ax", "openshell")
             and execution["profile"] in ("foundry", "local")
             and execution["modelProvider"] in ("chatgpt", "openai", "tuara")
             and valid_model_id(execution["modelId"], execution["modelProvider"])
@@ -434,7 +434,7 @@ def launch(args):
         backend = execution["sandboxBackend"]
         require("ADAM_SANDBOX" not in env or env["ADAM_SANDBOX"] == backend,
                 "Runtime SDK backend disagrees with compiled package")
-        if backend != "ax":
+        if backend not in ("ax", "openshell"):
             env["ADAM_SANDBOX"] = backend
     validate_owner_routes(manifest, env)
     state = pathlib.Path(env.get("SYSTEM_AGENT_STATE_DIR", ""))
@@ -469,7 +469,7 @@ def main():
     package.add_argument("--target-dir")
     package.add_argument("--profile", choices=("release", "dev"), default="release")
     package.add_argument("--allow-dirty", action="store_true")
-    package.add_argument("--sandbox-backend", choices=("docker", "process", "ax"), default="docker")
+    package.add_argument("--sandbox-backend", choices=("docker", "process", "ax", "openshell"), default="docker")
     package.add_argument("--execution-profile", choices=("foundry", "local"), default="foundry")
     package.add_argument("--model-provider", choices=("openai", "chatgpt", "tuara"), default="chatgpt")
     package.add_argument("--model-id")

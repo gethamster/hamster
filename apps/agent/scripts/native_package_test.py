@@ -150,6 +150,7 @@ class NativeDeploymentIdentityTests(unittest.TestCase):
         self.assertEqual(package.execution_environment(execution)["SYSTEM_AGENT_SANDBOX_BACKEND"], "docker")
         self.assertEqual(package.execution_environment({**execution, "sandboxBackend":"process"})["SYSTEM_AGENT_SANDBOX_BACKEND"], "process")
         self.assertEqual(package.execution_environment({**execution, "sandboxBackend":"ax"})["SYSTEM_AGENT_SANDBOX_BACKEND"], "ax")
+        self.assertEqual(package.execution_environment({**execution, "sandboxBackend":"openshell"})["SYSTEM_AGENT_SANDBOX_BACKEND"], "openshell")
 
     def test_package_identity_selects_sdk_source_graph_not_compiled_manifest(self):
         metadata = {"compile":{"manifest":{"sha256":"a" * 64}},

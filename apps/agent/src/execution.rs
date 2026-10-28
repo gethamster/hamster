@@ -63,8 +63,8 @@ impl ExecutionConfig {
         anyhow::ensure!(
             read_env("SYSTEM_AGENT_SANDBOX_BACKEND")?
                 .as_deref()
-                .is_none_or(|backend| matches!(backend, "docker" | "process" | "ax")),
-            "SYSTEM_AGENT_SANDBOX_BACKEND must be docker, process or ax"
+                .is_none_or(|backend| matches!(backend, "docker" | "process" | "ax" | "openshell")),
+            "SYSTEM_AGENT_SANDBOX_BACKEND must be docker, process, ax or openshell"
         );
         let profile = read_env("SYSTEM_AGENT_PROFILE")?.unwrap_or_else(|| "foundry".into());
         let provider =
@@ -166,6 +166,9 @@ pub fn sandbox() -> Export {
             .expect("Valid sandbox backend configuration")
             .as_deref()
         {
+            Some("openshell") => Some(adam::SandboxBackendSource::Factory(Arc::new(|| {
+                Arc::new(crate::openshell::OpenShellBackend)
+            }))),
             Some("ax") => Some(adam::SandboxBackendSource::Factory(Arc::new(|| {
                 Arc::new(crate::ax::AxBackend)
             }))),
@@ -174,14 +177,23 @@ pub fn sandbox() -> Export {
                     .expect("Configured SDK sandbox backend must be linked"),
             )),
             None => None,
-            Some(_) => panic!("SYSTEM_AGENT_SANDBOX_BACKEND must be docker, process or ax"),
+            Some(_) => {
+                panic!("SYSTEM_AGENT_SANDBOX_BACKEND must be docker, process, ax or openshell")
+            }
         },
         description: Some(
             "Isolated skill resources; System actions use authorized Foundry tools.".into(),
         ),
         on_session: Some(Arc::new(|ctx: adam::SandboxSessionContext| {
             Box::pin(async move {
-                (ctx.use_session)(Some(serde_json::json!({"networkPolicy": "deny-all"}))).await?;
+                let options = if std::env::var("SYSTEM_AGENT_SANDBOX_BACKEND").as_deref()
+                    == Ok("openshell")
+                {
+                    crate::openshell::session_options(&ctx)?
+                } else {
+                    serde_json::json!({"networkPolicy": "deny-all"})
+                };
+                (ctx.use_session)(Some(options)).await?;
                 Ok(())
             })
         })),

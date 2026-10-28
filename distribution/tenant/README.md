@@ -1,0 +1,145 @@
+# Tenant System on shared Kubernetes
+
+This profile runs the same Foundry and native System application packages in a
+pre-provisioned tenant namespace. Infrastructure owns `team-<tenant>`, its
+PostgreSQL server, namespace policies, public standalone NEG/backend and the
+corresponding `sandbox-<tenant>` namespace. Do not apply this chart and the
+Terraform tenant application resources to the same objects simultaneously.
+Use this chart for independent/self-hosted installs; hosted provisioning uses
+its equivalent reviewed Terraform manifests.
+
+Both application images and the sandbox guest image must be immutable digest
+references. The native image is built from the verified package with
+`apps/agent/scripts/package.sh --sandbox-backend openshell`. The existing
+`discovery/containers/native-package/Dockerfile` can build the package and
+`discovery/native-cloud/Dockerfile` runs it. The name of that runtime Dockerfile
+is retained for compatibility; an OpenShell package does not contain an AX
+actor or require the AX node tunnels. `SYSTEM_AGENT_EXPECTED_DEPLOYMENT_ID` must
+match the produced package. The launcher refuses an overridden backend.
+
+## Inputs and secrets
+
+The chart's `values.yaml` contains only deployment configuration and existing
+Secret names. Supply at installation:
+
+- `tenantId`, `publicOrigin`, and `images.studio` / `images.agent` / `images.nginx`.
+- `native.applicationRevision` (`source:` plus the verified package source
+  digest) and `native.deploymentId` (`build:` plus its verified deployment ID).
+- `native.guestImage`, `native.workloadTemplate`, and
+  `native.workloadTemplateVersion` from the operator-provisioned OpenShell
+  workspace. The template must have the independently qualified deny-all
+  policy and resources. The backend never authors a weaker policy to launch.
+
+Use `helm template NAME distribution/tenant --namespace team-ID -f PRIVATE.json`
+before applying. Private values, live Secret resources, plan files, tokens,
+certificates, application databases and runtime transcripts never enter Git.
+
+Existing Secret contracts:
+
+| Secret | Required content |
+| --- | --- |
+| `system-environment` | Foundry/native owner routes, model configuration, pairwise service secrets, federation tenant token and native persistent OAuth/session secrets |
+| `postgres` | `DATABASE_URL` used by Foundry; infrastructure owns the database password, identity verification and recovery policy |
+| `sandbox-access` | `SYSTEM_AGENT_OPENSHELL_TOKEN`, a distinct tenant service credential restricted by the access proxy |
+| `platform-ca` | `ca.crt`, the trusted CA for the private access endpoint |
+| `studio-tls` | `tls.crt` and `tls.key`, tenant private listener certificate/key with its `studio-internal` DNS SAN |
+
+The native owner-route configuration must agree with the package identity and
+Foundry routes. The same generated pairwise value populates
+`FOUNDRY_ADAM_SERVICE_SECRET` and `ADAM_FOUNDRY_SERVICE_SECRET`. Set
+`ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON` and
+`FOUNDRY_ORGANIZATION_EXECUTION_JSON` to the verified organization mapping.
+A route records `tenantId`, `projectId`, `runtimeUrl`, `applicationId=system-agent`
+and the actual `source:` application revision. Do not fabricate revisions or
+mark an unenrolled setup server as a functioning native agent.
+
+The selected model provider also requires its own documented credentials.
+For ChatGPT owner access use the existing mounted owner-access file contract;
+for other supported providers use their scoped secret environment variables.
+No model-provider token is sent into the untrusted guest by this backend.
+
+The native container uses `/data/native` for persistent application state and
+`/data/native/observations.jsonl` for the existing observation spool. Both
+containers are non-root, use read-only root filesystems, have bounded `/tmp`,
+and do not mount a service-account token, host directory, device or Docker socket.
+There is no worker node-pool selector; Autopilot can schedule these workloads.
+
+The nginx sidecar exposes public port 8081 (blocking `/internal`) and private
+TLS port 8443. The public `studio` Service maps 8080 to the public listener;
+`studio-internal` maps 443 to TLS. `studio-app` preserves the existing
+same-tenant native-to-Foundry HTTP transport on port 8080. Infrastructure must
+restrict that direct application port to the native-agent Pod and allow the
+private TLS port only from the enrolled sandbox access proxy. Do not grant
+broad namespace or cross-cluster ingress to the direct application port.
+
+## Runtime boundary
+
+`SYSTEM_AGENT_SANDBOX_BACKEND=openshell` selects the native implementation of
+Adam's `SandboxBackend`. It calls OpenShell v0.1.6 public gRPC through the private
+access proxy. Required configuration is:
+
+- `SYSTEM_AGENT_OPENSHELL_ENDPOINT`: TLS origin, normally
+  `https://sandbox-access.internal.tryhamster.dev`.
+- `SYSTEM_AGENT_OPENSHELL_WORKSPACE`: this tenant's pre-provisioned workspace.
+- `SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE` and
+  `SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE_VERSION`: approved template identity.
+- `SYSTEM_AGENT_OPENSHELL_IMAGE`: approved guest image digest.
+- `SYSTEM_AGENT_OPENSHELL_TOKEN`, `SYSTEM_AGENT_OPENSHELL_CA_FILE`, and
+  `SYSTEM_AGENT_STATE_DIR`.
+
+The initial backend handle performs no remote provisioning until the verified
+Foundry session hook supplies actor, organization, conversation and project
+routing identity. Each RPC carries that context and a fresh operation UUID;
+mutating operations also have OpenShell request IDs. The proxy resolves the
+conversation to its actual Casbin resource and derives tenant/workspace from
+its configured service-identity mapping.
+
+The pinned Adam SDK skips an already completed `on_session` hook after process
+restart. Therefore reconnect metadata persists the verified **initiating**
+identity as well as the exact sandbox UUID, template version and guest image.
+Reconnection and every later operation reauthorize that identity at the access
+proxy/Foundry. A handle cannot switch initiating actors. External-agent grant IDs are retained
+and passed to the proxy for fresh revocation checks. Automation-grant sessions
+remain rejected until the access service implements their distinct authority. This is delegated-work
+semantics, not a claim that a new human caller automatically replaces its actor.
+Revocation must fail subsequent calls and terminate streams at the proxy.
+
+Reattachment rejects a missing or replaced sandbox and template/image drift.
+Post-admission calls include `x-openshell-sandbox-id`; the proxy must enforce
+that identity and serialize same-name replacement against active operations.
+Only the proxy can reach OpenShell as a tenant. Direct gateway administration
+remains a trusted operator capability.
+
+Files are streamed through authenticated execution in the guest. Writes use
+length-framed chunks, an end marker and SHA-256 acknowledgment before atomic
+rename, so partial uploads cannot replace a prior file. Writable API paths are
+limited to `/sandbox`; this is not a claim to restrict a guest-root Docker
+workload's filesystem. The guest must contain Python 3 and Linux `/proc`.
+Commands run in separate process groups; cancellation validates PID start time
+before signaling the group. Detached processes that create a new session may
+survive command cancellation. Authoritative containment is stopping/deleting
+the entire sandbox through OpenShell.
+
+The `forward_preview` helper uses OpenShell's authenticated `ForwardTcp` RPC,
+only for the selected sandbox UUID and a nonzero guest-loopback port. It cannot
+open an arbitrary host address. Its caller closes the returned stream on a
+local transport error. There is no public guest ingress or direct node port.
+
+## Qualification
+
+Run the native Rust test/lint suite and package tests, plus:
+
+```sh
+python3 -m unittest discover -s distribution/tenant/tests -v
+cargo test --manifest-path apps/agent/Cargo.toml --locked openshell:: --lib
+```
+
+The local gRPC fixture exercises the actual protobuf streaming transport,
+context rejection, template/UUID drift, binary transfers and process-group
+cancellation against real subprocesses. On macOS the fixture maps its virtual
+guest root into a private temporary directory and adapts Linux process start
+inspection to the host's `ps`; it does not qualify Kata or a cloud boundary.
+Live readiness remains separate: run the stock gateway/adapter with approved
+policy, prove the System-to-sandbox flow and cross-tenant denial, test restart,
+backup and revocation, then retain the resulting artifact identities and
+acceptance evidence before switching the public tenant route.
