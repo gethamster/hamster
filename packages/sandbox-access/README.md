@@ -21,6 +21,7 @@ Set `SANDBOX_ACCESS_CONFIG` to a mounted JSON file:
   "issuer": "https://sandbox-access.internal.tryhamster.dev",
   "audience": "openshell-cli",
   "gateway_endpoint": "https://openshell.internal.tryhamster.dev",
+  "sandbox_image": "registry.example/qualified-guest@sha256:REPLACE_WITH_64_LOWERCASE_HEX_DIGEST",
   "foundry_endpoint_template": "https://studio-internal.{team_namespace}.svc.cluster.local/internal/sandbox/authorize",
   "google_audience": "https://sandbox-access.internal.tryhamster.dev",
   "provisioner_emails": ["tenant-manager@oss-dashboard-512906.iam.gserviceaccount.com"],
@@ -87,9 +88,18 @@ characters of SHA-256 only for the namespace suffix. Certificate pins cannot be
 changed through an idempotent retry.
 
 The service creates an owned OpenShell workspace and grants its tenant principal
-**Workspace User** membership. It persists a random credential before the
+**Workspace User** membership. It also creates the workspace's `system-agent`
+workload template from the operator-configured, digest-pinned `sandbox_image`,
+with exactly 2 CPU, 4 GiB memory, no injected environment, no GPU, and no driver
+configuration overrides. Enrollment callers cannot choose the image or template.
+Existing templates must match that shape, workspace and platform ownership;
+conflicts return 409 without overwriting anything. The template's observed
+positive resource version is returned as a decimal string.
+
+It persists a random credential before the
 upstream effect and publishes enrollment only after confirmation. A response
-contains placement fields plus `service_token`, marked `Cache-Control: no-store`.
+contains placement fields plus `service_token`, `workload_template` (`system-agent`),
+`workload_template_version`, and `sandbox_image`, marked `Cache-Control: no-store`.
 The authorized provisioner must materialize this token into the tenant's private
 Kubernetes Secret without logging the body. Identical retries return the same
 credential; they never silently rotate it.
@@ -99,8 +109,10 @@ hashes. Separate mode-0600 files hold the credentials. Files are atomically
 renamed and fsynced before acknowledgement. Partial enrollment reuses the saved
 credential; missing/inconsistent enrolled state fails closed on restart.
 
-DELETE rejects a nonempty workspace. It removes only OpenShell workspace/member
-records, then tombstones the tenant and removes its credentials. Namespace,
+DELETE rejects a nonempty workspace. It verifies ownership and shape before
+removing the managed template, confirms its absence, then removes workspace/member
+records, tombstones the tenant and removes its credentials. It never deletes a
+foreign or modified template. Namespace,
 workload and storage deletion remains with tenant-manager/IaC. A deleted tenant
 ID cannot be re-enrolled, preserving the platform's non-reuse rule.
 

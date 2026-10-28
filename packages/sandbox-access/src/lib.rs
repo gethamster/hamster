@@ -7,6 +7,7 @@ pub mod policy;
 pub mod provision;
 pub mod proxy;
 pub mod store;
+mod templates;
 
 #[cfg(test)]
 extern crate self as system_sandbox_access;

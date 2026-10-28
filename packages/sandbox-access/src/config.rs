@@ -12,6 +12,8 @@ pub struct Config {
     pub issuer: String,
     pub audience: String,
     pub gateway_endpoint: String,
+    /// Qualified guest image selected by the operator, never by an enrollment caller.
+    pub sandbox_image: String,
     pub foundry_endpoint_template: String,
     pub google_audience: String,
     pub provisioner_emails: BTreeSet<String>,
@@ -38,6 +40,7 @@ impl Config {
     }
     /// Reject insecure or ambiguous production endpoints.
     pub fn validate(&self) -> anyhow::Result<()> {
+        validate_image(&self.sandbox_image)?;
         ensure!(
             (1..=30).contains(&self.authorization_recheck_seconds),
             "authorization recheck must be within 30 seconds"
@@ -83,6 +86,25 @@ impl Config {
         );
         Ok(())
     }
+}
+fn validate_image(value: &str) -> anyhow::Result<()> {
+    let (image, digest) = value
+        .rsplit_once("@sha256:")
+        .context("sandbox image must be pinned by digest")?;
+    ensure!(
+        !image.is_empty()
+            && image.len() <= 512
+            && !image.contains("://")
+            && image
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
+            && digest.len() == 64
+            && digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "invalid sandbox image digest"
+    );
+    Ok(())
 }
 fn secure_url(value: &str) -> anyhow::Result<()> {
     let url = Url::parse(value)?;
@@ -130,5 +152,24 @@ pub fn tenant_name(tenant: &str) -> anyhow::Result<String> {
     } else {
         use sha2::{Digest, Sha256};
         Ok(hex::encode(Sha256::digest(tenant.as_bytes()))[..24].to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_image;
+    #[test]
+    fn guest_images_require_an_immutable_oci_digest() {
+        assert!(
+            validate_image(&format!("registry.example/guest@sha256:{}", "a".repeat(64))).is_ok()
+        );
+        for image in [
+            "registry.example/guest:latest",
+            "@sha256:abc",
+            "https://registry.example/guest@sha256:abc",
+            "registry.example/guest@sha256:ABC",
+        ] {
+            assert!(validate_image(image).is_err(), "reject {image}");
+        }
     }
 }

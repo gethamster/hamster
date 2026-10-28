@@ -1,0 +1,148 @@
+//! Operator-owned, immutable workload templates for newly enrolled tenants.
+use crate::{
+    ApiError,
+    proto::openshell::{datamodel::v1::ObjectMeta, v1::*},
+    store::Binding,
+};
+use axum::http::StatusCode;
+use std::collections::HashMap;
+use tonic::transport::Channel;
+
+pub(crate) const NAME: &str = "system-agent";
+
+fn expected(binding: &Binding, image: &str) -> SandboxWorkloadTemplate {
+    SandboxWorkloadTemplate {
+        metadata: Some(ObjectMeta {
+            name: NAME.into(),
+            workspace: binding.workspace_id.clone(),
+            labels: HashMap::from([
+                ("platform.tenant-id".into(), binding.tenant_id.clone()),
+                ("platform.managed-by".into(), "sandbox-access".into()),
+            ]),
+            ..Default::default()
+        }),
+        spec: Some(SandboxWorkloadTemplateSpec {
+            workload: Some(SandboxWorkloadConfig {
+                image: image.into(),
+                environment: HashMap::new(),
+                resources: Some(SandboxResources {
+                    cpu: "2".into(),
+                    memory: "4Gi".into(),
+                    gpu: None,
+                }),
+            }),
+            ..Default::default()
+        }),
+    }
+}
+
+fn verify(
+    template: &SandboxWorkloadTemplate,
+    binding: &Binding,
+    image: &str,
+) -> Result<String, ApiError> {
+    let target = expected(binding, image);
+    let metadata = template
+        .metadata
+        .as_ref()
+        .ok_or(ApiError(StatusCode::CONFLICT, "template_metadata_missing"))?;
+    let labels = target.metadata.as_ref().expect("expected metadata");
+    if metadata.name != NAME
+        || metadata.workspace != binding.workspace_id
+        || metadata.id.is_empty()
+        || metadata.resource_version == 0
+        || metadata.deletion_time.is_some()
+        || !labels
+            .labels
+            .iter()
+            .all(|(key, value)| metadata.labels.get(key) == Some(value))
+        || template.spec != target.spec
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "template_mismatch"));
+    }
+    Ok(metadata.resource_version.to_string())
+}
+
+async fn get(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+) -> Result<Option<SandboxWorkloadTemplate>, ApiError> {
+    match client
+        .get_sandbox_template(GetSandboxTemplateRequest {
+            workspace_scope: crate::provision::scope(&binding.workspace_id),
+            name: NAME.into(),
+        })
+        .await
+    {
+        Ok(response) => response.into_inner().template.map(Some).ok_or(ApiError(
+            StatusCode::BAD_GATEWAY,
+            "invalid_template_response",
+        )),
+        Err(error) if error.code() == tonic::Code::NotFound => Ok(None),
+        Err(_) => Err(ApiError(StatusCode::BAD_GATEWAY, "template_lookup_failed")),
+    }
+}
+
+pub(crate) async fn ensure(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    image: &str,
+) -> Result<String, ApiError> {
+    let template = if let Some(template) = get(client, binding).await? {
+        template
+    } else {
+        match client
+            .create_sandbox_template(CreateSandboxTemplateRequest {
+                workspace_scope: crate::provision::scope(&binding.workspace_id),
+                template: Some(expected(binding, image)),
+                request_id: String::new(),
+            })
+            .await
+        {
+            Ok(response) => response.into_inner().template.ok_or(ApiError(
+                StatusCode::BAD_GATEWAY,
+                "invalid_template_response",
+            ))?,
+            // A competing or previously unacknowledged create is safe only after verifying its actual value.
+            Err(error) if error.code() == tonic::Code::AlreadyExists => get(client, binding)
+                .await?
+                .ok_or(ApiError(StatusCode::CONFLICT, "template_missing"))?,
+            Err(_) => return Err(ApiError(StatusCode::BAD_GATEWAY, "template_create_failed")),
+        }
+    };
+    verify(&template, binding, image)
+}
+
+pub(crate) async fn remove(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    image: &str,
+) -> Result<(), ApiError> {
+    let Some(template) = get(client, binding).await? else {
+        return Ok(());
+    };
+    verify(&template, binding, image)?;
+    let result = client
+        .delete_sandbox_template(DeleteSandboxTemplateRequest {
+            workspace_scope: crate::provision::scope(&binding.workspace_id),
+            name: NAME.into(),
+            allow_missing: true,
+            request_id: String::new(),
+        })
+        .await
+        .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "template_delete_failed"))?
+        .into_inner();
+    if ![
+        DeletionOutcome::Completed as i32,
+        DeletionOutcome::AlreadyAbsent as i32,
+    ]
+    .contains(&result.outcome)
+        || get(client, binding).await?.is_some()
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "template_deletion_incomplete",
+        ));
+    }
+    Ok(())
+}

@@ -50,6 +50,14 @@ pub(crate) struct ServerState {
     input_closed: Arc<AtomicBool>,
     output_closed: Arc<AtomicBool>,
     input_frames: Arc<AtomicUsize>,
+    pub(crate) templates: Arc<
+        tokio::sync::Mutex<
+            std::collections::HashMap<
+                String,
+                system_sandbox_access::proto::openshell::v1::SandboxWorkloadTemplate,
+            >,
+        >,
+    >,
     workspaces: Arc<
         tokio::sync::Mutex<
             std::collections::HashMap<
@@ -63,7 +71,7 @@ pub(crate) struct Fixture {
     pub(crate) app: App,
     pub(crate) _dir: tempfile::TempDir,
     server: tokio::task::JoinHandle<()>,
-    state: ServerState,
+    pub(crate) state: ServerState,
     token: String,
 }
 impl Drop for Fixture {
@@ -162,6 +170,7 @@ pub(crate) async fn fixture() -> Fixture {
         calls: Arc::new(AtomicUsize::new(0)),
         jwk: serde_json::from_value(jwk).expect("test fixture succeeds"),
         workspaces: Default::default(),
+        templates: Default::default(),
         input_closed: Arc::new(AtomicBool::new(false)),
         output_closed: Arc::new(AtomicBool::new(false)),
         input_frames: Arc::new(AtomicUsize::new(0)),
@@ -234,6 +243,7 @@ pub(crate) async fn fixture() -> Fixture {
         issuer: base.clone(),
         audience: "openshell".into(),
         gateway_endpoint: base.clone(),
+        sandbox_image: format!("registry.example/guest@sha256:{}", "a".repeat(64)),
         foundry_endpoint_template: format!("{base}/tenant/{{tenant}}/internal/sandbox/authorize"),
         google_audience: base,
         provisioner_emails: ["manager@example.iam.gserviceaccount.com".into()].into(),
@@ -303,6 +313,9 @@ async fn upstream(
         "RemoveWorkspaceMember",
         "DeleteWorkspace",
         "ListSandboxes",
+        "GetSandboxTemplate",
+        "CreateSandboxTemplate",
+        "DeleteSandboxTemplate",
     ]
     .contains(&method.as_str());
     let no_bearer = !request.headers().contains_key("authorization");
@@ -393,6 +406,65 @@ async fn upstream(
                     0,
                 )
             }
+            "GetSandboxTemplate" => {
+                let request =
+                    v::GetSandboxTemplateRequest::decode(&body[5..]).expect("template request");
+                let key = format!(
+                    "{}/{}",
+                    selected_workspace(request.workspace_scope),
+                    request.name
+                );
+                match state.templates.lock().await.get(&key).cloned() {
+                    Some(template) => grpc(
+                        v::SandboxTemplateResponse {
+                            template: Some(template),
+                        }
+                        .encode_to_vec(),
+                        0,
+                    ),
+                    None => grpc(Vec::new(), 5),
+                }
+            }
+            "CreateSandboxTemplate" => {
+                let request =
+                    v::CreateSandboxTemplateRequest::decode(&body[5..]).expect("template request");
+                let workspace = selected_workspace(request.workspace_scope);
+                let mut template = request.template.expect("template");
+                let metadata = template.metadata.as_mut().expect("metadata");
+                let key = format!("{workspace}/{}", metadata.name);
+                metadata.id = "fixture-template-id".into();
+                metadata.resource_version = 1;
+                metadata.workspace = workspace;
+                let mut templates = state.templates.lock().await;
+                if templates.contains_key(&key) {
+                    return grpc(Vec::new(), 6);
+                }
+                templates.insert(key, template.clone());
+                grpc(
+                    v::SandboxTemplateResponse {
+                        template: Some(template),
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
+            "DeleteSandboxTemplate" => {
+                let request =
+                    v::DeleteSandboxTemplateRequest::decode(&body[5..]).expect("template request");
+                let key = format!(
+                    "{}/{}",
+                    selected_workspace(request.workspace_scope),
+                    request.name
+                );
+                state.templates.lock().await.remove(&key);
+                grpc(
+                    v::DeleteSandboxTemplateResponse {
+                        outcome: v::DeletionOutcome::Completed as i32,
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
             "AddWorkspaceMember" => {
                 let request = v::AddWorkspaceMemberRequest::decode(&body[5..]).expect("membership");
                 grpc(
@@ -418,6 +490,15 @@ async fn upstream(
             "DeleteWorkspace" => {
                 let request =
                     v::DeleteWorkspaceRequest::decode(&body[5..]).expect("delete workspace");
+                if state
+                    .templates
+                    .lock()
+                    .await
+                    .keys()
+                    .any(|key| key.starts_with(&format!("{}/", request.name)))
+                {
+                    return grpc(Vec::new(), 9);
+                }
                 state.workspaces.lock().await.remove(&request.name);
                 grpc(
                     v::DeleteWorkspaceResponse {
@@ -654,4 +735,15 @@ async fn revocation_cancels_both_directions_when_response_is_not_polled() {
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(frames, f.state.input_frames.load(Ordering::SeqCst));
     drop(response);
+}
+
+fn selected_workspace(scope: Option<WorkspaceSelector>) -> String {
+    match scope
+        .expect("workspace selector")
+        .selection
+        .expect("named workspace")
+    {
+        workspace_selector::Selection::Workspace(name) => name,
+        _ => panic!("explicit workspace required"),
+    }
 }

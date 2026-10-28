@@ -246,6 +246,8 @@ pub async fn enroll(
         }
         Err(error) => return Err(remote(error)),
     }
+    let template_version =
+        crate::templates::ensure(&mut client, &binding, &app.config.sandbox_image).await?;
     app.store
         .publish(binding.clone())
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
@@ -255,7 +257,7 @@ pub async fn enroll(
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
     use axum::response::IntoResponse;
     Ok(([("cache-control","no-store")], Json(
-        json!({"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,"team_namespace":binding.team_namespace,"sandbox_namespace":binding.sandbox_namespace,"tenant_principal":binding.tenant_principal,"service_token":token}),
+        json!({"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,"team_namespace":binding.team_namespace,"sandbox_namespace":binding.sandbox_namespace,"tenant_principal":binding.tenant_principal,"service_token":token,"workload_template":crate::templates::NAME,"workload_template_version":template_version,"sandbox_image":app.config.sandbox_image}),
     )).into_response())
 }
 
@@ -299,6 +301,7 @@ pub async fn remove(
         Err(error) if error.code() == tonic::Code::NotFound => (),
         Err(error) => return Err(remote(error)),
     }
+    crate::templates::remove(&mut client, &binding, &app.config.sandbox_image).await?;
     let remove_member = client
         .remove_workspace_member(request(
             &app,
@@ -429,6 +432,12 @@ mod tests {
                 .expect("enrollment");
         assert_eq!(first["workspace_id"], "tenant-c");
         assert_eq!(first["tenant_principal"], "tenant:tenant-c");
+        assert_eq!(first["workload_template"], "system-agent");
+        assert_eq!(first["workload_template_version"], "1");
+        assert_eq!(
+            first["sandbox_image"],
+            format!("registry.example/guest@sha256:{}", "a".repeat(64))
+        );
         let retry = app
             .clone()
             .oneshot(call("PUT", &token, &body))
@@ -439,6 +448,109 @@ mod tests {
             serde_json::from_slice(&retry.into_body().collect().await.expect("body").to_bytes())
                 .expect("retry");
         assert_eq!(first["service_token"], retry["service_token"]);
+        assert_eq!(
+            first["workload_template_version"],
+            retry["workload_template_version"]
+        );
+        let template_key = "tenant-c/system-agent";
+        let original = fixture
+            .state
+            .templates
+            .lock()
+            .await
+            .get(template_key)
+            .expect("owned template")
+            .clone();
+        let workload = original
+            .spec
+            .as_ref()
+            .expect("template spec")
+            .workload
+            .as_ref()
+            .expect("workload");
+        assert_eq!(workload.resources.as_ref().expect("resources").cpu, "2");
+        assert_eq!(
+            workload.resources.as_ref().expect("resources").memory,
+            "4Gi"
+        );
+        for field in [
+            "image",
+            "cpu",
+            "memory",
+            "environment",
+            "owner",
+            "workspace",
+            "version",
+            "driver",
+        ] {
+            let mut changed = original.clone();
+            let metadata = changed.metadata.as_mut().expect("metadata");
+            let spec = changed.spec.as_mut().expect("spec");
+            let workload = spec.workload.as_mut().expect("workload");
+            match field {
+                "image" => {
+                    workload.image = format!("registry.example/other@sha256:{}", "b".repeat(64))
+                }
+                "cpu" => workload.resources.as_mut().expect("resources").cpu = "3".into(),
+                "memory" => workload.resources.as_mut().expect("resources").memory = "8Gi".into(),
+                "environment" => {
+                    workload.environment.insert("UNTRUSTED".into(), "1".into());
+                }
+                "owner" => {
+                    metadata
+                        .labels
+                        .insert("platform.tenant-id".into(), "other".into());
+                }
+                "workspace" => metadata.workspace = "other".into(),
+                "version" => metadata.resource_version = 0,
+                "driver" => spec.driver_config = Some(Default::default()),
+                _ => unreachable!("known test field"),
+            }
+            fixture
+                .state
+                .templates
+                .lock()
+                .await
+                .insert(template_key.into(), changed.clone());
+            assert_eq!(
+                app.clone()
+                    .oneshot(call("PUT", &token, &body))
+                    .await
+                    .expect("conflicting template response")
+                    .status(),
+                StatusCode::CONFLICT,
+                "changed {field} must not be adopted"
+            );
+            assert_eq!(
+                fixture.state.templates.lock().await.get(template_key),
+                Some(&changed),
+                "enrollment must not overwrite {field}"
+            );
+        }
+        let untrusted =
+            json!({"foundry_ca_pem":body["foundry_ca_pem"],"sandbox_image":"caller-controlled"});
+        assert_eq!(
+            app.clone()
+                .oneshot(call("PUT", &token, &untrusted))
+                .await
+                .expect("invalid enrollment")
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            app.clone()
+                .oneshot(call("DELETE", &token, &json!({})))
+                .await
+                .expect("conflicting delete")
+                .status(),
+            StatusCode::CONFLICT
+        );
+        fixture
+            .state
+            .templates
+            .lock()
+            .await
+            .insert(template_key.into(), original);
         let bad = json!({"foundry_ca_pem":body["foundry_ca_pem"],"workspace_id":"another-tenant"});
         assert_eq!(
             app.clone()
@@ -476,6 +588,15 @@ mod tests {
                 .authenticate(first["service_token"].as_str().expect("token"))
                 .expect("lookup")
                 .is_none()
+        );
+        assert!(
+            !fixture
+                .state
+                .templates
+                .lock()
+                .await
+                .contains_key(template_key),
+            "owned template must be removed before workspace"
         );
         assert_eq!(
             app.oneshot(call("DELETE", &token, &json!({})))
