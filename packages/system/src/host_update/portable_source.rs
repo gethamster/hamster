@@ -19,6 +19,7 @@ use std::{
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const METADATA_LIMIT: u64 = 64 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
+const RELEASE_LIST_LIMIT: u64 = 8 * 1024 * 1024;
 
 pub(super) struct GithubStorage {
     scope: String,
@@ -45,37 +46,89 @@ impl GithubStorage {
     }
 
     pub(super) fn latest_release(&self) -> Result<String> {
+        self.latest_portable_release()?.context("no published signed native release for this platform and scope in the latest 100 releases")
+    }
+
+    /// Select the newest published Mac release without changing GitHub's global Latest.
+    pub(super) fn latest_portable_release(&self) -> Result<Option<String>> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Latest {
             release_id: String,
         }
         let mut bytes = Vec::new();
-        let value = if let Some(root) = &self.mirror {
-            let path = root.join("latest.json");
-            read_file(&path, METADATA_LIMIT, &mut bytes)?;
-            serde_json::from_slice::<Latest>(&bytes)?.release_id
-        } else {
-            let mut command = Command::new("gh");
-            command.env("GH_HOST", "github.com");
-            command.args([
-                "api",
-                "repos/gethamster/system/releases/latest",
-                "--jq",
-                ".tag_name",
-            ]);
-            stream_command(
-                &mut command,
-                METADATA_LIMIT,
-                Duration::from_secs(30),
-                &mut bytes,
-            )?;
-            String::from_utf8(bytes)?.trim().to_owned()
-        };
-        ensure!(identifier(&value), "invalid stable release identity");
-        Ok(value)
+        if let Some(root) = &self.mirror {
+            if !read_file(&root.join("latest.json"), METADATA_LIMIT, &mut bytes)? {
+                return Ok(None);
+            }
+            let value = serde_json::from_slice::<Latest>(&bytes)?.release_id;
+            ensure!(identifier(&value), "invalid stable release identity");
+            return Ok(Some(value));
+        }
+        let mut command = Command::new("gh");
+        command.env("GH_HOST", "github.com");
+        command.args(["api", "repos/gethamster/system/releases?per_page=100"]);
+        stream_command(
+            &mut command,
+            RELEASE_LIST_LIMIT,
+            Duration::from_secs(30),
+            &mut bytes,
+        )?;
+        select_stable_release(&self.scope, &bytes)
     }
 }
+fn select_stable_release(scope: &str, bytes: &[u8]) -> Result<Option<String>> {
+    ensure!(
+        matches!(scope, "local" | "foundry"),
+        "invalid native release scope"
+    );
+    ensure!(
+        bytes.len() as u64 <= RELEASE_LIST_LIMIT,
+        "release discovery response exceeds bound"
+    );
+    #[derive(Deserialize)]
+    struct Asset {
+        name: String,
+    }
+    #[derive(Deserialize)]
+    struct Release {
+        tag_name: String,
+        published_at: Option<String>,
+        draft: bool,
+        prerelease: bool,
+        assets: Vec<Asset>,
+    }
+    let releases: Vec<Release> =
+        serde_json::from_slice(bytes).context("invalid release discovery metadata")?;
+    ensure!(
+        releases.len() <= 100,
+        "release discovery exceeds one bounded page"
+    );
+    let asset = format!("system-update-{scope}-darwin-arm64.json");
+    let mut selected = None;
+    for release in releases {
+        if release.draft
+            || release.prerelease
+            || !release.assets.iter().any(|item| item.name == asset)
+        {
+            continue;
+        }
+        let Some(published) = release.published_at else {
+            continue;
+        };
+        ensure!(
+            identifier(&release.tag_name),
+            "invalid published native release identity"
+        );
+        let published = chrono::DateTime::parse_from_rfc3339(&published)
+            .context("invalid native release publication time")?;
+        if selected.as_ref().is_none_or(|(at, _)| published > *at) {
+            selected = Some((published, release.tag_name));
+        }
+    }
+    Ok(selected.map(|(_, tag)| tag))
+}
+
 impl Storage for GithubStorage {
     fn fetch_uri(&self, uri: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
         let (release, asset) = github_asset(uri)?;

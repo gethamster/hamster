@@ -151,3 +151,72 @@ fn command_stream_has_byte_deadline_exit_and_writer_error_guards() -> Result<()>
     );
     Ok(())
 }
+
+fn published(
+    tag: &str,
+    time: &str,
+    asset: &str,
+    draft: bool,
+    prerelease: bool,
+) -> serde_json::Value {
+    serde_json::json!({"tag_name":tag,"published_at":time,"assets":[{"name":asset}],"draft":draft,"prerelease":prerelease})
+}
+
+#[test]
+fn stable_discovery_is_platform_specific_and_excludes_baseline_and_drafts() -> Result<()> {
+    let asset = "system-update-local-darwin-arm64.json";
+    let releases = serde_json::json!([
+        published(
+            "v0.1.11",
+            "2026-10-28T10:00:00Z",
+            "system-linux.tar.gz",
+            false,
+            false
+        ),
+        published("baseline", "2026-10-28T11:00:00Z", asset, false, true),
+        published("future", "2026-10-28T12:00:00Z", asset, true, false),
+        published("mac-new", "2026-10-28T09:00:00Z", asset, false, false),
+        published("mac-old", "2026-10-27T09:00:00Z", asset, false, false),
+        published(
+            "foundry-new",
+            "2026-10-28T13:00:00Z",
+            "system-update-foundry-darwin-arm64.json",
+            false,
+            false
+        )
+    ]);
+    let bytes = serde_json::to_vec(&releases)?;
+    assert_eq!(
+        select_stable_release("local", &bytes)?,
+        Some("mac-new".into())
+    );
+    assert_eq!(
+        select_stable_release("foundry", &bytes)?,
+        Some("foundry-new".into())
+    );
+    Ok(())
+}
+
+#[test]
+fn stable_discovery_rejects_bad_eligible_identity_and_is_bounded() -> Result<()> {
+    let asset = "system-update-local-darwin-arm64.json";
+    assert_eq!(select_stable_release("local", b"[]")?, None);
+    let malformed = serde_json::json!([published(
+        "../bad",
+        "2026-10-28T09:00:00Z",
+        asset,
+        false,
+        false
+    )]);
+    assert!(select_stable_release("local", &serde_json::to_vec(&malformed)?).is_err());
+    let malformed = serde_json::json!([published("v1", "not-a-time", asset, false, false)]);
+    assert!(select_stable_release("local", &serde_json::to_vec(&malformed)?).is_err());
+    let records = vec![published("v1", "2026-10-28T09:00:00Z", asset, false, false); 101];
+    assert!(select_stable_release("local", &serde_json::to_vec(&records)?).is_err());
+    assert!(select_stable_release("other", b"[]").is_err());
+    let t = tempfile::tempdir()?;
+    let source = GithubStorage::new("local", Some(t.path().canonicalize()?))?;
+    assert_eq!(source.latest_portable_release()?, None);
+    assert!(source.latest_release().is_err());
+    Ok(())
+}
