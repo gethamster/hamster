@@ -1,0 +1,24 @@
+ARG BUILD_IMAGE
+ARG RUNTIME_IMAGE
+ARG WEB_BUILD_IMAGE
+FROM ${WEB_BUILD_IMAGE} AS web
+WORKDIR /build
+COPY apps/studio/web/package.json apps/studio/web/package-lock.json apps/studio/web/tsconfig.json ./apps/studio/web/
+RUN cd apps/studio/web && npm ci
+COPY apps/studio/web/src ./apps/studio/web/src
+COPY packages/sandbox-preview/web ./packages/sandbox-preview/web
+RUN node packages/sandbox-preview/web/build.mjs
+RUN apps/studio/web/node_modules/.bin/tsc --project packages/sandbox-preview/web/tsconfig.json
+
+FROM ${BUILD_IMAGE} AS build
+WORKDIR /build
+COPY packages/sandbox-access/proto ./packages/sandbox-access/proto
+COPY packages/sandbox-preview ./packages/sandbox-preview
+RUN cargo build --locked --release --manifest-path packages/sandbox-preview/Cargo.toml --target-dir /build/target
+
+FROM ${RUNTIME_IMAGE}
+COPY --from=build /build/target/release/system-sandbox-preview /usr/local/bin/system-sandbox-preview
+COPY --from=web /build/packages/sandbox-preview/web/dist /app/web
+USER 65532:65532
+EXPOSE 8080 8081
+ENTRYPOINT ["/usr/local/bin/system-sandbox-preview"]

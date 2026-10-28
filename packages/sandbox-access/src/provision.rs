@@ -55,6 +55,10 @@ pub(crate) fn scope(workspace: &str) -> Option<WorkspaceSelector> {
 pub(crate) async fn client(
     app: &App,
 ) -> Result<open_shell_client::OpenShellClient<Channel>, ApiError> {
+    Ok(open_shell_client::OpenShellClient::new(channel(app).await?))
+}
+/// Connect ordinary tenant calls with the same verified private gateway TLS.
+pub(crate) async fn channel(app: &App) -> Result<Channel, ApiError> {
     let ca = std::fs::read(&app.config.private_ca_file)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?;
     let channel = Channel::from_shared(app.config.gateway_endpoint.clone())
@@ -66,7 +70,7 @@ pub(crate) async fn client(
         .connect()
         .await
         .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))?;
-    Ok(open_shell_client::OpenShellClient::new(channel))
+    Ok(channel)
 }
 fn request<T>(_app: &App, value: T) -> Result<Request<T>, ApiError> {
     Ok(Request::new(value))

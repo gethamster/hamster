@@ -1,3 +1,4 @@
+use super::network_profile::Profile;
 use adam::SandboxSessionContext;
 use adam_protocol::AuthAttributeValue;
 use anyhow::{Result, ensure};
@@ -16,6 +17,7 @@ pub struct Config {
     pub token: String,
     pub ca_file: Option<PathBuf>,
     pub state: PathBuf,
+    pub network_profile: Option<Profile>,
 }
 impl Config {
     pub fn from_env() -> Result<Self> {
@@ -30,11 +32,15 @@ impl Config {
                 .ok()
                 .map(PathBuf::from),
             state: PathBuf::from(env::var("SYSTEM_AGENT_STATE_DIR")?).join("openshell"),
+            network_profile: configured_network_profile()?,
         };
         value.validate()?;
         Ok(value)
     }
     pub fn validate(&self) -> Result<()> {
+        if let Some(profile) = &self.network_profile {
+            profile.canonical()?;
+        }
         let endpoint = Url::parse(&self.endpoint)?;
         ensure!(
             endpoint.scheme() == "https"
@@ -109,6 +115,7 @@ impl Config {
             token: "test-token-000000000000000000000000".into(),
             ca_file: None,
             state: "/tmp/system-openshell-tests".into(),
+            network_profile: None,
         }
     }
 }
@@ -125,8 +132,11 @@ pub struct Context {
 impl Context {
     pub fn parse(value: &Value) -> Result<Self> {
         ensure!(
-            value.get("networkPolicy").and_then(Value::as_str) == Some("deny-all"),
-            "OpenShell requires the approved deny-all profile"
+            matches!(
+                value.get("networkPolicy").and_then(Value::as_str),
+                Some("deny-all" | super::network::MANAGED)
+            ) || value.get("networkPolicy").is_some_and(Value::is_object),
+            "OpenShell requires an explicit supported network profile"
         );
         let context: Self = serde_json::from_value(
             value
@@ -187,15 +197,36 @@ pub fn session_options(context: &SandboxSessionContext) -> Result<Value> {
         None => None,
         _ => anyhow::bail!("invalid external sandbox grant"),
     };
-    let value = json!({"networkPolicy":"deny-all", "identity": {
+    let mut value = json!({"networkPolicy":"deny-all", "identity": {
         "actor_id":read("foundry_actor_id")?,
         "organization_id":read("foundry_organization_id")?,
         "conversation_id":read("foundry_conversation_id")?,
         "project_id":read("browser_project_id")?,
         "external_grant_id":external_grant_id
     }});
+    if let Some(profile) = configured_network_profile()? {
+        value["networkPolicy"] = super::network::MANAGED.into();
+        value["networkProfileSha256"] = profile.digest()?.into();
+    }
     Context::parse(&value)?;
     Ok(value)
+}
+
+fn configured_network_profile() -> Result<Option<Profile>> {
+    static PROFILE: std::sync::OnceLock<Result<Option<Profile>, String>> =
+        std::sync::OnceLock::new();
+    PROFILE
+        .get_or_init(
+            || match env::var("SYSTEM_AGENT_OPENSHELL_NETWORK_PROFILE_FILE") {
+                Ok(path) => Profile::load(std::path::Path::new(&path))
+                    .map(Some)
+                    .map_err(|error| error.to_string()),
+                Err(env::VarError::NotPresent) => Ok(None),
+                Err(_) => Err("invalid network profile path".into()),
+            },
+        )
+        .clone()
+        .map_err(anyhow::Error::msg)
 }
 
 pub fn confined_path(path: &str) -> Result<String> {

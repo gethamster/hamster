@@ -1,5 +1,6 @@
 use super::{
     config::{Config, Context, confined_path},
+    network_profile::Profile,
     rpc::Rpc,
     wire,
 };
@@ -18,6 +19,8 @@ use tokio::sync::{Notify, OnceCell};
 
 #[path = "session_admission.rs"]
 mod admission;
+#[path = "session_network.rs"]
+mod network_control;
 
 const MAX_OUTPUT: usize = 64 * 1024 * 1024;
 const WORKSPACE_HELPER: &str = "/usr/local/bin/kata-workspace";
@@ -31,6 +34,9 @@ pub struct Remote {
     live_id: OnceCell<String>,
     helper_ready: OnceCell<()>,
     admission: tokio::sync::Mutex<admission::State>,
+    initial_network: OnceCell<Profile>,
+    admitted_network: OnceCell<Profile>,
+    network: tokio::sync::RwLock<Option<Profile>>,
 }
 impl Remote {
     pub fn new(config: Arc<Config>, name: String, expected_id: Option<String>) -> Self {
@@ -42,6 +48,9 @@ impl Remote {
             live_id: OnceCell::new(),
             helper_ready: OnceCell::new(),
             admission: tokio::sync::Mutex::new(admission::State::default()),
+            initial_network: OnceCell::new(),
+            admitted_network: OnceCell::new(),
+            network: tokio::sync::RwLock::new(None),
         }
     }
     fn rpc(&self) -> Result<&Rpc> {
@@ -141,7 +150,17 @@ impl Remote {
                 .is_some_and(|token| token.is_cancelled()),
             "OpenShell command cancelled"
         );
-        self.ready().await?;
+        let network = self.network.read().await;
+        ensure!(
+            network.is_some(),
+            "OpenShell network admission is unavailable"
+        );
+        self.ready(
+            network
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("network admission missing"))?,
+        )
+        .await?;
         // This checks the guest API version for compatibility, not isolation.
         self.helper_ready
             .get_or_try_init(|| self.verify_helper())
@@ -546,18 +565,12 @@ impl InternalSandboxSession for Remote {
         policy: SandboxNetworkPolicy,
     ) -> BoxFuture<'_, Result<(), BoxError>> {
         Box::pin(async move {
-            if policy != SandboxNetworkPolicy::DENY_ALL {
-                return Err(BoxError::from(
-                    "OpenShell cannot widen the approved network profile",
-                ));
-            }
-            let rpc = self.rpc()?;
-            let sandbox = rpc
-                .find(&self.name)
-                .await?
-                .ok_or("OpenShell sandbox disappeared")?;
-            rpc.verify(&sandbox, &self.name, Some(self.id().await?))?;
-            Ok(())
+            self.replace_network(super::network::from_sdk(
+                &policy,
+                Some(self.initial_network_intent()?),
+            )?)
+            .await
+            .map_err(Into::into)
         })
     }
 }

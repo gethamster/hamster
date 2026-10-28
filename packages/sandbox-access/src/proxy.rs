@@ -105,8 +105,12 @@ pub async fn forward(
             "sandbox_identity_required",
         ));
     }
-    let mut policy = Policy::new(&method, &binding.workspace_id)
-        .map_err(|_| ApiError(StatusCode::FORBIDDEN, "method_denied"))?;
+    let mut policy = Policy::with_network_profile(
+        &method,
+        &binding.workspace_id,
+        app.config.network_profile.as_ref(),
+    )
+    .map_err(|_| ApiError(StatusCode::FORBIDDEN, "method_denied"))?;
     let (_, body) = request.into_parts();
     let mut framed = Framed {
         body,
@@ -120,6 +124,13 @@ pub async fn forward(
     let operation = policy
         .accept(&first[5..])
         .map_err(|_| ApiError(StatusCode::FORBIDDEN, "target_denied"))?;
+    if operation
+        .request_id
+        .as_ref()
+        .is_some_and(|request| uuid::Uuid::parse_str(request).ok() != Some(context.operation_id))
+    {
+        return Err(ApiError(StatusCode::FORBIDDEN, "operation_mismatch"));
+    }
     let fence = app
         .fences
         .acquire(&binding.tenant_id, &operation.sandbox_ref, &method)
@@ -266,24 +277,63 @@ async fn verify_sandbox_id(
             .parse()
             .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?,
     );
-    let response = crate::provision::client(app)
-        .await?
-        .get_sandbox(request)
+    let mut client = tonic::client::Grpc::new(crate::provision::channel(app).await?)
+        .max_decoding_message_size(4 * 1024 * 1024);
+    client
+        .ready()
         .await
-        .map_err(|_| ApiError(StatusCode::CONFLICT, "sandbox_identity_unavailable"))?
-        .into_inner();
-    let id = response
-        .sandbox
-        .and_then(|s| s.metadata)
-        .map(|m| m.id)
-        .ok_or(ApiError(
-            StatusCode::BAD_GATEWAY,
-            "invalid_sandbox_identity",
-        ))?;
-    if id != expected {
+        .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))?;
+    let response: tonic::Response<PreflightResponse> = client
+        .unary(
+            request,
+            http::uri::PathAndQuery::from_static("/openshell.v1.OpenShell/GetSandbox"),
+            tonic_prost::ProstCodec::default(),
+        )
+        .await
+        .map_err(|_| ApiError(StatusCode::CONFLICT, "sandbox_identity_unavailable"))?;
+    let sandbox = response.into_inner().sandbox.ok_or(ApiError(
+        StatusCode::BAD_GATEWAY,
+        "invalid_sandbox_identity",
+    ))?;
+    if sandbox
+        .metadata
+        .as_ref()
+        .is_none_or(|metadata| metadata.id != expected)
+    {
         return Err(ApiError(StatusCode::CONFLICT, "sandbox_identity_changed"));
     }
+    if let Some(requested) = &operation.update_profile {
+        let baseline = sandbox.spec.and_then(|spec| spec.policy).ok_or(ApiError(
+            StatusCode::FORBIDDEN,
+            "initial_network_policy_unavailable",
+        ))?;
+        crate::policy::verify_network_subset(
+            &baseline,
+            requested,
+            app.config.network_profile.as_ref(),
+        )
+        .map_err(|_| ApiError(StatusCode::FORBIDDEN, "network_update_denied"))?;
+    }
     Ok(())
+}
+
+// Keep policy bytes intact: generated response types discard unknown protobuf fields.
+#[derive(Clone, PartialEq, prost::Message)]
+struct PreflightResponse {
+    #[prost(message, optional, tag = "1")]
+    sandbox: Option<PreflightSandbox>,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct PreflightSandbox {
+    #[prost(message, optional, tag = "1")]
+    metadata: Option<crate::proto::openshell::datamodel::v1::ObjectMeta>,
+    #[prost(message, optional, tag = "2")]
+    spec: Option<PreflightSpec>,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct PreflightSpec {
+    #[prost(bytes = "vec", optional, tag = "7")]
+    policy: Option<Vec<u8>>,
 }
 
 /// Re-read enrollment and ask the owning Foundry for current authorization.

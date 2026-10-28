@@ -1,0 +1,6 @@
+/web/dist/
+/target/
+/coverage/
+/.coverage
+/*.profraw
+/*.profdata

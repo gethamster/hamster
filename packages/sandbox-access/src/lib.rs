@@ -3,6 +3,7 @@ pub mod config;
 pub mod fences;
 pub mod identity;
 pub mod limits;
+pub mod network_profile;
 pub mod policy;
 pub mod provision;
 pub mod proxy;

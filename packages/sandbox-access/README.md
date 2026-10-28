@@ -136,10 +136,23 @@ The service preserves the native OpenShell gRPC wire protocol. System can import
 - `x-openshell-sandbox-id`: immutable sandbox ID after initial creation/lookup
 
 Supported methods are Create/Get/Delete/Start/StopSandbox, ExecSandbox,
-ExecSandboxInteractive, ForwardTcp and CreateSshSession. Administrative,
+ExecSandboxInteractive, ForwardTcp, CreateSshSession, scoped UpdateConfig and
+GetSandboxPolicyStatus. UpdateConfig accepts only a versioned native policy,
+nonzero expected resource version, and a request UUID identical to the Foundry
+operation UUID; settings, annotations, merge operations and global scope are
+rejected. Policy status requires an explicit nonzero revision. Administrative,
 credential, cross-workspace listing, and unknown RPCs are denied. All create
 requests must choose an explicit sandbox name. Direct public service exposures
 are rejected; previews use authorized forwarding.
+
+Public TCP networking is opt-in through optional absolute `network_profile_file`.
+Startup reads the bounded version-one profile once; absent configuration permits
+only empty native networking. Every create and policy update independently
+validates exact endpoint/port subsets and the uncredentialed VM-wide TCP policy
+shape. An update also remains within the immutable original create-time policy
+from the UUID-pinned preflight lookup. See
+[deployment profiles](../../docs/deployment-profiles.md#explicit-public-tcp-sandbox-networking)
+for the shared native-agent configuration, semantic digest and runtime gates.
 
 The proxy decodes every protobuf message, checks the named workspace against
 enrollment, and prevents a bidirectional stream from changing its initial

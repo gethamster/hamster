@@ -195,13 +195,7 @@ impl Reply {
             return Err(Error::Expiration);
         }
         let allowed = match provider {
-            Provider::OpenAi { .. } => self.scope.as_deref().is_some_and(|s| {
-                let scopes: Vec<_> = s.split_whitespace().collect();
-                scopes.contains(&"api.model.request")
-                    && scopes
-                        .iter()
-                        .all(|s| matches!(*s, "api.model.read" | "api.model.request"))
-            }),
+            Provider::OpenAi { .. } => self.scope.as_deref().is_some_and(openai_scope),
             Provider::Anthropic { .. } => self.scope.as_deref() == Some("workspace:inference"),
         };
         if !allowed {
@@ -213,6 +207,26 @@ impl Reply {
         ))
     }
 }
+
+fn openai_scope(value: &str) -> bool {
+    let scopes: Vec<_> = value.split_whitespace().collect();
+    // Current Responses-only mappings use endpoint scopes. Keep each known
+    // family separate so compatibility cannot admit broader or mixed grants.
+    scopes.len() <= 2
+        && scopes
+            .iter()
+            .enumerate()
+            .all(|(index, scope)| !scopes[..index].contains(scope))
+        && [
+            ["api.model.request", "api.model.read"],
+            ["api.responses.write", "api.responses.read"],
+        ]
+        .iter()
+        .any(|family| {
+            scopes.contains(&family[0]) && scopes.iter().all(|scope| family.contains(scope))
+        })
+}
+
 fn now() -> Result<u64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
