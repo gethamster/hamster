@@ -9,12 +9,15 @@ steps:
       - --build-arg=SYSTEM_SOURCE_COMMIT=${_SOURCE_COMMIT}
       - --build-arg=EXECUTION_PROFILE=foundry
       - --build-arg=SANDBOX_BACKEND=openshell
-      - --build-arg=MODEL_PROVIDER=openai
-      - --build-arg=MODEL_ID=gpt-6.1-sol
+      - --build-arg=MODEL_PROVIDER=${_MODEL_PROVIDER}
+      - --build-arg=MODEL_ID=${_MODEL_ID}
       - --label=org.opencontainers.image.revision=${_SOURCE_COMMIT}
       - --tag=${_AGENT_IMAGE}
       - .
 images: ['${_AGENT_IMAGE}']
+substitutions:
+  _MODEL_PROVIDER: openai
+  _MODEL_ID: gpt-6.1-sol
 options:
   logging: CLOUD_LOGGING_ONLY
   machineType: E2_HIGHCPU_32

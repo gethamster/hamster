@@ -128,3 +128,28 @@ browser sign-in, tenant selection, cookie binding, code replay/expiry,
 cross-tenant denial, equal-email identity separation and live revocation. It
 never uses the smoke-login route. Real customer-provider sign-in, registered
 cloud callbacks and cloud network isolation require their own live acceptance.
+
+## Conditional registration adoption
+
+In dashboard mode, the platform-authenticated
+`GET /internal/federation/tenants/<id>` returns `schema_version: 1`, `tenant_id`,
+`organization_id`, `origin`, `active`, `token_sha256`, and
+`registration_sha256`. It does not return the service token. The fingerprint is
+lowercase SHA-256 of compact UTF-8 JSON with sorted object keys, excluding the
+fingerprint itself. Existing authentication rate limits and `no-store` headers
+apply. Malformed stored evidence fails closed.
+
+Only a genuinely missing registration returns HTTP 404 with
+`error.code=registration_not_found`. Dashboard mode being disabled and an older
+server lacking this route return different errors; neither authorizes creation.
+An adoption client must verify the organization, exact origin, active status,
+service-token hash and fingerprint. An exact existing registration requires no
+POST. A mismatch must stop adoption rather than rotate or reactivate it.
+
+For an absent registration, send the existing POST shape with
+`If-None-Match: *`. The transaction inserts only; existing or concurrent tenant
+registrations return HTTP 409 without updating tokens, origins, organizations,
+active status or invitations. Repeat GET after success and verify the expected
+evidence. Malformed or repeated precondition headers are rejected. POST without
+this header retains its existing credential-rotation behavior for callers that
+explicitly own that operation.

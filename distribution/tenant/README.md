@@ -17,6 +17,12 @@ is retained for compatibility; an OpenShell package does not contain an AX
 actor or require the AX node tunnels. `SYSTEM_AGENT_EXPECTED_DEPLOYMENT_ID` must
 match the produced package. The launcher refuses an overridden backend.
 
+`cloudbuild-native.yaml` accepts `_MODEL_PROVIDER` and `_MODEL_ID` as build
+substitutions. They become the package's frozen model profile and are checked
+by its verifier and launcher. The defaults remain `openai` / `gpt-6.1-sol`.
+The Claude pilot uses `anthropic` / `claude-haiku-5-5`; qualify that exact package
+and retain its generated revision and deployment ID before installing it.
+
 ## Inputs and secrets
 
 The chart's `values.yaml` contains only deployment configuration and existing

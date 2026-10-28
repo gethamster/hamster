@@ -85,6 +85,24 @@ async fn get(
     }
 }
 
+/// Inspect and verify an existing immutable template without preparing or changing it.
+pub(crate) async fn inspect(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    config: &crate::config::Config,
+) -> Result<(SandboxWorkloadTemplate, String), ApiError> {
+    let template = get(client, binding)
+        .await?
+        .ok_or(ApiError(StatusCode::CONFLICT, "template_missing"))?;
+    let version = verify(
+        &template,
+        binding,
+        &config.sandbox_image,
+        config.sandbox_resource_profile,
+    )?;
+    Ok((template, version))
+}
+
 pub(crate) async fn ensure(
     client: &mut open_shell_client::OpenShellClient<Channel>,
     binding: &Binding,
@@ -155,6 +173,42 @@ pub(crate) async fn remove(
 mod tests {
     use super::*;
     use crate::config::SandboxResourceProfile;
+
+    #[tokio::test]
+    async fn read_only_inspection_uses_the_operator_profile_without_changing_templates() {
+        let fixture = crate::test_fixture::fixture().await;
+        let binding = fixture
+            .app
+            .store
+            .prepare("local-dogfood")
+            .expect("private fixture binding");
+        let mut client = crate::provision::admin_client(&fixture.app)
+            .await
+            .expect("authenticated operator channel");
+        let config = crate::config::Config {
+            sandbox_resource_profile: SandboxResourceProfile::Local1Cpu2Gib,
+            ..fixture.app.config.as_ref().clone()
+        };
+        ensure(
+            &mut client,
+            &binding,
+            &config.sandbox_image,
+            config.sandbox_resource_profile,
+        )
+        .await
+        .expect("operator template creation");
+        let before = fixture.state.templates.lock().await.clone();
+        let (template, version) = inspect(&mut client, &binding, &config)
+            .await
+            .expect("matching operator profile");
+        assert_eq!(version, "1");
+        assert_eq!(before.get("local-dogfood/system-agent"), Some(&template));
+        let error = inspect(&mut client, &binding, &fixture.app.config)
+            .await
+            .expect_err("hosted profile must reject a local template");
+        assert_eq!(error.0, StatusCode::CONFLICT);
+        assert_eq!(*fixture.state.templates.lock().await, before);
+    }
 
     #[test]
     fn operator_profiles_pin_exact_resources_and_cannot_adopt_other_shapes() {
