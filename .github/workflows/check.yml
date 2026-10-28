@@ -101,8 +101,11 @@ jobs:
           components: rustfmt
       - run: python3 -B scripts/native_package_test.py
         working-directory: apps/agent
-      - run: python3 -B scripts/dependency_security_test.py
-        working-directory: apps/agent
+      - run: python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
+      - name: Verify private hosted dependency graph
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B .github/scripts/check-private-dependencies.py
       - run: cargo fmt --all --check
         working-directory: apps/agent
   sandbox-access:
