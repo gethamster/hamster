@@ -186,6 +186,60 @@ async fn actual_openai_and_anthropic_wire_requests_are_scoped_and_cached() {
         assert_eq!(source.calls.load(Ordering::SeqCst), 1);
     }
 }
+
+#[tokio::test]
+async fn responses_only_mappings_accept_the_live_provider_scope_family() {
+    for scope in [
+        "api.responses.write api.responses.read",
+        "api.responses.read api.responses.write",
+        "api.responses.write",
+    ] {
+        let (federation, server, _) = harness(openai()).await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token":"private-response-token", "token_type":"Bearer",
+                "expires_in":600, "expires_at":now().unwrap()+600, "scope":scope
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let credential = federation.resolve(None, &CancellationToken::new()).await;
+        assert!(credential.is_ok(), "provider scope {scope:?} was rejected");
+        assert_eq!(credential.unwrap().bearer(), "private-response-token");
+    }
+}
+
+#[tokio::test]
+async fn response_scope_compatibility_never_admits_broader_or_ambiguous_permissions() {
+    for scope in [
+        "api.responses.read",
+        "api.responses.write api.admin",
+        "api.responses.write api.model.request",
+        "api.responses.write api.files.write",
+        "api.responses.write api.responses.write",
+        "api.model.request api.model.request",
+        "api.responses.write api.responses.read api.responses.read",
+        "",
+    ] {
+        let (federation, server, _) = harness(openai()).await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token":"private-response-token", "token_type":"Bearer",
+                "expires_in":600, "expires_at":now().unwrap()+600, "scope":scope
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(
+            federation
+                .resolve(None, &CancellationToken::new())
+                .await
+                .is_err(),
+            "unexpected provider scope {scope:?} was accepted"
+        );
+    }
+}
 #[tokio::test]
 async fn concurrent_requests_share_one_exchange() {
     let (f, server, source) = harness(openai()).await;
