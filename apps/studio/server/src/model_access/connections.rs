@@ -2,7 +2,7 @@ use super::*;
 use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, Row, postgres::PgRow};
 pub(super) fn projection(row: &PgRow) -> Value {
-    json!({"id":row.get::<Uuid,_>("id"),"provider":row.get::<String,_>("provider"),"ownership":row.get::<String,_>("ownership"),"label":row.get::<String,_>("label"),"revision":row.get::<i64,_>("revision"),"state":row.get::<String,_>("state"),"selected":row.get::<bool,_>("is_default")})
+    json!({"id":row.get::<Uuid,_>("id"),"provider":row.get::<String,_>("provider"),"ownership":row.get::<String,_>("ownership"),"label":row.get::<String,_>("label"),"revision":row.get::<i64,_>("revision"),"state":row.get::<String,_>("state"),"selected":row.get::<bool,_>("is_default"),"binding":row.get::<Option<Value>,_>("provider_binding")})
 }
 pub(super) async fn admin(
     state: &AppState,
@@ -20,6 +20,9 @@ pub(super) fn validate_enrollment(value: &Value, tenant: &str) -> AppResult<()> 
         return Err(AppError::Forbidden);
     }
     route(text(value, "provider", 128)?)?;
+    if value["provider"] == super::vertex::PROVIDER {
+        return Err(AppError::Forbidden);
+    }
     if !matches!(text(value, "ownership", 16)?, "platform" | "customer")
         || number(value, "connection_revision")? < 1
     {

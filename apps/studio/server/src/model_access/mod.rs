@@ -7,6 +7,7 @@ mod permits;
 mod routes;
 #[cfg(test)]
 mod smoke;
+pub mod vertex;
 use crate::{
     AppState,
     error::{AppError, AppResult},
@@ -43,7 +44,10 @@ fn random() -> AppResult<String> {
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
 }
 fn route(provider: &str) -> AppResult<()> {
-    if matches!(provider, "openai.responses" | "anthropic.messages") {
+    if matches!(
+        provider,
+        "openai.responses" | "anthropic.messages" | vertex::PROVIDER
+    ) {
         Ok(())
     } else {
         Err(AppError::Forbidden)

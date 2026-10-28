@@ -126,7 +126,11 @@ pub(super) async fn seed(pool: PgPool) -> anyhow::Result<(AppState, Router, Stri
     let session = body(get(&app, "/auth/session", &cookie).await).await;
     Ok((state, app, cookie, session))
 }
-async fn conversation(state: &AppState, actor: Uuid, org: Uuid) -> anyhow::Result<Value> {
+pub(super) async fn conversation(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+) -> anyhow::Result<Value> {
     let thread = Uuid::new_v4();
     let conversation = Uuid::new_v4();
     let session = Uuid::new_v4().to_string();
