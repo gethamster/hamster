@@ -289,8 +289,18 @@ organization, conversation and operation context, fresh Foundry authorization,
 and the existing live-stream revocation checks. No local dogfood authority is
 part of this deployment profile.
 
-The deployment profile does not add a resource tier. The existing
-`sandbox_resource_profile` values remain unchanged. A 64 CPU / 256 GiB guest with
-256 GiB private storage requires a separately qualified adapter resource contract;
-the current OpenShell `SandboxResources` only conveys CPU, memory and GPU, and the
-hosted adapter contract currently pins 2 CPU / 4 GiB.
+The operator may additionally set
+`"sandbox_resource_profile": "foundry-32cpu-128gib"` to pin each `system-agent`
+workload template to 32 vCPU, 128 GiB memory and no GPU. This resource profile is
+rejected unless `deployment_profile` is `standalone-foundry`; enrollment callers
+cannot select it. Existing hosted and local resource profiles and defaults are
+unchanged. Existing templates with a different resource shape are rejected,
+so changing the operator setting does not silently resize an enrolled template.
+
+The matching native adapter selects its operator resource profile with
+`OPENSHELL_KATA_RESOURCE_PROFILE=foundry-build`. Its VM policy retains profile
+`docker-vm` and must independently enforce `vcpus: 32`, `memory_mib: 131072`, and
+`disk_mib: 262144`; qualify the native guest before activation. OpenShell `SandboxResources` carries no disk
+size, so Access does not transmit or independently verify the 256 GiB private
+disk. A green enrollment or Access test does not establish adapter resource
+qualification or host concurrency capacity.

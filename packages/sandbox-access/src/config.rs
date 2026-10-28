@@ -38,12 +38,16 @@ pub enum SandboxResourceProfile {
     /// Qualified lightweight local Kata capacity.
     #[serde(rename = "local-1cpu-2gib")]
     Local1Cpu2Gib,
+    /// Native Foundry build capacity; requires the standalone deployment boundary.
+    #[serde(rename = "foundry-32cpu-128gib")]
+    Foundry32Cpu128Gib,
 }
 impl SandboxResourceProfile {
     pub(crate) fn resources(self) -> crate::proto::openshell::v1::SandboxResources {
         let (cpu, memory) = match self {
             Self::Hosted2Cpu4Gib => ("2", "4Gi"),
             Self::Local1Cpu2Gib => ("1", "2Gi"),
+            Self::Foundry32Cpu128Gib => ("32", "128Gi"),
         };
         crate::proto::openshell::v1::SandboxResources {
             cpu: cpu.into(),
@@ -111,6 +115,11 @@ impl Config {
     /// Reject insecure or ambiguous production endpoints.
     pub fn validate(&self) -> anyhow::Result<()> {
         validate_image(&self.sandbox_image)?;
+        ensure!(
+            self.sandbox_resource_profile != SandboxResourceProfile::Foundry32Cpu128Gib
+                || self.deployment_profile == DeploymentProfile::StandaloneFoundry,
+            "Foundry build capacity requires the standalone deployment profile"
+        );
         ensure!(
             self.network_profile_file
                 .as_ref()
@@ -466,5 +475,51 @@ mod standalone_tests {
             .is_err()
         );
         assert!(serde_json::from_str::<DeploymentProfile>("\"caller-selected\"").is_err());
+    }
+}
+
+#[cfg(test)]
+mod foundry_resource_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn foundry_build_capacity_requires_the_operator_standalone_profile() {
+        let profile = serde_json::from_str::<SandboxResourceProfile>("\"foundry-32cpu-128gib\"")
+            .expect("closed Foundry build profile");
+        let resources = profile.resources();
+        assert_eq!(resources.cpu, "32");
+        assert_eq!(resources.memory, "128Gi");
+        assert!(resources.gpu.is_none());
+        let fixture = crate::test_fixture::fixture().await;
+        let hosted = Config {
+            sandbox_resource_profile: profile,
+            ..fixture.app.config.as_ref().clone()
+        };
+        assert!(
+            hosted.validate().is_err(),
+            "a hosted deployment cannot select Foundry capacity"
+        );
+        let standalone = Config {
+            deployment_profile: DeploymentProfile::StandaloneFoundry,
+            listen: "127.0.0.1:17320".parse().expect("loopback"),
+            issuer: "https://127.0.0.1:17321".into(),
+            google_audience: "https://127.0.0.1:17321".into(),
+            gateway_endpoint: "https://127.0.0.1:29670".into(),
+            foundry_endpoint_template: "https://127.0.0.1:17311/internal/sandbox/authorize".into(),
+            ..hosted
+        };
+        standalone
+            .validate()
+            .expect("explicit operator Foundry capacity");
+        assert!(
+            serde_json::from_str::<SandboxResourceProfile>("\"foundry-64cpu-256gib\"").is_err()
+        );
+        assert!(
+            serde_json::from_value::<crate::provision::Enrollment>(
+                serde_json::json!({"sandbox_resource_profile":"foundry-32cpu-128gib"})
+            )
+            .is_err(),
+            "enrollment callers cannot raise capacity"
+        );
     }
 }
