@@ -327,13 +327,18 @@ impl Owner {
         )
         .await?;
         self.unforward(&key).await;
-        let stopped = self.openshell.stop(&record.name, &sandbox).await?;
+        // A sandbox that is already gone counts as stopped; waking replaces it.
+        let phase = match self.openshell.stop(&record.name, &sandbox).await {
+            Ok(stopped) => stopped.phase,
+            Err(_) if self.openshell.sandbox(&record.name).await.is_err() => "missing".into(),
+            Err(error) => return Err(error),
+        };
         self.api(json!({"action": "workspace_stopped", "projectId": project,
             "generation": generation}))
             .await?;
         self.store
             .record(json!({"event": "workspace_stopped", "projectId": project,
-            "sandboxId": sandbox, "generation": generation, "phase": stopped.phase}));
+            "sandboxId": sandbox, "generation": generation, "phase": phase}));
         Ok(())
     }
 

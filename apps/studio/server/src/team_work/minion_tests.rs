@@ -600,6 +600,20 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         &json!({"action":"workspace_acknowledge","projectId":project,"generation":2}),
     )
     .await?;
+    // An owner that crashed after acknowledging is asked to stop again, and may.
+    let pending = lifecycle_action(&state, &json!({"action":"pending"})).await?;
+    assert!(
+        pending["work"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["action"] == "stop_workspace")
+    );
+    lifecycle_action(
+        &state,
+        &json!({"action":"workspace_acknowledge","projectId":project,"generation":2}),
+    )
+    .await?;
     let gen2_key = crate::team_work::workspace::binding_key(SECRET, gen2.binding)?;
     assert!(
         crate::intelligence::verify_native(
