@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 python3 -B scripts/native_package_test.py
+python3 -B scripts/dependency_security_test.py
 cargo fmt --all --check
 cargo test --locked
 # This signed HTTP fixture owns process environment and must run in isolation.

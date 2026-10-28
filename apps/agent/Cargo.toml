@@ -55,3 +55,9 @@ debug = 0
 [[test]]
 name = "tools_smoke"
 path = "evals/tools_smoke.rs"
+
+[patch.crates-io]
+object_store = { path = "vendor/object_store" }
+
+[patch."https://github.com/gethamster/adam.git"]
+adam-oauth = { path = "vendor/adam-oauth" }

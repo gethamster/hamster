@@ -101,5 +101,7 @@ jobs:
           components: rustfmt
       - run: python3 -B scripts/native_package_test.py
         working-directory: apps/agent
+      - run: python3 -B scripts/dependency_security_test.py
+        working-directory: apps/agent
       - run: cargo fmt --all --check
         working-directory: apps/agent

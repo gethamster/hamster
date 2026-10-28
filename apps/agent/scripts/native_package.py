@@ -16,7 +16,7 @@ import tarfile
 import tempfile
 
 APPLICATION = "system-agent"
-SOURCE_ROOTS = ("src", "agent", "extensions", "evals")
+SOURCE_ROOTS = ("src", "agent", "extensions", "evals", "vendor")
 SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs")
 # Reviewed qualification source participates in the same authored identity as
 # Rust and native agent sources; this is not a general Python payload allowance.
@@ -61,6 +61,9 @@ def source_files(root, generated=False):
         for path in sorted((root / name).rglob("*")):
             require(not path.is_symlink(), "Authored source must not contain symlinks")
             if path.is_file():
+                if name == "vendor" and path.name == "Cargo.lock":
+                    # The application lock owns resolution; dependency test locks are disposable.
+                    continue
                 require("private" not in path.relative_to(root).parts,
                         "Private state cannot enter authored snapshot")
                 derived = name == "extensions" and path.name in ("_manifest.json", "discovery-manifest.json")
@@ -68,6 +71,8 @@ def source_files(root, generated=False):
                     continue
                 require(path.suffix in (".rs", ".md", ".toml") or path.name == ".gitignore"
                         or path.relative_to(root).as_posix() in QUALIFICATION_SOURCE_FILES
+                        or (name == "vendor" and path.name in ("LICENSE.txt", "NOTICE.txt"))
+                        or path.relative_to(root).as_posix() in ("vendor/upstream-sha256.json", "vendor/audit.json", "vendor/active-dependencies.json")
                         or (derived and generated), "Unrecognized authored source file")
                 paths.append(path)
     require(all(path.is_file() for path in paths), "Required application source missing")
