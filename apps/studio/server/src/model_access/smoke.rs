@@ -90,7 +90,6 @@ pub(super) async fn seed(pool: PgPool) -> anyhow::Result<(AppState, Router, Stri
             adam_service_secret: None,
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool).await?),
     };
     let app = Router::new()
         .merge(crate::auth::router())

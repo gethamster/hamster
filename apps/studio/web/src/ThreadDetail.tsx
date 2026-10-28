@@ -581,20 +581,6 @@ export function Detail({
                 { label: "History", icon: History, active: view === "journey", onClick: () => navigate("journey") },
                 { label: "People", icon: Users, active: view === "people", onClick: () => navigate("people") },
               ]} />
-              {view === "artifacts" && artifactBrowsing && (
-                <PanelAddAction
-                  compact
-                  label="Create artifact"
-                  open={false}
-                  onToggle={async () => {
-                    try {
-                      const next=await command("create_artifact",{title:"Untitled",kind:"document"});
-                      const id=next.records.artifacts.at(-1)?.id;
-                      setArtifactBrowsing(false);if(id)onOpenRecord("artifact",id,next);setError("");
-                    }catch(error){setError((error as Error).message);}
-                  }}
-                />
-              )}
               <Button
                 variant="ghost"
                 size="icon-sm"

@@ -93,10 +93,6 @@ pub(super) async fn accept_in_connection(
             .as_str()
             .and_then(|id| id.parse::<Uuid>().ok())
             .ok_or(AppError::NotFound)?;
-        sqlx::query("SELECT document_id FROM documents WHERE document_id=$1 FOR UPDATE")
-            .bind(document)
-            .fetch_one(&mut *tx)
-            .await?;
         let current: i64 = sqlx::query_scalar(
             "SELECT version FROM resources WHERE id=$1 AND org_id=$2 FOR UPDATE",
         )
@@ -532,10 +528,6 @@ pub(super) async fn release_in_connection(
             .as_str()
             .and_then(|v| v.parse::<Uuid>().ok())
             .ok_or(AppError::NotFound)?;
-        sqlx::query("SELECT document_id FROM documents WHERE document_id=$1 FOR UPDATE")
-            .bind(document)
-            .fetch_one(&mut *decision)
-            .await?;
         let current: i64 = sqlx::query_scalar(
             "SELECT version FROM resources WHERE id=$1 AND org_id=$2 FOR UPDATE",
         )

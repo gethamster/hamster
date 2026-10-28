@@ -195,7 +195,6 @@ fn minion_authority_excludes_chief_operations() {
     for denied in [
         "knowledge.publish",
         "workspace.create_thread",
-        "workspace.edit_document",
         "workspace.command",
         "decision.create",
         "outreach.prepare",
@@ -363,6 +362,7 @@ fn specialist_permits(name: &str, capability: &str) -> bool {
             | "knowledge.accepted"
             | "knowledge.read"
             | "knowledge.search"
+            | "knowledge.list"
             | "knowledge.get"
             | "knowledge.neighbors"
             | "memory.recall"
@@ -392,12 +392,7 @@ fn specialist_permits(name: &str, capability: &str) -> bool {
         ),
         _ => matches!(
             capability,
-            "workspace.command"
-                | "workspace.create_thread"
-                | "workspace.edit_document"
-                | "goals.put"
-                | "goals.evidence"
-                | "decision.create"
+            "workspace.command" | "workspace.create_thread" | "decision.create"
         ),
     }
 }
@@ -432,7 +427,6 @@ fn automation_permits(action: &str, capability: &str) -> bool {
     );
     match action {
         "knowledge.read" | "signals.inspect" => read,
-        "document.edit" => read || capability == "workspace.edit_document",
         "work.submit" | "work.feedback" | "signals.remediate" => {
             read || capability == "workspace.command" || capability == "decision.create"
         }
@@ -440,12 +434,8 @@ fn automation_permits(action: &str, capability: &str) -> bool {
             read || matches!(
                 capability,
                 "workspace.create_thread"
-                    | "workspace.edit_document"
                     | "workspace.command"
-                    | "goals.put"
-                    | "goals.evidence"
                     | "knowledge.publish"
-                    | "knowledge.put"
                     | "decision.create"
                     | "invocation.finish"
                     | "outreach.prepare"
@@ -471,7 +461,7 @@ fn automation_workspace_action(grant_action: &str, action: &str) -> bool {
             "answer_question",
             "stop",
             "create_artifact",
-            "artifact_metadata",
+            "link_artifact",
             "metadata",
             "request_review",
             "build",
@@ -499,7 +489,7 @@ fn specialist_workspace_action(role: &str, action: &str) -> bool {
     } else {
         [
             "create_artifact",
-            "artifact_metadata",
+            "link_artifact",
             "metadata",
             "request_review",
         ]
@@ -596,12 +586,8 @@ fn capability_catalog() -> Vec<String> {
         "workspace.command",
         "workspace.read_document",
         "signals.inspect",
-        "workspace.edit_document",
         "goals.list",
         "goals.get",
-        "goals.put",
-        "goals.delete",
-        "goals.evidence",
         "organization.list",
         "organization.directory",
         "organization.create_unit",
@@ -613,12 +599,9 @@ fn capability_catalog() -> Vec<String> {
         "research.read",
         "research.search",
         "knowledge.search",
+        "knowledge.list",
         "knowledge.get",
         "knowledge.neighbors",
-        "knowledge.put",
-        "knowledge.link",
-        "knowledge.delete",
-        "knowledge.index",
         "outreach.prepare",
         "outreach.cancel",
         "memory.recall",
@@ -832,10 +815,7 @@ pub async fn execute(
     if capability.starts_with("team.") {
         return crate::team_work::native(state, context, capability, args).await;
     }
-    if matches!(
-        capability,
-        "knowledge.read" | "knowledge.publish" | "knowledge.accepted" | "knowledge.draft"
-    ) {
+    if capability.starts_with("knowledge.") {
         return crate::knowledge_files::execute_native(state, context, capability, &args).await;
     }
     match capability.split('.').next().unwrap_or("") {
@@ -871,7 +851,6 @@ pub async fn execute(
             })?;
             crate::integrations::inspect_signals(state, context, input.thread_id).await
         }
-        "knowledge" => knowledge::execute(state, context, capability, args).await,
         "research" => research::execute(state, context, capability, args).await,
         "organization" => organization::execute(state, context, capability, args).await,
         "goals" => goals::execute(state, context, capability, args).await,

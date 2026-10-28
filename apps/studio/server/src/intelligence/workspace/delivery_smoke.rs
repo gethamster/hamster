@@ -83,7 +83,6 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
             adam_service_secret: None,
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
     };
     let actor = Uuid::new_v4();
     let outsider = Uuid::new_v4();
@@ -95,12 +94,19 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     .execute(&pool)
     .await?;
     let org = state.authz.bootstrap_org(actor).await?;
+    let project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Delivery','delivery')")
+        .bind(project)
+        .bind(org)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(actor).execute(&pool).await?;
     let work = crate::workspace::create_thread_as(
         &state,
         actor,
         crate::workspace::CreateThread {
             org_id: org,
-            project_id: None,
+            project_id: Some(project),
             idea: "Exact owning review smoke".into(),
             thread_kind: "work".into(),
             parent_thread_ids: vec![],
@@ -109,9 +115,22 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     )
     .await?;
     let thread: Uuid = work["id"].as_str().unwrap().parse()?;
-    let created = command(&state,actor,thread,"create_artifact",json!({"title":"Supporting document","kind":"document","body":"Owning artifact body stays out of compact inspection."})).await?;
-    let document = created["records"]["artifacts"][0]["id"].clone();
-    let version = created["records"]["artifacts"][0]["version"].clone();
+    let (document, _) = crate::knowledge_files::artifacts::fixture(
+        &state,
+        actor,
+        org,
+        thread,
+        "document",
+        "Supporting document",
+        "Owning artifact body stays out of compact inspection.",
+    )
+    .await?;
+    let document = json!(document);
+    let version: i64 = sqlx::query_scalar("SELECT version FROM resources WHERE id=$1")
+        .bind(document.as_str().unwrap().parse::<Uuid>()?)
+        .fetch_one(&pool)
+        .await?;
+    let version = json!(version);
     command(
         &state,
         actor,

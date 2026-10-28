@@ -69,11 +69,17 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     let mut artifacts = Vec::new();
     for reference in refs {
         let doc_id: Uuid = reference.get("document_id");
-        match crate::documents::project(state, actor, doc_id).await {
+        match crate::knowledge_files::artifacts::project(state, actor, doc_id).await {
             Ok(mut doc) => {
                 let mut document_permissions = serde_json::Map::new();
                 document_permissions.insert("read".into(), json!(true));
-                for action in ["edit", "comment", "review", "approve"] {
+                // Content is agent-authored through files; Studio never edits it.
+                document_permissions.insert("edit".into(), json!(false));
+                document_permissions.insert(
+                    "requestReview".into(),
+                    json!(state.authz.check(actor, org, doc_id, "edit").await.is_ok()),
+                );
+                for action in ["comment", "review", "approve"] {
                     document_permissions.insert(
                         action.into(),
                         json!(state.authz.check(actor, org, doc_id, action).await.is_ok()),
@@ -110,8 +116,19 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
                 doc["messages"] = json!(context_messages.remove(&doc_id).unwrap_or_default());
                 doc["producer"] = json!("Foundry");
                 doc["pinned"] = json!(pins.contains(&doc_id));
-                let checkpoints=sqlx::query("SELECT c.id,c.document,c.body,c.created_at,v.document_version FROM document_checkpoints c JOIN (SELECT DISTINCT checkpoint_id,document_version FROM workspace_reviews WHERE document_id=$1) v ON v.checkpoint_id=c.id ORDER BY c.created_at,c.id").bind(doc_id).fetch_all(&state.pool).await?;
-                doc["versions"]=json!(checkpoints.into_iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"checkpointId":r.get::<Uuid,_>("id"),"version":r.get::<i64,_>("document_version"),"title":doc["title"],"body":r.get::<String,_>("body"),"document":r.get::<Value,_>("document"),"at":r.get::<chrono::DateTime<chrono::Utc>,_>("created_at")})).collect::<Vec<_>>());
+                // Reviewed versions are exact knowledge revisions of the same file.
+                let reviewed=sqlx::query("SELECT checkpoint_id,document_version,min(created_at) AS at FROM workspace_reviews WHERE document_id=$1 GROUP BY checkpoint_id,document_version ORDER BY min(created_at),checkpoint_id").bind(doc_id).fetch_all(&state.pool).await?;
+                let mut versions = Vec::new();
+                for r in reviewed {
+                    let revision: Uuid = r.get("checkpoint_id");
+                    let Ok(body) =
+                        crate::knowledge_files::artifacts::body_at(state, doc_id, revision).await
+                    else {
+                        continue;
+                    };
+                    versions.push(json!({"id":revision,"checkpointId":revision,"revision":revision,"version":r.get::<i64,_>("document_version"),"title":doc["title"],"body":body,"at":r.get::<chrono::DateTime<chrono::Utc>,_>("at")}));
+                }
+                doc["versions"] = json!(versions);
                 let review_events=sqlx::query("SELECT id,actor_id,data,created_at FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action='document_review' ORDER BY id").bind(org).bind(doc_id).fetch_all(&state.pool).await?;
                 doc["reviewEvents"] = json!(review_events.into_iter().map(|event|{
                     let data:Value=event.get("data");
@@ -198,9 +215,10 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     }
     // External availability must not prevent access to durable human work.
     if source_access {
-        result["executionArtifactVersions"] = source_versions;
-        let frozen_brief:Option<String>=sqlx::query_scalar("SELECT c.body FROM backend_runs b CROSS JOIN LATERAL jsonb_array_elements(b.evidence->'artifactVersions') source JOIN workspace_artifacts a ON a.document_id=(source->>'documentId')::uuid AND a.thread_id=b.thread_id AND a.kind='brief' JOIN document_checkpoints c ON c.id=(source->>'checkpointId')::uuid AND c.document_id=a.document_id WHERE b.thread_id=$1 LIMIT 1").bind(id).fetch_optional(&state.pool).await?;
+        let frozen_brief =
+            crate::knowledge_files::artifacts::frozen_brief(state, id, &source_versions).await?;
         result["executionBrief"] = json!(frozen_brief);
+        result["executionArtifactVersions"] = source_versions;
         match crate::integrations::project_thread(state, actor, id).await {
             Ok(patch) => {
                 if let Some(object) = patch.as_object() {

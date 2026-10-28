@@ -154,9 +154,7 @@ pub(super) async fn exercise(state: &AppState, context: &ExecutionContext) -> an
         let caps = body["capabilities"].as_array().unwrap();
         for mutation in [
             "workspace.command",
-            "workspace.edit_document",
-            "knowledge.put",
-            "goals.put",
+            "knowledge.publish",
             "guidance.put",
             "organization.create_project",
         ] {

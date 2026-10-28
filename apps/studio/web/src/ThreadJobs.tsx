@@ -13,16 +13,9 @@ import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { ReleaseLifecycle } from "./ReleaseLifecycle";
 import { FileBrowser } from "./components/FileBrowser";
-import { request, type ThreadCommand, type Session } from "./api";
-import {
-  ArtifactEditor,
-  plainDocument,
-  type ArtifactEditorValue,
-} from "./ArtifactEditor";
-import {
-  artifactDraftFor,
-  artifactVersions,
-} from "./artifact-edits.mjs";
+import { type ThreadCommand, type Session } from "./api";
+import { MarkdownView } from "./MarkdownView";
+import { artifactVersions } from "./artifact-edits.mjs";
 import { PanelAddAction } from "./components/PanelAddAction";
 import { useState } from "react";
 import { createPortal } from "react-dom";
@@ -31,7 +24,6 @@ import { ArtifactApprovalAction } from "./components/ArtifactApprovalAction";
 import { Button } from "@/components/ui/button";
 import { FileText, Link2 } from "lucide-react";
 import "./WorkPanels.css";
-import { Input } from "@/components/ui/input";
 import {
   jobsFor,
   artifactReviews,
@@ -163,9 +155,12 @@ type DocumentRecord = {
   approverId?: string;
   producer?: string;
   revision?: number;
-  document?: ArtifactEditorValue["document"];
+  content?: string;
+  path?: string;
+  knowledgeRevision?: string;
+  deleted?: boolean;
   documentId?: string;
-  permissions?: {edit?:boolean;approve?:boolean;review?:boolean};
+  permissions?: {edit?:boolean;approve?:boolean;review?:boolean;requestReview?:boolean};
 };
 function ArtifactDocument({
   thread,
@@ -185,63 +180,25 @@ function ArtifactDocument({
   const [selectedVersion, setSelectedVersion] = useVersionSelection(`${thread.id}:artifact:${record.id}`);
   const versions = artifactVersions(record);
   const historical = selectedVersion === "latest" ? undefined : versions.find((v: {version: number}) => String(v.version) === selectedVersion);
-  const draft = artifactDraftFor(thread, record.id);
-  const current = draft || record;
-  const displayed = historical || current;
-  const canEdit=record.permissions?.edit===true;
+  const displayed = historical || record;
+  const canRequestReview=record.permissions?.requestReview===true;
   const canApprove=record.permissions?.approve===true;
-  const [title, setTitle] = useState(current.title);
-  const [latestContent, setLatestContent] = useState<ArtifactEditorValue>(
-    () => ({
-      body: current.body,
-      document: current.document ?? plainDocument(current.body),
-    }),
-  );
-  const [contentEdited, setContentEdited] = useState(false);
-  const [saveState,setSaveState]=useState("connecting");
-  const hasEdits =
-    !!draft ||
-    contentEdited ||
-    (!!title.trim() && title.trim() !== current.title);
   const reviews = artifactReviews(historical || record).filter((review: { status: string }) => ["pending", "approved", "changes_requested"].includes(review.status));
   const nameFor = (id?: string) =>
     thread.members.find((member: { id: string }) => member.id === id)?.name;
-  const save = (value: ArtifactEditorValue) => {
-    setLatestContent(value);setContentEdited(true);
-  };
-  async function saveTitle() {
-    if(!canEdit)return;
-    const nextTitle=title.trim();
-    if(!nextTitle){setTitle(current.title);return;}
-    if(nextTitle===current.title)return;
-    try{await command("artifact_metadata",{artifactId:record.id,title:nextTitle});onError("");}
-    catch(error){onError((error as Error).message);}
-  }
   return (
     <PageContent className="artifact-document" spacing="responsive">
       <div className="artifact-document-scroll">
-        <PanelContentHeader title={<Input
-          className="artifact-document-title panel-title-typography"
-          aria-label="Document title"
-          readOnly={!!historical || !canEdit}
-          value={historical ? historical.title : title}
-          maxLength={120}
-          onChange={event=>setTitle(event.target.value)}
-          onBlur={()=>void saveTitle()}
-        />} />
-        <ArtifactEditor
-          key={selectedVersion}
-          readOnly={!!historical || !canEdit}
-          documentId={historical ? undefined : record.documentId}
-          onSaveState={setSaveState}
-          body={displayed.body}
-          document={displayed.document}
-          onChange={save}
-        />
+        <PanelContentHeader title={displayed.title || record.path || "Document"} />
+        <p className="artifact-source">
+          {record.path} · revision {String(historical?.revision || record.knowledgeRevision || "").slice(0, 8)}
+          {record.deleted ? " · removed from published knowledge" : ""}
+        </p>
+        <MarkdownView content={displayed.content || displayed.body || ""} />
       </div>
       {toolbar && createPortal(
         <div className="artifact-approval-toolbar">
-          <VersionPicker value={selectedVersion} onChange={setSelectedVersion} versions={[{value: "latest", label: `v${record.version || 1}${draft ? " · Draft" : ""}`}, ...versions.slice(0, -1).reverse().map((v: {version:number}) => ({value: String(v.version), label: `v${v.version}`}))]} />
+          <VersionPicker value={selectedVersion} onChange={setSelectedVersion} versions={[{value: "latest", label: `v${record.version || 1}`}, ...versions.slice(0, -1).reverse().map((v: {version:number}) => ({value: String(v.version), label: `v${v.version}`}))]} />
           {reviews.map((review: ArtifactReview) => (
             <ArtifactReviewPill key={review.reviewerId} review={review}
               draftIdentity={[thread.id,"artifact",record.id,String(record.version || 1),review.reviewerId,"review"]}
@@ -254,18 +211,15 @@ function ArtifactDocument({
               onCancel={async ()=>{try{await command("withdraw_review",{artifactId:record.id,reviewerId:review.reviewerId});}catch(error){onError((error as Error).message);}}}
             />
           ))}
-          {!historical && canEdit && (!record.documentId || saveState === "synced") && <ArtifactApprovalAction
+          {!historical && canRequestReview && !record.deleted && <ArtifactApprovalAction
             members={thread.members}
             currentUserId={currentUserId}
             excludedReviewerIds={reviews.map((review:{reviewerId:string})=>review.reviewerId)}
             onAddReviewer={onAddReviewer}
             onRequest={async reviewerId=>{
               try {
-                await saveTitle();
-
-                const current=await request(`/api/v1/documents/${record.documentId||record.id}`);
-                const next=await command("request_review",{artifactId:record.id,reviewerId,version:current.version||record.version||1});
-                setContentEdited(false);onError("");onOpenRecord?.(record.id,next);
+                const next=await command("request_review",{artifactId:record.id,reviewerId,version:record.version||1});
+                onError("");onOpenRecord?.(record.id,next);
               }catch(error){onError((error as Error).message);}
             }}
           />
@@ -318,11 +272,7 @@ export function ThreadArtifacts({
         />
       ) : (
         <FileBrowser key={thread.id}
-          files={documents.map((document) => ({
-            ...document,
-            title:
-              artifactDraftFor(thread, document.id)?.title || document.title,
-          }))}
+          files={documents}
           onOpen={(id) => {
             setSelectedId(id);
             onOpenRecord?.(id);

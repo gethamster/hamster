@@ -246,9 +246,7 @@ async fn execute_as(
 fn permission(action: &str) -> AppResult<&'static str> {
     Ok(match action {
         "message" | "forward_message" | "add_link" | "remove_link" | "answer_question" => "comment",
-        "pin" | "unpin" | "artifact_metadata" | "request_review" | "review" | "withdraw_review" => {
-            "read"
-        }
+        "pin" | "unpin" | "request_review" | "review" | "withdraw_review" => "read",
         "metadata" | "membership_add" | "membership_remove" | "membership_move"
         | "create_artifact" | "create_discussion" | "assign_question" | "propose_knowledge" => {
             "edit"
@@ -468,7 +466,7 @@ async fn mutate(
             }
             if p.get("brief").is_some() {
                 return Err(AppError::Invalid(
-                    "Edit the Brief document to change its content.".into(),
+                    "The brief is fixed at creation; agents author documents as OKF files.".into(),
                 ));
             }
         }
@@ -595,17 +593,15 @@ async fn mutate(
             .execute(&mut **tx)
             .await?;
         }
-        "create_artifact" => {
-            let title = p["title"].as_str().unwrap_or("Untitled");
-            validate_text(title, 120, "Provide a title up to 120 characters.")?;
-            let body = p["body"].as_str().unwrap_or("");
-            if body.len() > 100_000 {
-                return Err(AppError::Invalid("The document is too large.".into()));
+        "create_artifact" | "link_artifact" => {
+            // Artifacts are agent-authored OKF files; Studio only binds an exact file.
+            if p.get("body").is_some() || p.get("document").is_some() {
+                return Err(AppError::Invalid(
+                    "Documents are authored as OKF files by agents; link a published file ID."
+                        .into(),
+                ));
             }
             let kind = p["kind"].as_str().unwrap_or("document");
-            if !["brief", "criteria", "plan", "document"].contains(&kind) {
-                return Err(AppError::Invalid("Unsupported artifact type.".into()));
-            }
             if ["brief", "criteria", "plan"].contains(&kind) {
                 let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_artifacts WHERE thread_id=$1 AND kind=$2)").bind(id).bind(kind).fetch_one(&mut **tx).await?;
                 if exists {
@@ -614,26 +610,11 @@ async fn mutate(
                     ));
                 }
             }
-            let doc =
-                crate::documents::create_in_transaction(tx, actor, org, id, title, body).await?;
-            sqlx::query(
-                "INSERT INTO workspace_artifacts(document_id,thread_id,kind) VALUES($1,$2,$3)",
+            let file = payload_id(p, "fileId")?;
+            crate::knowledge_files::artifacts::link_in_transaction(
+                state, tx, actor, org, id, file, kind,
             )
-            .bind(doc)
-            .bind(id)
-            .bind(kind)
-            .execute(&mut **tx)
             .await?;
-        }
-        "artifact_metadata" => {
-            let document = artifact(state, tx, actor, org, id, p, "edit").await?;
-            if p.get("body").is_some() || p.get("document").is_some() {
-                return Err(AppError::Conflict(
-                    "Document content must be edited through its collaborative connection.".into(),
-                ));
-            }
-            let title = text(p, "title", 120)?;
-            sqlx::query("UPDATE resources SET data=jsonb_set(data,'{title}',to_jsonb($2::text)),version=version+1,updated_at=now() WHERE id=$1").bind(document).bind(title).execute(&mut **tx).await?;
         }
         "request_review" => {
             let document = artifact(state, tx, actor, org, id, p, "edit").await?;
@@ -656,7 +637,7 @@ async fn mutate(
                 ));
             }
             let checkpoint =
-                crate::documents::checkpoint_in_transaction(tx, document, actor).await?;
+                crate::knowledge_files::artifacts::checkpoint_in_transaction(tx, document).await?;
             let version: i64 =
                 sqlx::query_scalar("SELECT version FROM resources WHERE id=$1 FOR UPDATE")
                     .bind(document)

@@ -89,7 +89,6 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             adam_service_secret: Some(secret),
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
     };
     let actor = Uuid::new_v4();
     let origin = Uuid::new_v4();

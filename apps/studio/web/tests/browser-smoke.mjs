@@ -1,4 +1,4 @@
-// Real local browser/database/CRDT smoke. This isolated identity is not Google-login evidence.
+// Real local browser/database smoke. This isolated identity is not Google-login evidence.
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 
@@ -23,16 +23,8 @@ try {
   await page.getByRole('heading', { name: title, exact: true }).waitFor();
   const threadId = new URLSearchParams(new URL(page.url()).hash.slice(1)).get('thread');
   assert.ok(threadId);
-  const editor = page.locator('.tiptap[contenteditable=true]').first();
-  await editor.waitFor();
-  await page.locator('[data-save-state="synced"]').first().waitFor();
-  const edited = `${title}\nSaved through the collaborative editor.`;
-  await editor.fill(edited);
-  await page.locator('[data-save-state="synced"]').first().waitFor();
-  await page.reload();
-  await page.locator('.tiptap').first().waitFor();
-  await page.locator('[data-save-state="synced"]').first().waitFor();
-  assert.ok((await page.locator('.tiptap').first().innerText()).includes('Saved through the collaborative editor.'));
+  // Documents are agent-authored OKF files; Studio shows no editor (ADR 0007).
+  assert.equal(await page.locator('[contenteditable=true]').count(), 0);
   await page.getByRole('button', { name: 'Links', exact: true }).click();
   await page.getByRole('button', { name: 'Add link', exact: true }).click();
   await page.getByRole('textbox', { name: 'Link URL' }).fill('https://example.com/browser-smoke');
@@ -44,5 +36,5 @@ try {
   assert.equal(persisted.title, title);
   assert.ok(persisted.jobs.context.some(link => link.url === 'https://example.com/browser-smoke'));
   assert.equal(failures.length, 0, failures.join('\n'));
-  console.log(JSON.stringify({ ok: true, origin: base, threadId, checks: ['authenticated workspace', 'thread creation', 'document CRDT durable reload', 'link command durable reload', 'no browser exceptions'], identityEvidence: 'isolated smoke, not Google sign-in' }));
+  console.log(JSON.stringify({ ok: true, origin: base, threadId, checks: ['authenticated workspace', 'thread creation', 'no document editor', 'link command durable reload', 'no browser exceptions'], identityEvidence: 'isolated smoke, not Google sign-in' }));
 } finally { await context.close(); await browser.close(); }

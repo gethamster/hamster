@@ -1,4 +1,4 @@
-use foundry::{AppState, authz::Authorization, config::Config, documents::DocumentHub};
+use foundry::{AppState, authz::Authorization, config::Config};
 use sqlx::postgres::PgPoolOptions;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
@@ -21,7 +21,6 @@ async fn main() -> anyhow::Result<()> {
         pool: pool.clone(),
         config: config.clone(),
         authz: Arc::new(Authorization::new(pool.clone()).await?),
-        documents: Arc::new(DocumentHub::new(pool).await?),
     };
     let team_state = state.clone();
     let team_dispatch = tokio::spawn(async move {

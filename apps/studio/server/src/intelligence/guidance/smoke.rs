@@ -36,11 +36,6 @@ async fn postgres_versioned_guidance_scope_and_execution_pins() {
         pool: pool.clone(),
         config: Arc::new(config),
         authz: authz.clone(),
-        documents: Arc::new(
-            crate::documents::DocumentHub::new(pool.clone())
-                .await
-                .unwrap(),
-        ),
     };
     let org = Uuid::new_v4();
     let alice = Uuid::new_v4();

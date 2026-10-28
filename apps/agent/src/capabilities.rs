@@ -440,88 +440,39 @@ pub async fn native_tools(
         "Read the current authorized document and its sequence before proposing an edit."
     );
     tool!(
-        DocumentEdit,
-        "system_edit_document",
-        "workspace.edit_document",
-        Artifacts,
-        "Apply a unique-match text edit at the exact read sequence with a stable operation ID. Conflict requires a fresh read; unknown outcome requires the same operation ID."
-    );
-    tool!(
         Search,
         "knowledge_search",
         "knowledge.search",
         Research,
-        "Search authorized durable knowledge; preserve provenance and distinguish evidence from inference."
+        "Lexical search over the published OKF knowledge corpus at an exact revision. Results carry each document's stable ID, path, revision and standing (accepted guidance, proposed, historical, reference). Filter with standing when only accepted guidance applies. Cite exact revisions; never treat a proposal or historical decision as current guidance."
     );
     tool!(
         Lookup,
         "knowledge_get",
         "knowledge.get",
         Research,
-        "Read a named authorized knowledge item and its version/source references."
+        "Read one published OKF document by stable ID with its exact revision, standing, rationale, typed outgoing links, backlinks and unresolved targets."
     );
     tool!(
         Neighbors,
         "knowledge_neighbors",
         "knowledge.neighbors",
         Research,
-        "Read bounded authorized relationships for a knowledge item."
-    );
-    tool!(
-        KnowledgePut,
-        "knowledge_put",
-        "knowledge.put",
-        Research,
-        "Create or revise durable knowledge with a stable operation ID, version and explicit source provenance. Do not treat inference as verified evidence."
-    );
-    tool!(
-        KnowledgeLink,
-        "knowledge_link",
-        "knowledge.link",
-        Research,
-        "Add an authorized relationship at the exact expected version."
-    );
-    tool!(
-        DeleteVersioned,
-        "knowledge_delete",
-        "knowledge.delete",
-        Research,
-        "Remove a knowledge item with a stable operation ID and exact expected version."
+        "Traverse the OKF knowledge graph from a document: typed links from frontmatter and Markdown, in, out or both directions, bounded by depth (1-4), relation filter and limit. Every result names its exact revision and standing."
     );
     tool!(
         Empty,
         "goals_list",
         "goals.list",
         Goals,
-        "List authorized goals and initiatives with their actual state and measures."
+        "List published Goal, Initiative and Measure OKF documents with exact revisions and standing. Goals are authored as files through knowledge drafts."
     );
     tool!(
         Lookup,
         "goals_get",
         "goals.get",
         Goals,
-        "Read an authorized goal, initiative or measure and its version."
-    );
-    tool!(
-        GoalPut,
-        "goals_put",
-        "goals.put",
-        Goals,
-        "Create or revise a goal, initiative or measure using a stable operation ID and current version; attach evidence rather than inventing progress."
-    );
-    tool!(
-        DeleteVersioned,
-        "goals_delete",
-        "goals.delete",
-        Goals,
-        "Remove an authorized goal at the exact expected version."
-    );
-    tool!(
-        GoalEvidence,
-        "goals_evidence",
-        "goals.evidence",
-        Goals,
-        "Attach an actual source version as goal evidence; do not convert an unsupported claim to verified progress."
+        "Read one published Goal, Initiative or Measure OKF document with links and backlinks."
     );
     tool!(
         AutomationRequest,

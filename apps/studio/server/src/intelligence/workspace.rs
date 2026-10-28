@@ -151,7 +151,8 @@ pub async fn execute(
                 "document" => {
                     let document = id(&args, "id")?;
                     audience_read(state, context, document).await?;
-                    crate::documents::project(state, context.actor_id, document).await
+                    crate::knowledge_files::artifacts::project(state, context.actor_id, document)
+                        .await
                 }
                 "thread_events" => {
                     let thread = id(&args, "id")?;
@@ -186,24 +187,24 @@ pub async fn execute(
                 "document_revisions" => {
                     let document = id(&args, "id")?;
                     audience_read(state, context, document).await?;
-                    Ok(crate::documents::revisions(
-                        State(state.clone()),
-                        user(context),
-                        Path(document),
+                    crate::knowledge_files::artifacts::list_revisions(
+                        state,
+                        context.actor_id,
+                        document,
                     )
-                    .await?
-                    .0)
+                    .await
                 }
                 "document_revision" => {
                     let document = id(&args, "id")?;
                     audience_read(state, context, document).await?;
-                    Ok(crate::documents::revision(
-                        State(state.clone()),
-                        user(context),
-                        Path((document, id(&args, "checkpointId")?)),
+                    let revision = id(&args, "revision").or_else(|_| id(&args, "checkpointId"))?;
+                    crate::knowledge_files::artifacts::get_revision(
+                        state,
+                        context.actor_id,
+                        document,
+                        revision,
                     )
-                    .await?
-                    .0)
+                    .await
                 }
                 _ => Err(AppError::Invalid("Unknown context type.".into())),
             }
@@ -291,29 +292,7 @@ pub async fn execute(
         "workspace.read_document" => {
             let document = id(&args, "documentId")?;
             audience_read(state, context, document).await?;
-            crate::documents::project(state, context.actor_id, document).await
-        }
-        "workspace.edit_document" => {
-            let document = id(&args, "documentId")?;
-            audience_read(state, context, document).await?;
-            let sequence = args["expectedSequence"].as_i64().ok_or_else(|| {
-                AppError::Invalid("Read the document sequence before editing.".into())
-            })?;
-            let text = |key: &str| {
-                args[key]
-                    .as_str()
-                    .ok_or_else(|| AppError::Invalid(format!("Provide {key}.")))
-            };
-            crate::documents::apply_text_edit_operation(
-                state,
-                context.actor_id,
-                document,
-                sequence,
-                text("find")?,
-                text("replacement")?,
-                text("operationId")?,
-            )
-            .await
+            crate::knowledge_files::artifacts::project(state, context.actor_id, document).await
         }
         _ => Err(AppError::Invalid("Unknown workspace capability.".into())),
     }

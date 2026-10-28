@@ -162,7 +162,6 @@ pub(crate) async fn run(
     let caps = context["capabilities"].as_array().unwrap();
     assert!(caps.iter().any(|cap| cap == "workspace.command"));
     for cap in [
-        "workspace.edit_document",
         "workspace.create_thread",
         "goals.put",
         "knowledge.put",

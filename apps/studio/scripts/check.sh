@@ -22,7 +22,6 @@ if [[ "${1:-}" == --qualify ]]; then
   export FOUNDRY_BACKEND_CREDENTIALS_JSON="{\"fixture\":{\"organizationId\":\"$DECISION_FIXTURE_ORG\",\"tenantId\":\"fixture\",\"hordeToken\":\"isolated-fixture-token\",\"releasesToken\":\"isolated-fixture-token\"}}"
   cargo test --manifest-path server/Cargo.toml --locked --lib postgres_ -- --ignored --test-threads=1 --skip postgres_teammate_question_preserves_author_executor_and_revocation
   npm --prefix web run test:browser
-  node web/src/documents/smoke.mjs
 elif [[ $# -gt 0 ]]; then
   echo 'Usage: apps/studio/scripts/check.sh [--qualify]' >&2
   exit 2

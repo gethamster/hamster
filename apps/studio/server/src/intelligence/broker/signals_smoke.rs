@@ -186,7 +186,6 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             adam_service_secret: Some("f".repeat(32)),
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
     };
     sqlx::query("INSERT INTO users(id,name) VALUES($1,'Signal ingress fixture')")
         .bind(actor)

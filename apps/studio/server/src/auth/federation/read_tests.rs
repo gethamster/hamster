@@ -1,5 +1,5 @@
 use crate::auth::federation::config::{FederationConfig, Mode};
-use crate::{AppState, authz::Authorization, config::Config, documents::DocumentHub};
+use crate::{AppState, authz::Authorization, config::Config};
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -85,7 +85,6 @@ async fn app(pool: PgPool, mode: Mode) -> anyhow::Result<Router> {
         pool: pool.clone(),
         config: Arc::new(config),
         authz: Arc::new(Authorization::new(pool.clone()).await?),
-        documents: Arc::new(DocumentHub::new(pool).await?),
     };
     Ok(crate::auth::router().with_state(state))
 }

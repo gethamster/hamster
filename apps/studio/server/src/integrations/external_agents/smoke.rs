@@ -130,7 +130,6 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         pool: pool.clone(),
         config: Arc::new(config),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(documents::DocumentHub::new(pool.clone()).await?),
     };
     let actor = Uuid::new_v4();
     let stranger = Uuid::new_v4();
@@ -174,24 +173,6 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .authz
         .grant_owner_in_tx(&mut tx, org, private, stranger)
         .await?;
-    let private_document = documents::create_in_transaction(
-        &mut tx,
-        stranger,
-        org,
-        private,
-        "Private document",
-        "Never shared",
-    )
-    .await?;
-    let foreign_document = documents::create_in_transaction(
-        &mut tx,
-        actor,
-        org,
-        other_project,
-        "Other project",
-        "Other project text",
-    )
-    .await?;
     let grant = Grant {
         id: Uuid::new_v4(),
         actor_id: actor,
@@ -243,21 +224,36 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             .0,
         StatusCode::FORBIDDEN
     );
-    for doc in [private_document, foreign_document] {
-        assert_eq!(
-            call(&state, &grant, "documents.get", json!({"documentId":doc}))
-                .await?
-                .0,
-            StatusCode::FORBIDDEN
-        );
-    }
+    // Knowledge is project-scoped: a file published in another project is invisible
+    // to this grant even though the human can read both projects.
+    let storage = crate::knowledge_files::Storage::configured()?;
+    let foreign_file = Uuid::new_v4();
+    crate::knowledge_files::apply_system(
+        &state,
+        other_project,
+        actor,
+        "foreign-file",
+        vec![(
+            foreign_file,
+            "other.md".into(),
+            "---\ntype: Note\n---\nOther project text".into(),
+        )],
+        &storage,
+    )
+    .await?;
+    assert_eq!(
+        call(&state, &grant, "knowledge.get", json!({"id":foreign_file}))
+            .await?
+            .0,
+        StatusCode::NOT_FOUND
+    );
     let listing = ok(&state, &grant, "threads.list", json!({})).await?;
     assert_eq!(listing.as_array().unwrap().len(), 1);
     // The human can read both projects; the project-A grant must still strip
     // forwarded content and refuse conversation provenance from project B.
     sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id,provenance) VALUES($1,$2,$3,'Cross-project secret','forwarded-source',$4)")
         .bind(Uuid::new_v4()).bind(thread_id.as_str().unwrap().parse::<Uuid>()?).bind(actor)
-        .bind(json!({"sourceId":foreign_document,"destinationId":thread_id})).execute(&pool).await?;
+        .bind(json!({"sourceId":other_project,"destinationId":thread_id})).execute(&pool).await?;
     let scoped_thread = ok(&state, &grant, "threads.get", json!({"threadId":thread_id})).await?;
     assert_eq!(scoped_thread["viewerId"], json!(grant.actor_id));
     let spoofed_viewer = ok(
@@ -279,7 +275,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,'cross-project-conversation')")
         .bind(conversation).bind(org).bind(thread_id.as_str().unwrap().parse::<Uuid>()?).bind(project).bind(actor).execute(&pool).await?;
     sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) VALUES($1,$2,$3,'cross-project-provenance','agent_message','test',$4,'complete')")
-        .bind(org).bind(conversation).bind(actor).bind(json!({"provenance":{"sourceId":foreign_document}})).execute(&pool).await?;
+        .bind(org).bind(conversation).bind(actor).bind(json!({"provenance":{"sourceId":other_project}})).execute(&pool).await?;
     assert_eq!(
         call(
             &state,
@@ -304,39 +300,46 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .bind(conversation)
         .execute(&pool)
         .await?;
-    let doc = thread["records"]["artifacts"][0]["documentId"].clone();
-    let original = ok(&state, &grant, "documents.get", json!({"documentId":doc})).await?;
-    let edit = json!({"documentId":doc,"operationId":"edit-one","expectedSequence":original["sequence"],"find":"shared prototype","replacement":"reviewed prototype"});
-    let changed = ok(&state, &grant, "documents.edit", edit.clone()).await?;
-    assert_eq!(changed["body"], "Build the reviewed prototype");
-    assert_eq!(ok(&state, &grant, "documents.edit", edit).await?, changed);
-    assert_eq!(call(&state,&grant,"documents.edit",json!({"documentId":doc,"operationId":"edit-stale","expectedSequence":original["sequence"],"find":"reviewed prototype","replacement":"stale edit"})).await?.0,StatusCode::CONFLICT);
-    let checkpoint_args = json!({"documentId":doc,"operationId":"checkpoint-one"});
-    let checkpoint = ok(
-        &state,
-        &grant,
-        "documents.checkpoint",
-        checkpoint_args.clone(),
-    )
-    .await?;
+    // The agent authors the brief as an OKF file and Studio links that exact file.
+    let file = Uuid::new_v4();
+    let brief = |text: &str| json!([{"id":file,"path":"work/brief.md","content":format!("---\ntype: Brief\ntitle: Brief\n---\nBuild the {text} prototype")}]);
+    let publish =
+        json!({"operationId":"publish-one","expectedRevision":null,"files":brief("reviewed")});
+    let first = ok(&state, &grant, "knowledge.publish", publish.clone()).await?;
     assert_eq!(
-        ok(&state, &grant, "documents.checkpoint", checkpoint_args).await?,
-        checkpoint
+        ok(&state, &grant, "knowledge.publish", publish).await?,
+        first
     );
+    ok(&state,&grant,"threads.command",json!({"threadId":thread_id,"operationId":"link-brief","action":"create_artifact","payload":{"fileId":file,"kind":"brief"}})).await?;
+    assert_eq!(call(&state,&grant,"threads.command",json!({"threadId":thread_id,"operationId":"author-in-studio","action":"create_artifact","payload":{"kind":"document","title":"T","body":"typed"}})).await?.0,StatusCode::BAD_REQUEST);
+    let linked = ok(&state, &grant, "threads.get", json!({"threadId":thread_id})).await?;
+    let changed = linked["records"]["artifacts"][0].clone();
+    let doc = changed["documentId"].clone();
+    assert_eq!(doc, json!(file));
+    assert_eq!(changed["body"], "Build the reviewed prototype");
+    assert_eq!(changed["knowledgeRevision"], first["revision"]);
+    assert_eq!(changed["permissions"]["edit"], json!(false));
     ok(&state,&grant,"threads.command",json!({"threadId":thread_id,"operationId":"review-request","action":"request_review","payload":{"artifactId":doc,"reviewerId":actor,"version":changed["version"]}})).await?;
-    let newer=ok(&state,&grant,"documents.edit",json!({"documentId":doc,"operationId":"edit-two","expectedSequence":changed["sequence"],"find":"reviewed prototype","replacement":"updated prototype"})).await?;
-    assert!(newer["sequence"].as_i64() > changed["sequence"].as_i64());
+    let second = ok(&state,&grant,"knowledge.publish",json!({"operationId":"publish-two","expectedRevision":first["revision"],"files":brief("updated")})).await?;
+    let newer = ok(&state, &grant, "threads.get", json!({"threadId":thread_id})).await?["records"]
+        ["artifacts"][0]
+        .clone();
+    assert!(newer["version"].as_i64() > changed["version"].as_i64());
+    assert_eq!(newer["knowledgeRevision"], second["revision"]);
     assert_eq!(call(&state,&grant,"threads.command",json!({"threadId":thread_id,"operationId":"stale-review","action":"review","payload":{"artifactId":doc,"version":changed["version"],"decision":"approved"}})).await?.0,StatusCode::BAD_REQUEST);
     assert_eq!(call(&state,&grant,"threads.command",json!({"threadId":thread_id,"operationId":"blocked-release","action":"release","payload":{}})).await?.0,StatusCode::BAD_REQUEST);
-    assert_eq!(
-        ok(
-            &state,
-            &grant,
-            "documents.checkpoint",
-            json!({"documentId":doc,"checkpointId":checkpoint["id"]})
-        )
-        .await?["body"],
-        changed["body"]
+    let reviewed = ok(
+        &state,
+        &grant,
+        "knowledge.read",
+        json!({"revision":first["revision"]}),
+    )
+    .await?;
+    assert!(
+        reviewed["files"][0]["content"]
+            .as_str()
+            .unwrap()
+            .ends_with("Build the reviewed prototype")
     );
     assert_eq!(call(&state,&grant,"threads.command",json!({"threadId":thread_id,"operationId":"escape-scope","action":"metadata","payload":{"projectId":other_project}})).await?.0,StatusCode::FORBIDDEN);
     assert_eq!(
@@ -401,17 +404,6 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .bind(guest)
         .execute(&pool)
         .await?;
-    assert_eq!(
-        call(
-            &state,
-            &guest_grant,
-            "documents.get",
-            json!({"documentId":doc})
-        )
-        .await?
-        .0,
-        StatusCode::FORBIDDEN
-    );
     sqlx::query("UPDATE agent_connections SET actor_id=$2,revoked_at=now() WHERE id=$1")
         .bind(grant.id)
         .bind(actor)
@@ -431,15 +423,6 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         callback(&state, &grant, callback_id, false).await?,
         StatusCode::OK,
         "human-origin callback remains independent from revoked external grants"
-    );
-    let edits: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM document_updates WHERE document_id=$1")
-            .bind(doc.as_str().unwrap().parse::<Uuid>()?)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(
-        edits, 2,
-        "operation retry must not apply a second CRDT delta"
     );
     let audited:i64=sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='agent.operation' AND actor_id=$1 AND data->>'grantId'=$2").bind(actor).bind(grant.id.to_string()).fetch_one(&pool).await?;
     assert!(audited >= 15);

@@ -3,7 +3,6 @@ pub mod auth;
 pub mod authz;
 pub mod coding_subscriptions;
 pub mod config;
-pub mod documents;
 pub mod error;
 mod http;
 pub mod integrations;
@@ -25,7 +24,6 @@ pub struct AppState {
     pub pool: PgPool,
     pub config: Arc<config::Config>,
     pub authz: Arc<authz::Authorization>,
-    pub documents: Arc<documents::DocumentHub>,
 }
 
 fn health_routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
@@ -48,7 +46,6 @@ pub fn router(state: AppState) -> Router {
         .merge(authz::router())
         .merge(coding_subscriptions::router())
         .merge(model_access::router())
-        .merge(documents::router())
         .merge(knowledge_files::router())
         .merge(team_work::minion::router())
         .merge(integrations::router())

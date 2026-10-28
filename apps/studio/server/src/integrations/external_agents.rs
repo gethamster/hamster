@@ -3,14 +3,12 @@
 use crate::{
     AppState,
     agent_access::{self, Grant},
-    documents,
     error::{AppError, AppResult},
     workspace,
 };
 use axum::{Json, Router, extract::State, http::HeaderMap, routing::post};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::Row;
 use uuid::Uuid;
 
 pub fn router() -> Router<AppState> {
@@ -135,7 +133,13 @@ pub(crate) async fn execute(
         "team.start" | "team.get" | "team.answer" | "team.message" | "team.retry" => {
             crate::team_work::external(state, grant, operation, args).await
         }
-        "knowledge.publish" | "knowledge.read" | "knowledge.accepted" => {
+        "knowledge.publish"
+        | "knowledge.read"
+        | "knowledge.accepted"
+        | "knowledge.search"
+        | "knowledge.list"
+        | "knowledge.get"
+        | "knowledge.neighbors" => {
             crate::knowledge_files::execute(state, grant, operation, args).await
         }
         "decisions.request" => {
@@ -237,40 +241,6 @@ pub(crate) async fn execute(
             )
             .await
         }
-        "documents.list" => list_documents(state, grant).await,
-        "documents.get" => {
-            let document = target(state, grant, args, "documentId").await?;
-            documents::project(state, grant.actor_id, document).await
-        }
-        "documents.edit" => {
-            let document = target(state, grant, args, "documentId").await?;
-            let sequence = args["expectedSequence"].as_i64().ok_or_else(|| {
-                AppError::Invalid("Read the document and provide its expectedSequence.".into())
-            })?;
-            documents::apply_text_edit_operation(
-                state,
-                grant.actor_id,
-                document,
-                sequence,
-                text(args, "find")?,
-                text(args, "replacement")?,
-                operation_id(args)?,
-            )
-            .await
-        }
-        "documents.checkpoints" => {
-            let document = target(state, grant, args, "documentId").await?;
-            documents::list_revisions(state, grant.actor_id, document).await
-        }
-        "documents.checkpoint" => {
-            let document = target(state, grant, args, "documentId").await?;
-            if args.get("checkpointId").is_some() {
-                documents::get_revision(state, grant.actor_id, document, id(args, "checkpointId")?)
-                    .await
-            } else {
-                checkpoint(state, grant, document, operation_id(args)?).await
-            }
-        }
         "conversations.get" => {
             let conversation = target(state, grant, args, "conversationId").await?;
             super::conversations::history_as(state, grant.actor_id, conversation).await
@@ -306,52 +276,6 @@ pub(crate) async fn execute(
         }
         _ => Err(AppError::Invalid("Unsupported agent operation.".into())),
     }
-}
-
-async fn list_documents(state: &AppState, grant: &Grant) -> AppResult<Value> {
-    let rows = sqlx::query("SELECT r.id FROM resources r JOIN documents d ON d.document_id=r.id WHERE r.org_id=$1 AND r.project_id=$2 AND authz_permission_valid(r.org_id,$3,r.id,'read',false,ARRAY[]::uuid[]) ORDER BY r.updated_at DESC,r.id LIMIT 500")
-        .bind(grant.org_id).bind(grant.project_id).bind(grant.actor_id).fetch_all(&state.pool).await?;
-    let mut items = Vec::new();
-    for row in rows {
-        match documents::project(state, grant.actor_id, row.get("id")).await {
-            Ok(document) => items.push(document),
-            Err(AppError::Forbidden | AppError::NotFound) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(json!(items))
-}
-
-async fn checkpoint(
-    state: &AppState,
-    grant: &Grant,
-    document: Uuid,
-    operation: &str,
-) -> AppResult<Value> {
-    let mut tx = state.pool.begin().await?;
-    state
-        .authz
-        .check_in_tx(&mut tx, grant.actor_id, grant.org_id, document, "review")
-        .await?;
-    if let Some(result) = workspace::claim_operation(
-        &mut tx,
-        grant.org_id,
-        grant.actor_id,
-        operation,
-        "document_checkpoint",
-        &json!({"documentId":document}),
-    )
-    .await?
-    {
-        tx.commit().await?;
-        return Ok(result);
-    }
-    let checkpoint =
-        documents::checkpoint_in_transaction(&mut tx, document, grant.actor_id).await?;
-    let result = json!({"id":checkpoint,"documentId":document});
-    workspace::finish_operation(&mut tx, grant.org_id, grant.actor_id, operation, &result).await?;
-    tx.commit().await?;
-    Ok(result)
 }
 
 #[cfg(test)]

@@ -18,6 +18,12 @@ pub struct ObjectRef {
     sha256: String,
 }
 
+impl ObjectRef {
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+}
+
 impl Storage {
     /// Configure the owning service, never the agent workload, with S3 credentials.
     pub fn configured() -> AppResult<Self> {

@@ -30,6 +30,18 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/threads/{id}", get(thread))
         .route("/api/v1/threads/{id}/commands", post(commands::command))
         .route("/api/v1/threads/{id}/events", get(events))
+        .route("/api/v1/artifacts/{id}", get(artifact))
+}
+
+/// Read-only view of a linked OKF artifact at its bound exact revision.
+async fn artifact(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(
+        crate::knowledge_files::artifacts::project(&state, user.user_id, id).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -246,22 +258,7 @@ pub async fn create_thread_in_context(
         &input.parent_thread_ids,
     )
     .await?;
-    let document = crate::documents::create_in_transaction(
-        &mut tx,
-        actor,
-        input.org_id,
-        id,
-        "Brief",
-        input.idea.trim(),
-    )
-    .await?;
-    sqlx::query(
-        "INSERT INTO workspace_artifacts(document_id,thread_id,kind) VALUES($1,$2,'brief')",
-    )
-    .bind(document)
-    .bind(id)
-    .execute(&mut *tx)
-    .await?;
+    // The brief is the thread text; documents are agent-authored OKF files (ADR 0007).
     sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id) VALUES($1,$2,$3,$4,$5)").bind(Uuid::new_v4()).bind(id).bind(actor).bind(input.idea.trim()).bind(&input.operation_id).execute(&mut *tx).await?;
     audit(
         &mut tx,

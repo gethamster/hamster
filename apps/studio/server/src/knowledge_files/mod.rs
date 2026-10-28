@@ -1,7 +1,11 @@
-//! Filesystem OKF publication, separate from the Yjs document system.
+//! Filesystem OKF knowledge: the only store for documents, decisions and the graph.
 //! PostgreSQL stores only heads/receipts and exact S3 references, never file bytes.
 pub(crate) mod acceptance;
+pub mod artifacts;
 mod drafts;
+pub(crate) mod graph;
+pub(crate) mod okf;
+mod retrieval;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -274,6 +278,9 @@ async fn execute_authorized(
             authorize(state, grant, "read").await?;
             Ok(json!({"decisions":decisions}))
         }
+        "knowledge.search" | "knowledge.list" | "knowledge.get" | "knowledge.neighbors" => {
+            retrieval::execute(state, grant, operation, args, storage).await
+        }
         "knowledge.read" => {
             let input: Read = serde_json::from_value(args.clone())
                 .map_err(|_| invalid("Invalid knowledge read."))?;
@@ -321,7 +328,16 @@ async fn publish(
             "Published knowledge changed; read the current revision before editing.".into(),
         ));
     }
-    let revision = Uuid::new_v4();
+    let titles: std::collections::HashMap<Uuid, String> = input
+        .files
+        .iter()
+        .map(|f| {
+            (
+                f.id,
+                okf::parse(&f.content).map(|c| c.title).unwrap_or_default(),
+            )
+        })
+        .collect();
     let mut files = Vec::with_capacity(input.files.len());
     for file in input.files {
         let key = format!("projects/{}/files/{}", grant.project_id, file.id);
@@ -332,32 +348,179 @@ async fn publish(
             object,
         });
     }
+    let commit = Commit {
+        project: grant.project_id,
+        actor: grant.actor_id,
+        operation: input.operation_id,
+        fingerprint,
+        head,
+    };
+    let (revision, reference) = write_manifest(storage, &commit, files.as_slice()).await?;
+    // Upload success does not publish. Recheck live authority before changing the shared head.
+    authorize(state, grant, "edit").await?;
+    commit_head(&mut tx, &commit, revision, &reference, &files, &titles).await?;
+    tx.commit().await?;
+    Ok(json!({"revision":revision,"manifest":reference}))
+}
+
+/// Identity of one publication attempt against an exact base head.
+struct Commit {
+    project: Uuid,
+    actor: Uuid,
+    operation: String,
+    fingerprint: String,
+    head: Option<Uuid>,
+}
+
+async fn write_manifest(
+    storage: &Storage,
+    commit: &Commit,
+    files: &[ManifestFile],
+) -> AppResult<(Uuid, Value)> {
+    let revision = Uuid::new_v4();
     let manifest = Manifest {
         schema_version: 1,
-        project_id: grant.project_id,
+        project_id: commit.project,
         revision,
-        parent_revision: head,
-        files,
+        parent_revision: commit.head,
+        files: files
+            .iter()
+            .map(|f| ManifestFile {
+                id: f.id,
+                path: f.path.clone(),
+                object: f.object.clone(),
+            })
+            .collect(),
     };
     let reference = storage
         .put(
-            &format!("projects/{}/manifests/{revision}.json", grant.project_id),
+            &format!("projects/{}/manifests/{revision}.json", commit.project),
             serde_json::to_vec(&manifest).map_err(anyhow::Error::from)?,
         )
         .await?;
-    // Upload success does not publish. Recheck live authority before changing the shared head.
-    authorize(state, grant, "edit").await?;
-    let reference = serde_json::to_value(reference).map_err(anyhow::Error::from)?;
+    Ok((
+        revision,
+        serde_json::to_value(reference).map_err(anyhow::Error::from)?,
+    ))
+}
+
+async fn commit_head(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    commit: &Commit,
+    revision: Uuid,
+    reference: &Value,
+    files: &[ManifestFile],
+    titles: &std::collections::HashMap<Uuid, String>,
+) -> AppResult<()> {
     sqlx::query("INSERT INTO knowledge_file_publications(project_id,revision,parent_revision,actor_id,operation_id,request_sha256,manifest_ref) VALUES($1,$2,$3,$4,$5,$6,$7)")
-        .bind(grant.project_id).bind(revision).bind(head).bind(grant.actor_id).bind(input.operation_id)
-        .bind(fingerprint).bind(&reference).execute(&mut *tx).await?;
+        .bind(commit.project).bind(revision).bind(commit.head).bind(commit.actor).bind(&commit.operation)
+        .bind(&commit.fingerprint).bind(reference).execute(&mut **tx).await?;
     sqlx::query("UPDATE knowledge_file_heads SET revision=$2 WHERE project_id=$1")
-        .bind(grant.project_id)
+        .bind(commit.project)
         .bind(revision)
+        .execute(&mut **tx)
+        .await?;
+    artifacts::refresh(tx, commit.project, revision, files, titles).await
+}
+
+/// System-authored change applied to the current head under its lock: upserted
+/// files replace by stable ID and every other file keeps its exact object version.
+/// Callers have already enforced the human or service authority for the change.
+pub(crate) async fn apply_system(
+    state: &AppState,
+    project: Uuid,
+    actor: Uuid,
+    operation: &str,
+    upserts: Vec<(Uuid, String, String)>,
+    storage: &Storage,
+) -> AppResult<Uuid> {
+    crate::integrations::operations::validate_operation(operation)?;
+    let fingerprint = digest(&serde_json::to_vec(&upserts).map_err(anyhow::Error::from)?);
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("INSERT INTO knowledge_file_heads(project_id) VALUES($1) ON CONFLICT DO NOTHING")
+        .bind(project)
         .execute(&mut *tx)
         .await?;
+    let head: Option<Uuid> = sqlx::query_scalar(
+        "SELECT revision FROM knowledge_file_heads WHERE project_id=$1 FOR UPDATE",
+    )
+    .bind(project)
+    .fetch_one(&mut *tx)
+    .await?;
+    if let Some(prior) = sqlx::query("SELECT revision,request_sha256 FROM knowledge_file_publications WHERE project_id=$1 AND actor_id=$2 AND operation_id=$3")
+        .bind(project).bind(actor).bind(operation).fetch_optional(&mut *tx).await?
+    {
+        if prior.get::<String, _>("request_sha256") != fingerprint {
+            return Err(AppError::Conflict("Operation ID was used with different content.".into()));
+        }
+        return Ok(prior.get("revision"));
+    }
+    let current = match head {
+        Some(head) => {
+            load_unchecked(state, project, Some(head), storage)
+                .await?
+                .files
+        }
+        None => Vec::new(),
+    };
+    let mut all: Vec<File> = current
+        .iter()
+        .filter(|f| !upserts.iter().any(|u| u.0 == f.0))
+        .map(|f| File {
+            id: f.0,
+            path: f.1.clone(),
+            content: f.2.clone(),
+        })
+        .collect();
+    all.extend(upserts.iter().map(|u| File {
+        id: u.0,
+        path: u.1.clone(),
+        content: u.2.clone(),
+    }));
+    validate(&all)?;
+    let titles = all
+        .iter()
+        .map(|f| {
+            (
+                f.id,
+                okf::parse(&f.content).map(|c| c.title).unwrap_or_default(),
+            )
+        })
+        .collect();
+    let mut files = Vec::with_capacity(all.len());
+    for (id, path, _, object) in current
+        .into_iter()
+        .filter(|f| !upserts.iter().any(|u| u.0 == f.0))
+    {
+        files.push(ManifestFile { id, path, object });
+    }
+    for (id, path, content) in upserts {
+        let object = storage
+            .put(
+                &format!("projects/{project}/files/{id}"),
+                content.into_bytes(),
+            )
+            .await?;
+        files.push(ManifestFile { id, path, object });
+    }
+    let commit = Commit {
+        project,
+        actor,
+        operation: operation.to_owned(),
+        fingerprint,
+        head,
+    };
+    let (revision, reference) = write_manifest(storage, &commit, &files).await?;
+    commit_head(&mut tx, &commit, revision, &reference, &files, &titles).await?;
     tx.commit().await?;
-    Ok(json!({"revision":revision,"manifest":reference}))
+    Ok(revision)
+}
+
+/// One exact published revision, typed for internal readers.
+pub(crate) struct Snapshot {
+    pub revision: Uuid,
+    pub parent_revision: Option<Uuid>,
+    pub files: Vec<(Uuid, String, String, ObjectRef)>,
 }
 
 async fn read(
@@ -366,13 +529,53 @@ async fn read(
     revision: Option<Uuid>,
     storage: &Storage,
 ) -> AppResult<Value> {
+    let snapshot = load(state, grant, revision, storage).await?;
+    let files: Vec<Value> = snapshot
+        .files
+        .into_iter()
+        .map(|(id, path, content, object)| json!({"id":id,"path":path,"content":content,"object":object}))
+        .collect();
+    Ok(
+        json!({"revision":snapshot.revision,"parentRevision":snapshot.parent_revision,"files":files}),
+    )
+}
+
+/// Current head revision for a project, if any knowledge has been published.
+pub(crate) async fn head(state: &AppState, project: Uuid) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar::<_, Option<Uuid>>(
+        "SELECT revision FROM knowledge_file_heads WHERE project_id=$1",
+    )
+    .bind(project)
+    .fetch_optional(&state.pool)
+    .await?
+    .flatten())
+}
+
+async fn load(
+    state: &AppState,
+    grant: &Authority<'_>,
+    revision: Option<Uuid>,
+    storage: &Storage,
+) -> AppResult<Snapshot> {
     authorize(state, grant, "read").await?;
+    let snapshot = load_unchecked(state, grant.project_id, revision, storage).await?;
+    authorize(state, grant, "read").await?;
+    Ok(snapshot)
+}
+
+/// Reads an exact revision for a caller that already enforced resource authority.
+pub(crate) async fn load_unchecked(
+    state: &AppState,
+    project: Uuid,
+    revision: Option<Uuid>,
+    storage: &Storage,
+) -> AppResult<Snapshot> {
     let revision = match revision {
         Some(revision) => revision,
         None => sqlx::query_scalar::<_, Option<Uuid>>(
             "SELECT revision FROM knowledge_file_heads WHERE project_id=$1",
         )
-        .bind(grant.project_id)
+        .bind(project)
         .fetch_optional(&state.pool)
         .await?
         .flatten()
@@ -381,7 +584,7 @@ async fn read(
     let reference: Value = sqlx::query_scalar(
         "SELECT manifest_ref FROM knowledge_file_publications WHERE project_id=$1 AND revision=$2",
     )
-    .bind(grant.project_id)
+    .bind(project)
     .bind(revision)
     .fetch_optional(&state.pool)
     .await?
@@ -389,7 +592,7 @@ async fn read(
     let reference: ObjectRef = serde_json::from_value(reference).map_err(anyhow::Error::from)?;
     let manifest: Manifest =
         serde_json::from_slice(&storage.read(&reference).await?).map_err(anyhow::Error::from)?;
-    if manifest.project_id != grant.project_id
+    if manifest.project_id != project
         || manifest.revision != revision
         || manifest.schema_version != 1
     {
@@ -401,10 +604,13 @@ async fn read(
     for file in manifest.files {
         let bytes = storage.read(&file.object).await?;
         let content = String::from_utf8(bytes).map_err(anyhow::Error::from)?;
-        files.push(json!({"id":file.id,"path":file.path,"content":content,"object":file.object}));
+        files.push((file.id, file.path, content, file.object));
     }
-    authorize(state, grant, "read").await?;
-    Ok(json!({"revision":revision,"parentRevision":manifest.parent_revision,"files":files}))
+    Ok(Snapshot {
+        revision,
+        parent_revision: manifest.parent_revision,
+        files,
+    })
 }
 
 /// Public filesystem API uses the same opaque grant and live authority as System MCP.

@@ -175,7 +175,6 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         pool: pool.clone(),
         config: Arc::new(config),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
     };
     let actor = Uuid::new_v4();
     let resource = Uuid::new_v4();

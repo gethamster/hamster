@@ -47,7 +47,6 @@ async fn state(pool: PgPool) -> anyhow::Result<AppState> {
             adam_service_secret: None,
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool).await?),
     })
 }
 pub(crate) async fn fixture(

@@ -1,0 +1,286 @@
+//! Knowledge graph, backlinks and lexical search derived from one exact published
+//! revision. It is a rebuildable cache: nothing here is persisted or authoritative.
+use super::okf::{self, Concept, Status};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
+use uuid::Uuid;
+
+pub struct Node {
+    pub id: Uuid,
+    pub path: String,
+    pub content: String,
+    pub concept: Option<Concept>,
+    terms: HashMap<String, f64>,
+    length: f64,
+}
+
+pub struct Edge {
+    pub from: Uuid,
+    pub to: Uuid,
+    pub rel: String,
+}
+
+pub struct Graph {
+    pub revision: Uuid,
+    pub nodes: BTreeMap<Uuid, Node>,
+    pub edges: Vec<Edge>,
+    /// Targets that resolve to no document at this revision, reported, never guessed.
+    pub dangling: Vec<(Uuid, String, String)>,
+    document_frequency: HashMap<String, usize>,
+    average_length: f64,
+}
+
+const STOP: &[&str] = &[
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "is", "it", "of", "on",
+    "or", "that", "the", "this", "to", "we", "with", "should", "must", "will", "can", "our",
+];
+
+pub fn tokens(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.len() > 1)
+        .map(str::to_lowercase)
+        .filter(|t| !STOP.contains(&t.as_str()))
+        .map(|t| stem(&t))
+        .collect()
+}
+
+/// A deliberately small suffix stripper so "reviewers" finds "reviewer".
+fn stem(word: &str) -> String {
+    for suffix in ["ing", "ers", "ies", "es", "ed", "s"] {
+        if word.len() > suffix.len() + 3
+            && let Some(root) = word.strip_suffix(suffix)
+        {
+            return if suffix == "ies" {
+                format!("{root}y")
+            } else {
+                root.to_owned()
+            };
+        }
+    }
+    word.to_owned()
+}
+
+impl Graph {
+    pub fn build(revision: Uuid, files: Vec<(Uuid, String, String)>) -> Self {
+        let mut nodes = BTreeMap::new();
+        let mut by_path = HashMap::new();
+        let mut document_frequency: HashMap<String, usize> = HashMap::new();
+        let mut total = 0.0;
+        for (id, path, content) in files {
+            let concept = okf::parse(&content).ok();
+            let mut terms: HashMap<String, f64> = HashMap::new();
+            let mut length = 0.0;
+            let mut add = |text: &str, weight: f64| {
+                for t in tokens(text) {
+                    *terms.entry(t).or_default() += weight;
+                    length += 1.0;
+                }
+            };
+            add(&path.replace(['/', '-', '_'], " "), 1.0);
+            if let Some(c) = &concept {
+                add(&c.title, 3.0);
+                add(&c.kind, 1.0);
+                add(&c.applies_to.join(" "), 3.0);
+                add(c.rationale.as_deref().unwrap_or(""), 1.0);
+                add(&c.body, 1.0);
+            } else {
+                add(&content, 1.0);
+            }
+            for t in terms.keys() {
+                *document_frequency.entry(t.clone()).or_default() += 1;
+            }
+            total += length;
+            by_path.insert(path.clone(), id);
+            nodes.insert(
+                id,
+                Node {
+                    id,
+                    path,
+                    content,
+                    concept,
+                    terms,
+                    length,
+                },
+            );
+        }
+        let mut edges = Vec::new();
+        let mut dangling = Vec::new();
+        for node in nodes.values() {
+            for link in node.concept.iter().flat_map(|c| &c.links) {
+                let to = okf::target_id(&link.target)
+                    .filter(|id| nodes.contains_key(id))
+                    .or_else(|| {
+                        okf::resolve_path(&node.path, &link.target)
+                            .and_then(|p| by_path.get(&p).copied())
+                    });
+                match to {
+                    Some(to) if to != node.id => edges.push(Edge {
+                        from: node.id,
+                        to,
+                        rel: link.rel.clone(),
+                    }),
+                    Some(_) => {}
+                    None => dangling.push((node.id, link.rel.clone(), link.target.clone())),
+                }
+            }
+        }
+        let average_length = if nodes.is_empty() {
+            1.0
+        } else {
+            (total / nodes.len() as f64).max(1.0)
+        };
+        Self {
+            revision,
+            nodes,
+            edges,
+            dangling,
+            document_frequency,
+            average_length,
+        }
+    }
+
+    pub fn status(&self, id: Uuid) -> Option<Status> {
+        self.nodes.get(&id).and_then(|n| n.concept.as_ref()?.status)
+    }
+
+    /// BM25 over title, applicability, type, rationale and body.
+    pub fn search(&self, query: &str, standing: Option<&str>, limit: usize) -> Vec<(Uuid, f64)> {
+        let query: BTreeSet<String> = tokens(query).into_iter().collect();
+        let n = self.nodes.len() as f64;
+        let mut scored: Vec<(Uuid, f64)> = self
+            .nodes
+            .values()
+            .filter(|node| standing.is_none_or(|s| self.standing(node.id) == s))
+            .filter_map(|node| {
+                let score: f64 = query
+                    .iter()
+                    .filter_map(|t| {
+                        let tf = *node.terms.get(t)?;
+                        let df = *self.document_frequency.get(t)? as f64;
+                        let idf = ((n - df + 0.5) / (df + 0.5) + 1.0).ln();
+                        let norm = 1.2 * (0.25 + 0.75 * node.length / self.average_length);
+                        Some(idf * tf * 2.2 / (tf + norm))
+                    })
+                    .sum();
+                (score > 0.0).then_some((node.id, score))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        scored.truncate(limit);
+        scored
+    }
+
+    pub fn standing(&self, id: Uuid) -> &'static str {
+        okf::standing(self.status(id))
+    }
+
+    pub fn outgoing(&self, id: Uuid) -> impl Iterator<Item = &Edge> {
+        self.edges.iter().filter(move |e| e.from == id)
+    }
+
+    pub fn incoming(&self, id: Uuid) -> impl Iterator<Item = &Edge> {
+        self.edges.iter().filter(move |e| e.to == id)
+    }
+
+    /// Bounded breadth-first traversal; returns (node, depth, via edge) in visit order.
+    pub fn traverse(
+        &self,
+        start: Uuid,
+        depth: usize,
+        rels: &[String],
+        direction: &str,
+        limit: usize,
+    ) -> Vec<Value> {
+        let mut seen = BTreeSet::from([start]);
+        let mut queue = VecDeque::from([(start, 0)]);
+        let mut out = Vec::new();
+        while let Some((at, d)) = queue.pop_front() {
+            if d >= depth {
+                continue;
+            }
+            let forward = matches!(direction, "out" | "both")
+                .then(|| self.outgoing(at).map(|e| (e, e.to, "out")))
+                .into_iter()
+                .flatten();
+            let backward = matches!(direction, "in" | "both")
+                .then(|| self.incoming(at).map(|e| (e, e.from, "in")))
+                .into_iter()
+                .flatten();
+            for (edge, next, way) in forward.chain(backward) {
+                if (!rels.is_empty() && !rels.contains(&edge.rel)) || !seen.insert(next) {
+                    continue;
+                }
+                if out.len() >= limit {
+                    return out;
+                }
+                out.push(json!({"depth":d + 1,"from":at,"rel":edge.rel,"direction":way,"document":self.summary(next)}));
+                queue.push_back((next, d + 1));
+            }
+        }
+        out
+    }
+
+    pub fn summary(&self, id: Uuid) -> Value {
+        let Some(node) = self.nodes.get(&id) else {
+            return Value::Null;
+        };
+        let c = node.concept.as_ref();
+        json!({
+            "id": id,
+            "path": node.path,
+            "revision": self.revision,
+            "type": c.map(|c| c.kind.as_str()),
+            "title": c.map(|c| c.title.as_str()),
+            "status": c.and_then(|c| c.status).map(Status::as_str),
+            "standing": self.standing(id),
+            "appliesTo": c.map(|c| c.applies_to.clone()).unwrap_or_default(),
+        })
+    }
+
+    pub fn snippet(&self, id: Uuid, query: &str) -> String {
+        let Some(node) = self.nodes.get(&id) else {
+            return String::new();
+        };
+        let body = node
+            .concept
+            .as_ref()
+            .map_or(node.content.as_str(), |c| &c.body);
+        let wanted: BTreeSet<String> = tokens(query).into_iter().collect();
+        let line = body
+            .lines()
+            .find(|l| tokens(l).iter().any(|t| wanted.contains(t)))
+            .or_else(|| body.lines().find(|l| !l.trim().is_empty()))
+            .unwrap_or("");
+        line.chars().take(240).collect()
+    }
+
+    pub fn links(&self, id: Uuid) -> Value {
+        json!({
+            "outgoing": self.outgoing(id).map(|e| json!({"rel":e.rel,"document":self.summary(e.to)})).collect::<Vec<_>>(),
+            "backlinks": self.incoming(id).map(|e| json!({"rel":e.rel,"document":self.summary(e.from)})).collect::<Vec<_>>(),
+            "unresolved": self.dangling.iter().filter(|d| d.0 == id).map(|d| json!({"rel":d.1,"target":d.2})).collect::<Vec<_>>(),
+        })
+    }
+}
+
+type Cache = Mutex<VecDeque<((Uuid, Uuid), Arc<Graph>)>>;
+
+/// Small per-process cache keyed by project and exact revision; safe to drop at any time.
+pub fn cached(project: Uuid, revision: Uuid, build: impl FnOnce() -> Graph) -> Arc<Graph> {
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(hit) = cache.lock().ok().and_then(|c| {
+        c.iter()
+            .find(|(k, _)| *k == (project, revision))
+            .map(|(_, g)| g.clone())
+    }) {
+        return hit;
+    }
+    let graph = Arc::new(build());
+    if let Ok(mut c) = cache.lock() {
+        c.push_front(((project, revision), graph.clone()));
+        c.truncate(16);
+    }
+    graph
+}

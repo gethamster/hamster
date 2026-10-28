@@ -79,7 +79,6 @@ async fn state(pool: PgPool, url: &str, secret: &str) -> anyhow::Result<AppState
             adam_service_secret: Some(secret.into()),
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
         pool,
     })
 }

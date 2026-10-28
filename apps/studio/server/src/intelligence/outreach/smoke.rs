@@ -102,7 +102,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             adam_service_secret: None,
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
     };
     let alice = Uuid::new_v4();
     let bob = Uuid::new_v4();

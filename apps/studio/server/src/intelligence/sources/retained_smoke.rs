@@ -102,7 +102,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let state = AppState {
         pool: pool.clone(),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
         config: Arc::new(crate::config::Config {
             federation: Default::default(),
             bind: "127.0.0.1:0".parse()?,
@@ -191,18 +190,36 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?;
     let mut ctx = super::super::browser_context(&state, actor, org, Some(org)).await?;
     ctx.conversation_id = Some(conversation);
-    let goal=super::super::goals::execute(&state,&ctx,"goals.put",json!({"operationId":"retained-goal-create",
-        "kind":"goal","parentId":org,"title":"Explicit synthetic goal","body":"Recorded from initial work",
-        "sourceResourceId":work,"sourceVersion":1})).await?;
-    let goal_id = knowledge::id(&goal, "id")?;
+    // A provenance-carrying record citing the work at version 1. Goals themselves
+    // are OKF files now (ADR 0007); the retained-source rules are what is tested.
+    let goal_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO resources(id,org_id,parent_id,kind,creator_id) VALUES($1,$2,$2,'goal',$3)",
+    )
+    .bind(goal_id)
+    .bind(org)
+    .bind(actor)
+    .execute(&pool)
+    .await?;
+    sqlx::query("INSERT INTO intelligence_records(resource_id,title,body,source_resource_id,source_version) VALUES($1,'Explicit synthetic goal','Recorded from initial work',$2,1)")
+        .bind(goal_id).bind(work).execute(&pool).await?;
+    let mut read = pool.begin().await?;
+    let goal = knowledge::project(&mut read, goal_id).await?;
+    read.commit().await?;
     ctx = super::super::browser_context(&state, actor, org, Some(org)).await?;
     ctx.conversation_id = Some(conversation);
     capture(&state, &ctx, &goal).await?;
     crate::integrations::conversations::history_as(&state, actor, conversation).await?;
     assert_eq!(callback(&state, &ctx).await?, StatusCode::OK);
-    super::super::workspace::execute(&state,&ctx,"workspace.command",json!({"threadId":work,
-        "operationId":"retained-draft-authoring","expectedVersion":1,"action":"create_artifact",
-        "payload":{"title":"Spec","kind":"criteria","body":"Real synthetic authored requirements"}})).await?;
+    super::super::workspace::execute(
+        &state,
+        &ctx,
+        "workspace.command",
+        json!({"threadId":work,
+        "operationId":"retained-draft-authoring","expectedVersion":1,"action":"metadata",
+        "payload":{"title":"Retained synthetic work, revised"}}),
+    )
+    .await?;
     let version: i64 = sqlx::query_scalar("SELECT version FROM resources WHERE id=$1")
         .bind(work)
         .fetch_one(&pool)
@@ -238,11 +255,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "protected snapshot remains strict"
     );
     tx.commit().await?;
-    assert!(
-        super::super::goals::execute(&state, &ctx, "goals.get", json!({"id":goal_id}))
-            .await
-            .is_err()
-    );
     let provenance: i64 =
         sqlx::query_scalar("SELECT source_version FROM intelligence_records WHERE resource_id=$1")
             .bind(goal_id)

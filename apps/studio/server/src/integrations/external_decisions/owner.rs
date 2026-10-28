@@ -144,18 +144,20 @@ async fn review_evidence(
             .check_in_tx(&mut **tx, actor, org, payload.artifact_id, "approve")
             .await?;
     }
-    let row=sqlx::query("SELECT v.id,v.status,r.version,cp.body,cp.sequence,d.sequence AS current_sequence,r.data->>'title' AS title FROM workspace_artifacts a JOIN resources r ON r.id=a.document_id AND r.org_id=$4 JOIN workspace_reviews v ON v.thread_id=a.thread_id AND v.document_id=a.document_id AND v.document_version=r.version AND v.reviewer_id=$3 AND v.status<>'cancelled' JOIN document_checkpoints cp ON cp.id=v.checkpoint_id AND cp.document_id=a.document_id JOIN documents d ON d.document_id=a.document_id WHERE a.thread_id=$1 AND a.document_id=$2 ORDER BY v.created_at DESC LIMIT 1 FOR UPDATE OF v").bind(request.thread_id).bind(payload.artifact_id).bind(request.respondent_id).bind(org).fetch_optional(&mut **tx).await?.ok_or_else(||AppError::Conflict("No current review is assigned to this respondent.".into()))?;
+    let row=sqlx::query("SELECT v.id,v.status,v.checkpoint_id,r.version,r.data->>'revision' AS current_revision,r.data->>'title' AS title FROM workspace_artifacts a JOIN resources r ON r.id=a.document_id AND r.org_id=$4 JOIN workspace_reviews v ON v.thread_id=a.thread_id AND v.document_id=a.document_id AND v.document_version=r.version AND v.reviewer_id=$3 AND v.status<>'cancelled' WHERE a.thread_id=$1 AND a.document_id=$2 ORDER BY v.created_at DESC LIMIT 1 FOR UPDATE OF v").bind(request.thread_id).bind(payload.artifact_id).bind(request.respondent_id).bind(org).fetch_optional(&mut **tx).await?.ok_or_else(||AppError::Conflict("No current review is assigned to this respondent.".into()))?;
     if row.get::<i64, _>("version") != payload.version {
         return Err(AppError::Conflict(
             "The review artifact version changed.".into(),
         ));
     }
-    if row.get::<i64, _>("sequence") != row.get::<i64, _>("current_sequence") {
+    let reviewed: Uuid = row.get("checkpoint_id");
+    if row.get::<Option<String>, _>("current_revision") != Some(reviewed.to_string()) {
         return Err(AppError::Conflict(
             "The assigned review checkpoint changed.".into(),
         ));
     }
-    let body: String = row.try_get("body")?;
+    let body =
+        crate::knowledge_files::artifacts::body_at(state, payload.artifact_id, reviewed).await?;
     let title: String = row.try_get("title")?;
     Ok(
         json!({"reviewId":row.get::<Uuid,_>("id"),"artifactId":payload.artifact_id,"version":payload.version,"reviewStatus":row.get::<String,_>("status"),"document":{"id":payload.artifact_id,"title":title,"version":payload.version,"body":body}}),

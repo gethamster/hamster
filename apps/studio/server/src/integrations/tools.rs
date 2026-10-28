@@ -1,5 +1,6 @@
 //! Narrow agent capabilities. The document is fixed by the verified conversation,
-//! never selected by a model-provided user or document identifier.
+//! never selected by a model-provided user or document identifier. Documents are
+//! OKF files (ADR 0007); agents change them through knowledge drafts, never here.
 use crate::{
     AppState,
     error::{AppError, AppResult},
@@ -16,12 +17,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 pub fn router() -> Router<AppState> {
-    Router::new()
-        .route("/internal/agent/conversations/{id}/document", post(read))
-        .route(
-            "/internal/agent/conversations/{id}/document/edits",
-            post(edit),
-        )
+    Router::new().route("/internal/agent/conversations/{id}/document", post(read))
 }
 #[derive(Deserialize)]
 struct Claims {
@@ -34,14 +30,6 @@ struct Claims {
     #[serde(default)]
     external_grant_id: Option<Uuid>,
     session_id: String,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Edit {
-    operation_id: String,
-    expected_sequence: i64,
-    find: String,
-    replacement: String,
 }
 struct Target {
     state: AppState,
@@ -133,27 +121,7 @@ async fn read(
 ) -> AppResult<Json<Value>> {
     let target = target(&state, &headers, id, "read").await?;
     Ok(Json(
-        crate::documents::project(&target.state, target.actor, target.document).await?,
-    ))
-}
-async fn edit(
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-    headers: HeaderMap,
-    Json(input): Json<Edit>,
-) -> AppResult<Json<Value>> {
-    let target = target(&state, &headers, id, "edit").await?;
-    super::operations::validate_operation(&input.operation_id)?;
-    Ok(Json(
-        crate::documents::apply_text_edit_operation(
-            &target.state,
-            target.actor,
-            target.document,
-            input.expected_sequence,
-            &input.find,
-            &input.replacement,
-            &input.operation_id,
-        )
-        .await?,
+        crate::knowledge_files::artifacts::project(&target.state, target.actor, target.document)
+            .await?,
     ))
 }

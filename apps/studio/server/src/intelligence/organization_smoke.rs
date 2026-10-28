@@ -31,7 +31,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     sqlx::migrate!().run(&pool).await?;
     let state = AppState {
         authz: Arc::new(authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
             federation: Default::default(),

@@ -51,7 +51,6 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             adam_service_secret: None,
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
     };
     let actor = Uuid::new_v4();
     let mut tx = pool.begin().await?;

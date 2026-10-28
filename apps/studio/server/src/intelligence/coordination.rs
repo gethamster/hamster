@@ -39,7 +39,6 @@ pub fn permission(action: &str) -> AppResult<&'static str> {
     Ok(match action {
         "agent.invoke" | "agent.continue" | "work.submit" | "work.feedback"
         | "signals.remediate" | "connection.use" | "outbound.send" => "execute",
-        "document.edit" => "edit",
         "discussion.message" => "comment",
         "release.accept" => "approve",
         "release.promote" => "release",

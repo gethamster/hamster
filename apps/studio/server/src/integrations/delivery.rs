@@ -632,17 +632,15 @@ async fn frozen_submission(
                 "Complete the current artifact reviews before building.".into(),
             ));
         }
-        let checkpoint = crate::documents::checkpoint_in_transaction(&mut tx, id, actor).await?;
-        let row = sqlx::query("SELECT body,sequence FROM document_checkpoints WHERE id=$1")
-            .bind(checkpoint)
-            .fetch_one(&mut *tx)
-            .await?;
+        // The checkpoint is the exact published knowledge revision of the OKF file.
+        let revision =
+            crate::knowledge_files::artifacts::checkpoint_in_transaction(&mut tx, id).await?;
+        let body = crate::knowledge_files::artifacts::body_at(state, id, revision).await?;
         objective.push_str(&format!(
-            "\n\n{} (immutable version {version}, checkpoint {checkpoint}):\n{}",
+            "\n\n{} (immutable version {version}, knowledge revision {revision}):\n{body}",
             doc.get::<String, _>("kind"),
-            row.get::<String, _>("body")
         ));
-        versions.push(json!({"documentId":id,"version":version,"checkpointId":checkpoint,"sequence":row.get::<i64,_>("sequence")}));
+        versions.push(json!({"documentId":id,"fileId":id,"version":version,"checkpointId":revision,"revision":revision,"sequence":version}));
     }
     if objective.trim().is_empty() {
         objective = thread["brief"].as_str().unwrap_or_default().into()

@@ -39,7 +39,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let state = AppState {
         pool: pool.clone(),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
         config: Arc::new(crate::config::Config {
             federation: Default::default(),
             bind: "127.0.0.1:0".parse()?,

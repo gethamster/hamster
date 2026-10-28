@@ -204,7 +204,6 @@ async fn postgres_guarded_acceptance_recovery() -> anyhow::Result<()> {
             adam_service_secret: None,
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
     };
     let mock = Mock {
         reply: Arc::new(Mutex::new(None)),
@@ -249,12 +248,6 @@ async fn postgres_guarded_acceptance_recovery() -> anyhow::Result<()> {
     sqlx::query("INSERT INTO backend_runs(thread_id,org_id,project_id,run_id,submission_operation,evidence) VALUES($1,$2,$3,'run','fixture','{\"artifactVersions\":[]}')").bind(thread).bind(org).bind(project).execute(&pool).await?;
     let document = Uuid::new_v4();
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'document',$4)").bind(document).bind(org).bind(project).bind(actor).execute(&pool).await?;
-    sqlx::query(
-        "INSERT INTO documents(document_id,snapshot,initial_document) VALUES($1,''::bytea,'{}')",
-    )
-    .bind(document)
-    .execute(&pool)
-    .await?;
     sqlx::query("UPDATE backend_runs SET evidence=$2 WHERE thread_id=$1")
         .bind(thread)
         .bind(json!({"artifactVersions":[{"documentId":document,"version":1}]}))

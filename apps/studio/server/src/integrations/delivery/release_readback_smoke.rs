@@ -124,7 +124,6 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
             adam_service_secret: Some("f".repeat(32)),
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
     };
     sqlx::query("INSERT INTO users(id,name) VALUES($1,'Readback fixture')")
         .bind(actor)
@@ -335,27 +334,17 @@ async fn current_projection_branches(
     .bind(thread)
     .execute(&state.pool)
     .await?;
-    let mut tx = state.pool.begin().await?;
-    let brief = crate::documents::create_in_transaction(
-        &mut tx,
+    let (brief, brief_revision) = crate::knowledge_files::artifacts::fixture(
+        &state,
         actor,
         scope.org,
         thread,
+        "brief",
         "Execution brief",
         "Frozen execution brief",
     )
     .await?;
-    let brief_checkpoint =
-        crate::documents::checkpoint_in_transaction(&mut tx, brief, actor).await?;
-    sqlx::query(
-        "INSERT INTO workspace_artifacts(document_id,thread_id,kind) VALUES($1,$2,'brief')",
-    )
-    .bind(brief)
-    .bind(thread)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    let brief_versions = json!([{"documentId":brief,"version":1,"checkpointId":brief_checkpoint}]);
+    let brief_versions = json!([{"documentId":brief,"version":1,"checkpointId":brief_revision,"revision":brief_revision}]);
     let mut brief_inputs = original_inputs.clone();
     brief_inputs["artifactVersions"] = brief_versions.clone();
     sqlx::query("UPDATE backend_runs SET evidence=$2 WHERE thread_id=$1")

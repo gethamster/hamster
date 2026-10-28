@@ -120,7 +120,6 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         pool: pool.clone(),
         config: Arc::new(config),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
     };
     let app = crate::router(state.clone());
     let login = app

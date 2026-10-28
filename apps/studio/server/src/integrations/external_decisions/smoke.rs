@@ -248,14 +248,11 @@ pub(super) async fn fixture(pool: PgPool) -> anyhow::Result<Fixture> {
         pool: pool.clone(),
         config: Arc::new(config),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
     };
     let app = crate::router(state.clone());
     let (cookie, csrf, actor, org) = login(&app, &smoke_secret, "decision-smoke-owner").await?;
     let project = Uuid::new_v4();
     let thread = Uuid::new_v4();
-    let document = Uuid::new_v4();
-    let checkpoint = Uuid::new_v4();
     sqlx::query("INSERT INTO projects(id,org_id,name,slug,backend_tenant_id,backend_project_id) VALUES($1,$2,'Decision project','decision-smoke','decision-smoke','decision-smoke')").bind(project).bind(org).execute(&pool).await?;
     sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)").bind(project).bind(org).bind(actor).execute(&pool).await?;
     sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)").bind(thread).bind(org).bind(project).bind(actor).execute(&pool).await?;
@@ -267,20 +264,15 @@ pub(super) async fn fixture(pool: PgPool) -> anyhow::Result<Fixture> {
     .bind(actor)
     .execute(&pool)
     .await?;
-    sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id,data) VALUES($1,$2,$3,$4,'document',$5,'{\"title\":\"Exact artifact\"}')").bind(document).bind(org).bind(thread).bind(project).bind(actor).execute(&pool).await?;
-    sqlx::query(
-        "INSERT INTO documents(document_id,snapshot,initial_document) VALUES($1,''::bytea,'{}')",
+    let (document, checkpoint) = crate::knowledge_files::artifacts::fixture(
+        &state,
+        actor,
+        org,
+        thread,
+        "document",
+        "Exact artifact",
+        "Exact version one contents",
     )
-    .bind(document)
-    .execute(&pool)
-    .await?;
-    sqlx::query("INSERT INTO document_checkpoints(id,document_id,sequence,snapshot,document,body,actor_id) VALUES($1,$2,0,''::bytea,'{}','Exact version one contents',$3)").bind(checkpoint).bind(document).bind(actor).execute(&pool).await?;
-    sqlx::query(
-        "INSERT INTO workspace_artifacts(document_id,thread_id,kind) VALUES($1,$2,'document')",
-    )
-    .bind(document)
-    .bind(thread)
-    .execute(&pool)
     .await?;
     sqlx::query("INSERT INTO workspace_reviews(id,thread_id,document_id,checkpoint_id,document_version,reviewer_id,requested_by) VALUES($1,$2,$3,$4,1,$5,$5)").bind(Uuid::new_v4()).bind(thread).bind(document).bind(checkpoint).bind(actor).execute(&pool).await?;
     let connection = app

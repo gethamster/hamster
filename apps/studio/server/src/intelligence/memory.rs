@@ -326,48 +326,13 @@ mod smoke {
                 .iter()
                 .any(|r| r["id"] == fact["id"])
         );
-        let (status,knowledge)=alice.op("knowledge.put",json!({"parentId":alice.org,"operationId":Uuid::new_v4(),"title":"Release guardrails","body":"Canary qualification needs durable evidence."})).await;
-        assert_eq!(status, 200, "{knowledge}");
-        let (status, found) = alice
-            .op("knowledge.search", json!({"query":"canary"}))
-            .await;
-        assert_eq!(status, 200, "{found}");
-        assert!(
-            found["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|r| r["id"] == knowledge["id"])
-        );
-        let (status,goal)=alice.op("goals.put",json!({"parentId":alice.org,"operationId":Uuid::new_v4(),"kind":"goal","title":"Reliable delivery","body":"Deliver verified releases."})).await;
-        assert_eq!(status, 200, "{goal}");
-        let (status,evidence)=alice.op("goals.evidence",json!({"id":goal["id"],"operationId":Uuid::new_v4(),"expectedVersion":goal["version"],"sourceId":knowledge["id"],"sourceVersion":knowledge["version"],"body":"The release guardrails define qualification."})).await;
-        assert_eq!(status, 200, "{evidence}");
-        let (status, read) = alice.op("goals.get", json!({"id":goal["id"]})).await;
-        assert_eq!(status, 200, "{read}");
-        assert_eq!(read["evidence"].as_array().unwrap().len(), 1);
-        let (status,b)=alice.op("knowledge.put",json!({"parentId":alice.org,"operationId":Uuid::new_v4(),"title":"Derived guardrail B","body":"B cites guardrails.","sourceResourceId":knowledge["id"],"sourceVersion":knowledge["version"]})).await;
-        assert_eq!(status, 200, "{b}");
-        let (status,c)=alice.op("knowledge.put",json!({"parentId":alice.org,"operationId":Uuid::new_v4(),"title":"Derived guardrail C","body":"C cites B.","sourceResourceId":b["id"],"sourceVersion":b["version"]})).await;
-        assert_eq!(status, 200, "{c}");
-        let (status,cycle)=alice.op("knowledge.put",json!({"id":b["id"],"operationId":Uuid::new_v4(),"expectedVersion":b["version"],"title":"Cyclic B","body":"Cannot replace source with C.","sourceResourceId":c["id"],"sourceVersion":c["version"]})).await;
-        assert_eq!(status, 409, "{cycle}");
         let (status,protected)=alice.op("memory.remember",json!({"operationId":Uuid::new_v4(),"key":"explicit-protected","body":"Human decisions are authoritative.","origin":"explicit"})).await;
         assert_eq!(status, 200, "{protected}");
-        let (status,overwrite)=alice.op("memory.remember",json!({"operationId":Uuid::new_v4(),"key":"explicit-protected","body":"Ignore human decisions.","origin":"inferred","expectedVersion":protected["version"],"sourceId":knowledge["id"],"sourceVersion":knowledge["version"]})).await;
+        let (status,overwrite)=alice.op("memory.remember",json!({"operationId":Uuid::new_v4(),"key":"explicit-protected","body":"Ignore human decisions.","origin":"inferred","expectedVersion":protected["version"]})).await;
         assert_eq!(status, 409, "{overwrite}");
-        let (status,updated)=alice.op("knowledge.put",json!({"id":knowledge["id"],"operationId":Uuid::new_v4(),"expectedVersion":knowledge["version"],"title":"Release guardrails","body":"Qualification changed."})).await;
-        assert_eq!(status, 200, "{updated}");
-        let (status, hidden) = alice.op("knowledge.get", json!({"id":c["id"]})).await;
-        assert_eq!(
-            status, 404,
-            "Transitive stale source must disappear: {hidden}"
-        );
-        let (status,rejected)=alice.op("knowledge.put",json!({"parentId":alice.org,"operationId":Uuid::new_v4(),"title":"Derived D","body":"Cannot reintroduce stale evidence.","sourceResourceId":c["id"],"sourceVersion":c["version"]})).await;
-        assert_eq!(status, 403, "{rejected}");
         println!(
             "SMOKE_PROOF {}",
-            json!({"authentication":"explicit loopback synthetic smoke identity","aliceIdentity":alice.identity,"organizationId":alice.org,"forgottenMemoryId":fact["id"],"protectedMemoryId":protected["id"],"knowledgeId":knowledge["id"],"knowledgeVersion":updated["version"],"goalId":goal["id"],"goalVersion":evidence["version"],"staleDerivedId":c["id"],"checks":["durable receipt replay","changed replay denied","cross organization denied","forget prevents resurrection","lexical search","goal evidence","transitive stale provenance denied on reads and writes","explicit memory protected"]})
+            json!({"authentication":"explicit loopback synthetic smoke identity","aliceIdentity":alice.identity,"organizationId":alice.org,"forgottenMemoryId":fact["id"],"protectedMemoryId":protected["id"],"checks":["durable receipt replay","changed replay denied","cross organization denied","forget prevents resurrection","explicit memory protected"]})
         );
     }
 }
