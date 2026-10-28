@@ -10,6 +10,16 @@ use std::{
 use url::Url;
 
 pub trait Storage {
+    /// Resolve a verified artifact URI with the adapter's approved transport.
+    fn fetch_uri(&self, uri: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
+        let (bucket, key) = super::model::object_uri(uri)?;
+        self.fetch(bucket, key, limit, output)
+    }
+    /// Resolve an immutable release identity within this adapter's release source.
+    fn immutable_manifest_uri(&self, release: &str) -> Result<String> {
+        super::compose::immutable_manifest(release)
+    }
+
     /// Return false for an absent object; never follow redirects or exceed the byte bound.
     fn fetch(&self, bucket: &str, key: &str, limit: u64, output: &mut dyn Write) -> Result<bool>;
     fn report(&self, bucket: &str, key: &str, bytes: &[u8]) -> Result<()>;

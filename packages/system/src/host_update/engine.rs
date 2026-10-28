@@ -5,7 +5,6 @@ use super::{
     stage::{self, Resolved},
     state::{Applied, Journal, MaintenanceLease, Quiesced, Selection, State},
 };
-use crate::native_host::Config;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,6 +15,11 @@ use std::{
 };
 
 pub trait Host {
+    /// Native artifact platform served by this lifecycle adapter.
+    fn platform(&self) -> &str {
+        "linux-x86_64"
+    }
+
     fn installed(&self) -> Result<Value>;
     fn health(&self) -> Result<Value>;
     fn apply(&self, catalog: &Path, services: &[String]) -> Result<Value>;
@@ -104,28 +108,73 @@ pub struct Acknowledgement {
     #[serde(default)]
     pub operation_id: Option<String>,
 }
+/// Paths and optional fleet identity shared by every native updater.
+#[derive(Clone, Debug)]
+pub struct UpdateConfig {
+    pub state_dir: PathBuf,
+    pub release_dir: PathBuf,
+    pub catalog_path: PathBuf,
+    pub trusted_public_key: PathBuf,
+    pub update_manifest_uri: String,
+    pub tenant_id: String,
+    pub installation_id: String,
+    pub status_bucket: String,
+}
+impl From<&crate::native_host::Config> for UpdateConfig {
+    fn from(config: &crate::native_host::Config) -> Self {
+        Self {
+            state_dir: config.state_dir.clone(),
+            release_dir: config.release_dir.clone(),
+            catalog_path: config.catalog_path.clone(),
+            trusted_public_key: config.trusted_public_key.clone(),
+            update_manifest_uri: config.update_manifest_uri.clone(),
+            tenant_id: config.tenant_id.clone(),
+            installation_id: config.installation_id.clone(),
+            status_bucket: config.status_bucket.clone(),
+        }
+    }
+}
+impl From<&UpdateConfig> for UpdateConfig {
+    fn from(config: &UpdateConfig) -> Self {
+        config.clone()
+    }
+}
 pub struct Engine<'a> {
-    pub config: &'a Config,
+    pub config: UpdateConfig,
     pub state: State,
     pub source: &'a dyn Storage,
     pub host: &'a dyn Host,
     pub pem: String,
 }
 impl<'a> Engine<'a> {
-    pub fn new(config: &'a Config, source: &'a dyn Storage, host: &'a dyn Host) -> Result<Self> {
+    pub fn new(
+        config: impl Into<UpdateConfig>,
+        source: &'a dyn Storage,
+        host: &'a dyn Host,
+    ) -> Result<Self> {
+        let config = config.into();
+        super::model::platform_parts(host.platform())?;
         let state = State::new(&config.state_dir)?;
         let metadata = fs::symlink_metadata(&config.trusted_public_key)?;
         ensure!(
             metadata.is_file() && metadata.len() <= 16384,
             "invalid baked trust key file"
         );
+        let pem = fs::read_to_string(&config.trusted_public_key)?;
         Ok(Self {
             config,
             state,
             source,
             host,
-            pem: fs::read_to_string(&config.trusted_public_key)?,
+            pem,
         })
+    }
+    pub(super) fn checked_platform(&self, release: Resolved) -> Result<Resolved> {
+        ensure!(
+            release.release.platform == self.host.platform(),
+            "signed release platform differs from this installation"
+        );
+        Ok(release)
     }
     pub fn status(&self) -> Result<Value> {
         let selection = self.state.selection()?;

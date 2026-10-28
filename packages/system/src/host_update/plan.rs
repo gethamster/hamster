@@ -28,6 +28,7 @@ pub fn validate_catalog(catalog: &Value, release: &ReleaseManifest) -> Result<()
         catalog["completeSystem"] == true,
         "updates require a complete native System catalog"
     );
+    let (os, architecture) = super::model::platform_parts(&release.platform)?;
     let artifacts = catalog["profile"]["artifacts"]
         .as_object()
         .context("native catalog artifacts missing")?;
@@ -55,9 +56,14 @@ pub fn validate_catalog(catalog: &Value, release: &ReleaseManifest) -> Result<()
             "signed and native artifact identities differ"
         );
         ensure!(
-            item["platform"]["os"] == "linux"
-                && [Some("x86_64"), Some("amd64")]
-                    .contains(&item["platform"]["architecture"].as_str()),
+            item["platform"]["os"] == os
+                && item["platform"]["architecture"]
+                    .as_str()
+                    .is_some_and(|actual| {
+                        actual == architecture
+                            || (architecture == "x86_64" && actual == "amd64")
+                            || (architecture == "arm64" && actual == "aarch64")
+                    }),
             "native catalog platform mismatch"
         );
     }

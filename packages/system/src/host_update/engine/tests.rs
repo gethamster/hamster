@@ -1,5 +1,5 @@
 use super::*;
-use crate::host_update::model::ArtifactKind;
+use crate::{host_update::model::ArtifactKind, native_host::Config};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use p256::{
     ecdsa::{Signature, SigningKey, signature::Signer},
@@ -320,4 +320,5 @@ fn paused_poll_acknowledges_without_update_and_quiesce_persists() {
 
 mod safety;
 
+mod platform;
 mod rollback;

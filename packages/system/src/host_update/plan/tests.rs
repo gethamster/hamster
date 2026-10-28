@@ -353,3 +353,26 @@ fn reverse_admission_retains_schema_and_authored_owner_guards() {
         vec!["studio"]
     );
 }
+
+#[test]
+fn catalog_platform_is_bound_to_its_signed_release() {
+    let (mut release, mut catalog, _) = release();
+    for platform in ["darwin-arm64", "linux-arm64", "linux-x86_64"] {
+        release.platform = platform.into();
+        let (os, architecture) = platform.split_once('-').expect("platform pair");
+        for artifact in catalog["profile"]["artifacts"]
+            .as_object_mut()
+            .expect("artifacts")
+            .values_mut()
+        {
+            artifact["platform"] = json!({"os":os,"architecture":architecture});
+        }
+        release.validate().expect("supported release platform");
+        validate_catalog(&catalog, &release).expect("matching catalog platform");
+        catalog["profile"]["artifacts"]["studio"]["platform"]["architecture"] = "wrong".into();
+        assert!(
+            validate_catalog(&catalog, &release).is_err(),
+            "cross-platform artifact must be rejected for {platform}"
+        );
+    }
+}

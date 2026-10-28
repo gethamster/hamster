@@ -5,19 +5,20 @@ impl Engine<'_> {
     pub fn initialise(&self) -> Result<Selection> {
         let mut selection = self.state.selection()?;
         plan::validate_selection(&selection)?;
-        if selection.current.is_some() {
+        if let Some(current) = &selection.current {
+            self.verify_receipt(current)?;
             return Ok(selection);
         }
         ensure!(
             !self.state.path("journal.json")?.exists(),
             "interrupted update requires recovery"
         );
-        let baked = stage::baked(
+        let baked = self.checked_platform(stage::baked(
             &self.state,
             &self.config.release_dir,
             &self.config.catalog_path,
             &self.pem,
-        )?;
+        )?)?;
         let installed = self.host.installed()?;
         ensure!(
             installed["profile"]["artifacts"] == baked.catalog["profile"]["artifacts"],
@@ -47,15 +48,15 @@ impl Engine<'_> {
             &self.pem,
             &self.config.catalog_path,
         )? {
-            return Ok(cached);
+            return self.checked_platform(cached);
         }
-        let uri = super::super::compose::immutable_manifest(id)?;
+        let uri = self.source.immutable_manifest_uri(id)?;
         let value = stage::resolve(self.source, &self.state, &uri, &self.pem)?;
         ensure!(
             value.release.release_id == id,
             "immutable release object identity mismatch"
         );
-        Ok(value)
+        self.checked_platform(value)
     }
     pub(super) fn selected_release(
         &self,
@@ -63,7 +64,8 @@ impl Engine<'_> {
         pins: &BTreeMap<String, String>,
         selection: &Selection,
     ) -> Result<Resolved> {
-        let base = stage::resolve(self.source, &self.state, uri, &self.pem)?;
+        let base =
+            self.checked_platform(stage::resolve(self.source, &self.state, uri, &self.pem)?)?;
         let mut effective = pins.clone();
         effective.extend(selection.pins.clone());
         let mut resolved = BTreeMap::new();
