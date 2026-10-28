@@ -376,3 +376,18 @@ fn catalog_platform_is_bound_to_its_signed_release() {
         );
     }
 }
+
+#[test]
+fn foundry_agent_owner_is_preserved_and_changes_are_held() {
+    let (release, _, _) = release();
+    let installed = json!({"applications":{"manifest":{"applications":{"agent":{"foundry":{"sourceRevision":"owner-a"}}}}}});
+    let mut current = Applied::from_release(&release, installed.clone());
+    current.authored_owner_revision = Some("owner-a".into());
+    let selected = BTreeSet::from(["agent".into()]);
+    assert!(admit_owner(&installed, Some(&current), &installed, &selected).is_ok());
+    let changed = json!({"applications":{"manifest":{"applications":{"agent":{"foundry":{"sourceRevision":"owner-b"}}}}}});
+    assert!(admit_owner(&changed, Some(&current), &installed, &selected).is_err());
+    assert!(admit_owner(&changed, None, &installed, &selected).is_err());
+    let ambiguous = json!({"applications":{"manifest":{"applications":{"agent":{"local":{"sourceRevision":"owner-a"},"foundry":{"sourceRevision":"owner-b"}}}}}});
+    assert!(admit_owner(&ambiguous, None, &ambiguous, &selected).is_err());
+}

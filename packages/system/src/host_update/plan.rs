@@ -89,13 +89,17 @@ fn artifact_sha<'a>(catalog: &'a Value, id: &str) -> Option<&'a str> {
     catalog["profile"]["artifacts"][id]["sha256"].as_str()
 }
 fn authored_source(catalog: &Value) -> Option<&str> {
-    catalog["applications"]["manifest"]["applications"]["agent"]["local"]["sourceRevision"].as_str()
+    let agent = &catalog["applications"]["manifest"]["applications"]["agent"];
+    let mut sources = ["local", "foundry"]
+        .into_iter()
+        .filter_map(|scope| agent[scope]["sourceRevision"].as_str());
+    let source = sources.next()?;
+    sources.all(|other| other == source).then_some(source)
 }
 fn owner(catalog: &Value) -> Option<&str> {
-    catalog["authored_owner_revision"].as_str().or_else(|| {
-        catalog["applications"]["manifest"]["applications"]["agent"]["local"]["sourceRevision"]
-            .as_str()
-    })
+    catalog["authored_owner_revision"]
+        .as_str()
+        .or_else(|| authored_source(catalog))
 }
 fn schemas(catalog: &Value) -> BTreeMap<String, u64> {
     catalog["store_schemas"]
@@ -264,6 +268,11 @@ fn admit_owner(
     selected: &BTreeSet<String>,
 ) -> Result<()> {
     if selected.contains("agent") {
+        ensure!(
+            next["applications"]["manifest"]["applications"]["agent"].is_null()
+                || authored_source(next).is_some(),
+            "authored agent scope is missing or ambiguous; explicit migration required"
+        );
         let retained = authored_source(installed)
             .or_else(|| current.and_then(|state| state.authored_owner_revision.as_deref()))
             .or_else(|| owner(installed));
