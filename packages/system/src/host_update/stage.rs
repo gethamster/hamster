@@ -1,6 +1,6 @@
 //! Content-addressed bounded staging; archives are streamed, never buffered in RAM.
 use super::{
-    model::{ArtifactPin, MAX_MANIFEST_BYTES, ReleaseManifest, object_uri},
+    model::{ArtifactPin, MAX_MANIFEST_BYTES, ReleaseManifest},
     plan::validate_catalog,
     source::Storage,
     state::State,
@@ -135,9 +135,8 @@ pub fn acquire(
         );
         std::io::copy(&mut File::open(baked)?, &mut temporary)?;
     } else {
-        let (bucket, key) = object_uri(uri)?;
         ensure!(
-            source.fetch(bucket, key, bytes, &mut temporary)?,
+            source.fetch_uri(uri, bytes, &mut temporary)?,
             "signed artifact is not available"
         );
     }
@@ -199,10 +198,9 @@ pub fn cached(
     Ok(Some(Resolved { release, catalog }))
 }
 pub fn resolve(source: &dyn Storage, state: &State, uri: &str, pem: &str) -> Result<Resolved> {
-    let (bucket, key) = object_uri(uri)?;
     let mut bytes = Vec::new();
     ensure!(
-        source.fetch(bucket, key, MAX_MANIFEST_BYTES as u64, &mut bytes)?,
+        source.fetch_uri(uri, MAX_MANIFEST_BYTES as u64, &mut bytes)?,
         "signed release manifest is not available"
     );
     ensure!(
@@ -210,6 +208,12 @@ pub fn resolve(source: &dyn Storage, state: &State, uri: &str, pem: &str) -> Res
         "release envelope exceeds bound"
     );
     let release = verify_envelope(&bytes, pem)?;
+    if let Ok((tag, _)) = super::model::github_asset(uri) {
+        ensure!(
+            release.release_id == tag,
+            "immutable release object identity mismatch"
+        );
+    }
     let path = acquire(
         source,
         state,

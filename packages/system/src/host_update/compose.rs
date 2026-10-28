@@ -16,6 +16,10 @@ pub fn compose(mut base: Resolved, pins: &BTreeMap<String, Resolved>) -> Result<
     let mut changed = false;
     for (id, pinned) in pins {
         validate_catalog(&pinned.catalog, &pinned.release)?;
+        ensure!(
+            base.release.platform == pinned.release.platform,
+            "pinned release has a different native platform"
+        );
         let artifact = pinned
             .release
             .artifacts

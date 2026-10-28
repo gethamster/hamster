@@ -114,10 +114,44 @@ pub fn object_uri(uri: &str) -> Result<(&str, &str)> {
     );
     Ok((bucket, key))
 }
+/// Validate a release artifact location without granting a transport new hosts.
+pub fn artifact_uri(uri: &str) -> Result<()> {
+    if uri.starts_with("gs://") {
+        object_uri(uri)?;
+    } else {
+        github_asset(uri)?;
+    }
+    Ok(())
+}
+
+/// Parse an immutable asset in the fixed System release repository.
+pub fn github_asset(uri: &str) -> Result<(&str, &str)> {
+    let path = uri
+        .strip_prefix("https://github.com/gethamster/system/releases/download/")
+        .ok_or_else(|| anyhow::anyhow!("artifact URI is outside approved release sources"))?;
+    let (tag, asset) = path
+        .split_once('/')
+        .ok_or_else(|| anyhow::anyhow!("release asset URI requires a tag and filename"))?;
+    ensure!(
+        identifier(tag) && identifier(asset),
+        "invalid immutable release asset identity"
+    );
+    Ok((tag, asset))
+}
+
+/// The supported native distribution platform and its catalog spelling.
+pub fn platform_parts(platform: &str) -> Result<(&str, &str)> {
+    match platform {
+        "linux-x86_64" => Ok(("linux", "x86_64")),
+        "linux-arm64" => Ok(("linux", "arm64")),
+        "darwin-arm64" => Ok(("darwin", "arm64")),
+        _ => anyhow::bail!("unsupported native release platform"),
+    }
+}
 impl ReleaseManifest {
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.schema_version == 1 && self.generation > 0 && self.platform == "linux-x86_64",
+            self.schema_version == 1 && self.generation > 0,
             "unsupported native release protocol or platform"
         );
         ensure!(
@@ -130,7 +164,8 @@ impl ReleaseManifest {
                 && self.catalog.bytes <= MAX_MANIFEST_BYTES as u64,
             "invalid catalog identity"
         );
-        object_uri(&self.catalog.uri)?;
+        platform_parts(&self.platform)?;
+        artifact_uri(&self.catalog.uri)?;
         ensure!(
             !self.artifacts.is_empty() && self.artifacts.len() <= 64,
             "invalid release artifact count"
@@ -145,7 +180,7 @@ impl ReleaseManifest {
                     && pin.bytes <= MAX_ARTIFACT_BYTES,
                 "invalid artifact identity"
             );
-            object_uri(&pin.uri)?;
+            artifact_uri(&pin.uri)?;
         }
         ensure!(
             self.compatibility.host_protocol_min <= 1 && self.compatibility.host_protocol_max >= 1,
@@ -182,5 +217,64 @@ impl ReleaseManifest {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn supported_platform_names_are_explicit() {
+        assert_eq!(
+            platform_parts("darwin-arm64").expect("Mac platform"),
+            ("darwin", "arm64")
+        );
+        assert_eq!(
+            platform_parts("linux-arm64").expect("Linux ARM platform"),
+            ("linux", "arm64")
+        );
+        assert_eq!(
+            platform_parts("linux-x86_64").expect("Linux AMD platform"),
+            ("linux", "x86_64")
+        );
+        for unsupported in [
+            "darwin-x86_64",
+            "windows-arm64",
+            "linux-amd64",
+            "",
+            "../darwin-arm64",
+        ] {
+            assert!(
+                platform_parts(unsupported).is_err(),
+                "unsupported platform {unsupported}"
+            );
+        }
+    }
+    #[test]
+    fn signed_artifact_locations_accept_only_approved_immutable_sources() {
+        let uri = "https://github.com/gethamster/system/releases/download/v0.1.13/system-studio-darwin-arm64.tar.gz";
+        assert!(
+            artifact_uri(uri).is_ok(),
+            "approved pinned GitHub release asset"
+        );
+        assert!(
+            artifact_uri("gs://oss-foundry-system-artifacts/releases/r1/manifest.json").is_ok()
+        );
+        for invalid in [
+            "http://github.com/gethamster/system/releases/download/v1/a.tgz",
+            "https://github.com.evil/gethamster/system/releases/download/v1/a.tgz",
+            "https://github.com/other/system/releases/download/v1/a.tgz",
+            "https://github.com/gethamster/system/releases/latest/download/a.tgz",
+            "https://github.com/gethamster/system/releases/download/../a.tgz",
+            "https://github.com/gethamster/system/releases/download/v1/a/b.tgz",
+            "https://github.com/gethamster/system/releases/download/v1/a.tgz?token=secret",
+            "https://github.com/gethamster/system/releases/download/v1/%2e%2e",
+            "gs://other-bucket/releases/r1/a.tgz",
+        ] {
+            assert!(
+                artifact_uri(invalid).is_err(),
+                "invalid artifact URI {invalid}"
+            );
+        }
     }
 }

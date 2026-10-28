@@ -353,3 +353,41 @@ fn reverse_admission_retains_schema_and_authored_owner_guards() {
         vec!["studio"]
     );
 }
+
+#[test]
+fn catalog_platform_is_bound_to_its_signed_release() {
+    let (mut release, mut catalog, _) = release();
+    for platform in ["darwin-arm64", "linux-arm64", "linux-x86_64"] {
+        release.platform = platform.into();
+        let (os, architecture) = platform.split_once('-').expect("platform pair");
+        for artifact in catalog["profile"]["artifacts"]
+            .as_object_mut()
+            .expect("artifacts")
+            .values_mut()
+        {
+            artifact["platform"] = json!({"os":os,"architecture":architecture});
+        }
+        release.validate().expect("supported release platform");
+        validate_catalog(&catalog, &release).expect("matching catalog platform");
+        catalog["profile"]["artifacts"]["studio"]["platform"]["architecture"] = "wrong".into();
+        assert!(
+            validate_catalog(&catalog, &release).is_err(),
+            "cross-platform artifact must be rejected for {platform}"
+        );
+    }
+}
+
+#[test]
+fn foundry_agent_owner_is_preserved_and_changes_are_held() {
+    let (release, _, _) = release();
+    let installed = json!({"applications":{"manifest":{"applications":{"agent":{"foundry":{"sourceRevision":"owner-a"}}}}}});
+    let mut current = Applied::from_release(&release, installed.clone());
+    current.authored_owner_revision = Some("owner-a".into());
+    let selected = BTreeSet::from(["agent".into()]);
+    assert!(admit_owner(&installed, Some(&current), &installed, &selected).is_ok());
+    let changed = json!({"applications":{"manifest":{"applications":{"agent":{"foundry":{"sourceRevision":"owner-b"}}}}}});
+    assert!(admit_owner(&changed, Some(&current), &installed, &selected).is_err());
+    assert!(admit_owner(&changed, None, &installed, &selected).is_err());
+    let ambiguous = json!({"applications":{"manifest":{"applications":{"agent":{"local":{"sourceRevision":"owner-a"},"foundry":{"sourceRevision":"owner-b"}}}}}});
+    assert!(admit_owner(&ambiguous, None, &ambiguous, &selected).is_err());
+}

@@ -63,7 +63,7 @@ pub fn run(args: &[String]) -> Result<Value> {
             .is_none_or(|existing| existing == &profile),
         "installation already uses another runtime profile; choose a separate private state directory"
     );
-    if action == "install" {
+    if action == "install" && recorded.is_none() {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let file = fs::OpenOptions::new()
             .write(true)
@@ -157,7 +157,7 @@ fn run_docker(args: &[String]) -> Result<Value> {
         }
     }
 }
-fn parse(args: &[String]) -> Result<(String, InstallOptions)> {
+pub(crate) fn parse(args: &[String]) -> Result<(String, InstallOptions)> {
     let action = args
         .first()
         .ok_or_else(|| anyhow::anyhow!("expected installation command"))?

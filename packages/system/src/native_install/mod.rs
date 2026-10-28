@@ -19,6 +19,7 @@ mod runtime;
 #[cfg(test)]
 mod tests;
 mod tiny;
+pub(crate) mod updates;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -163,25 +164,28 @@ fn read_receipt(state: &Path, scope: &str) -> Result<Receipt> {
 }
 
 fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
+    write_private_bytes(path, &serde_json::to_vec_pretty(value)?)
+}
+fn write_private_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::{io::Write, os::unix::fs::PermissionsExt};
+    let parent = path.parent().context("private file parent missing")?;
     let path = paths::under(
-        path.parent().context("private file parent missing")?,
+        parent,
         path.file_name()
             .context("private file name missing")?
             .to_str()
             .context("private path encoding invalid")?,
     )?;
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&path)?;
-    use std::os::unix::fs::PermissionsExt;
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    serde_json::to_writer_pretty(&mut file, value)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o600))?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    file.persist(&path).map_err(|error| error.error)?;
+    fs::File::open(parent)?.sync_all()?;
     Ok(())
 }
+
 fn platform() -> String {
     format!(
         "{}-{}",
@@ -197,12 +201,75 @@ fn platform() -> String {
         }
     )
 }
-fn acquire(options: &InstallOptions, state: &Path) -> Result<PathBuf> {
+fn qualified_release(
+    version: &str,
+    scope: &str,
+    lookup: impl FnOnce(&str) -> Result<Option<String>>,
+    legacy: impl FnOnce(&str) -> Result<String>,
+) -> Result<String> {
+    let valid = |value: &str| {
+        !value.is_empty()
+            && value.len() <= 128
+            && !value.starts_with('-')
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    };
+    ensure!(valid(version), "invalid native release version");
+    let selected = if cfg!(target_os = "macos") && version == "latest" {
+        match lookup(scope)? {
+            Some(version) => version,
+            None => legacy(scope)?,
+        }
+    } else {
+        version.into()
+    };
+    ensure!(valid(&selected), "invalid qualified native release version");
+    Ok(selected)
+}
+
+struct Acquired {
+    path: PathBuf,
+    source: ReleaseSource,
+    signed_envelope: Option<Vec<u8>>,
+}
+fn legacy_release(version: &str) -> bool {
+    let components: Vec<_> = version
+        .strip_prefix('v')
+        .unwrap_or(version)
+        .split('.')
+        .collect();
+    if components.len() != 3
+        || components
+            .iter()
+            .any(|part| part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return false;
+    }
+    let numbers: Option<Vec<u64>> = components.iter().map(|part| part.parse().ok()).collect();
+    numbers.is_some_and(|parts| (parts[0], parts[1], parts[2]) <= (0, 1, 11))
+}
+fn acquire(options: &InstallOptions, state: &Path) -> Result<Acquired> {
     match &options.source {
         ReleaseSource::Directory(root) => {
+            let root = root.canonicalize()?;
+            if cfg!(target_os = "macos")
+                && let Some(signed) =
+                    crate::host_update::acquire_portable_directory(&root, &options.scope)?
+            {
+                return Ok(Acquired {
+                    path: signed.catalog_path,
+                    source: ReleaseSource::Directory(root),
+                    signed_envelope: Some(signed.envelope),
+                });
+            }
             let path = root.join(format!("native/{}-{}.json", options.scope, platform()));
             if path.is_file() {
-                Ok(path)
+                Ok(Acquired {
+                    path,
+                    source: options.source.clone(),
+                    signed_envelope: None,
+                })
             } else {
                 let published = root.join(format!(
                     "system-native-{}-{}.json",
@@ -210,26 +277,49 @@ fn acquire(options: &InstallOptions, state: &Path) -> Result<PathBuf> {
                     platform()
                 ));
                 if published.is_file() {
-                    Ok(published)
+                    Ok(Acquired {
+                        path: published,
+                        source: options.source.clone(),
+                        signed_envelope: None,
+                    })
                 } else {
-                    Ok(root.join("native.json"))
+                    Ok(Acquired {
+                        path: root.join("native.json"),
+                        source: options.source.clone(),
+                        signed_envelope: None,
+                    })
                 }
             }
         }
         ReleaseSource::Github(version) => {
-            ensure!(
-                version == "latest"
-                    || (!version.starts_with('-')
-                        && version
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))),
-                "invalid native release version"
-            );
+            let version = qualified_release(
+                version,
+                &options.scope,
+                crate::host_update::latest_portable_release,
+                crate::host_update::latest_legacy_release,
+            )?;
             let root = paths::under(state, "download")?;
             paths::private_directory(&root)?;
             let staging = tempfile::tempdir_in(&root)?.keep();
+            if cfg!(target_os = "macos") {
+                if let Some(signed) = crate::host_update::acquire_portable_release(
+                    &version,
+                    &options.scope,
+                    &staging,
+                )? {
+                    return Ok(Acquired {
+                        path: signed.catalog_path,
+                        source: ReleaseSource::Github(version),
+                        signed_envelope: Some(signed.envelope),
+                    });
+                }
+                ensure!(
+                    legacy_release(&version),
+                    "this native release requires signed update metadata; legacy fallback is limited to releases through v0.1.11"
+                );
+            }
             let filename = format!("system-native-{}-{}.json", options.scope, platform());
-            download(version, &filename, &staging)?;
+            download(&version, &filename, &staging)?;
             let path = staging.join(filename);
             ensure!(
                 fs::metadata(&path)?.len() < 4 * 1024 * 1024,
@@ -243,9 +333,13 @@ fn acquire(options: &InstallOptions, state: &Path) -> Result<PathBuf> {
                     !artifact.archive.contains('/'),
                     "published native assets must use flat archive names"
                 );
-                download(version, &artifact.archive, &staging)?;
+                download(&version, &artifact.archive, &staging)?;
             }
-            Ok(path)
+            Ok(Acquired {
+                path,
+                source: ReleaseSource::Github(version),
+                signed_envelope: None,
+            })
         }
     }
 }
@@ -334,7 +428,7 @@ fn validate(c: &Catalog) -> Result<()> {
     }
     Ok(())
 }
-fn install(options: &InstallOptions, state: &Path) -> Result<Catalog> {
+fn install(options: &mut InstallOptions, state: &Path) -> Result<Catalog> {
     if paths::under(state, "installation.json")?.exists() {
         let old = read_receipt(state, &options.scope)?;
         ensure!(
@@ -343,13 +437,16 @@ fn install(options: &InstallOptions, state: &Path) -> Result<Catalog> {
         );
     }
 
-    let source = acquire(options, state)?.canonicalize()?;
+    let acquired = acquire(options, state)?;
+    options.source = acquired.source;
+    let source = acquired.path.canonicalize()?;
     ensure!(
         fs::metadata(&source)?.len() < 4 * 1024 * 1024,
         "native catalog too large"
     );
+    let raw_catalog = fs::read(&source)?;
     let mut catalog: Catalog =
-        serde_json::from_slice(&fs::read(&source)?).context("invalid native catalog")?;
+        serde_json::from_slice(&raw_catalog).context("invalid native catalog")?;
     validate(&catalog)?;
     use sha2::{Digest, Sha256};
     // Separate catalog identities may legitimately reuse asset filenames.
@@ -374,6 +471,7 @@ fn install(options: &InstallOptions, state: &Path) -> Result<Catalog> {
     write_json(&manifest, &catalog.profile)?;
     native_profile::read_profile(&manifest)?;
     configure::write(&catalog, state)?;
+    updates::retain_input(options, state)?;
     write_json(
         &state.join("installation.json"),
         &Receipt {
@@ -384,6 +482,21 @@ fn install(options: &InstallOptions, state: &Path) -> Result<Catalog> {
             catalog: catalog.clone(),
         },
     )?;
+    if let Some(envelope) = acquired.signed_envelope {
+        write_private_bytes(&state.join("native-installed-catalog.json"), &raw_catalog)?;
+        write_private_bytes(&state.join("native-installed-release.json"), &envelope)?;
+    } else {
+        for name in [
+            "native-installed-catalog.json",
+            "native-installed-release.json",
+        ] {
+            match fs::remove_file(paths::under(state, name)?) {
+                Ok(()) => (),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
     Ok(catalog)
 }
 /// Installation profile routing is owned by the root CLI; native paths never invoke Docker.
@@ -393,9 +506,16 @@ pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
         "unsupported native lifecycle action"
     );
     let state = paths::state(&options.state, action == "install")?;
+    let _lease = if action == "status" {
+        None
+    } else {
+        let lease = crate::host_update::MaintenanceLease::acquire(&state)?;
+        updates::admit_lifecycle(action, &state)?;
+        Some(lease)
+    };
     let mut options = options.clone();
     let catalog = if action == "install" {
-        install(&options, &state)?
+        install(&mut options, &state)?
     } else {
         let receipt = read_receipt(&state, &options.scope)?;
         let offset = recorded_offset(&receipt)?;
@@ -412,10 +532,99 @@ pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
             let mut options = options.clone();
             options.state = state;
             provision::reconcile(&catalog, &options)?;
+            if cfg!(target_os = "macos") && action == "install" {
+                drop(_lease);
+                crate::host_update::register_install(&options, &options.state)?;
+            }
             Ok(status)
         }
         "stop" => runtime::stop(&catalog, &state),
         "status" => runtime::status(&catalog, &state),
         _ => bail!("unsupported action"),
+    }
+}
+
+#[cfg(test)]
+mod release_selection_tests {
+    use super::*;
+    #[test]
+    fn native_latest_resolves_once_for_all_release_assets() -> Result<()> {
+        let calls = std::cell::Cell::new(0);
+        let selected = qualified_release(
+            "latest",
+            "local",
+            |scope| {
+                assert_eq!(scope, "local");
+                calls.set(calls.get() + 1);
+                Ok(Some("v0.1.13".into()))
+            },
+            |_| anyhow::bail!("qualified releases must not use legacy lookup"),
+        )?;
+        if cfg!(target_os = "macos") {
+            assert_eq!(selected, "v0.1.13");
+            assert_eq!(calls.get(), 1);
+        } else {
+            assert_eq!(selected, "latest");
+            assert_eq!(calls.get(), 0);
+        }
+        assert_eq!(
+            qualified_release("latest", "local", |_| Ok(None), |_| Ok("v0.1.11".into()))?,
+            if cfg!(target_os = "macos") {
+                "v0.1.11"
+            } else {
+                "latest"
+            }
+        );
+        assert_eq!(
+            qualified_release(
+                "v0.1.11",
+                "local",
+                |_| anyhow::bail!("explicit release must not invoke lookup"),
+                |_| anyhow::bail!("explicit release must not invoke legacy lookup")
+            )?,
+            "v0.1.11"
+        );
+        Ok(())
+    }
+    #[test]
+    fn malformed_release_selection_is_rejected_before_download() {
+        for version in ["", "--repo", "../escape", "v0.1.13;touch"] {
+            assert!(
+                qualified_release(
+                    version,
+                    "local",
+                    |_| panic!("invalid input cannot invoke lookup"),
+                    |_| panic!("invalid input cannot invoke legacy lookup")
+                )
+                .is_err()
+            );
+        }
+        if cfg!(target_os = "macos") {
+            assert!(
+                qualified_release(
+                    "latest",
+                    "local",
+                    |_| Ok(Some("../escape".into())),
+                    |_| unreachable!()
+                )
+                .is_err()
+            );
+        }
+    }
+    #[test]
+    fn unsigned_legacy_releases_have_an_explicit_version_ceiling() {
+        for version in ["v0.1.11", "0.1.2", "0.0.1"] {
+            assert!(legacy_release(version), "{version}");
+        }
+        for version in [
+            "latest",
+            "v0.1.12",
+            "1.0.0",
+            "v0.1.11-native.2",
+            "0.1",
+            "99999999999999999999999999.1.1",
+        ] {
+            assert!(!legacy_release(version), "{version}");
+        }
     }
 }

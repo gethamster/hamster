@@ -240,3 +240,85 @@ fn valid_bounded_pax_path_remains_supported() {
         b"content"
     );
 }
+
+#[test]
+fn pax_metadata_does_not_consume_filesystem_entry_budget() {
+    let mut builder = tar::Builder::new(Vec::new());
+    builder
+        .append_pax_extensions([("mtime", b"1793142000.5".as_slice())])
+        .expect("pax header");
+    let mut header = tar::Header::new_gnu();
+    header.set_size(7);
+    header.set_mode(0o600);
+    header.set_cksum();
+    builder
+        .append_data(&mut header, "data", b"content".as_slice())
+        .expect("file");
+    let (temporary, result) = fixture(
+        &builder.into_inner().expect("tar"),
+        Limits {
+            entries: 1,
+            ..Limits::DEFAULT
+        },
+        u64::MAX,
+    );
+    assert!(
+        result
+            .expect("one file with PAX metadata is one filesystem entry")
+            .contains_key("data")
+    );
+    assert_eq!(
+        fs::read(temporary.path().join("output/data")).expect("data"),
+        b"content"
+    );
+}
+
+#[test]
+fn raw_headers_and_metadata_entries_stay_independently_bounded() {
+    let mut builder = tar::Builder::new(Vec::new());
+    builder
+        .append_pax_extensions([("mtime", b"1793142000.5".as_slice())])
+        .expect("pax header");
+    let mut header = tar::Header::new_gnu();
+    header.set_size(7);
+    header.set_mode(0o600);
+    header.set_cksum();
+    builder
+        .append_data(&mut header, "data", b"content".as_slice())
+        .expect("file");
+    let bytes = builder.into_inner().expect("tar");
+    for limits in [
+        Limits {
+            raw_entries: 1,
+            ..Limits::DEFAULT
+        },
+        Limits {
+            extension_entries: 0,
+            ..Limits::DEFAULT
+        },
+    ] {
+        let (temporary, result) = fixture(&bytes, limits, u64::MAX);
+        assert!(result.is_err());
+        empty_output(&temporary);
+    }
+}
+
+#[test]
+fn darwin_metadata_allowance_does_not_change_linux_or_filesystem_limits() {
+    let linux = Limits::for_platform(&Platform {
+        os: "linux".into(),
+        architecture: "x86_64".into(),
+    });
+    let darwin = Limits::for_platform(&Platform {
+        os: "darwin".into(),
+        architecture: "arm64".into(),
+    });
+    assert_eq!(linux.raw_entries, 100_000);
+    assert_eq!(darwin.raw_entries, 200_000);
+    assert_eq!(darwin.entries, linux.entries);
+    assert_eq!(darwin.extension_entries, linux.extension_entries);
+    assert_eq!(darwin.metadata_bytes, linux.metadata_bytes);
+    assert_eq!(darwin.entry_metadata_bytes, linux.entry_metadata_bytes);
+    assert_eq!(darwin.stream_bytes, linux.stream_bytes);
+    assert_eq!(darwin.file_bytes, linux.file_bytes);
+}

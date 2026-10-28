@@ -5,14 +5,54 @@ mod compose;
 mod engine;
 mod model;
 mod plan;
+mod portable;
+mod portable_install;
+mod portable_launcher;
+mod portable_source;
 mod source;
 mod stage;
 mod state;
 mod verify;
 
 pub use model::{ArtifactKind, ArtifactPin, Compatibility, ReleaseManifest, SignedEnvelope};
+pub(crate) use portable::register_install;
+pub(crate) use state::MaintenanceLease;
 pub use verify::verify_envelope;
 
 pub fn run(args: &[String]) -> anyhow::Result<serde_json::Value> {
-    cli::run(args)
+    if cfg!(target_os = "linux")
+        && (std::path::Path::new("/etc/system/host.json").is_file()
+            || args.iter().any(|arg| arg == "--host-config"))
+    {
+        cli::run(args)
+    } else {
+        portable::run(args)
+    }
+}
+
+/// Select the verified installation-scoped CLI before a lifecycle command.
+pub fn dispatch_native(args: &[String]) -> anyhow::Result<()> {
+    portable::dispatch(args)
+}
+
+pub(crate) fn latest_portable_release(scope: &str) -> anyhow::Result<Option<String>> {
+    portable_source::GithubStorage::new(scope, None)?.latest_portable_release()
+}
+
+pub(crate) use portable_install::SignedInstall;
+pub(crate) fn acquire_portable_release(
+    version: &str,
+    scope: &str,
+    staging: &std::path::Path,
+) -> anyhow::Result<Option<SignedInstall>> {
+    portable_install::acquire(version, scope, staging)
+}
+pub(crate) fn acquire_portable_directory(
+    root: &std::path::Path,
+    scope: &str,
+) -> anyhow::Result<Option<SignedInstall>> {
+    portable_install::directory(root, scope)
+}
+pub(crate) fn latest_legacy_release(scope: &str) -> anyhow::Result<String> {
+    portable_source::GithubStorage::new(scope, None)?.latest_legacy_release()
 }
