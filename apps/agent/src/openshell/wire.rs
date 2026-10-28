@@ -23,10 +23,18 @@ pub struct Template {
     #[prost(string, tag = "1")]
     pub image: String,
 }
+/// VM-wide policy marker; guest-root Docker cannot enforce native per-process policies.
+#[derive(Clone, PartialEq, Message)]
+pub struct VmPolicy {
+    #[prost(uint32, tag = "1")]
+    pub version: u32,
+}
 #[derive(Clone, PartialEq, Message)]
 pub struct Spec {
     #[prost(message, optional, tag = "6")]
     pub template: Option<Template>,
+    #[prost(message, optional, tag = "7")]
+    pub policy: Option<VmPolicy>,
 }
 #[derive(Clone, PartialEq, Message)]
 pub struct Status {
@@ -58,6 +66,8 @@ pub struct SandboxResponse {
 }
 #[derive(Clone, PartialEq, Message)]
 pub struct Create {
+    #[prost(message, optional, tag = "1")]
+    pub spec: Option<Spec>,
     #[prost(string, tag = "2")]
     pub name: String,
     #[prost(map = "string,string", tag = "3")]

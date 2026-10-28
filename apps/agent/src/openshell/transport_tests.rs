@@ -7,7 +7,10 @@ use bytes::Bytes;
 use futures::Stream;
 use std::{
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context as PollContext, Poll},
 };
 use tonic::{Request, Response, Status};
@@ -15,6 +18,7 @@ use tonic::{Request, Response, Status};
 #[derive(Clone)]
 struct Fixture {
     root: Arc<tempfile::TempDir>,
+    creation: Option<Arc<AtomicBool>>,
 }
 impl tonic::server::NamedService for Fixture {
     const NAME: &'static str = "openshell.v1.OpenShell";
@@ -28,6 +32,7 @@ impl tower::Service<http::Request<tonic::body::Body>> for Fixture {
     }
     fn call(&mut self, request: http::Request<tonic::body::Body>) -> Self::Future {
         let root = self.root.clone();
+        let creation = self.creation.clone();
         Box::pin(async move {
             if request.uri().path().ends_with("/ForwardTcp") {
                 let mut grpc = tonic::server::Grpc::new(tonic_prost::ProstCodec::default());
@@ -35,7 +40,17 @@ impl tower::Service<http::Request<tonic::body::Body>> for Fixture {
             }
             if request.uri().path().ends_with("/GetSandbox") {
                 let mut grpc = tonic::server::Grpc::new(tonic_prost::ProstCodec::default());
+                if creation
+                    .as_ref()
+                    .is_some_and(|state| !state.load(Ordering::SeqCst))
+                {
+                    return Ok(grpc.unary(MissingFixture, request).await);
+                }
                 return Ok(grpc.unary(GetFixture, request).await);
+            }
+            if request.uri().path().ends_with("/CreateSandbox") {
+                let mut grpc = tonic::server::Grpc::new(tonic_prost::ProstCodec::default());
+                return Ok(grpc.unary(CreateFixture(creation.unwrap()), request).await);
             }
             let mut grpc = tonic::server::Grpc::new(tonic_prost::ProstCodec::default());
             Ok(grpc.streaming(ExecFixture { root }, request).await)
@@ -256,6 +271,51 @@ impl tonic::server::StreamingService<wire::ForwardFrame> for ForwardFixture {
         })
     }
 }
+// Decode the spec as raw bytes to verify field presence independently of the client model.
+#[derive(Clone, PartialEq, prost::Message)]
+struct ObservedCreate {
+    #[prost(bytes = "vec", tag = "1")]
+    spec: Vec<u8>,
+    #[prost(string, tag = "2")]
+    name: String,
+    #[prost(string, tag = "6")]
+    workload_template: String,
+    #[prost(message, optional, tag = "7")]
+    workspace_scope: Option<wire::Workspace>,
+}
+struct MissingFixture;
+impl tonic::server::UnaryService<wire::Get> for MissingFixture {
+    type Response = wire::SandboxResponse;
+    type Future = std::future::Ready<Result<Response<Self::Response>, Status>>;
+    fn call(&mut self, _: Request<wire::Get>) -> Self::Future {
+        std::future::ready(Err(Status::not_found("not created")))
+    }
+}
+struct CreateFixture(Arc<AtomicBool>);
+impl tonic::server::UnaryService<ObservedCreate> for CreateFixture {
+    type Response = wire::SandboxResponse;
+    type Future = std::future::Ready<Result<Response<Self::Response>, Status>>;
+    fn call(&mut self, request: Request<ObservedCreate>) -> Self::Future {
+        let body = request.into_inner();
+        // SandboxSpec.policy (tag 7), length 2, SandboxPolicy.version (tag 1) = 1.
+        // No filesystem, process, network, or inline template fields are present.
+        if body.spec != [0x3a, 0x02, 0x08, 0x01]
+            || body.workload_template != "system-agent"
+            || body
+                .workspace_scope
+                .as_ref()
+                .map(|scope| scope.workspace.as_str())
+                != Some("test")
+        {
+            return std::future::ready(Err(Status::invalid_argument("strict VM policy required")));
+        }
+        self.0.store(true, Ordering::SeqCst);
+        GetFixture.call(Request::new(wire::Get {
+            name: body.name,
+            workspace_scope: body.workspace_scope,
+        }))
+    }
+}
 struct GetFixture;
 impl tonic::server::UnaryService<wire::Get> for GetFixture {
     type Response = wire::SandboxResponse;
@@ -271,6 +331,7 @@ impl tonic::server::UnaryService<wire::Get> for GetFixture {
                     ..Default::default()
                 }),
                 spec: Some(wire::Spec {
+                    policy: None,
                     template: Some(wire::Template {
                         image: Config::fixture().image,
                     }),
@@ -285,6 +346,11 @@ impl tonic::server::UnaryService<wire::Get> for GetFixture {
     }
 }
 async fn fixture() -> (Rpc, tokio::task::JoinHandle<()>) {
+    fixture_with_creation(None).await
+}
+async fn fixture_with_creation(
+    creation: Option<Arc<AtomicBool>>,
+) -> (Rpc, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let incoming = futures::stream::unfold(listener, |listener| async move {
@@ -294,6 +360,7 @@ async fn fixture() -> (Rpc, tokio::task::JoinHandle<()>) {
         tonic::transport::Server::builder()
             .add_service(Fixture {
                 root: Arc::new(tempfile::tempdir().unwrap()),
+                creation,
             })
             .serve_with_incoming(incoming)
             .await
@@ -527,4 +594,15 @@ async fn private_preview_forwards_tcp_through_gateway_with_immutable_identity() 
     assert!(response.ends_with(b"preview"));
     target.await.unwrap();
     server.abort();
+}
+
+#[tokio::test]
+async fn create_sends_versioned_vm_policy_without_overriding_workload_template() {
+    let creation = Arc::new(AtomicBool::new(false));
+    let (rpc, server) = fixture_with_creation(Some(creation.clone())).await;
+    let remote = super::session::Remote::new(rpc.config.clone(), "system-test".into(), None);
+    let result = remote.admit(rpc.context.clone()).await;
+    server.abort();
+    result.expect("strict adapter must accept the encoded creation policy");
+    assert!(creation.load(Ordering::SeqCst));
 }

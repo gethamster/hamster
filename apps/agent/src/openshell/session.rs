@@ -146,6 +146,10 @@ impl Remote {
                             .unary(
                                 "/openshell.v1.OpenShell/CreateSandbox",
                                 wire::Create {
+                                    spec: Some(wire::Spec {
+                                        template: None,
+                                        policy: Some(wire::VmPolicy { version: 1 }),
+                                    }),
                                     name: self.name.clone(),
                                     labels: [(
                                         "system.horde.sh/conversation".into(),

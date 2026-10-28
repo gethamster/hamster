@@ -87,6 +87,10 @@ access proxy. Required configuration is:
 - `SYSTEM_AGENT_OPENSHELL_TOKEN`, `SYSTEM_AGENT_OPENSHELL_CA_FILE`, and
   `SYSTEM_AGENT_STATE_DIR`.
 
+Creation sends an explicit version-1 VM policy with no native filesystem,
+process, or network subpolicy fields. It keeps the selected workload template
+and its externally enforced VM controls authoritative.
+
 The initial backend handle performs no remote provisioning until the verified
 Foundry session hook supplies actor, organization, conversation and project
 routing identity. Each RPC carries that context and a fresh operation UUID;
