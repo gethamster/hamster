@@ -13,6 +13,8 @@ use adam::{
 use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt};
 use std::{sync::Arc, time::Duration};
+#[path = "live_network_tests.rs"]
+mod network;
 
 fn passed(check: &str) {
     eprintln!(
@@ -66,6 +68,9 @@ async fn live_system_backend_uses_real_gateway_and_kata() -> Result<(), BoxError
         exercise_files(session.as_ref()).await?;
         exercise_processes(session.as_ref()).await?;
         exercise_docker(session.as_ref()).await?;
+        if config.network_profile.is_some() {
+            network::exercise_managed_network(session.as_ref()).await?;
+        }
         let state = handle.capture_state().await?;
         let name = state
             .metadata

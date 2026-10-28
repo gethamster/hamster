@@ -84,6 +84,15 @@ def source_digest(files):
     return hashlib.sha256(canonical(files)).hexdigest()
 
 
+def stage_source(root, destination, files):
+    destination.mkdir(parents=True, exist_ok=False)
+    for name, expected in files.items():
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / name, target)
+        require(digest(target) == expected, "Authored source changed during staging")
+
+
 def valid_model_id(value, provider="openai"):
     # Match the application's current ExecutionConfig boundary; preserve the
     # exact operator-configured identifier instead of inferring a replacement.
@@ -228,10 +237,7 @@ def build(args):
         # bindings must name that same root (macOS /var aliases /private/var).
         stage = pathlib.Path(temporary).resolve() / f"system-agent-{version}-{rust_target}"
         app = stage / "app"
-        for name in files:
-            destination = app / name
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(root / name, destination)
+        stage_source(root, app, files)
         # No Adam CLI build helper: it would import development env files.
         cache = pathlib.Path(args.target_dir).resolve() if args.target_dir else root / "target"
         binaries = ["--bin", APPLICATION]

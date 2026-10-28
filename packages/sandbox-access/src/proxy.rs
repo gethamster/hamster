@@ -131,6 +131,12 @@ pub async fn forward(
     {
         return Err(ApiError(StatusCode::FORBIDDEN, "operation_mismatch"));
     }
+    if method == "UpdateConfig" && app.config.network_profile.is_none() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "managed_network_not_enabled",
+        ));
+    }
     let fence = app
         .fences
         .acquire(&binding.tenant_id, &operation.sandbox_ref, &method)
@@ -141,6 +147,20 @@ pub async fn forward(
     if let Some(expected) = expected_id {
         verify_sandbox_id(&app, &binding, &operation, &expected).await?;
     }
+    let (subject, downstream_scope) = if method == "UpdateConfig" {
+        if operation.update_profile.is_none() {
+            return Err(ApiError(StatusCode::FORBIDDEN, "network_update_denied"));
+        }
+        (
+            crate::provision::network_policy_principal(&binding)?,
+            "config:write",
+        )
+    } else {
+        (
+            binding.tenant_principal.clone(),
+            "sandbox:read sandbox:write",
+        )
+    };
     let cancellation = tokio_util::sync::CancellationToken::new();
     let lifetime = cancellation.clone().drop_guard();
     let watch_cancel = cancellation.clone();
@@ -182,7 +202,7 @@ pub async fn forward(
         as std::pin::Pin<Box<dyn futures::Stream<Item = Result<Bytes, io::Error>> + Send>>);
     let token = app
         .identity
-        .token(&binding.tenant_principal, "sandbox:read sandbox:write")
+        .token(&subject, downstream_scope)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?;
     let upstream = Request::builder()
         .method("POST")

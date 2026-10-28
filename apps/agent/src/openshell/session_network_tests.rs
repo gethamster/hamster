@@ -21,9 +21,11 @@ enum Behavior {
     Mismatched,
     HoldUpdate,
     HoldFailedStop,
+    Stale,
 }
 
 struct Snapshot {
+    id: String,
     baseline: Profile,
     requested: Profile,
     version: u32,
@@ -43,7 +45,7 @@ impl State {
         let state = self.snapshot.lock().expect("fixture state");
         wire::Sandbox {
             metadata: Some(wire::Meta {
-                id: ID.into(),
+                id: state.id.clone(),
                 name: "system-test".into(),
                 workspace: "test".into(),
                 resource_version: state.resource_version,
@@ -162,7 +164,11 @@ impl tonic::server::UnaryService<wire::PolicyStatusRequest> for PolicyStatus {
         std::future::ready(Ok(Response::new(wire::PolicyStatus {
             active_version: state.active_version,
             revision: Some(wire::PolicyRevision {
-                version,
+                version: if version > 1 && matches!(self.0.behavior, Behavior::Stale) {
+                    version - 1
+                } else {
+                    version
+                },
                 policy_hash: "a".repeat(64),
                 status: if failed { 3 } else { 2 },
                 policy: Some(network::native(policy)),
@@ -266,6 +272,7 @@ async fn harness(behavior: Behavior) -> Harness {
     let state = Arc::new(State {
         behavior,
         snapshot: Mutex::new(Snapshot {
+            id: ID.into(),
             baseline: profile.clone(),
             requested: profile.clone(),
             version: 1,
@@ -355,6 +362,11 @@ async fn loaded_narrowing_uses_active_revision_and_retains_original_baseline() {
         .replace_network(Profile::empty())
         .await
         .expect("a later policy update verifies active revision rather than immutable spec");
+    assert_eq!(
+        fixture.state.snapshot.lock().expect("state").version,
+        2,
+        "semantic no-op must not issue UpdateConfig"
+    );
     assert!(
         fixture
             .state
@@ -364,6 +376,35 @@ async fn loaded_narrowing_uses_active_revision_and_retains_original_baseline() {
             .stops
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn a_network_noop_requires_fresh_identity_and_loaded_revision() {
+    for behavior in [Behavior::Failed, Behavior::Stale, Behavior::Loaded] {
+        let fixture = harness(behavior).await;
+        let current = fixture
+            .remote
+            .current_network()
+            .await
+            .expect("initial policy");
+        {
+            let mut snapshot = fixture.state.snapshot.lock().expect("state");
+            snapshot.version = 2;
+            snapshot.active_version = 2;
+            if matches!(behavior, Behavior::Loaded) {
+                snapshot.id = "00000000-0000-4000-8000-000000000088".into();
+            }
+        }
+        assert!(
+            fixture.remote.replace_network(current).await.is_err(),
+            "unverified no-op must be rejected"
+        );
+        assert_eq!(
+            fixture.state.snapshot.lock().expect("state").version,
+            2,
+            "unverified no-op cannot dispatch UpdateConfig"
+        );
+    }
 }
 
 #[tokio::test]

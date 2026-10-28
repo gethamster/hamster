@@ -61,6 +61,9 @@ impl Remote {
             previous,
         )
         .await?;
+        if previous == &requested {
+            return Ok(());
+        }
         let resource_version = sandbox
             .metadata
             .as_ref()

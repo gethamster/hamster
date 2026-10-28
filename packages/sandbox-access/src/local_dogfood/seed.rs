@@ -1,20 +1,8 @@
-use crate::{
-    App,
-    proto::openshell::{
-        datamodel::v1::{WorkspaceSelector, workspace_selector},
-        v1::*,
-    },
-    store::Binding,
-};
+use crate::{App, proto::openshell::v1::*, store::Binding};
 use anyhow::{Context, Result, ensure};
 use std::{collections::HashMap, time::Duration};
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
 
-fn scope(workspace: &str) -> Option<WorkspaceSelector> {
-    Some(WorkspaceSelector {
-        selection: Some(workspace_selector::Selection::Workspace(workspace.into())),
-    })
-}
 pub(super) async fn seed(app: &App, binding: &Binding) -> Result<String> {
     let config = &app.config;
     let channel = Channel::from_shared(config.gateway_endpoint.clone())?
@@ -69,35 +57,9 @@ pub(super) async fn seed(app: &App, binding: &Binding) -> Result<String> {
                 == Some("sandbox-access"),
         "refusing foreign workspace"
     );
-    match client
-        .add_workspace_member(AddWorkspaceMemberRequest {
-            workspace_scope: scope(&binding.workspace_id),
-            principal_subject: binding.tenant_principal.clone(),
-            role: WorkspaceRole::User as i32,
-            request_id: String::new(),
-        })
+    crate::provision::ensure_members(&mut client, binding, config.network_profile.is_some())
         .await
-    {
-        Ok(_) => {}
-        Err(status) if status.code() == tonic::Code::AlreadyExists => {
-            let members = client
-                .list_workspace_members(ListWorkspaceMembersRequest {
-                    workspace_scope: scope(&binding.workspace_id),
-                    page_size: 1000,
-                    page_token: String::new(),
-                })
-                .await?
-                .into_inner();
-            ensure!(
-                members.next_page_token.is_empty()
-                    && members.members.iter().any(|member| member.principal_subject
-                        == binding.tenant_principal
-                        && member.role == WorkspaceRole::User as i32),
-                "workspace membership differs from fixture enrollment"
-            );
-        }
-        Err(status) => return Err(status.into()),
-    }
+        .map_err(|error| anyhow::anyhow!("fixture membership enrollment rejected: {}", error.1))?;
     let version = crate::templates::ensure(
         &mut client,
         binding,

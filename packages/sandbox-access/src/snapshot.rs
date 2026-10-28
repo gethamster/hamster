@@ -63,12 +63,13 @@ async fn snapshot(app: &App, tenant: &str) -> Result<Value, ApiError> {
     validate_ca(&gateway_ca)?;
     let mut client = provision::admin_client(app).await?;
     let workspace = workspace(&mut client, &binding).await?;
-    let members = members(&mut client, &binding).await?;
+    let network_enabled = app.config.network_profile.is_some();
+    let members = members(&mut client, &binding, network_enabled).await?;
     let (template, version) = templates::inspect(&mut client, &binding, &app.config).await?;
     // Workspace revisions do not establish member/template stability. Compare a
     // second complete collection before hashing; this is optimistic, not a lock.
     let confirmed_workspace = self::workspace(&mut client, &binding).await?;
-    let confirmed_members = self::members(&mut client, &binding).await?;
+    let confirmed_members = self::members(&mut client, &binding, network_enabled).await?;
     let (confirmed_template, confirmed_version) =
         templates::inspect(&mut client, &binding, &app.config).await?;
     if confirmed_workspace != workspace
@@ -119,6 +120,7 @@ fn verified_binding(app: &App, tenant: &str) -> Result<Binding, ApiError> {
 async fn members(
     client: &mut open_shell_client::OpenShellClient<tonic::transport::Channel>,
     binding: &Binding,
+    network_enabled: bool,
 ) -> Result<Vec<WorkspaceMember>, ApiError> {
     let members = client
         .list_workspace_members(ListWorkspaceMembersRequest {
@@ -129,14 +131,7 @@ async fn members(
         .await
         .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "membership_lookup_failed"))?
         .into_inner();
-    if !members.next_page_token.is_empty()
-        || members.members.len() != 1
-        || members.members[0].principal_subject != binding.tenant_principal
-        || members.members[0].role != WorkspaceRole::User as i32
-    {
-        return Err(ApiError(StatusCode::CONFLICT, "membership_mismatch"));
-    }
-    Ok(members.members)
+    provision::verify_members(binding, network_enabled, members)
 }
 fn evidence(
     app: &App,
@@ -155,6 +150,17 @@ fn evidence(
         .metadata
         .as_ref()
         .ok_or(ApiError(StatusCode::BAD_GATEWAY, "invalid_workspace"))?;
+    let members = members
+        .iter()
+        .map(|member| {
+            let role = match WorkspaceRole::try_from(member.role) {
+                Ok(WorkspaceRole::User) => "user",
+                Ok(WorkspaceRole::Admin) => "admin",
+                _ => return Err(ApiError(StatusCode::CONFLICT, "membership_mismatch")),
+            };
+            Ok(json!({"principal_subject":member.principal_subject,"role":role}))
+        })
+        .collect::<Result<Vec<_>, ApiError>>()?;
     let result = json!({
         "schema_version":1,"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,
         "team_namespace":binding.team_namespace,"sandbox_namespace":binding.sandbox_namespace,
@@ -164,7 +170,7 @@ fn evidence(
         "gateway_endpoint":app.config.gateway_endpoint,"gateway_ca_sha256":hash(gateway_ca),
         "gateway_issuer":app.config.issuer,"gateway_audience":app.config.audience,
         "workspace":{"id":metadata.id,"name":metadata.name,"resource_version":metadata.resource_version.to_string(),
-            "labels":metadata.labels,"members":[{"principal_subject":members[0].principal_subject,"role":"user"}]},
+            "labels":metadata.labels,"members":members},
         "template_sha256":fingerprint(&template_value(template))?
     });
     Ok(result)
