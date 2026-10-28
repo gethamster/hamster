@@ -42,18 +42,19 @@ RUN set -eu; mkdir -p /tools /x; cd /x \
  && curl -fsSLo node.tar.xz https://nodejs.org/dist/v22.22.0/node-v22.22.0-linux-arm64.tar.xz \
  && echo "1bf1eb9ee63ffc4e5d324c0b9b62cf4a289f44332dfef9607cea1a0d9596ba6f  node.tar.xz" | sha256sum -c - \
  && tar -xzf claude.tgz package/claude && mv package/claude /tools/claude \
- && tar -xzf codex.tgz package/vendor/aarch64-unknown-linux-musl/bin/codex package/vendor/aarch64-unknown-linux-musl/codex-path/rg \
+ && tar -xzf codex.tgz package/vendor/aarch64-unknown-linux-musl/bin/codex package/vendor/aarch64-unknown-linux-musl/bin/codex-code-mode-host package/vendor/aarch64-unknown-linux-musl/codex-path/rg \
  && mv package/vendor/aarch64-unknown-linux-musl/bin/codex /tools/codex \
+ && mv package/vendor/aarch64-unknown-linux-musl/bin/codex-code-mode-host /tools/codex-code-mode-host \
  && mv package/vendor/aarch64-unknown-linux-musl/codex-path/rg /tools/rg \
  && tar -xJf node.tar.xz node-v22.22.0-linux-arm64/bin/node && mv node-v22.22.0-linux-arm64/bin/node /tools/node \
- && cd /tools && sha256sum claude codex rg node > tools.sha256
+ && cd /tools && sha256sum claude codex codex-code-mode-host rg node > tools.sha256
 
 FROM nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73efc59fff8e98e3d4a38e378
 COPY --from=builder /out/system-minion /usr/local/bin/system-minion
 COPY --from=builder /out/adam-openshell-file /usr/local/bin/adam-openshell-file
 COPY --from=builder --chown=1000:1000 /out/.adam/ /sandbox/.adam/
 COPY --from=builder /out/source.sha256 /out/binary.sha256 /usr/local/share/system-minion/
-COPY --from=tools /tools/claude /tools/codex /tools/rg /tools/node /usr/local/bin/
+COPY --from=tools /tools/claude /tools/codex /tools/codex-code-mode-host /tools/rg /tools/node /usr/local/bin/
 COPY --from=tools /tools/tools.sha256 /usr/local/share/system-minion/tools.sha256
 COPY system/apps/studio/server/examples/thread-minion/app/ /usr/local/share/system-minion/app/
 COPY system/apps/studio/server/examples/thread-minion/entry.sh /usr/local/bin/system-minion-entry
