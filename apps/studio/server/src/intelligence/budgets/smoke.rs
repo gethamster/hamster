@@ -31,6 +31,7 @@ async fn state(pool: PgPool) -> anyhow::Result<AppState> {
     Ok(AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
+            federation: Default::default(),
             bind: "127.0.0.1:0".parse()?,
             database_url: "isolated-regression".into(),
             public_origin: "http://localhost".into(),

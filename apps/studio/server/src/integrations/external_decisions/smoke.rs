@@ -221,6 +221,7 @@ pub(super) async fn fixture(pool: PgPool) -> anyhow::Result<Fixture> {
     let secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let smoke_secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let config = Config {
+        federation: Default::default(),
         bind: format!(
             "127.0.0.1:{}",
             reqwest::Url::parse(&configured_origin())?

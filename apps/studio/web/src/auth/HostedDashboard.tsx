@@ -1,0 +1,33 @@
+import { useEffect, useState } from 'react';
+import { Building2 } from 'lucide-react';
+import { useAuth } from './AuthBoundary';
+import { request } from '../api';
+import { Button } from '../components/ui/button';
+import { PageShell } from '../components/PageShell';
+import { ListPanel } from '../components/ListPanel';
+import { ListRow } from '../components/ListRow';
+
+type Tenant = { id: string; name: string; url: string };
+
+export function HostedDashboard() {
+  const { logout } = useAuth();
+  const [tenants, setTenants] = useState<Tenant[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let current = true;
+    request<{ tenants: Tenant[] }>('/auth/tenants')
+      .then(result => { if (current) setTenants(result.tenants); })
+      .catch(failure => { if (current) setError(failure instanceof Error ? failure.message : 'Could not load your teams.'); })
+      .finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, []);
+  return <PageShell screenKey="hosted-dashboard">
+    <ListPanel title="Your teams" actions={<Button variant="ghost" onClick={() => void logout().catch(failure => setError(String(failure)))}>Sign out</Button>}>
+      {loading && <p role="status">Loading…</p>}
+      {error && <p role="alert">{error}</p>}
+      {!loading && !error && tenants.length === 0 && <p>You have not been added to a team.</p>}
+      {tenants.map(tenant => <ListRow key={tenant.id} icon={<Building2 size={18} />} title={tenant.name} onClick={() => window.location.assign(tenant.url)} />)}
+    </ListPanel>
+  </PageShell>;
+}

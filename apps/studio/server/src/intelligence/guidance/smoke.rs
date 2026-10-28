@@ -17,6 +17,7 @@ async fn postgres_versioned_guidance_scope_and_execution_pins() {
             .unwrap(),
     );
     let config = crate::config::Config {
+        federation: Default::default(),
         bind: "127.0.0.1:17510".parse().unwrap(),
         database_url: String::new(),
         public_origin: "http://localhost:17510".into(),
