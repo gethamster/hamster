@@ -127,7 +127,9 @@ pub async fn enroll(
     app.identity
         .provisioner(&app.config, &app.http, &headers)
         .await?;
-    crate::config::tenant_name(&tenant)
+    app.config
+        .deployment_profile
+        .tenant_name(&tenant)
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant"))?;
     let _guard = app.store.mutation.lock().await;
     let mut binding = app

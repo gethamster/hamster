@@ -151,3 +151,48 @@ public rollout, qualify the exact service image against a real authenticated
 tenant System sandbox and adversarial sibling tenant. Preserve public route
 ownership, cookie isolation, stream revocation and current provider/runtime
 evidence. The existing adapter helper alone does not establish product completion.
+
+## Native standalone Foundry
+
+A single-VM installation explicitly sets `deployment_profile` to
+`standalone-foundry` in its private `SANDBOX_PREVIEW_CONFIG` JSON. Omission keeps
+the hosted configuration unchanged. The standalone profile requires exactly one
+enrolled tenant and these exact origins:
+
+```json
+{
+  "schema_version": 1,
+  "deployment_profile": "standalone-foundry",
+  "domain": "foundry.tryhamster.dev",
+  "access_origin": "https://127.0.0.1:17321",
+  "access_ca_pem": "<Access public CA PEM>",
+  "tenants": [{
+    "tenant_id": "foundry",
+    "workspace_id": "foundry",
+    "origin": "https://foundry.tryhamster.dev",
+    "foundry_origin": "https://127.0.0.1:17311",
+    "foundry_ca_pem": "<Studio public CA PEM>",
+    "service_token_file": "/run/foundry/preview/foundry.token",
+    "sandbox_image": "<qualified registry/image@sha256:digest>",
+    "workload_template": "system-agent",
+    "workload_template_version": "<actual enrolled positive version>"
+  }]
+}
+```
+
+The certificate authorities are pinned independently. Each private server
+certificate requires IP SAN `127.0.0.1`; TLS verification, proxy rejection and
+redirect rejection remain enabled. The service token, sandbox image and template
+version must come from actual Access enrollment and the configured guest image.
+No Kubernetes tenant DNS alias or local fixture receipt is required or accepted
+as enrollment evidence.
+
+Set `SANDBOX_PREVIEW_CONTROL_BIND=127.0.0.1:17322`,
+`SANDBOX_PREVIEW_PUBLIC_BIND=127.0.0.1:17323`, and
+`SANDBOX_PREVIEW_WEB_DIR` to the absolute native web asset directory. Route the
+Foundry host's `/sandbox-previews` to the private control listener and dedicated
+`*.foundry.tryhamster.dev` preview hosts to the public listener through TLS.
+Generated preview hosts are `pv-<32 lowercase hex>.foundry.tryhamster.dev`;
+`tryhamster.dev`'s shared tenant wildcard remains independent. The existing
+Foundry session, CSRF, conversation authorization, exact sandbox inspection and
+stream revocation requirements apply to every native preview.

@@ -272,6 +272,7 @@ pub(crate) async fn fixture() -> Fixture {
         audience: "openshell".into(),
         gateway_endpoint: base.clone(),
         sandbox_image: format!("registry.example/guest@sha256:{}", "a".repeat(64)),
+        deployment_profile: Default::default(),
         sandbox_resource_profile: Default::default(),
         network_profile_file: None,
         network_profile: None,
@@ -1069,4 +1070,101 @@ async fn lifecycle_waiting_for_gateway_headers_is_cancelled_by_actual_authority_
         .expect("proxy response joins");
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     hold.release.notify_one();
+}
+
+#[tokio::test]
+async fn standalone_foundry_keeps_request_identity_and_workspace_checks() {
+    use system_sandbox_access::config::DeploymentProfile;
+    let mut f = fixture().await;
+    let state_dir = f._dir.path().join("standalone");
+    let config = Config {
+        deployment_profile: DeploymentProfile::StandaloneFoundry,
+        listen: "127.0.0.1:17320".parse().expect("loopback"),
+        issuer: "https://127.0.0.1:17321".into(),
+        google_audience: "https://127.0.0.1:17321".into(),
+        gateway_endpoint: "https://127.0.0.1:29670".into(),
+        foundry_endpoint_template: "https://127.0.0.1:17311/internal/sandbox/authorize".into(),
+        state_dir,
+        ..f.app.config.as_ref().clone()
+    };
+    config.validate().expect("standalone configuration");
+    let store = Store::open_for_profile(&config.state_dir, config.deployment_profile)
+        .expect("private standalone state");
+    let binding = store.prepare("foundry").expect("Foundry identity");
+    store.publish(binding).expect("test enrollment");
+    f.token = store.credential("foundry").expect("private credential");
+    f.app.store = store;
+    f.app.config = Arc::new(config);
+    let app = system_sandbox_access::router(f.app.clone());
+    let own = GetSandboxRequest {
+        name: "job".into(),
+        workspace_scope: scope("foundry"),
+    }
+    .encode_to_vec();
+    let mut missing_actor = request(&f, "GetSandbox", own.clone());
+    missing_actor.headers_mut().remove("x-foundry-actor-id");
+    assert_eq!(
+        app.clone()
+            .oneshot(missing_actor)
+            .await
+            .expect("response")
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let mut duplicate_actor = request(&f, "GetSandbox", own.clone());
+    duplicate_actor.headers_mut().append(
+        "x-foundry-actor-id",
+        uuid::Uuid::new_v4().to_string().parse().expect("header"),
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(duplicate_actor)
+            .await
+            .expect("response")
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let mut bad_token = request(&f, "GetSandbox", own);
+    bad_token.headers_mut().insert(
+        "authorization",
+        "Bearer caller-selected".parse().expect("header"),
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(bad_token)
+            .await
+            .expect("response")
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let other = GetSandboxRequest {
+        name: "job".into(),
+        workspace_scope: scope("tenant-a"),
+    }
+    .encode_to_vec();
+    assert_eq!(
+        app.clone()
+            .oneshot(request(&f, "GetSandbox", other))
+            .await
+            .expect("response")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let response = app
+        .oneshot(
+            http::Request::builder()
+                .method("PUT")
+                .uri("/v1/tenants/foundry/workspace")
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(
+        response.status(),
+        StatusCode::UNAUTHORIZED,
+        "profile never replaces verified provisioner identity"
+    );
+    assert_eq!(f.state.calls.load(Ordering::SeqCst), 0);
 }

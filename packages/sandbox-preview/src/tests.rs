@@ -153,6 +153,7 @@ pub(crate) fn fixture() -> Fixture {
         })
         .collect::<HashMap<_, _>>();
     let config = config::Config {
+        deployment_profile: Default::default(),
         domain: "tryhamster.dev".into(),
         access_origin: "https://access.invalid".into(),
         access_ca: "unused".into(),

@@ -360,6 +360,7 @@ pub async fn authorize(
         .context("tenant authorization certificate missing")?;
     let client = reqwest::Client::builder()
         .tls_built_in_root_certs(false)
+        .no_proxy()
         .add_root_certificate(reqwest::Certificate::from_pem(certificate.as_bytes())?)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))

@@ -1,7 +1,6 @@
 //! Read-only evidence for adopting an already provisioned tenant workspace.
 use crate::{
     ApiError, App,
-    config::tenant_name,
     proto::openshell::{
         datamodel::v1::{Workspace, WorkspacePhase},
         v1::*,
@@ -44,7 +43,10 @@ async fn authorized_snapshot(
     app.identity
         .provisioner(&app.config, &app.http, headers)
         .await?;
-    tenant_name(tenant).map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant"))?;
+    app.config
+        .deployment_profile
+        .tenant_name(tenant)
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant"))?;
     snapshot(app, tenant).await
 }
 
@@ -101,8 +103,8 @@ fn verified_binding(app: &App, tenant: &str) -> Result<Binding, ApiError> {
         .store
         .credential(tenant)
         .map_err(|_| unavailable("credential_unavailable"))?;
-    let expected =
-        Binding::for_tenant(tenant, &token).map_err(|_| unavailable("binding_invalid"))?;
+    let expected = Binding::for_profile(tenant, &token, app.config.deployment_profile)
+        .map_err(|_| unavailable("binding_invalid"))?;
     if binding.tenant_id != expected.tenant_id
         || binding.workspace_id != expected.workspace_id
         || binding.team_namespace != expected.team_namespace
