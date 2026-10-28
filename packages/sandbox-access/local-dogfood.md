@@ -1,0 +1,116 @@
+# Local System backend qualification
+
+The ignored Rust test `local_dogfood::serve_real_gateway` serves the production
+sandbox-access router over verified loopback TLS and seeds a real unmodified
+OpenShell gateway through a separate operator mTLS identity. The ordinary System
+backend still supplies its tenant credential and authenticated context to the
+production proxy; that proxy mints scoped JWTs validated by the gateway. OpenShell
+commands, files, preview forwarding and Kata execution are never mocked.
+
+Only the owning Foundry authorization endpoint is a test fixture. It checks the
+tenant credential, actor, organization, conversation, project, operation UUID,
+action and one bound sandbox name. This proves the System transport/runtime
+chain. It does not qualify Google provisioning or real provider/Foundry login.
+Those remain separate product acceptance gates.
+
+Prepare a fresh private configuration file (`0600`) containing:
+
+```json
+{
+  "root": "/absolute/private/new-dogfood-run",
+  "listen": "127.0.0.1:38455",
+  "gateway_endpoint": "https://127.0.0.1:29670",
+  "gateway_ca_file": "/absolute/private/ca.crt",
+  "operator_certificate_file": "/absolute/private/operator.crt",
+  "operator_key_file": "/absolute/private/operator.key",
+  "tls_certificate_file": "/absolute/private/server.crt",
+  "tls_key_file": "/absolute/private/server.key",
+  "sandbox_image": "registry.example/qualified-guest@sha256:REPLACE_WITH_64_LOWERCASE_HEX_DIGEST"
+}
+```
+
+The root must not exist; its parent must exist. The operator certificate must be
+signed by the gateway client CA with `OU=operator` and clientAuth usage. The TLS
+certificate must cover the fixture's numeric loopback address and chain to
+`gateway_ca_file`. Use the operator-selected local 1 CPU/2 GiB runtime and the
+exact qualified guest digest, including the Rust `kata-workspace` helper.
+
+For EC operator identities, generate named-curve P-256 PKCS8 keys explicitly
+(`ec_param_enc:named_curve`) and sign the certificate with SHA-256. LibreSSL's
+explicit-parameter EC default is rejected by the actual Rust TLS provider even
+inside a PKCS8 wrapper. The fixture validates key support before starting its
+listener, so a local key encoding error cannot masquerade as a gateway outage.
+
+Inside a fresh private fixture directory, issue the operator identity with:
+
+```sh
+umask 077
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
+  -pkeyopt ec_param_enc:named_curve -out operator.key
+openssl req -new -sha256 -key operator.key \
+  -subj '/CN=local-dogfood-operator/OU=operator' -out operator.csr
+cat > operator.ext <<'EOF'
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature
+extendedKeyUsage=clientAuth
+EOF
+openssl x509 -req -sha256 -in operator.csr \
+  -CA /absolute/private/ca.crt -CAkey /absolute/private/ca.key \
+  -CAserial operator-ca.srl -CAcreateserial -days 2 \
+  -extfile operator.ext -out operator.crt
+openssl verify -CAfile /absolute/private/ca.crt operator.crt
+```
+
+`genpkey` writes the named-curve private key in PKCS8 format. Keep these files
+private; neither a private key nor a bearer token belongs in validation output.
+
+Start the fixture first:
+
+```sh
+SANDBOX_DOGFOOD_CONFIG=/absolute/private/fixture.json \
+cargo test --manifest-path packages/sandbox-access/Cargo.toml --locked --lib \
+  local_dogfood::serve_real_gateway -- --ignored --exact --nocapture --test-threads=1
+```
+
+After the public `issuer-ready` event, start the real adapter and gateway. Keep
+gateway TLS enabled and configure it to trust the fixture's public CA using
+`SSL_CERT_FILE`. Select the real external compute driver and use these gateway
+authentication arguments:
+
+```text
+--enable-operator-auth true
+--enable-mtls-auth false
+--oidc-issuer https://127.0.0.1:38455
+--oidc-audience openshell-cli
+--oidc-roles-claim realm_access.roles
+--oidc-user-role openshell-user
+--oidc-scopes-claim scope
+--grpc-rate-limit-requests 600
+--grpc-rate-limit-window-seconds 60
+```
+
+The fixture retries operator enrollment for at most two minutes. It creates the
+owned `local-dogfood` workspace, its tenant User membership and `system-agent`
+template through real gateway APIs, using the production immutable template
+verification with the local resource profile. It then publishes the production
+access binding and writes `root/consumer-env.json` mode `0600`. That receipt
+contains the private tenant credential and all System configuration, including
+the observed template resource version and authenticated session options. Load
+its JSON values directly into the consumer process environment; do not print,
+source, commit or turn the receipt into shell command text.
+
+Run the real consumer gate with that environment:
+
+```sh
+cargo test --manifest-path apps/agent/Cargo.toml --locked --lib \
+  openshell::tests::live_tests::live_system_backend_uses_real_gateway_and_kata \
+  -- --ignored --exact --nocapture --test-threads=1
+```
+
+The consumer owns sandbox lifecycle and deletion. Creating `root/revoked`
+causes the fixture to deny authorization; the production access proxy rechecks
+live streams every second. Remove only that test-owned marker to restore access
+for explicit cleanup. Create `root/stop` after deleting the sandbox to terminate
+the fixture and write private authorization counts to
+`root/authority-evidence.json`. The fixture otherwise expires after 30 minutes.
+Keep PKI and receipts private and retain only nonsecret validation evidence.

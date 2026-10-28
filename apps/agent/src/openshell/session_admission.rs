@@ -1,0 +1,404 @@
+//! Private ownership and cleanup authority retained before execution admission.
+
+use super::{Remote, stable_request, wire};
+use crate::openshell::{config::Context, rpc::Rpc};
+use anyhow::{Result, ensure};
+use std::time::Duration;
+
+const READY_TIMEOUT: Duration = Duration::from_secs(720);
+const ABSENCE_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Default)]
+pub(super) struct State {
+    owner: Option<Context>,
+    cleanup: Cleanup,
+}
+#[derive(Clone, Default)]
+enum Cleanup {
+    #[default]
+    None,
+    Pending {
+        rpc: Rpc,
+        request: wire::Create,
+    },
+    Verified {
+        rpc: Rpc,
+        id: String,
+        newly_created: bool,
+        delete_request: String,
+    },
+    Absent,
+}
+impl State {
+    fn pin(&self, context: &Context) -> Result<Self> {
+        ensure!(
+            self.owner.as_ref().is_none_or(|owner| owner == context),
+            "OpenShell handle cannot change its authenticated owner after an admission attempt"
+        );
+        Ok(Self {
+            owner: Some(context.clone()),
+            cleanup: self.cleanup.clone(),
+        })
+    }
+    fn with_cleanup(&self, cleanup: Cleanup) -> Self {
+        Self {
+            owner: self.owner.clone(),
+            cleanup,
+        }
+    }
+    fn verify_rpc_owner(&self, rpc: &Rpc) -> Result<()> {
+        ensure!(
+            self.owner.as_ref() == Some(&rpc.context),
+            "OpenShell cleanup owner mismatch"
+        );
+        Ok(())
+    }
+}
+impl Remote {
+    pub async fn admit(&self, context: Context) -> Result<()> {
+        let mut state = self.admission.lock().await;
+        *state = state.pin(&context)?;
+        ensure!(
+            !matches!(state.cleanup, Cleanup::Absent),
+            "OpenShell sandbox was removed; use a new session identity"
+        );
+        if let Some(rpc) = self.rpc.get() {
+            ensure!(
+                rpc.context == context,
+                "OpenShell handle cannot change its authenticated owner"
+            );
+            return Ok(());
+        }
+        let result = self.admit_owned(context, &mut state).await;
+        if let Err(error) = result {
+            return match self.compensate_owned(&mut state).await {
+                Ok(_) => Err(error),
+                Err(cleanup) => Err(anyhow::anyhow!(
+                    "{error}; OpenShell cleanup unverified: {cleanup}"
+                )),
+            };
+        }
+        Ok(())
+    }
+    async fn admit_owned(&self, context: Context, state: &mut State) -> Result<()> {
+        let (mut rpc, sandbox, newly_created) =
+            if let Cleanup::Pending { rpc, request } = &state.cleanup {
+                let rpc = rpc.clone();
+                state.verify_rpc_owner(&rpc)?;
+                let response: wire::SandboxResponse = rpc
+                    .unary(
+                        "/openshell.v1.OpenShell/CreateSandbox",
+                        request.clone(),
+                        &request.request_id,
+                    )
+                    .await?;
+                (
+                    rpc,
+                    response
+                        .sandbox
+                        .ok_or_else(|| anyhow::anyhow!("OpenShell creation omitted sandbox"))?,
+                    true,
+                )
+            } else if let Cleanup::Verified {
+                rpc,
+                id,
+                newly_created,
+                ..
+            } = &state.cleanup
+            {
+                // A failed attempt already pinned this generation. A retry must
+                // not turn a foreign same-name lookup into new cleanup authority.
+                let rpc = rpc.clone();
+                state.verify_rpc_owner(&rpc)?;
+                let sandbox = rpc
+                    .find(&self.name)
+                    .await?
+                    .ok_or_else(|| anyhow::anyhow!("OpenShell retained sandbox is absent"))?;
+                rpc.verify(&sandbox, &self.name, Some(id))?;
+                (rpc, sandbox, *newly_created)
+            } else {
+                let rpc = Rpc::connect(self.config.clone(), context).await?;
+                match rpc.find(&self.name).await? {
+                    Some(sandbox) => (rpc, sandbox, false),
+                    None => {
+                        ensure!(
+                            self.expected_id.is_none(),
+                            "persisted OpenShell sandbox no longer exists"
+                        );
+                        let request = self.create_request(&rpc);
+                        // Record dispatch intent before awaiting a result that could be lost.
+                        *state = state.with_cleanup(Cleanup::Pending {
+                            rpc: rpc.clone(),
+                            request: request.clone(),
+                        });
+                        let response: wire::SandboxResponse = rpc
+                            .unary(
+                                "/openshell.v1.OpenShell/CreateSandbox",
+                                request.clone(),
+                                &request.request_id,
+                            )
+                            .await?;
+                        (
+                            rpc,
+                            response.sandbox.ok_or_else(|| {
+                                anyhow::anyhow!("OpenShell creation omitted sandbox")
+                            })?,
+                            true,
+                        )
+                    }
+                }
+            };
+        let id = rpc.verify(&sandbox, &self.name, self.expected_id.as_deref())?;
+        rpc.sandbox_id = Some(id.clone());
+        let delete_request = match &state.cleanup {
+            Cleanup::Verified {
+                id: retained,
+                delete_request,
+                ..
+            } if retained == &id => delete_request.clone(),
+            _ => uuid::Uuid::new_v4().to_string(),
+        };
+        *state = state.with_cleanup(Cleanup::Verified {
+            rpc: rpc.clone(),
+            id: id.clone(),
+            newly_created,
+            delete_request,
+        });
+        if sandbox
+            .status
+            .as_ref()
+            .is_some_and(|status| matches!(status.phase, 7 | 12))
+        {
+            let operation = uuid::Uuid::new_v4().to_string();
+            let _: wire::SandboxResponse = rpc
+                .unary(
+                    "/openshell.v1.OpenShell/StartSandbox",
+                    wire::Lifecycle {
+                        name: self.name.clone(),
+                        workspace_scope: rpc.scope(),
+                        request_id: operation.clone(),
+                    },
+                    &operation,
+                )
+                .await?;
+        }
+        self.wait_ready(&rpc, &id, false).await?;
+        // Cleanup authority is already retained. Only this point admits execution.
+        self.live_id
+            .set(id)
+            .map_err(|_| anyhow::anyhow!("OpenShell identity already set"))?;
+        self.rpc
+            .set(rpc)
+            .map_err(|_| anyhow::anyhow!("OpenShell execution admission already set"))?;
+        Ok(())
+    }
+    fn create_request(&self, rpc: &Rpc) -> wire::Create {
+        wire::Create {
+            spec: Some(wire::Spec {
+                template: None,
+                policy: Some(wire::VmPolicy { version: 1 }),
+                command: vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "while :; do sleep 3600; done".into(),
+                ],
+                tty: false,
+            }),
+            name: self.name.clone(),
+            labels: [(
+                "system.horde.sh/conversation".into(),
+                rpc.context.conversation_id.clone(),
+            )]
+            .into(),
+            workload_template: self.config.workload_template.clone(),
+            workspace_scope: rpc.scope(),
+            request_id: stable_request(&self.name),
+        }
+    }
+    async fn wait_ready(&self, rpc: &Rpc, id: &str, resume: bool) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
+        let mut started = false;
+        loop {
+            let sandbox = rpc
+                .find(&self.name)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("OpenShell sandbox disappeared during admission"))?;
+            rpc.verify(&sandbox, &self.name, Some(id))?;
+            let phase = sandbox
+                .status
+                .as_ref()
+                .map(|status| status.phase)
+                .unwrap_or(0);
+            if phase == 2 {
+                return Ok(());
+            }
+            if resume && matches!(phase, 7 | 12) && !started {
+                let operation = uuid::Uuid::new_v4().to_string();
+                let _: wire::SandboxResponse = rpc
+                    .unary(
+                        "/openshell.v1.OpenShell/StartSandbox",
+                        wire::Lifecycle {
+                            name: self.name.clone(),
+                            workspace_scope: rpc.scope(),
+                            request_id: operation.clone(),
+                        },
+                        &operation,
+                    )
+                    .await?;
+                started = true;
+            }
+            ensure!(
+                !matches!(phase, 3 | 4 | 9),
+                "OpenShell sandbox failed admission"
+            );
+            ensure!(
+                tokio::time::Instant::now() < deadline,
+                "OpenShell sandbox readiness deadline exceeded"
+            );
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+    pub(super) async fn ready(&self) -> Result<()> {
+        let rpc = self.rpc()?;
+        self.wait_ready(rpc, self.id().await?, true).await
+    }
+    pub(crate) async fn commit_initialization(&self) -> Result<()> {
+        let mut state = self.admission.lock().await;
+        let Cleanup::Verified {
+            rpc,
+            id,
+            delete_request,
+            ..
+        } = &state.cleanup
+        else {
+            anyhow::bail!("OpenShell sandbox was removed before initialization completed")
+        };
+        *state = state.with_cleanup(Cleanup::Verified {
+            rpc: rpc.clone(),
+            id: id.clone(),
+            newly_created: false,
+            delete_request: delete_request.clone(),
+        });
+        Ok(())
+    }
+    pub(crate) async fn compensate_newly_created(&self) -> Result<bool> {
+        let mut state = self.admission.lock().await;
+        self.compensate_owned(&mut state).await
+    }
+    async fn compensate_owned(&self, state: &mut State) -> Result<bool> {
+        match &state.cleanup {
+            Cleanup::Pending { .. } => anyhow::bail!(
+                "creation result is unknown; retry admission with the original owner and request identity before cleanup"
+            ),
+            Cleanup::Verified {
+                newly_created: true,
+                ..
+            } => {
+                self.delete_owned(state).await?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+    pub async fn delete(&self) -> Result<()> {
+        let mut state = self.admission.lock().await;
+        self.delete_owned(&mut state).await
+    }
+    async fn delete_owned(&self, state: &mut State) -> Result<()> {
+        let (rpc, id, operation) = match &state.cleanup {
+            Cleanup::None | Cleanup::Absent => return Ok(()),
+            Cleanup::Pending { .. } => anyhow::bail!(
+                "OpenShell creation result is unverified; cleanup cannot be confirmed"
+            ),
+            Cleanup::Verified {
+                rpc,
+                id,
+                delete_request,
+                ..
+            } => (rpc.clone(), id.clone(), delete_request.clone()),
+        };
+        state.verify_rpc_owner(&rpc)?;
+        let Some(observed) = self.cleanup_observation(&rpc).await? else {
+            *state = state.with_cleanup(Cleanup::Absent);
+            return Ok(());
+        };
+        rpc.verify(&observed, &self.name, Some(&id))?;
+        let deleted: wire::Deleted = rpc
+            .unary(
+                "/openshell.v1.OpenShell/DeleteSandbox",
+                wire::Delete {
+                    name: self.name.clone(),
+                    workspace_scope: rpc.scope(),
+                    allow_missing: true,
+                    request_id: operation.clone(),
+                },
+                &operation,
+            )
+            .await?;
+        ensure!(
+            deleted.sandbox_id.is_empty() || deleted.sandbox_id == id,
+            "OpenShell deletion identity mismatch"
+        );
+        let deadline = tokio::time::Instant::now() + ABSENCE_TIMEOUT;
+        loop {
+            match self.cleanup_observation(&rpc).await? {
+                None => {
+                    *state = state.with_cleanup(Cleanup::Absent);
+                    return Ok(());
+                }
+                Some(observed) => {
+                    rpc.verify(&observed, &self.name, Some(&id))?;
+                }
+            }
+            ensure!(
+                tokio::time::Instant::now() < deadline,
+                "OpenShell deletion absence remains unverified; retry cleanup"
+            );
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+    async fn cleanup_observation(&self, rpc: &Rpc) -> Result<Option<wire::Sandbox>> {
+        // The access proxy resolves UUID guards before forwarding. Keep that
+        // guard on mutations, but read absence without it and verify every
+        // present object's exact retained UUID before any mutation.
+        let mut observer = rpc.clone();
+        observer.sandbox_id = None;
+        observer.find(&self.name).await
+    }
+    pub async fn stop(&self) -> Result<()> {
+        let state = self.admission.lock().await;
+        let (rpc, id) = match &state.cleanup {
+            Cleanup::None | Cleanup::Absent => return Ok(()),
+            Cleanup::Pending { .. } => {
+                anyhow::bail!("OpenShell creation result is unverified; stop cannot be confirmed")
+            }
+            Cleanup::Verified { rpc, id, .. } => (rpc, id),
+        };
+        state.verify_rpc_owner(rpc)?;
+        let observed = rpc
+            .find(&self.name)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("OpenShell sandbox missing before stop"))?;
+        rpc.verify(&observed, &self.name, Some(id))?;
+        let operation = uuid::Uuid::new_v4().to_string();
+        let response: wire::SandboxResponse = rpc
+            .unary(
+                "/openshell.v1.OpenShell/StopSandbox",
+                wire::Lifecycle {
+                    name: self.name.clone(),
+                    workspace_scope: rpc.scope(),
+                    request_id: operation.clone(),
+                },
+                &operation,
+            )
+            .await?;
+        rpc.verify(
+            &response
+                .sandbox
+                .ok_or_else(|| anyhow::anyhow!("OpenShell stop omitted sandbox"))?,
+            &self.name,
+            Some(id),
+        )?;
+        Ok(())
+    }
+}

@@ -16,6 +16,9 @@ extern crate self as system_sandbox_access;
 #[path = "../tests/proxy.rs"]
 mod test_fixture;
 
+#[cfg(test)]
+mod local_dogfood;
+
 /// Unmodified OpenShell v0.1.6 wire contracts.
 #[allow(clippy::all, rustdoc::invalid_html_tags)]
 pub mod proto {

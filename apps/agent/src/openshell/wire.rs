@@ -35,6 +35,10 @@ pub struct Spec {
     pub template: Option<Template>,
     #[prost(message, optional, tag = "7")]
     pub policy: Option<VmPolicy>,
+    #[prost(string, repeated, tag = "12")]
+    pub command: Vec<String>,
+    #[prost(bool, tag = "13")]
+    pub tty: bool,
 }
 #[derive(Clone, PartialEq, Message)]
 pub struct Status {

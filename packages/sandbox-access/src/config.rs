@@ -4,6 +4,32 @@ use serde::Deserialize;
 use std::{collections::BTreeSet, path::PathBuf};
 use url::Url;
 
+/// Operator-selected capacities; enrollment callers cannot select or enlarge them.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum SandboxResourceProfile {
+    /// Existing hosted capacity, preserving the default enrollment contract.
+    #[default]
+    #[serde(rename = "hosted-2cpu-4gib")]
+    Hosted2Cpu4Gib,
+    /// Qualified lightweight local Kata capacity.
+    #[serde(rename = "local-1cpu-2gib")]
+    Local1Cpu2Gib,
+}
+impl SandboxResourceProfile {
+    pub(crate) fn resources(self) -> crate::proto::openshell::v1::SandboxResources {
+        let (cpu, memory) = match self {
+            Self::Hosted2Cpu4Gib => ("2", "4Gi"),
+            Self::Local1Cpu2Gib => ("1", "2Gi"),
+        };
+        crate::proto::openshell::v1::SandboxResources {
+            cpu: cpu.into(),
+            memory: memory.into(),
+            gpu: None,
+        }
+    }
+}
+
 /// Deployment configuration containing references to privately mounted key material.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,6 +40,9 @@ pub struct Config {
     pub gateway_endpoint: String,
     /// Qualified guest image selected by the operator, never by an enrollment caller.
     pub sandbox_image: String,
+    /// Immutable operator capacity profile; existing deployments retain hosted defaults.
+    #[serde(default)]
+    pub sandbox_resource_profile: SandboxResourceProfile,
     pub foundry_endpoint_template: String,
     pub google_audience: String,
     pub provisioner_emails: BTreeSet<String>,
@@ -171,5 +200,48 @@ mod tests {
         ] {
             assert!(validate_image(image).is_err(), "reject {image}");
         }
+    }
+
+    #[test]
+    fn resource_profiles_are_closed_and_default_to_the_existing_hosted_shape() {
+        use super::SandboxResourceProfile;
+        assert_eq!(
+            SandboxResourceProfile::default(),
+            SandboxResourceProfile::Hosted2Cpu4Gib
+        );
+        assert_eq!(
+            serde_json::from_str::<SandboxResourceProfile>("\"local-1cpu-2gib\"")
+                .expect("valid test fixture"),
+            SandboxResourceProfile::Local1Cpu2Gib
+        );
+        assert!(serde_json::from_str::<SandboxResourceProfile>("\"custom-8cpu\"").is_err());
+        assert!(
+            serde_json::from_str::<super::Config>(r#"{"sandbox_resource_profile":"custom-8cpu"}"#)
+                .is_err()
+        );
+        let value = serde_json::json!({
+            "listen":"127.0.0.1:8080", "issuer":"https://localhost",
+            "audience":"openshell-cli", "gateway_endpoint":"https://localhost:29670",
+            "sandbox_image":format!("registry.example/guest@sha256:{}", "a".repeat(64)),
+            "foundry_endpoint_template":"https://localhost/tenant/{tenant}/internal/sandbox/authorize",
+            "google_audience":"https://localhost", "provisioner_emails":["manager@example.iam.gserviceaccount.com"],
+            "state_dir":"/tmp/state", "signing_key_file":"/tmp/signing-key",
+            "jwks_file":"/tmp/jwks", "signing_key_id":"test", "private_ca_file":"/tmp/ca",
+            "admin_client_cert_file":"/tmp/cert", "admin_client_key_file":"/tmp/key"
+        });
+        let default: super::Config =
+            serde_json::from_value(value.clone()).expect("valid operator configuration");
+        assert_eq!(
+            default.sandbox_resource_profile,
+            SandboxResourceProfile::Hosted2Cpu4Gib
+        );
+        let mut local = value;
+        local["sandbox_resource_profile"] = "local-1cpu-2gib".into();
+        let local: super::Config =
+            serde_json::from_value(local).expect("valid local operator configuration");
+        assert_eq!(
+            local.sandbox_resource_profile,
+            SandboxResourceProfile::Local1Cpu2Gib
+        );
     }
 }

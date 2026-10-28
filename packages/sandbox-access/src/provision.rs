@@ -248,8 +248,13 @@ pub async fn enroll(
         }
         Err(error) => return Err(remote(error)),
     }
-    let template_version =
-        crate::templates::ensure(&mut client, &binding, &app.config.sandbox_image).await?;
+    let template_version = crate::templates::ensure(
+        &mut client,
+        &binding,
+        &app.config.sandbox_image,
+        app.config.sandbox_resource_profile,
+    )
+    .await?;
     app.store
         .publish(binding.clone())
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
@@ -303,7 +308,13 @@ pub async fn remove(
         Err(error) if error.code() == tonic::Code::NotFound => (),
         Err(error) => return Err(remote(error)),
     }
-    crate::templates::remove(&mut client, &binding, &app.config.sandbox_image).await?;
+    crate::templates::remove(
+        &mut client,
+        &binding,
+        &app.config.sandbox_image,
+        app.config.sandbox_resource_profile,
+    )
+    .await?;
     let remove_member = client
         .remove_workspace_member(request(
             &app,
@@ -349,6 +360,78 @@ pub async fn ready(State(app): State<App>) -> Result<StatusCode, ApiError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn enrollment_callers_cannot_select_operator_resources() {
+        assert!(
+            serde_json::from_value::<super::Enrollment>(serde_json::json!({
+                "sandbox_resource_profile":"local-1cpu-2gib"
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<super::Enrollment>(serde_json::json!({
+                "resources":{"cpu":"32","memory":"128Gi"}
+            }))
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn local_operator_template_is_exact_and_conflicting_hosted_profile_is_retained() {
+        use crate::config::SandboxResourceProfile;
+        let fixture = crate::test_fixture::fixture().await;
+        let binding = fixture
+            .app
+            .store
+            .prepare("local-dogfood")
+            .expect("private fixture binding");
+        let mut client = super::admin_client(&fixture.app)
+            .await
+            .expect("authenticated operator channel");
+        let version = crate::templates::ensure(
+            &mut client,
+            &binding,
+            &fixture.app.config.sandbox_image,
+            SandboxResourceProfile::Local1Cpu2Gib,
+        )
+        .await
+        .expect("local template creation");
+        assert_eq!(version, "1");
+        let key = "local-dogfood/system-agent";
+        let original = fixture
+            .state
+            .templates
+            .lock()
+            .await
+            .get(key)
+            .expect("observed local template")
+            .clone();
+        let workload = original
+            .spec
+            .as_ref()
+            .expect("template spec")
+            .workload
+            .as_ref()
+            .expect("template workload");
+        let resources = workload.resources.as_ref().expect("template capacities");
+        assert_eq!(resources.cpu, "1");
+        assert_eq!(resources.memory, "2Gi");
+        assert!(
+            crate::templates::ensure(
+                &mut client,
+                &binding,
+                &fixture.app.config.sandbox_image,
+                SandboxResourceProfile::Hosted2Cpu4Gib
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            fixture.state.templates.lock().await.get(key),
+            Some(&original)
+        );
+    }
+
     use super::*;
     use axum::{body::Body, http::Request};
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
