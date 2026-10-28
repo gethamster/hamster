@@ -109,9 +109,17 @@ authentication arguments:
 ```
 
 The fixture retries operator enrollment for at most two minutes. It creates the
-owned `local-dogfood` workspace, its tenant User membership and `system-agent`
-template through real gateway APIs, using the production immutable template
-verification with the local resource profile. It then publishes the production
+owned `local-dogfood` workspace and uses the production membership helper to
+add and verify `tenant:local-dogfood` as Workspace User. When
+`network_profile_file` is configured, that helper also enrolls
+`tenant:local-dogfood:network-policy` as Workspace Admin in this workspace. The
+ordinary tenant remains a User; only validated scoped policy updates receive
+the broker subject's `config:write` JWT. The helper rejects unexpected subjects
+or roles and verifies the complete membership set on every enrollment retry.
+
+The fixture creates the `system-agent` template through real gateway APIs,
+using production immutable template verification with the local resource
+profile. It then publishes the production
 access binding and writes `root/consumer-env.json` mode `0600`. That receipt
 contains the private tenant credential and all System configuration, including
 the observed template resource version and authenticated session options. Load

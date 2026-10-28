@@ -60,6 +60,15 @@ pub(crate) struct ServerState {
     input_frames: Arc<AtomicUsize>,
     header_hold: Arc<std::sync::Mutex<Option<HeaderHold>>>,
     initial_policy: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    authorities: Arc<std::sync::Mutex<Vec<(String, Value)>>>,
+    pub(crate) members: Arc<
+        tokio::sync::Mutex<
+            std::collections::HashMap<
+                String,
+                Vec<system_sandbox_access::proto::openshell::v1::WorkspaceMember>,
+            >,
+        >,
+    >,
     pub(crate) templates: Arc<
         tokio::sync::Mutex<
             std::collections::HashMap<
@@ -202,6 +211,8 @@ pub(crate) async fn fixture() -> Fixture {
         input_frames: Arc::new(AtomicUsize::new(0)),
         header_hold: Default::default(),
         initial_policy: Default::default(),
+        authorities: Default::default(),
+        members: Default::default(),
     };
     let routes = Router::new()
         .route(
@@ -366,6 +377,13 @@ async fn upstream(
         .expect("signed scoped identity")
         .claims
     };
+    if !admin {
+        state
+            .authorities
+            .lock()
+            .expect("fixture authorities")
+            .push((method.clone(), claims.clone()));
+    }
     let hold = state
         .header_hold
         .lock()
@@ -509,26 +527,68 @@ async fn upstream(
             }
             "AddWorkspaceMember" => {
                 let request = v::AddWorkspaceMemberRequest::decode(&body[5..]).expect("membership");
+                let workspace = selected_workspace(request.workspace_scope);
+                let mut members = state.members.lock().await;
+                let members = members.entry(workspace).or_default();
+                if members
+                    .iter()
+                    .any(|member| member.principal_subject == request.principal_subject)
+                {
+                    return grpc(Vec::new(), 6);
+                }
+                let member = v::WorkspaceMember {
+                    principal_subject: request.principal_subject,
+                    role: request.role,
+                    ..Default::default()
+                };
+                members.push(member.clone());
                 grpc(
                     v::AddWorkspaceMemberResponse {
-                        member: Some(v::WorkspaceMember {
-                            principal_subject: request.principal_subject,
-                            role: request.role,
-                            ..Default::default()
-                        }),
+                        member: Some(member),
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
+            "ListWorkspaceMembers" => {
+                let request = v::ListWorkspaceMembersRequest::decode(&body[5..])
+                    .expect("membership readback");
+                let members = state
+                    .members
+                    .lock()
+                    .await
+                    .get(&selected_workspace(request.workspace_scope))
+                    .cloned()
+                    .unwrap_or_default();
+                grpc(
+                    v::ListWorkspaceMembersResponse {
+                        members,
+                        ..Default::default()
                     }
                     .encode_to_vec(),
                     0,
                 )
             }
             "ListSandboxes" => grpc(v::ListSandboxesResponse::default().encode_to_vec(), 0),
-            "RemoveWorkspaceMember" => grpc(
-                v::RemoveWorkspaceMemberResponse {
-                    outcome: v::DeletionOutcome::Completed as i32,
+            "RemoveWorkspaceMember" => {
+                let request = v::RemoveWorkspaceMemberRequest::decode(&body[5..])
+                    .expect("membership removal");
+                if let Some(members) = state
+                    .members
+                    .lock()
+                    .await
+                    .get_mut(&selected_workspace(request.workspace_scope))
+                {
+                    members.retain(|member| member.principal_subject != request.principal_subject);
                 }
-                .encode_to_vec(),
-                0,
-            ),
+                grpc(
+                    v::RemoveWorkspaceMemberResponse {
+                        outcome: v::DeletionOutcome::Completed as i32,
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
             "DeleteWorkspace" => {
                 let request =
                     v::DeleteWorkspaceRequest::decode(&body[5..]).expect("delete workspace");
@@ -553,7 +613,22 @@ async fn upstream(
             _ => grpc(Vec::new(), 12),
         };
     }
+    if method == "UpdateConfig" {
+        assert_eq!(claims["sub"], "tenant:tenant-a:network-policy");
+        assert_eq!(claims["scope"], "config:write");
+        assert_eq!(claims["realm_access"]["roles"], json!(["openshell-user"]));
+        return grpc(
+            v::UpdateConfigResponse {
+                version: 2,
+                policy_hash: "a".repeat(64),
+                ..Default::default()
+            }
+            .encode_to_vec(),
+            0,
+        );
+    }
     assert_eq!(claims["sub"], "tenant:tenant-a");
+    assert!(!claims["scope"].as_str().expect("scope").contains("config:"));
     assert_eq!(claims["realm_access"]["roles"], json!(["openshell-user"]));
     if method == "ExecSandbox" {
         let stream = async_stream::stream! {for _ in 0..100{tokio::time::sleep(Duration::from_millis(100)).await;yield Ok::<_,std::io::Error>(frame(ExecSandboxEvent{payload:Some(exec_sandbox_event::Payload::Stdout(ExecSandboxStdout{data:b"working".to_vec()}))}.encode_to_vec()));}};
@@ -900,6 +975,49 @@ async fn scoped_policy_updates_require_identity_and_operator_network_ceiling_bef
         before + 2,
         "UUID guard lookup precedes the authorized update"
     );
+    let authorities = f.state.authorities.lock().expect("fixture authorities");
+    let update = authorities
+        .iter()
+        .find(|(method, _)| method == "UpdateConfig")
+        .expect("forwarded scoped policy update");
+    assert_eq!(update.1["sub"], "tenant:tenant-a:network-policy");
+    assert_eq!(update.1["scope"], "config:write");
+    for (method, claims) in authorities
+        .iter()
+        .filter(|(method, _)| method != "UpdateConfig")
+    {
+        assert_eq!(claims["sub"], "tenant:tenant-a", "{method}");
+        assert!(!claims["scope"].as_str().expect("scope").contains("config:"));
+    }
+}
+
+#[tokio::test]
+async fn no_network_admin_authority_is_minted_without_operator_opt_in() {
+    use system_sandbox_access::proto::openshell::{
+        sandbox::v1::SandboxPolicy, v1::UpdateConfigRequest,
+    };
+    let f = fixture().await;
+    let request_body = UpdateConfigRequest {
+        sandbox: "job".into(),
+        workspace_scope: scope("tenant-a"),
+        expected_resource_version: 1,
+        request_id: uuid::Uuid::new_v4().to_string(),
+        policy: Some(SandboxPolicy {
+            version: 1,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let app = system_sandbox_access::router(f.app.clone());
+    assert_eq!(
+        app.oneshot(request(&f, "UpdateConfig", request_body.encode_to_vec()))
+            .await
+            .expect("response")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(f.state.calls.load(Ordering::SeqCst), 0);
+    assert!(f.state.authorities.lock().expect("authorities").is_empty());
 }
 
 #[tokio::test]

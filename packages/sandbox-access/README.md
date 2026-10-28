@@ -87,8 +87,21 @@ retain the full valid tenant ID. IDs over 55 characters use the first 24 hex
 characters of SHA-256 only for the namespace suffix. Certificate pins cannot be
 changed through an idempotent retry.
 
-The service creates an owned OpenShell workspace and grants its tenant principal
-**Workspace User** membership. It also creates the workspace's `system-agent`
+The service creates an owned OpenShell workspace and grants `tenant:<tenant_id>`
+**Workspace User** membership. When `network_profile_file` is configured,
+enrollment also grants the separate `tenant:<tenant_id>:network-policy` subject
+**Workspace Admin** membership in that tenant's workspace. The tenant subject
+keeps its User role. The service derives both subjects from the validated tenant
+binding; enrollment callers cannot choose subjects or roles.
+
+Enrollment checks existing members before adding missing owned memberships and
+always verifies the complete set afterward. It rejects duplicate subjects,
+unexpected members and wrong roles without changing them. An existing User-only
+workspace can gain its separate policy broker when the operator enables the
+network profile. With the profile absent, enrollment requires only the User
+membership.
+
+The service also creates the workspace's `system-agent`
 workload template from the operator-configured, digest-pinned `sandbox_image`,
 with exactly 2 CPU, 4 GiB memory, no injected environment, no GPU, and no driver
 configuration overrides. Enrollment callers cannot choose the image or template.
@@ -116,11 +129,15 @@ hashes. Separate mode-0600 files hold the credentials. Files are atomically
 renamed and fsynced before acknowledgement. Partial enrollment reuses the saved
 credential; missing/inconsistent enrolled state fails closed on restart.
 
-DELETE rejects a nonempty workspace. It verifies ownership and shape before
-removing the managed template, confirms its absence, then removes workspace/member
-records, tombstones the tenant and removes its credentials. It never deletes a
-foreign or modified template. Namespace,
-workload and storage deletion remains with tenant-manager/IaC. A deleted tenant
+DELETE rejects a nonempty workspace. It verifies workspace ownership, membership
+subjects and roles, and template shape before removing the managed template.
+It removes both owned memberships, verifies that no members remain, then deletes
+the workspace, tombstones the tenant and removes its credentials. Cleanup also
+removes an owned policy broker left after the network profile was disabled, and
+accepts a partially completed removal on retry. Disabling the profile alone does
+not change existing memberships. The service never deletes a foreign or modified
+template. Namespace, workload and storage deletion remains with tenant-manager/IaC.
+A deleted tenant
 ID cannot be re-enrolled, preserving the platform's non-reuse rule.
 
 ## Tenant transport and authorization
@@ -150,7 +167,17 @@ Startup reads the bounded version-one profile once; absent configuration permits
 only empty native networking. Every create and policy update independently
 validates exact endpoint/port subsets and the uncredentialed VM-wide TCP policy
 shape. An update also remains within the immutable original create-time policy
-from the UUID-pinned preflight lookup. See
+from the UUID-pinned preflight lookup.
+
+The stock gateway requires `config:write` and Workspace Admin authority for
+UpdateConfig. After Foundry authorization and the policy/UUID checks, the proxy
+mints a downstream JWT for the separate policy broker subject with only
+`config:write`. Other sandbox RPCs retain the ordinary tenant User subject and
+`sandbox:read sandbox:write` scopes. The access service sends the policy broker
+token only to the private gateway; tenant services continue using their existing
+access credential.
+The proxy admits only the scoped network update described above through this
+broker authority. See
 [deployment profiles](../../docs/deployment-profiles.md#explicit-public-tcp-sandbox-networking)
 for the shared native-agent configuration, semantic digest and runtime gates.
 
@@ -227,8 +254,15 @@ and `role`. Versions are decimal strings. Credentials, PEM certificates and
 private keys are never returned.
 
 The live workspace must be active, have a stable nonempty ID and positive
-version, retain platform ownership labels, and have exactly the tenant's single
-`user` member. The immutable template must match the configured pinned image
+version, and retain platform ownership labels. With no network profile, its
+complete membership set must contain only `tenant:<tenant_id>` as `user`. With
+the profile enabled, the set must also contain
+`tenant:<tenant_id>:network-policy` as `admin`, while the ordinary tenant remains
+`user`. Missing, duplicate, foreign or incorrectly assigned members fail the
+snapshot. The response sorts all observed members by subject and records their
+actual roles, so enabling the broker changes `snapshot_sha256`.
+
+The immutable template must match the configured pinned image
 and resource profile. A second collection compares the complete workspace,
 membership and template objects, rejecting observed drift even when the workspace
 version stays unchanged.
