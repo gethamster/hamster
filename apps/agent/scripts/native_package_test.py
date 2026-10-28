@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Focused authored-source inventory contract checks; no native build or model."""
+"""Authored-source contracts and an explicit isolated native build gate; no model."""
 import hashlib
 import os
 import pathlib
+import re
 import shutil
 import sys
 import tempfile
@@ -40,6 +41,29 @@ class AuthoredSourceInventoryTests(unittest.TestCase):
             changed = package.source_files(snapshot, generated=True)
             self.assertNotEqual(changed[FIXTURE], original[FIXTURE])
             self.assertNotEqual(package.source_digest(changed), before)
+
+    def test_staged_snapshot_contains_every_literal_rust_module_path(self):
+        root = pathlib.Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory(prefix="native-module-paths-") as temporary:
+            snapshot = pathlib.Path(temporary).resolve() / "app"
+            package.stage_source(root, snapshot, package.source_files(root))
+            for source in sorted((snapshot / "src").rglob("*.rs")):
+                for relative in re.findall(r'#\[path\s*=\s*"([^"]+)"\]', source.read_text()):
+                    target = (source.parent / relative).resolve()
+                    self.assertTrue(target.is_relative_to(snapshot),
+                                    f"Module path escapes native snapshot: {source.relative_to(snapshot)}: {relative}")
+                    self.assertTrue(target.is_file(),
+                                    f"Module path absent from native snapshot: {source.relative_to(snapshot)}: {relative}")
+
+    def test_staging_rejects_changes_after_the_authored_inventory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary) / "source"
+            root.mkdir()
+            fixture = self.minimal_source(root)
+            files = package.source_files(root)
+            fixture.write_text("# changed after the inventory\n")
+            with self.assertRaisesRegex(ValueError, "changed during staging"):
+                package.stage_source(root, pathlib.Path(temporary) / "app", files)
 
     def test_unlisted_python_remains_rejected_by_both_inventory_modes(self):
         for name in ("evals/fixtures/other_provider.py", "src/synthetic_oauth_provider.py"):
@@ -85,6 +109,33 @@ class AuthoredSourceInventoryTests(unittest.TestCase):
             (vendor / "credentials.json").write_text("{}")
             with self.assertRaisesRegex(ValueError, "Unrecognized authored source"):
                 package.source_files(root)
+
+
+@unittest.skipUnless(os.environ.get("SYSTEM_AGENT_STAGED_COMPILE_TARGET"),
+                     "requires the consumer's already populated Cargo target")
+class IsolatedSnapshotCompileTests(unittest.TestCase):
+    def test_real_transported_native_source_builds_without_the_repository(self):
+        import subprocess
+        root = pathlib.Path(__file__).resolve().parent.parent
+        target = pathlib.Path(os.environ["SYSTEM_AGENT_STAGED_COMPILE_TARGET"]).resolve()
+        with tempfile.TemporaryDirectory(prefix="native-compile-snapshot-") as temporary:
+            snapshot = pathlib.Path(temporary).resolve() / "app"
+            package.stage_source(root, snapshot, package.source_files(root))
+            self.assertFalse((snapshot / ".git").exists())
+            self.assertFalse((snapshot.parent / "packages").exists())
+            env = {**package.clean_environment(), "CARGO_INCREMENTAL": "0",
+                   **package.execution_environment({"sandboxBackend": "openshell", "profile": "foundry",
+                        "modelProvider": "anthropic", "modelId": "claude-haiku-5-5", "contextWindowTokens": 32768})}
+            result = subprocess.run(["cargo", "build", "--locked", "--offline", "--bin", package.APPLICATION,
+                                     "--manifest-path", str(snapshot / "Cargo.toml"),
+                                     "--target-dir", str(target)], cwd=snapshot, env=env,
+                                    capture_output=True, text=True, timeout=600)
+            self.assertEqual(result.returncode, 0, result.stderr[-16000:])
+            compiled = subprocess.run([str(target / "debug" / package.APPLICATION), "adam-compile", str(snapshot)],
+                                      cwd=snapshot, env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(compiled.returncode, 0, compiled.stderr[-16000:])
+            self.assertEqual(package.compiler_identity(snapshot)["generator"]["version"],
+                             package.sdk_identity(snapshot)["version"])
 
 
 class PrivateRuntimePathTests(unittest.TestCase):

@@ -5592,6 +5592,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "system-model-federation",
+ "system-sandbox-network-profile",
  "system-shared",
  "tempfile",
  "tokio",
@@ -5640,6 +5641,16 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "system-sandbox-network-profile"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

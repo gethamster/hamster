@@ -7,6 +7,7 @@ publish = false
 [workspace]
 
 [dependencies]
+system-sandbox-network-profile = { path = "../../apps/agent/extensions/sandbox-network-profile" }
 anyhow = "1"
 async-stream = "0.3"
 axum = "0.8"

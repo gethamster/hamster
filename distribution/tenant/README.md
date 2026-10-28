@@ -23,6 +23,11 @@ by its verifier and launcher. The defaults remain `openai` / `gpt-6.1-sol`.
 The Claude pilot uses `anthropic` / `claude-haiku-5-5`; qualify that exact package
 and retain its generated revision and deployment ID before installing it.
 
+The sandbox-access image uses the repository root as its Docker context. Its
+recipe copies only `packages/sandbox-access` and the pure shared profile crate
+under `apps/agent/extensions/sandbox-network-profile`; it does not build Studio
+or link the Adam SDK. Both consumers retain their existing lockfiles.
+
 ## Inputs and secrets
 
 The chart's `values.yaml` contains only deployment configuration and existing
