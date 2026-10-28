@@ -64,13 +64,19 @@
           "type": "object", "additionalProperties": false,
           "required": ["profile", "modelProvider", "modelId", "contextWindowTokens"],
           "properties": {
-            "sandboxBackend": {"enum": ["docker", "process", "ax"]},
+            "sandboxBackend": {"enum": ["docker", "process", "ax", "openshell"]},
             "profile": {"enum": ["foundry", "local"]},
-            "modelProvider": {"enum": ["chatgpt", "openai", "anthropic", "tuara"]},
+            "modelProvider": {"enum": ["chatgpt", "openai", "anthropic", "tuara", "vertex"]},
             "modelId": {"type": "string", "minLength": 1, "maxLength": 128},
             "contextWindowTokens": {"type": "integer", "minimum": 4096, "maximum": 2000000}
           },
           "allOf": [{
+            "if": {"properties": {"modelProvider": {"const": "vertex"}}},
+            "then": {
+              "required": ["sandboxBackend"],
+              "properties": {"sandboxBackend": {"const": "openshell"}, "profile": {"const": "foundry"}, "modelId": {"const": "gemini-4-argon"}}
+            }
+          }, {
             "if": {"properties": {"modelProvider": {"const": "tuara"}}},
             "then": {"properties": {"modelId": {"pattern": "^(?!\\.\\.?(?:/|$))[A-Za-z0-9_.-]+(?:/(?!\\.\\.?$)[A-Za-z0-9_.-]+)?$"}}},
             "else": {"properties": {"modelId": {"pattern": "^(?!\\.\\.?$)[A-Za-z0-9_.-]+$"}}}

@@ -7,11 +7,61 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 import native_package as package
+import package_smoke
 
 FIXTURE = "evals/fixtures/synthetic_oauth_provider.py"
+
+
+class VertexExecutionIdentityTests(unittest.TestCase):
+    def execution(self, **changes):
+        return {"sandboxBackend": "openshell", "profile": "foundry",
+                "modelProvider": "vertex", "modelId": "gemini-4-argon",
+                "contextWindowTokens": 32000, **changes}
+
+    def test_vertex_package_freezes_provider_model_and_openshell_backend(self):
+        self.assertTrue(package.valid_execution(self.execution()))
+        env = package.execution_environment(self.execution())
+        self.assertEqual(env["SYSTEM_AGENT_MODEL_PROVIDER"], "vertex")
+        self.assertEqual(env["SYSTEM_AGENT_SANDBOX_BACKEND"], "openshell")
+        self.assertNotIn("GOOGLE_VERTEX_ACCESS_TOKEN", env)
+        for change in [{"sandboxBackend": "process"}, {"sandboxBackend": "ax"},
+                       {"sandboxBackend": "docker"}, {"profile": "local"},
+                       {"modelId": "google/gemini-4-argon"}, {"modelId": "gemini-other"}]:
+            with self.subTest(change=change):
+                self.assertFalse(package.valid_execution(self.execution(**change)))
+
+    def test_legacy_package_execution_identity_is_unchanged(self):
+        for provider in ["openai", "anthropic", "chatgpt", "tuara"]:
+            self.assertTrue(package.valid_execution(self.execution(
+                sandboxBackend="process", profile="local", modelProvider=provider,
+                modelId="google/gemini-4-argon" if provider == "tuara" else "model-1")))
+
+    def test_vertex_cli_selects_the_exact_qualified_default_model(self):
+        with patch.object(sys, "argv", ["native_package.py", "build", "--sandbox-backend", "openshell", "--model-provider", "vertex"]), patch.object(package, "build") as build:
+            package.main()
+        args = build.call_args.args[0]
+        self.assertEqual(args.model_id, "gemini-4-argon")
+        self.assertEqual(args.execution_profile, "foundry")
+
+    def test_vertex_startup_smoke_uses_public_binding_without_credential_fixtures(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            state = pathlib.Path(temporary)
+            manifest = {"application": {"revision": "source:fixture"},
+                        "build": {"execution": self.execution()}}
+            env = package_smoke.launch_environment(state, manifest)
+            self.assertEqual(env.get("SYSTEM_AGENT_NATIVE_BUDGETS"), "1")
+            self.assertEqual(env.get("SYSTEM_AGENT_VERTEX_PROJECT"), "native-smoke")
+            self.assertEqual(env.get("SYSTEM_AGENT_VERTEX_LOCATION"), "global")
+            self.assertEqual(env.get("SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT"),
+                             "native-smoke@native-smoke.iam.gserviceaccount.com")
+            self.assertFalse(list(state.iterdir()))
+            for key in ("SYSTEM_AGENT_CHATGPT_ACCESS_FILE", "GOOGLE_APPLICATION_CREDENTIALS",
+                        "GOOGLE_VERTEX_ACCESS_TOKEN", "FOUNDRY_TUARA_API_KEY"):
+                self.assertNotIn(key, env)
 
 
 class AuthoredSourceInventoryTests(unittest.TestCase):
