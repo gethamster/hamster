@@ -171,6 +171,7 @@ fn minion_permits(capability: &str) -> bool {
         "context"
             | "knowledge.read"
             | "knowledge.accepted"
+            | "knowledge.get"
             | "team.progress"
             | "team.question"
             | "team.get"
@@ -365,6 +366,7 @@ fn specialist_permits(name: &str, capability: &str) -> bool {
             | "knowledge.list"
             | "knowledge.get"
             | "knowledge.neighbors"
+            | "knowledge.context"
             | "memory.recall"
             | "invocation.get"
             | "decision.get"
@@ -415,6 +417,8 @@ fn automation_permits(action: &str, capability: &str) -> bool {
             | "memory.recall"
             | "knowledge.get"
             | "knowledge.neighbors"
+            | "knowledge.list"
+            | "knowledge.context"
             | "goals.list"
             | "goals.get"
             | "invocation.get"
@@ -602,6 +606,7 @@ fn capability_catalog() -> Vec<String> {
         "knowledge.list",
         "knowledge.get",
         "knowledge.neighbors",
+        "knowledge.context",
         "outreach.prepare",
         "outreach.cancel",
         "memory.recall",

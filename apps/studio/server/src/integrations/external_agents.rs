@@ -139,7 +139,8 @@ pub(crate) async fn execute(
         | "knowledge.search"
         | "knowledge.list"
         | "knowledge.get"
-        | "knowledge.neighbors" => {
+        | "knowledge.neighbors"
+        | "knowledge.context" => {
             crate::knowledge_files::execute(state, grant, operation, args).await
         }
         "decisions.request" => {

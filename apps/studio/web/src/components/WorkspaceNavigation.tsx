@@ -4,6 +4,7 @@ import { ResizeHandle } from "./ResizeHandle";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   Layers2,
+  Library,
   Menu,
   X,
   MessagesSquare,
@@ -35,6 +36,7 @@ export function WorkspaceNavigation({
   onOpenPin,
   onUnpin,
   onSettings,
+  onKnowledge,
   orgId,
   onOrganizationChange,
 }: {
@@ -48,6 +50,7 @@ export function WorkspaceNavigation({
     active: boolean;
   }[];
   onSettings: () => void;
+  onKnowledge?: () => void;
   orgId: string;
   onOrganizationChange: (id: string) => void;
   onNewThread: () => void;
@@ -161,6 +164,17 @@ export function WorkspaceNavigation({
         </Button>
         )}
       </nav>
+      {onKnowledge && <nav aria-label="Knowledge" className="nav-title-row">
+        <Button
+          aria-label="Knowledge"
+          title={compact ? "Knowledge" : undefined}
+          variant="ghost"
+          onClick={() => navigate(onKnowledge)}
+        >
+          <Library size={17} aria-hidden="true" />
+          {!compact && "Knowledge"}
+        </Button>
+      </nav>}
       {!compact && <nav aria-label="Workspace">
         {pins.map(({ target, title, description, active }) => (
           <PinnedNavigationItem

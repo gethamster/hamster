@@ -33,7 +33,8 @@ pub enum Input {
     Reconcile {},
     Suspend {},
     Accepted {
-        applicability: String,
+        #[serde(default)]
+        applies_to: Option<String>,
     },
     Edit {
         #[schemars(with = "String")]
@@ -55,7 +56,7 @@ pub fn tool_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
         "action":{"type":"string","enum":["read","list","search","accepted","edit","move","delete","save","checkpoint","reconcile","suspend"]},
         "query":{"type":"string","description":"Required for search; case-insensitive text matched in paths and content."},
-        "applicability":{"type":"string","description":"Required for accepted; use the exact decision scope key."},
+        "applies_to":{"type":"string","description":"Optional for accepted; limit to accepted records whose supabuild.applies_to names this key."},
         "id":{"type":"string","format":"uuid","description":"Required for edit, move and delete; the file's stable ID (a new ID creates a file)."},
         "path":{"type":"string","description":"Required for edit and move; relative concept .md path."},
         "content":{"type":"string","description":"Required for edit; complete UTF-8 OKF content."},
@@ -186,9 +187,9 @@ pub async fn execute(
         None if crate::minion::active() => crate::minion::operation_lease()?,
         None => anyhow::bail!("Filesystem knowledge requires provider-owned operation fencing"),
     };
-    if let Input::Accepted { applicability } = &input {
+    if let Input::Accepted { applies_to } = &input {
         let accepted = client
-            .execute("knowledge.accepted", json!({"applicability":applicability}))
+            .execute("knowledge.accepted", json!({"appliesTo":applies_to}))
             .await?;
         // Keep accepted evidence separate from the editable proposal working copy.
         for decision in accepted["decisions"].as_array().into_iter().flatten() {
@@ -715,8 +716,15 @@ pub struct Delegate {
     pub operation_id: String,
     pub title: String,
     pub message: String,
-    /// The accepted decision's applicability key the thread must deliver.
-    pub applicability: String,
+    /// Stable ID of the accepted scope document the thread must deliver. System
+    /// binds every applicable accepted decision and the method at that revision.
+    pub scope_id: String,
+}
+/// A feature request to prepare context for; no lookup key is needed.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContextRequest {
+    pub request: String,
 }
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -742,7 +750,7 @@ mod tests {
         );
         assert!(
             serde_json::from_value::<Input>(
-                json!({"action":"accepted","applicability":"reviewer-settings"})
+                json!({"action":"accepted","applies_to":"reviewer-settings"})
             )
             .is_ok()
         );

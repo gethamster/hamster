@@ -2,11 +2,15 @@
 //! PostgreSQL stores only heads/receipts and exact S3 references, never file bytes.
 pub(crate) mod acceptance;
 pub mod artifacts;
+pub(crate) mod context;
 mod drafts;
 pub(crate) mod graph;
+#[cfg(test)]
+mod lifecycle_smoke;
 pub(crate) mod okf;
 mod retrieval;
 mod storage;
+mod studio;
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -117,6 +121,32 @@ fn validate(files: &[File]) -> AppResult<()> {
             return Err(invalid("OKF concept frontmatter requires a nonempty type."));
         }
         // These are content claims only. They never assign acceptance or access rights.
+    }
+    Ok(())
+}
+
+/// Agents author proposals only. Decided files (accepted, rejected, superseded) keep
+/// their exact bytes; lifecycle changes come from human acceptance (ADR 0007).
+fn lifecycle_guard(base: &[(Uuid, String, String, ObjectRef)], files: &[File]) -> AppResult<()> {
+    for (id, path, content, _) in base {
+        let decided = okf::parse(content)
+            .ok()
+            .and_then(|c| c.status)
+            .is_some_and(|s| s != okf::Status::Proposed);
+        if decided && !files.iter().any(|f| f.id == *id && f.content == *content) {
+            return Err(AppError::Conflict(format!(
+                "{path} is a decided record and cannot be changed or removed; author a proposal that supersedes it."
+            )));
+        }
+    }
+    for file in files {
+        let unchanged = base.iter().any(|b| b.0 == file.id && b.2 == file.content);
+        let claimed = okf::parse(&file.content).ok().and_then(|c| c.status);
+        if !unchanged && claimed.is_some_and(|s| s != okf::Status::Proposed) {
+            return Err(invalid(
+                "Only human acceptance in Studio records accepted, rejected or superseded; publish the decision as proposed.",
+            ));
+        }
     }
     Ok(())
 }
@@ -261,9 +291,14 @@ async fn execute_authorized(
         }
         "knowledge.accepted" => {
             authorize(state, grant, "read").await?;
-            let accepted =
-                acceptance::current(state, grant.project_id, args["applicability"].as_str())
-                    .await?;
+            let accepted = acceptance::current(
+                state,
+                grant.project_id,
+                args["appliesTo"]
+                    .as_str()
+                    .or(args["applicability"].as_str()),
+            )
+            .await?;
             let mut decisions = Vec::new();
             for reference in accepted.as_array().into_iter().flatten() {
                 let revision = serde_json::from_value(reference["revision"].clone())
@@ -281,6 +316,7 @@ async fn execute_authorized(
         "knowledge.search" | "knowledge.list" | "knowledge.get" | "knowledge.neighbors" => {
             retrieval::execute(state, grant, operation, args, storage).await
         }
+        "knowledge.context" => context::prepare(state, grant, args, storage).await,
         "knowledge.read" => {
             let input: Read = serde_json::from_value(args.clone())
                 .map_err(|_| invalid("Invalid knowledge read."))?;
@@ -327,6 +363,12 @@ async fn publish(
         return Err(AppError::Conflict(
             "Published knowledge changed; read the current revision before editing.".into(),
         ));
+    }
+    if let Some(head) = head {
+        let base = load_unchecked(state, grant.project_id, Some(head), storage).await?;
+        lifecycle_guard(&base.files, &input.files)?;
+    } else {
+        lifecycle_guard(&[], &input.files)?;
     }
     let titles: std::collections::HashMap<Uuid, String> = input
         .files
@@ -426,6 +468,7 @@ async fn commit_head(
 /// System-authored change applied to the current head under its lock: upserted
 /// files replace by stable ID and every other file keeps its exact object version.
 /// Callers have already enforced the human or service authority for the change.
+#[cfg(test)]
 pub(crate) async fn apply_system(
     state: &AppState,
     project: Uuid,
@@ -434,26 +477,53 @@ pub(crate) async fn apply_system(
     upserts: Vec<(Uuid, String, String)>,
     storage: &Storage,
 ) -> AppResult<Uuid> {
+    let mut tx = state.pool.begin().await?;
+    let revision = apply_system_tx(
+        state, &mut tx, project, actor, operation, None, upserts, storage,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(revision.0)
+}
+
+/// As `apply_system`, inside the caller's transaction so receipts commit with the
+/// publication. `expected` refuses the change when the head moved since review.
+/// Returns the revision and whether it replays an earlier identical operation.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn apply_system_tx(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project: Uuid,
+    actor: Uuid,
+    operation: &str,
+    expected: Option<Uuid>,
+    upserts: Vec<(Uuid, String, String)>,
+    storage: &Storage,
+) -> AppResult<(Uuid, bool)> {
     crate::integrations::operations::validate_operation(operation)?;
     let fingerprint = digest(&serde_json::to_vec(&upserts).map_err(anyhow::Error::from)?);
-    let mut tx = state.pool.begin().await?;
     sqlx::query("INSERT INTO knowledge_file_heads(project_id) VALUES($1) ON CONFLICT DO NOTHING")
         .bind(project)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     let head: Option<Uuid> = sqlx::query_scalar(
         "SELECT revision FROM knowledge_file_heads WHERE project_id=$1 FOR UPDATE",
     )
     .bind(project)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     if let Some(prior) = sqlx::query("SELECT revision,request_sha256 FROM knowledge_file_publications WHERE project_id=$1 AND actor_id=$2 AND operation_id=$3")
-        .bind(project).bind(actor).bind(operation).fetch_optional(&mut *tx).await?
+        .bind(project).bind(actor).bind(operation).fetch_optional(&mut **tx).await?
     {
         if prior.get::<String, _>("request_sha256") != fingerprint {
             return Err(AppError::Conflict("Operation ID was used with different content.".into()));
         }
-        return Ok(prior.get("revision"));
+        return Ok((prior.get("revision"), true));
+    }
+    if expected.is_some() && head != expected {
+        return Err(AppError::Conflict(
+            "Published knowledge changed; review the current revision first.".into(),
+        ));
     }
     let current = match head {
         Some(head) => {
@@ -511,9 +581,8 @@ pub(crate) async fn apply_system(
         head,
     };
     let (revision, reference) = write_manifest(storage, &commit, &files).await?;
-    commit_head(&mut tx, &commit, revision, &reference, &files, &titles).await?;
-    tx.commit().await?;
-    Ok(revision)
+    commit_head(tx, &commit, revision, &reference, &files, &titles).await?;
+    Ok((revision, false))
 }
 
 /// One exact published revision, typed for internal readers.
@@ -615,7 +684,7 @@ pub(crate) async fn load_unchecked(
 
 /// Public filesystem API uses the same opaque grant and live authority as System MCP.
 pub fn router() -> axum::Router<AppState> {
-    axum::Router::new().route(
+    studio::router().route(
         "/api/v1/knowledge/{operation}",
         axum::routing::post(http_operation),
     )

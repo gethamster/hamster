@@ -528,8 +528,9 @@ pub(crate) async fn native(
     tx.commit().await?;
     status(state, context.actor_id, context.organization_id, thread).await
 }
-/// `team.delegate`: Chief starts thread work for its member, bound to the exact
-/// accepted revision of one applicability key. Replays return the same thread.
+/// `team.delegate`: Chief starts thread work for its member, bound at one exact
+/// revision to an accepted scope, every applicable accepted decision and the
+/// accepted method (ADR 0007). Replays return the same thread.
 pub(crate) async fn delegate(
     state: &AppState,
     context: &ExecutionContext,
@@ -540,7 +541,9 @@ pub(crate) async fn delegate(
     crate::integrations::operations::validate_operation(op)?;
     let title = text(args, "title", 200)?;
     let message = text(args, "message", 12000)?;
-    let applicability = text(args, "applicability", 128)?;
+    let scope: Uuid = serde_json::from_value(args["scopeId"].clone()).map_err(|_| {
+        AppError::Invalid("Provide scopeId, the accepted scope document's stable ID.".into())
+    })?;
     // The member's own live grant: the session's, or their single active grant in
     // this project. Ambiguity is refused rather than choosing another authority.
     let grant_id = match context.external_grant_id {
@@ -586,11 +589,7 @@ pub(crate) async fn delegate(
     }
     let fingerprint = format!(
         "{:x}",
-        Sha256::digest(
-            json!([title, message, applicability])
-                .to_string()
-                .as_bytes()
-        )
+        Sha256::digest(json!([title, message, scope]).to_string().as_bytes())
     );
     if let Some(row) = sqlx::query("SELECT request_sha256,thread_id FROM team_delegations WHERE conversation_id=$1 AND operation_id=$2")
         .bind(conversation).bind(op).fetch_optional(&state.pool).await?
@@ -600,14 +599,9 @@ pub(crate) async fn delegate(
         }
         return receipt(state, row.get("thread_id"), true).await;
     }
-    let accepted =
-        crate::knowledge_files::acceptance::current(state, grant.project_id, Some(applicability))
+    let binding =
+        crate::knowledge_files::context::bind(state, &grant, scope, &format!("{title}\n{message}"))
             .await?;
-    let binding = accepted
-        .as_array()
-        .and_then(|a| a.first())
-        .cloned()
-        .ok_or_else(|| AppError::Conflict("No accepted scope exists for this applicability; ask a human to accept it in Studio.".into()))?;
     let created = crate::workspace::create_thread_as(
         state,
         grant.actor_id,
@@ -623,9 +617,23 @@ pub(crate) async fn delegate(
     .await?;
     let thread: Uuid = serde_json::from_value(created["id"].clone())
         .map_err(|_| AppError::Unavailable("Thread creation returned no ID.".into()))?;
+    let pins = |key: &str| {
+        binding[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|d| format!("- {} ({}, file {})", d["title"], d["path"], d["fileId"]))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     let work = format!(
-        "{message}\n\nScope binding: deliver applicability {applicability} at accepted revision {} (file {}). Do not substitute a newer or unaccepted revision.",
-        binding["revision"], binding["fileId"]
+        "{message}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nApplicable accepted decisions:\n{}\nMethod:\n{}\nRead these with knowledge.get at exactly this revision. Do not substitute a newer, proposed or unaccepted revision.",
+        binding["revision"],
+        binding["scope"]["title"],
+        binding["scope"]["path"],
+        binding["scope"]["fileId"],
+        pins("decisions"),
+        pins("method"),
     );
     external(
         state,

@@ -340,7 +340,7 @@ pub async fn native_tools(
         "system_knowledge_files",
         "knowledge.read",
         Artifacts,
-        "Read the session's scoped OKF filesystem working copy, edit one concept, or checkpoint the full snapshot through System. Untouched files are retained. Checkpoint publishes, never accepts. Cite exact base revisions; on conflict reconcile explicitly. Use this for shared filesystem decisions, not the legacy knowledge store."
+        "Read the session's scoped OKF filesystem working copy, edit one concept, or checkpoint the full snapshot through System. Untouched files are retained. Checkpoint publishes, never accepts. Author decisions with supabuild.status proposed, rationale, applies_to and typed supabuild.links; replace accepted guidance with a proposal whose supabuild.supersedes names it. Cite exact base revisions; on conflict reconcile explicitly."
     );
     // Chief starts threads; delivery minions never fan out work (ADR 0006).
     if !crate::minion::thread_minion() {
@@ -349,7 +349,14 @@ pub async fn native_tools(
             "system_team_delegate",
             "team.delegate",
             Collaboration,
-            "Start a new thread of delivery work for the requesting member, bound to the exact currently accepted revision of one applicability key. A thread minion delivers it. Use a stable operationId; a retry returns the same thread. Fails if nothing is accepted for that key: acceptance is a human Studio action."
+            "Start a new thread of delivery work for the requesting member. Pass scopeId, the stable ID of an accepted scope document; System binds it, every applicable accepted decision and the accepted method at one exact revision, and a thread minion delivers against that baseline. Use a stable operationId; a retry returns the same thread. Fails unless the scope is accepted: acceptance is a human Studio action."
+        );
+        tool!(
+            crate::knowledge_files::ContextRequest,
+            "system_knowledge_context",
+            "knowledge.context",
+            Research,
+            "Prepare context for a feature request before acting or delegating: applicable accepted decisions (with any pending replacements), accepted method, open proposals, relevant documents, historical records, open questions and related work already underway, each at one exact revision, bounded in size. No lookup key is needed. If the request conflicts with an accepted decision, explain the decision with its path and revision and ask how to proceed; reuse related work rather than duplicating it."
         );
     }
     // Coding sessions exist only inside a thread environment (ADR 0006).

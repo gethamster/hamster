@@ -1,163 +1,288 @@
-//! Human acceptance of an exact published concept, separate from release acceptance.
+//! Human decisions on exact published proposals (ADR 0007). The resulting state is
+//! written into the decision's OKF frontmatter as a new revision; the database row
+//! is only the authority receipt. Separate from release acceptance.
+use super::graph::Graph;
+use super::okf::{self, Status};
 use super::*;
-use sqlx::PgConnection;
+use serde_yaml::Value as Yaml;
+use sqlx::{Postgres, Transaction};
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Acceptance {
+pub struct Decide {
     pub file_id: Uuid,
+    /// The exact published revision the human reviewed; must still be the head.
     pub revision: Uuid,
-    pub expected_accepted_revision: Option<Uuid>,
-    pub applicability: String,
+    #[serde(default = "default_action")]
+    pub action: String,
+    #[serde(default)]
+    pub rationale: String,
 }
-/// Called only from the authenticated human workspace command transaction.
+fn default_action() -> String {
+    "accept".into()
+}
+
+fn text(value: String) -> Yaml {
+    Yaml::String(value)
+}
+
+/// Accept or reject one proposal at the reviewed head, inside the caller's transaction.
+/// Accepting supersedes every accepted record the proposal names in `supersedes`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn decide_tx(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    thread: Option<Uuid>,
+    operation: &str,
+    input: Decide,
+) -> AppResult<Value> {
+    if state.authz.external_grant_id().is_some() {
+        return Err(AppError::Forbidden);
+    }
+    let status = match input.action.as_str() {
+        "accept" => Status::Accepted,
+        "reject" => Status::Rejected,
+        _ => return Err(invalid("Decide with accept or reject.")),
+    };
+    if input.rationale.len() > 4000 || input.rationale.chars().any(|c| c.is_control() && c != '\n')
+    {
+        return Err(invalid(
+            "Keep the decision rationale under 4000 characters.",
+        ));
+    }
+    state
+        .authz
+        .check_in_tx(tx, actor, org, project, "approve")
+        .await?;
+    if let Some(prior) = sqlx::query("SELECT file_id,revision,action,result_revision FROM knowledge_file_acceptances WHERE project_id=$1 AND actor_id=$2 AND operation_id=$3")
+        .bind(project).bind(actor).bind(operation).fetch_optional(&mut **tx).await?
+    {
+        if prior.get::<Uuid, _>("file_id") != input.file_id
+            || prior.get::<Uuid, _>("revision") != input.revision
+            || prior.get::<String, _>("action") != input.action
+        {
+            return Err(AppError::Conflict("This decision operation recorded another decision.".into()));
+        }
+        return Ok(json!({"fileId":input.file_id,"action":input.action,"reviewedRevision":input.revision,"revision":prior.get::<Option<Uuid>,_>("result_revision"),"replayed":true}));
+    }
+    let storage = Storage::configured()?;
+    let snapshot = load_unchecked(state, project, Some(input.revision), &storage).await?;
+    let graph = Graph::build(
+        snapshot.revision,
+        snapshot
+            .files
+            .iter()
+            .map(|f| (f.0, f.1.clone(), f.2.clone()))
+            .collect(),
+    );
+    let node = graph.nodes.get(&input.file_id).ok_or(AppError::NotFound)?;
+    if node
+        .concept
+        .as_ref()
+        .and_then(|c| c.status)
+        .is_some_and(|s| s != Status::Proposed)
+    {
+        return Err(AppError::Conflict(
+            "Only a proposed record can be decided; author a new proposal instead.".into(),
+        ));
+    }
+    let decided_at = chrono::Utc::now().to_rfc3339();
+    let mut fields = vec![
+        ("decided_by", text(actor.to_string())),
+        ("decided_at", text(decided_at.clone())),
+        ("decided_revision", text(input.revision.to_string())),
+    ];
+    if !input.rationale.trim().is_empty() {
+        fields.push(("decision_note", text(input.rationale.trim().to_owned())));
+    }
+    let content = okf::with_lifecycle(&node.content, status, &fields).map_err(invalid)?;
+    let mut upserts = vec![(node.id, node.path.clone(), content)];
+    let mut superseded = Vec::new();
+    if status == Status::Accepted {
+        for edge in graph.outgoing(node.id).filter(|e| e.rel == "supersedes") {
+            let target = &graph.nodes[&edge.to];
+            if graph.status(edge.to) != Some(Status::Accepted) {
+                continue;
+            }
+            let content = okf::with_lifecycle(
+                &target.content,
+                Status::Superseded,
+                &[
+                    ("superseded_by", text(node.id.to_string())),
+                    ("superseded_at", text(decided_at.clone())),
+                ],
+            )
+            .map_err(invalid)?;
+            upserts.push((target.id, target.path.clone(), content));
+            superseded.push(target.id);
+        }
+    }
+    let applicability = node
+        .concept
+        .as_ref()
+        .map(|c| c.applies_to.join(","))
+        .unwrap_or_default();
+    let (result, _) = apply_system_tx(
+        state,
+        tx,
+        project,
+        actor,
+        operation,
+        Some(input.revision),
+        upserts,
+        &storage,
+    )
+    .await?;
+    let previous: Option<Uuid> = superseded.first().copied();
+    sqlx::query("INSERT INTO knowledge_file_acceptances(id,project_id,thread_id,file_id,revision,previous_revision,applicability,actor_id,operation_id,action,result_revision,rationale,superseded) VALUES($1,$2,$3,$4,$5,NULL,$6,$7,$8,$9,$10,$11,$12)")
+        .bind(Uuid::new_v4()).bind(project).bind(thread).bind(input.file_id).bind(input.revision)
+        .bind(&applicability).bind(actor).bind(operation).bind(&input.action).bind(result)
+        .bind(input.rationale.trim()).bind(json!(superseded)).execute(&mut **tx).await?;
+    if let Some(thread) = thread {
+        sqlx::query("DELETE FROM knowledge_file_proposals WHERE thread_id=$1 AND file_id=$2")
+            .bind(thread)
+            .bind(input.file_id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(
+        json!({"fileId":input.file_id,"action":input.action,"reviewedRevision":input.revision,"revision":result,"superseded":superseded,"supersedes":previous,"replayed":false}),
+    )
+}
+
+async fn thread_project(
+    conn: &mut Transaction<'_, Postgres>,
+    org: Uuid,
+    thread: Uuid,
+) -> AppResult<Uuid> {
+    sqlx::query_scalar::<_, Option<Uuid>>(
+        "SELECT project_id FROM resources WHERE id=$1 AND org_id=$2 AND kind='thread'",
+    )
+    .bind(thread)
+    .bind(org)
+    .fetch_one(&mut **conn)
+    .await?
+    .ok_or_else(|| invalid("Knowledge decisions belong to a project thread."))
+}
+
+/// Thread command `accept_knowledge`: the authenticated human decides from a thread.
 pub(crate) async fn accept(
     state: &AppState,
-    conn: &mut PgConnection,
+    tx: &mut Transaction<'_, Postgres>,
     actor: Uuid,
     org: Uuid,
     thread: Uuid,
     operation: &str,
     args: &Value,
 ) -> AppResult<()> {
-    if state.authz.external_grant_id().is_some() {
-        return Err(AppError::Forbidden);
-    }
-    if args.get("expectedAcceptedRevision").is_none() {
-        return Err(invalid("Provide expectedAcceptedRevision explicitly."));
-    }
-    let input: Acceptance = serde_json::from_value(args.clone())
-        .map_err(|_| invalid("Invalid knowledge acceptance."))?;
-    if input.applicability.trim().is_empty()
-        || input.applicability.len() > 128
-        || input.applicability.chars().any(char::is_control)
-    {
-        return Err(invalid("Provide a bounded applicability key."));
-    }
-    let project: Uuid = sqlx::query_scalar(
-        "SELECT project_id FROM resources WHERE id=$1 AND org_id=$2 AND kind='thread'",
+    let input: Decide = serde_json::from_value(args.clone())
+        .map_err(|_| invalid("Provide fileId, the reviewed revision and accept or reject."))?;
+    let project = thread_project(tx, org, thread).await?;
+    decide_tx(
+        state,
+        tx,
+        actor,
+        org,
+        project,
+        Some(thread),
+        operation,
+        input,
     )
-    .bind(thread)
-    .bind(org)
-    .fetch_one(&mut *conn)
-    .await?;
-    state
-        .authz
-        .check_in_tx(conn, actor, org, project, "approve")
-        .await?;
-    let head: Option<Uuid> = sqlx::query_scalar(
-        "SELECT revision FROM knowledge_file_heads WHERE project_id=$1 FOR UPDATE",
-    )
-    .bind(project)
-    .fetch_optional(&mut *conn)
-    .await?
-    .flatten();
-    if head != Some(input.revision) {
-        return Err(AppError::Conflict(
-            "Review the current published proposal before accepting.".into(),
-        ));
-    }
-    let prior: Option<Uuid> = sqlx::query_scalar("SELECT a.revision FROM knowledge_file_accepted_heads h JOIN knowledge_file_acceptances a ON a.id=h.acceptance_id WHERE h.project_id=$1 AND h.file_id=$2")
-        .bind(project).bind(input.file_id).fetch_optional(&mut *conn).await?;
-    if prior != input.expected_accepted_revision {
-        return Err(AppError::Conflict("The accepted decision changed.".into()));
-    }
-    let reference: Value = sqlx::query_scalar(
-        "SELECT manifest_ref FROM knowledge_file_publications WHERE project_id=$1 AND revision=$2",
-    )
-    .bind(project)
-    .bind(input.revision)
-    .fetch_one(&mut *conn)
-    .await?;
-    let reference: ObjectRef = serde_json::from_value(reference).map_err(anyhow::Error::from)?;
-    let storage = Storage::configured()?;
-    let manifest: Manifest =
-        serde_json::from_slice(&storage.read(&reference).await?).map_err(anyhow::Error::from)?;
-    if manifest.project_id != project
-        || manifest.revision != input.revision
-        || !manifest.files.iter().any(|f| f.id == input.file_id)
-    {
-        return Err(AppError::NotFound);
-    }
-    let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO knowledge_file_acceptances(id,project_id,thread_id,file_id,revision,previous_revision,applicability,actor_id,operation_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
-        .bind(id).bind(project).bind(thread).bind(input.file_id).bind(input.revision).bind(prior).bind(input.applicability).bind(actor).bind(operation).execute(&mut *conn).await?;
-    sqlx::query("INSERT INTO knowledge_file_accepted_heads(project_id,file_id,acceptance_id) VALUES($1,$2,$3) ON CONFLICT(project_id,file_id) DO UPDATE SET acceptance_id=excluded.acceptance_id")
-        .bind(project).bind(input.file_id).bind(id).execute(&mut *conn).await?;
-    sqlx::query(
-        "DELETE FROM knowledge_file_proposals WHERE thread_id=$1 AND file_id=$2 AND revision=$3",
-    )
-    .bind(thread)
-    .bind(input.file_id)
-    .bind(input.revision)
-    .execute(&mut *conn)
     .await?;
     Ok(())
 }
-/// Scoped operational references only; content is resolved through the publication reader.
+
+/// Accepted records at a revision (head by default), derived from the files.
 pub(crate) async fn current(
     state: &AppState,
     project: Uuid,
-    applicability: Option<&str>,
+    applies_to: Option<&str>,
 ) -> AppResult<Value> {
-    let rows = sqlx::query("SELECT a.* FROM knowledge_file_accepted_heads h JOIN knowledge_file_acceptances a ON a.id=h.acceptance_id WHERE h.project_id=$1 AND ($2::text IS NULL OR a.applicability=$2) ORDER BY a.file_id LIMIT 128")
-        .bind(project).bind(applicability).fetch_all(&state.pool).await?;
-    Ok(json!(rows.iter().map(|r| json!({"acceptanceId":r.get::<Uuid,_>("id"),"fileId":r.get::<Uuid,_>("file_id"),"revision":r.get::<Uuid,_>("revision"),"previousRevision":r.get::<Option<Uuid>,_>("previous_revision"),"applicability":r.get::<String,_>("applicability"),"actorId":r.get::<Uuid,_>("actor_id"),"acceptedAt":r.get::<chrono::DateTime<chrono::Utc>,_>("accepted_at")})).collect::<Vec<_>>()))
+    let Some(head) = head(state, project).await? else {
+        return Ok(json!([]));
+    };
+    let snapshot = load_unchecked(state, project, Some(head), &Storage::configured()?).await?;
+    let graph = graph::cached(project, head, || {
+        Graph::build(
+            head,
+            snapshot
+                .files
+                .into_iter()
+                .map(|(id, path, content, _)| (id, path, content))
+                .collect(),
+        )
+    });
+    Ok(json!(
+        graph
+            .nodes
+            .values()
+            .filter(|n| graph.status(n.id) == Some(Status::Accepted))
+            .filter(|n| applies_to.is_none_or(|a| n
+                .concept
+                .as_ref()
+                .is_some_and(|c| c.applies_to.iter().any(|x| x == a))))
+            .map(|n| {
+                let mut summary = graph.summary(n.id);
+                summary["fileId"] = json!(n.id);
+                summary
+            })
+            .collect::<Vec<_>>()
+    ))
 }
 
-/// An agent can propose an exact file for human review, but cannot accept it.
+/// Authority receipts for one file, newest first.
+pub(crate) async fn receipts(state: &AppState, project: Uuid, file: Uuid) -> AppResult<Value> {
+    let rows = sqlx::query("SELECT a.id,a.action,a.revision,a.result_revision,a.rationale,a.superseded,a.accepted_at,a.actor_id,u.name FROM knowledge_file_acceptances a JOIN users u ON u.id=a.actor_id WHERE a.project_id=$1 AND (a.file_id=$2 OR a.superseded ? $2::text) ORDER BY a.accepted_at DESC LIMIT 50")
+        .bind(project).bind(file).fetch_all(&state.pool).await?;
+    Ok(json!(rows.iter().map(|r| json!({"id":r.get::<Uuid,_>("id"),"action":r.get::<String,_>("action"),"reviewedRevision":r.get::<Uuid,_>("revision"),"revision":r.get::<Option<Uuid>,_>("result_revision"),"rationale":r.get::<String,_>("rationale"),"superseded":r.get::<Value,_>("superseded"),"at":r.get::<chrono::DateTime<chrono::Utc>,_>("accepted_at"),"actorId":r.get::<Uuid,_>("actor_id"),"actor":r.get::<String,_>("name")})).collect::<Vec<_>>()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Propose {
+    file_id: Uuid,
+    revision: Uuid,
+}
+
+/// An agent can bring an exact proposed file to a thread for human review.
 pub(crate) async fn propose(
     state: &AppState,
-    conn: &mut PgConnection,
+    conn: &mut Transaction<'_, Postgres>,
     actor: Uuid,
     org: Uuid,
     thread: Uuid,
     args: &Value,
 ) -> AppResult<()> {
-    if args.get("expectedAcceptedRevision").is_none() {
-        return Err(invalid("Provide expectedAcceptedRevision explicitly."));
-    }
-    let input: Acceptance =
-        serde_json::from_value(args.clone()).map_err(|_| invalid("Invalid knowledge proposal."))?;
-    if input.applicability.trim().is_empty()
-        || input.applicability.len() > 128
-        || input.applicability.chars().any(char::is_control)
-    {
-        return Err(invalid("Provide a bounded applicability key."));
-    }
-    let project: Uuid = sqlx::query_scalar(
-        "SELECT project_id FROM resources WHERE id=$1 AND org_id=$2 AND kind='thread'",
-    )
-    .bind(thread)
-    .bind(org)
-    .fetch_one(&mut *conn)
-    .await?;
+    let input: Propose = serde_json::from_value(args.clone())
+        .map_err(|_| invalid("Provide the proposed fileId and its published revision."))?;
+    let project = thread_project(conn, org, thread).await?;
     state
         .authz
         .check_in_tx(conn, actor, org, project, "read")
         .await?;
-    let authority = Authority {
-        actor_id: actor,
-        org_id: org,
-        project_id: project,
-        grant: None,
-        native: None,
-    };
-    let snapshot = read(
+    let snapshot = load_unchecked(
         state,
-        &authority,
+        project,
         Some(input.revision),
         &Storage::configured()?,
     )
     .await?;
-    if !snapshot["files"]
-        .as_array()
-        .is_some_and(|files| files.iter().any(|f| f["id"] == json!(input.file_id)))
-    {
-        return Err(AppError::NotFound);
+    let file = snapshot
+        .files
+        .iter()
+        .find(|f| f.0 == input.file_id)
+        .ok_or(AppError::NotFound)?;
+    let concept = okf::parse(&file.2).map_err(invalid)?;
+    if concept.status.is_some_and(|s| s != Status::Proposed) {
+        return Err(AppError::Conflict(
+            "Only a proposed record can be brought for review.".into(),
+        ));
     }
-    sqlx::query("INSERT INTO knowledge_file_proposals(thread_id,file_id,revision,project_id,expected_accepted_revision,applicability) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(thread_id,file_id) DO UPDATE SET revision=excluded.revision,expected_accepted_revision=excluded.expected_accepted_revision,applicability=excluded.applicability")
-        .bind(thread).bind(input.file_id).bind(input.revision).bind(project).bind(input.expected_accepted_revision).bind(input.applicability).execute(&mut *conn).await?;
+    sqlx::query("INSERT INTO knowledge_file_proposals(thread_id,file_id,revision,project_id,expected_accepted_revision,applicability) VALUES($1,$2,$3,$4,NULL,$5) ON CONFLICT(thread_id,file_id) DO UPDATE SET revision=excluded.revision,applicability=excluded.applicability")
+        .bind(thread).bind(input.file_id).bind(input.revision).bind(project).bind(concept.applies_to.join(",")).execute(&mut **conn).await?;
     Ok(())
 }
 
@@ -175,23 +300,17 @@ pub(crate) async fn proposals(
     .await?;
     let mut proposals = Vec::new();
     for row in rows {
-        let project = row.get("project_id");
+        let project: Uuid = row.get("project_id");
         state.authz.check(actor, org, project, "read").await?;
-        let authority = Authority {
-            actor_id: actor,
-            org_id: org,
-            project_id: project,
-            grant: None,
-            native: None,
-        };
         let revision: Uuid = row.get("revision");
         let file_id: Uuid = row.get("file_id");
-        let snapshot = read(state, &authority, Some(revision), &Storage::configured()?).await?;
-        let file = snapshot["files"]
-            .as_array()
-            .and_then(|files| files.iter().find(|f| f["id"] == json!(file_id)))
-            .ok_or(AppError::NotFound)?;
-        proposals.push(json!({"fileId":file_id,"revision":revision,"expectedAcceptedRevision":row.get::<Option<Uuid>,_>("expected_accepted_revision"),"applicability":row.get::<String,_>("applicability"),"file":file}));
+        let head = head(state, project).await?;
+        let snapshot =
+            load_unchecked(state, project, Some(revision), &Storage::configured()?).await?;
+        let Some(file) = snapshot.files.iter().find(|f| f.0 == file_id) else {
+            continue;
+        };
+        proposals.push(json!({"fileId":file_id,"revision":revision,"current":head == Some(revision),"headRevision":head,"applicability":row.get::<String,_>("applicability"),"file":{"id":file.0,"path":file.1,"content":file.2}}));
     }
     Ok(json!(proposals))
 }

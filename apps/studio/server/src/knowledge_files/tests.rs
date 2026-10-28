@@ -143,3 +143,49 @@ fn lifecycle_rewrite_preserves_unknown_fields_and_body() {
     assert_eq!(parsed.applies_to, vec!["x"]);
     assert!(out.contains("custom: keep") && out.ends_with("---\n# Body\n"));
 }
+
+fn object() -> storage::ObjectRef {
+    serde_json::from_value(json!({"store":"s","key":"k","version":"v","sha256":"x"})).unwrap()
+}
+
+#[test]
+fn agents_cannot_claim_or_alter_decided_records() {
+    let id = Uuid::new_v4();
+    let accepted = "---\ntype: Decision\nsupabuild:\n  status: accepted\n---\nKeep checks.\n";
+    let base = vec![(id, "d.md".to_string(), accepted.to_string(), object())];
+    let same = File {
+        id,
+        path: "moved/d.md".into(),
+        content: accepted.into(),
+    };
+    lifecycle_guard(&base, std::slice::from_ref(&same)).expect("a move keeps exact bytes");
+    let edited = File {
+        content: accepted.replace("Keep", "Drop"),
+        ..same.clone()
+    };
+    assert!(
+        lifecycle_guard(&base, &[edited]).is_err(),
+        "accepted text is immutable"
+    );
+    assert!(
+        lifecycle_guard(&base, &[]).is_err(),
+        "accepted record cannot be deleted"
+    );
+    let forged = File {
+        id: Uuid::new_v4(),
+        path: "new.md".into(),
+        content: accepted.into(),
+    };
+    assert!(
+        lifecycle_guard(&[], &[forged]).is_err(),
+        "new files cannot self-accept"
+    );
+    let proposal = File {
+        id: Uuid::new_v4(),
+        path: "p.md".into(),
+        content: format!(
+            "---\ntype: Decision\nsupabuild:\n  status: proposed\n  supersedes: {id}\n---\nDrop checks.\n"
+        ),
+    };
+    lifecycle_guard(&base, &[same, proposal]).expect("replacement proposals are allowed");
+}
