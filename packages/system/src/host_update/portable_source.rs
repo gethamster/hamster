@@ -57,6 +57,7 @@ impl GithubStorage {
             serde_json::from_slice::<Latest>(&bytes)?.release_id
         } else {
             let mut command = Command::new("gh");
+            command.env("GH_HOST", "github.com");
             command.args([
                 "api",
                 "repos/gethamster/system/releases/latest",
@@ -87,6 +88,7 @@ impl Storage for GithubStorage {
         // Resolve the fixed repository's asset metadata before requesting its bytes.
         // Missing assets are distinct from an authentication or transport failure.
         let mut metadata = Command::new("gh");
+        metadata.env("GH_HOST", "github.com");
         metadata.args([
             "api",
             &format!("repos/gethamster/system/releases/tags/{release}"),
@@ -118,12 +120,13 @@ impl Storage for GithubStorage {
         };
         ensure!(record.size <= limit, "release asset exceeds its byte limit");
         let mut command = Command::new("gh");
+        command.env("GH_HOST", "github.com");
         command.args([
             "release",
             "download",
             release,
             "--repo",
-            "gethamster/system",
+            "https://github.com/gethamster/system",
             "--pattern",
             asset,
             "--output",
