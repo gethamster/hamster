@@ -1,9 +1,9 @@
 //! OpenShell execution through the tenant-authorized private access proxy.
 mod backend;
 mod config;
+mod network;
 #[path = "../../../../packages/sandbox-access/src/network_profile.rs"]
 mod network_profile;
-mod network;
 mod preview;
 mod rpc;
 mod session;
