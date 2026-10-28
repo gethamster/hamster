@@ -101,7 +101,8 @@ pub fn capability_effect(capability: &str) -> Effect {
         || capability.ends_with(".neighbors")
         || matches!(
             capability,
-            "workspace.orient"
+            "knowledge.read"
+                | "workspace.orient"
                 | "signals.inspect"
                 | "workspace.context"
                 | "workspace.read_document"
@@ -127,7 +128,11 @@ fn definition<T>(
 where
     T: DeserializeOwned + Serialize + JsonSchema + Send + 'static,
 {
-    let schema = serde_json::to_value(schemars::schema_for!(T)).expect("typed tool schema");
+    let schema = if name == "system_knowledge_files" {
+        crate::knowledge_files::tool_schema()
+    } else {
+        serde_json::to_value(schemars::schema_for!(T)).expect("typed tool schema")
+    };
     Arc::new(ToolDefinition::new(
         description,
         schema.as_object().cloned().expect("schema object"),
@@ -169,7 +174,14 @@ where
                         crate::delivery_tools::admitted(name, &context.capabilities),
                         "Delivery action is unavailable for this session"
                     );
-                    if capability == "outreach.prepare" {
+                    if name == "system_knowledge_files" {
+                        crate::knowledge_files::execute(
+                            client,
+                            ctx.as_ref(),
+                            serde_json::from_value(args)?,
+                        )
+                        .await
+                    } else if capability == "outreach.prepare" {
                         anyhow::ensure!(specialist.is_none(), "Chief owns teammate coordination");
                         crate::channels::outreach::prepare(client, args).await
                     } else {
@@ -245,6 +257,34 @@ pub async fn native_tools(
             }
         };
     }
+    tool!(
+        crate::knowledge_files::Status,
+        "system_team_status",
+        "team.get",
+        Collaboration,
+        "Read shared team progress, questions, answers and permitted respondent identities. No inference or transcript access is required."
+    );
+    tool!(
+        crate::knowledge_files::Progress,
+        "system_team_progress",
+        "team.progress",
+        Collaboration,
+        "Record a concise progress update on this shared thread. Share only project work, never private conversation content."
+    );
+    tool!(
+        crate::knowledge_files::Question,
+        "system_team_question",
+        "team.question",
+        Collaboration,
+        "Record a durable clarification for a permitted teammate using their returned member ID. Then finish this turn and wait. Their attributed answer will continue this same session; an answer is not acceptance."
+    );
+    tool!(
+        crate::knowledge_files::Input,
+        "system_knowledge_files",
+        "knowledge.read",
+        Artifacts,
+        "Read the session's scoped OKF filesystem working copy, edit one concept, or checkpoint the full snapshot through System. Untouched files are retained. Checkpoint publishes, never accepts. Cite exact base revisions; on conflict reconcile explicitly. Use this for shared filesystem decisions, not the legacy knowledge store."
+    );
     tool!(
         crate::channels::outreach::Prepare,
         "system_teammate_prepare",

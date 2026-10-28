@@ -265,6 +265,15 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         result["stage"] = json!("Execution access restricted");
         result["state"] = json!("Needs you");
     }
+    result["knowledgeProposals"] =
+        crate::knowledge_files::acceptance::proposals(state, actor, org, id).await?;
+    result["teamWork"] = crate::team_work::status(state, actor, org, id).await?;
+    if let Some(project) = row.get::<Option<Uuid>, _>("project_id")
+        && state.authz.check(actor, org, project, "read").await.is_ok()
+    {
+        result["acceptedKnowledge"] =
+            crate::knowledge_files::acceptance::current(state, project, None).await?;
+    }
     Ok(result)
 }
 

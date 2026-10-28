@@ -4,6 +4,25 @@ use adam_protocol::{AuthAttributeValue, SessionAuthContext};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+/// A definitive capability response, distinguished from an uncertain transport failure.
+#[derive(Debug)]
+pub struct CapabilityError {
+    pub capability: String,
+    pub status: reqwest::StatusCode,
+    pub message: String,
+}
+
+impl std::fmt::Display for CapabilityError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Foundry {} {}: {}. Preserve the original operation ID when reconciling.",
+            self.capability, self.status, self.message
+        )
+    }
+}
+impl std::error::Error for CapabilityError {}
+
 /// This listener's immutable package affinity, never an organization-default or model choice.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -599,9 +618,12 @@ impl FoundryClient {
                 .get("error")
                 .and_then(Value::as_str)
                 .unwrap_or("Capability was denied or unavailable");
-            anyhow::bail!(
-                "Foundry {status}: {message}. Preserve the original operation ID when reconciling."
-            );
+            return Err(CapabilityError {
+                capability: capability.to_owned(),
+                status,
+                message: message.to_owned(),
+            }
+            .into());
         }
         Ok(result)
     }

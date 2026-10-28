@@ -50,7 +50,14 @@ async fn operation(
         ));
     }
     let result = execute(&state, &grant, &input.operation, &input.arguments).await;
-    agent_access::audit_operation(&state, &grant, &input.operation, &input.arguments, result.is_ok()).await?;
+    agent_access::audit_operation(
+        &state,
+        &grant,
+        &input.operation,
+        &input.arguments,
+        result.is_ok(),
+    )
+    .await?;
     guard.commit().await?;
     Ok(Json(result?))
 }
@@ -125,7 +132,10 @@ pub(crate) async fn execute(
     args: &Value,
 ) -> AppResult<Value> {
     match operation {
-        "knowledge.publish" | "knowledge.read" => {
+        "team.start" | "team.get" | "team.answer" | "team.message" => {
+            crate::team_work::external(state, grant, operation, args).await
+        }
+        "knowledge.publish" | "knowledge.read" | "knowledge.accepted" => {
             crate::knowledge_files::execute(state, grant, operation, args).await
         }
         "decisions.request" => {

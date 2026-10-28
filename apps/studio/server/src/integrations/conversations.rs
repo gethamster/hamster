@@ -92,6 +92,16 @@ pub async fn load(
 ) -> AppResult<Conversation> {
     let row=sqlx::query("SELECT c.id,c.org_id,c.thread_id,c.project_id,c.adam_session_id,c.application_id,c.runtime_url,c.application_revision,c.execution_tenant,c.execution_project,p.backend_tenant_id,p.backend_project_id,b.external_grant_id AS native_external_grant,b.root_session_id AS native_external_root,b.actor_id AS native_external_actor FROM agent_conversations c LEFT JOIN projects p ON p.id=c.project_id AND p.org_id=c.org_id LEFT JOIN intelligence_external_native_sessions b ON b.conversation_id=c.id WHERE c.id=$1").bind(id).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     let org = row.get("org_id");
+    // Shared participation never grants access to the coordinating transcript.
+    if let Some(owner) =
+        sqlx::query_scalar::<_, Uuid>("SELECT actor_id FROM team_work WHERE conversation_id=$1")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?
+        && owner != actor
+    {
+        return Err(AppError::Forbidden);
+    }
     state.authz.check(actor, org, id, action).await?;
     let native_external_grant: Option<Uuid> = row.get("native_external_grant");
     if let Some(grant) = native_external_grant {
@@ -428,12 +438,12 @@ pub(super) async fn send_with_provenance(
     text: &str,
     provenance: Option<&Value>,
 ) -> AppResult<Value> {
-    let source_kind = if state.authz.external_grant_id().is_some() {
-        "external_agent"
+    let origin = if state.authz.external_grant_id().is_some() {
+        MessageOrigin::Ordinary("external_agent")
     } else {
-        "human"
+        MessageOrigin::Ordinary("human")
     };
-    send_scoped(state, actor, id, operation, text, provenance, source_kind).await
+    send_scoped(state, actor, id, operation, text, provenance, origin).await
 }
 pub async fn send_automation(
     state: &AppState,
@@ -442,8 +452,31 @@ pub async fn send_automation(
     operation: &str,
     text: &str,
 ) -> AppResult<Value> {
-    send_scoped(state, actor, id, operation, text, None, "automation").await
+    send_scoped(
+        state,
+        actor,
+        id,
+        operation,
+        text,
+        None,
+        MessageOrigin::Ordinary("automation"),
+    )
+    .await
 }
+pub(crate) async fn send_team(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    operation: &str,
+    text: &str,
+) -> AppResult<Value> {
+    send_scoped(state, actor, id, operation, text, None, MessageOrigin::Team).await
+}
+enum MessageOrigin {
+    Ordinary(&'static str),
+    Team,
+}
+
 async fn send_scoped(
     state: &AppState,
     actor: Uuid,
@@ -451,13 +484,29 @@ async fn send_scoped(
     operation: &str,
     text: &str,
     provenance: Option<&Value>,
-    source_kind: &str,
+    origin: MessageOrigin,
 ) -> AppResult<Value> {
+    if !matches!(origin, MessageOrigin::Team) {
+        let managed: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE conversation_id=$1)")
+                .bind(id)
+                .fetch_one(&state.pool)
+                .await?;
+        if managed {
+            return Err(AppError::Conflict(
+                "Send continuing team work through its shared thread.".into(),
+            ));
+        }
+    }
     if text.trim().is_empty() || text.len() > 32_000 {
         return Err(AppError::Invalid(
             "Enter a message of at most 32,000 bytes.".into(),
         ));
     }
+    let source_kind = match origin {
+        MessageOrigin::Ordinary(kind) => kind,
+        MessageOrigin::Team => "external_agent",
+    };
     let conversation = load(state, actor, id, "comment").await?;
     let mut payload = json!({"text":text,"sourceKind":source_kind});
     if let Some(provenance) = provenance {

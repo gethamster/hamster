@@ -1,3 +1,4 @@
+import { TeamWorkSummary } from "./TeamWorkSummary";
 import { useAgentConversation } from "./useAgentConversation";
 import type { ThreadCommand, Session } from "./api";
 import type { ThreadHierarchyControl } from "./components/ThreadNavigation";
@@ -417,6 +418,7 @@ export function Detail({
                   </MessageBubble>
                 ),
               )}
+              <TeamWorkSummary work={thread.teamWork} decisions={thread.acceptedKnowledge} proposals={thread.knowledgeProposals} members={thread.members} command={command} />
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
             </div>
             {agentError && <p role="alert">{agentError}</p>}

@@ -3,11 +3,11 @@ pub mod auth;
 pub mod authz;
 pub mod config;
 pub mod documents;
-pub mod knowledge_files;
 pub mod error;
 mod http;
 pub mod integrations;
 pub mod intelligence;
+pub mod knowledge_files;
 pub mod workspace;
 
 use axum::{Router, extract::DefaultBodyLimit, routing::get};
@@ -88,3 +88,5 @@ mod health_tests {
         }
     }
 }
+
+pub mod team_work;

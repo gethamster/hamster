@@ -250,9 +250,11 @@ fn permission(action: &str) -> AppResult<&'static str> {
             "read"
         }
         "metadata" | "membership_add" | "membership_remove" | "membership_move"
-        | "create_artifact" | "create_discussion" | "assign_question" => "edit",
+        | "create_artifact" | "create_discussion" | "assign_question" | "propose_knowledge" => {
+            "edit"
+        }
         "add_participant" | "remove_participant" | "release_policy" => "manage_access",
-        "accept" => "approve",
+        "accept" | "accept_knowledge" => "approve",
         "build" | "feedback" | "stop" | "retry" | "finding" | "resolve_finding" => "execute",
         "release" => "release",
         _ => return Err(AppError::Invalid("This command is not supported.".into())),
@@ -295,6 +297,21 @@ async fn mutate(
 ) -> AppResult<()> {
     let p = &c.payload;
     match c.action.as_str() {
+        "accept_knowledge" => {
+            crate::knowledge_files::acceptance::accept(
+                state,
+                tx,
+                actor,
+                org,
+                id,
+                &c.operation_id,
+                p,
+            )
+            .await?;
+        }
+        "propose_knowledge" => {
+            crate::knowledge_files::acceptance::propose(state, tx, actor, org, id, p).await?;
+        }
         "assign_question" => {
             let question = payload_id(p, "questionId")?;
             let assignee = payload_id(p, "assigneeId")?;
@@ -845,7 +862,7 @@ pub(super) async fn set_parents(
 fn protected_human_action(action: &str) -> bool {
     matches!(
         action,
-        "review" | "withdraw_review" | "accept" | "release" | "release_policy"
+        "review" | "withdraw_review" | "accept" | "accept_knowledge" | "release" | "release_policy"
     )
 }
 #[cfg(test)]

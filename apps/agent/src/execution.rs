@@ -28,6 +28,7 @@ pub struct ExecutionConfig {
     pub provider: ModelProvider,
     pub model_id: String,
     pub context_window_tokens: u64,
+    pub anthropic_local_endpoint: Option<String>,
 }
 
 impl ExecutionConfig {
@@ -56,6 +57,7 @@ impl ExecutionConfig {
             provider,
             model_id: model_id.into(),
             context_window_tokens: 32_000,
+            anthropic_local_endpoint: None,
         })
     }
 
@@ -72,15 +74,42 @@ impl ExecutionConfig {
         let model = read_env("SYSTEM_AGENT_MODEL_ID")?;
         let config = Self::parse(&profile, &provider, model.as_deref())?;
         let window = read_env("SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS")?;
+        let endpoint = read_env("SYSTEM_AGENT_ANTHROPIC_LOCAL_ENDPOINT")?;
+        if let Some(endpoint) = &endpoint {
+            let url = url::Url::parse(endpoint)?;
+            anyhow::ensure!(
+                config.profile == ExecutionProfile::Local
+                    && config.provider == ModelProvider::Anthropic
+                    && url.scheme() == "http"
+                    && url.host_str() == Some("127.0.0.1")
+                    && url.port().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none(),
+                "Local Anthropic transport requires an explicit loopback endpoint and local Anthropic profile"
+            );
+        }
         Ok(Self {
             context_window_tokens: context_window(window.as_deref())?,
+            anthropic_local_endpoint: endpoint,
             ..config
         })
     }
 
     pub fn definition(&self, description: &str, specialist: bool) -> AgentDefinition {
         let model = match self.provider {
-            ModelProvider::Anthropic => adam::models::anthropic(&self.model_id),
+            ModelProvider::Anthropic => match &self.anthropic_local_endpoint {
+                Some(endpoint) => adam::StaticModel::Instance(adam::ModelInstance {
+                    provider: "anthropic".into(),
+                    model_id: self.model_id.clone(),
+                    base_url: Some(endpoint.clone()),
+                    api_key_env: Some("SYSTEM_ANTHROPIC_TRANSPORT_TOKEN".into()),
+                    api: None,
+                    provider_options: None,
+                }),
+                None => adam::models::anthropic(&self.model_id),
+            },
             ModelProvider::OpenAi => adam::models::openai(&self.model_id),
             ModelProvider::ChatGpt => adam::models::chatgpt(&self.model_id),
             ModelProvider::Tuara => adam::StaticModel::Instance(adam::ModelInstance {
@@ -169,14 +198,25 @@ pub fn sandbox() -> Export {
             Some("openshell") => Some(adam::SandboxBackendSource::Value(Arc::new(
                 adam_sandbox_openshell::OpenShellBackend::new(
                     adam_sandbox_openshell::OpenShellConfig {
-                        cli: std::env::var("SYSTEM_OPENSHELL_CLI").expect("SYSTEM_OPENSHELL_CLI required").into(),
-                        gateway: std::env::var("SYSTEM_OPENSHELL_GATEWAY").expect("SYSTEM_OPENSHELL_GATEWAY required"),
-                        config_home: std::env::var("SYSTEM_OPENSHELL_CONFIG_HOME").expect("SYSTEM_OPENSHELL_CONFIG_HOME required").into(),
-                        state_home: std::env::var("SYSTEM_OPENSHELL_STATE_HOME").expect("SYSTEM_OPENSHELL_STATE_HOME required").into(),
-                        tls_directory: std::env::var("SYSTEM_OPENSHELL_TLS_DIR").expect("SYSTEM_OPENSHELL_TLS_DIR required").into(),
-                        image: std::env::var("SYSTEM_OPENSHELL_IMAGE").expect("SYSTEM_OPENSHELL_IMAGE required"),
+                        cli: std::env::var("SYSTEM_OPENSHELL_CLI")
+                            .expect("SYSTEM_OPENSHELL_CLI required")
+                            .into(),
+                        gateway: std::env::var("SYSTEM_OPENSHELL_GATEWAY")
+                            .expect("SYSTEM_OPENSHELL_GATEWAY required"),
+                        config_home: std::env::var("SYSTEM_OPENSHELL_CONFIG_HOME")
+                            .expect("SYSTEM_OPENSHELL_CONFIG_HOME required")
+                            .into(),
+                        state_home: std::env::var("SYSTEM_OPENSHELL_STATE_HOME")
+                            .expect("SYSTEM_OPENSHELL_STATE_HOME required")
+                            .into(),
+                        tls_directory: std::env::var("SYSTEM_OPENSHELL_TLS_DIR")
+                            .expect("SYSTEM_OPENSHELL_TLS_DIR required")
+                            .into(),
+                        image: std::env::var("SYSTEM_OPENSHELL_IMAGE")
+                            .expect("SYSTEM_OPENSHELL_IMAGE required"),
                     },
-                ).expect("Valid operator OpenShell configuration"),
+                )
+                .expect("Valid operator OpenShell configuration"),
             ))),
             Some("ax") => Some(adam::SandboxBackendSource::Factory(Arc::new(|| {
                 Arc::new(crate::ax::AxBackend)
@@ -186,7 +226,9 @@ pub fn sandbox() -> Export {
                     .expect("Configured SDK sandbox backend must be linked"),
             )),
             None => None,
-            Some(_) => panic!("SYSTEM_AGENT_SANDBOX_BACKEND must be docker, process, ax or openshell"),
+            Some(_) => {
+                panic!("SYSTEM_AGENT_SANDBOX_BACKEND must be docker, process, ax or openshell")
+            }
         },
         description: Some(
             "Isolated skill resources; System actions use authorized Foundry tools.".into(),

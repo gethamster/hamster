@@ -23,6 +23,18 @@ async fn main() -> anyhow::Result<()> {
         authz: Arc::new(Authorization::new(pool.clone()).await?),
         documents: Arc::new(DocumentHub::new(pool).await?),
     };
+    let team_state = state.clone();
+    let team_dispatch = tokio::spawn(async move {
+        loop {
+            if let Err(error) = foundry::team_work::dispatch_one(&team_state).await {
+                tracing::warn!(error = %error, "Team delivery awaits reconciliation");
+            }
+            if let Err(error) = foundry::team_work::reconcile_one(&team_state).await {
+                tracing::warn!(%error, "Team lifecycle reconciliation pending");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    });
     let shutdown = shutdown()?;
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
     tracing::info!(address = %config.bind, installation = %config.installation, "Studio listening");
@@ -32,6 +44,7 @@ async fn main() -> anyhow::Result<()> {
     )
     .with_graceful_shutdown(shutdown)
     .await?;
+    team_dispatch.abort();
     Ok(())
 }
 

@@ -246,6 +246,7 @@ async fn native_context(
         coordination::validate_automation_context(state, &context).await?;
     }
     channels::validate_native_context(state, &context).await?;
+    crate::team_work::scope(state, &mut context).await?;
     sources::revalidate(state, &context).await?;
     Ok(context)
 }
@@ -264,6 +265,8 @@ fn specialist_permits(name: &str, capability: &str) -> bool {
             | "research.fetch"
             | "research.read"
             | "research.search"
+            | "knowledge.accepted"
+            | "knowledge.read"
             | "knowledge.search"
             | "knowledge.get"
             | "knowledge.neighbors"
@@ -316,6 +319,8 @@ fn automation_permits(action: &str, capability: &str) -> bool {
             | "research.fetch"
             | "research.read"
             | "research.search"
+            | "knowledge.accepted"
+            | "knowledge.read"
             | "knowledge.search"
             | "memory.recall"
             | "knowledge.get"
@@ -344,6 +349,7 @@ fn automation_permits(action: &str, capability: &str) -> bool {
                     | "workspace.command"
                     | "goals.put"
                     | "goals.evidence"
+                    | "knowledge.publish"
                     | "knowledge.put"
                     | "decision.create"
                     | "invocation.finish"
@@ -478,6 +484,13 @@ pub async fn browser_context(
 
 fn capability_catalog() -> Vec<String> {
     [
+        "team.progress",
+        "team.question",
+        "team.get",
+        "team.workspace",
+        "knowledge.read",
+        "knowledge.accepted",
+        "knowledge.publish",
         "workspace.orient",
         "workspace.context",
         "workspace.create_thread",
@@ -619,6 +632,15 @@ async fn native_operation(
         }
     }
     let mut arguments = input.arguments;
+    if input.capability == "team.workspace" {
+        arguments
+            .as_object_mut()
+            .ok_or_else(|| AppError::Invalid("Invalid workspace observation.".into()))?
+            .insert(
+                "_executionId".into(),
+                Value::String(claims.session_id.clone()),
+            );
+    }
     if input.capability == "guidance.package" {
         arguments
             .as_object_mut()
@@ -689,6 +711,15 @@ pub async fn execute(
     }
     if capability == "invocation.finish" {
         return broker::finish(state, context, args).await;
+    }
+    if capability.starts_with("team.") {
+        return crate::team_work::native(state, context, capability, args).await;
+    }
+    if matches!(
+        capability,
+        "knowledge.read" | "knowledge.publish" | "knowledge.accepted"
+    ) {
+        return crate::knowledge_files::execute_native(state, context, capability, &args).await;
     }
     match capability.split('.').next().unwrap_or("") {
         "context" => Ok(serde_json::to_value(

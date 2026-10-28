@@ -1,5 +1,6 @@
 //! Filesystem OKF publication, separate from the Yjs document system.
 //! PostgreSQL stores only heads/receipts and exact S3 references, never file bytes.
+pub(crate) mod acceptance;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -126,24 +127,114 @@ pub async fn execute(
     execute_with_storage(state, grant, operation, args, &storage).await
 }
 
-async fn authorize(state: &AppState, grant: &Grant, action: &str) -> AppResult<()> {
-    let current = agent_access::active_grant(state, grant.id).await?;
-    if current.actor_id != grant.actor_id
-        || current.project_id != grant.project_id
-        || current.org_id != grant.org_id
-    {
-        return Err(AppError::Forbidden);
+/// Trusted identity supplied by either the existing grant boundary or native context.
+struct Authority<'a> {
+    actor_id: Uuid,
+    org_id: Uuid,
+    project_id: Uuid,
+    grant: Option<&'a Grant>,
+    native: Option<&'a crate::intelligence::ExecutionContext>,
+}
+impl<'a> From<&'a Grant> for Authority<'a> {
+    fn from(grant: &'a Grant) -> Self {
+        Self {
+            actor_id: grant.actor_id,
+            org_id: grant.org_id,
+            project_id: grant.project_id,
+            grant: Some(grant),
+            native: None,
+        }
+    }
+}
+async fn authorize(state: &AppState, authority: &Authority<'_>, action: &str) -> AppResult<()> {
+    if let Some(grant) = authority.grant {
+        let current = agent_access::active_grant(state, grant.id).await?;
+        if current.actor_id != authority.actor_id
+            || current.project_id != authority.project_id
+            || current.org_id != authority.org_id
+        {
+            return Err(AppError::Forbidden);
+        }
+    }
+    if let Some(context) = authority.native {
+        if let Some(id) = context.external_grant_id {
+            let grant = agent_access::active_grant(state, id).await?;
+            if grant.actor_id != authority.actor_id
+                || grant.project_id != authority.project_id
+                || grant.org_id != authority.org_id
+            {
+                return Err(AppError::Forbidden);
+            }
+        }
+        crate::intelligence::coordination::validate_automation_context(state, context).await?;
+        for member in &context.audience {
+            state
+                .authz
+                .check(*member, authority.org_id, authority.project_id, "read")
+                .await?;
+        }
     }
     state
         .authz
-        .check(grant.actor_id, grant.org_id, grant.project_id, action)
+        .check(
+            authority.actor_id,
+            authority.org_id,
+            authority.project_id,
+            action,
+        )
         .await
+}
+
+/// Native Chief operations retain their verified conversation and audience authority.
+pub async fn execute_native(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    operation: &str,
+    args: &Value,
+) -> AppResult<Value> {
+    let project = context
+        .project_id
+        .ok_or_else(|| invalid("Select a project for filesystem knowledge."))?;
+    let authority = Authority {
+        actor_id: context.actor_id,
+        org_id: context.organization_id,
+        project_id: project,
+        grant: None,
+        native: Some(context),
+    };
+    let storage = Storage::configured()?;
+    match execute_authorized(state, &authority, operation, args, &storage).await {
+        Err(AppError::NotFound) if operation == "knowledge.read" && args["revision"].is_null() => {
+            authorize(state, &authority, "read").await?;
+            let head: Option<Uuid> = sqlx::query_scalar::<_, Option<Uuid>>(
+                "SELECT revision FROM knowledge_file_heads WHERE project_id=$1",
+            )
+            .bind(project)
+            .fetch_optional(&state.pool)
+            .await?
+            .flatten();
+            if head.is_some() {
+                return Err(AppError::NotFound);
+            }
+            Ok(json!({"revision":null,"files":[]}))
+        }
+        result => result,
+    }
 }
 
 /// Explicit storage injection lets live tests use the same publication boundary.
 pub async fn execute_with_storage(
     state: &AppState,
     grant: &Grant,
+    operation: &str,
+    args: &Value,
+    storage: &Storage,
+) -> AppResult<Value> {
+    execute_authorized(state, &Authority::from(grant), operation, args, storage).await
+}
+async fn execute_authorized(
+    state: &AppState,
+    grant: &Authority<'_>,
     operation: &str,
     args: &Value,
     storage: &Storage,
@@ -160,6 +251,25 @@ pub async fn execute_with_storage(
                 .map_err(|_| invalid("Invalid knowledge publication."))?;
             publish(state, grant, input, storage).await
         }
+        "knowledge.accepted" => {
+            authorize(state, grant, "read").await?;
+            let accepted =
+                acceptance::current(state, grant.project_id, args["applicability"].as_str())
+                    .await?;
+            let mut decisions = Vec::new();
+            for reference in accepted.as_array().into_iter().flatten() {
+                let revision = serde_json::from_value(reference["revision"].clone())
+                    .map_err(anyhow::Error::from)?;
+                let snapshot = read(state, grant, Some(revision), storage).await?;
+                let file = snapshot["files"]
+                    .as_array()
+                    .and_then(|files| files.iter().find(|f| f["id"] == reference["fileId"]))
+                    .ok_or(AppError::NotFound)?;
+                decisions.push(json!({"acceptance":reference,"file":file}));
+            }
+            authorize(state, grant, "read").await?;
+            Ok(json!({"decisions":decisions}))
+        }
         "knowledge.read" => {
             let input: Read = serde_json::from_value(args.clone())
                 .map_err(|_| invalid("Invalid knowledge read."))?;
@@ -171,7 +281,7 @@ pub async fn execute_with_storage(
 
 async fn publish(
     state: &AppState,
-    grant: &Grant,
+    grant: &Authority<'_>,
     input: Publish,
     storage: &Storage,
 ) -> AppResult<Value> {
@@ -248,7 +358,7 @@ async fn publish(
 
 async fn read(
     state: &AppState,
-    grant: &Grant,
+    grant: &Authority<'_>,
     revision: Option<Uuid>,
     storage: &Storage,
 ) -> AppResult<Value> {

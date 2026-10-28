@@ -33,3 +33,5 @@ pub mod organization;
 
 pub mod external_native;
 pub mod outbound_connections;
+
+pub mod knowledge_files;
