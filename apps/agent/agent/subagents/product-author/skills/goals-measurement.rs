@@ -1,5 +1,7 @@
 adam::skill! {
-    description: "Define or revise a goal and its evidence; choose optional measurement methods without inventing baselines, targets, or achievement.",
+    description: include_str!("../../../skills/goals-measurement/SKILL.md")
+        .lines().find_map(|line| line.strip_prefix("description: "))
+        .expect("authored skill has a single-line description"),
     markdown: include_str!("../../../skills/goals-measurement/SKILL.md")
         .splitn(3, "---").nth(2).expect("authored skill has frontmatter").trim(),
 }

@@ -1,6 +1,9 @@
 include!(concat!(env!("OUT_DIR"), "/adam_modules.rs"));
 mod setup_only;
 
+#[cfg(test)]
+mod guidance_tests;
+
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let starts_runtime = arguments.first().is_some_and(|command| {
