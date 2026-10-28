@@ -1,6 +1,7 @@
 //! Filesystem OKF publication, separate from the Yjs document system.
 //! PostgreSQL stores only heads/receipts and exact S3 references, never file bytes.
 pub(crate) mod acceptance;
+mod drafts;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -203,6 +204,9 @@ pub async fn execute_native(
         native: Some(context),
     };
     let storage = Storage::configured()?;
+    if operation == "knowledge.draft" {
+        return drafts::execute(state, context, args, &storage).await;
+    }
     match execute_authorized(state, &authority, operation, args, &storage).await {
         Err(AppError::NotFound) if operation == "knowledge.read" && args["revision"].is_null() => {
             authorize(state, &authority, "read").await?;

@@ -36,7 +36,10 @@ async fn admit(
     headers: HeaderMap,
     Json(input): Json<Admission>,
 ) -> AppResult<Json<Value>> {
-    agent_access::service_auth(&state, &headers)?;
+    let workspace = crate::team_work::workspace::bearer(&state, &headers).await?;
+    if workspace.is_none() {
+        agent_access::service_auth(&state, &headers)?;
+    }
     if !valid_session(&input.session_id) || input.application_id != "system-agent" {
         return Err(AppError::Invalid(
             "Provide a native System root session.".into(),
@@ -44,6 +47,8 @@ async fn admit(
     }
     let guard = agent_access::operation_guard(&state, input.grant_id).await?;
     let grant = agent_access::active_grant(&state, input.grant_id).await?;
+    // A team workspace admits only its own project's members (ADR 0006).
+    crate::team_work::workspace::require_project(&workspace, grant.org_id, grant.project_id)?;
     // Existing roots keep their qualified runtime when the organization's
     // default changes. The live grant is still revalidated on every admission.
     let existing = sqlx::query("SELECT b.conversation_id,c.runtime_url,c.application_id,c.application_revision,c.execution_tenant,c.execution_project FROM intelligence_external_native_sessions b JOIN agent_conversations c ON c.id=b.conversation_id WHERE b.external_grant_id=$1 AND b.root_session_id=$2")
@@ -203,9 +208,14 @@ async fn owner(
     headers: HeaderMap,
     Json(input): Json<Owner>,
 ) -> AppResult<Json<Value>> {
-    agent_access::service_auth(&state, &headers)?;
+    let workspace = crate::team_work::workspace::bearer(&state, &headers).await?;
+    if workspace.is_none() {
+        agent_access::service_auth(&state, &headers)?;
+    }
     let guard = agent_access::operation_guard(&state, input.grant_id).await?;
     let grant = agent_access::active_grant(&state, input.grant_id).await?;
+    // A team workspace admits only its own project's members (ADR 0006).
+    crate::team_work::workspace::require_project(&workspace, grant.org_id, grant.project_id)?;
     validate_binding(
         &state,
         input.conversation_id,
@@ -250,11 +260,15 @@ async fn lifecycle(
     headers: HeaderMap,
     Json(input): Json<Lifecycle>,
 ) -> AppResult<Json<Value>> {
-    agent_access::service_auth(&state, &headers)?;
+    let workspace = crate::team_work::workspace::bearer(&state, &headers).await?;
+    if workspace.is_none() {
+        agent_access::service_auth(&state, &headers)?;
+    }
     if !valid_session(&input.root_session_id) {
         return Err(AppError::Invalid("Provide the exact native root.".into()));
     }
-    agent_access::active_grant(&state, input.grant_id).await?;
+    let grant = agent_access::active_grant(&state, input.grant_id).await?;
+    crate::team_work::workspace::require_project(&workspace, grant.org_id, grant.project_id)?;
     let conversation: Uuid = sqlx::query_scalar("SELECT conversation_id FROM intelligence_external_native_sessions WHERE external_grant_id=$1 AND root_session_id=$2")
         .bind(input.grant_id).bind(&input.root_session_id).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     owner(

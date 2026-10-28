@@ -25,7 +25,11 @@ const PROHIBITED_ENV: &[&str] = &[
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Binding {
     pub binding_id: uuid::Uuid,
-    pub thread_id: uuid::Uuid,
+    /// `thread` (delivery minion) or `workspace` (team Chief workspace, ADR 0006).
+    #[serde(default = "thread_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub thread_id: Option<uuid::Uuid>,
     pub workspace_id: uuid::Uuid,
     pub provider: String,
     pub sandbox_id: String,
@@ -68,6 +72,8 @@ fn read(path: &std::path::Path) -> anyhow::Result<Binding> {
     ensure!(
         binding.generation > 0
             && binding.provider == "openshell"
+            && matches!(binding.kind.as_str(), "thread" | "workspace")
+            && (binding.kind == "workspace" || binding.thread_id.is_some())
             && [&binding.sandbox_id, &binding.sandbox_name]
                 .iter()
                 .all(|v| !v.is_empty() && v.len() <= 256 && !v.chars().any(char::is_control))
@@ -77,6 +83,10 @@ fn read(path: &std::path::Path) -> anyhow::Result<Binding> {
     Ok(binding)
 }
 
+fn thread_kind() -> String {
+    "thread".into()
+}
+
 /// The current generation's binding, when this process is a thread minion.
 pub fn binding() -> anyhow::Result<Option<&'static Binding>> {
     Ok(loaded()?.map(|loaded| &loaded.binding))
@@ -84,6 +94,11 @@ pub fn binding() -> anyhow::Result<Option<&'static Binding>> {
 
 pub fn active() -> bool {
     std::env::var_os(CONFIG_ENV).is_some()
+}
+
+/// A delivery minion for one thread, as opposed to the team Chief workspace.
+pub fn thread_minion() -> bool {
+    binding().ok().flatten().is_some_and(|b| b.kind == "thread")
 }
 
 /// Fail startup when a minion has host/provider authority or an unsupported placement.

@@ -118,15 +118,29 @@ async fn native_claims(
     let Some(binding) = crate::team_work::minion::requested_binding(headers)? else {
         let placed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_minion_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE w.conversation_id=$1)")
             .bind(id).fetch_one(&state.pool).await?;
-        if placed {
-            // Minion-placed work accepts effects only from its current sandbox generation.
+        if placed || crate::team_work::workspace::placed(state, id).await? {
+            // Placed work accepts effects only from its current sandbox generation.
             return Err(AppError::Forbidden);
         }
         let secret =
             std::env::var("FOUNDRY_ADAM_SERVICE_SECRET").map_err(|_| AppError::Unauthorized)?;
         return Ok((native_assertion(headers, id, &secret)?, None));
     };
-    let (binding, key) = crate::team_work::minion::active(state, binding).await?;
+    let (binding, key) = match crate::team_work::minion::active(state, binding).await {
+        Ok(found) => found,
+        Err(AppError::Unauthorized) => {
+            // A team workspace binding serves its project's Chief conversations.
+            let (workspace, key) = crate::team_work::workspace::active(state, binding).await?;
+            let claims = native_assertion(headers, id, &key)?;
+            if workspace.org != claims.organization_id
+                || !crate::team_work::workspace::admits(state, &workspace, id).await?
+            {
+                return Err(AppError::Forbidden);
+            }
+            return Ok((claims, None));
+        }
+        Err(error) => return Err(error),
+    };
     let claims = native_assertion(headers, id, &key)?;
     if binding.conversation != id
         || binding.org != claims.organization_id
@@ -149,20 +163,46 @@ pub(crate) async fn verify_native(
     Ok(native_claims(state, headers, id).await?.1.map(|b| b.id))
 }
 
-/// Thread-scoped minion authority, independent of the broader conversation catalog.
+/// Thread-scoped delivery authority (ADR 0006): no knowledge publication or
+/// other Chief operations, independent of the broader conversation catalog.
 fn minion_permits(capability: &str) -> bool {
     matches!(
         capability,
         "context"
             | "knowledge.read"
-            | "knowledge.publish"
             | "knowledge.accepted"
             | "team.progress"
             | "team.question"
             | "team.get"
             | "team.workspace"
             | "team.suspend"
+            | "team.coding"
     )
+}
+
+#[cfg(test)]
+#[test]
+fn minion_authority_excludes_chief_operations() {
+    for allowed in [
+        "context",
+        "knowledge.read",
+        "knowledge.accepted",
+        "team.get",
+        "team.suspend",
+    ] {
+        assert!(minion_permits(allowed), "{allowed}");
+    }
+    for denied in [
+        "knowledge.publish",
+        "workspace.create_thread",
+        "workspace.edit_document",
+        "workspace.command",
+        "decision.create",
+        "outreach.prepare",
+        "memory.remember",
+    ] {
+        assert!(!minion_permits(denied), "{denied}");
+    }
 }
 
 fn native_assertion(headers: &HeaderMap, id: Uuid, secret: &str) -> AppResult<Claims> {
@@ -544,6 +584,9 @@ fn capability_catalog() -> Vec<String> {
         "team.get",
         "team.workspace",
         "team.suspend",
+        "team.coding",
+        "knowledge.draft",
+        "team.delegate",
         "knowledge.read",
         "knowledge.accepted",
         "knowledge.publish",
@@ -728,7 +771,8 @@ async fn native_operation(
             );
     }
     let result = execute(&state, &context, &input.capability, arguments).await?;
-    if !routines::ceiling::finish_only(&context) {
+    // A delegation receipt references only the thread this call created.
+    if !routines::ceiling::finish_only(&context) && input.capability != "team.delegate" {
         sources::capture(&state, &context, &result).await?;
     }
     if let Some(guard) = guard {
@@ -782,12 +826,15 @@ pub async fn execute(
     if capability == "invocation.finish" {
         return broker::finish(state, context, args).await;
     }
+    if capability == "team.delegate" {
+        return crate::team_work::delegate(state, context, &args).await;
+    }
     if capability.starts_with("team.") {
         return crate::team_work::native(state, context, capability, args).await;
     }
     if matches!(
         capability,
-        "knowledge.read" | "knowledge.publish" | "knowledge.accepted"
+        "knowledge.read" | "knowledge.publish" | "knowledge.accepted" | "knowledge.draft"
     ) {
         return crate::knowledge_files::execute_native(state, context, capability, &args).await;
     }

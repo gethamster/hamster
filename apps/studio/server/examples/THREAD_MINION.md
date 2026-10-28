@@ -116,6 +116,21 @@ activation replay and conflicts, derived-key callback verification, suspension
 receipts, quiescence/acknowledge/stop ordering, revocation, deduplicated wake and
 racing owners, then drops the schema.
 
+## Coding subscriptions and the team workspace (ADR 0006)
+
+Store a member's subscriptions once (hidden input; nothing on argv or disk for
+Claude): `python3 $E/store_member_credentials.py --runtime $R --foundation-runtime $F
+--openshell-cli … --member founder --claude [--codex-auth $CODEX_HOME/auth.json]`.
+Threads started by that member get a `claude-sub-…` provider; Codex needs a
+throwaway `CODEX_HOME=$(mktemp -d) codex login`.
+
+Pass `--workspace-image` (built from `team-workspace/Dockerfile`) and
+`--workspace-policy $E/team-workspace/policy.yaml` to the owner, then place the
+project's Chief workspace with the lifecycle action `workspace_ensure
+{projectId}`. Members talk to Chief with `conversations.create` and
+`conversations.message`; Chief delegates delivery with `system_team_delegate`.
+Record `workspace_lost` to replace a workspace; drafts restore from checkpoints.
+
 ## Not covered here
 
 Coding sessions (start/steer/inspect/cancel/resume) inside the thread sandbox,

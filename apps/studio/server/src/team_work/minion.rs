@@ -197,6 +197,74 @@ pub(crate) async fn request_suspension(
     Ok(())
 }
 
+/// `team.coding`: the supervisor's observed attempt state. Identity fields are
+/// immutable; an operation ID names exactly one attempt.
+pub(crate) async fn record_coding(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    binding: &Binding,
+    args: &Value,
+) -> AppResult<()> {
+    let attempt = text(args, "attemptId", 64)?;
+    let harness = text(args, "harness", 16)?;
+    let state = text(args, "state", 32)?;
+    if !matches!(harness, "claude" | "codex")
+        || !matches!(
+            state,
+            "running"
+                | "idle"
+                | "failed"
+                | "cancelled"
+                | "cancel_failed"
+                | "interrupted"
+                | "uncertain_launch"
+                | "exited_unobserved"
+        )
+    {
+        return Err(AppError::Invalid("Unknown coding harness or state.".into()));
+    }
+    if args["generation"].as_i64() != Some(binding.generation) {
+        return Err(AppError::Conflict("Stale minion generation.".into()));
+    }
+    let turn = args["turn"]
+        .as_i64()
+        .and_then(|t| i32::try_from(t).ok())
+        .filter(|t| *t > 0)
+        .ok_or_else(|| AppError::Invalid("Invalid coding turn.".into()))?;
+    let session = args["nativeSessionId"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 128);
+    let exit = args["exitCode"]
+        .as_i64()
+        .and_then(|c| i32::try_from(c).ok());
+    let cancelled = args["cancelled"].as_bool().unwrap_or(false);
+    let prior = sqlx::query("SELECT harness,native_session_id FROM team_coding_attempts WHERE thread_id=$1 AND attempt_id=$2 FOR UPDATE")
+        .bind(binding.thread).bind(attempt).fetch_optional(&mut **tx).await?;
+    if let Some(prior) = &prior {
+        let known: Option<String> = prior.get("native_session_id");
+        if prior.get::<String, _>("harness") != harness
+            || known.as_deref().is_some_and(|k| Some(k) != session)
+        {
+            return Err(AppError::Conflict(
+                "Coding attempt identity changed.".into(),
+            ));
+        }
+    }
+    sqlx::query("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(thread_id,attempt_id) DO UPDATE SET native_session_id=COALESCE(team_coding_attempts.native_session_id,excluded.native_session_id),turn=excluded.turn,state=excluded.state,generation=excluded.generation,exit_code=excluded.exit_code,cancelled=excluded.cancelled,updated_at=now()")
+        .bind(binding.thread).bind(attempt).bind(harness).bind(session).bind(turn).bind(state)
+        .bind(binding.generation).bind(exit).bind(cancelled).bind(binding.actor).execute(&mut **tx).await?;
+    if let Some(op) = args["operationId"].as_str() {
+        crate::integrations::operations::validate_operation(op)?;
+        let named: Option<String> = sqlx::query_scalar("INSERT INTO team_coding_operations(thread_id,operation_id,attempt_id) VALUES($1,$2,$3) ON CONFLICT(thread_id,operation_id) DO UPDATE SET operation_id=excluded.operation_id RETURNING attempt_id")
+            .bind(binding.thread).bind(op).bind(attempt).fetch_optional(&mut **tx).await?;
+        if named.as_deref() != Some(attempt) {
+            return Err(AppError::Conflict(
+                "Operation already names another coding attempt.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Observe quiescence outside the sandbox: after a suspension request, the
 /// minion's turn must have finished before its owner may stop compute.
 pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
@@ -264,7 +332,16 @@ async fn lifecycle(
 pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResult<Value> {
     let action = text(input, "action", 32)?;
     if action == "pending" {
-        return pending(state).await;
+        let mut work = pending(state).await?;
+        let workspaces = super::workspace::pending(state).await?;
+        work["work"]
+            .as_array_mut()
+            .expect("pending array")
+            .extend(workspaces);
+        return Ok(work);
+    }
+    if action.starts_with("workspace_") {
+        return super::workspace::lifecycle(state, action, input).await;
     }
     let thread = id(input, "threadId")?;
     let generation = input["generation"]
@@ -370,6 +447,23 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 .bind(thread).bind(&checkpoint).bind(sandbox).bind(generation).execute(&mut *tx).await?;
             json!({"suspended":true,"threadId":thread,"generation":generation,"draftCheckpoint":checkpoint})
         }
+        "lost" => {
+            // The owner observed the provider sandbox missing. Revoke its key and
+            // hold the work; files and sessions are not silently replaced.
+            let reason = text(input, "reason", 200)?;
+            if current != generation || phase == "lost" {
+                return Err(AppError::Conflict(
+                    "Only the current generation can be recorded lost.".into(),
+                ));
+            }
+            sqlx::query("UPDATE team_minion_bindings SET state='revoked',revoked_at=now(),revoke_reason='provider_lost' WHERE thread_id=$1 AND state='active'")
+                .bind(thread).execute(&mut *tx).await?;
+            sqlx::query("UPDATE team_minion_environments SET phase='lost',lost_reason=$2,wake_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
+                .bind(thread).bind(reason).execute(&mut *tx).await?;
+            sqlx::query("UPDATE team_work SET state='blocked',progress='Thread environment was lost; explicit recovery is required.',updated_at=now() WHERE thread_id=$1")
+                .bind(thread).execute(&mut *tx).await?;
+            json!({"lost":true,"threadId":thread,"generation":generation})
+        }
         _ => return Err(AppError::Invalid("Unknown lifecycle action.".into())),
     };
     tx.commit().await?;
@@ -378,7 +472,7 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
 
 /// Work for the owner: provision, wake on a recorded request, or stop after quiescence.
 async fn pending(state: &AppState) -> AppResult<Value> {
-    let rows = sqlx::query("SELECT e.thread_id,e.phase,e.generation,e.sandbox_id,e.sandbox_name,e.wake_requested_at,w.workspace_id,w.conversation_id,w.org_id FROM team_minion_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.phase IN ('requested','quiesced') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) ORDER BY e.updated_at LIMIT 20")
+    let rows = sqlx::query("SELECT e.thread_id,e.phase,e.generation,e.sandbox_id,e.sandbox_name,e.wake_requested_at,w.workspace_id,w.conversation_id,w.org_id,w.actor_id FROM team_minion_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.phase IN ('requested','quiesced') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) ORDER BY e.updated_at LIMIT 20")
         .fetch_all(&state.pool).await?;
     let work: Vec<Value> = rows
         .iter()
@@ -388,7 +482,7 @@ async fn pending(state: &AppState) -> AppResult<Value> {
                 "action":match phase.as_str(){"requested"=>"provision","quiesced"=>"stop",_=>"wake"},
                 "generation":r.get::<i64,_>("generation"),"sandboxId":r.get::<Option<String>,_>("sandbox_id"),
                 "sandboxName":r.get::<Option<String>,_>("sandbox_name"),"workspaceId":r.get::<Uuid,_>("workspace_id"),
-                "conversationId":r.get::<Uuid,_>("conversation_id"),"organizationId":r.get::<Uuid,_>("org_id")})
+                "conversationId":r.get::<Uuid,_>("conversation_id"),"organizationId":r.get::<Uuid,_>("org_id"),"actorId":r.get::<Uuid,_>("actor_id")})
         })
         .collect();
     Ok(json!({"work":work}))

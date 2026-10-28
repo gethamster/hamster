@@ -9,7 +9,7 @@ network_policies:
   system_minion_ingress:
     name: system_minion_ingress
     binaries:
-      - path: /usr/local/bin/system-agent
+      - path: /usr/local/bin/system-minion
     endpoints:
       - host: host.docker.internal
         port: 18793
@@ -19,10 +19,35 @@ network_policies:
   anthropic_api:
     name: anthropic_api
     binaries:
-      - path: /usr/local/bin/system-agent
+      - path: /usr/local/bin/system-minion
     endpoints:
       - host: api.anthropic.com
         port: 443
         protocol: rest
         access: read-write
         enforcement: enforce
+  # Coding harnesses. Claude Code's subscription credential is injected by the
+  # member's claude-subscription provider; the sandbox holds a placeholder.
+  claude_code:
+    name: claude_code
+    binaries:
+      - path: /usr/local/bin/claude
+    endpoints:
+      - host: api.anthropic.com
+        port: 443
+        protocol: rest
+        access: read-write
+        enforcement: enforce
+  # Codex refreshes its own ChatGPT tokens, so its sign-in is in the sandbox
+  # (ax-bridge's documented exception) and its traffic passes uninspected.
+  codex:
+    name: codex
+    binaries:
+      - path: /usr/local/bin/codex
+    endpoints:
+      - host: chatgpt.com
+        port: 443
+        tls: skip
+      - host: auth.openai.com
+        port: 443
+        tls: skip

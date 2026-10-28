@@ -44,19 +44,22 @@ impl FoundryAccess {
         Ok(Self {
             base,
             secret: secret.into(),
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(40))
-                .build()?,
+            client: crate::minion::http_client(
+                reqwest::Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(40)),
+            )?
+            .build()?,
         })
     }
 
     #[allow(clippy::disallowed_methods)] // Configuration is resolved outside durable workflow bodies.
     pub fn configured() -> anyhow::Result<Self> {
-        // Private owner operations accept only System's service bearer.
+        // Thread minions have no private owner authority; a team workspace
+        // presents its binding and derived key, scoped by System to its project.
         anyhow::ensure!(
-            !crate::minion::active(),
+            !crate::minion::thread_minion(),
             "Private Foundry operations are unavailable to thread minions"
         );
         Self::new(
@@ -67,18 +70,21 @@ impl FoundryAccess {
     }
 
     async fn post(&self, path: &str, body: Value) -> anyhow::Result<(u16, Value)> {
-        let response = self
+        let mut request = self
             .client
             .post(self.base.join(path)?)
-            .bearer_auth(&self.secret)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|_| {
-                anyhow::anyhow!(
-                    "Foundry unavailable; reconcile with the original operationId before retrying"
-                )
-            })?;
+            .bearer_auth(&self.secret);
+        if let Some(binding) = crate::minion::binding()? {
+            request = request.header(
+                crate::minion::BINDING_HEADER,
+                binding.binding_id.to_string(),
+            );
+        }
+        let response = request.json(&body).send().await.map_err(|_| {
+            anyhow::anyhow!(
+                "Foundry unavailable; reconcile with the original operationId before retrying"
+            )
+        })?;
         let status = response.status().as_u16();
         // Do not surface infrastructure errors or an intermediary HTML page to an agent.
         if status >= 500 || (300..400).contains(&status) {

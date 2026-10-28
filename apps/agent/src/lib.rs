@@ -34,5 +34,6 @@ pub mod organization;
 pub mod external_native;
 pub mod outbound_connections;
 
+pub mod coding;
 pub mod knowledge_files;
 pub mod minion;

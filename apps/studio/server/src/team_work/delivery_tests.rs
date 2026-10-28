@@ -104,6 +104,10 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .fetch_one(pool)
             .await?;
     assert_eq!(legacy_state, "legacy_order_unverified");
+    // Continue the upgrade through later migrations before exercising current code.
+    for migration in sqlx::migrate!().iter().filter(|m| m.version > 35) {
+        sqlx::raw_sql(&migration.sql).execute(pool).await?;
+    }
     assert!(
         sqlx::query(NEXT_DELIVERY)
             .fetch_optional(pool)

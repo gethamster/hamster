@@ -105,7 +105,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
             .bind(thread).bind(org).bind(project).bind(actor).bind(conversation).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Minion','Contract')").bind(thread).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,adam_session_id) VALUES($1,$2,$3,$4,$5,$6,'minion-session')")
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,adam_session_id,application_id) VALUES($1,$2,$3,$4,$5,$6,'minion-session','system-agent')")
             .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(thread.to_string()).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")
             .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).execute(&mut *tx).await?;
@@ -352,6 +352,208 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         )
         .await?,
         Some(b2)
+    );
+    // Through the real router: an active minion key keeps delivery reads and
+    // cannot perform Chief operations (ADR 0006).
+    let app = crate::router(state.clone());
+    for (capability, expected) in [
+        ("team.get", axum::http::StatusCode::OK),
+        ("knowledge.publish", axum::http::StatusCode::FORBIDDEN),
+        ("workspace.create_thread", axum::http::StatusCode::FORBIDDEN),
+        ("workspace.edit_document", axum::http::StatusCode::FORBIDDEN),
+    ] {
+        use tower::ServiceExt;
+        let response = app
+            .clone()
+            .oneshot(
+                axum::http::Request::post(format!(
+                    "/internal/agent/conversations/{conversation}/operations"
+                ))
+                .header("content-type", "application/json")
+                .header(
+                    "x-adam-tool-assertion",
+                    assertion(&k2, org, conversation, actor, grant),
+                )
+                .header(BINDING_HEADER, b2.to_string())
+                .body(axum::body::Body::from(
+                    json!({"capability":capability,"arguments":{}}).to_string(),
+                ))?,
+            )
+            .await?;
+        assert_eq!(response.status(), expected, "{capability}");
+    }
+    let generation2 = winner["generation"].as_i64().unwrap();
+    let coding = |args: Value| {
+        use tower::ServiceExt;
+        let app = app.clone();
+        let token = assertion(&k2, org, conversation, actor, grant);
+        async move {
+            app.oneshot(
+                axum::http::Request::post(format!(
+                    "/internal/agent/conversations/{conversation}/operations"
+                ))
+                .header("content-type", "application/json")
+                .header("x-adam-tool-assertion", token)
+                .header(BINDING_HEADER, b2.to_string())
+                .body(axum::body::Body::from(
+                    json!({"capability":"team.coding","arguments":args}).to_string(),
+                ))
+                .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+        }
+    };
+    let base = json!({"operationId":"code-start-1","attemptId":"att-1","harness":"claude",
+        "nativeSessionId":"s-1","turn":1,"state":"running","generation":generation2});
+    assert_eq!(coding(base.clone()).await, axum::http::StatusCode::OK);
+    assert_eq!(
+        coding(base.clone()).await,
+        axum::http::StatusCode::OK,
+        "replay"
+    );
+    let mut changed = base.clone();
+    changed["nativeSessionId"] = json!("s-other");
+    assert_eq!(coding(changed).await, axum::http::StatusCode::CONFLICT);
+    let mut other = base.clone();
+    other["attemptId"] = json!("att-2");
+    assert_eq!(
+        coding(other).await,
+        axum::http::StatusCode::CONFLICT,
+        "operation names one attempt"
+    );
+    let mut stale = base.clone();
+    stale["generation"] = json!(1);
+    assert_eq!(coding(stale).await, axum::http::StatusCode::CONFLICT);
+    let shown = status(&state, actor, org, thread).await?;
+    assert_eq!(shown["codingAttempts"][0]["nativeSessionId"], "s-1");
+    // Provider loss: key revoked, delivery held, no fallback route.
+    lifecycle_action(&state, &json!({"action":"lost","threadId":thread,"generation":generation2,"reason":"sandbox deleted outside System"})).await?;
+    assert!(active(&state, b2).await.is_err());
+    assert!(route(&state, conversation).await.is_err());
+    let mut tx = pool.begin().await?;
+    assert!(!admission_ready(&mut tx, thread).await?);
+    tx.commit().await?;
+    assert_eq!(
+        status(&state, actor, org, thread).await?["state"],
+        "blocked"
+    );
+    // Team workspace (ADR 0006): one binding serves the project's Chief conversations.
+    let chief = Uuid::new_v4();
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
+        .bind(chief).bind(org).bind(project).bind(actor).execute(pool).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,adam_session_id,application_id) VALUES($1,$2,$3,$4,'chief','chief-session','system-agent')")
+        .bind(chief).bind(org).bind(project).bind(actor).execute(pool).await?;
+    let chief_token = |key: &str| {
+        let now = chrono::Utc::now().timestamp() as u64;
+        jsonwebtoken::encode(
+            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+            &json!({"iss":"adam","aud":"foundry-tools","sub":format!("foundry:{org}:{chief}"),"iat":now,"exp":now+60,
+                "organization_id":org,"conversation_id":chief,"actor_id":actor,"session_id":"chief-session"}),
+            &jsonwebtoken::EncodingKey::from_secret(key.as_bytes()),
+        )
+        .unwrap()
+    };
+    assert!(
+        crate::intelligence::verify_native(&state, &headers(&chief_token(SECRET), None), chief)
+            .await
+            .is_ok(),
+        "unplaced Chief keeps the host path"
+    );
+    lifecycle_action(
+        &state,
+        &json!({"action":"workspace_ensure","projectId":project}),
+    )
+    .await?;
+    let pending = lifecycle_action(&state, &json!({"action":"pending"})).await?;
+    assert!(
+        pending["work"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["action"] == "provision_workspace")
+    );
+    assert!(
+        route(&state, chief).await.is_ok()
+            && crate::team_work::workspace::route(&state, chief)
+                .await
+                .is_err(),
+        "no host fallback while starting"
+    );
+    let ws = lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":1,"sandboxId":"ws-a","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18820/"})).await?;
+    lifecycle_action(
+        &state,
+        &json!({"action":"workspace_ready","projectId":project,"generation":1}),
+    )
+    .await?;
+    let wb: Uuid = serde_json::from_value(ws["bindingId"].clone())?;
+    let wk = ws["key"].as_str().unwrap().to_owned();
+    assert_eq!(
+        crate::team_work::workspace::route(&state, chief)
+            .await?
+            .unwrap()
+            .binding,
+        wb
+    );
+    assert!(
+        crate::team_work::workspace::route(&state, conversation)
+            .await?
+            .is_none(),
+        "thread work never routes to Chief's workspace"
+    );
+    assert!(
+        crate::intelligence::verify_native(&state, &headers(&chief_token(&wk), Some(wb)), chief)
+            .await
+            .is_ok()
+    );
+    assert!(
+        crate::intelligence::verify_native(&state, &headers(&chief_token(SECRET), None), chief)
+            .await
+            .is_err(),
+        "placed Chief rejects the service secret"
+    );
+    assert!(
+        crate::intelligence::verify_native(
+            &state,
+            &headers(&assertion(&wk, org, conversation, actor, grant), Some(wb)),
+            conversation
+        )
+        .await
+        .is_err(),
+        "workspace key cannot act for thread work"
+    );
+    assert!(
+        crate::intelligence::verify_native(&state, &headers(&chief_token(&k2), Some(wb)), chief)
+            .await
+            .is_err()
+    );
+    lifecycle_action(
+        &state,
+        &json!({"action":"workspace_lost","projectId":project,"generation":1,"reason":"test"}),
+    )
+    .await?;
+    assert!(
+        crate::team_work::workspace::route(&state, chief)
+            .await
+            .is_err()
+    );
+    assert!(
+        crate::intelligence::verify_native(&state, &headers(&chief_token(&wk), Some(wb)), chief)
+            .await
+            .is_err(),
+        "lost key revoked"
+    );
+    lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":2,"sandboxId":"ws-b","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18821/"})).await?;
+    let replaced: Vec<String> =
+        sqlx::query_scalar("SELECT replaced_sandbox_ids FROM team_workspaces WHERE project_id=$1")
+            .bind(project)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(
+        replaced,
+        vec!["ws-a".to_string()],
+        "replacement recorded explicitly"
     );
     let suspensions: i64 = sqlx::query_scalar("SELECT count(*) FROM team_minion_suspensions WHERE thread_id=$1 AND acknowledged_at IS NOT NULL AND stopped_at IS NOT NULL")
         .bind(thread).fetch_one(pool).await?;

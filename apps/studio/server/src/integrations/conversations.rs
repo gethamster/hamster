@@ -172,7 +172,10 @@ pub async fn load(
         runtime_url,
         application_revision: row.get("application_revision"),
         native_external_grant,
-        minion: crate::team_work::minion::route(state, id).await?,
+        minion: match crate::team_work::minion::route(state, id).await? {
+            Some(route) => Some(route),
+            None => crate::team_work::workspace::route(state, id).await?,
+        },
     })
 }
 #[derive(Deserialize)]

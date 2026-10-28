@@ -69,10 +69,10 @@ class Owner:
         except urllib.error.HTTPError as error:
             raise RuntimeError(f'lifecycle {body["action"]} returned {error.code}') from None
 
-    def thread(self, action, *rest):
+    def thread(self, action, *rest, image=None):
         command = [str(self.args.thread_cli.resolve()), action]
         for key, value in self.openshell.items():
-            command += ['--' + key, value]
+            command += ['--' + key, image if key == 'image' and image else value]
         result = subprocess.run(command + list(rest), env=self.cli_env, capture_output=True, text=True, timeout=300)
         if result.returncode != 0:
             raise RuntimeError(f'adam-openshell-thread {action} failed: {result.stderr.strip()[:300]}')
@@ -111,14 +111,56 @@ class Owner:
                 os.kill(pid, 15)
                 time.sleep(0.5)
 
-    def boot(self, name, environment, activation):
+    def provision_workspace(self, work):
+        """One team knowledge workspace per project, serving Chief sessions (ADR 0006)."""
+        key = 'workspace:' + work['projectId']
+        prior = self.state.get(key)
+        if prior and not work.get('replacing'):
+            raise RuntimeError('workspace already has a provider record; reconcile explicitly')
+        if prior:
+            # Replacement after a recorded loss: new provider identity, retained drafts.
+            self.unforward(prior['name'])
+            replaced = prior.pop('replaced', []) + [prior]
+        name = 'tw-' + work['projectId'].replace('-', '')[:12] + (f'-{work["generation"] + 1}' if prior else '')
+        port = self.args.first_port + 40 + len([k for k in self.state if k.startswith('workspace:')]) + (work['generation'] if prior else 0)
+        self.state[key] = {'name': name, 'port': port, 'kind': 'workspace',
+                           'replaced': replaced if prior else []}
+        self.save()
+        environment = self.thread('create', '--name', name, '--policy', str(self.args.workspace_policy.resolve()),
+                                  '--provider', 'anthropic', '--', '/usr/local/bin/system-minion-entry',
+                                  '/usr/local/bin/system-agent', image=self.args.workspace_image)
+        self.record(event='workspace_created', projectId=work['projectId'], sandboxName=name,
+                    sandboxId=environment['sandboxId'], generation=environment['generation'], image=self.args.workspace_image)
+        started = time.monotonic()
+        self.forward(name, port)
+        # System's workspace generation is monotonic across replacements; a new
+        # provider identity restarts its own generation at 1 (kept in the journal).
+        environment['providerGeneration'] = environment['generation']
+        environment['generation'] = work['generation'] + 1
+        activation = self.api({'action': 'workspace_activate', 'projectId': work['projectId'],
+                               'generation': environment['generation'], 'sandboxId': environment['sandboxId'],
+                               'sandboxName': name, 'routeUrl': f'http://127.0.0.1:{port}/'})
+        activation['threadId'] = None
+        activation['workspaceId'] = work['projectId']
+        self.boot(name, environment, activation, kind='workspace')
+        self.healthy(port)
+        self.api({'action': 'workspace_ready', 'projectId': work['projectId'], 'generation': environment['generation']})
+        self.state[key].update(sandboxId=environment['sandboxId'], generation=environment['generation'],
+                               bindingId=activation['bindingId'])
+        self.save()
+        self.record(event='workspace_ready', projectId=work['projectId'], sandboxName=name,
+                    sandboxId=environment['sandboxId'], generation=environment['generation'],
+                    providerGeneration=environment['providerGeneration'],
+                    bindingId=activation['bindingId'], seconds=round(time.monotonic() - started, 2))
+
+    def boot(self, name, environment, activation, kind='thread'):
         values = {
             'ADAM_FOUNDRY_SERVICE_SECRET': activation['key'],
             'ADAM_FOUNDRY_TOOLS_URL': self.args.ingress_url,
             'ADAM_PUBLIC_URL': f'http://127.0.0.1:{MINION_PORT}',
             'ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON': json.dumps(self.execution),
         }
-        binding = {'bindingId': activation['bindingId'], 'threadId': activation['threadId'],
+        binding = {'bindingId': activation['bindingId'], 'kind': kind, 'threadId': activation['threadId'],
                    'workspaceId': activation['workspaceId'], 'provider': 'openshell',
                    'sandboxId': environment['sandboxId'], 'sandboxName': name,
                    'generation': environment['generation'],
@@ -128,11 +170,18 @@ class Owner:
             (directory / 'minion.env').write_text(''.join(f'{k}={shlex.quote(v)}\n' for k, v in values.items()))
             (directory / 'binding.json').write_text(json.dumps(binding))
             (directory / 'ca.pem').write_bytes(self.ca.read_bytes())
+            files = ['ca.pem', 'binding.json', 'minion.env']
+            record = self.state.get(activation['threadId'] or '', {})
+            codex = self.root / 'credentials' / record.get('memberId', '-') / 'codex-auth.json'
+            if kind == 'thread' and environment['generation'] == 1 and codex.is_file():
+                # Only the first generation: Codex refreshes its sign-in in the sandbox afterwards.
+                (directory / 'codex-auth.json').write_bytes(codex.read_bytes())
+                files.append('codex-auth.json')
             (directory / 'ready').write_text(str(environment['generation']))
             for file in directory.iterdir():
                 file.chmod(0o600)
             # The ready marker is uploaded last; the entry consumes this boot once.
-            for file in ['ca.pem', 'binding.json', 'minion.env', 'ready']:
+            for file in files + ['ready']:
                 self.cli('sandbox', 'upload', name, str(directory / file),
                          f'/sandbox/.system-minion/boot/{file}', '--no-git-ignore')
 
@@ -174,10 +223,21 @@ class Owner:
         port = self.args.first_port + len(self.state)
         self.state[thread] = {'name': name, 'port': port, 'workspaceId': work['workspaceId']}
         self.save()
+        # Coding sessions bill the member who started the thread (ADR 0006).
+        providers = ['--provider', 'anthropic']
+        member = 'claude-sub-' + work['actorId'].replace('-', '')[:12]
+        if member in self.cli('provider', 'list'):
+            providers += ['--provider', member]
         environment = self.thread('create', '--name', name, '--policy', str(self.args.policy.resolve()),
-                                  '--provider', 'anthropic', '--', '/usr/local/bin/system-minion-entry')
+                                  *providers, '--', '/usr/local/bin/system-minion-entry')
+        record = self.state[thread]
+        record['claudeSubscription'] = member if len(providers) > 2 else None
+        record['codexSignIn'] = (self.root / 'credentials' / work['actorId'] / 'codex-auth.json').is_file()
+        record['memberId'] = work['actorId']
+        self.save()
         self.record(event='created', threadId=thread, sandboxName=name, sandboxId=environment['sandboxId'],
-                    generation=environment['generation'], image=self.args.image)
+                    generation=environment['generation'], image=self.args.image,
+                    claudeSubscription=record['claudeSubscription'], codexSignIn=record['codexSignIn'])
         self.start(work, environment)
 
     def wake(self, work):
@@ -203,7 +263,7 @@ class Owner:
                     phase=environment['phase'], draftCheckpoint=receipt['draftCheckpoint'])
 
     def run(self):
-        for thread, record in ([] if self.args.no_restore else self.state.items()):
+        for thread, record in ([] if self.args.no_restore else list(self.state.items())):
             # Restarted owner: re-establish forwards for generations still serving.
             if record.get('generation'):
                 try:
@@ -224,7 +284,7 @@ class Owner:
                 try:
                     getattr(self, work['action'])(work)
                 except Exception as error:  # Keep the journal; System retains the request.
-                    self.record(event='failed', action=work['action'], threadId=work['threadId'],
+                    self.record(event='failed', action=work['action'], threadId=work.get('threadId') or work.get('projectId'),
                                 error=str(error)[:300])
             time.sleep(self.args.interval)
 
@@ -237,6 +297,8 @@ def main():
     parser.add_argument('--thread-cli', type=Path, required=True, help='Adam adam-openshell-thread binary')
     parser.add_argument('--image', required=True, help='Immutable minion image digest')
     parser.add_argument('--policy', type=Path, required=True)
+    parser.add_argument('--workspace-image', help='Immutable team workspace (Chief) image digest')
+    parser.add_argument('--workspace-policy', type=Path)
     parser.add_argument('--system-port', type=int, required=True)
     parser.add_argument('--ingress-url', default='https://host.docker.internal:18793/')
     parser.add_argument('--first-port', type=int, default=18810)

@@ -130,8 +130,10 @@ where
 {
     let schema = if name == "system_knowledge_files" {
         crate::knowledge_files::tool_schema()
+    } else if name == "system_coding_session" {
+        crate::coding::tool_schema()
     } else {
-        serde_json::to_value(schemars::schema_for!(T)).expect("typed tool schema")
+        object_root(serde_json::to_value(schemars::schema_for!(T)).expect("typed tool schema"))
     };
     Arc::new(ToolDefinition::new(
         description,
@@ -174,7 +176,9 @@ where
                         crate::delivery_tools::admitted(name, &context.capabilities),
                         "Delivery action is unavailable for this session"
                     );
-                    if name == "system_knowledge_files" {
+                    if name == "system_coding_session" {
+                        crate::coding::execute(client, serde_json::from_value(args)?).await
+                    } else if name == "system_knowledge_files" {
                         crate::knowledge_files::execute(
                             client,
                             ctx.as_ref(),
@@ -197,6 +201,59 @@ where
             })
         }),
     ))
+}
+
+/// Anthropic requires an object root. A `oneOf` enum root is presented as the
+/// union of its variants' properties; the typed deserializer still validates
+/// every call strictly against the real variants.
+fn object_root(schema: JsonValue) -> JsonValue {
+    if schema.get("type") == Some(&JsonValue::String("object".into())) {
+        return schema;
+    }
+    let Some(variants) = schema.get("oneOf").and_then(JsonValue::as_array) else {
+        return schema;
+    };
+    let mut properties = serde_json::Map::new();
+    let mut required: Option<std::collections::BTreeSet<String>> = None;
+    for variant in variants {
+        for (key, value) in variant["properties"].as_object().into_iter().flatten() {
+            match (properties.get_mut(key), value.get("const")) {
+                // A discriminator keeps every variant selectable as one enum.
+                (Some(existing), Some(tag)) => {
+                    let mut tags = existing["enum"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_else(|| existing.get("const").cloned().into_iter().collect());
+                    if !tags.contains(tag) {
+                        tags.push(tag.clone());
+                    }
+                    *existing = serde_json::json!({"type":"string","enum":tags});
+                }
+                (Some(_), None) => {}
+                (None, _) => {
+                    properties.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        let names: std::collections::BTreeSet<String> = variant["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        required = Some(match required {
+            None => names,
+            Some(prior) => prior.intersection(&names).cloned().collect(),
+        });
+    }
+    let mut root = serde_json::json!({"type":"object","properties":properties,
+        "required":required.unwrap_or_default().into_iter().collect::<Vec<_>>()});
+    for key in ["$defs", "definitions", "description", "title"] {
+        if let Some(value) = schema.get(key) {
+            root[key] = value.clone();
+        }
+    }
+    root
 }
 
 /// Native shims provide their specialist's fixed group ceiling. Foundry supplies
@@ -285,6 +342,26 @@ pub async fn native_tools(
         Artifacts,
         "Read the session's scoped OKF filesystem working copy, edit one concept, or checkpoint the full snapshot through System. Untouched files are retained. Checkpoint publishes, never accepts. Cite exact base revisions; on conflict reconcile explicitly. Use this for shared filesystem decisions, not the legacy knowledge store."
     );
+    // Chief starts threads; delivery minions never fan out work (ADR 0006).
+    if !crate::minion::thread_minion() {
+        tool!(
+            crate::knowledge_files::Delegate,
+            "system_team_delegate",
+            "team.delegate",
+            Collaboration,
+            "Start a new thread of delivery work for the requesting member, bound to the exact currently accepted revision of one applicability key. A thread minion delivers it. Use a stable operationId; a retry returns the same thread. Fails if nothing is accepted for that key: acceptance is a human Studio action."
+        );
+    }
+    // Coding sessions exist only inside a thread environment (ADR 0006).
+    if crate::minion::thread_minion() {
+        tool!(
+            crate::coding::Input,
+            "system_coding_session",
+            "team.coding",
+            Collaboration,
+            "Supervise this thread's one primary Claude Code or Codex session against /sandbox/app: start, steer the same native session, inspect state and heartbeat, or cancel. Use stable operation IDs and retry uncertain results with identical arguments. A finished or heartbeating process is not validation or delivery."
+        );
+    }
     tool!(
         crate::channels::outreach::Prepare,
         "system_teammate_prepare",
@@ -657,4 +734,35 @@ pub async fn native_tools(
         "Inspect the actual pending or verified connection request; do not claim connected from prose."
     );
     Ok(DynamicToolResult::Map(out))
+}
+
+#[cfg(test)]
+mod schema_roots {
+    use super::*;
+    #[test]
+    fn every_registered_tool_schema_has_an_object_root() {
+        for schema in [
+            serde_json::to_value(schemars::schema_for!(ContextQuery)).unwrap(),
+            serde_json::to_value(schemars::schema_for!(MemoryRemember)).unwrap(),
+        ] {
+            let root = object_root(schema);
+            assert_eq!(root["type"], "object");
+            assert!(
+                root["properties"]
+                    .as_object()
+                    .is_some_and(|p| !p.is_empty())
+            );
+            assert!(root.get("oneOf").is_none());
+            let tag = ["kind", "origin"]
+                .into_iter()
+                .find(|k| root["properties"].get(*k).is_some())
+                .unwrap();
+            assert!(
+                root["properties"][tag]["enum"]
+                    .as_array()
+                    .is_some_and(|e| e.len() >= 2),
+                "all variants selectable"
+            );
+        }
+    }
 }

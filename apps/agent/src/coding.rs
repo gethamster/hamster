@@ -1,0 +1,818 @@
+//! Coding-session supervision inside a thread minion's sandbox (ADR 0005/0006).
+//!
+//! The minion chooses actions; this module executes them deterministically.
+//! Launch intent is persisted before any process starts, operation IDs replay
+//! their original receipt, and changed arguments conflict. Claude Code sessions
+//! get a pre-assigned native ID so an uncertain launch is reconciled, never
+//! blindly repeated. Subscription credentials reach only the coding process.
+use crate::client::FoundryClient;
+use anyhow::{Context, bail, ensure};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+
+const ROOT: &str = "/sandbox/.coding";
+const APP: &str = "/sandbox/app";
+const OUTPUT_LIMIT: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Harness {
+    Claude,
+    Codex,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Input {
+    Start {
+        operation_id: String,
+        harness: Harness,
+        prompt: String,
+    },
+    Steer {
+        operation_id: String,
+        attempt_id: String,
+        message: String,
+    },
+    Inspect {
+        attempt_id: String,
+    },
+    Cancel {
+        operation_id: String,
+        attempt_id: String,
+    },
+}
+
+/// Anthropic requires an object root; the tagged enum still validates strictly.
+pub fn tool_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
+        "action":{"type":"string","enum":["start","steer","inspect","cancel"]},
+        "operation_id":{"type":"string","description":"Stable ID for start/steer/cancel; retry an uncertain result with the same ID and arguments."},
+        "harness":{"type":"string","enum":["claude","codex"],"description":"Required for start."},
+        "prompt":{"type":"string","description":"Required for start: the coding task against /sandbox/app."},
+        "attempt_id":{"type":"string","description":"Required for steer/inspect/cancel; returned by start."},
+        "message":{"type":"string","description":"Required for steer: the next instruction in the same native session."}
+    }})
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Operation {
+    attempt_id: String,
+    turn: u32,
+    kind: String,
+    fingerprint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Attempt {
+    attempt_id: String,
+    harness: Harness,
+    native_session_id: Option<String>,
+    turns: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Turn {
+    pid: Option<u32>,
+    generation: u64,
+    started_at: Option<u64>,
+    exit_code: Option<i32>,
+    exit_signal: Option<i32>,
+    cancelled: bool,
+    observed_at: Option<u64>,
+    #[serde(default)]
+    pgid: Option<i32>,
+    #[serde(default)]
+    cancel_requested_at: Option<u64>,
+    /// Observed result of a cancel: terminated, or not_terminated with errno.
+    #[serde(default)]
+    cancel_outcome: Option<String>,
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn fingerprint(value: &Value) -> String {
+    format!("{:x}", Sha256::digest(value.to_string().as_bytes()))
+}
+
+fn valid_id(id: &str) -> anyhow::Result<()> {
+    ensure!(
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.')),
+        "Use a bounded operation or attempt ID"
+    );
+    Ok(())
+}
+
+/// File-backed supervisor state; one root per thread environment.
+pub struct Supervisor {
+    root: PathBuf,
+    app: PathBuf,
+    generation: u64,
+}
+
+impl Supervisor {
+    pub fn in_sandbox() -> anyhow::Result<Self> {
+        let binding = crate::minion::binding()?
+            .filter(|b| b.kind == "thread")
+            .context("Coding sessions run only inside a thread environment")?;
+        Ok(Self {
+            root: ROOT.into(),
+            app: APP.into(),
+            generation: binding.generation,
+        })
+    }
+
+    #[cfg(test)]
+    fn at(root: &Path, app: &Path, generation: u64) -> Self {
+        Self {
+            root: root.into(),
+            app: app.into(),
+            generation,
+        }
+    }
+
+    fn read<T: serde::de::DeserializeOwned>(&self, path: &Path) -> anyhow::Result<Option<T>> {
+        match std::fs::read(path) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn write<T: Serialize>(&self, path: &Path, value: &T) -> anyhow::Result<()> {
+        let parent = path.parent().context("state path")?;
+        std::fs::create_dir_all(parent)?;
+        let temporary = parent.join(format!(
+            ".{}.tmp",
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("state")
+        ));
+        std::fs::write(&temporary, serde_json::to_vec(value)?)?;
+        std::fs::File::open(&temporary)?.sync_all()?;
+        std::fs::rename(temporary, path)?;
+        Ok(())
+    }
+
+    fn operation_path(&self, id: &str) -> PathBuf {
+        self.root.join("operations").join(format!("{id}.json"))
+    }
+    fn attempt_dir(&self, id: &str) -> PathBuf {
+        self.root.join("attempts").join(id)
+    }
+    fn turn_path(&self, attempt: &str, turn: u32) -> PathBuf {
+        self.attempt_dir(attempt).join(format!("turn-{turn}.json"))
+    }
+    fn output_path(&self, attempt: &str, turn: u32) -> PathBuf {
+        self.attempt_dir(attempt).join(format!("turn-{turn}.jsonl"))
+    }
+
+    fn attempt(&self, id: &str) -> anyhow::Result<Attempt> {
+        valid_id(id)?;
+        self.read(&self.attempt_dir(id).join("attempt.json"))?
+            .context("Unknown coding attempt")
+    }
+
+    /// Record intent before effects. A replay returns the original receipt; a
+    /// changed request under the same operation ID conflicts.
+    fn admit(&self, id: &str, operation: Operation) -> anyhow::Result<Option<Operation>> {
+        valid_id(id)?;
+        let path = self.operation_path(id);
+        if let Some(prior) = self.read::<Operation>(&path)? {
+            ensure!(
+                prior.kind == operation.kind && prior.fingerprint == operation.fingerprint,
+                "This operation ID already names a different coding request"
+            );
+            return Ok(Some(prior));
+        }
+        self.write(&path, &operation)?;
+        Ok(None)
+    }
+
+    fn alive(&self, turn: &Turn) -> bool {
+        // A process from an earlier provider generation died with that sandbox start.
+        turn.generation == self.generation
+            && turn.exit_code.is_none()
+            && turn.exit_signal.is_none()
+            && turn
+                .pid
+                .is_some_and(|pid| unsafe { libc::kill(pid as i32, 0) } == 0)
+    }
+
+    pub fn any_running(&self) -> anyhow::Result<bool> {
+        let dir = self.root.join("attempts");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Ok(false);
+        };
+        for entry in entries {
+            let id = entry?.file_name().to_string_lossy().into_owned();
+            let attempt = self.attempt(&id)?;
+            let latest = self.read::<Turn>(&self.turn_path(&id, attempt.turns))?;
+            if latest.is_some_and(|turn| self.alive(&turn)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn command(
+        &self,
+        harness: Harness,
+        session: Option<&str>,
+        resume: bool,
+        text: &str,
+    ) -> anyhow::Result<tokio::process::Command> {
+        let mut command;
+        match harness {
+            Harness::Claude => {
+                command = tokio::process::Command::new("/usr/local/bin/claude");
+                command.args([
+                    "-p",
+                    text,
+                    "--output-format",
+                    "stream-json",
+                    "--verbose",
+                    "--dangerously-skip-permissions",
+                ]);
+                let session = session.context("Claude sessions need a native ID")?;
+                command.args([if resume { "--resume" } else { "--session-id" }, session]);
+            }
+            Harness::Codex => {
+                command = tokio::process::Command::new("/usr/local/bin/codex");
+                command.arg("exec");
+                if resume {
+                    command.args([
+                        "resume",
+                        session.context("Codex has not reported its session")?,
+                    ]);
+                }
+                command.args([
+                    "--json",
+                    "--skip-git-repo-check",
+                    "--dangerously-bypass-approvals-and-sandbox",
+                    text,
+                ]);
+            }
+        }
+        let home = self.root.join("home");
+        std::fs::create_dir_all(&home)?;
+        command
+            .current_dir(&self.app)
+            .env_clear()
+            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+            .env("HOME", &home)
+            .env("CODEX_HOME", self.root.join("codex-home"))
+            .env("IS_SANDBOX", "1")
+            .env("DISABLE_AUTOUPDATER", "1")
+            .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(false);
+        // Keep the provider's egress trust and proxy settings; nothing else is inherited.
+        for (key, value) in std::env::vars() {
+            let upper = key.to_ascii_uppercase();
+            if matches!(
+                upper.as_str(),
+                "SSL_CERT_FILE"
+                    | "SSL_CERT_DIR"
+                    | "NODE_EXTRA_CA_CERTS"
+                    | "REQUESTS_CA_BUNDLE"
+                    | "CURL_CA_BUNDLE"
+                    | "HTTP_PROXY"
+                    | "HTTPS_PROXY"
+                    | "NO_PROXY"
+                    | "ALL_PROXY"
+            ) {
+                command.env(key, value);
+            }
+        }
+        // The coding process uses the member's subscription only; never the
+        // installation API key that the minion's own model client uses.
+        if harness == Harness::Claude {
+            let token = std::env::var("CLAUDE_CODE_OAUTH_TOKEN")
+                .ok()
+                .filter(|t| !t.is_empty())
+                .context("The member's Claude subscription is not configured for this thread")?;
+            command.env("CLAUDE_CODE_OAUTH_TOKEN", token);
+        } else {
+            ensure!(
+                self.root.join("codex-home/auth.json").is_file(),
+                "The member's Codex sign-in is not configured for this thread"
+            );
+        }
+        Ok(command)
+    }
+
+    async fn launch(&self, attempt: &Attempt, turn: u32, text: &str) -> anyhow::Result<Turn> {
+        let path = self.turn_path(&attempt.attempt_id, turn);
+        if let Some(prior) = self.read::<Turn>(&path)? {
+            // Launch already recorded by an earlier call; never start it twice.
+            return Ok(prior);
+        }
+        let output = self.output_path(&attempt.attempt_id, turn);
+        if output.exists() {
+            // Intent and output exist but no launch record: the outcome is
+            // uncertain. Report reconciliation instead of starting duplicate work.
+            let turn = Turn {
+                generation: self.generation,
+                ..Default::default()
+            };
+            self.write(&path, &turn)?;
+            return Ok(turn);
+        }
+        let mut command = self.command(
+            attempt.harness,
+            attempt.native_session_id.as_deref(),
+            turn > 1,
+            text,
+        )?;
+        let file = std::fs::File::create(&output)?;
+        command.stdout(file.try_clone()?).stderr(file);
+        unsafe {
+            command.pre_exec(|| {
+                // Own process group so cancellation reaches every child process.
+                if libc::setsid() < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn()?;
+        let record = Turn {
+            pid: child.id(),
+            // Observed, not assumed: cancellation evidence depends on it.
+            pgid: child
+                .id()
+                .map(|pid| unsafe { libc::getpgid(pid as i32) })
+                .filter(|g| *g > 0),
+            generation: self.generation,
+            started_at: Some(now()),
+            ..Default::default()
+        };
+        self.write(&path, &record)?;
+        let (root, app, generation) = (self.root.clone(), self.app.clone(), self.generation);
+        tokio::spawn(async move {
+            if let Ok(status) = child.wait().await {
+                use std::os::unix::process::ExitStatusExt;
+                let supervisor = Supervisor {
+                    root,
+                    app,
+                    generation,
+                };
+                if let Ok(Some(mut turn)) = supervisor.read::<Turn>(&path) {
+                    turn.exit_code = status.code();
+                    turn.exit_signal = status.signal();
+                    turn.observed_at = Some(now());
+                    let _ = supervisor.write(&path, &turn);
+                }
+            }
+        });
+        Ok(record)
+    }
+
+    pub async fn start(
+        &self,
+        operation_id: &str,
+        harness: Harness,
+        prompt: &str,
+    ) -> anyhow::Result<Value> {
+        ensure!(
+            !prompt.trim().is_empty() && prompt.len() <= 32_000,
+            "Provide a bounded coding task"
+        );
+        ensure!(
+            self.app.is_dir(),
+            "Application source is not prepared in this thread environment"
+        );
+        let attempt_id = format!("att-{}", &fingerprint(&json!([operation_id]))[..16]);
+        let fp = fingerprint(&json!({"harness":harness,"prompt":prompt}));
+        let operation = Operation {
+            attempt_id: attempt_id.clone(),
+            turn: 1,
+            kind: "start".into(),
+            fingerprint: fp,
+        };
+        let replay = self.admit(operation_id, operation)?.is_some();
+        let dir = self.attempt_dir(&attempt_id);
+        let attempt = match self.read::<Attempt>(&dir.join("attempt.json"))? {
+            Some(attempt) => attempt,
+            None => {
+                ensure!(
+                    !self.any_running()?,
+                    "One primary coding session is already running"
+                );
+                let attempt = Attempt {
+                    attempt_id: attempt_id.clone(),
+                    harness,
+                    native_session_id: (harness == Harness::Claude)
+                        .then(|| uuid::Uuid::new_v4().to_string()),
+                    turns: 1,
+                };
+                self.write(&dir.join("attempt.json"), &attempt)?;
+                attempt
+            }
+        };
+        self.launch(&attempt, 1, prompt).await?;
+        let mut receipt = self.inspect(&attempt_id)?;
+        receipt["replayed"] = json!(replay);
+        Ok(receipt)
+    }
+
+    pub async fn steer(
+        &self,
+        operation_id: &str,
+        attempt_id: &str,
+        message: &str,
+    ) -> anyhow::Result<Value> {
+        ensure!(
+            !message.trim().is_empty() && message.len() <= 32_000,
+            "Provide a bounded steer"
+        );
+        let mut attempt = self.attempt(attempt_id)?;
+        let fp = fingerprint(&json!({"attempt":attempt_id,"message":message}));
+        let next = attempt.turns + 1;
+        let prior = self.read::<Operation>(&self.operation_path(operation_id))?;
+        let turn = match prior {
+            Some(prior) => {
+                ensure!(
+                    prior.kind == "steer" && prior.fingerprint == fp,
+                    "This operation ID already names a different coding request"
+                );
+                prior.turn
+            }
+            None => {
+                let latest = self.read::<Turn>(&self.turn_path(attempt_id, attempt.turns))?;
+                ensure!(
+                    latest.as_ref().is_none_or(|t| !self.alive(t)),
+                    "The session is still working; inspect and steer after it finishes"
+                );
+                attempt = self.sync_session(attempt)?;
+                ensure!(
+                    attempt.native_session_id.is_some(),
+                    "The native session has not been established; inspect before steering"
+                );
+                self.admit(
+                    operation_id,
+                    Operation {
+                        attempt_id: attempt_id.into(),
+                        turn: next,
+                        kind: "steer".into(),
+                        fingerprint: fp,
+                    },
+                )?;
+                attempt.turns = next;
+                self.write(&self.attempt_dir(attempt_id).join("attempt.json"), &attempt)?;
+                next
+            }
+        };
+        self.launch(&attempt, turn, message).await?;
+        self.inspect(attempt_id)
+    }
+
+    pub async fn cancel(&self, operation_id: &str, attempt_id: &str) -> anyhow::Result<Value> {
+        let attempt = self.attempt(attempt_id)?;
+        let fp = fingerprint(&json!({"attempt":attempt_id}));
+        self.admit(
+            operation_id,
+            Operation {
+                attempt_id: attempt_id.into(),
+                turn: attempt.turns,
+                kind: "cancel".into(),
+                fingerprint: fp,
+            },
+        )?;
+        let path = self.turn_path(attempt_id, attempt.turns);
+        let turn = self.read::<Turn>(&path)?.unwrap_or_default();
+        if self.alive(&turn) && turn.cancel_outcome.is_none() {
+            let pid = turn.pid.unwrap_or_default() as i32;
+            // Signal the process group and the process itself; never assume success.
+            let signal = |sig| {
+                let group = unsafe { libc::kill(-pid, sig) };
+                let process = unsafe { libc::kill(pid, sig) };
+                (
+                    group == 0,
+                    process == 0,
+                    std::io::Error::last_os_error().raw_os_error(),
+                )
+            };
+            let first = signal(libc::SIGTERM);
+            let gone = |s: &Self| -> anyhow::Result<bool> {
+                Ok(!s.alive(&s.read::<Turn>(&path)?.unwrap_or_default()))
+            };
+            let mut stopped = false;
+            for _ in 0..50 {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                if gone(self)? {
+                    stopped = true;
+                    break;
+                }
+            }
+            let mut forced = None;
+            if !stopped {
+                forced = Some(signal(libc::SIGKILL));
+                for _ in 0..30 {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    if gone(self)? {
+                        stopped = true;
+                        break;
+                    }
+                }
+            }
+            let mut current = self.read::<Turn>(&path)?.unwrap_or(turn);
+            current.cancel_requested_at = Some(now());
+            current.cancelled = stopped;
+            current.cancel_outcome = Some(if stopped {
+                "terminated".into()
+            } else {
+                format!("not_terminated term={first:?} kill={forced:?}")
+            });
+            self.write(&path, &current)?;
+        }
+        self.inspect(attempt_id)
+    }
+
+    /// Adopt the native session ID reported by the harness (Codex reports it).
+    fn sync_session(&self, mut attempt: Attempt) -> anyhow::Result<Attempt> {
+        if attempt.native_session_id.is_none() {
+            for turn in 1..=attempt.turns {
+                if let Some(id) = summarize(&self.output_path(&attempt.attempt_id, turn))?.session {
+                    attempt.native_session_id = Some(id);
+                    self.write(
+                        &self.attempt_dir(&attempt.attempt_id).join("attempt.json"),
+                        &attempt,
+                    )?;
+                    break;
+                }
+            }
+        }
+        Ok(attempt)
+    }
+
+    pub fn inspect(&self, attempt_id: &str) -> anyhow::Result<Value> {
+        let attempt = self.sync_session(self.attempt(attempt_id)?)?;
+        let turn = self
+            .read::<Turn>(&self.turn_path(attempt_id, attempt.turns))?
+            .unwrap_or_default();
+        let output = self.output_path(attempt_id, attempt.turns);
+        let summary = summarize(&output)?;
+        let state = if turn.pid.is_none() {
+            "uncertain_launch"
+        } else if self.alive(&turn) {
+            "running"
+        } else if turn.cancelled {
+            "cancelled"
+        } else if turn.cancel_outcome.is_some() {
+            "cancel_failed"
+        } else if turn.generation != self.generation && turn.exit_code.is_none() {
+            "interrupted"
+        } else if summary.error || turn.exit_code.is_some_and(|c| c != 0) {
+            "failed"
+        } else if turn.exit_code.is_none() && turn.exit_signal.is_none() {
+            "exited_unobserved"
+        } else {
+            "idle"
+        };
+        let heartbeat = std::fs::metadata(&output)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs());
+        if summary.session.is_some() && attempt.native_session_id.is_some() {
+            ensure!(
+                summary.session == attempt.native_session_id,
+                "Native session identity changed"
+            );
+        }
+        Ok(
+            json!({"attemptId":attempt_id,"harness":attempt.harness,"nativeSessionId":attempt.native_session_id,
+            "turn":attempt.turns,"state":state,"pid":turn.pid,"generation":turn.generation,
+            "exitCode":turn.exit_code,"exitSignal":turn.exit_signal,"cancelled":turn.cancelled,
+            "cancelOutcome":turn.cancel_outcome,"pgid":turn.pgid,
+            "heartbeatAt":heartbeat,"events":summary.events,"completed":summary.completed,
+            "lastMessage":summary.last_message,
+            "note":"A heartbeat or exit is liveness, not validation or delivery."}),
+        )
+    }
+}
+
+#[derive(Default)]
+struct Summary {
+    session: Option<String>,
+    events: usize,
+    completed: bool,
+    error: bool,
+    last_message: Option<String>,
+}
+
+/// Bounded projection of harness stream events; raw output stays in the sandbox.
+fn summarize(path: &Path) -> anyhow::Result<Summary> {
+    let mut summary = Summary::default();
+    let Ok(file) = std::fs::File::open(path) else {
+        return Ok(summary);
+    };
+    use std::io::{BufRead, Read};
+    for line in std::io::BufReader::new(file.take(OUTPUT_LIMIT)).lines() {
+        let Ok(event) = serde_json::from_str::<Value>(&line?) else {
+            continue;
+        };
+        summary.events += 1;
+        let text = |v: &Value| {
+            v.as_str().map(|s| {
+                s.chars()
+                    .rev()
+                    .take(1500)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<String>()
+            })
+        };
+        match event["type"].as_str() {
+            Some("system") if event["subtype"] == "init" => {
+                summary.session = event["session_id"].as_str().map(Into::into)
+            }
+            Some("result") => {
+                summary.completed = true;
+                summary.error = event["is_error"] == true;
+                summary.last_message = text(&event["result"]).or(summary.last_message);
+            }
+            Some("thread.started") => summary.session = event["thread_id"].as_str().map(Into::into),
+            Some("item.completed") if event["item"]["type"] == "agent_message" => {
+                summary.last_message = text(&event["item"]["text"])
+            }
+            Some("turn.completed") => summary.completed = true,
+            Some("turn.failed" | "error") => summary.error = true,
+            _ => {}
+        }
+    }
+    Ok(summary)
+}
+
+/// Tool entry: execute, then record the attempt's observable state in System.
+pub async fn execute(client: FoundryClient, input: Input) -> anyhow::Result<Value> {
+    let supervisor = Supervisor::in_sandbox()?;
+    let (operation, result) = match &input {
+        Input::Start {
+            operation_id,
+            harness,
+            prompt,
+        } => (
+            Some(operation_id.clone()),
+            supervisor.start(operation_id, *harness, prompt).await?,
+        ),
+        Input::Steer {
+            operation_id,
+            attempt_id,
+            message,
+        } => (
+            Some(operation_id.clone()),
+            supervisor.steer(operation_id, attempt_id, message).await?,
+        ),
+        Input::Cancel {
+            operation_id,
+            attempt_id,
+        } => (
+            Some(operation_id.clone()),
+            supervisor.cancel(operation_id, attempt_id).await?,
+        ),
+        Input::Inspect { attempt_id } => (None, supervisor.inspect(attempt_id)?),
+    };
+    let generation = supervisor.generation;
+    client.execute("team.coding", json!({"operationId":operation,"attemptId":result["attemptId"],
+        "harness":result["harness"],"nativeSessionId":result["nativeSessionId"],"turn":result["turn"],
+        "state":result["state"],"generation":generation,"exitCode":result["exitCode"],
+        "cancelled":result["cancelled"]})).await?;
+    if !matches!(input, Input::Inspect { .. }) && result["state"] == "uncertain_launch" {
+        bail!(
+            "Coding launch outcome is uncertain; inspect attempt {} instead of starting new work",
+            result["attemptId"]
+        );
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn harness(dir: &Path, name: &str, body: &str) {
+        let bin = dir.join(name);
+        std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn replay_conflict_uncertain_launch_and_cancel_are_deterministic() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let s = Supervisor::at(&dir.path().join("coding"), &app, 3);
+        // Codex path avoids the fixed Claude binary; fake auth satisfies the guard.
+        std::fs::create_dir_all(dir.path().join("coding/codex-home")).unwrap();
+        std::fs::write(dir.path().join("coding/codex-home/auth.json"), "{}").unwrap();
+        let operation = Operation {
+            attempt_id: "att-x".into(),
+            turn: 1,
+            kind: "start".into(),
+            fingerprint: "a".into(),
+        };
+        assert!(s.admit("op-1", operation.clone()).unwrap().is_none());
+        assert_eq!(
+            s.admit("op-1", operation.clone()).unwrap(),
+            Some(operation.clone())
+        );
+        assert!(
+            s.admit(
+                "op-1",
+                Operation {
+                    fingerprint: "b".into(),
+                    ..operation
+                }
+            )
+            .is_err()
+        );
+        // Intent and output without a launch record: reported, never relaunched.
+        let attempt = Attempt {
+            attempt_id: "att-u".into(),
+            harness: Harness::Codex,
+            native_session_id: None,
+            turns: 1,
+        };
+        s.write(&s.attempt_dir("att-u").join("attempt.json"), &attempt)
+            .unwrap();
+        std::fs::write(
+            s.output_path("att-u", 1),
+            "{\"type\":\"thread.started\",\"thread_id\":\"t-1\"}\n",
+        )
+        .unwrap();
+        let turn = s.launch(&attempt, 1, "task").await.unwrap();
+        assert!(turn.pid.is_none());
+        let seen = s.inspect("att-u").unwrap();
+        assert_eq!(seen["state"], "uncertain_launch");
+        assert_eq!(
+            seen["nativeSessionId"], "t-1",
+            "native identity adopted from output"
+        );
+        // A live process group is cancelled and its outcome observed.
+        harness(dir.path(), "sleeper", "sleep 30");
+        let mut child = tokio::process::Command::new(dir.path().join("sleeper"));
+        unsafe {
+            child.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        let mut child = child.spawn().unwrap();
+        let pid = child.id();
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+        });
+        let live = Attempt {
+            attempt_id: "att-l".into(),
+            harness: Harness::Codex,
+            native_session_id: Some("t-2".into()),
+            turns: 1,
+        };
+        s.write(&s.attempt_dir("att-l").join("attempt.json"), &live)
+            .unwrap();
+        s.write(
+            &s.turn_path("att-l", 1),
+            &Turn {
+                pid,
+                generation: 3,
+                started_at: Some(now()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(s.any_running().unwrap());
+        let cancelled = s.cancel("op-cancel", "att-l").await.unwrap();
+        assert_eq!(cancelled["state"], "cancelled");
+        assert!(!s.any_running().unwrap());
+        // A previous generation's process is never reported as running.
+        let later = Supervisor::at(&dir.path().join("coding"), &app, 4);
+        later
+            .write(
+                &later.turn_path("att-l", 1),
+                &Turn {
+                    pid: Some(std::process::id()),
+                    generation: 3,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(later.inspect("att-l").unwrap()["state"], "interrupted");
+    }
+}

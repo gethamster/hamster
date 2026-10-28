@@ -1,0 +1,22 @@
+id: claude-subscription
+display_name: Claude subscription
+description: Member Claude Code subscription token (claude setup-token)
+category: inference
+credentials:
+  - name: oauth_token
+    description: Claude Code OAuth token
+    env_vars:
+      - CLAUDE_CODE_OAUTH_TOKEN
+    required: true
+    auth_style: bearer
+    header_name: authorization
+    query_param: ""
+endpoints:
+  - host: api.anthropic.com
+    port: 443
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+binaries:
+  - /usr/local/bin/claude
+inference_capable: true

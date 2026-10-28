@@ -12,6 +12,9 @@ import re
 import ssl
 
 CALLBACK = re.compile(r'^/internal/agent/conversations/[0-9a-f-]{36}/operations$')
+# Team workspace Chief sessions admit their native external roots (ADR 0006);
+# System accepts only that workspace binding's derived key, scoped to its project.
+ADMISSION = re.compile(r'^/internal/agent/external-native/(admit|owner|lifecycle)$')
 FORWARDED = ('X-Adam-Tool-Assertion', 'X-System-Minion-Binding', 'Content-Type')
 LIMIT = 2 * 1024 * 1024
 
@@ -23,8 +26,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass  # No assertions, bodies or transcripts in access logs.
 
     def do_POST(self):
-        if (not CALLBACK.match(self.path) or self.headers.get('Origin')
-                or self.headers.get('Authorization') or self.headers.get('Cookie')
+        admission = bool(ADMISSION.match(self.path))
+        if ((not CALLBACK.match(self.path) and not admission) or self.headers.get('Origin')
+                or (self.headers.get('Authorization') and not admission) or self.headers.get('Cookie')
                 or len(self.headers.get_all('X-System-Minion-Binding') or []) != 1):
             self.send_error(403)
             return
@@ -36,6 +40,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_error(413)
             return
         headers = {name: self.headers[name] for name in FORWARDED if name in self.headers}
+        if admission and 'Authorization' in self.headers:
+            headers['Authorization'] = self.headers['Authorization']
         connection = http.client.HTTPConnection('127.0.0.1', self.upstream_port, timeout=80)
         try:
             connection.request('POST', self.path, self.rfile.read(size), headers)

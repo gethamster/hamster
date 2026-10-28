@@ -2,7 +2,9 @@
 !local-cargo.toml
 !repos/adam
 !repos/system/apps/agent
+!repos/system/apps/minion
 !repos/system/apps/studio/server/examples/thread-minion/entry.sh
+!repos/system/apps/studio/server/examples/thread-minion/app
 **/.git
 **/target
 **/.adam

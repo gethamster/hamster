@@ -4,6 +4,8 @@
 # boot is never reused, so a restarted sandbox waits for its new generation binding.
 set -eu
 umask 077
+# The thread minion by default; the team workspace image passes Chief's binary.
+agent=${1:-/usr/local/bin/system-minion}
 state=/sandbox/.system-minion
 mkdir -p "$state/observations"
 chmod 700 "$state" "$state/observations"
@@ -12,6 +14,16 @@ rm -rf "$state/current"
 mv "$state/boot" "$state/current"
 chmod 700 "$state/current"
 chmod 600 "$state/current/"*
+# Application source persists in the thread environment after first preparation.
+if [ -d /usr/local/share/system-minion/app ] && [ ! -d /sandbox/app ]; then
+  cp -R /usr/local/share/system-minion/app /sandbox/app
+fi
+# A member's Codex sign-in (when provided for this generation) reaches only Codex.
+mkdir -p /sandbox/.coding/codex-home && chmod 700 /sandbox/.coding /sandbox/.coding/codex-home
+if [ -f "$state/current/codex-auth.json" ]; then
+  mv "$state/current/codex-auth.json" /sandbox/.coding/codex-home/auth.json
+  chmod 600 /sandbox/.coding/codex-home/auth.json
+fi
 set -a
 . "$state/current/minion.env"
 set +a
@@ -27,5 +39,5 @@ ADAM_COMPATIBLE_DEPLOYMENTS_JSON='[]'
 export SYSTEM_MINION_CONFIG SYSTEM_AGENT_INTERNAL_SECRET SYSTEM_AGENT_PROFILE \
   SYSTEM_AGENT_MODEL_PROVIDER SYSTEM_AGENT_MODEL_ID SYSTEM_AGENT_SANDBOX_BACKEND \
   SYSTEM_OBSERVATION_SPOOL ADAM_FROZEN_ARTIFACTS ADAM_COMPATIBLE_DEPLOYMENTS_JSON
-exec /usr/local/bin/system-agent serve --cwd /sandbox --bind 127.0.0.1:18785 \
+exec "$agent" serve --cwd /sandbox --bind 127.0.0.1:18785 \
   --public-url "$ADAM_PUBLIC_URL" --no-schedules

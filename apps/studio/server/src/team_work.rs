@@ -53,7 +53,7 @@ pub(crate) async fn status(
 ) -> AppResult<Value> {
     state.authz.check(actor, org, thread, "read").await?;
     let work = sqlx::query(
-        "SELECT state,progress,updated_at,workspace_id,workspace_observation FROM team_work WHERE thread_id=$1 AND org_id=$2",
+        "SELECT state,progress,updated_at,workspace_id,workspace_observation,scope_binding FROM team_work WHERE thread_id=$1 AND org_id=$2",
     )
     .bind(thread)
     .bind(org)
@@ -61,6 +61,13 @@ pub(crate) async fn status(
     .await?;
     let questions = sqlx::query("SELECT id,question,respondent_id,answer,answered_by,answered_at FROM team_questions WHERE thread_id=$1 ORDER BY id")
         .bind(thread).fetch_all(&state.pool).await?;
+    let coding: Vec<Value> = sqlx::query("SELECT attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id,updated_at FROM team_coding_attempts WHERE thread_id=$1 ORDER BY created_at")
+        .bind(thread).fetch_all(&state.pool).await?.iter().map(|r| json!({
+            "attemptId":r.get::<String,_>("attempt_id"),"harness":r.get::<String,_>("harness"),
+            "nativeSessionId":r.get::<Option<String>,_>("native_session_id"),"turn":r.get::<i32,_>("turn"),
+            "state":r.get::<String,_>("state"),"generation":r.get::<i64,_>("generation"),
+            "exitCode":r.get::<Option<i32>,_>("exit_code"),"cancelled":r.get::<bool,_>("cancelled"),
+            "memberId":r.get::<Uuid,_>("member_id"),"updatedAt":r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")})).collect();
     let deliveries = sqlx::query("SELECT id,sequence,state,attempts,failure_code FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence")
         .bind(thread).fetch_all(&state.pool).await?;
     let deliveries: Vec<Value> = deliveries
@@ -88,7 +95,7 @@ pub(crate) async fn status(
         }
     }
     Ok(
-        json!({"threadId":thread,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
+        json!({"threadId":thread,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
     )
 }
 pub(crate) async fn external(
@@ -301,6 +308,17 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
         .fetch_optional(&state.pool)
         .await?;
     let Some(row) = row else {
+        // Outside thread work, thread-environment operations are not offered.
+        context.capabilities.retain(|c| {
+            !matches!(
+                c.as_str(),
+                "team.workspace"
+                    | "team.suspend"
+                    | "team.coding"
+                    | "team.progress"
+                    | "team.question"
+            )
+        });
         return Ok(());
     };
     let grant = agent_access::active_grant(state, row.get("grant_id")).await?;
@@ -329,6 +347,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.get"
                 | "team.workspace"
                 | "team.suspend"
+                | "team.coding"
         )
     });
     Ok(())
@@ -375,6 +394,9 @@ pub(crate) async fn native(
     if operation == "team.suspend" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         minion::request_suspension(&mut tx, binding, &args).await?;
+    } else if operation == "team.coding" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        minion::record_coding(&mut tx, binding, &args).await?;
     } else if operation == "team.workspace" {
         let session = text(&args, "_executionId", 256)?;
         let expected: Option<String> =
@@ -506,6 +528,137 @@ pub(crate) async fn native(
     tx.commit().await?;
     status(state, context.actor_id, context.organization_id, thread).await
 }
+/// `team.delegate`: Chief starts thread work for its member, bound to the exact
+/// accepted revision of one applicability key. Replays return the same thread.
+pub(crate) async fn delegate(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
+) -> AppResult<Value> {
+    let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
+    let op = text(args, "operationId", 128)?;
+    crate::integrations::operations::validate_operation(op)?;
+    let title = text(args, "title", 200)?;
+    let message = text(args, "message", 12000)?;
+    let applicability = text(args, "applicability", 128)?;
+    // The member's own live grant: the session's, or their single active grant in
+    // this project. Ambiguity is refused rather than choosing another authority.
+    let grant_id = match context.external_grant_id {
+        Some(id) => id,
+        None => {
+            let project = context.project_id.ok_or(AppError::Forbidden)?;
+            let grants: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM agent_connections WHERE actor_id=$1 AND org_id=$2 AND project_id=$3 AND revoked_at IS NULL AND expires_at>now()")
+                .bind(context.actor_id).bind(context.organization_id).bind(project).fetch_all(&state.pool).await?;
+            match grants.as_slice() {
+                [only] => *only,
+                [] => return Err(AppError::Forbidden),
+                _ => {
+                    return Err(AppError::Conflict(
+                        "Select one connected client to delegate under; several grants are active."
+                            .into(),
+                    ));
+                }
+            }
+        }
+    };
+    let grant = agent_access::active_grant(state, grant_id).await?;
+    if grant.actor_id != context.actor_id || grant.org_id != context.organization_id {
+        return Err(AppError::Forbidden);
+    }
+    // Create and admit exactly as the member's own client would: grant-scoped authority.
+    let scoped = AppState {
+        authz: Arc::new(
+            state
+                .authz
+                .within_project(grant.org_id, grant.project_id, grant.id),
+        ),
+        ..state.clone()
+    };
+    let state = &scoped;
+    let managed: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE conversation_id=$1)")
+            .bind(conversation)
+            .fetch_one(&state.pool)
+            .await?;
+    if managed {
+        // Thread work (a minion's conversation) cannot fan out new threads.
+        return Err(AppError::Forbidden);
+    }
+    let fingerprint = format!(
+        "{:x}",
+        Sha256::digest(
+            json!([title, message, applicability])
+                .to_string()
+                .as_bytes()
+        )
+    );
+    if let Some(row) = sqlx::query("SELECT request_sha256,thread_id FROM team_delegations WHERE conversation_id=$1 AND operation_id=$2")
+        .bind(conversation).bind(op).fetch_optional(&state.pool).await?
+    {
+        if row.get::<String, _>("request_sha256") != fingerprint {
+            return Err(AppError::Conflict("This delegation operation already started other work.".into()));
+        }
+        return receipt(state, row.get("thread_id"), true).await;
+    }
+    let accepted =
+        crate::knowledge_files::acceptance::current(state, grant.project_id, Some(applicability))
+            .await?;
+    let binding = accepted
+        .as_array()
+        .and_then(|a| a.first())
+        .cloned()
+        .ok_or_else(|| AppError::Conflict("No accepted scope exists for this applicability; ask a human to accept it in Studio.".into()))?;
+    let created = crate::workspace::create_thread_as(
+        state,
+        grant.actor_id,
+        crate::workspace::CreateThread {
+            org_id: grant.org_id,
+            project_id: Some(grant.project_id),
+            idea: title.into(),
+            thread_kind: "work".into(),
+            parent_thread_ids: vec![],
+            operation_id: format!("delegate-thread:{op}"),
+        },
+    )
+    .await?;
+    let thread: Uuid = serde_json::from_value(created["id"].clone())
+        .map_err(|_| AppError::Unavailable("Thread creation returned no ID.".into()))?;
+    let work = format!(
+        "{message}\n\nScope binding: deliver applicability {applicability} at accepted revision {} (file {}). Do not substitute a newer or unaccepted revision.",
+        binding["revision"], binding["fileId"]
+    );
+    external(
+        state,
+        &grant,
+        "team.start",
+        &json!({"threadId":thread,"operationId":format!("delegate-start:{op}"),"message":work}),
+    )
+    .await?;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("UPDATE team_work SET scope_binding=$2 WHERE thread_id=$1")
+        .bind(thread)
+        .bind(&binding)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,$2,$3,$4)")
+        .bind(conversation).bind(op).bind(&fingerprint).bind(thread).execute(&mut *tx).await?;
+    tx.commit().await?;
+    receipt(state, thread, false).await
+}
+
+/// A delegation receipt names the thread and its binding; the thread's progress
+/// is read separately with team.get and is not a source of this conversation.
+async fn receipt(state: &AppState, thread: Uuid, replayed: bool) -> AppResult<Value> {
+    let row = sqlx::query("SELECT state,scope_binding FROM team_work WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(&state.pool)
+        .await?;
+    Ok(
+        json!({"threadId":thread,"state":row.get::<String,_>("state"),
+        "scopeBinding":row.get::<Option<Value>,_>("scope_binding"),"replayed":replayed}),
+    )
+}
+
 /// Only System inserts this argument after verifying the binding header.
 async fn minion_binding(
     state: &AppState,
@@ -733,3 +886,4 @@ mod tests {
 #[cfg(test)]
 mod delivery_tests;
 pub mod minion;
+pub mod workspace;
