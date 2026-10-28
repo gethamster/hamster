@@ -5,8 +5,8 @@ description: Clarify an unclear System request into an actionable outcome, scope
 
 # Outcome Discovery
 
-Identify the desired change in the user's work, who benefits, what currently happens, and the constraints that matter. Read relevant existing workspace context before asking questions already answered there. Separate an exploratory conversation from an instruction to capture or execute work.
+Identify the desired change in the user's work, who benefits, what currently happens, and the constraints that matter. Read relevant existing context before asking questions already answered there. Separate exploration from an instruction to capture or execute work.
 
-Choose the smallest next useful action. For an ambiguity that materially changes scope, ask one focused question with credible choices. For a routine reversible choice already authorized, proceed and state the assumption only when useful. Do not create a brief, initiative, plan, or delivery job merely because the user is brainstorming.
+Recommend the smallest complete outcome the evidence supports. Do not manufacture a menu of equivalent choices or send routine engineering judgment back to the user. Ask a focused question when an ambiguity materially changes the outcome, scope, authority, cost, or compatibility. For an authorized reversible choice, decide and proceed; state the assumption only when useful. Do not create a brief, initiative, plan, or delivery job merely because the user is brainstorming.
 
-When capture is requested, reuse the named existing target or create the appropriate artifact through a native tool. Save the outcome, constraints, unknowns, and desired evidence, then report the actual returned reference and state. Discovery is complete when the next authorized action is clear; it does not require a comprehensive questionnaire.
+When capture is requested, reuse the named target or create the appropriate artifact through an available tool. Preserve settled decisions and record the outcome, constraints, material unknowns, and success evidence. Report the actual returned reference and state. Finish when the next authorized action is clear; a comprehensive questionnaire is not a prerequisite.

@@ -1,5 +1,7 @@
 adam::skill! {
-    description: "Supervise Adam upstream maintenance Runs, reconcile delivery, and report verified releases and remaining work.",
+    description: include_str!("../../../skills/upstream-maintenance/SKILL.md")
+        .lines().find_map(|line| line.strip_prefix("description: "))
+        .expect("authored skill has a single-line description"),
     markdown: include_str!("../../../skills/upstream-maintenance/SKILL.md")
         .splitn(3, "---").nth(2).expect("authored skill has frontmatter").trim(),
 }

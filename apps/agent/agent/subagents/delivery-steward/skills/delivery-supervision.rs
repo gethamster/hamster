@@ -1,5 +1,7 @@
 adam::skill! {
-    description: "Dispatch, inspect, steer, and cancel authorized Horde work using durable handles and bounded recovery.",
+    description: include_str!("../../../skills/delivery-supervision/SKILL.md")
+        .lines().find_map(|line| line.strip_prefix("description: "))
+        .expect("authored skill has a single-line description"),
     markdown: include_str!("../../../skills/delivery-supervision/SKILL.md")
         .splitn(3, "---").nth(2).expect("authored skill has frontmatter").trim(),
 }

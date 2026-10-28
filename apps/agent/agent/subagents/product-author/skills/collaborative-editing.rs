@@ -1,5 +1,7 @@
 adam::skill! {
-    description: "Apply a scoped document change using the actual direct or proposed editing contract while preserving concurrent work.",
+    description: include_str!("../../../skills/collaborative-editing/SKILL.md")
+        .lines().find_map(|line| line.strip_prefix("description: "))
+        .expect("authored skill has a single-line description"),
     markdown: include_str!("../../../skills/collaborative-editing/SKILL.md")
         .splitn(3, "---").nth(2).expect("authored skill has frontmatter").trim(),
 }

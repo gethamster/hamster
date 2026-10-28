@@ -1,5 +1,7 @@
 adam::skill! {
-    description: "Turn agreed product and architecture inputs into bounded owned work with dependencies and meaningful verification.",
+    description: include_str!("../../../skills/dependency-planning/SKILL.md")
+        .lines().find_map(|line| line.strip_prefix("description: "))
+        .expect("authored skill has a single-line description"),
     markdown: include_str!("../../../skills/dependency-planning/SKILL.md")
         .splitn(3, "---").nth(2).expect("authored skill has frontmatter").trim(),
 }
