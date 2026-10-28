@@ -101,3 +101,25 @@ The native package source snapshot includes vendor sources, licenses and these
 records. Standalone dependency test lockfiles and external build caches are not
 release inputs. Remove these overrides when a qualified upstream release supplies
 the same fixes, and re-run the native and package qualification gates.
+
+## adam-model 0.1.27 workload-federation hook
+
+Source: `gethamster/adam` commit
+`8f1527e09477d4bc0e516dd4e9ce1e551705e330`, `crates/adam-model`.
+The copied source and tests retain their upstream hashes in
+`upstream-sha256.json`; Apache-2.0 license and notice are preserved.
+
+- `Cargo.toml` expands workspace dependencies to the original versions and exact
+  pinned Git source, with a standalone workspace for review and tests.
+- `model_auth/host_source.rs` provides an additive host credential factory. When
+  absent, ordinary SDK authentication remains unchanged.
+- `resolve.rs` consults the host factory for direct OpenAI and Anthropic models
+  before static keys or development-gateway selection. Host-owned credentials
+  reject caller-selected API URLs and key variables instead of falling back.
+- `providers/anthropic.rs` uses Bearer authorization for OAuth/OIDC credentials;
+  API-key credentials retain `x-api-key` behavior.
+- `tests/host_federation.rs` verifies factory precedence, target confinement and
+  actual Anthropic HTTP Bearer headers.
+
+The System adapter obtains an immutable, provisioner-assigned connection for its
+runtime tenant. It does not implement consumer ChatGPT/Claude subscription login.

@@ -20,6 +20,7 @@ pub mod dispatcher;
 pub mod memory;
 
 pub mod model_access;
+mod model_access_federation;
 
 pub mod guidance;
 

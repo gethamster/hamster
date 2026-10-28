@@ -139,6 +139,14 @@ class NativeDeploymentIdentityTests(unittest.TestCase):
         package.validate_owner_routes(manifest, {"ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON": json.dumps({
             "tenant": {"applicationId": package.APPLICATION, "revision": "source:test"}})})
 
+    def test_anthropic_cli_accepts_the_native_api_provider(self):
+        from unittest.mock import patch
+        with patch.object(sys, "argv", ["native_package.py", "build", "--model-provider", "anthropic"]):
+            with patch.object(package, "build") as build:
+                package.main()
+                self.assertEqual(build.call_args.args[0].model_provider, "anthropic")
+                self.assertEqual(build.call_args.args[0].model_id, "claude-sonnet-5")
+
     def test_tuara_cli_defaults_to_the_exact_argon_model_before_building(self):
         from unittest.mock import patch
         with patch.object(sys, "argv", ["native_package.py", "build", "--model-provider", "tuara"]):
