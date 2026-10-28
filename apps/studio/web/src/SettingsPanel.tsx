@@ -9,9 +9,10 @@ import { PageTabs } from "./components/PageTabs";
 import { APPEARANCE_EVENT, readAppearance, setAppearance } from "./appearance.mjs";
 import "./settings-panel.css";
 import { AgentConnections } from "./AgentConnections";
+import { CodingSubscriptions } from "./CodingSubscriptions";
 import { IntelligenceRoutines } from "./IntelligenceRecords";
 
-export type SettingsPage = "appearance" | "agents" | "routines" | OrganizationPage;
+export type SettingsPage = "appearance" | "agents" | "coding" | "routines" | OrganizationPage;
 const organizationPages: { id: OrganizationPage; label: string }[] = [
   { id: "people", label: "People" },
   { id: "units", label: "Business units" },
@@ -55,6 +56,9 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
               <Button variant={page === "agents" ? "secondary" : "ghost"}
                 aria-current={page === "agents" ? "page" : undefined}
                 onClick={() => setPage("agents")}>Agents</Button>
+              <Button variant={page === "coding" ? "secondary" : "ghost"}
+                aria-current={page === "coding" ? "page" : undefined}
+                onClick={() => setPage("coding")}>Coding subscriptions</Button>
               <Button variant={page === "routines" ? "secondary" : "ghost"} aria-current={page === "routines" ? "page" : undefined} onClick={() => setPage("routines")}>Routines</Button>
             </section>
             {orgId && <section aria-labelledby="organization-settings-label" className="settings-navigation-group">
@@ -68,7 +72,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
           <label className="settings-mobile-pages">
             <span className="sr-only">Settings page</span>
             <select value={page} onChange={event => setPage(event.target.value as SettingsPage)}>
-              <optgroup label="PERSONAL"><option value="appearance">Appearance</option><option value="agents">Agents</option><option value="routines">Routines</option></optgroup>
+              <optgroup label="PERSONAL"><option value="appearance">Appearance</option><option value="agents">Agents</option><option value="coding">Coding subscriptions</option><option value="routines">Routines</option></optgroup>
               {orgId && <optgroup label="ORGANIZATION">
                 {organizationPages.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
               </optgroup>}
@@ -77,8 +81,9 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
         </aside>
         <div className="settings-content" key={`${orgId}:${page}`}>
           <PageContent spacing="responsive" align="start">
-            {page !== "appearance" && page !== "agents" && page !== "routines" && orgId && <OrganizationAdmin orgId={orgId} page={page} />}
+            {page !== "appearance" && page !== "agents" && page !== "coding" && page !== "routines" && orgId && <OrganizationAdmin orgId={orgId} page={page} />}
             {open && page === "agents" && <AgentConnections orgId={orgId} />}
+            {open && page === "coding" && <CodingSubscriptions />}
             {open && page === "routines" && <IntelligenceRoutines orgId={orgId}/>}
             {page === "appearance" && <>
               <PanelContentHeader title="Appearance" />

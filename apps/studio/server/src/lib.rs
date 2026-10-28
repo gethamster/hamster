@@ -1,6 +1,7 @@
 pub mod agent_access;
 pub mod auth;
 pub mod authz;
+pub mod coding_subscriptions;
 pub mod config;
 pub mod documents;
 pub mod error;
@@ -44,6 +45,7 @@ pub fn router(state: AppState) -> Router {
         .merge(agent_access::router())
         .merge(integrations::external_agents::router())
         .merge(authz::router())
+        .merge(coding_subscriptions::router())
         .merge(documents::router())
         .merge(knowledge_files::router())
         .merge(team_work::minion::router())
