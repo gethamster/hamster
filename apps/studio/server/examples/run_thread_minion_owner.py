@@ -33,7 +33,7 @@ class Owner:
         self.secret = json.loads((foundation / 'mcp-service.env.json').read_text())['ADAM_FOUNDRY_SERVICE_SECRET']
         self.ca = foundation / 'mcp-tls/ca.pem'
         self.openshell = {
-            'cli': str(args.openshell_cli.resolve()), 'gateway': 'local-foundation',
+            'cli': str(args.openshell_cli.resolve()), 'gateway': args.gateway,
             'config-home': str(foundation / 'config'), 'state-home': str(foundation / 'state'),
             'tls-dir': str(foundation / 'tls'), 'image': args.image}
         self.cli_env = {'PATH': '/usr/bin:/bin:/usr/sbin:/sbin',
@@ -79,7 +79,7 @@ class Owner:
         return json.loads(result.stdout)
 
     def cli(self, *args):
-        result = subprocess.run([self.openshell['cli'], '--color', 'never', '-g', 'local-foundation', *args],
+        result = subprocess.run([self.openshell['cli'], '--color', 'never', '-g', self.args.gateway, *args],
                                 env=self.cli_env, capture_output=True, text=True, timeout=120)
         if result.returncode != 0:
             raise RuntimeError(f'openshell {args[0]} {args[1]} failed ({result.returncode})')
@@ -88,7 +88,7 @@ class Owner:
     def forward(self, name, port):
         self.unforward(name)
         log = (self.root / f'forward-{name}.log').open('ab')
-        process = subprocess.Popen([self.openshell['cli'], '-g', 'local-foundation', 'forward', 'service',
+        process = subprocess.Popen([self.openshell['cli'], '-g', self.args.gateway, 'forward', 'service',
                                     name, '--target-port', str(MINION_PORT), '--local', f'127.0.0.1:{port}'],
                                    env=self.cli_env, stdout=log, stderr=subprocess.STDOUT)
         self.forwards[name] = process
@@ -117,6 +117,17 @@ class Owner:
         prior = self.state.get(key)
         if prior and not work.get('replacing'):
             raise RuntimeError('workspace already has a provider record; reconcile explicitly')
+        if prior and prior.get('sandboxId'):
+            # A lost agent in a surviving sandbox (e.g. after a gateway restart):
+            # the next generation boots in place, keeping its identity and drafts.
+            try:
+                self.ensure_model_provider(key)
+                environment = self.thread('wake', '--name', prior['name'], '--sandbox-id', prior['sandboxId'],
+                                          '--generation', str(prior.get('providerGeneration', prior['generation'])))
+            except RuntimeError as error:
+                self.record(event='workspace_in_place_unavailable', projectId=work['projectId'], error=str(error)[:200])
+            else:
+                return self.boot_workspace(work, prior['name'], prior['port'], environment)
         if prior:
             # Replacement after a recorded loss: new provider identity, retained drafts.
             self.unforward(prior['name'])
@@ -124,13 +135,51 @@ class Owner:
         name = 'tw-' + work['projectId'].replace('-', '')[:12] + (f'-{work["generation"] + 1}' if prior else '')
         port = self.args.first_port + 40 + len([k for k in self.state if k.startswith('workspace:')]) + (work['generation'] if prior else 0)
         self.state[key] = {'name': name, 'port': port, 'kind': 'workspace',
-                           'replaced': replaced if prior else []}
+                           'replaced': replaced if prior else [],
+                           'modelProvider': self.has_provider('anthropic')}
         self.save()
         environment = self.thread('create', '--name', name, '--policy', str(self.args.workspace_policy.resolve()),
                                   '--provider', 'anthropic', '--', '/usr/local/bin/system-minion-entry',
                                   '/usr/local/bin/system-agent', image=self.args.workspace_image)
         self.record(event='workspace_created', projectId=work['projectId'], sandboxName=name,
                     sandboxId=environment['sandboxId'], generation=environment['generation'], image=self.args.workspace_image)
+        self.boot_workspace(work, name, port, environment)
+
+    def has_provider(self, name):
+        return any(line.split()[:1] == [name] for line in self.cli('provider', 'list').splitlines())
+
+    def phase(self, name):
+        rows = [line.split() for line in self.cli('sandbox', 'list').splitlines()]
+        return next((row[-1] for row in rows if row[:1] == [name]), None)
+
+    def wait_phase(self, name, what, reached, seconds=120):
+        deadline = time.monotonic() + seconds
+        while not reached(self.phase(name)):
+            if time.monotonic() > deadline:
+                raise RuntimeError(f'sandbox {name} did not become {what}')
+            time.sleep(1)
+
+    def ensure_model_provider(self, key):
+        """A workspace created before the model key existed lacks it. Its entry process
+        hands its own environment to Chief, so attach the provider and restart the
+        sandbox (keeping its files) once, before the next generation boots."""
+        record = self.state[key]
+        if record.get('modelProvider') or not self.has_provider('anthropic'):
+            return
+        name = record['name']
+        attached = self.cli('sandbox', 'provider', 'list', name)
+        if not any(line.split()[:1] == ['anthropic'] for line in attached.splitlines()):
+            self.cli('sandbox', 'provider', 'attach', name, 'anthropic', '--wait')
+        self.cli('sandbox', 'stop', name)
+        self.wait_phase(name, 'stopped', lambda phase: phase not in ('Ready', 'Stopping'))
+        self.cli('sandbox', 'start', name)
+        self.wait_phase(name, 'ready', lambda phase: phase == 'Ready')
+        record['modelProvider'] = True
+        self.save()
+        self.record(event='workspace_provider_attached', sandboxName=name, provider='anthropic')
+
+    def boot_workspace(self, work, name, port, environment):
+        key = 'workspace:' + work['projectId']
         started = time.monotonic()
         self.forward(name, port)
         # System's workspace generation is monotonic across replacements; a new
@@ -146,7 +195,7 @@ class Owner:
         self.healthy(port)
         self.api({'action': 'workspace_ready', 'projectId': work['projectId'], 'generation': environment['generation']})
         self.state[key].update(sandboxId=environment['sandboxId'], generation=environment['generation'],
-                               bindingId=activation['bindingId'])
+                               providerGeneration=environment['providerGeneration'], bindingId=activation['bindingId'])
         self.save()
         self.record(event='workspace_ready', projectId=work['projectId'], sandboxName=name,
                     sandboxId=environment['sandboxId'], generation=environment['generation'],
@@ -185,8 +234,8 @@ class Owner:
                 self.cli('sandbox', 'upload', name, str(directory / file),
                          f'/sandbox/.system-minion/boot/{file}', '--no-git-ignore')
 
-    def healthy(self, port):
-        for _ in range(240):
+    def healthy(self, port, attempts=240):
+        for _ in range(attempts):
             try:
                 with urllib.request.urlopen(f'http://127.0.0.1:{port}/healthz', timeout=2):
                     return
@@ -262,6 +311,20 @@ class Owner:
         self.record(event='stopped', threadId=thread, sandboxId=record['sandboxId'], generation=generation,
                     phase=environment['phase'], draftCheckpoint=receipt['draftCheckpoint'])
 
+    def recover_workspace(self, project, record):
+        """A restarted sandbox waits for a new boot; record the old generation lost."""
+        try:
+            self.healthy(record['port'], attempts=20)
+            return
+        except RuntimeError:
+            pass
+        try:
+            self.api({'action': 'workspace_lost', 'projectId': project, 'generation': record['generation'],
+                      'reason': 'workspace agent not serving after owner restart'})
+            self.record(event='workspace_lost', projectId=project, generation=record['generation'])
+        except RuntimeError as error:
+            self.record(event='workspace_recovery_pending', projectId=project, error=str(error)[:200])
+
     def run(self):
         for thread, record in ([] if self.args.no_restore else list(self.state.items())):
             # Restarted owner: re-establish forwards for generations still serving.
@@ -272,6 +335,8 @@ class Owner:
                     continue
                 if phase == 'Ready':
                     self.forward(record['name'], record['port'])
+                if record.get('kind') == 'workspace':
+                    self.recover_workspace(thread.removeprefix('workspace:'), record)
         while True:
             try:
                 pending = self.api({'action': 'pending'})['work']
@@ -300,6 +365,7 @@ def main():
     parser.add_argument('--workspace-image', help='Immutable team workspace (Chief) image digest')
     parser.add_argument('--workspace-policy', type=Path)
     parser.add_argument('--system-port', type=int, required=True)
+    parser.add_argument('--gateway', default='local-foundation', help='Registered OpenShell gateway name')
     parser.add_argument('--ingress-url', default='https://host.docker.internal:18793/')
     parser.add_argument('--first-port', type=int, default=18810)
     parser.add_argument('--interval', type=float, default=1.0)

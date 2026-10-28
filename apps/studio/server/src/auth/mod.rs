@@ -2,6 +2,7 @@
 //! Google credentials and opaque browser sessions never reach Adam.
 mod google;
 mod limits;
+mod local_link;
 
 use crate::{
     AppState,
@@ -163,6 +164,7 @@ pub fn router() -> Router<AppState> {
         .route("/auth/session", get(session))
         .route("/auth/logout", post(logout))
         .route("/auth/smoke", post(smoke))
+        .route("/auth/local", get(local_link::redeem))
         .layer(axum::middleware::from_fn(limits::middleware))
         .layer(axum::middleware::from_fn(no_store))
 }

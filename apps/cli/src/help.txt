@@ -1,5 +1,8 @@
 system — installation and component API CLI
 
+Local development (complete Supabuild stack, one command):
+  cargo dev                (alias for `system dev`; see `cargo dev help`)
+
 Complete System installation:
   system install [native|docker|cloud] [--config <private.json>] [--version <version> | --release-dir <directory>]
                  [--scope <foundry|local>] [--state-dir <directory>] [--port-offset <number>]

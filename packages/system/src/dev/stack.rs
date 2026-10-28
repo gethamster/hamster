@@ -1,0 +1,530 @@
+//! The complete local stack: Studio, Chief's team workspace and thread minions
+//! in OpenShell sandboxes (ADR 0005/0006), supervised in one terminal.
+use super::{
+    build::{self, Artifacts},
+    gateway,
+    layout::{GATEWAY, Layout, ports},
+    login, secrets,
+    secrets::Secrets,
+    services,
+    supervise::{self, Supervisor, stopping},
+};
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use std::{
+    env,
+    ffi::OsString,
+    fs,
+    net::TcpStream,
+    path::Path,
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
+
+const MODEL: &str = "claude-sonnet-5";
+
+/// A child environment holding only what the process needs, never the
+/// developer's credentials (such as ANTHROPIC_API_KEY or cloud tokens).
+fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.env_clear();
+    for key in [
+        "PATH", "HOME", "TMPDIR", "USER", "LANG", "RUST_LOG", "SDKROOT",
+    ] {
+        if let Some(value) = env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command
+}
+
+fn listening(port: u16) -> bool {
+    TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(300)).is_ok()
+}
+
+fn check_ports() -> Result<()> {
+    for (what, port) in ports::ALL {
+        let ours = match port {
+            ports::POSTGRES => services::running(services::POSTGRES),
+            ports::RUSTFS => services::running(services::RUSTFS),
+            _ => false,
+        };
+        if !ours && listening(port) {
+            bail!(
+                "port {port} ({what}) is already in use; is `cargo dev` already running? Check with `lsof -nP -iTCP:{port}`"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn wait_for(
+    supervisor: &mut Supervisor,
+    name: &str,
+    mut ready: impl FnMut() -> bool,
+) -> Result<()> {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(180) {
+        if stopping() {
+            bail!("stopped");
+        }
+        if !supervisor.alive(name) {
+            bail!("{name} exited during startup; see its log above");
+        }
+        if ready() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    bail!("{name} did not become ready within three minutes")
+}
+
+fn openshell_env(command: &mut Command, layout: &Layout) {
+    command.envs(layout.openshell_env());
+}
+
+fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
+    let mut chief = command(&artifacts.agent);
+    let origin = format!("http://127.0.0.1:{}", ports::CHIEF);
+    chief.envs([
+        ("ADAM_COMPATIBLE_DEPLOYMENTS_JSON", "[]".into()),
+        (
+            "ADAM_FOUNDRY_SERVICE_SECRET",
+            secrets.service_secret.clone(),
+        ),
+        (
+            "ADAM_FOUNDRY_TOOLS_URL",
+            format!("http://127.0.0.1:{}", ports::STUDIO),
+        ),
+        ("ADAM_PUBLIC_URL", origin),
+        (
+            "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON",
+            secrets::execution(secrets, None).to_string(),
+        ),
+        ("SYSTEM_AGENT_PROFILE", "local".into()),
+        ("SYSTEM_AGENT_MODEL_PROVIDER", "anthropic".into()),
+        ("SYSTEM_AGENT_MODEL_ID", MODEL.into()),
+        // The host bridge holds no model credential; Chief reasons in its workspace sandbox.
+        (
+            "SYSTEM_AGENT_ANTHROPIC_LOCAL_ENDPOINT",
+            "http://127.0.0.1:9/v1".into(),
+        ),
+        (
+            "SYSTEM_ANTHROPIC_TRANSPORT_TOKEN",
+            secrets.transport_token.clone(),
+        ),
+        ("SYSTEM_AGENT_SANDBOX_BACKEND", "openshell".into()),
+        (
+            "SYSTEM_OPENSHELL_CLI",
+            layout.openshell.to_string_lossy().into_owned(),
+        ),
+        ("SYSTEM_OPENSHELL_GATEWAY", GATEWAY.into()),
+        (
+            "SYSTEM_OPENSHELL_CONFIG_HOME",
+            layout.path("config").to_string_lossy().into_owned(),
+        ),
+        (
+            "SYSTEM_OPENSHELL_STATE_HOME",
+            layout.path("state").to_string_lossy().into_owned(),
+        ),
+        (
+            "SYSTEM_OPENSHELL_TLS_DIR",
+            layout.path("tls").to_string_lossy().into_owned(),
+        ),
+        ("SYSTEM_OPENSHELL_IMAGE", artifacts.workspace_image.clone()),
+        (
+            "SYSTEM_OBSERVATION_SPOOL",
+            layout.path("observations").to_string_lossy().into_owned(),
+        ),
+        (
+            "SYSTEM_AGENT_INTERNAL_SECRET",
+            secrets.service_secret.clone(),
+        ),
+    ]);
+    chief
+}
+
+fn compile_chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<()> {
+    let source = layout.system.join("apps/agent");
+    eprintln!("==> Compile Chief's definitions");
+    let status = chief(layout, secrets, artifacts)
+        .arg("adam-compile")
+        .arg(&source)
+        .status()?;
+    if !status.success() {
+        bail!("compiling Chief's definitions failed");
+    }
+    let work = layout.path("chief");
+    secrets::private_dir(&work)?;
+    let _ = fs::remove_dir_all(work.join(".adam"));
+    let copied = Command::new("cp")
+        .arg("-R")
+        .arg(source.join(".adam"))
+        .arg(work.join(".adam"))
+        .status()?;
+    if !copied.success() {
+        bail!("copying Chief's compiled definitions failed");
+    }
+    Ok(())
+}
+
+fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
+    let mut studio = command(&artifacts.studio);
+    let knowledge: Value =
+        serde_json::from_slice(&fs::read(layout.path("knowledge-env.json")).unwrap_or_default())
+            .unwrap_or_default();
+    if let Some(values) = knowledge.as_object() {
+        for (key, value) in values {
+            studio.env(key, value.as_str().unwrap_or_default());
+        }
+    }
+    let agent = format!("http://127.0.0.1:{}", ports::CHIEF);
+    studio.envs([
+        (
+            "SYSTEM_TEAM_FIXTURE_DIR",
+            layout.path("fixture").to_string_lossy().into_owned(),
+        ),
+        (
+            "ADAM_FOUNDRY_SERVICE_SECRET",
+            secrets.service_secret.clone(),
+        ),
+        (
+            "FOUNDRY_ADAM_SERVICE_SECRET",
+            secrets.service_secret.clone(),
+        ),
+        ("FOUNDRY_ADAM_URL", agent.clone()),
+        ("SYSTEM_TEAM_BIND", format!("127.0.0.1:{}", ports::STUDIO)),
+        ("SYSTEM_TEAM_AGENT_ORIGIN", agent.clone()),
+        ("SYSTEM_TEAM_PUBLIC_ORIGIN", login::origin()),
+        (
+            "FOUNDRY_BOOTSTRAP_ORGANIZATION_ID",
+            secrets.organization.clone(),
+        ),
+        ("FOUNDRY_SMOKE_TOKEN", secrets.smoke_token.clone()),
+        (
+            "FOUNDRY_WEB_DIR",
+            layout
+                .system
+                .join("apps/studio/web/dist")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        (
+            "FOUNDRY_ORGANIZATION_EXECUTION_JSON",
+            secrets::execution(secrets, Some(agent)).to_string(),
+        ),
+        ("FOUNDRY_TEAM_MINION_PROVIDER", "openshell".into()),
+        ("SYSTEM_TEAM_RENEW_GRANTS", "1".into()),
+        // Settings > Coding subscriptions stores members' own sign-ins here.
+        (
+            "FOUNDRY_CODING_OPENSHELL_CLI",
+            layout.openshell.to_string_lossy().into_owned(),
+        ),
+        ("FOUNDRY_CODING_OPENSHELL_GATEWAY", GATEWAY.into()),
+        (
+            "FOUNDRY_CODING_OPENSHELL_HOME",
+            layout.state.to_string_lossy().into_owned(),
+        ),
+        (
+            "FOUNDRY_CODING_CREDENTIALS_DIR",
+            layout.path("credentials").to_string_lossy().into_owned(),
+        ),
+    ]);
+    studio
+}
+
+fn python(layout: &Layout, script: &str) -> Command {
+    let mut python = command("python3");
+    python.arg(layout.examples().join(script));
+    python
+}
+
+fn owner(layout: &Layout, artifacts: &Artifacts) -> Command {
+    let state = layout.state.to_string_lossy().into_owned();
+    let mut owner = python(layout, "run_thread_minion_owner.py");
+    owner
+        .args([
+            "--runtime",
+            &state,
+            "--foundation-runtime",
+            &state,
+            "--gateway",
+            GATEWAY,
+        ])
+        .arg("--openshell-cli")
+        .arg(&layout.openshell)
+        .arg("--thread-cli")
+        .arg(&artifacts.thread_cli)
+        .args([
+            "--image",
+            &artifacts.minion_image,
+            "--workspace-image",
+            &artifacts.workspace_image,
+        ])
+        .arg("--policy")
+        .arg(layout.path("policies/thread-minion.yaml"))
+        .arg("--workspace-policy")
+        .arg(layout.path("policies/team-workspace.yaml"))
+        .args([
+            "--system-port",
+            &ports::STUDIO.to_string(),
+            "--first-port",
+            &ports::SANDBOX_FORWARDS.to_string(),
+        ])
+        .arg(format!(
+            "--ingress-url=https://host.docker.internal:{}/",
+            ports::INGRESS
+        ));
+    owner
+}
+
+fn web(layout: &Layout) -> Result<Command> {
+    let dir = layout.system.join("apps/studio/web");
+    if !dir.join("node_modules/.bin/vite").exists() {
+        eprintln!("==> Install Studio web dependencies");
+        if !command("npm")
+            .arg("ci")
+            .current_dir(&dir)
+            .status()?
+            .success()
+        {
+            bail!("installing Studio web dependencies failed");
+        }
+    }
+    let mut vite = command(dir.join("node_modules/.bin/vite"));
+    vite.current_dir(&dir)
+        .args([
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &ports::WEB.to_string(),
+            "--strictPort",
+        ])
+        .env(
+            "FOUNDRY_DEV_BACKEND",
+            format!("http://127.0.0.1:{}", ports::STUDIO),
+        );
+    Ok(vite)
+}
+
+fn lifecycle(secrets: &Secrets, body: &Value) -> Result<Value> {
+    let response = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(30))
+        .build()?
+        .post(format!(
+            "http://127.0.0.1:{}/internal/team/minions/lifecycle",
+            ports::STUDIO
+        ))
+        .bearer_auth(&secrets.service_secret)
+        .json(body)
+        .send()?;
+    if !response.status().is_success() {
+        bail!(
+            "lifecycle {} returned {}",
+            body["action"],
+            response.status()
+        );
+    }
+    Ok(response.json()?)
+}
+
+pub fn fixture(layout: &Layout) -> Result<Value> {
+    let path = layout.path("fixture/clients.json");
+    serde_json::from_slice(
+        &fs::read(&path)
+            .with_context(|| format!("{} is missing; run `cargo dev` first", path.display()))?,
+    )
+    .context("read fixture clients")
+}
+
+fn banner(layout: &Layout, secrets: &Secrets, model: bool) -> Result<String> {
+    let founder = login::link(secrets, login::FOUNDER);
+    if !model {
+        eprintln!(
+            "\n\x1b[33mModel access is not configured: Chief and minions cannot reason.\x1b[0m \
+             Add ANTHROPIC_API_KEY to {} and restart.",
+            layout.dotenv().display()
+        );
+    }
+    eprintln!(
+        "\n\x1b[1mSupabuild is running\x1b[0m\n\
+         \n  Studio            {}\
+         \n  Sign in (founder) {founder}\
+         \n  Teammate          run `cargo dev login --teammate` (links last two minutes)\
+         \n  Chief MCP         http://127.0.0.1:{}/eve/v1/mcp  (grants: {})\
+         \n  Claude coding     CLAUDE_CODE_OAUTH_TOKEN in .env, or Studio Settings > Coding subscriptions\
+         \n  Logs and state    {}\
+         \n\n  Ctrl-C stops everything; data and sandboxes persist.\n",
+        login::origin(),
+        ports::CHIEF,
+        layout.path("fixture/clients.json").display(),
+        layout.state.display(),
+    );
+    Ok(founder)
+}
+
+pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
+    services::require_docker()?;
+    check_ports()?;
+    layout.load_dotenv()?;
+    let secrets = secrets::ensure(layout)?;
+    secrets::write_runtime_files(layout, &secrets)?;
+    let artifacts = build::all(layout)?;
+    let mut vite = web(layout)?;
+    eprintln!("==> Start Postgres and RustFS");
+    services::ensure_all(layout, &secrets)?;
+    gateway::ensure_pki(layout)?;
+    gateway::write_config(layout)?;
+    supervise::install_signal_handlers();
+    let mut supervisor = Supervisor::new(&layout.path("logs"))?;
+    let mut gateway_process = command(&layout.openshell_gateway);
+    gateway_process
+        .arg("--config")
+        .arg(layout.path("gateway.toml"))
+        .env(
+            "RUST_LOG",
+            env::var("RUST_LOG").unwrap_or_else(|_| "info,openshell_server::multiplex=warn".into()),
+        );
+    openshell_env(&mut gateway_process, layout);
+    supervisor.spawn("gateway", &mut gateway_process)?;
+    wait_for(&mut supervisor, "gateway", || {
+        gateway::cli(layout, &["provider", "list"]).is_ok()
+    })?;
+    gateway::ensure_profiles(layout)?;
+    gateway::sync_provider(layout, "anthropic", "anthropic", "ANTHROPIC_API_KEY")?;
+    let model = gateway::has_provider(layout, "anthropic")?;
+    compile_chief(layout, &secrets, &artifacts)?;
+    supervisor.spawn("studio", &mut studio(layout, &secrets, &artifacts))?;
+    wait_for(&mut supervisor, "studio", || listening(ports::STUDIO))?;
+    // The founder's own subscription for coding sessions; teammates connect
+    // theirs in Studio under Settings, Coding subscriptions.
+    let founder = fixture(layout)?["clients"][0]["actor"]
+        .as_str()
+        .context("fixture founder")?
+        .to_owned();
+    gateway::sync_provider(
+        layout,
+        &claude_provider(&founder),
+        "claude-subscription",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+    )?;
+    let mut ingress = python(layout, "thread_minion_ingress.py");
+    ingress
+        .arg("--certificate")
+        .arg(layout.path("mcp-tls/server.pem"))
+        .arg("--key")
+        .arg(layout.path("mcp-tls/server.key"))
+        .args([
+            "--port",
+            &ports::INGRESS.to_string(),
+            "--system-port",
+            &ports::STUDIO.to_string(),
+        ]);
+    supervisor.spawn("ingress", &mut ingress)?;
+    let mut chief_process = chief(layout, &secrets, &artifacts);
+    chief_process
+        .env("ADAM_FROZEN_ARTIFACTS", "1")
+        .arg("serve")
+        .arg("--cwd")
+        .arg(layout.path("chief"))
+        .args(["--bind", &format!("127.0.0.1:{}", ports::CHIEF)])
+        .args([
+            "--public-url",
+            &format!("http://127.0.0.1:{}", ports::CHIEF),
+            "--no-schedules",
+        ]);
+    supervisor.spawn("chief", &mut chief_process)?;
+    wait_for(&mut supervisor, "chief", || listening(ports::CHIEF))?;
+    supervisor.spawn("owner", &mut owner(layout, &artifacts))?;
+    supervisor.spawn("web", &mut vite)?;
+    wait_for(&mut supervisor, "web", || listening(ports::WEB))?;
+    let project = fixture(layout)?["project"]
+        .as_str()
+        .context("fixture project")?
+        .to_owned();
+    lifecycle(
+        &secrets,
+        &json!({"action":"workspace_ensure","projectId":project}),
+    )?;
+    let link = banner(layout, &secrets, model)?;
+    if open_browser && cfg!(target_os = "macos") {
+        let _ = Command::new("open").arg(&link).status();
+    }
+    let outcome = supervisor.wait()?;
+    supervisor.shutdown();
+    match outcome {
+        Some((name, status)) => bail!(
+            "{name} exited ({status}); stopped the stack. Its log is in {}",
+            layout.path("logs").display()
+        ),
+        None => {
+            eprintln!("[dev] stopped");
+            Ok(())
+        }
+    }
+}
+
+pub fn status(layout: &Layout) -> Result<()> {
+    eprintln!("State: {}", layout.state.display());
+    for (what, port) in ports::ALL {
+        eprintln!(
+            "  {:<18} {:>5}  {}",
+            what,
+            port,
+            if listening(port) { "up" } else { "down" }
+        );
+    }
+    if listening(ports::GATEWAY) {
+        eprintln!(
+            "\nSandboxes:\n{}",
+            gateway::cli(layout, &["sandbox", "list"])?
+        );
+    }
+    Ok(())
+}
+
+/// The gateway provider name the thread-minion owner attaches for a member.
+fn claude_provider(member: &str) -> String {
+    let compact: String = member.chars().filter(|c| *c != '-').take(12).collect();
+    format!("claude-sub-{compact}")
+}
+
+/// Removes all local data: containers, volumes, sandboxes and private state.
+pub fn reset(layout: &Layout) -> Result<()> {
+    if [ports::STUDIO, ports::GATEWAY].into_iter().any(listening) {
+        bail!("stop `cargo dev` before resetting");
+    }
+    let label = format!("label={GATEWAY}");
+    for filter in ["label=supabuild.dev=1", label.as_str()] {
+        let ids = services::docker(&["ps", "-aq", "--filter", filter])?;
+        for id in ids.lines().filter(|id| !id.is_empty()) {
+            services::docker(&["rm", "-f", id])?;
+        }
+    }
+    for volume in [services::POSTGRES, services::RUSTFS] {
+        let _ = services::docker(&["volume", "rm", volume]);
+    }
+    remove_state(&layout.state)?;
+    eprintln!("Local Supabuild data removed. `cargo dev` starts fresh.");
+    Ok(())
+}
+
+fn remove_state(state: &Path) -> Result<()> {
+    if !state.join("dev.json").exists() {
+        return Ok(());
+    }
+    // Keep a developer-provided bin/ (OpenShell tools) across resets.
+    for entry in fs::read_dir(state)? {
+        let path = entry?.path();
+        if path.file_name() != Some(&OsString::from("bin")) {
+            if path.is_dir() {
+                fs::remove_dir_all(&path)?;
+            } else {
+                fs::remove_file(&path)?;
+            }
+        }
+    }
+    Ok(())
+}

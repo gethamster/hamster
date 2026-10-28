@@ -32,6 +32,7 @@ p256 = { version = "0.14", features = ["ecdsa", "pem"] }
 regex = "1"
 toml = "0.8"
 chrono = "0.4"
+dotenvy = "0.15"
 serde_yaml = { version = "0.10.0", package = "serde_yaml_ng" }
 
 [dev-dependencies]

@@ -31,6 +31,9 @@ fn run() -> Result<()> {
     {
         return system_setup::runtime::run(&args[1..]);
     }
+    if args.first().map(String::as_str) == Some("dev") {
+        return system_setup::dev::run(&args[1..]);
+    }
     if args.is_empty() || args.iter().any(|s| s == "--help" || s == "-h") {
         print!("{}", include_str!("help.txt"));
         return Ok(());

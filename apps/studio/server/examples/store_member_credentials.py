@@ -25,6 +25,7 @@ def main():
     parser.add_argument('--member', choices=['founder', 'teammate'], required=True)
     parser.add_argument('--claude', action='store_true', help='Prompt for a Claude setup-token')
     parser.add_argument('--codex-auth', type=Path, help='auth.json from a throwaway CODEX_HOME')
+    parser.add_argument('--gateway', default='local-foundation', help='Registered OpenShell gateway name')
     args = parser.parse_args()
     root = args.runtime.resolve()
     clients = json.loads((root / 'fixture/clients.json').read_text())['clients']
@@ -32,7 +33,7 @@ def main():
     foundation = args.foundation_runtime.resolve()
     env = {'PATH': '/usr/bin:/bin', 'XDG_CONFIG_HOME': str(foundation / 'config'),
            'XDG_STATE_HOME': str(foundation / 'state'), 'OPENSHELL_LOCAL_TLS_DIR': str(foundation / 'tls')}
-    cli = [str(args.openshell_cli.resolve()), '--color', 'never', '-g', 'local-foundation']
+    cli = [str(args.openshell_cli.resolve()), '--color', 'never', '-g', args.gateway]
     if args.claude:
         profile = Path(__file__).resolve().parent / 'thread-minion/claude-subscription.profile.yaml'
         listed = subprocess.run(cli + ['profile', 'list'], env=env, capture_output=True, text=True, check=True).stdout

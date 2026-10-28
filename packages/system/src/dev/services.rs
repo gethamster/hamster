@@ -1,0 +1,158 @@
+//! Persistent supporting containers: PostgreSQL and RustFS (S3) on loopback.
+use super::{
+    layout::{Layout, ports},
+    s3,
+    secrets::{Secrets, private_file},
+};
+use anyhow::{Context, Result, bail};
+use std::{
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const POSTGRES_IMAGE: &str =
+    "postgres@sha256:b8faeff7712663c2773a190181e1246e37e364b887611c04658c28b44e2408fe";
+const RUSTFS_IMAGE: &str =
+    "rustfs/rustfs@sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2";
+pub const POSTGRES: &str = "supabuild-dev-postgres";
+pub const RUSTFS: &str = "supabuild-dev-rustfs";
+
+struct Container<'a> {
+    name: &'a str,
+    image: &'a str,
+    port: (u16, u16),
+    data: &'a str,
+    env: Vec<(&'a str, String)>,
+    args: &'a [&'a str],
+}
+
+pub fn docker(args: &[&str]) -> Result<String> {
+    let output = Command::new("docker")
+        .args(args)
+        .stderr(Stdio::piped())
+        .output()?;
+    if !output.status.success() {
+        bail!(
+            "docker {} failed: {}",
+            args.first().unwrap_or(&""),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+pub fn require_docker() -> Result<()> {
+    docker(&["info", "--format", "{{.ServerVersion}}"])
+        .map(drop)
+        .context("Docker is not running; start OrbStack or Docker Desktop")
+}
+
+pub fn running(name: &str) -> bool {
+    docker(&["inspect", "--format", "{{.State.Running}}", name]).is_ok_and(|v| v == "true")
+}
+
+fn ensure(layout: &Layout, container: &Container) -> Result<()> {
+    if running(container.name) {
+        return Ok(());
+    }
+    if docker(&["inspect", container.name]).is_ok() {
+        docker(&["start", container.name])?;
+        return Ok(());
+    }
+    // Credentials reach Docker through an owner-only env file, never argv.
+    let env_file = layout.path(&format!("{}.env", container.name));
+    let lines: String = container
+        .env
+        .iter()
+        .map(|(k, v)| format!("{k}={v}\n"))
+        .collect();
+    private_file(&env_file, lines.as_bytes())?;
+    let publish = format!("127.0.0.1:{}:{}", container.port.0, container.port.1);
+    let volume = format!("{}:{}", container.name, container.data);
+    let env_path = env_file.to_string_lossy();
+    let mut args = vec![
+        "run",
+        "-d",
+        "--name",
+        container.name,
+        "--restart",
+        "unless-stopped",
+        "--label",
+        "supabuild.dev=1",
+        "--env-file",
+        &env_path,
+        "-p",
+        &publish,
+        "-v",
+        &volume,
+        container.image,
+    ];
+    args.extend(container.args);
+    docker(&args)?;
+    Ok(())
+}
+
+pub fn ensure_all(layout: &Layout, secrets: &Secrets) -> Result<()> {
+    ensure(
+        layout,
+        &Container {
+            name: POSTGRES,
+            image: POSTGRES_IMAGE,
+            port: (ports::POSTGRES, 5432),
+            data: "/var/lib/postgresql/data",
+            env: vec![
+                ("POSTGRES_USER", "supabuild".into()),
+                ("POSTGRES_DB", "supabuild".into()),
+                ("POSTGRES_PASSWORD", secrets.postgres_password.clone()),
+            ],
+            args: &[],
+        },
+    )?;
+    ensure(
+        layout,
+        &Container {
+            name: RUSTFS,
+            image: RUSTFS_IMAGE,
+            port: (ports::RUSTFS, 9000),
+            data: "/data",
+            env: vec![
+                ("RUSTFS_ACCESS_KEY", secrets.s3_access_key.clone()),
+                ("RUSTFS_SECRET_KEY", secrets.s3_secret_key.clone()),
+                ("RUSTFS_CONSOLE_ENABLE", "false".into()),
+                ("RUSTFS_VOLUMES", "/data".into()),
+                ("RUSTFS_OBS_LOGGER_LEVEL", "warn".into()),
+            ],
+            args: &["/data"],
+        },
+    )?;
+    wait("Postgres", || {
+        docker(&[
+            "exec",
+            POSTGRES,
+            "pg_isready",
+            "-q",
+            "-U",
+            "supabuild",
+            "-d",
+            "supabuild",
+        ])
+        .is_ok()
+    })?;
+    let endpoint = format!("http://127.0.0.1:{}", ports::RUSTFS);
+    wait("RustFS", || {
+        s3::ensure_versioned_bucket(&endpoint, secrets).is_ok()
+    })?;
+    s3::ensure_versioned_bucket(&endpoint, secrets)
+}
+
+pub fn wait(what: &str, mut ready: impl FnMut() -> bool) -> Result<()> {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(90) {
+        if ready() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    bail!("{what} did not become ready within 90 seconds")
+}

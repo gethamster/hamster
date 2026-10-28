@@ -143,6 +143,23 @@ async fn main() -> anyhow::Result<()> {
         )?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     }
+    // `cargo dev` opts in so a developer's retained grants outlive a restart;
+    // qualification candidates keep the original fixed expiry.
+    if std::env::var("SYSTEM_TEAM_RENEW_GRANTS").as_deref() == Ok("1") {
+        let clients: serde_json::Value = serde_json::from_slice(&std::fs::read(&saved_path)?)?;
+        let grants: Vec<Uuid> = clients["clients"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|client| client["grant"].as_str()?.parse().ok())
+            .collect();
+        let renewed = sqlx::query("UPDATE agent_connections SET expires_at=now()+interval '24 hours' WHERE id=ANY($1) AND revoked_at IS NULL")
+            .bind(&grants)
+            .execute(&pool)
+            .await?
+            .rows_affected();
+        println!("Renewed {renewed} local client grants for 24 hours.");
+    }
     let worker_state = state.clone();
     let worker = tokio::spawn(async move {
         loop {

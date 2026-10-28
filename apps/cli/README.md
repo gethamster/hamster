@@ -2,6 +2,46 @@
 
 `system` is the command-line application for installation and component integration. Its main entrypoint, local commands, and help live here. The existing `system-setup` package in `packages/system` builds the executable and owns reusable orchestration; worker and admission binaries belong to Delivery.
 
+## Local development
+
+From this repository, with the Adam checkout beside it (`../adam`), run:
+
+```sh
+cargo dev
+```
+
+It builds what changed and runs the complete stack in one terminal: PostgreSQL
+and RustFS containers, an OpenShell gateway, the Studio API and web app (with
+live reload), Chief's host MCP bridge, the minion ingress and the sandbox
+lifecycle owner. Chief serves members from its team workspace sandbox, and each
+started thread gets a delivery minion in its own sandbox (ADR 0005/0006). When
+ready it opens Studio, signed in as the local founder. Ctrl-C stops the
+processes. Data, sandboxes and grants persist across runs.
+
+Requires Docker (OrbStack or Docker Desktop), Python 3 and Node. It downloads
+OpenShell 0.1.6 on first run, verifying it against the release digest.
+
+Credentials come from a gitignored `.env` in the System checkout, the usual
+Rust convention (read with `dotenvy`); copy `.env.example` to start. Variables
+already set in your shell take precedence. On every start `cargo dev` copies
+them into the local gateway, so editing `.env` and restarting rotates them;
+sandboxes only ever see placeholders.
+
+- `ANTHROPIC_API_KEY`: model access for Chief and thread minions.
+- `CLAUDE_CODE_OAUTH_TOKEN`: your own Claude subscription (`claude setup-token`)
+  for coding sessions in threads you start.
+
+Any member, including teammates, can instead connect their own Claude Code or
+Codex sign-in in Studio under Settings, Coding subscriptions. `cargo dev help`
+lists the other commands (`login`, `status`, `reset`).
+
+Private state lives in `~/.local/share/supabuild/dev` (override with
+`SUPABUILD_DEV_HOME`), never in the checkout. Ports are loopback-only in the
+28xxx range, away from the 18xxx qualification candidates. `cargo dev` is a
+development stack: it does not qualify a release or replace the runbooks.
+
+## Installation commands
+
 From the repository root, run `cargo run --locked --bin system -- --help`. Installed commands retain their existing behavior. `system resources export DIRECTORY` exports the embedded Compose, Helm, and example resources without needing a checkout. Private installation state must remain outside the entire source checkout.
 
 Install the complete published product with `system install`. Use `system status`, `system stop`, and `system start` for its recorded lifecycle. See [the installation guide](../../docs/install.md) for credentials, supported platforms, and offline installation.

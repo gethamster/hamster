@@ -1,0 +1,22 @@
+id: anthropic
+display_name: Anthropic
+description: Installation Anthropic API key for Chief and thread minions (ADR 0006)
+category: inference
+inference_capable: true
+credentials:
+  - name: api_key
+    description: Anthropic API key
+    env_vars: [ANTHROPIC_API_KEY]
+    required: true
+    auth_style: header
+    header_name: x-api-key
+discovery:
+  credentials: [api_key]
+endpoints:
+  - host: api.anthropic.com
+    port: 443
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+# Each sandbox policy names the agent binaries that may reach the endpoint.
+binaries: [/usr/local/bin/adam]

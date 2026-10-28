@@ -39,9 +39,16 @@ export SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
 cargo build --config "$PWD/local-cargo.toml" --manifest-path repos/system/apps/agent/Cargo.toml --locked --offline --bin system-agent
 cargo build --manifest-path repos/system/apps/studio/server/Cargo.toml --locked --offline --example local_team
 cargo build --manifest-path repos/adam/Cargo.toml --locked --offline -p adam-sandbox-openshell --bin adam-openshell-thread
-DOCKER_BUILDKIT=1 docker build -f repos/system/apps/studio/server/examples/thread-minion/Dockerfile -t supabuild/thread-minion:candidate .
+# Images build from the folder holding system/ and adam/; the `override`
+# context holds adam-override.toml patching Adam to /src/adam (`cargo dev`
+# writes one to ~/.local/share/supabuild/dev/build/image).
+DOCKER_BUILDKIT=1 docker build -f repos/system/apps/studio/server/examples/thread-minion/Dockerfile \
+  --build-context override=<dir with adam-override.toml> -t supabuild/thread-minion:candidate repos
 docker image inspect supabuild/thread-minion:candidate --format '{{.Id}}'
 ```
+
+For everyday development, `cargo dev` (see `apps/cli/README.md`) builds and runs
+this whole stack, including the team workspace, from one command.
 
 Use the printed immutable image ID below, never the tag. The image contains
 `/usr/local/share/system-minion/{source,binary}.sha256`. Copy host binaries into
@@ -122,7 +129,9 @@ Store a member's subscriptions once (hidden input; nothing on argv or disk for
 Claude): `python3 $E/store_member_credentials.py --runtime $R --foundation-runtime $F
 --openshell-cli … --member founder --claude [--codex-auth $CODEX_HOME/auth.json]`.
 Threads started by that member get a `claude-sub-…` provider; Codex needs a
-throwaway `CODEX_HOME=$(mktemp -d) codex login`.
+throwaway `CODEX_HOME=$(mktemp -d) codex login`. Under `cargo dev`, members
+connect these themselves in Studio (Settings, Coding subscriptions), which
+writes the same provider and file.
 
 Pass `--workspace-image` (built from `team-workspace/Dockerfile`) and
 `--workspace-policy $E/team-workspace/policy.yaml` to the owner, then place the
