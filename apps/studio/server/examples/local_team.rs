@@ -1,7 +1,7 @@
 //! Opt-in local fixture using real System grants, authorization and publication code.
 //! Requires a private PostgreSQL database and a private output directory.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use foundry::{AppState, authz::Authorization, config::Config, documents::DocumentHub};
+use foundry::{AppState, authz::Authorization, config::Config};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::{
@@ -86,7 +86,6 @@ async fn main() -> anyhow::Result<()> {
             adam_service_secret: Some(std::env::var("ADAM_FOUNDRY_SERVICE_SECRET")?),
         }),
         authz: Arc::new(Authorization::new(pool.clone()).await?),
-        documents: Arc::new(DocumentHub::new(pool.clone()).await?),
     };
     if saved.is_none() {
         let mut tx = pool.begin().await?;
