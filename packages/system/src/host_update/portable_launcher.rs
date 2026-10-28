@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs,
     io::{Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -168,6 +169,60 @@ pub(super) fn stage_selected(state: &Path, catalog: &Value) -> Result<Option<Pat
         .map_err(|error| error.error)?;
     fs::File::open(&parent)?.sync_all()?;
     Ok(Some(target))
+}
+
+/// Remove only unreferenced managed launcher directories after validating the full cache.
+///
+/// The transaction engine supplies every current, previous, pinned, and journal artifact digest.
+/// # Errors
+/// Holds cleanup without removing any entries when an unknown path or ownership is found.
+pub(super) fn cleanup(state: &Path, retained: &BTreeSet<String>) -> Result<()> {
+    ensure!(
+        retained.iter().all(|id| super::model::hex(id, 64)),
+        "invalid retained launcher digest"
+    );
+    let state = paths::state(state, false)?;
+    checked_directory(&state)?;
+    let root = paths::under(&state, "updates/launchers")?;
+    if !root.exists() {
+        return Ok(());
+    }
+    checked_directory(&state.join("updates"))?;
+    checked_directory(&root)?;
+    let mut obsolete = Vec::new();
+    for entry in fs::read_dir(&root)? {
+        let entry = entry?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("invalid managed launcher name"))?;
+        ensure!(
+            super::model::hex(&name, 64),
+            "unknown managed launcher entry; cleanup held"
+        );
+        let directory = paths::under(&root, &name)?;
+        checked_directory(&directory)?;
+        let entries = fs::read_dir(&directory)?.collect::<std::io::Result<Vec<_>>>()?;
+        ensure!(
+            entries.len() == 1 && entries[0].file_name() == "system",
+            "unexpected managed launcher contents; cleanup held"
+        );
+        let executable = paths::under(&directory, "system")?;
+        let file = owned_file(&executable)?;
+        ensure!(
+            file.metadata()?.nlink() == 1,
+            "linked managed launcher is not eligible for cleanup"
+        );
+        if !retained.contains(&name) {
+            obsolete.push((directory, executable));
+        }
+    }
+    for (directory, executable) in obsolete {
+        fs::remove_file(executable)?;
+        fs::remove_dir(directory)?;
+    }
+    fs::File::open(&root)?.sync_all()?;
+    Ok(())
 }
 
 #[cfg(test)]

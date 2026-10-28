@@ -102,3 +102,50 @@ fn tampered_source_and_symlinked_launcher_never_gain_trust() -> Result<()> {
     assert!(stage_selected(&g.state, &g.catalog).is_err());
     Ok(())
 }
+
+fn cached_version(state: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf> {
+    let directory = state.join("updates/launchers").join(name);
+    fs::create_dir_all(&directory)?;
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
+    let executable = directory.join("system");
+    fs::write(&executable, bytes)?;
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+    Ok(directory)
+}
+
+#[test]
+fn cleanup_retains_referenced_versions_and_removes_only_old_launchers() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let retained = "a".repeat(64);
+    let previous = "b".repeat(64);
+    let stale = "c".repeat(64);
+    let retained_path = cached_version(&fixture.state, &retained, &fixture.bytes)?;
+    let previous_path = cached_version(&fixture.state, &previous, &fixture.bytes)?;
+    let stale_path = cached_version(&fixture.state, &stale, &fixture.bytes)?;
+    cleanup(&fixture.state, &BTreeSet::from([retained, previous]))?;
+    assert!(retained_path.join("system").is_file());
+    assert!(previous_path.join("system").is_file());
+    assert!(!stale_path.exists());
+    Ok(())
+}
+
+#[test]
+fn cleanup_preflights_every_entry_before_any_removal() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let stale = cached_version(&fixture.state, &"a".repeat(64), &fixture.bytes)?;
+    let root = fixture.state.join("updates/launchers");
+    fs::write(root.join("unrelated-note"), b"keep")?;
+    assert!(cleanup(&fixture.state, &BTreeSet::new()).is_err());
+    assert!(stale.exists());
+    fs::remove_file(root.join("unrelated-note"))?;
+    fs::write(stale.join("extra"), b"keep")?;
+    assert!(cleanup(&fixture.state, &BTreeSet::new()).is_err());
+    assert!(stale.join("extra").exists());
+    fs::remove_file(stale.join("extra"))?;
+    let link = root.join("b".repeat(64));
+    std::os::unix::fs::symlink(&stale, &link)?;
+    assert!(cleanup(&fixture.state, &BTreeSet::new()).is_err());
+    assert!(stale.exists());
+    assert!(cleanup(&fixture.state, &BTreeSet::from(["../invalid".into()])).is_err());
+    Ok(())
+}
