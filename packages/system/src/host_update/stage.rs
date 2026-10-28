@@ -208,6 +208,12 @@ pub fn resolve(source: &dyn Storage, state: &State, uri: &str, pem: &str) -> Res
         "release envelope exceeds bound"
     );
     let release = verify_envelope(&bytes, pem)?;
+    if let Ok((tag, _)) = super::model::github_asset(uri) {
+        ensure!(
+            release.release_id == tag,
+            "immutable release object identity mismatch"
+        );
+    }
     let path = acquire(
         source,
         state,

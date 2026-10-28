@@ -35,6 +35,7 @@ fn run() -> Result<()> {
         print!("{}", include_str!("help.txt"));
         return Ok(());
     }
+    system_setup::host_update::dispatch_native(&args)?;
     if args.first().map(String::as_str) == Some("runtime") {
         return system_setup::runtime::run(&args[1..]);
     }

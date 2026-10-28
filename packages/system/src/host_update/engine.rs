@@ -25,6 +25,9 @@ pub trait Host {
     fn apply(&self, catalog: &Path, services: &[String]) -> Result<Value>;
     fn quiesce(&self) -> Result<()>;
     fn resume(&self) -> Result<Value>;
+    fn cleanup(&self, _retained: &std::collections::BTreeSet<String>) -> Result<()> {
+        Ok(())
+    }
 }
 pub struct NativeHost {
     pub config_path: PathBuf,
@@ -175,6 +178,13 @@ impl<'a> Engine<'a> {
             "signed release platform differs from this installation"
         );
         Ok(release)
+    }
+    pub fn selected_catalog(&self) -> Result<Value> {
+        let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+        let selection = self.initialise()?;
+        let selected = selection.current.context("current release missing")?;
+        self.verify_receipt(&selected)?;
+        Ok(selected.catalog)
     }
     pub fn status(&self) -> Result<Value> {
         let selection = self.state.selection()?;

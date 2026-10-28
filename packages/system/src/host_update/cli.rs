@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 #[derive(Debug, Default, PartialEq, Eq)]
-enum Action {
+pub(super) enum Action {
     #[default]
     Apply,
     Plan,
@@ -22,13 +22,13 @@ enum Action {
     Poll,
 }
 #[derive(Debug)]
-struct Options {
-    action: Action,
-    request: Request,
-    version: Option<String>,
-    config: PathBuf,
+pub(super) struct Options {
+    pub action: Action,
+    pub request: Request,
+    pub version: Option<String>,
+    pub config: PathBuf,
 }
-fn options(args: &[String]) -> Result<Options> {
+pub(super) fn options(args: &[String]) -> Result<Options> {
     let mut action = None;
     let mut component = None;
     let mut version = None;

@@ -76,7 +76,7 @@ platform is rejected before artifact staging or service changes.
 The Mac adapter accepts immutable assets from
 `https://github.com/gethamster/system/releases/download/RELEASE_TAG/ASSET_NAME`.
 Each scope has its own signed `system-update-SCOPE-darwin-arm64.json` envelope.
-The normal update target is the latest published release; an explicit
+The normal Mac update target is the newest published, non-prerelease release carrying its scoped Mac update manifest. It is independent of GitHub’s global Latest designation, so other platforms retain their existing release. An explicit
 `--version RELEASE_TAG` selects an immutable release. The private repository
 uses the existing authenticated `gh` client. Mac installations do not need a
 GCP account, service-account key, tenant project, or dashboard status record.
@@ -189,3 +189,11 @@ the observed compatible schema ranges; missing ranges do not authorize a
 migration. Repeat assembly for the Foundry scope with its own catalog and
 qualification evidence. Publish metadata and assets only after the full
 candidate passes the appropriate release gates.
+
+## Mac bootstrap and launcher ownership
+
+New signed Mac distributions register their update baseline after native installation is healthy. Existing installations adopt an exact signed baseline before their first update. The updater validates the installed artifacts and launch recipe; it preserves scope, port offsets, data, and private configuration. A missing or mismatched baseline holds adoption.
+
+The downloaded CLI is a bootstrap. When the selected `system-helper` changes, it dispatches installation lifecycle and update commands to a signature-verified, installation-scoped CLI under `updates/launchers/<artifact-sha>/system`. Updating one installation does not overwrite another installation’s CLI or a package-manager executable. Rollback selects the preceding helper. Current, previous, pinned and interrupted-update artifacts remain retained; only recorded, unreferenced updater files are collected. `system --version` identifies the bootstrap; `system update --status` identifies the selected component versions.
+
+Update rendering uses the installation’s saved configuration and explicit private inputs. It does not adopt credentials from the caller’s shell environment.

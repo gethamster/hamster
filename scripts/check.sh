@@ -19,6 +19,7 @@ cargo clippy --locked --all-targets -- -D warnings
 node --test signals/tests/native_listeners.test.mjs
 python3 distribution/check_modules.py
 python3 -W error distribution/runtime/test_runtime.py
+python3 scripts/portable-native-release-test.py
 (cd delivery/bridge && go test -mod=readonly ./... && go vet -mod=readonly ./...)
 (cd signals/probes/clickstack-sdk-canary && go test -mod=readonly -race -cover ./... && go vet -mod=readonly ./...)
 helm lint signals/charts/clickhouse

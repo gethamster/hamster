@@ -73,11 +73,16 @@ explicit browser decisions. See docs/local.md and docs/setup.md.
   system resources export DIRECTORY
     Export embedded Compose, Helm, and example installation resources.
 
+Native component updates (macOS installations and Linux tenant hosts):
+  system update [--plan|--status|--apply|--rollback] [--component ID|--dependency ID]
+  system update --pin --component ID --version RELEASE
+  system update --unpin --component ID
+  system update --adopt --version RELEASE [--scope local|foundry] [--state-dir DIRECTORY]
+Mac installations use signed platform releases; adoption is for existing installations.
+Pins select immutable releases. Rollback retains schema and authored-owner protections.
+
 Native Linux tenant hosts:
   system host prepare --config /etc/system/image.json
   system host bootstrap --config /etc/system/host.json
   system host start|stop|status --config /etc/system/host.json
   system install|start|stop|status  (automatically uses /etc/system/host.json)
-  system update [--plan|--status|--apply|--rollback] [--component ID|--dependency ID]
-  system update --pin --component ID --version RELEASE
-  system update --unpin --component ID
