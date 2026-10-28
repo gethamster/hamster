@@ -348,7 +348,13 @@ impl Owner {
             bail!("System and owner workspace identities differ");
         }
         let generation = work["generation"].as_i64().context("generation")? + 1;
-        self.wake_workspace_in_place(&key, &sandbox).await?;
+        if let Err(error) = self.wake_workspace_in_place(&key, &sandbox).await {
+            // The sleeping sandbox is gone: replace it. Drafts restore from checkpoints.
+            self.store.record(json!({"event": "workspace_replacing", "projectId": project,
+                "sandboxId": sandbox, "error": format!("{error:#}").chars().take(200).collect::<String>()}));
+            let prior = self.store.records.get(&key).cloned();
+            return self.create_workspace(project, prior, generation).await;
+        }
         self.store
             .record(json!({"event": "workspace_woke", "projectId": project,
             "sandboxId": sandbox, "generation": generation}));

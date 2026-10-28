@@ -682,6 +682,26 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         vec!["ws-a".to_string()],
         "waking in place is not a replacement"
     );
+    // A sleeping workspace whose sandbox is gone is replaced, and recorded so.
+    quiet().execute(pool).await?;
+    assert!(crate::team_work::workspace::idle_one(&state).await?);
+    lifecycle_action(
+        &state,
+        &json!({"action":"workspace_acknowledge","projectId":project,"generation":3}),
+    )
+    .await?;
+    lifecycle_action(
+        &state,
+        &json!({"action":"workspace_stopped","projectId":project,"generation":3}),
+    )
+    .await?;
+    lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":4,"sandboxId":"ws-c","sandboxName":"tw-a-2","routeUrl":"http://127.0.0.1:18822/"})).await?;
+    let replaced: Vec<String> =
+        sqlx::query_scalar("SELECT replaced_sandbox_ids FROM team_workspaces WHERE project_id=$1")
+            .bind(project)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(replaced, vec!["ws-a".to_string(), "ws-b".to_string()]);
     let suspensions: i64 = sqlx::query_scalar("SELECT count(*) FROM team_minion_suspensions WHERE thread_id=$1 AND acknowledged_at IS NOT NULL AND stopped_at IS NOT NULL")
         .bind(thread).fetch_one(pool).await?;
     assert_eq!(suspensions, 1);
