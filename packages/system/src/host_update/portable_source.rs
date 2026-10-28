@@ -1,0 +1,325 @@
+//! Download signed native releases without requiring a cloud service account.
+use super::{
+    model::{github_asset, identifier},
+    source::Storage,
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
+use std::{
+    fs,
+    io::{Read, Write},
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const METADATA_LIMIT: u64 = 64 * 1024;
+const CHUNK_BYTES: usize = 64 * 1024;
+
+pub(super) struct GithubStorage {
+    scope: String,
+    mirror: Option<PathBuf>,
+}
+impl GithubStorage {
+    pub(super) fn new(scope: &str, mirror: Option<PathBuf>) -> Result<Self> {
+        ensure!(
+            matches!(scope, "local" | "foundry"),
+            "invalid native release scope"
+        );
+        if let Some(root) = &mirror {
+            ensure!(
+                root.is_absolute(),
+                "release mirror must be an absolute path"
+            );
+            no_symlinks(root)?;
+            ensure!(root.is_dir(), "release mirror directory is unavailable");
+        }
+        Ok(Self {
+            scope: scope.into(),
+            mirror,
+        })
+    }
+
+    pub(super) fn latest_release(&self) -> Result<String> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Latest {
+            release_id: String,
+        }
+        let mut bytes = Vec::new();
+        let value = if let Some(root) = &self.mirror {
+            let path = root.join("latest.json");
+            read_file(&path, METADATA_LIMIT, &mut bytes)?;
+            serde_json::from_slice::<Latest>(&bytes)?.release_id
+        } else {
+            let mut command = Command::new("gh");
+            command.args([
+                "api",
+                "repos/gethamster/system/releases/latest",
+                "--jq",
+                ".tag_name",
+            ]);
+            stream_command(
+                &mut command,
+                METADATA_LIMIT,
+                Duration::from_secs(30),
+                &mut bytes,
+            )?;
+            String::from_utf8(bytes)?.trim().to_owned()
+        };
+        ensure!(identifier(&value), "invalid stable release identity");
+        Ok(value)
+    }
+}
+impl Storage for GithubStorage {
+    fn fetch_uri(&self, uri: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
+        let (release, asset) = github_asset(uri)?;
+        ensure!(limit > 0, "release download byte limit must be positive");
+        if let Some(root) = &self.mirror {
+            let path = root.join(release).join(asset);
+            no_symlinks(&path)?;
+            return read_file(&path, limit, output);
+        }
+        // Resolve the fixed repository's asset metadata before requesting its bytes.
+        // Missing assets are distinct from an authentication or transport failure.
+        let mut metadata = Command::new("gh");
+        metadata.args([
+            "api",
+            &format!("repos/gethamster/system/releases/tags/{release}"),
+        ]);
+        let mut bytes = Vec::new();
+        stream_command(
+            &mut metadata,
+            2 * 1024 * 1024,
+            Duration::from_secs(30),
+            &mut bytes,
+        )?;
+        #[derive(Deserialize)]
+        struct Asset {
+            name: String,
+            size: u64,
+        }
+        #[derive(Deserialize)]
+        struct Release {
+            assets: Vec<Asset>,
+        }
+        let release_metadata: Release =
+            serde_json::from_slice(&bytes).context("invalid release asset metadata")?;
+        let Some(record) = release_metadata
+            .assets
+            .iter()
+            .find(|record| record.name == asset)
+        else {
+            return Ok(false);
+        };
+        ensure!(record.size <= limit, "release asset exceeds its byte limit");
+        let mut command = Command::new("gh");
+        command.args([
+            "release",
+            "download",
+            release,
+            "--repo",
+            "gethamster/system",
+            "--pattern",
+            asset,
+            "--output",
+            "-",
+        ]);
+        let count = stream_command(&mut command, limit, DOWNLOAD_TIMEOUT, output)?;
+        ensure!(
+            count == record.size,
+            "release asset size changed during download"
+        );
+        Ok(true)
+    }
+
+    fn immutable_manifest_uri(&self, release: &str) -> Result<String> {
+        ensure!(identifier(release), "invalid immutable release identity");
+        Ok(format!(
+            "https://github.com/gethamster/system/releases/download/{release}/system-update-{}-darwin-arm64.json",
+            self.scope
+        ))
+    }
+
+    fn fetch(&self, _: &str, _: &str, _: u64, _: &mut dyn Write) -> Result<bool> {
+        bail!("portable release source cannot access cloud objects")
+    }
+    fn report(&self, _: &str, _: &str, _: &[u8]) -> Result<()> {
+        bail!("portable release source does not report to cloud storage")
+    }
+}
+
+fn no_symlinks(path: &Path) -> Result<()> {
+    ensure!(
+        path.components().all(|part| !matches!(
+            part,
+            std::path::Component::ParentDir | std::path::Component::CurDir
+        )),
+        "release mirror path traverses parents"
+    );
+    for ancestor in path.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(metadata) => ensure!(
+                !metadata.file_type().is_symlink(),
+                "release mirror cannot traverse symlinks"
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+fn read_file(path: &Path, limit: u64, output: &mut dyn Write) -> Result<bool> {
+    no_symlinks(path)?;
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        metadata.is_file() && metadata.len() <= limit,
+        "release mirror asset exceeds its bound or is not a regular file"
+    );
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut input = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    let count = std::io::copy(&mut Read::by_ref(&mut input).take(limit), output)?;
+    let mut trailing = [0u8; 1];
+    ensure!(
+        input.read(&mut trailing)? == 0 && count == metadata.len(),
+        "release mirror asset changed during download"
+    );
+    Ok(true)
+}
+
+struct CommandChild {
+    child: Child,
+    finished: bool,
+}
+impl CommandChild {
+    fn stop(&mut self) {
+        if !self.finished {
+            // SAFETY: The child was launched as leader of its own process group.
+            unsafe {
+                libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+            }
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            self.finished = true;
+        }
+    }
+}
+impl Drop for CommandChild {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+enum Chunk {
+    Bytes(Vec<u8>),
+    End(std::io::Result<()>),
+}
+fn stream_command(
+    command: &mut Command,
+    limit: u64,
+    timeout: Duration,
+    output: &mut dyn Write,
+) -> Result<u64> {
+    let mut child = CommandChild {
+        child: command
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("cannot start release download; check GitHub CLI installation")?,
+        finished: false,
+    };
+    let mut stdout = child
+        .child
+        .stdout
+        .take()
+        .context("release download stdout unavailable")?;
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let reader = thread::spawn(move || {
+        loop {
+            let mut bytes = vec![0u8; CHUNK_BYTES];
+            match stdout.read(&mut bytes) {
+                Ok(0) => {
+                    let _ = sender.send(Chunk::End(Ok(())));
+                    return;
+                }
+                Ok(size) => {
+                    bytes.truncate(size);
+                    if sender.send(Chunk::Bytes(bytes)).is_err() {
+                        return;
+                    }
+                }
+                Err(error) => {
+                    let _ = sender.send(Chunk::End(Err(error)));
+                    return;
+                }
+            }
+        }
+    });
+    let result = consume(&mut child, &receiver, limit, timeout, output);
+    drop(receiver);
+    child.stop();
+    reader
+        .join()
+        .map_err(|_| anyhow::anyhow!("release download reader failed"))?;
+    result
+}
+fn consume(
+    child: &mut CommandChild,
+    receiver: &mpsc::Receiver<Chunk>,
+    limit: u64,
+    timeout: Duration,
+    output: &mut dyn Write,
+) -> Result<u64> {
+    let deadline = Instant::now() + timeout;
+    let mut count = 0u64;
+    let mut ended = false;
+    loop {
+        ensure!(Instant::now() < deadline, "release download timed out");
+        if !ended {
+            match receiver.recv_timeout(Duration::from_millis(20)) {
+                Ok(Chunk::Bytes(bytes)) => {
+                    count = count
+                        .checked_add(bytes.len() as u64)
+                        .context("release download size overflow")?;
+                    ensure!(count <= limit, "release download exceeds its byte limit");
+                    output.write_all(&bytes)?;
+                }
+                Ok(Chunk::End(result)) => {
+                    result?;
+                    ended = true;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    bail!("release download reader disconnected")
+                }
+            }
+        } else {
+            thread::sleep(Duration::from_millis(10));
+        }
+        if let Some(status) = child.child.try_wait()? {
+            ensure!(
+                status.success(),
+                "release download failed; check GitHub authentication and release availability"
+            );
+            if ended {
+                child.finished = true;
+                return Ok(count);
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests;
