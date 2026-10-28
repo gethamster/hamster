@@ -49,6 +49,29 @@ impl GithubStorage {
         self.latest_portable_release()?.context("no published signed native release for this platform and scope in the latest 100 releases")
     }
 
+    /// Resolve the legacy installer fallback only when no signed platform release exists.
+    pub(super) fn latest_legacy_release(&self) -> Result<String> {
+        if self.mirror.is_some() {
+            return self.latest_release();
+        }
+        let mut command = Command::new("gh");
+        command.env("GH_HOST", "github.com");
+        command.args([
+            "api",
+            "repos/gethamster/system/releases/latest",
+            "--jq",
+            ".tag_name",
+        ]);
+        let mut bytes = Vec::new();
+        stream_command(
+            &mut command,
+            METADATA_LIMIT,
+            Duration::from_secs(30),
+            &mut bytes,
+        )?;
+        legacy_tag(&bytes)
+    }
+
     /// Select the newest published Mac release without changing GitHub's global Latest.
     pub(super) fn latest_portable_release(&self) -> Result<Option<String>> {
         #[derive(Deserialize)]
@@ -77,6 +100,18 @@ impl GithubStorage {
         select_stable_release(&self.scope, &bytes)
     }
 }
+fn legacy_tag(bytes: &[u8]) -> Result<String> {
+    ensure!(
+        bytes.len() as u64 <= METADATA_LIMIT,
+        "legacy release response exceeds bound"
+    );
+    let tag = std::str::from_utf8(bytes)
+        .context("invalid legacy release response")?
+        .trim_end_matches(['\r', '\n']);
+    ensure!(identifier(tag), "invalid legacy release identity");
+    Ok(tag.to_owned())
+}
+
 fn select_stable_release(scope: &str, bytes: &[u8]) -> Result<Option<String>> {
     ensure!(
         matches!(scope, "local" | "foundry"),

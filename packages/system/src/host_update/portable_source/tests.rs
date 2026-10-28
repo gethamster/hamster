@@ -69,6 +69,7 @@ fn release_lookup_is_scope_bound_and_latest_is_validated() -> Result<()> {
     assert!(source.immutable_manifest_uri("../v1").is_err());
     fs::write(root.join("latest.json"), br#"{"release_id":"v1"}"#)?;
     assert_eq!(source.latest_release()?, "v1");
+    assert_eq!(source.latest_legacy_release()?, "v1");
     fs::write(root.join("latest.json"), br#"{"release_id":"../v1"}"#)?;
     assert!(source.latest_release().is_err());
     Ok(())
@@ -218,5 +219,25 @@ fn stable_discovery_rejects_bad_eligible_identity_and_is_bounded() -> Result<()>
     let source = GithubStorage::new("local", Some(t.path().canonicalize()?))?;
     assert_eq!(source.latest_portable_release()?, None);
     assert!(source.latest_release().is_err());
+    Ok(())
+}
+
+#[test]
+fn legacy_fallback_validates_one_immutable_tag() -> Result<()> {
+    assert_eq!(legacy_tag(b"v0.1.11\n")?, "v0.1.11");
+    for invalid in [
+        b"../latest\n".as_slice(),
+        b"v1\nv2\n",
+        b" v1\n",
+        b"",
+        b"v1?token=private",
+        b"\xff",
+    ] {
+        assert!(
+            legacy_tag(invalid).is_err(),
+            "invalid tag bytes must be rejected"
+        );
+    }
+    assert!(legacy_tag(&vec![b'a'; METADATA_LIMIT as usize + 1]).is_err());
     Ok(())
 }
