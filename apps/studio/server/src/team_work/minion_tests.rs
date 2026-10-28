@@ -555,6 +555,124 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         vec!["ws-a".to_string()],
         "replacement recorded explicitly"
     );
+    // Idle and wake (ADR 0007): a quiet workspace is stopped by its owner, and the
+    // next Chief message records exactly one wake for the same sandbox.
+    lifecycle_action(
+        &state,
+        &json!({"action":"workspace_ready","projectId":project,"generation":2}),
+    )
+    .await?;
+    let phase = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, String>("SELECT phase FROM team_workspaces WHERE project_id=$1")
+            .bind(project)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let quiet = || {
+        sqlx::query("UPDATE team_workspaces SET last_activity_at=now()-interval '1 day' WHERE project_id=$1").bind(project)
+    };
+    quiet().execute(pool).await?;
+    assert!(crate::team_work::workspace::idle_one(&state).await?);
+    assert_eq!(phase(pool.clone()).await, "idle");
+    let gen2 = crate::team_work::workspace::route(&state, chief)
+        .await?
+        .unwrap();
+    assert_eq!(
+        phase(pool.clone()).await,
+        "active",
+        "traffic before stopping keeps it active"
+    );
+    quiet().execute(pool).await?;
+    assert!(crate::team_work::workspace::idle_one(&state).await?);
+    let pending = lifecycle_action(&state, &json!({"action":"pending"})).await?;
+    let stop = pending["work"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["action"] == "stop_workspace")
+        .cloned()
+        .expect("stop requested");
+    assert_eq!(stop["sandboxId"], "ws-b");
+    assert_eq!(stop["generation"], 2);
+    lifecycle_action(
+        &state,
+        &json!({"action":"workspace_acknowledge","projectId":project,"generation":2}),
+    )
+    .await?;
+    let gen2_key = crate::team_work::workspace::binding_key(SECRET, gen2.binding)?;
+    assert!(
+        crate::intelligence::verify_native(
+            &state,
+            &headers(&chief_token(&gen2_key), Some(gen2.binding)),
+            chief
+        )
+        .await
+        .is_err(),
+        "a stopping generation's key is revoked"
+    );
+    assert!(matches!(
+        crate::team_work::workspace::route(&state, chief).await,
+        Err(AppError::Unavailable(_))
+    ));
+    let first_wake: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT wake_requested_at FROM team_workspaces WHERE project_id=$1")
+            .bind(project)
+            .fetch_one(pool)
+            .await?;
+    lifecycle_action(
+        &state,
+        &json!({"action":"workspace_stopped","projectId":project,"generation":2}),
+    )
+    .await?;
+    assert_eq!(phase(pool.clone()).await, "suspended");
+    assert!(
+        crate::team_work::workspace::route(&state, chief)
+            .await
+            .is_err()
+    );
+    let again: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT wake_requested_at FROM team_workspaces WHERE project_id=$1")
+            .bind(project)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(first_wake, again, "repeated messages keep one wake request");
+    let pending = lifecycle_action(&state, &json!({"action":"pending"})).await?;
+    let wake = pending["work"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["action"] == "wake_workspace")
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(wake.len(), 1);
+    assert_eq!(wake[0]["sandboxId"], "ws-b");
+    lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":3,"sandboxId":"ws-b","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18821/"})).await?;
+    assert!(
+        lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":3,"sandboxId":"ws-b","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18821/"})).await.is_err(),
+        "concurrent wake has one owner"
+    );
+    lifecycle_action(
+        &state,
+        &json!({"action":"workspace_ready","projectId":project,"generation":3}),
+    )
+    .await?;
+    let gen3 = crate::team_work::workspace::route(&state, chief)
+        .await?
+        .unwrap();
+    assert_ne!(gen3.binding, gen2.binding);
+    let woken: (Option<chrono::DateTime<chrono::Utc>>, Vec<String>) = sqlx::query_as(
+        "SELECT wake_requested_at,replaced_sandbox_ids FROM team_workspaces WHERE project_id=$1",
+    )
+    .bind(project)
+    .fetch_one(pool)
+    .await?;
+    assert!(woken.0.is_none());
+    assert_eq!(
+        woken.1,
+        vec!["ws-a".to_string()],
+        "waking in place is not a replacement"
+    );
     let suspensions: i64 = sqlx::query_scalar("SELECT count(*) FROM team_minion_suspensions WHERE thread_id=$1 AND acknowledged_at IS NOT NULL AND stopped_at IS NOT NULL")
         .bind(thread).fetch_one(pool).await?;
     assert_eq!(suspensions, 1);

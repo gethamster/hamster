@@ -137,6 +137,7 @@ async fn native_claims(
             {
                 return Err(AppError::Forbidden);
             }
+            crate::team_work::workspace::touch(state, workspace.project).await?;
             return Ok((claims, None));
         }
         Err(error) => return Err(error),

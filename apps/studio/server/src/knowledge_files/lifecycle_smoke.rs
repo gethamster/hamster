@@ -405,6 +405,103 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     );
     assert_eq!(binding["method"][0]["fileId"], json!(method));
     assert!(binding["scope"]["contentSha256"].as_str().unwrap().len() == 64);
+    // Draft trees (ADR 0007): one member's two Chief conversations recover
+    // independently; a concurrent publication is refused, never overwritten.
+    let mut conversations = Vec::new();
+    for (actor, op) in [(owner, "a-one"), (owner, "a-two"), (member, "b-one")] {
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
+            .bind(id).bind(org).bind(project).bind(actor).execute(pool).await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,adam_session_id,application_id) VALUES($1,$2,$3,$4,$5,$5,'system-agent')")
+            .bind(id).bind(org).bind(project).bind(actor).bind(op).execute(pool).await?;
+        let mut ctx =
+            crate::intelligence::browser_context(&w.state, actor, org, Some(project)).await?;
+        ctx.conversation_id = Some(id);
+        ctx.project_id = Some(project);
+        conversations.push(ctx);
+    }
+    let draft = |ctx: &crate::intelligence::ExecutionContext, args: Value| {
+        let state = w.state.clone();
+        let ctx = ctx.clone();
+        async move { execute_native(&state, &ctx, "knowledge.draft", &args).await }
+    };
+    let base = w.head().await?;
+    let tree = |n: &str| json!([{"id":Uuid::new_v4(),"path":format!("drafts/{n}.md"),"content":format!("---\ntype: Note\n---\n{n}")}]);
+    let (one, two) = (tree("one"), tree("two"));
+    draft(
+        &conversations[0],
+        json!({"action":"save","operationId":"s1","baseRevision":base,"files":one}),
+    )
+    .await?;
+    draft(
+        &conversations[1],
+        json!({"action":"save","operationId":"s2","baseRevision":base,"files":two}),
+    )
+    .await?;
+    let r1 = draft(&conversations[0], json!({"action":"restore"})).await?;
+    let r2 = draft(&conversations[1], json!({"action":"restore"})).await?;
+    assert_eq!(r1["files"][0]["path"], "drafts/one.md", "{r1}");
+    assert_eq!(r2["files"][0]["path"], "drafts/two.md", "{r2}");
+    assert_eq!(r1["treeId"], json!(conversations[0].conversation_id));
+    assert_ne!(r1["treeId"], r2["treeId"]);
+    let fresh = draft(&conversations[2], json!({"action":"restore"})).await?;
+    assert!(
+        fresh["checkpoint"].is_null(),
+        "another member's tree is never restored"
+    );
+
+    // Two sessions publish from the same base; the second is refused, not merged.
+    let (_, files) = w.files().await?;
+    let mut first_copy = files.clone();
+    first_copy
+        .push(json!({"id":Uuid::new_v4(),"path":"notes/a.md","content":"---\ntype: Note\n---\nA"}));
+    let mut second_copy = files.clone();
+    second_copy
+        .push(json!({"id":Uuid::new_v4(),"path":"notes/b.md","content":"---\ntype: Note\n---\nB"}));
+    let race_base = w.head().await?;
+    w.agent(
+        &w.a,
+        "knowledge.publish",
+        json!({"operationId":"race-a","expectedRevision":race_base,"files":first_copy}),
+    )
+    .await?;
+    let lost = w
+        .agent(
+            &w.b,
+            "knowledge.publish",
+            json!({"operationId":"race-b","expectedRevision":race_base,"files":second_copy}),
+        )
+        .await;
+    assert!(matches!(lost, Err(AppError::Conflict(_))), "{lost:?}");
+
+    // Revocation: B loses project access; drafts and publication stop at once.
+    let mut tx = pool.begin().await?;
+    w.state
+        .authz
+        .grant_participant(&mut tx, org, project, owner, member, true)
+        .await?;
+    tx.commit().await?;
+    let saved = draft(
+        &conversations[2],
+        json!({"action":"save","operationId":"s3","baseRevision":base,"files":tree("three")}),
+    )
+    .await;
+    assert!(saved.is_err(), "revoked member saved a draft: {saved:?}");
+    assert!(
+        draft(&conversations[2], json!({"action":"restore"}))
+            .await
+            .is_err()
+    );
+    let published = w.publish(&w.b, "after-revoke", vec![json!({"id":Uuid::new_v4(),"path":"notes/c.md","content":"---\ntype: Note\n---\nC"})]).await;
+    assert!(
+        published.is_err(),
+        "revoked member published: {published:?}"
+    );
+    assert!(
+        w.agent(&w.b, "knowledge.search", json!({"query":"org checks"}))
+            .await
+            .is_err()
+    );
     println!(
         "LIFECYCLE_PROOF {}",
         json!({"decision":decision,"replacement":replacement,"control":control,"binding":binding})

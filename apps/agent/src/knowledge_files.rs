@@ -123,6 +123,23 @@ async fn save(sandbox: &dyn RuntimeSandboxSession, copy: &Copy) -> anyhow::Resul
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))
 }
+/// Durable checkpoint of the whole draft tree after each change (ADR 0007), so an
+/// idle workspace can stop at any time. The operation ID is the content digest:
+/// an identical retry replays, and nothing is published.
+async fn autosave(client: &FoundryClient, drafts: bool, copy: &Copy) -> anyhow::Result<Value> {
+    if !drafts {
+        return Ok(Value::Null);
+    }
+    let digest = Sha256::digest(serde_json::to_vec(&(&copy.revision, &copy.files))?);
+    let operation = format!("autosave-{}", &format!("{digest:x}")[..40]);
+    client
+        .execute(
+            "knowledge.draft",
+            json!({"action":"save","operationId":operation,"baseRevision":copy.revision,"files":copy.files}),
+        )
+        .await
+}
+
 /// Every call checks current native authority before returning retained workspace bytes.
 pub async fn execute(
     client: FoundryClient,
@@ -154,6 +171,10 @@ pub async fn execute(
         "Thread minions have a read-only knowledge copy; ask Chief to change scope"
     );
     let authority = client.context().await?;
+    let drafts = authority
+        .capabilities
+        .iter()
+        .any(|c| c == "knowledge.draft");
     let project = authority.project_id.context("Select a project")?;
     let capability = if matches!(input, Input::Save { .. }) {
         "knowledge.draft"
@@ -478,7 +499,10 @@ pub async fn execute(
             copy.checkpoint = None;
             copy.files[index].path = path;
             save(sandbox.as_ref(), &copy).await?;
-            Ok(json!({"draft":true,"moved":id,"path":target,"baseRevision":copy.revision}))
+            let durable = autosave(&client, drafts, &copy).await?;
+            Ok(
+                json!({"draft":true,"moved":id,"path":target,"baseRevision":copy.revision,"draftCheckpoint":durable}),
+            )
         }
         Input::Delete { id } => {
             ensure!(
@@ -494,8 +518,9 @@ pub async fn execute(
             copy.checkpoint = None;
             let removed = copy.files.remove(index);
             save(sandbox.as_ref(), &copy).await?;
+            let durable = autosave(&client, drafts, &copy).await?;
             Ok(
-                json!({"draft":true,"deleted":removed.id,"path":removed.path,"baseRevision":copy.revision}),
+                json!({"draft":true,"deleted":removed.id,"path":removed.path,"baseRevision":copy.revision,"draftCheckpoint":durable}),
             )
         }
         Input::Edit { id, path, content } => {
@@ -534,8 +559,9 @@ pub async fn execute(
                 .await
                 .map_err(|e| anyhow::anyhow!(e.to_string()))?;
             save(sandbox.as_ref(), &copy).await?;
+            let durable = autosave(&client, drafts, &copy).await?;
             Ok(
-                json!({"draft":true,"baseRevision":copy.revision,"path":local,"sandboxId":sandbox_id(sandbox.as_ref())}),
+                json!({"draft":true,"baseRevision":copy.revision,"path":local,"sandboxId":sandbox_id(sandbox.as_ref()),"draftCheckpoint":durable}),
             )
         }
         Input::Checkpoint { operation_id } => {

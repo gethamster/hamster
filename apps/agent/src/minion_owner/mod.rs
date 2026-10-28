@@ -135,6 +135,8 @@ impl Owner {
             "wake" => self.wake(work).await,
             "stop" => self.stop(work).await,
             "provision_workspace" => self.provision_workspace(work).await,
+            "stop_workspace" => self.stop_workspace(work).await,
+            "wake_workspace" => self.wake_workspace(work).await,
             other => bail!("unknown lifecycle action {other}"),
         }
     }
@@ -306,6 +308,51 @@ impl Owner {
             }
         }
         self.create_workspace(project, prior, generation).await
+    }
+
+    /// Stop an idle workspace (ADR 0007). Each Chief conversation's draft tree is
+    /// already durable in System, so compute can stop without a sandbox handshake.
+    async fn stop_workspace(&mut self, work: &Value) -> Result<()> {
+        let project = text(work, "projectId")?;
+        let key = workspace_key(project);
+        let generation = work["generation"].as_i64().context("generation")?;
+        let record = self.store.get(&key)?.clone();
+        let sandbox = record.sandbox_id.clone().context("no recorded sandbox")?;
+        if work["sandboxId"].as_str() != Some(sandbox.as_str()) {
+            bail!("System and owner workspace identities differ");
+        }
+        self.api(
+            json!({"action": "workspace_acknowledge", "projectId": project,
+            "generation": generation}),
+        )
+        .await?;
+        self.unforward(&key).await;
+        let stopped = self.openshell.stop(&record.name, &sandbox).await?;
+        self.api(json!({"action": "workspace_stopped", "projectId": project,
+            "generation": generation}))
+            .await?;
+        self.store
+            .record(json!({"event": "workspace_stopped", "projectId": project,
+            "sandboxId": sandbox, "generation": generation, "phase": stopped.phase}));
+        Ok(())
+    }
+
+    /// Wake a stopped workspace in place on a recorded request: same sandbox and
+    /// files, next generation, fresh binding key.
+    async fn wake_workspace(&mut self, work: &Value) -> Result<()> {
+        let project = text(work, "projectId")?;
+        let key = workspace_key(project);
+        let record = self.store.get(&key)?.clone();
+        let sandbox = record.sandbox_id.clone().context("no recorded sandbox")?;
+        if work["sandboxId"].as_str() != Some(sandbox.as_str()) {
+            bail!("System and owner workspace identities differ");
+        }
+        let generation = work["generation"].as_i64().context("generation")? + 1;
+        self.wake_workspace_in_place(&key, &sandbox).await?;
+        self.store
+            .record(json!({"event": "workspace_woke", "projectId": project,
+            "sandboxId": sandbox, "generation": generation}));
+        self.boot_workspace(project, &sandbox, generation).await
     }
 
     async fn wake_workspace_in_place(&mut self, key: &str, sandbox: &str) -> Result<()> {

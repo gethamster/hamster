@@ -1,6 +1,8 @@
-//! Draft-tree checkpoints for a member's Chief working copy in the team workspace.
-//! Restore is per member and project, so a replacement workspace or a new
-//! conversation rebuilds the latest tree from exact versions; publication stays separate.
+//! Draft-tree checkpoints for a Chief working copy in the team workspace.
+//! A draft tree's durable identity is its Chief conversation (ADR 0007), not the
+//! sandbox or Adam session: a replacement or woken workspace rebuilds each tree
+//! from exact versions, and one member's separate conversations never mix.
+//! Publication stays separate.
 use super::*;
 
 #[derive(Deserialize, Serialize)]
@@ -83,15 +85,15 @@ pub(super) async fn execute(
                 .bind(&fingerprint).bind(input.base_revision).bind(serde_json::to_value(&manifest).map_err(anyhow::Error::from)?)
                 .bind(i32::try_from(entries.len()).unwrap_or(i32::MAX)).execute(&state.pool).await?;
             Ok(
-                json!({"checkpointId":id,"files":entries.len(),"replayed":false,"manifestSha256":digest_ref(&manifest)}),
+                json!({"checkpointId":id,"treeId":conversation,"files":entries.len(),"replayed":false,"manifestSha256":digest_ref(&manifest)}),
             )
         }
         Some("restore") => {
             authorize(state, &authority, "read").await?;
-            let Some(row) = sqlx::query("SELECT id,manifest,base_revision,created_at,conversation_id FROM knowledge_draft_checkpoints WHERE project_id=$1 AND actor_id=$2 ORDER BY created_at DESC LIMIT 1")
-                .bind(project).bind(context.actor_id).fetch_optional(&state.pool).await?
+            let Some(row) = sqlx::query("SELECT id,manifest,base_revision,created_at,conversation_id FROM knowledge_draft_checkpoints WHERE project_id=$1 AND conversation_id=$2 AND actor_id=$3 ORDER BY created_at DESC LIMIT 1")
+                .bind(project).bind(conversation).bind(context.actor_id).fetch_optional(&state.pool).await?
             else {
-                return Ok(json!({"checkpoint":null}));
+                return Ok(json!({"checkpoint":null,"treeId":conversation}));
             };
             let manifest: ObjectRef =
                 serde_json::from_value(row.get("manifest")).map_err(anyhow::Error::from)?;
@@ -106,7 +108,7 @@ pub(super) async fn execute(
                 files.push(json!({"id":entry.id,"path":entry.path,"content":content}));
             }
             Ok(
-                json!({"checkpoint":row.get::<Uuid,_>("id"),"baseRevision":row.get::<Option<Uuid>,_>("base_revision"),
+                json!({"checkpoint":row.get::<Uuid,_>("id"),"treeId":conversation,"baseRevision":row.get::<Option<Uuid>,_>("base_revision"),
                 "savedAt":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at"),"files":files}),
             )
         }
