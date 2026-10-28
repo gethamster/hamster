@@ -1,0 +1,96 @@
+//! Private tenant authorization and streaming transport for the OpenShell gateway.
+pub mod config;
+pub mod fences;
+pub mod identity;
+pub mod limits;
+pub mod policy;
+pub mod provision;
+pub mod proxy;
+pub mod store;
+
+#[cfg(test)]
+extern crate self as system_sandbox_access;
+#[cfg(test)]
+#[path = "../tests/proxy.rs"]
+mod test_fixture;
+
+/// Unmodified OpenShell v0.1.6 wire contracts.
+#[allow(clippy::all, rustdoc::invalid_html_tags)]
+pub mod proto {
+    pub mod openshell {
+        pub mod datamodel {
+            pub mod v1 {
+                tonic::include_proto!("openshell.datamodel.v1");
+            }
+        }
+        pub mod options {
+            pub mod v1 {
+                tonic::include_proto!("openshell.options.v1");
+            }
+        }
+        pub mod sandbox {
+            pub mod v1 {
+                tonic::include_proto!("openshell.sandbox.v1");
+            }
+        }
+        pub mod v1 {
+            tonic::include_proto!("openshell.v1");
+        }
+    }
+}
+
+use axum::{
+    Router,
+    routing::{get, post, put},
+};
+use std::sync::Arc;
+
+/// Shared server state; secrets are excluded from diagnostics.
+#[derive(Clone)]
+pub struct App {
+    pub config: Arc<config::Config>,
+    pub store: store::Store,
+    pub identity: identity::Identity,
+    pub http: reqwest::Client,
+    pub upstream: proxy::Upstream,
+    pub limits: limits::Limits,
+    pub fences: fences::Fences,
+}
+
+/// Construct private provisioning, identity discovery, and bounded gRPC routes.
+pub fn router(app: App) -> Router {
+    Router::new()
+        .route(
+            "/healthz",
+            get(|| async { axum::http::StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/health",
+            get(|| async { axum::http::StatusCode::NO_CONTENT }),
+        )
+        .route("/ready", get(provision::ready))
+        .route(
+            "/.well-known/openid-configuration",
+            get(identity::discovery),
+        )
+        .route("/.well-known/jwks.json", get(identity::jwks))
+        .route(
+            "/v1/tenants/{tenant}/workspace",
+            put(provision::enroll).delete(provision::remove),
+        )
+        .route("/openshell.v1.OpenShell/{method}", post(proxy::forward))
+        .with_state(app)
+}
+
+/// A deliberately terse public error that never includes provider details or tokens.
+#[derive(Debug)]
+pub struct ApiError(pub axum::http::StatusCode, pub &'static str);
+impl axum::response::IntoResponse for ApiError {
+    fn into_response(self) -> axum::response::Response {
+        (
+            self.0,
+            axum::Json(serde_json::json!({"error":{"code":self.1,"message":self.1}})),
+        )
+            .into_response()
+    }
+}

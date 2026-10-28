@@ -6,12 +6,14 @@ pub mod external_agents;
 pub(crate) mod external_decisions;
 pub(crate) mod operations;
 mod project_bindings;
+mod sandbox_access;
 pub(crate) mod runtime_owners;
 mod tools;
 pub fn router() -> axum::Router<crate::AppState> {
     conversations::router()
         .merge(tools::router())
         .merge(external_decisions::router())
+        .merge(sandbox_access::router())
 }
 pub use delivery::{
     dispatch, dispatch_protected_in_connection, inspect_signals, project_thread,

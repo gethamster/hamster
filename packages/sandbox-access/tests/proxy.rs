@@ -1,0 +1,657 @@
+use axum::{
+    Extension, Json, Router,
+    body::Body,
+    extract::{Request, State},
+    http::{Response, StatusCode},
+    routing::post,
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use bytes::Bytes;
+use http_body_util::BodyExt;
+use hyper_util::{
+    rt::{TokioExecutor, TokioIo},
+    service::TowerToHyperService,
+};
+use prost::Message;
+use rustls::pki_types::pem::PemObject;
+use serde_json::{Value, json};
+use std::os::unix::fs::PermissionsExt;
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use system_sandbox_access::{
+    App,
+    config::Config,
+    identity::Identity,
+    proto::openshell::{
+        datamodel::v1::{ObjectMeta, WorkspaceSelector, workspace_selector},
+        v1::{
+            ExecSandboxEvent, ExecSandboxRequest, ExecSandboxStdout, GetSandboxRequest, Sandbox,
+            SandboxResponse, exec_sandbox_event,
+        },
+    },
+    proxy::Upstream,
+    store::Store,
+};
+use tower::ServiceExt;
+
+#[derive(Clone)]
+struct ClientAuthenticated(bool);
+#[derive(Clone)]
+pub(crate) struct ServerState {
+    allowed: Arc<AtomicBool>,
+    calls: Arc<AtomicUsize>,
+    jwk: jsonwebtoken::jwk::Jwk,
+    input_closed: Arc<AtomicBool>,
+    output_closed: Arc<AtomicBool>,
+    input_frames: Arc<AtomicUsize>,
+    workspaces: Arc<
+        tokio::sync::Mutex<
+            std::collections::HashMap<
+                String,
+                system_sandbox_access::proto::openshell::datamodel::v1::Workspace,
+            >,
+        >,
+    >,
+}
+pub(crate) struct Fixture {
+    pub(crate) app: App,
+    pub(crate) _dir: tempfile::TempDir,
+    server: tokio::task::JoinHandle<()>,
+    state: ServerState,
+    token: String,
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+fn openssl_binary() -> &'static str {
+    "openssl"
+}
+fn openssl(args: &[&str]) {
+    let output = std::process::Command::new(openssl_binary())
+        .args(args)
+        .output()
+        .expect("test fixture succeeds");
+    assert!(output.status.success(), "openssl fixture generation failed");
+}
+fn p(path: &Path) -> &str {
+    path.to_str().expect("test fixture succeeds")
+}
+
+pub(crate) async fn fixture() -> Fixture {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let dir = tempfile::tempdir().expect("test fixture succeeds");
+    let cert = dir.path().join("server.crt");
+    let tls_key = dir.path().join("server.key");
+    let key = dir.path().join("signing.key");
+    let jwks = dir.path().join("jwks.json");
+    let client_cert = dir.path().join("client.crt");
+    let client_key = dir.path().join("client.key");
+    openssl(&[
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        p(&client_key),
+        "-out",
+        p(&client_cert),
+        "-subj",
+        "/CN=platform/OU=operator",
+        "-addext",
+        "basicConstraints=critical,CA:FALSE",
+        "-addext",
+        "extendedKeyUsage=clientAuth",
+        "-days",
+        "1",
+    ]);
+    openssl(&[
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        p(&tls_key),
+        "-out",
+        p(&cert),
+        "-subj",
+        "/CN=localhost",
+        "-addext",
+        "subjectAltName=DNS:localhost",
+        "-addext",
+        "basicConstraints=critical,CA:FALSE",
+        "-addext",
+        "extendedKeyUsage=serverAuth",
+        "-days",
+        "1",
+    ]);
+    openssl(&[
+        "genpkey",
+        "-algorithm",
+        "EC",
+        "-pkeyopt",
+        "ec_paramgen_curve:P-256",
+        "-pkeyopt",
+        "ec_param_enc:named_curve",
+        "-out",
+        p(&key),
+    ]);
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))
+        .expect("private test key");
+    let output = std::process::Command::new(openssl_binary())
+        .args(["pkey", "-in", p(&key), "-pubout", "-outform", "DER"])
+        .output()
+        .expect("test fixture succeeds");
+    assert!(output.status.success());
+    let public = &output.stdout[output.stdout.len() - 65..];
+    assert_eq!(public[0], 4);
+    let jwk = json!({"kty":"EC","crv":"P-256","x":URL_SAFE_NO_PAD.encode(&public[1..33]),"y":URL_SAFE_NO_PAD.encode(&public[33..]),"kid":"test","alg":"ES256","use":"sig"});
+    std::fs::write(&jwks, json!({"keys":[jwk.clone()]}).to_string())
+        .expect("test fixture succeeds");
+    let state = ServerState {
+        allowed: Arc::new(AtomicBool::new(true)),
+        calls: Arc::new(AtomicUsize::new(0)),
+        jwk: serde_json::from_value(jwk).expect("test fixture succeeds"),
+        workspaces: Default::default(),
+        input_closed: Arc::new(AtomicBool::new(false)),
+        output_closed: Arc::new(AtomicBool::new(false)),
+        input_frames: Arc::new(AtomicUsize::new(0)),
+    };
+    let routes = Router::new()
+        .route(
+            "/tenant/{tenant}/internal/sandbox/authorize",
+            post(|State(state): State<ServerState>| async move {
+                Json(json!({"authorized":state.allowed.load(Ordering::SeqCst)}))
+            }),
+        )
+        .route("/openshell.v1.OpenShell/{method}", post(upstream))
+        .with_state(state.clone());
+    let cert_bytes = std::fs::read(&cert).expect("test certificate");
+    let certificates = rustls::pki_types::CertificateDer::pem_slice_iter(&cert_bytes)
+        .collect::<Result<Vec<_>, _>>()
+        .expect("test certificate");
+    let private = rustls::pki_types::PrivateKeyDer::from_pem_slice(
+        &std::fs::read(&tls_key).expect("test private key"),
+    )
+    .expect("test private key");
+    let mut client_roots = rustls::RootCertStore::empty();
+    for certificate in rustls::pki_types::CertificateDer::pem_slice_iter(
+        &std::fs::read(&client_cert).expect("client cert"),
+    ) {
+        client_roots
+            .add(certificate.expect("client certificate"))
+            .expect("client trust");
+    }
+    let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(client_roots))
+        .allow_unauthenticated()
+        .build()
+        .expect("client verifier");
+    let tls = rustls::ServerConfig::builder()
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(certificates, private)
+        .expect("test fixture succeeds");
+    let mut tls = tls;
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test fixture succeeds");
+    let address = listener.local_addr().expect("test fixture succeeds");
+    let server = tokio::spawn(async move {
+        loop {
+            let (socket, _) = listener.accept().await.expect("test fixture succeeds");
+            let acceptor = acceptor.clone();
+            let routes = routes.clone();
+            tokio::spawn(async move {
+                let socket = acceptor
+                    .accept(socket)
+                    .await
+                    .expect("test fixture succeeds");
+                let authenticated = socket
+                    .get_ref()
+                    .1
+                    .peer_certificates()
+                    .is_some_and(|chain| !chain.is_empty());
+                let routes = routes.layer(Extension(ClientAuthenticated(authenticated)));
+                let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(socket), TowerToHyperService::new(routes))
+                    .await;
+            });
+        }
+    });
+    let base = format!("https://localhost:{}", address.port());
+    let config = Config {
+        listen: "127.0.0.1:0".parse().expect("test fixture succeeds"),
+        issuer: base.clone(),
+        audience: "openshell".into(),
+        gateway_endpoint: base.clone(),
+        foundry_endpoint_template: format!("{base}/tenant/{{tenant}}/internal/sandbox/authorize"),
+        google_audience: base,
+        provisioner_emails: ["manager@example.iam.gserviceaccount.com".into()].into(),
+        state_dir: dir.path().join("state"),
+        signing_key_file: key,
+        jwks_file: jwks,
+        signing_key_id: "test".into(),
+        private_ca_file: cert.clone(),
+        admin_client_cert_file: client_cert,
+        admin_client_key_file: client_key,
+        authorization_recheck_seconds: 1,
+    };
+    config.validate().expect("test fixture succeeds");
+    let ca = std::fs::read(cert).expect("test fixture succeeds");
+    let store = Store::open(&config.state_dir).expect("test fixture succeeds");
+    let mut binding = store.prepare("tenant-a").expect("test fixture succeeds");
+    binding.foundry_ca_pem = Some(String::from_utf8(ca.clone()).expect("public certificate"));
+    store.publish(binding).expect("test fixture succeeds");
+    let token = store.credential("tenant-a").expect("test fixture succeeds");
+    let app = App {
+        identity: Identity::load(&config).expect("test fixture succeeds"),
+        http: reqwest::Client::builder()
+            .http2_prior_knowledge()
+            .add_root_certificate(
+                reqwest::Certificate::from_pem(&ca).expect("test fixture succeeds"),
+            )
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("test fixture succeeds"),
+        upstream: Upstream::new(&ca).expect("test fixture succeeds"),
+        store,
+        config: Arc::new(config),
+        limits: Default::default(),
+        fences: Default::default(),
+    };
+    Fixture {
+        app,
+        _dir: dir,
+        server,
+        state,
+        token,
+    }
+}
+
+async fn upstream(
+    State(state): State<ServerState>,
+    Extension(authenticated): Extension<ClientAuthenticated>,
+    request: Request,
+) -> Response<Body> {
+    use system_sandbox_access::proto::openshell::v1 as v;
+    state.calls.fetch_add(1, Ordering::SeqCst);
+    let method = request
+        .uri()
+        .path()
+        .rsplit('/')
+        .next()
+        .expect("method")
+        .to_owned();
+    if method == "Health" {
+        return grpc(v::HealthResponse::default().encode_to_vec(), 0);
+    }
+    let admin = [
+        "CreateWorkspace",
+        "GetWorkspace",
+        "AddWorkspaceMember",
+        "ListWorkspaceMembers",
+        "RemoveWorkspaceMember",
+        "DeleteWorkspace",
+        "ListSandboxes",
+    ]
+    .contains(&method.as_str());
+    let no_bearer = !request.headers().contains_key("authorization");
+    let claims = if admin {
+        serde_json::Value::Null
+    } else {
+        let header = request.headers()["authorization"]
+            .to_str()
+            .expect("test authorization");
+        let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::ES256);
+        validation.set_audience(&["openshell"]);
+        jsonwebtoken::decode::<Value>(
+            header.strip_prefix("Bearer ").expect("bearer"),
+            &jsonwebtoken::DecodingKey::from_jwk(&state.jwk).expect("public key"),
+            &validation,
+        )
+        .expect("signed scoped identity")
+        .claims
+    };
+    if method == "ExecSandboxInteractive" {
+        assert_eq!(claims["realm_access"]["roles"], json!(["openshell-user"]));
+        let mut input = request.into_body();
+        let input_state = state.clone();
+        tokio::spawn(async move {
+            while let Some(frame) = input.frame().await {
+                if frame.is_err() {
+                    break;
+                }
+                input_state.input_frames.fetch_add(1, Ordering::SeqCst);
+            }
+            input_state.input_closed.store(true, Ordering::SeqCst);
+        });
+        let stream = async_stream::stream! {let _closed=Closed(state.output_closed.clone());loop{tokio::time::sleep(Duration::from_millis(10)).await;yield Ok::<_,std::io::Error>(frame(vec![1;131072]));}};
+        return Response::builder()
+            .header("content-type", "application/grpc")
+            .body(Body::from_stream(stream))
+            .expect("stream response");
+    }
+    let body = request
+        .into_body()
+        .collect()
+        .await
+        .expect("request body")
+        .to_bytes();
+    assert!(body.len() >= 5);
+    if admin {
+        assert!(
+            authenticated.0,
+            "admin RPC must authenticate with a client certificate"
+        );
+        assert!(no_bearer, "operator mTLS must not carry Authorization");
+        return match method.as_str() {
+            "GetWorkspace" => {
+                let request = v::GetWorkspaceRequest::decode(&body[5..]).expect("get workspace");
+                let workspace = state.workspaces.lock().await.get(&request.name).cloned();
+                match workspace {
+                    Some(workspace) => grpc(
+                        v::GetWorkspaceResponse {
+                            workspace: Some(workspace),
+                        }
+                        .encode_to_vec(),
+                        0,
+                    ),
+                    None => grpc(Vec::new(), 5),
+                }
+            }
+            "CreateWorkspace" => {
+                let request =
+                    v::CreateWorkspaceRequest::decode(&body[5..]).expect("create workspace");
+                let workspace = system_sandbox_access::proto::openshell::datamodel::v1::Workspace {
+                    metadata: Some(ObjectMeta {
+                        name: request.name.clone(),
+                        labels: request.labels,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                state
+                    .workspaces
+                    .lock()
+                    .await
+                    .insert(request.name, workspace.clone());
+                grpc(
+                    v::CreateWorkspaceResponse {
+                        workspace: Some(workspace),
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
+            "AddWorkspaceMember" => {
+                let request = v::AddWorkspaceMemberRequest::decode(&body[5..]).expect("membership");
+                grpc(
+                    v::AddWorkspaceMemberResponse {
+                        member: Some(v::WorkspaceMember {
+                            principal_subject: request.principal_subject,
+                            role: request.role,
+                            ..Default::default()
+                        }),
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
+            "ListSandboxes" => grpc(v::ListSandboxesResponse::default().encode_to_vec(), 0),
+            "RemoveWorkspaceMember" => grpc(
+                v::RemoveWorkspaceMemberResponse {
+                    outcome: v::DeletionOutcome::Completed as i32,
+                }
+                .encode_to_vec(),
+                0,
+            ),
+            "DeleteWorkspace" => {
+                let request =
+                    v::DeleteWorkspaceRequest::decode(&body[5..]).expect("delete workspace");
+                state.workspaces.lock().await.remove(&request.name);
+                grpc(
+                    v::DeleteWorkspaceResponse {
+                        outcome: v::DeletionOutcome::Completed as i32,
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
+            _ => grpc(Vec::new(), 12),
+        };
+    }
+    assert_eq!(claims["sub"], "tenant:tenant-a");
+    assert_eq!(claims["realm_access"]["roles"], json!(["openshell-user"]));
+    if method == "ExecSandbox" {
+        let stream = async_stream::stream! {for _ in 0..100{tokio::time::sleep(Duration::from_millis(100)).await;yield Ok::<_,std::io::Error>(frame(ExecSandboxEvent{payload:Some(exec_sandbox_event::Payload::Stdout(ExecSandboxStdout{data:b"working".to_vec()}))}.encode_to_vec()));}};
+        Response::builder()
+            .header("content-type", "application/grpc")
+            .body(Body::from_stream(stream))
+            .expect("stream response")
+    } else {
+        grpc(
+            SandboxResponse {
+                sandbox: Some(Sandbox {
+                    metadata: Some(ObjectMeta {
+                        id: "fixture-sandbox-id".into(),
+                        name: "job".into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+            .encode_to_vec(),
+            0,
+        )
+    }
+}
+fn grpc(bytes: Vec<u8>, status: u32) -> Response<Body> {
+    Response::builder()
+        .header("content-type", "application/grpc")
+        .header("grpc-status", status.to_string())
+        .body(Body::from(frame(bytes)))
+        .expect("grpc response")
+}
+
+fn frame(payload: Vec<u8>) -> Bytes {
+    let mut result = vec![0];
+    result.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    result.extend(payload);
+    result.into()
+}
+fn scope(workspace: &str) -> Option<WorkspaceSelector> {
+    Some(WorkspaceSelector {
+        selection: Some(workspace_selector::Selection::Workspace(workspace.into())),
+    })
+}
+fn request(f: &Fixture, method: &str, payload: Vec<u8>) -> http::Request<Body> {
+    http::Request::builder()
+        .method("POST")
+        .uri(format!("/openshell.v1.OpenShell/{method}"))
+        .header("content-type", "application/grpc")
+        .header("authorization", format!("Bearer {}", f.token))
+        .header("x-foundry-actor-id", uuid::Uuid::new_v4().to_string())
+        .header(
+            "x-foundry-organization-id",
+            uuid::Uuid::new_v4().to_string(),
+        )
+        .header(
+            "x-foundry-conversation-id",
+            uuid::Uuid::new_v4().to_string(),
+        )
+        .header("x-foundry-operation-id", uuid::Uuid::new_v4().to_string())
+        .header("x-openshell-sandbox-id", "fixture-sandbox-id")
+        .body(Body::from(frame(payload)))
+        .expect("test fixture succeeds")
+}
+
+#[tokio::test]
+async fn authorization_and_workspace_checks_precede_real_grpc_forwarding() {
+    let f = fixture().await;
+    let app = system_sandbox_access::router(f.app.clone());
+    let other = GetSandboxRequest {
+        name: "job".into(),
+        workspace_scope: scope("tenant-b"),
+    }
+    .encode_to_vec();
+    assert_eq!(
+        app.clone()
+            .oneshot(request(&f, "GetSandbox", other))
+            .await
+            .expect("test fixture succeeds")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(f.state.calls.load(Ordering::SeqCst), 0);
+    let own = GetSandboxRequest {
+        name: "job".into(),
+        workspace_scope: scope("tenant-a"),
+    }
+    .encode_to_vec();
+    f.state.allowed.store(false, Ordering::SeqCst);
+    assert_eq!(
+        app.clone()
+            .oneshot(request(&f, "GetSandbox", own.clone()))
+            .await
+            .expect("test fixture succeeds")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(f.state.calls.load(Ordering::SeqCst), 0);
+    f.state.allowed.store(true, Ordering::SeqCst);
+    let response = app
+        .oneshot(request(&f, "GetSandbox", own))
+        .await
+        .expect("test fixture succeeds");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        !response
+            .into_body()
+            .collect()
+            .await
+            .expect("test fixture succeeds")
+            .to_bytes()
+            .is_empty()
+    );
+    assert_eq!(f.state.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn active_stream_is_closed_when_foundry_revokes_access() {
+    let f = fixture().await;
+    let app = system_sandbox_access::router(f.app.clone());
+    let command = ExecSandboxRequest {
+        sandbox: "job".into(),
+        workspace_scope: scope("tenant-a"),
+        command: vec!["sleep".into(), "20".into()],
+        ..Default::default()
+    }
+    .encode_to_vec();
+    let response = app
+        .oneshot(request(&f, "ExecSandbox", command))
+        .await
+        .expect("test fixture succeeds");
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body();
+    assert!(body.frame().await.expect("test fixture succeeds").is_ok());
+    f.state.allowed.store(false, Ordering::SeqCst);
+    let closed = tokio::time::timeout(Duration::from_secs(4), async {
+        while let Some(frame) = body.frame().await {
+            if frame.is_err() {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .expect("test fixture succeeds");
+    assert!(closed, "revoked stream must terminate with an error");
+}
+
+#[tokio::test]
+async fn discovery_rejects_private_jwk_material() {
+    let fixture = fixture().await;
+    let path = &fixture.app.config.jwks_file;
+    let mut keys: Value =
+        serde_json::from_slice(&std::fs::read(path).expect("public keys")).expect("public keys");
+    keys["keys"][0]["d"] = json!("private-key-material-must-not-be-published");
+    std::fs::write(path, keys.to_string()).expect("invalid fixture");
+    assert!(Identity::load(&fixture.app.config).is_err());
+    let router = system_sandbox_access::router(fixture.app.clone());
+    let response = router
+        .oneshot(
+            http::Request::builder()
+                .uri("/.well-known/openid-configuration")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("discovery");
+    assert_eq!(response.status(), StatusCode::OK);
+    let discovery: Value = serde_json::from_slice(
+        &response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes(),
+    )
+    .expect("discovery JSON");
+    assert_eq!(discovery["issuer"], fixture.app.config.issuer);
+}
+
+struct Closed(Arc<AtomicBool>);
+impl Drop for Closed {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn revocation_cancels_both_directions_when_response_is_not_polled() {
+    use system_sandbox_access::proto::openshell::v1::{ExecSandboxInput, exec_sandbox_input};
+    let f = fixture().await;
+    let app = system_sandbox_access::router(f.app.clone());
+    let start = ExecSandboxInput {
+        payload: Some(exec_sandbox_input::Payload::Start(ExecSandboxRequest {
+            sandbox: "job".into(),
+            workspace_scope: scope("tenant-a"),
+            command: vec!["cat".into()],
+            ..Default::default()
+        })),
+    }
+    .encode_to_vec();
+    let mut request = request(&f, "ExecSandboxInteractive", start.clone());
+    let outgoing = async_stream::stream! {yield Ok::<_,std::io::Error>(frame(start));loop{tokio::time::sleep(Duration::from_millis(20)).await;yield Ok(frame(ExecSandboxInput{payload:Some(exec_sandbox_input::Payload::Stdin(vec![5;4096]))}.encode_to_vec()));}};
+    *request.body_mut() = Body::from_stream(outgoing);
+    let response = app.oneshot(request).await.expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    // Deliberately hold the response without polling any body frames.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(f.state.input_frames.load(Ordering::SeqCst) > 0);
+    f.state.allowed.store(false, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while !f.state.input_closed.load(Ordering::SeqCst)
+            || !f.state.output_closed.load(Ordering::SeqCst)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await
+        }
+    })
+    .await
+    .expect("revocation closes upstream input and output independently of client reads");
+    let frames = f.state.input_frames.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(frames, f.state.input_frames.load(Ordering::SeqCst));
+    drop(response);
+}
