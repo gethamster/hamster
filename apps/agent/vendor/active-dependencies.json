@@ -4,8 +4,8 @@
     "build",
     "dev"
   ],
-  "lock_sha256": "59241c42b9580b7369d93ac7aabce49db6d58273299ffe2c144bebf5958e8291",
-  "manifest_sha256": "bdfe9c1a6abf4e9bde915ee04bf7e678763f0296a01e2ca2718c441a16013894",
+  "lock_sha256": "9217501fea668c9db5bcadaace52dbf3f1e78f6d22073b11697f6744e6a549dd",
+  "manifest_sha256": "5bcdee50be4c7fd26ae112dd7e6d070ab30341eb6e09f1b93d6bc312d0378007",
   "metadata_note": "Cargo metadata includes uncompiled optional SQLx dependency edges; selected feature graph is established by cargo tree.",
   "selection_method": "cargo tree --locked --offline --target TARGET --edges normal,build,dev --prefix none --format {p}",
   "sqlx_selected_features": {
@@ -241,6 +241,10 @@
         {
           "name": "asn1-rs-impl",
           "version": "0.2.0"
+        },
+        {
+          "name": "assert-json-diff",
+          "version": "2.0.2"
         },
         {
           "name": "async-compression",
@@ -509,6 +513,14 @@
         {
           "name": "data-encoding",
           "version": "2.11.1"
+        },
+        {
+          "name": "deadpool",
+          "version": "0.12.3"
+        },
+        {
+          "name": "deadpool-runtime",
+          "version": "0.1.4"
         },
         {
           "name": "der",
@@ -1119,6 +1131,10 @@
           "version": "0.2.19"
         },
         {
+          "name": "num_cpus",
+          "version": "1.17.0"
+        },
+        {
           "name": "oauth2",
           "version": "5.0.0"
         },
@@ -1699,6 +1715,10 @@
           "version": "0.1.0"
         },
         {
+          "name": "system-model-federation",
+          "version": "0.1.0"
+        },
+        {
           "name": "system-shared",
           "version": "0.1.0"
         },
@@ -1953,6 +1973,10 @@
         {
           "name": "winnow",
           "version": "0.7.15"
+        },
+        {
+          "name": "wiremock",
+          "version": "0.6.5"
         },
         {
           "name": "wnaf",
@@ -2228,6 +2252,10 @@
           "version": "0.2.0"
         },
         {
+          "name": "assert-json-diff",
+          "version": "2.0.2"
+        },
+        {
           "name": "async-compression",
           "version": "0.4.50"
         },
@@ -2498,6 +2526,14 @@
         {
           "name": "data-encoding",
           "version": "2.11.1"
+        },
+        {
+          "name": "deadpool",
+          "version": "0.12.3"
+        },
+        {
+          "name": "deadpool-runtime",
+          "version": "0.1.4"
         },
         {
           "name": "der",
@@ -3108,6 +3144,10 @@
           "version": "0.2.19"
         },
         {
+          "name": "num_cpus",
+          "version": "1.17.0"
+        },
+        {
           "name": "oauth2",
           "version": "5.0.0"
         },
@@ -3688,6 +3728,10 @@
           "version": "0.1.0"
         },
         {
+          "name": "system-model-federation",
+          "version": "0.1.0"
+        },
+        {
           "name": "system-shared",
           "version": "0.1.0"
         },
@@ -3942,6 +3986,10 @@
         {
           "name": "winnow",
           "version": "0.7.15"
+        },
+        {
+          "name": "wiremock",
+          "version": "0.6.5"
         },
         {
           "name": "wnaf",

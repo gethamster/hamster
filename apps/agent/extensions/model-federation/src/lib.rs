@@ -1,0 +1,245 @@
+//! Workload federation for one trusted, tenant-bound model connection.
+//! No provider credential enters a sandbox, a log, or durable storage.
+mod config;
+mod identity;
+pub use config::{Config, Owner, Provider};
+pub use identity::{GoogleMetadata, IdentitySource};
+use serde::Deserialize;
+use std::{
+    fmt,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::{sync::Mutex, time::Instant};
+use tokio_util::sync::CancellationToken;
+use zeroize::Zeroizing;
+
+pub type Result<T> = std::result::Result<T, Error>;
+/// Deliberately contains no remote diagnostics or credentials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Configuration,
+    Identity,
+    Provider,
+    Expiration,
+    Cancelled,
+    Timeout,
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Model federation {:?}", self)
+    }
+}
+impl std::error::Error for Error {}
+
+/// An in-memory credential. Its explicit accessor is only for a trusted transport header.
+#[derive(Clone)]
+pub struct Credential {
+    token: Zeroizing<String>,
+    deadline: Instant,
+}
+impl Credential {
+    pub fn bearer(&self) -> &str {
+        &self.token
+    }
+}
+impl fmt::Debug for Credential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Credential([REDACTED])")
+    }
+}
+
+/// Single-flight, expiry-aware exchange. A rejected old token cannot invalidate its replacement.
+pub struct Federation {
+    config: Config,
+    source: Arc<dyn IdentitySource>,
+    client: reqwest::Client,
+    endpoint: String,
+    cache: Mutex<Option<Credential>>,
+}
+impl Federation {
+    pub fn new(
+        config: Config,
+        runtime_tenant: &str,
+        source: Arc<dyn IdentitySource>,
+    ) -> Result<Self> {
+        config.validate_for(runtime_tenant)?;
+        let endpoint = config.provider.endpoint().into();
+        Ok(Self {
+            config,
+            source,
+            client: client()?,
+            endpoint,
+            cache: Mutex::new(None),
+        })
+    }
+    /// Resolve with one overall deadline, including a wait behind another exchange.
+    pub async fn resolve(
+        &self,
+        rejected: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<Credential> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        tokio::select! {
+            biased;
+            _=cancel.cancelled()=>Err(Error::Cancelled),
+            result=tokio::time::timeout(Duration::from_secs(10),self.resolve_inner(rejected,cancel))=>result.map_err(|_|Error::Timeout)?,
+        }
+    }
+    async fn resolve_inner(
+        &self,
+        rejected: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<Credential> {
+        let mut cache = self.cache.lock().await;
+        if let Some(value) = cache.as_ref()
+            && value.deadline > Instant::now()
+            && rejected != Some(value.bearer())
+        {
+            return Ok(value.clone());
+        }
+        *cache = None;
+        let started = Instant::now();
+        let issued_lower_bound = now()?;
+        let identity = Zeroizing::new(
+            self.source
+                .token(self.config.provider.audience(), cancel)
+                .await?,
+        );
+        let subject_expiry = identity::validate(&identity, &self.config, now()?)?;
+        let body = match &self.config.provider {
+            Provider::OpenAi {
+                identity_provider_id,
+                service_account_id,
+            } => {
+                serde_json::json!({"grant_type":"urn:ietf:params:oauth:grant-type:token-exchange","subject_token_type":"urn:ietf:params:oauth:token-type:jwt","subject_token":identity.as_str(),"identity_provider_id":identity_provider_id,"service_account_id":service_account_id})
+            }
+            Provider::Anthropic {
+                organization_id,
+                federation_rule_id,
+                service_account_id,
+                workspace_id,
+            } => {
+                serde_json::json!({"grant_type":"urn:ietf:params:oauth:grant-type:jwt-bearer","assertion":identity.as_str(),"federation_rule_id":federation_rule_id,"organization_id":organization_id,"service_account_id":service_account_id,"workspace_id":workspace_id})
+            }
+        };
+        let response = self
+            .client
+            .post(&self.endpoint)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| Error::Provider)?;
+        if !response.status().is_success() {
+            return Err(Error::Provider);
+        }
+        let bytes = Zeroizing::new(bounded_body(response, 32_768).await?);
+        let reply: Reply = serde_json::from_slice(&bytes).map_err(|_| Error::Provider)?;
+        let current = now()?;
+        let (token, lifetime) = reply.validate(
+            &self.config.provider,
+            issued_lower_bound,
+            current,
+            subject_expiry,
+        )?;
+        let deadline = started + Duration::from_secs(lifetime);
+        if deadline <= Instant::now() {
+            return Err(Error::Expiration);
+        }
+        let credential = Credential {
+            token: Zeroizing::new(token),
+            deadline,
+        };
+        *cache = Some(credential.clone());
+        Ok(credential)
+    }
+}
+#[derive(Deserialize)]
+struct Reply {
+    access_token: String,
+    token_type: String,
+    expires_in: u64,
+    expires_at: Option<u64>,
+    scope: Option<String>,
+}
+impl Reply {
+    fn validate(
+        self,
+        provider: &Provider,
+        started: u64,
+        now: u64,
+        subject_expiry: u64,
+    ) -> Result<(String, u64)> {
+        if self.token_type != "Bearer"
+            || self.access_token.is_empty()
+            || self.access_token.len() > 16_384
+            || !self.access_token.bytes().all(|c| c.is_ascii_graphic())
+            || self.expires_in <= 30
+            || self.expires_in > provider.max_lifetime()
+        {
+            return Err(Error::Provider);
+        }
+        let absolute = match provider {
+            Provider::OpenAi { .. } => self.expires_at.ok_or(Error::Expiration)?,
+            Provider::Anthropic { .. } => self
+                .expires_at
+                .unwrap_or(started.saturating_add(self.expires_in)),
+        };
+        let limit = started
+            .saturating_add(self.expires_in)
+            .min(subject_expiry)
+            .min(absolute);
+        if limit <= now.saturating_add(30) {
+            return Err(Error::Expiration);
+        }
+        let allowed = match provider {
+            Provider::OpenAi { .. } => self.scope.as_deref().is_some_and(|s| {
+                let scopes: Vec<_> = s.split_whitespace().collect();
+                scopes.contains(&"api.model.request")
+                    && scopes
+                        .iter()
+                        .all(|s| matches!(*s, "api.model.read" | "api.model.request"))
+            }),
+            Provider::Anthropic { .. } => self.scope.as_deref() == Some("workspace:inference"),
+        };
+        if !allowed {
+            return Err(Error::Provider);
+        }
+        Ok((
+            self.access_token,
+            limit.saturating_sub(started).saturating_sub(30),
+        ))
+    }
+}
+fn now() -> Result<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .map_err(|_| Error::Expiration)
+}
+fn client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| Error::Configuration)
+}
+async fn bounded_body(mut response: reqwest::Response, max: usize) -> Result<Vec<u8>> {
+    if response.content_length().is_some_and(|n| n > max as u64) {
+        return Err(Error::Provider);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| Error::Provider)? {
+        if body.len().saturating_add(chunk.len()) > max {
+            return Err(Error::Provider);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+#[cfg(test)]
+mod tests;

@@ -72,6 +72,7 @@ def source_files(root, generated=False):
                 require(path.suffix in (".rs", ".md", ".toml") or path.name == ".gitignore"
                         or path.relative_to(root).as_posix() in QUALIFICATION_SOURCE_FILES
                         or (name == "vendor" and path.name in ("LICENSE.txt", "NOTICE.txt"))
+                        or (name == "extensions" and path.name == "Cargo.lock")
                         or path.relative_to(root).as_posix() in ("vendor/upstream-sha256.json", "vendor/audit.json", "vendor/active-dependencies.json")
                         or (derived and generated), "Unrecognized authored source file")
                 paths.append(path)
@@ -305,7 +306,7 @@ def verify(root, expected_manifest=None):
     require(set(execution) in ({"profile", "modelProvider", "modelId", "contextWindowTokens"}, {"sandboxBackend", "profile", "modelProvider", "modelId", "contextWindowTokens"})
             and execution.get("sandboxBackend", "docker") in ("docker", "process", "ax", "openshell")
             and execution["profile"] in ("foundry", "local")
-            and execution["modelProvider"] in ("chatgpt", "openai", "tuara")
+            and execution["modelProvider"] in ("chatgpt", "openai", "anthropic", "tuara")
             and valid_model_id(execution["modelId"], execution["modelProvider"])
             and type(execution["contextWindowTokens"]) is int
             and 4096 <= execution["contextWindowTokens"] <= 2_000_000,
@@ -476,7 +477,7 @@ def main():
     package.add_argument("--allow-dirty", action="store_true")
     package.add_argument("--sandbox-backend", choices=("docker", "process", "ax", "openshell"), default="docker")
     package.add_argument("--execution-profile", choices=("foundry", "local"), default="foundry")
-    package.add_argument("--model-provider", choices=("openai", "chatgpt", "tuara"), default="chatgpt")
+    package.add_argument("--model-provider", choices=("openai", "chatgpt", "anthropic", "tuara"), default="chatgpt")
     package.add_argument("--model-id")
     package.add_argument("--context-window", type=int, default=32768)
     for command in ("verify", "launch"):
@@ -488,7 +489,7 @@ def main():
     args = parser.parse_args()
     if args.command == "build":
         if args.model_id is None:
-            args.model_id = "google/gemini-4-argon" if args.model_provider == "tuara" else "gpt-6.1-sol"
+            args.model_id = {"tuara": "google/gemini-4-argon", "anthropic": "claude-sonnet-5"}.get(args.model_provider, "gpt-6.1-sol")
         require(4096 <= args.context_window <= 2_000_000, "Invalid model context window")
         require(valid_model_id(args.model_id, args.model_provider), "Invalid configured model identifier")
         build(args)
