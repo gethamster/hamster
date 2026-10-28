@@ -13,6 +13,12 @@ use std::{
 use tokio::sync::Mutex;
 
 const STATE: &str = "/workspace/knowledge-copy.json";
+/// On-disk knowledge (ADR 0007): the exact published revision, read-only by
+/// convention, and this conversation's draft tree. Chief reads both with its
+/// file tools; System publishes and accepts.
+const PUBLISHED: &str = "/workspace/knowledge/published";
+const DRAFTS: &str = "/workspace/knowledge/drafts";
+const MAP: &str = "/workspace/knowledge/MAP.md";
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Input {
@@ -71,6 +77,9 @@ struct Copy {
     files: Vec<File>,
     #[serde(default)]
     checkpoint: Option<Checkpoint>,
+    /// 2: drafts live under `knowledge/drafts/`, published under `knowledge/published/`.
+    #[serde(default)]
+    layout: u32,
 }
 #[derive(Debug, Serialize, Deserialize)]
 struct Checkpoint {
@@ -97,7 +106,7 @@ fn file_path(path: &str) -> anyhow::Result<String> {
             && !matches!(path.rsplit('/').next(), Some("index.md" | "log.md")),
         "Use a scoped OKF concept path"
     );
-    Ok(format!("/workspace/knowledge/{path}"))
+    Ok(format!("{DRAFTS}/{path}"))
 }
 async fn remove(sandbox: &dyn RuntimeSandboxSession, path: &str) -> anyhow::Result<()> {
     sandbox
@@ -123,6 +132,149 @@ async fn save(sandbox: &dyn RuntimeSandboxSession, copy: &Copy) -> anyhow::Resul
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))
 }
+/// Mirror the exact published revision to disk, plus a map of where things are.
+/// Unchanged revisions are left as they are; the published tree is not a draft.
+async fn materialize(sandbox: &dyn RuntimeSandboxSession, shared: &Value) -> anyhow::Result<()> {
+    let revision = shared["revision"].as_str().unwrap_or("none");
+    let marker = format!("{PUBLISHED}/.revision");
+    if let Some(current) = sandbox
+        .read_binary_file(&marker)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?
+        && current.as_ref() == revision.as_bytes()
+    {
+        return Ok(());
+    }
+    let _ = sandbox
+        .remove_path(adam::sandbox::SandboxRemovePathOptions {
+            path: PUBLISHED.into(),
+            force: true,
+            recursive: true,
+            abort: None,
+        })
+        .await;
+    let files: Vec<File> = serde_json::from_value(shared["files"].clone()).unwrap_or_default();
+    let mut map = format!(
+        "# Team knowledge on disk\n\nPublished revision: {revision}\n\n\
+         - `published/` is the exact published revision (do not edit; it is replaced on refresh).\n\
+         - `drafts/` is this conversation's working tree; edit there, then save or checkpoint.\n\n\
+         | Path | Type | Status | Applies to | Title |\n| --- | --- | --- | --- | --- |\n"
+    );
+    let mut rows = Vec::new();
+    for file in &files {
+        sandbox
+            .write_text_file(&format!("{PUBLISHED}/{}", file.path), file.content.clone())
+            .await
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        let meta = frontmatter(&file.content);
+        rows.push(format!(
+            "| published/{} | {} | {} | {} | {} |",
+            file.path,
+            meta.get("type").map_or("", String::as_str),
+            meta.get("status").map_or("reference", String::as_str),
+            meta.get("applies_to").map_or("", String::as_str),
+            meta.get("title").map_or("", String::as_str),
+        ));
+    }
+    rows.sort();
+    map.push_str(&rows.join("\n"));
+    map.push('\n');
+    sandbox
+        .write_text_file(MAP, map)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    sandbox
+        .write_text_file(&marker, revision.to_owned())
+        .await
+        .map_err(|e| anyhow::anyhow!(e.to_string()))
+}
+
+/// Top-level frontmatter values and the Supabuild extension's, flattened.
+fn frontmatter(content: &str) -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    let Some(rest) = content
+        .replace("\r\n", "\n")
+        .strip_prefix("---\n")
+        .map(str::to_owned)
+    else {
+        return found;
+    };
+    let Some((yaml, _)) = rest.split_once("\n---") else {
+        return found;
+    };
+    for line in yaml.lines() {
+        let trimmed = line.trim_start();
+        if let Some((key, value)) = trimmed.split_once(':') {
+            let value = value.trim().trim_matches(['"', '\'']);
+            if !value.is_empty() && !value.starts_with(['>', '|']) && !found.contains_key(key) {
+                found.insert(key.to_owned(), value.replace('|', "/").to_owned());
+            }
+        }
+    }
+    found
+}
+
+/// Rebuild the draft list from disk. A file keeps its stable ID through its
+/// frontmatter `id`, or its earlier path; a new file gets a new ID.
+async fn rescan(sandbox: &dyn RuntimeSandboxSession, copy: &mut Copy) -> anyhow::Result<()> {
+    let Some(filesystem) = sandbox.filesystem() else {
+        return Ok(());
+    };
+    let ops = filesystem
+        .restrict(
+            adam::sandbox_filesystem::SandboxPathPolicy {
+                workspace: "/workspace".into(),
+                readable_roots: Vec::new(),
+            },
+            Vec::new(),
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let paths = match ops.find_files("**/*.md".into(), DRAFTS.into(), 500).await {
+        Ok(paths) => paths,
+        Err(_) => return Ok(()),
+    };
+    let mut files = Vec::new();
+    for found in paths {
+        let relative = found
+            .strip_prefix(&format!("{DRAFTS}/"))
+            .unwrap_or(&found)
+            .trim_start_matches("./")
+            .to_owned();
+        if file_path(&relative).is_err() {
+            continue;
+        }
+        let bytes = ops
+            .read_buffer(format!("{DRAFTS}/{relative}"))
+            .await
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        let content = String::from_utf8(bytes.to_vec())?;
+        let declared = frontmatter(&content)
+            .get("id")
+            .and_then(|id| uuid::Uuid::parse_str(id).ok());
+        let id = declared
+            .or_else(|| copy.files.iter().find(|f| f.path == relative).map(|f| f.id))
+            .unwrap_or_else(uuid::Uuid::new_v4);
+        if files.iter().any(|f: &File| f.id == id) {
+            anyhow::bail!("Two draft files declare id {id}; give each concept its own id");
+        }
+        files.push(File {
+            id,
+            path: relative,
+            content,
+        });
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut previous = copy.files.clone();
+    previous.sort_by(|a, b| a.path.cmp(&b.path));
+    if files != previous {
+        copy.files = files;
+        copy.checkpoint = None;
+        save(sandbox, copy).await?;
+    }
+    Ok(())
+}
+
 /// Durable checkpoint of the whole draft tree after each change (ADR 0007), so an
 /// idle workspace can stop at any time. The operation ID is the content digest:
 /// an identical retry replays, and nothing is published.
@@ -287,6 +439,7 @@ pub async fn execute(
             revision,
             files,
             checkpoint: None,
+            layout: 2,
         };
         for file in &copy.files {
             sandbox
@@ -297,9 +450,33 @@ pub async fn execute(
         save(sandbox.as_ref(), &copy).await?;
         copy
     };
+    if copy.layout < 2 {
+        // Earlier copies kept drafts directly under knowledge/; move them to drafts/.
+        for file in &copy.files {
+            sandbox
+                .write_text_file(&file_path(&file.path)?, file.content.clone())
+                .await
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            let _ = remove(
+                sandbox.as_ref(),
+                &format!("/workspace/knowledge/{}", file.path),
+            )
+            .await;
+        }
+        copy.layout = 2;
+        save(sandbox.as_ref(), &copy).await?;
+    }
     // Even an old working copy must revalidate live project access before returning data.
     let shared = client.execute("knowledge.read", json!({})).await?;
     let shared_revision = shared["revision"].as_str();
+    materialize(sandbox.as_ref(), &shared).await?;
+    // Files Chief wrote or removed with its own file tools are part of the draft.
+    if !matches!(
+        input,
+        Input::Edit { .. } | Input::Move { .. } | Input::Delete { .. }
+    ) {
+        rescan(sandbox.as_ref(), &mut copy).await?;
+    }
     if matches!(input, Input::Suspend {}) {
         // Flush and verify all permitted draft bytes before stopping compute.
         for file in &mut copy.files {
@@ -765,6 +942,31 @@ pub struct Status {}
 mod tests {
     use super::*;
     #[test]
+    fn frontmatter_reads_identity_and_extension_fields_for_the_map() {
+        let meta = frontmatter(
+            "---\nid: 7c3e1a2b-4f6d-4b8a-9c1e-2d5f8a9b3c7e\ntype: decision\ntitle: \"Keep checks\"\nsupabuild:\n  status: accepted\n  applies_to: reviewer-settings\n  rationale: >\n    long\n---\n# Body\n",
+        );
+        assert_eq!(meta["id"], "7c3e1a2b-4f6d-4b8a-9c1e-2d5f8a9b3c7e");
+        assert_eq!(meta["type"], "decision");
+        assert_eq!(meta["title"], "Keep checks");
+        assert_eq!(meta["status"], "accepted");
+        assert_eq!(meta["applies_to"], "reviewer-settings");
+        assert!(
+            !meta.contains_key("rationale"),
+            "folded scalars are not tabulated"
+        );
+        assert!(frontmatter("no frontmatter").is_empty());
+    }
+    #[test]
+    fn drafts_and_published_trees_are_separate_paths() {
+        assert_eq!(
+            file_path("decisions/a.md").unwrap(),
+            "/workspace/knowledge/drafts/decisions/a.md"
+        );
+        assert!(file_path("../published/a.md").is_err());
+        assert!(PUBLISHED.ends_with("/published") && DRAFTS.ends_with("/drafts"));
+    }
+    #[test]
     fn provider_schema_is_an_object_and_actions_remain_strict() {
         let schema = tool_schema();
         assert_eq!(schema["type"], "object");
@@ -866,7 +1068,7 @@ mod tests {
         }
         assert_eq!(
             file_path("decisions/review.md").unwrap(),
-            "/workspace/knowledge/decisions/review.md"
+            "/workspace/knowledge/drafts/decisions/review.md"
         );
     }
 }

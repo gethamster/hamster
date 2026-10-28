@@ -21,7 +21,19 @@ RUN find system/apps/agent/src system/apps/agent/agent system/apps/agent/extensi
  && sha256sum adam-override.toml system/apps/agent/Cargo.toml system/apps/agent/Cargo.lock >> /out/source.sha256 \
  && sha256sum /out/system-agent > /out/binary.sha256
 
+# ripgrep for Chief's file tools over its on-disk knowledge (ADR 0007), from the
+# same pinned and checksummed Codex package the thread-minion image uses.
+FROM rust@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS tools
+RUN set -eu; mkdir -p /tools /x; cd /x \
+ && curl -fsSLo codex.tgz https://registry.npmjs.org/@openai/codex/-/codex-0.163.0-linux-arm64.tgz \
+ && echo "207dbf47ee0e6ab8c6bec01fd659777ddc8bc2b3e060b977bb3a7abbd0b20fdb23d8bc3e5620d27b74016551dd70726cd1e22264583a5a9adcbb2e024596941b  codex.tgz" | sha512sum -c - \
+ && tar -xzf codex.tgz package/vendor/aarch64-unknown-linux-musl/codex-path/rg \
+ && mv package/vendor/aarch64-unknown-linux-musl/codex-path/rg /tools/rg \
+ && cd /tools && sha256sum rg > tools.sha256
+
 FROM nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73efc59fff8e98e3d4a38e378
+COPY --from=tools /tools/rg /usr/local/bin/rg
+COPY --from=tools /tools/tools.sha256 /usr/local/share/system-minion/tools.sha256
 COPY --from=builder /out/system-agent /usr/local/bin/system-agent
 COPY --from=builder --chown=1000:1000 /out/.adam/ /sandbox/.adam/
 COPY --from=builder /out/source.sha256 /out/binary.sha256 /usr/local/share/system-minion/
