@@ -250,10 +250,11 @@ async fn create_chief(
         ChiefScope::Organization => Some(input.org_id),
         ChiefScope::Personal => None,
     };
+    let project = team_workspace_project(state, input.org_id).await?;
     let previous:Option<Uuid>=sqlx::query_scalar("SELECT id FROM agent_conversations WHERE org_id=$1 AND creator_id=$2 AND creation_operation=$3").bind(input.org_id).bind(actor).bind(&input.operation_id).fetch_optional(&state.pool).await?;
     if let Some(id) = previous {
         let previous = load(state, actor, id, "comment").await?;
-        if previous.thread != thread || previous.project.is_some() {
+        if previous.thread != thread || previous.project != project {
             return Err(AppError::Conflict(
                 "This operation already identifies a different conversation scope.".into(),
             ));
@@ -267,15 +268,29 @@ async fn create_chief(
                 actor,
                 input.org_id,
                 thread,
-                None,
+                project,
                 &input.operation_id,
             )
             .await
         }
         ChiefScope::Personal => {
-            ensure(state, actor, input.org_id, None, None, &input.operation_id).await
+            ensure(state, actor, input.org_id, None, project, &input.operation_id).await
         }
     }
+}
+/// Chief serves members from a project's team workspace (ADR 0006). When the
+/// organization has exactly one, Chief panel conversations belong to that project
+/// so they reach the workspace Chief; otherwise they stay organization-level.
+async fn team_workspace_project(state: &AppState, org: Uuid) -> AppResult<Option<Uuid>> {
+    let projects: Vec<Uuid> =
+        sqlx::query_scalar("SELECT project_id FROM team_workspaces WHERE org_id=$1 LIMIT 2")
+            .bind(org)
+            .fetch_all(&state.pool)
+            .await?;
+    Ok(match projects[..] {
+        [only] => Some(only),
+        _ => None,
+    })
 }
 pub async fn ensure(
     state: &AppState,
