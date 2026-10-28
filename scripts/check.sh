@@ -37,3 +37,4 @@ CARGO_TARGET_DIR="${SYSTEM_AGENT_TARGET_DIR:-$repo_root/apps/agent/target}" ./ap
 
 CARGO_TARGET_DIR="${SYSTEM_SANDBOX_ACCESS_TARGET_DIR:-${SYSTEM_AGENT_TARGET_DIR:-$repo_root/apps/agent/target}}" ./packages/sandbox-access/scripts/check.sh
 CARGO_TARGET_DIR="${SYSTEM_MODEL_BROKER_TARGET_DIR:-${SYSTEM_AGENT_TARGET_DIR:-$repo_root/apps/agent/target}}" ./packages/model-broker/scripts/check.sh
+CARGO_TARGET_DIR="${SYSTEM_SANDBOX_PREVIEW_TARGET_DIR:-${CARGO_TARGET_DIR:-$repo_root/target}}" ./packages/sandbox-preview/scripts/check.sh

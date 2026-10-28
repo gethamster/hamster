@@ -1,0 +1,153 @@
+# Authorized sandbox previews
+
+`system-sandbox-preview` serves HTTP and SSE from an existing System-created
+OpenShell sandbox. It is a separate trusted service; it changes no sandbox image,
+native agent, SDK, access proxy or gateway contract. It compiles the exact
+OpenShell 0.1.6 protobuf sources already pinned under `sandbox-access/proto`.
+The access runtime and its JWT dependencies are not linked.
+
+## Configuration and deployment
+
+Set `SANDBOX_PREVIEW_CONFIG` to an absolute private regular JSON file. Configuration
+and token files must have no group/other permissions and cannot be symlinks. Copy
+one reviewed Kubernetes Secret revision into private 0600 files in a 0700 tmpfs
+directory before startup. No secret payload enters Terraform, image layers or
+build arguments. The SRE materializer owns enrollment from trusted placement,
+certificate and native-template records.
+
+```json
+{
+  "schema_version": 1,
+  "domain": "tryhamster.dev",
+  "access_origin": "https://sandbox-access.internal.tryhamster.dev",
+  "access_ca_pem": "<public PEM bundle>",
+  "tenants": [{
+    "tenant_id": "1h31c",
+    "origin": "https://1h31c.tryhamster.dev",
+    "foundry_origin": "https://studio-internal.team-1h31c.svc.cluster.local",
+    "foundry_ca_pem": "<public tenant certificate>",
+    "service_token_file": "/run/preview/1h31c.token",
+    "workspace_id": "1h31c",
+    "sandbox_image": "<qualified registry/image@sha256:digest>",
+    "workload_template": "system-agent",
+    "workload_template_version": "1"
+  }]
+}
+```
+
+Unknown fields, unsupported origins, invalid template identities and credential
+reuse across tenants fail startup. The service accepts at most 128 tenants and
+1 MiB of configuration. Each tenant token is its existing sandbox-access runtime
+credential. The service receives no Google, Kubernetes, provider or platform-admin
+credential and cannot enroll tenants or create a sandbox.
+
+`SANDBOX_PREVIEW_CONTROL_BIND` defaults to `127.0.0.1:8080`;
+`SANDBOX_PREVIEW_PUBLIC_BIND` defaults to `127.0.0.1:8081`. The SRE deployment binds
+the Pod interfaces explicitly and terminates both external transports through
+its TLS sidecar. The control listener is reachable only through enrolled tenant
+TLS proxies. The public listener receives the isolated wildcard preview hosts.
+Do not expose the control listener through the public backend. No TLS bypass,
+ambient HTTP proxy, redirect following or caller-selected upstream is allowed.
+
+`SANDBOX_PREVIEW_WEB_DIR` defaults to `/app/web`. The container runs as UID/GID
+65532. `/healthz` returns 200; control `/readyz` returns 503 until at least one
+valid tenant is enrolled. Neither endpoint proves a real product flow.
+`system-sandbox-preview check-config` validates files without opening listeners.
+
+## User flow and APIs
+
+After actual System work has created its sandbox, open the tenant's
+`/sandbox-previews`. Choose an authorized conversation, supply its exact sandbox
+name and application port, then choose **Open preview**. Explicit sandbox names
+are a pilot requirement; an operator inventory is not discovery authority.
+
+The control surface reuses Foundry UI components. Its private routes are:
+
+| Method and path | Operation |
+| --- | --- |
+| `GET /sandbox-previews` | Authenticated control page |
+| `GET /sandbox-previews/session` | Current user, organizations and CSRF token |
+| `GET /sandbox-previews/conversations?org_id=<UUID>` | Current user's authorized Chief conversations |
+| `POST /sandbox-previews/launch` | Create a bounded launch ticket |
+| `POST /sandbox-previews/revoke` | Cancel an owned preview and its streams |
+
+Launch JSON is `{conversation_id, sandbox_name, port, operation_id}`. Mutations
+require the exact enrolled tenant Origin and `X-Foundry-CSRF`. The response is
+`{url,ticket}`; `url` is a fresh `https://pv-<32 lowercase hex>.tryhamster.dev/__preview/launch`.
+The 64-hex ticket is sent through a top-level form POST with field `ticket` and
+the owning tenant Origin. It is never placed in a URL, referrer or persistent
+browser storage. Its lifetime is 60 seconds and consumption is atomic. Identical
+unconsumed operation retries return the same ticket; changed or consumed operations
+conflict. Revoke JSON is `{preview_host}` and requires the same initiating user
+and original tenant session.
+
+The isolated host receives a separate `__Host-preview` Secure, HttpOnly,
+SameSite=Strict cookie. The preview hostname is never reused. The guest cannot
+set a parent-domain `__Host-` cookie, and duplicate exact authentication cookies
+are rejected. The guest response cannot set cookies or clear browser site state.
+The window has no opener; framing is denied. The control response uses
+`Referrer-Policy: strict-origin` so browsers retain a verifiable form Origin
+without sending paths or query strings. Guest requests receive no Referer.
+
+## Authorization and boundaries
+
+The service extracts only the owning tenant's computed host-only Foundry session
+cookie. It sends that single cookie to the tenant's fixed pinned-TLS
+`/auth/session`, derives the human actor from the verified response, and reads
+the exact conversation through the existing Foundry API. It then asks
+`/internal/sandbox/authorize` for **execute** permission on that conversation,
+actual project and bound sandbox. Read permission alone is insufficient. The
+tenant service credential never substitutes a System actor.
+
+An authenticated access-proxy `GetSandbox` verifies workspace, conversation label,
+Ready state, immutable UUID, guest image and workload-template provenance. Every
+`ForwardTcp` carries that same human context and sandbox UUID and targets only
+`127.0.0.1:<selected port>` inside the sandbox. Existing access-proxy Casbin checks
+remain authoritative. No direct gateway/operator connection is used.
+
+The original 43-character Foundry bearer is retained only in bounded process RAM
+for at most ten minutes. A separate timer revalidates the same user session and
+current execute permission every 20 seconds, with a five-second total deadline.
+Every HTTP request also revalidates. Revocation, logout, authority outage, expiry
+or sandbox replacement closes access, including stalled headers, backpressured
+bodies and idle SSE. A process restart invalidates all tickets and previews.
+There is no session credential backup or automatic replay.
+
+HTTP is parsed over an authenticated `ForwardTcp` connection, with one request
+per connection and no blind retries. Browser Cookie/Authorization, Referer,
+platform identity and hop-by-hop headers are removed before the guest. Response
+Set-Cookie, CORS authority and site-clearing headers are removed. Unsafe methods
+require the preview's own exact Origin; same-site sibling previews cannot use
+the victim's cookie. Cross-origin embedded Fetch Metadata requests are denied.
+CONNECT, upgrades, unsupported framing and ambiguous authority are rejected.
+HTTP/SSE is supported; WebSockets and guest-cookie applications are outside this
+pilot surface.
+
+Fixed bounds are 64 pending/active previews globally, eight per tenant, two per
+actor, four concurrent HTTP streams per preview, 128 active operations globally,
+120 operations per validated identity per minute, 32 KiB/100 headers, 32 MiB
+request body and 64 MiB response body. Unknown hosts cannot allocate rate-limit
+identities. The ingress may enforce a narrower body limit. Final guest bytes are
+drained on successful gRPC EOF; errors and bounds cancel immediately.
+
+## Checks and delivery
+
+Install the existing Studio web lockfile dependencies, then run:
+
+```sh
+CARGO_TARGET_DIR=/absolute/shared/bounded/target packages/sandbox-preview/scripts/check.sh
+cargo audit --file packages/sandbox-preview/Cargo.lock
+```
+
+The component builds its own control bundle from the existing shared UI source.
+The check includes unit, authorization/HTTP flow, actual pinned-TLS HTTP/2 gRPC,
+and a headless Chromium form/cookie/redirect/revocation test. Chromium uses a
+disposable local CONNECT proxy and self-signed TLS fixture; certificate bypass is
+confined to that isolated test browser, with no external destination permitted.
+This fixture is not evidence of Google sign-in or a hosted Compose preview.
+
+Use the release's immutable image digest and reviewed SRE configuration. Before
+public rollout, qualify the exact service image against a real authenticated
+tenant System sandbox and adversarial sibling tenant. Preserve public route
+ownership, cookie isolation, stream revocation and current provider/runtime
+evidence. The existing adapter helper alone does not establish product completion.
