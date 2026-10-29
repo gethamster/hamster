@@ -338,3 +338,47 @@ The matching native adapter selects its operator resource profile with
 size, so Access does not transmit or independently verify the 256 GiB private
 disk. A green enrollment or Access test does not establish adapter resource
 qualification or host concurrency capacity.
+
+## Standalone local owner enrollment
+
+`deployment_profile: "standalone-local"` is a single local installation: tenant
+and workspace `local`, `team-local`, and `sandbox-local`. It requires
+`sandbox_resource_profile: "local-1cpu-2gib"`, no network profile, and these fixed
+addresses:
+
+- Access listener `127.0.0.1:17420`; existing TLS frontend/issuer `https://127.0.0.1:17421`.
+- OpenShell gateway `https://127.0.0.1:29670`.
+- Real Studio authorization `https://127.0.0.1:17411/internal/sandbox/authorize`.
+
+Omit `google_audience` and `provisioner_emails` in this profile. Hosted and
+standalone Foundry profiles retain their existing Google provisioner checks.
+Local mode does not register the privileged HTTP workspace enrollment, deletion,
+or snapshot routes. Ordinary sandbox requests still require the enrolled service
+credential, actual actor/organization/conversation/operation context, and current
+Studio authorization. Enrollment grants only Workspace User and deny-all egress;
+it does not grant human, organization, conversation, model, or network authority.
+
+Use the installed production Access binary as the OS user that owns its private
+configuration, signer/operator keys, and dedicated state directory:
+
+```sh
+system-sandbox-access enroll-local --config /absolute/access.json --foundry-ca /absolute/studio-ca.pem
+system-sandbox-access remove-local --config /absolute/access.json
+```
+
+Configuration and private keys must be owner-only files. Public certificates and
+JWKS may be owner-writable/public-readable. Paths must be absolute and cannot
+traverse symlinks; the dedicated state directory must be mode 0700. Unsafe
+existing permissions are rejected rather than silently changed. Commands use an
+OS file lock, the production durable store, and the existing gateway operator
+mTLS connection. Enrollment prints a nonsecret JSON receipt with a
+`credential_file` reference; it never prints the token or key material. Retries
+reuse the same credential and reject foreign workspace, membership, certificate,
+or template state.
+
+Removal refuses a nonempty or foreign workspace, reconciles the owned template
+and memberships, then tombstones enrollment and removes its credential. A removed
+`local` enrollment cannot be re-created with the same state directory. A failed
+partial enrollment should be retried to completion before normal removal. The
+commands do not create PKI or configure the TLS frontend, gateway, Studio, or
+machine runtime; use their existing installation/configuration paths.

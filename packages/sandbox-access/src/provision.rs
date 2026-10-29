@@ -136,14 +136,39 @@ pub async fn enroll(
     app.identity
         .provisioner(&app.config, &app.http, &headers)
         .await?;
+    let outcome = enroll_workspace(&app, &tenant, input).await?;
+    use axum::response::IntoResponse;
+    Ok(([("cache-control","no-store")],Json(json!({"tenant_id":outcome.binding.tenant_id,"workspace_id":outcome.binding.workspace_id,"team_namespace":outcome.binding.team_namespace,"sandbox_namespace":outcome.binding.sandbox_namespace,"tenant_principal":outcome.binding.tenant_principal,"service_token":outcome.service_token,"workload_template":crate::templates::NAME,"workload_template_version":outcome.template_version,"sandbox_image":app.config.sandbox_image}))).into_response())
+}
+
+pub(crate) struct EnrollmentOutcome {
+    pub binding: Binding,
+    pub template_version: String,
+    pub service_token: String,
+}
+impl std::fmt::Debug for EnrollmentOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EnrollmentOutcome")
+            .field("binding", &self.binding)
+            .field("template_version", &self.template_version)
+            .field("service_token", &"[redacted]")
+            .finish()
+    }
+}
+/// Reconcile operator-owned placement with the existing authenticated gateway.
+pub(crate) async fn enroll_workspace(
+    app: &App,
+    tenant: &str,
+    input: Enrollment,
+) -> Result<EnrollmentOutcome, ApiError> {
     app.config
         .deployment_profile
-        .tenant_name(&tenant)
+        .tenant_name(tenant)
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant"))?;
     let _guard = app.store.mutation.lock().await;
     let mut binding = app
         .store
-        .prepare(&tenant)
+        .prepare(tenant)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
     input.validate(&binding)?;
     let _expected_members = expected_members(
@@ -188,10 +213,10 @@ pub async fn enroll(
         ));
     }
 
-    let mut client = admin_client(&app).await?;
+    let mut client = admin_client(app).await?;
     let existing = client
         .get_workspace(request(
-            &app,
+            app,
             GetWorkspaceRequest {
                 name: binding.workspace_id.clone(),
             },
@@ -202,11 +227,11 @@ pub async fn enroll(
         Err(error) if error.code() == tonic::Code::NotFound => {
             client
                 .create_workspace(request(
-                    &app,
+                    app,
                     CreateWorkspaceRequest {
                         name: binding.workspace_id.clone(),
                         labels: HashMap::from([
-                            ("platform.tenant-id".into(), tenant.clone()),
+                            ("platform.tenant-id".into(), tenant.to_owned()),
                             ("platform.managed-by".into(), "sandbox-access".into()),
                         ]),
                         request_id: String::new(),
@@ -222,7 +247,12 @@ pub async fn enroll(
     let metadata = workspace
         .and_then(|w| w.metadata)
         .ok_or(ApiError(StatusCode::BAD_GATEWAY, "invalid_workspace"))?;
-    if metadata.labels.get("platform.tenant-id") != Some(&tenant)
+    if metadata.name != binding.workspace_id
+        || metadata
+            .labels
+            .get("platform.tenant-id")
+            .map(String::as_str)
+            != Some(tenant)
         || metadata
             .labels
             .get("platform.managed-by")
@@ -250,12 +280,13 @@ pub async fn enroll(
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
     let token = app
         .store
-        .credential(&tenant)
+        .credential(tenant)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
-    use axum::response::IntoResponse;
-    Ok(([("cache-control","no-store")], Json(
-        json!({"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,"team_namespace":binding.team_namespace,"sandbox_namespace":binding.sandbox_namespace,"tenant_principal":binding.tenant_principal,"service_token":token,"workload_template":crate::templates::NAME,"workload_template_version":template_version,"sandbox_image":app.config.sandbox_image}),
-    )).into_response())
+    Ok(EnrollmentOutcome {
+        binding,
+        template_version,
+        service_token: token,
+    })
 }
 
 /// Delete an empty, owned workspace before removing its durable tenant identity.
@@ -268,18 +299,26 @@ pub async fn remove(
     app.identity
         .provisioner(&app.config, &app.http, &headers)
         .await?;
+    remove_workspace(&app, &tenant).await
+}
+
+pub(crate) async fn remove_workspace(app: &App, tenant: &str) -> Result<StatusCode, ApiError> {
+    app.config
+        .deployment_profile
+        .tenant_name(tenant)
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant"))?;
     let _guard = app.store.mutation.lock().await;
     let Some(binding) = app
         .store
-        .binding(&tenant)
+        .binding(tenant)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?
     else {
         return Ok(StatusCode::NO_CONTENT);
     };
-    let mut client = admin_client(&app).await?;
+    let mut client = admin_client(app).await?;
     let list = client
         .list_sandboxes(request(
-            &app,
+            app,
             ListSandboxesRequest {
                 workspace_scope: scope(&binding.workspace_id),
                 page_size: 1,
@@ -309,7 +348,7 @@ pub async fn remove(
     membership::remove_members(&mut client, &binding, app.config.deployment_profile).await?;
     client
         .delete_workspace(request(
-            &app,
+            app,
             DeleteWorkspaceRequest {
                 name: binding.workspace_id,
                 allow_missing: true,
@@ -319,7 +358,7 @@ pub async fn remove(
         .await
         .map_err(remote)?;
     app.store
-        .remove(&tenant)
+        .remove(tenant)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
     Ok(StatusCode::NO_CONTENT)
 }

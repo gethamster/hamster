@@ -3,6 +3,9 @@ pub mod config;
 pub mod fences;
 pub mod identity;
 pub mod limits;
+pub mod local_operator;
+#[cfg(test)]
+mod local_operator_tests;
 pub mod network_profile;
 pub mod policy;
 pub mod provision;
@@ -63,9 +66,31 @@ pub struct App {
     pub fences: fences::Fences,
 }
 
+impl App {
+    /// Initialize the existing signer, private store and verified gateway transports.
+    pub fn from_config(config: config::Config) -> anyhow::Result<Self> {
+        config.validate()?;
+        let ca = std::fs::read(&config.private_ca_file)?;
+        let http = reqwest::Client::builder()
+            .add_root_certificate(reqwest::Certificate::from_pem(&ca)?)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(10))
+            .build()?;
+        Ok(Self {
+            store: store::Store::open_for_profile(&config.state_dir, config.deployment_profile)?,
+            identity: identity::Identity::load(&config)?,
+            http,
+            upstream: proxy::Upstream::new(&ca)?,
+            config: Arc::new(config),
+            limits: Default::default(),
+            fences: Default::default(),
+        })
+    }
+}
+
 /// Construct private provisioning, identity discovery, and bounded gRPC routes.
 pub fn router(app: App) -> Router {
-    Router::new()
+    let router = Router::new()
         .route(
             "/healthz",
             get(|| async { axum::http::StatusCode::NO_CONTENT }),
@@ -80,14 +105,18 @@ pub fn router(app: App) -> Router {
             get(identity::discovery),
         )
         .route("/.well-known/jwks.json", get(identity::jwks))
-        .route(
+        .route("/openshell.v1.OpenShell/{method}", post(proxy::forward));
+    let router = if app.config.deployment_profile == config::DeploymentProfile::StandaloneLocal {
+        router
+    } else {
+        router.route(
             "/v1/tenants/{tenant}/workspace",
             put(provision::enroll)
                 .delete(provision::remove)
                 .get(snapshot::read),
         )
-        .route("/openshell.v1.OpenShell/{method}", post(proxy::forward))
-        .with_state(app)
+    };
+    router.with_state(app)
 }
 
 /// A deliberately terse public error that never includes provider details or tokens.

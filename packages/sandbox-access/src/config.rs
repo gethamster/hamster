@@ -13,12 +13,18 @@ pub enum DeploymentProfile {
     Hosted,
     /// One native Foundry with fixed loopback TLS authorities.
     StandaloneFoundry,
+    /// One operator-owned local installation without cloud provisioner identity.
+    StandaloneLocal,
 }
 impl DeploymentProfile {
     /// Validate an ID within the operator-selected deployment boundary.
     pub fn tenant_name(self, tenant: &str) -> anyhow::Result<String> {
         match self {
             Self::Hosted => tenant_name(tenant),
+            Self::StandaloneLocal => {
+                ensure!(tenant == "local", "local installation tenant required");
+                Ok(tenant.to_owned())
+            }
             Self::StandaloneFoundry => {
                 ensure!(tenant == "foundry", "standalone Foundry tenant required");
                 Ok(tenant.to_owned())
@@ -80,7 +86,9 @@ pub struct Config {
     #[serde(skip)]
     pub network_profile: Option<crate::network_profile::Profile>,
     pub foundry_endpoint_template: String,
+    #[serde(default)]
     pub google_audience: String,
+    #[serde(default)]
     pub provisioner_emails: BTreeSet<String>,
     pub state_dir: PathBuf,
     pub signing_key_file: PathBuf,
@@ -137,8 +145,11 @@ impl Config {
             (1..=30).contains(&self.authorization_recheck_seconds),
             "authorization recheck must be within 30 seconds"
         );
-        for endpoint in [&self.issuer, &self.gateway_endpoint, &self.google_audience] {
+        for endpoint in [&self.issuer, &self.gateway_endpoint] {
             secure_url(endpoint)?;
+        }
+        if self.deployment_profile != DeploymentProfile::StandaloneLocal {
+            secure_url(&self.google_audience)?;
         }
         match self.deployment_profile {
             DeploymentProfile::Hosted => {
@@ -160,6 +171,36 @@ impl Config {
                     endpoint.ends_with("/internal/sandbox/authorize"),
                     "fixed Foundry authorization path required"
                 );
+            }
+            DeploymentProfile::StandaloneLocal => {
+                ensure!(
+                    self.listen == "127.0.0.1:17420".parse()?
+                        && self.issuer == "https://127.0.0.1:17421"
+                        && self.gateway_endpoint == "https://127.0.0.1:29670"
+                        && self.foundry_endpoint_template
+                            == "https://127.0.0.1:17411/internal/sandbox/authorize",
+                    "fixed local loopback authorities required"
+                );
+                ensure!(
+                    self.google_audience.is_empty() && self.provisioner_emails.is_empty(),
+                    "local enrollment uses only the OS owner"
+                );
+                ensure!(
+                    self.sandbox_resource_profile == SandboxResourceProfile::Local1Cpu2Gib
+                        && self.network_profile.is_none()
+                        && self.network_profile_file.is_none(),
+                    "local enrollment requires lightweight deny-all User-only authority"
+                );
+                for path in [
+                    &self.state_dir,
+                    &self.signing_key_file,
+                    &self.jwks_file,
+                    &self.private_ca_file,
+                    &self.admin_client_cert_file,
+                    &self.admin_client_key_file,
+                ] {
+                    ensure!(path.is_absolute(), "local operator paths must be absolute");
+                }
             }
             DeploymentProfile::StandaloneFoundry => {
                 ensure!(
@@ -189,16 +230,18 @@ impl Config {
             !self.signing_key_id.is_empty() && self.signing_key_id.len() <= 128,
             "invalid signing key ID"
         );
-        ensure!(
-            !self.provisioner_emails.is_empty(),
-            "explicit provisioner identity required"
-        );
-        ensure!(
-            self.provisioner_emails
-                .iter()
-                .all(|e| e.ends_with(".iam.gserviceaccount.com")),
-            "only service-account provisioners accepted"
-        );
+        if self.deployment_profile != DeploymentProfile::StandaloneLocal {
+            ensure!(
+                !self.provisioner_emails.is_empty(),
+                "explicit provisioner identity required"
+            );
+            ensure!(
+                self.provisioner_emails
+                    .iter()
+                    .all(|e| e.ends_with(".iam.gserviceaccount.com")),
+                "only service-account provisioners accepted"
+            );
+        }
         Ok(())
     }
 }

@@ -112,7 +112,7 @@ impl Store {
         }
         Ok(self.bindings()?.remove(tenant))
     }
-    fn credential_path(&self, tenant: &str) -> PathBuf {
+    pub(crate) fn credential_path(&self, tenant: &str) -> PathBuf {
         self.root.join("credentials").join(format!(
             "{}.token",
             hex::encode(Sha256::digest(tenant.as_bytes()))
