@@ -5,7 +5,6 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
-use sqlx::postgres::PgPoolOptions;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
@@ -54,7 +53,7 @@ async fn promote(State(mock): State<Mock>, Json(body): Json<Value>) -> Json<Valu
     use hmac::{Hmac, Mac};
     let mut verifier = Hmac::<Sha256>::new_from_slice(
         &STANDARD
-            .decode(std::env::var("FOUNDRY_ACCEPTANCE_KEY").unwrap())
+            .decode(studio_core::env::var("STUDIO_ACCEPTANCE_KEY").unwrap())
             .unwrap(),
     )
     .unwrap();
@@ -137,25 +136,10 @@ async fn horde_mock(
 #[tokio::test]
 #[ignore = "requires explicitly supplied scratch TEST_DATABASE_URL; no live delivery"]
 async fn postgres_guarded_acceptance_recovery() -> anyhow::Result<()> {
-    let database = std::env::var("TEST_DATABASE_URL")?;
-    let admin = sqlx::PgPool::connect(&database).await?;
-    let schema = format!("decision_auto_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let search_path = format!("SET search_path TO {schema}");
-    let pool = PgPoolOptions::new()
-        .max_connections(8)
-        .after_connect(move |conn, _| {
-            let sql = search_path.clone();
-            Box::pin(async move {
-                sqlx::query(&sql).execute(conn).await?;
-                Ok(())
-            })
-        })
-        .connect(&database)
-        .await?;
-    sqlx::migrate!().run(&pool).await?;
+    let scratch = studio_db::test_util::TestSchema::create("decision_auto", 8).await?;
+    let schema = scratch.name().to_owned();
+    let pool = scratch.pool();
+    studio_db::migrate(&pool).await?;
     let actor = Uuid::new_v4();
     let org: Uuid = std::env::var("DECISION_FIXTURE_ORG")?.parse()?;
     let project = Uuid::new_v4();
@@ -201,7 +185,7 @@ async fn postgres_guarded_acceptance_recovery() -> anyhow::Result<()> {
             local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
-            adam_service_secret: None,
+            harness_service_secret: None,
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
     };
@@ -230,7 +214,7 @@ async fn postgres_guarded_acceptance_recovery() -> anyhow::Result<()> {
         axum::serve(listener, app).await.unwrap();
     });
     // The private launch harness supplies isolated child environment before Tokio starts.
-    assert_eq!(std::env::var("FOUNDRY_RELEASES_URL")?, url);
+    assert_eq!(studio_core::env::var("STUDIO_RELEASES_URL")?, url);
     let payload = json!({"commit":"a".repeat(40),"validationId":"validation","previewId":"preview","artifactDigest":"sha256:fixture"});
     let cp = json!({"tenant_id":"fixture","project_id":"fixture","thread_id":thread.to_string(),"brief_id":thread.to_string(),"run_id":"run","branch_ref":"branch","commit_sha":payload["commit"],"validation_id":"validation"});
     let preview = json!({"preview_id":"preview","artifact_digest":"sha256:fixture"});
@@ -313,7 +297,7 @@ async fn postgres_guarded_acceptance_recovery() -> anyhow::Result<()> {
         .bind(document)
         .execute(&pool)
         .await?;
-    let signing_key = STANDARD.decode(std::env::var("FOUNDRY_ACCEPTANCE_KEY")?)?;
+    let signing_key = STANDARD.decode(studio_core::env::var("STUDIO_ACCEPTANCE_KEY")?)?;
     assert_eq!(signing_key.len(), 32);
     let mut tx = pool.begin().await?;
     let frozen =
@@ -673,10 +657,7 @@ async fn postgres_guarded_acceptance_recovery() -> anyhow::Result<()> {
     ));
     assert_eq!(mock.posts.load(Ordering::SeqCst), 0);
     server.abort();
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     Ok(())
 }
 #[test]

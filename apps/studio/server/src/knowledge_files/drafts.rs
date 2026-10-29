@@ -1,6 +1,6 @@
 //! Draft-tree checkpoints for a Chief working copy in the team workspace.
 //! A draft tree's durable identity is its Chief conversation (ADR 0007), not the
-//! sandbox or Adam session: a replacement or woken workspace rebuilds each tree
+//! sandbox or harness session: a replacement or woken workspace rebuilds each tree
 //! from exact versions, and one member's separate conversations never mix.
 //! Publication stays separate.
 use super::*;

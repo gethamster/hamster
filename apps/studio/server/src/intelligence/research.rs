@@ -39,7 +39,7 @@ fn unavailable() -> AppError {
     AppError::Unavailable("Research source is not configured or is unavailable.".into())
 }
 fn configured() -> AppResult<Vec<Source>> {
-    let raw = std::env::var("FOUNDRY_RESEARCH_SOURCES_JSON").unwrap_or_else(|_| "[]".into());
+    let raw = studio_core::env::var("STUDIO_RESEARCH_SOURCES_JSON").unwrap_or_else(|_| "[]".into());
     if raw.len() > 128 * 1024 {
         return Err(unavailable());
     }

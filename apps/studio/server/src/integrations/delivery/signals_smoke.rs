@@ -6,16 +6,10 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::get,
 };
-use sqlx::{
-    PgPool,
-    postgres::{PgConnectOptions, PgPoolOptions},
-};
-use std::{
-    str::FromStr,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
+use sqlx::PgPool;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 #[derive(Clone)]
@@ -77,20 +71,10 @@ async fn resolutions(State(owner): State<Owner>, Path(id): Path<String>) -> Json
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
 async fn postgres_signals_discovery_feedback_smoke() -> anyhow::Result<()> {
     let url = std::env::var("TEST_DATABASE_URL")?;
-    let admin = PgPool::connect(&url).await?;
-    let schema = format!("signals_read_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let pool = PgPoolOptions::new()
-        .max_connections(8)
-        .connect_with(PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]))
-        .await?;
+    let scratch = studio_db::test_util::TestSchema::create("signals_read", 8).await?;
+    let pool = scratch.pool();
     let result = exercise(pool.clone(), url).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     result
 }
 
@@ -106,11 +90,11 @@ async fn component_projection(
     let conversation = Uuid::new_v4();
     sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
         .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).execute(&state.pool).await?;
-    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,adam_session_id,application_id,runtime_url,application_revision,execution_tenant,execution_project) VALUES($1,$2,$3,$4,$5,'component-projection','component-native-session','system-agent',$6,'component-native-revision','signals-smoke','signals-project')")
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,harness_session_id,application_id,runtime_url,application_revision,execution_tenant,execution_project) VALUES($1,$2,$3,$4,$5,'component-projection','component-native-session','system-agent',$6,'component-native-revision','signals-smoke','signals-project')")
         .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(origin).execute(&state.pool).await?;
     let horde_only = json!({"signals-project":{"organizationId":org,"tenantId":"signals-smoke","hordeToken":"fixture-horde-only","repo":"/workspace/component"}}).to_string();
     unsafe {
-        std::env::set_var("FOUNDRY_BACKEND_CREDENTIALS_JSON", &horde_only);
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", &horde_only);
     }
     let before = owner.reads.load(Ordering::SeqCst);
     let readable = conversations::load(state, actor, conversation, "read").await?;
@@ -138,7 +122,7 @@ async fn component_projection(
         "a Horde-only component has no Signals read entitlement"
     );
     assert_eq!(
-        std::env::var("FOUNDRY_BACKEND_CREDENTIALS_JSON")?,
+        studio_core::env::var("STUDIO_BACKEND_CREDENTIALS_JSON")?,
         horde_only,
         "projection must not enroll or broaden service credentials"
     );
@@ -157,12 +141,12 @@ async fn component_projection(
         json!({"signals-project":{"organizationId":org,"tenantId":7,"hordeToken":"fixture-horde-only"}}).to_string(),
         json!({"signals-project":{"organizationId":org,"tenantId":"signals-smoke","signalsToken":7}}).to_string(),
     ] {
-        unsafe { std::env::set_var("FOUNDRY_BACKEND_CREDENTIALS_JSON", invalid); }
+        unsafe { std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", invalid); }
         assert!(project_thread(state, actor, thread).await.is_err(), "an invalid component binding must not become an optional Signals skip");
         assert_eq!(owner.reads.load(Ordering::SeqCst), before);
     }
     unsafe {
-        std::env::set_var("FOUNDRY_BACKEND_CREDENTIALS_JSON", &horde_only);
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", &horde_only);
     }
     sqlx::query("UPDATE users SET active=false WHERE id=$1")
         .bind(actor)
@@ -178,7 +162,7 @@ async fn component_projection(
         .execute(&state.pool)
         .await?;
     unsafe {
-        std::env::set_var("FOUNDRY_BACKEND_CREDENTIALS_JSON", json!({"signals-project":{"organizationId":org,"tenantId":"signals-smoke","signalsToken":"fixture-only"}}).to_string());
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", json!({"signals-project":{"organizationId":org,"tenantId":"signals-smoke","signalsToken":"fixture-only"}}).to_string());
     }
     owner.forbid.store(true, Ordering::SeqCst);
     assert!(
@@ -194,7 +178,7 @@ async fn component_projection(
 }
 
 async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::migrate(&pool).await?;
     let actor = Uuid::new_v4();
     let outsider = Uuid::new_v4();
     let project = Uuid::new_v4();
@@ -216,7 +200,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
-            adam_service_secret: Some(secret.clone()),
+            harness_service_secret: Some(secret.clone()),
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
     };
@@ -262,19 +246,19 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     );
     // Ignored test is intentionally isolated: fixture credentials only, never owner credentials.
     let previous: Vec<_> = [
-        "FOUNDRY_ADAM_SERVICE_SECRET",
-        "FOUNDRY_ADAM_URL",
-        "FOUNDRY_SIGNALS_URL",
-        "FOUNDRY_BACKEND_CREDENTIALS_JSON",
+        "STUDIO_HARNESS_SERVICE_SECRET",
+        "STUDIO_HARNESS_URL",
+        "STUDIO_SIGNALS_URL",
+        "STUDIO_BACKEND_CREDENTIALS_JSON",
     ]
     .iter()
     .map(|key| (*key, std::env::var(key).ok()))
     .collect();
     unsafe {
-        std::env::set_var("FOUNDRY_ADAM_SERVICE_SECRET", &secret);
-        std::env::set_var("FOUNDRY_ADAM_URL", &origin);
-        std::env::set_var("FOUNDRY_SIGNALS_URL", &origin);
-        std::env::set_var("FOUNDRY_BACKEND_CREDENTIALS_JSON",json!({"signals-project":{"organizationId":org,"tenantId":"signals-smoke","signalsToken":"fixture-only"}}).to_string());
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", &secret);
+        std::env::set_var("STUDIO_HARNESS_URL", &origin);
+        std::env::set_var("STUDIO_SIGNALS_URL", &origin);
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON",json!({"signals-project":{"organizationId":org,"tenantId":"signals-smoke","signalsToken":"fixture-only"}}).to_string());
     }
     let result=async {
         component_projection(&state, &owner, org, actor, project, thread, &origin).await?;

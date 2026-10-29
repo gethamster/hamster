@@ -1,0 +1,27 @@
+[package]
+name = "studio-db"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Studio's PostgreSQL schema, migrations and isolated test schemas"
+
+[features]
+test-util = ["dep:anyhow", "dep:tokio", "dep:uuid"]
+
+[dependencies]
+sqlx.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+anyhow = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+
+
+[dev-dependencies]
+anyhow.workspace = true
+studio-db = { path = ".", features = ["test-util"] }
+tokio.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

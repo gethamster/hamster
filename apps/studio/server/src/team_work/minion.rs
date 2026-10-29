@@ -35,7 +35,7 @@ pub struct Route {
 }
 
 fn service_secret() -> AppResult<String> {
-    std::env::var("FOUNDRY_ADAM_SERVICE_SECRET")
+    studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")
         .ok()
         .filter(|s| s.len() >= 32)
         .ok_or(AppError::Unauthorized)
@@ -114,7 +114,7 @@ pub(crate) async fn place_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
 ) -> AppResult<()> {
-    match std::env::var("FOUNDRY_TEAM_MINION_PROVIDER").as_deref() {
+    match studio_core::env::var("STUDIO_TEAM_MINION_PROVIDER").as_deref() {
         Err(_) => Ok(()),
         Ok("openshell") => {
             sqlx::query("INSERT INTO team_minion_environments(thread_id,provider) VALUES($1,'openshell') ON CONFLICT DO NOTHING")
@@ -342,6 +342,9 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
     }
     if action.starts_with("workspace_") {
         return super::workspace::lifecycle(state, action, input).await;
+    }
+    if action == "thread_knowledge" {
+        return super::knowledge_bundle::bundle(state, id(input, "threadId")?).await;
     }
     let thread = id(input, "threadId")?;
     let generation = input["generation"]

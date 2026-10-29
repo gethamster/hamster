@@ -1,7 +1,6 @@
 //! Opt-in local fixture using real System grants, authorization and publication code.
 //! Requires a private PostgreSQL database and a private output directory.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use foundry::{AppState, authz::Authorization, config::Config};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::{
@@ -9,6 +8,7 @@ use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 use std::{os::unix::fs::PermissionsExt, str::FromStr, sync::Arc};
+use studio::{AppState, authz::Authorization, config::Config};
 use uuid::Uuid;
 
 #[tokio::main]
@@ -58,7 +58,7 @@ async fn main() -> anyhow::Result<()> {
         .max_connections(16)
         .connect_with(PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]))
         .await?;
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::migrate(&pool).await?;
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(Config {
@@ -75,7 +75,7 @@ async fn main() -> anyhow::Result<()> {
             local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
-            adam_service_secret: Some(std::env::var("ADAM_FOUNDRY_SERVICE_SECRET")?),
+            harness_service_secret: Some(std::env::var("ADAM_FOUNDRY_SERVICE_SECRET")?),
         }),
         authz: Arc::new(Authorization::new(pool.clone()).await?),
     };
@@ -124,7 +124,7 @@ async fn main() -> anyhow::Result<()> {
     }
     let listener = tokio::net::TcpListener::bind(state.config.bind).await?;
     println!("Local knowledge fixture ready on 127.0.0.1:18780; client grants retained privately.");
-    axum::serve(listener, foundry::router(state))
+    axum::serve(listener, studio::router(state))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })

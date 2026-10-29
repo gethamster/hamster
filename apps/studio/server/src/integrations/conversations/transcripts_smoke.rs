@@ -1,0 +1,396 @@
+//! ADR 0008 regression: a conversation's history and continuation survive the replacement of
+//! the sandbox whose harness served it. Owning browser commands and Postgres are real; the
+//! harness is a mock session server that loses every session when "replaced".
+
+use super::super::history_as;
+use super::*;
+use crate::config::Config;
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{Path, Query, State},
+    http::{Request, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use tower::ServiceExt;
+
+/// A harness whose sessions live in memory, like a sandbox's SQLite journal.
+#[derive(Clone, Default)]
+struct Harness {
+    sessions: Arc<Mutex<HashMap<String, Vec<Value>>>>,
+    created: Arc<Mutex<Vec<Value>>>,
+    messages: Arc<Mutex<Vec<Value>>>,
+}
+
+impl Harness {
+    fn replace_sandbox(&self) {
+        self.sessions.lock().unwrap().clear();
+    }
+}
+
+async fn prewarm(State(harness): State<Harness>, Json(body): Json<Value>) -> Json<Value> {
+    let mut created = harness.created.lock().unwrap();
+    let session = format!("session-{}", created.len() + 1);
+    created.push(body);
+    harness
+        .sessions
+        .lock()
+        .unwrap()
+        .insert(session.clone(), vec![]);
+    Json(json!({"sessionId":session}))
+}
+
+async fn message(
+    State(harness): State<Harness>,
+    Path(session): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut sessions = harness.sessions.lock().unwrap();
+    let Some(events) = sessions.get_mut(&session) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"Session not found."})),
+        )
+            .into_response();
+    };
+    let text = body["message"].as_str().unwrap_or_default().to_owned();
+    let turn = events.len();
+    events.push(json!({"type":"message.received","data":{"message":text,"turnId":turn}}));
+    events.push(json!({"type":"message.completed","data":{"message":format!("Echo: {text}"),"turnId":turn}}));
+    harness.messages.lock().unwrap().push(body);
+    Json(json!({"sessionId":session,"accepted":true})).into_response()
+}
+
+async fn stream(
+    State(harness): State<Harness>,
+    Path(session): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let sessions = harness.sessions.lock().unwrap();
+    let Some(events) = sessions.get(&session) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"Session not found."})),
+        )
+            .into_response();
+    };
+    let start: usize = query
+        .get("startIndex")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let mut body = String::from("\n");
+    for event in events.iter().skip(start) {
+        body.push_str(&event.to_string());
+        body.push('\n');
+    }
+    let tail = events.len() as i64 - 1;
+    ([("x-eve-stream-tail-index", tail.to_string())], body).into_response()
+}
+
+struct Environment(Vec<(&'static str, Option<String>)>);
+impl Environment {
+    fn capture() -> Self {
+        Self(
+            [
+                "STUDIO_ORGANIZATION_EXECUTION_JSON",
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "STUDIO_HARNESS_URL",
+                "STUDIO_BACKEND_CREDENTIALS_JSON",
+            ]
+            .into_iter()
+            .map(|key| (key, std::env::var(key).ok()))
+            .collect(),
+        )
+    }
+}
+impl Drop for Environment {
+    fn drop(&mut self) {
+        for (key, value) in &self.0 {
+            // SAFETY: database smokes run one at a time.
+            unsafe {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_history_and_continuation_survive_workspace_replacement() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("transcripts", exercise).await
+}
+
+async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _environment = Environment::capture();
+    let actor = Uuid::new_v4();
+    let thread = Uuid::new_v4();
+    let state = AppState {
+        pool: pool.clone(),
+        authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+        config: Arc::new(Config {
+            federation: Default::default(),
+            bind: "127.0.0.1:0".parse()?,
+            database_url: String::new(),
+            public_origin: "http://localhost".into(),
+            web_dir: "web/dist".into(),
+            google_client_id: None,
+            google_client_secret: None,
+            bootstrap_subject: None,
+            installation: "transcripts-smoke".into(),
+            smoke_token: Some("synthetic-isolated-token".into()),
+            local_container: false,
+            agent_mcp_url: None,
+            agent_oauth_clients: vec![],
+            harness_service_secret: None,
+        }),
+    };
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Person A')")
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,NULL,'thread',$3)")
+        .bind(thread)
+        .bind(org)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
+    state
+        .authz
+        .grant_owner_in_tx(&mut tx, org, thread, actor)
+        .await?;
+    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','On-disk question','Where does knowledge live?')")
+        .bind(thread)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    let harness = Harness::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let runtime = format!("http://{}", listener.local_addr()?);
+    let router = Router::new()
+        .route("/eve/v1/session", post(prewarm))
+        .route("/eve/v1/session/{id}", post(message))
+        .route("/eve/v1/session/{id}/stream", get(stream))
+        .with_state(harness.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    // SAFETY: database smokes run one at a time; Environment restores these on drop.
+    unsafe {
+        std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"rev"}}).to_string());
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(48));
+        std::env::set_var("STUDIO_HARNESS_URL", &runtime);
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
+    }
+    let token = "t".repeat(43);
+    sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'synthetic-csrf','smoke',now()+interval '1 hour')")
+        .bind(Uuid::new_v4())
+        .bind(actor)
+        .bind(hex::encode(Sha256::digest(token.as_bytes())))
+        .execute(&pool)
+        .await?;
+    let app = crate::router(state.clone());
+
+    // Person A talks to Chief.
+    let first = "Where does decided knowledge live on disk?";
+    let (status, view) = command(&app, &pool, thread, &token, first).await?;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let conversation: Uuid = view["conversationId"].as_str().unwrap().parse()?;
+    assert!(
+        sync_due(&state).await?,
+        "an active session is due for its first copy"
+    );
+    let history = history_as(&state, actor, conversation).await?;
+    assert_eq!(history["events"].as_array().unwrap().len(), 2);
+
+    // The workspace is replaced: the new sandbox's harness knows no session.
+    harness.replace_sandbox();
+    let history = history_as(&state, actor, conversation).await?;
+    let events = history["events"].as_array().unwrap();
+    assert_eq!(
+        events.len(),
+        2,
+        "history is served from Studio, not the lost sandbox"
+    );
+    assert_eq!(events[0]["data"]["message"], first);
+    let (state_1, reason): (String, Option<String>) = sqlx::query_as(
+        "SELECT state,ended_reason FROM conversation_sessions WHERE conversation_id=$1 AND generation=1",
+    )
+    .bind(conversation)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        (state_1.as_str(), reason.as_deref()),
+        ("ended", Some(SESSION_MISSING))
+    );
+
+    // Person A continues the same conversation.
+    let second = "And who may accept a decision?";
+    let (status, view) = command(&app, &pool, thread, &token, second).await?;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(
+        view["conversationId"].as_str(),
+        Some(conversation.to_string().as_str())
+    );
+    let created = harness.created.lock().unwrap().clone();
+    assert_eq!(created.len(), 2, "a new session generation was created");
+    assert_eq!(
+        created[1]["operationId"],
+        format!("foundry-prewarm:{conversation}:2")
+    );
+    let messages = harness.messages.lock().unwrap().clone();
+    let context = messages.last().unwrap()["clientContext"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|c| c.starts_with("This conversation continues"))
+        .expect("the new generation is seeded with earlier turns")
+        .to_owned();
+    assert!(context.contains(&format!("User: {first}")), "{context}");
+    assert!(
+        context.contains(&format!("Assistant: Echo: {first}")),
+        "{context}"
+    );
+    assert!(context.len() < 13_000, "the seed is bounded, not a replay");
+
+    assert!(sync_due(&state).await?);
+    let history = history_as(&state, actor, conversation).await?;
+    let messages: Vec<&str> = history["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["data"]["message"].as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            first,
+            &format!("Echo: {first}"),
+            second,
+            &format!("Echo: {second}")
+        ]
+    );
+    // Copies are idempotent.
+    history_as(&state, actor, conversation).await?;
+    let stored: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM conversation_events WHERE conversation_id=$1")
+            .bind(conversation)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stored, 4);
+    let sessions: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT generation,harness_session_id,state FROM conversation_sessions WHERE conversation_id=$1 ORDER BY generation",
+    )
+    .bind(conversation)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        sessions,
+        [
+            (1, "session-1".into(), "ended".into()),
+            (2, "session-2".into(), "active".into())
+        ]
+    );
+    let pointer: Option<String> =
+        sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1")
+            .bind(conversation)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(pointer.as_deref(), Some("session-2"));
+
+    // A second conversation on the same harness gets its own session and its own history.
+    let other_thread = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,NULL,'thread',$3)")
+        .bind(other_thread)
+        .bind(org)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
+    state
+        .authz
+        .grant_owner_in_tx(&mut tx, org, other_thread, actor)
+        .await?;
+    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Parallel question','Separate context')")
+        .bind(other_thread)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let parallel = "A separate question in parallel";
+    let (status, view) = command(&app, &pool, other_thread, &token, parallel).await?;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let other: Uuid = view["conversationId"].as_str().unwrap().parse()?;
+    assert_ne!(other, conversation);
+    let other_pointer: Option<String> =
+        sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1")
+            .bind(other)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        other_pointer.as_deref(),
+        Some("session-3"),
+        "distinct session per conversation"
+    );
+    let other_history = history_as(&state, actor, other).await?;
+    let other_messages: Vec<&str> = other_history["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["data"]["message"].as_str())
+        .collect();
+    assert_eq!(other_messages, [parallel, &format!("Echo: {parallel}")]);
+    let first_history = history_as(&state, actor, conversation).await?;
+    assert_eq!(
+        first_history["events"].as_array().unwrap().len(),
+        4,
+        "no cross-talk into the first conversation"
+    );
+    server.abort();
+    Ok(())
+}
+
+async fn command(
+    app: &Router,
+    pool: &sqlx::PgPool,
+    thread: Uuid,
+    token: &str,
+    text: &str,
+) -> anyhow::Result<(StatusCode, Value)> {
+    let version: i64 = sqlx::query_scalar("SELECT version FROM resources WHERE id=$1")
+        .bind(thread)
+        .fetch_one(pool)
+        .await?;
+    let cookie = format!(
+        "foundry-session-{:x}",
+        Sha256::digest("http://localhost".as_bytes())
+    );
+    let input = json!({"operationId":Uuid::new_v4().to_string(),"expectedVersion":version,"action":"message","payload":{"text":text}});
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/threads/{thread}/commands"))
+                .header("Content-Type", "application/json")
+                .header("Origin", "http://localhost")
+                .header("X-Foundry-CSRF", "synthetic-csrf")
+                .header(
+                    "Cookie",
+                    format!("{}={token}", &cookie[..cookie.len() - 52]),
+                )
+                .body(Body::from(input.to_string()))?,
+        )
+        .await?;
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 65536).await?;
+    Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+}

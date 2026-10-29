@@ -2,14 +2,14 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 
-const base = process.env.FOUNDRY_PUBLIC_ORIGIN || 'http://127.0.0.1:17310';
-const token = process.env.FOUNDRY_SMOKE_TOKEN;
-if (!token) throw new Error('Set the isolated candidate FOUNDRY_SMOKE_TOKEN in your environment.');
+const base = (process.env.STUDIO_PUBLIC_ORIGIN ?? process.env.FOUNDRY_PUBLIC_ORIGIN) || 'http://127.0.0.1:17310';
+const token = (process.env.STUDIO_SMOKE_TOKEN ?? process.env.FOUNDRY_SMOKE_TOKEN);
+if (!token) throw new Error('Set the isolated candidate STUDIO_SMOKE_TOKEN in your environment.');
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const context = await browser.newContext({ baseURL: base, viewport: { width: 1440, height: 1000 } });
 const failures = [];
 try {
-  const login = await context.request.post('/auth/smoke', { headers: { 'X-Foundry-Smoke-Token': token, Origin: base }, data: { identity: process.env.FOUNDRY_SMOKE_IDENTITY || 'browser-owner', name: 'Browser owner' } });
+  const login = await context.request.post('/auth/smoke', { headers: { 'X-Foundry-Smoke-Token': token, Origin: base }, data: { identity: (process.env.STUDIO_SMOKE_IDENTITY ?? process.env.FOUNDRY_SMOKE_IDENTITY) || 'browser-owner', name: 'Browser owner' } });
   assert.equal(login.status(), 200, await login.text());
   const session = await (await context.request.get('/auth/session')).json();
   assert.ok(session.organizations.length, 'The smoke identity must have an invited organization.');

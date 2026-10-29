@@ -7,19 +7,7 @@ use sha2::{Digest, Sha256};
 use sqlx::Row;
 use uuid::Uuid;
 
-pub fn validate_operation(operation: &str) -> AppResult<()> {
-    if operation.is_empty()
-        || operation.len() > 128
-        || !operation
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'_' | b'.'))
-    {
-        return Err(AppError::Invalid(
-            "A bounded operation ID is required.".into(),
-        ));
-    }
-    Ok(())
-}
+pub use studio_core::operation_ids::validate_operation;
 pub async fn begin(
     state: &AppState,
     org: Uuid,

@@ -33,22 +33,22 @@ for name in ['knowledge-env.json', 'mcp-service.env.json']:
     environment.update(json.loads((foundation / name).read_text()))
 environment.update({
     'SYSTEM_TEAM_FIXTURE_DIR': str(root / 'fixture'),
-    'FOUNDRY_ADAM_SERVICE_SECRET': environment['ADAM_FOUNDRY_SERVICE_SECRET'],
-    'FOUNDRY_ADAM_URL': f'http://127.0.0.1:{args.agent_port}',
+    'STUDIO_HARNESS_SERVICE_SECRET': environment['ADAM_FOUNDRY_SERVICE_SECRET'],
+    'STUDIO_HARNESS_URL': f'http://127.0.0.1:{args.agent_port}',
     'SYSTEM_TEAM_BIND': f'127.0.0.1:{args.port}',
     'SYSTEM_TEAM_AGENT_ORIGIN': f'http://127.0.0.1:{args.agent_port}',
     'SYSTEM_TEAM_PUBLIC_ORIGIN': f'http://localhost:{args.port}',
-    'FOUNDRY_BOOTSTRAP_ORGANIZATION_ID': config['organization'],
-    'FOUNDRY_SMOKE_TOKEN': config['smoke_token'],
-    'FOUNDRY_WEB_DIR': str(Path(args.web_dir).resolve()),
-    'FOUNDRY_ORGANIZATION_EXECUTION_JSON': json.dumps({config['organization']: {
+    'STUDIO_BOOTSTRAP_ORGANIZATION_ID': config['organization'],
+    'STUDIO_SMOKE_TOKEN': config['smoke_token'],
+    'STUDIO_WEB_DIR': str(Path(args.web_dir).resolve()),
+    'STUDIO_ORGANIZATION_EXECUTION_JSON': json.dumps({config['organization']: {
         'tenantId': 'local-team', 'projectId': 'coordination',
         'runtimeUrl': f'http://127.0.0.1:{args.agent_port}',
         'applicationId': 'system-agent', 'revision': args.revision
     }}),
 })
 if args.minion_provider:
-    environment['FOUNDRY_TEAM_MINION_PROVIDER'] = args.minion_provider
+    environment['STUDIO_TEAM_MINION_PROVIDER'] = args.minion_provider
 # The same organization execution identity, without a runtime URL, for minions.
 execution = root / 'execution.json'
 if not execution.exists():

@@ -48,11 +48,11 @@ Copy [the backend template](../deploy/backend.env.example) into the private runt
 | Setting | Required relationship |
 | --- | --- |
 | `DATABASE_URL` | Candidate PostgreSQL database and credentials from `postgres.env` |
-| `FOUNDRY_BIND`, `FOUNDRY_PUBLIC_ORIGIN`, `FOUNDRY_WEB_DIR` | Loopback listener, exact browser origin, and absolute `web/dist` path |
-| `FOUNDRY_ADAM_SERVICE_SECRET`, `FOUNDRY_ADAM_SERVICE_AUDIENCE` | Match Adam's `ADAM_FOUNDRY_SERVICE_SECRET` and `ADAM_FOUNDRY_SERVICE_AUDIENCE` |
-| `FOUNDRY_BACKEND_CREDENTIALS_JSON` | Server-owned backend project map with organization, tenant, scoped service tokens, and trusted repository |
-| `FOUNDRY_ACCEPTANCE_KEY` | Base64-encoded 32-byte key matching `RELEASES_FOUNDRY_ACCEPTANCE_KEY` |
-| `FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN` | Optional private service credential, at least 32 bytes, matching the operator-owned Horde maintenance policy; see [upstream maintenance](../../../docs/upstream-maintenance.md) |
+| `STUDIO_BIND`, `STUDIO_PUBLIC_ORIGIN`, `STUDIO_WEB_DIR` | Loopback listener, exact browser origin, and absolute `web/dist` path |
+| `STUDIO_HARNESS_SERVICE_SECRET`, `STUDIO_HARNESS_SERVICE_AUDIENCE` | Match Adam's `ADAM_FOUNDRY_SERVICE_SECRET` and `ADAM_FOUNDRY_SERVICE_AUDIENCE` |
+| `STUDIO_BACKEND_CREDENTIALS_JSON` | Server-owned backend project map with organization, tenant, scoped service tokens, and trusted repository |
+| `STUDIO_ACCEPTANCE_KEY` | Base64-encoded 32-byte key matching `RELEASES_FOUNDRY_ACCEPTANCE_KEY` |
+| `STUDIO_MAINTENANCE_AUTHORITY_TOKEN` | Optional private service credential, at least 32 bytes, matching the operator-owned Horde maintenance policy; see [upstream maintenance](../../../docs/upstream-maintenance.md) |
 | `RELEASES_FOUNDRY_PROJECTS_JSON` | Exact migrated tenant/project pairs that require Foundry v2 acceptance |
 | Signals' `RELEASES_RESOLUTION_PROJECTS_JSON` | Exact tenant/project pairs, private Releases URL, and matching coordinator token used to verify repair resolutions |
 | Horde Run attestation key | Match Releases' configured Horde attestation verifier |
@@ -123,7 +123,7 @@ The local preview port can be reused by a later deployment. Foundry renders the 
 
 ## Smoke qualification
 
-Use an isolated smoke identity only with an explicitly configured random `FOUNDRY_SMOKE_TOKEN` of at least 32 characters and a loopback Foundry listener. HTTP `.localhost` subdomains require this smoke configuration; literal `localhost` and loopback IP origins also support real Google authentication as described below. The `/auth/smoke` request must carry `X-Foundry-Smoke-Token`; subsequent writes use the session's `X-Foundry-CSRF` and exact `Origin`. Keep each installation's token, cookies, and evidence separate.
+Use an isolated smoke identity only with an explicitly configured random `STUDIO_SMOKE_TOKEN` of at least 32 characters and a loopback Foundry listener. HTTP `.localhost` subdomains require this smoke configuration; literal `localhost` and loopback IP origins also support real Google authentication as described below. The `/auth/smoke` request must carry `X-Foundry-Smoke-Token`; subsequent writes use the session's `X-Foundry-CSRF` and exact `Origin`. Keep each installation's token, cookies, and evidence separate.
 
 Run the committed browser smoke with the private environment inherited in a subshell:
 
@@ -145,7 +145,7 @@ Run document protocol smoke against the same candidate:
   set -a
   source "$HOME/.local/share/hamster-foundry/foundry/backend.env"
   set +a
-  FOUNDRY_SMOKE_BASE=http://127.0.0.1:17310 node web/src/documents/smoke.mjs
+  STUDIO_SMOKE_BASE=http://127.0.0.1:17310 node web/src/documents/smoke.mjs
 )
 ```
 
@@ -193,9 +193,9 @@ Do not promote this table to a full-workflow claim until the final source, resta
 
 ## Real Google authentication
 
-Configure the exact public origin and register `<origin>/auth/callback` with the Google OAuth client. For local authentication, Foundry accepts HTTP on literal `localhost` or a loopback IP only when `FOUNDRY_BIND` also uses a loopback address. For example, `FOUNDRY_PUBLIC_ORIGIN=http://localhost:17310` and `FOUNDRY_BIND=127.0.0.1:17310` use callback `http://localhost:17310/auth/callback`. Use a different port for each installation to separate browser origins and cookie names. Cookies ignore ports, so other services on the same localhost hostname can receive them. HTTP `.localhost` subdomains remain smoke-only and cannot start Google login. Public origins require HTTPS; use a trusted local HTTPS terminator when choosing that path.
+Configure the exact public origin and register `<origin>/auth/callback` with the Google OAuth client. For local authentication, Foundry accepts HTTP on literal `localhost` or a loopback IP only when `STUDIO_BIND` also uses a loopback address. For example, `STUDIO_PUBLIC_ORIGIN=http://localhost:17310` and `STUDIO_BIND=127.0.0.1:17310` use callback `http://localhost:17310/auth/callback`. Use a different port for each installation to separate browser origins and cookie names. Cookies ignore ports, so other services on the same localhost hostname can receive them. HTTP `.localhost` subdomains remain smoke-only and cannot start Google login. Public origins require HTTPS; use a trusted local HTTPS terminator when choosing that path.
 
-Provide both Google credentials privately and remove `FOUNDRY_SMOKE_TOKEN` for real authentication qualification. Invitations or `FOUNDRY_BOOTSTRAP_SUBJECT` bind membership to the Google subject; an email address alone does not grant admission. HTTP loopback cookies retain HttpOnly, SameSite, origin isolation, and CSRF checks; HTTPS cookies additionally use Secure and the `__Host-` prefix.
+Provide both Google credentials privately and remove `STUDIO_SMOKE_TOKEN` for real authentication qualification. Invitations or `STUDIO_BOOTSTRAP_SUBJECT` bind membership to the Google subject; an email address alone does not grant admission. HTTP loopback cookies retain HttpOnly, SameSite, origin isolation, and CSRF checks; HTTPS cookies additionally use Secure and the `__Host-` prefix.
 
 Qualify the full redirect, state/PKCE, callback, cookie, session, logout, invitation, and revocation flow with Google before calling real login complete. The assembled loopback HTTP smoke mode cannot establish that result. If Google Cloud inspection is required, use `gcloud` with an explicit project/context; Andrew performs expired CLI login in his own terminal.
 
@@ -208,11 +208,11 @@ when the extension is present. Applied migration checksums are immutable: an
 installation that enables the extension later needs an additive schema upgrade,
 not a rerun or edit of an applied migration.
 
-Configure `FOUNDRY_EMBEDDING_URL`, `FOUNDRY_EMBEDDING_PROVIDER`,
-`FOUNDRY_EMBEDDING_MODEL` and a separate `FOUNDRY_EMBEDDING_SECRET` through private
+Configure `STUDIO_EMBEDDING_URL`, `STUDIO_EMBEDDING_PROVIDER`,
+`STUDIO_EMBEDDING_MODEL` and a separate `STUDIO_EMBEDDING_SECRET` through private
 operator configuration. The secret must be at least 32 characters. The endpoint
 must be private, or HTTPS on a host explicitly listed in
-`FOUNDRY_EMBEDDING_TRUSTED_HOSTS`. Redirects and ambient proxies are disabled.
+`STUDIO_EMBEDDING_TRUSTED_HOSTS`. Redirects and ambient proxies are disabled.
 The adapter uses an OpenAI-compatible embedding response, requests 1536 float
 dimensions, and enforces bounded request, response and timeout limits.
 
@@ -253,12 +253,12 @@ not qualify a live finding, model-driven repair or verified resolution.
 
 Keep a retained runtime available at its original URL with its original state
 and application revision. Run the new package at a separate URL/state directory;
-change `FOUNDRY_ORGANIZATION_EXECUTION_JSON` only for new work. Persisted
+change `STUDIO_ORGANIZATION_EXECUTION_JSON` only for new work. Persisted
 conversation ownership remains unchanged. Native invocation and routine creation
 freeze the owning execution profile, and dispatch filters work by that owner.
 
 For an older native binary whose private broker assertions lack runtime identity,
-configure `FOUNDRY_RETAINED_ORGANIZATION_EXECUTION_JSON` as an organization-ID map
+configure `STUDIO_RETAINED_ORGANIZATION_EXECUTION_JSON` as an organization-ID map
 of explicit retained profiles. Each profile contains `runtimeUrl`,
 `applicationId`, `applicationRevision`, `tenantId` and `projectId`. It contains no
 credentials. A legacy row can resolve an actual originating conversation or this

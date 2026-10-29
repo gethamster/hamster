@@ -15,7 +15,7 @@ pub(crate) struct Binding {
 }
 
 fn secret() -> AppResult<String> {
-    std::env::var("FOUNDRY_ADAM_SERVICE_SECRET")
+    studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")
         .ok()
         .filter(|s| s.len() >= 32)
         .ok_or(AppError::Unauthorized)
@@ -317,7 +317,7 @@ pub(crate) fn require_project(
 
 /// Seconds without Chief traffic before an active workspace is stopped.
 fn idle_after() -> i64 {
-    std::env::var("FOUNDRY_WORKSPACE_IDLE_SECONDS")
+    studio_core::env::var("STUDIO_WORKSPACE_IDLE_SECONDS")
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|v: &i64| *v >= 5)
@@ -326,9 +326,30 @@ fn idle_after() -> i64 {
 
 /// Mark one quiet active workspace idle. Every workspace callback during a turn
 /// refreshes activity, so a turn in progress keeps it active.
+///
+/// Conversation transcripts are copied into Studio first (ADR 0008), so stopping compute
+/// loses no history. A harness that cannot be read delays sleep for up to three idle periods.
 pub async fn idle_one(state: &AppState) -> AppResult<bool> {
-    let changed = sqlx::query("UPDATE team_workspaces SET phase='idle',updated_at=now() WHERE project_id=(SELECT project_id FROM team_workspaces WHERE phase='active' AND last_activity_at<now()-make_interval(secs=>$1) ORDER BY last_activity_at LIMIT 1 FOR UPDATE SKIP LOCKED)")
-        .bind(idle_after() as f64)
+    let quiet = idle_after() as f64;
+    let candidate: Option<(Uuid, bool)> = sqlx::query_as("SELECT project_id,last_activity_at<now()-make_interval(secs=>$1*3) FROM team_workspaces WHERE phase='active' AND last_activity_at<now()-make_interval(secs=>$1) ORDER BY last_activity_at LIMIT 1")
+        .bind(quiet)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some((project, overdue)) = candidate else {
+        return Ok(false);
+    };
+    if let Err(error) =
+        crate::integrations::conversations::transcripts::sync_project(state, project).await
+    {
+        if !overdue {
+            tracing::warn!(%project, %error, "workspace stays awake until its transcripts are copied");
+            return Ok(false);
+        }
+        tracing::error!(%project, %error, "sleeping a workspace whose transcripts could not be copied");
+    }
+    let changed = sqlx::query("UPDATE team_workspaces SET phase='idle',updated_at=now() WHERE project_id=$1 AND phase='active' AND last_activity_at<now()-make_interval(secs=>$2)")
+        .bind(project)
+        .bind(quiet)
         .execute(&state.pool)
         .await?;
     Ok(changed.rows_affected() > 0)

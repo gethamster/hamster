@@ -2,30 +2,17 @@
 //! traversal, context preparation and delivery binding. Actors call the same
 //! boundaries as agent grants and Studio; no model or client is involved.
 use super::*;
-use sqlx::{
-    PgPool,
-    postgres::{PgConnectOptions, PgPoolOptions},
-};
-use std::{str::FromStr, sync::Arc};
+use sqlx::PgPool;
+use std::sync::Arc;
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
 async fn postgres_knowledge_lifecycle_retrieval_context_and_binding() -> anyhow::Result<()> {
     let url = std::env::var("TEST_DATABASE_URL")?;
-    let admin = PgPool::connect(&url).await?;
-    let schema = format!("knowledge_lifecycle_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let pool = PgPoolOptions::new()
-        .max_connections(8)
-        .connect_with(PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]))
-        .await?;
+    let scratch = studio_db::test_util::TestSchema::create("knowledge_lifecycle", 8).await?;
+    let pool = scratch.pool();
     let result = exercise(&pool, url).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     result
 }
 
@@ -106,7 +93,7 @@ fn ids(values: &Value) -> Vec<String> {
 }
 
 async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
-    sqlx::migrate!().run(pool).await?;
+    studio_db::migrate(pool).await?;
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
@@ -123,7 +110,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
-            adam_service_secret: None,
+            harness_service_secret: None,
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
     };
@@ -416,6 +403,38 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     );
     assert_eq!(binding["method"][0]["fileId"], json!(method));
     assert!(binding["scope"]["contentSha256"].as_str().unwrap().len() == 64);
+    // A delegated minion receives the whole published tree at the bound revision, and
+    // Chief's references are pinned at that same revision (ADR 0008).
+    let revision: Uuid = serde_json::from_value(binding["revision"].clone())?;
+    let pinned =
+        crate::team_work::knowledge_bundle::pin(&w.state, w.a.project_id, revision, &[decision])
+            .await?;
+    assert_eq!(pinned[0]["fileId"], json!(decision));
+    assert!(
+        crate::team_work::knowledge_bundle::pin(
+            &w.state,
+            w.a.project_id,
+            revision,
+            &[Uuid::new_v4()]
+        )
+        .await
+        .is_err(),
+        "an unpublished reference is refused"
+    );
+    let tree = crate::team_work::knowledge_bundle::tree(&w.state, w.a.project_id, &binding).await?;
+    assert_eq!(tree["revision"], binding["revision"]);
+    let delivered: Vec<String> = tree["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["fileId"].as_str().unwrap().to_owned())
+        .collect();
+    for required in [scope, decision, method] {
+        assert!(
+            delivered.contains(&required.to_string()),
+            "{required} missing from {tree}"
+        );
+    }
     // Draft trees (ADR 0007): one member's two Chief conversations recover
     // independently; a concurrent publication is refused, never overwritten.
     let mut conversations = Vec::new();
@@ -423,7 +442,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         let id = Uuid::new_v4();
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
             .bind(id).bind(org).bind(project).bind(actor).execute(pool).await?;
-        sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,adam_session_id,application_id) VALUES($1,$2,$3,$4,$5,$5,'system-agent')")
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,$5,$5,'system-agent')")
             .bind(id).bind(org).bind(project).bind(actor).bind(op).execute(pool).await?;
         let mut ctx =
             crate::intelligence::browser_context(&w.state, actor, org, Some(project)).await?;

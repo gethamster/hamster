@@ -100,7 +100,7 @@ fn parse(value: Value) -> AppResult<Profile> {
 }
 fn retained() -> AppResult<std::collections::HashMap<Uuid, Profile>> {
     serde_json::from_str(
-        &std::env::var("FOUNDRY_RETAINED_ORGANIZATION_EXECUTION_JSON")
+        &studio_core::env::var("STUDIO_RETAINED_ORGANIZATION_EXECUTION_JSON")
             .unwrap_or_else(|_| "{}".into()),
     )
     .map_err(|_| {

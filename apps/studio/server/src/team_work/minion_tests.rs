@@ -1,11 +1,7 @@
 //! PostgreSQL contract probe for thread-minion placement. It drives the owning
 //! lifecycle and callback verification code, not a model, client or sandbox.
 use super::*;
-use sqlx::{
-    PgPool,
-    postgres::{PgConnectOptions, PgPoolOptions},
-};
-use std::str::FromStr;
+use sqlx::PgPool;
 
 const SECRET: &str = "contract-service-secret-only-for-this-isolated-schema-0123456789";
 
@@ -15,23 +11,13 @@ async fn generation_bindings_suspension_and_wake() -> anyhow::Result<()> {
     let url = std::env::var("TEST_DATABASE_URL")?;
     // SAFETY: this ignored contract test runs alone in its own process invocation.
     unsafe {
-        std::env::set_var("FOUNDRY_ADAM_SERVICE_SECRET", SECRET);
-        std::env::set_var("FOUNDRY_TEAM_MINION_PROVIDER", "openshell");
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", SECRET);
+        std::env::set_var("STUDIO_TEAM_MINION_PROVIDER", "openshell");
     }
-    let admin = PgPool::connect(&url).await?;
-    let schema = format!("team_minion_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let pool = PgPoolOptions::new()
-        .max_connections(8)
-        .connect_with(PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]))
-        .await?;
+    let scratch = studio_db::test_util::TestSchema::create("team_minion", 8).await?;
+    let pool = scratch.pool();
     let result = exercise(&pool, url).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     result
 }
 
@@ -57,7 +43,7 @@ fn headers(token: &str, binding: Option<Uuid>) -> axum::http::HeaderMap {
 }
 
 async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
-    sqlx::migrate!().run(pool).await?;
+    studio_db::migrate(pool).await?;
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
@@ -74,7 +60,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
-            adam_service_secret: Some(SECRET.into()),
+            harness_service_secret: Some(SECRET.into()),
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
     };
@@ -105,7 +91,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
             .bind(thread).bind(org).bind(project).bind(actor).bind(conversation).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Minion','Contract')").bind(thread).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,adam_session_id,application_id) VALUES($1,$2,$3,$4,$5,$6,'minion-session','system-agent')")
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,$5,$6,'minion-session','system-agent')")
             .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(thread.to_string()).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")
             .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).execute(&mut *tx).await?;
@@ -246,7 +232,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         lifecycle_action(&state, &ack).await,
         Err(AppError::Conflict(_))
     ));
-    // Quiescence is observed from Adam history by reconcile_one in the live path.
+    // Quiescence is observed from harness history by reconcile_one in the live path.
     sqlx::query("UPDATE team_minion_environments SET phase='quiesced' WHERE thread_id=$1")
         .bind(thread)
         .execute(pool)
@@ -443,7 +429,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     let chief = Uuid::new_v4();
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
         .bind(chief).bind(org).bind(project).bind(actor).execute(pool).await?;
-    sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,adam_session_id,application_id) VALUES($1,$2,$3,$4,'chief','chief-session','system-agent')")
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,'chief','chief-session','system-agent')")
         .bind(chief).bind(org).bind(project).bind(actor).execute(pool).await?;
     let chief_token = |key: &str| {
         let now = chrono::Utc::now().timestamp() as u64;

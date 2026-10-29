@@ -168,12 +168,12 @@ fn reduce_inputs(events: &[Value]) -> AppResult<(BTreeMap<String, Value>, Vec<St
                             "Native input schema is unavailable.".into(),
                         ));
                     }
-                    if let Some(previous) = pending.insert(id.to_owned(), request.clone()) {
-                        if previous != *request {
-                            return Err(AppError::Conflict(
-                                "A native input identity was reused.".into(),
-                            ));
-                        }
+                    if let Some(previous) = pending.insert(id.to_owned(), request.clone())
+                        && previous != *request
+                    {
+                        return Err(AppError::Conflict(
+                            "A native input identity was reused.".into(),
+                        ));
                     }
                 }
             }
@@ -491,16 +491,16 @@ pub(super) async fn reply(
 
 async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppResult<Value> {
     operations::validate_operation(&input.operation_id)?;
-    let conversation = conversations::load(&state, actor, id, "comment").await?;
+    let conversation = conversations::load(state, actor, id, "comment").await?;
     let mut context = browser_context(
-        &state,
+        state,
         actor,
         conversation.org,
         conversation.thread.or(Some(id)),
     )
     .await?;
     context.conversation_id = Some(id);
-    capture_native_inputs(&state, &context).await?;
+    capture_native_inputs(state, &context).await?;
     let row=sqlx::query("SELECT * FROM intelligence_native_inputs WHERE org_id=$1 AND conversation_id=$2 AND input_request_id=$3 AND session_id=$4").bind(conversation.org).bind(id).bind(&input.input_request_id).bind(&conversation.session).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     let response = native_response(
         &row.get("native_request"),
@@ -508,7 +508,7 @@ async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppR
         &input.value,
     )?;
     // Replay may return the receipt, but it must still satisfy today's authority.
-    let reason = input_reason(&state, &context, &conversation, &row).await?;
+    let reason = input_reason(state, &context, &conversation, &row).await?;
     if reason.is_some_and(|reason| reason != "This question has already been answered.") {
         return Err(AppError::Conflict(reason.unwrap().into()));
     }
@@ -528,7 +528,7 @@ async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppR
     }
     let payload = json!({"inputRequestId":input.input_request_id,"value":input.value,"sessionId":conversation.session});
     if let Some(receipt) = operations::begin(
-        &state,
+        state,
         conversation.org,
         id,
         actor,
@@ -543,18 +543,11 @@ async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppR
     let frozen=sqlx::query("UPDATE intelligence_native_inputs SET reply_operation_id=$2,reply_value=$3,replied_by=$4 WHERE id=$1 AND reply_operation_id IS NULL").bind(row.get::<Uuid,_>("id")).bind(&input.operation_id).bind(&input.value).bind(actor).execute(&state.pool).await;
     if let Err(error) = frozen {
         let result = Err(AppError::Database(error));
-        operations::finish(
-            &state,
-            conversation.org,
-            actor,
-            &input.operation_id,
-            &result,
-        )
-        .await?;
+        operations::finish(state, conversation.org, actor, &input.operation_id, &result).await?;
         return result;
     }
     let result = dispatch_reply(
-        &state,
+        state,
         &context,
         &conversation,
         &row,
@@ -562,14 +555,7 @@ async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppR
         &response,
     )
     .await;
-    operations::finish(
-        &state,
-        conversation.org,
-        actor,
-        &input.operation_id,
-        &result,
-    )
-    .await?;
+    operations::finish(state, conversation.org, actor, &input.operation_id, &result).await?;
     if result.is_ok() {
         sqlx::query("UPDATE intelligence_native_inputs SET state=CASE WHEN state='resolved' THEN state ELSE 'submitted' END,replied_at=coalesce(replied_at,now()) WHERE id=$1").bind(row.get::<Uuid,_>("id")).execute(&state.pool).await?;
     }
@@ -598,7 +584,7 @@ async fn dispatch_reply(
         return Err(AppError::Conflict("The input authority changed.".into()));
     }
     let session_binding: Option<String> = sqlx::query_scalar(
-        "SELECT adam_session_id FROM agent_conversations WHERE id=$1 AND org_id=$2 FOR SHARE",
+        "SELECT harness_session_id FROM agent_conversations WHERE id=$1 AND org_id=$2 FOR SHARE",
     )
     .bind(conversation.id)
     .bind(conversation.org)
@@ -646,16 +632,15 @@ async fn dispatch_reply(
     }
     if let Some(reason) =
         input_reason_in_connection(state, &mut tx, context, conversation, &current).await?
+        && reason != "This question has already been answered."
     {
-        if reason != "This question has already been answered." {
-            return Err(AppError::Conflict(reason.into()));
-        }
+        return Err(AppError::Conflict(reason.into()));
     }
     let session = conversation.session.as_deref().ok_or(AppError::Conflict(
         "The native session is unavailable.".into(),
     ))?;
     let clients = Clients::configured(conversation.org)?;
-    // This stable delivery ID is frozen locally before Adam sees the callback.
+    // This stable delivery ID is frozen locally before the harness sees the callback.
     let delivery = format!("foundry-input:{}", row.get::<Uuid, _>("id"));
     let continuation = crate::intelligence::outreach::resume_identity_in_tx(
         state,
@@ -686,7 +671,7 @@ async fn dispatch_reply(
     .await?;
     if receipt["sessionId"].as_str() != Some(session) {
         return Err(AppError::Unavailable(
-            "Adam did not confirm the owning input session.".into(),
+            "The harness did not confirm the owning input session.".into(),
         ));
     }
     tx.commit().await?;
@@ -698,60 +683,6 @@ async fn dispatch_reply(
 #[cfg(test)]
 #[path = "runtime_limits_smoke.rs"]
 pub(crate) mod runtime_limit_smoke;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn question() -> Value {
-        json!({"requestId":"q-1","kind":"question","prompt":"Choose a color","action":{"kind":"tool-call","callId":"q-1","toolName":"ask_question","input":{}},"allowFreeform":false,"options":[{"id":"blue","label":"Blue"}]})
-    }
-    #[test]
-    fn exact_native_option_cannot_be_replaced_or_elevated() {
-        let request = question();
-        assert_eq!(
-            native_response(&request, "q-1", &json!({"optionId":"blue"})).unwrap(),
-            json!({"requestId":"q-1","optionId":"blue"})
-        );
-        for invalid in [
-            json!({"optionId":"approve"}),
-            json!({"text":"blue"}),
-            json!({"optionId":"blue","actorId":Uuid::new_v4()}),
-            json!({"optionId":"blue","requestId":"another-question"}),
-        ] {
-            assert!(native_response(&request, "q-1", &invalid).is_err());
-        }
-    }
-    #[test]
-    fn resolved_native_requests_cannot_be_presented_as_pending() {
-        let events = [
-            json!({"type":"input.requested","data":{"requests":[question()]}}),
-            json!({"type":"input.resolved","data":{"resolutions":[{"requestId":"q-1","outcome":"answered"}]}}),
-        ];
-        let (pending, resolved) = reduce_inputs(&events).unwrap();
-        assert!(pending.is_empty());
-        assert_eq!(resolved, vec!["q-1"]);
-        let changed = [
-            events[0].clone(),
-            json!({"type":"input.requested","data":{"requests":[{"requestId":"q-1","kind":"question","prompt":"Different question","action":{}}]}}),
-        ];
-        assert!(reduce_inputs(&changed).is_err());
-    }
-    #[test]
-    fn delivery_binding_is_exact_and_private_action_fields_are_blocked() {
-        let org = Uuid::new_v4();
-        let conversation = Uuid::new_v4();
-        assert_ne!(
-            eve_delivery(org, conversation, "alice:operation"),
-            eve_delivery(org, conversation, "bob:operation")
-        );
-        assert!(contains_private_fields(
-            &json!({"arguments":{"access_token":"private"}})
-        ));
-        assert!(!contains_private_fields(
-            &json!({"maxTokens":100,"tokenBudget":200,"command":"echo hello"})
-        ));
-    }
-}
 
 /// Only the signed, freshly verified channel broker may call this. Native approvals stay in UI.
 pub(crate) async fn channel_reply(
@@ -812,4 +743,58 @@ pub(crate) async fn channel_pending(state: &AppState, actor: Uuid, id: Uuid) -> 
     capture_native_inputs(state, &context).await?;
     let pending:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND state!='resolved')").bind(id).bind(&conversation.session).fetch_one(&state.pool).await?;
     Ok(json!({"pending":pending,"sessionId":conversation.session}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn question() -> Value {
+        json!({"requestId":"q-1","kind":"question","prompt":"Choose a color","action":{"kind":"tool-call","callId":"q-1","toolName":"ask_question","input":{}},"allowFreeform":false,"options":[{"id":"blue","label":"Blue"}]})
+    }
+    #[test]
+    fn exact_native_option_cannot_be_replaced_or_elevated() {
+        let request = question();
+        assert_eq!(
+            native_response(&request, "q-1", &json!({"optionId":"blue"})).unwrap(),
+            json!({"requestId":"q-1","optionId":"blue"})
+        );
+        for invalid in [
+            json!({"optionId":"approve"}),
+            json!({"text":"blue"}),
+            json!({"optionId":"blue","actorId":Uuid::new_v4()}),
+            json!({"optionId":"blue","requestId":"another-question"}),
+        ] {
+            assert!(native_response(&request, "q-1", &invalid).is_err());
+        }
+    }
+    #[test]
+    fn resolved_native_requests_cannot_be_presented_as_pending() {
+        let events = [
+            json!({"type":"input.requested","data":{"requests":[question()]}}),
+            json!({"type":"input.resolved","data":{"resolutions":[{"requestId":"q-1","outcome":"answered"}]}}),
+        ];
+        let (pending, resolved) = reduce_inputs(&events).unwrap();
+        assert!(pending.is_empty());
+        assert_eq!(resolved, vec!["q-1"]);
+        let changed = [
+            events[0].clone(),
+            json!({"type":"input.requested","data":{"requests":[{"requestId":"q-1","kind":"question","prompt":"Different question","action":{}}]}}),
+        ];
+        assert!(reduce_inputs(&changed).is_err());
+    }
+    #[test]
+    fn delivery_binding_is_exact_and_private_action_fields_are_blocked() {
+        let org = Uuid::new_v4();
+        let conversation = Uuid::new_v4();
+        assert_ne!(
+            eve_delivery(org, conversation, "alice:operation"),
+            eve_delivery(org, conversation, "bob:operation")
+        );
+        assert!(contains_private_fields(
+            &json!({"arguments":{"access_token":"private"}})
+        ));
+        assert!(!contains_private_fields(
+            &json!({"maxTokens":100,"tokenBudget":200,"command":"echo hello"})
+        ));
+    }
 }

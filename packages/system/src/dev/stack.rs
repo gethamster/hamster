@@ -171,20 +171,20 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
             secrets.service_secret.clone(),
         ),
         (
-            "FOUNDRY_ADAM_SERVICE_SECRET",
+            "STUDIO_HARNESS_SERVICE_SECRET",
             secrets.service_secret.clone(),
         ),
-        ("FOUNDRY_ADAM_URL", agent.clone()),
+        ("STUDIO_HARNESS_URL", agent.clone()),
         ("SYSTEM_TEAM_BIND", format!("127.0.0.1:{}", ports::STUDIO)),
         ("SYSTEM_TEAM_AGENT_ORIGIN", agent.clone()),
         ("SYSTEM_TEAM_PUBLIC_ORIGIN", login::origin()),
         (
-            "FOUNDRY_BOOTSTRAP_ORGANIZATION_ID",
+            "STUDIO_BOOTSTRAP_ORGANIZATION_ID",
             secrets.organization.clone(),
         ),
-        ("FOUNDRY_SMOKE_TOKEN", secrets.smoke_token.clone()),
+        ("STUDIO_SMOKE_TOKEN", secrets.smoke_token.clone()),
         (
-            "FOUNDRY_WEB_DIR",
+            "STUDIO_WEB_DIR",
             layout
                 .system
                 .join("apps/studio/web/dist")
@@ -192,29 +192,31 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
                 .into_owned(),
         ),
         (
-            "FOUNDRY_ORGANIZATION_EXECUTION_JSON",
+            "STUDIO_ORGANIZATION_EXECUTION_JSON",
             secrets::execution(secrets, Some(agent)).to_string(),
         ),
-        ("FOUNDRY_TEAM_MINION_PROVIDER", "openshell".into()),
+        ("STUDIO_TEAM_MINION_PROVIDER", "openshell".into()),
         ("SYSTEM_TEAM_RENEW_GRANTS", "1".into()),
         // Settings > Coding subscriptions stores members' own sign-ins here.
         (
-            "FOUNDRY_CODING_OPENSHELL_CLI",
+            "STUDIO_CODING_OPENSHELL_CLI",
             layout.openshell.to_string_lossy().into_owned(),
         ),
-        ("FOUNDRY_CODING_OPENSHELL_GATEWAY", GATEWAY.into()),
+        ("STUDIO_CODING_OPENSHELL_GATEWAY", GATEWAY.into()),
         (
-            "FOUNDRY_CODING_OPENSHELL_HOME",
+            "STUDIO_CODING_OPENSHELL_HOME",
             layout.state.to_string_lossy().into_owned(),
         ),
         (
-            "FOUNDRY_CODING_CREDENTIALS_DIR",
+            "STUDIO_CODING_CREDENTIALS_DIR",
             layout.path("credentials").to_string_lossy().into_owned(),
         ),
     ]);
     // Optional shorter idle window for exercising workspace sleep and wake.
-    if let Some(idle) = env::var_os("FOUNDRY_WORKSPACE_IDLE_SECONDS") {
-        studio.env("FOUNDRY_WORKSPACE_IDLE_SECONDS", idle);
+    if let Some(idle) = env::var_os("STUDIO_WORKSPACE_IDLE_SECONDS")
+        .or_else(|| env::var_os("FOUNDRY_WORKSPACE_IDLE_SECONDS"))
+    {
+        studio.env("STUDIO_WORKSPACE_IDLE_SECONDS", idle);
     }
     studio
 }
@@ -253,7 +255,8 @@ fn owner(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
     owner
 }
 
-/// TLS ingress for sandbox callbacks; it holds only its TLS key.
+/// TLS ingress for sandbox callbacks. It holds its TLS key and the harnesses' OAuth vaults,
+/// which stay on the host rather than in any sandbox (ADR 0008).
 fn ingress(layout: &Layout, artifacts: &Artifacts) -> Command {
     let mut ingress = command(&artifacts.agent);
     ingress
@@ -267,7 +270,9 @@ fn ingress(layout: &Layout, artifacts: &Artifacts) -> Command {
             &ports::INGRESS.to_string(),
             "--system-url",
             &format!("http://127.0.0.1:{}", ports::STUDIO),
-        ]);
+        ])
+        .arg("--vault-dir")
+        .arg(layout.path("oauth-vault"));
     ingress
 }
 
@@ -294,7 +299,7 @@ fn web(layout: &Layout) -> Result<Command> {
             "--strictPort",
         ])
         .env(
-            "FOUNDRY_DEV_BACKEND",
+            "STUDIO_DEV_BACKEND",
             format!("http://127.0.0.1:{}", ports::STUDIO),
         );
     Ok(vite)

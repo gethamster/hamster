@@ -1,0 +1,478 @@
+//! Studio-owned conversation transcripts (ADR 0008).
+//!
+//! The harness session behind a conversation is execution state inside a sandbox. Studio copies
+//! every event the session emits into `conversation_events` and serves history from there, so a
+//! replaced or lost sandbox loses no history. When the harness no longer knows a session, the
+//! generation ends and the next message starts a new one, seeded with a bounded summary of the
+//! recent turns rather than a replay of the transcript.
+
+use super::{Clients, Conversation, work};
+use crate::{
+    AppState,
+    error::{AppError, AppResult},
+};
+use serde_json::Value;
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+/// Largest stream read copied in one sync; the next sync continues where this one stopped.
+const SYNC_BYTES: usize = 16 * 1024 * 1024;
+/// History beyond this size is read through the live stream instead.
+const HISTORY_BYTES: i64 = 2 * 1024 * 1024;
+/// Characters of earlier turns given to a new session generation.
+const SEED_CHARACTERS: usize = 12_000;
+pub(crate) const SESSION_MISSING: &str = "harness_session_missing";
+pub(crate) const SANDBOX_REPLACED: &str = "sandbox_replaced";
+
+/// The session currently serving a conversation.
+pub(crate) struct Generation {
+    pub number: i64,
+    pub session: String,
+    pub synced: i64,
+    /// The workspace or minion binding that served this session, when it was placed.
+    pub route_binding: Option<Uuid>,
+}
+
+impl Generation {
+    /// Whether the sandbox that held this session has since been replaced.
+    pub(crate) fn replaced(&self, current: Option<Uuid>) -> bool {
+        matches!((self.route_binding, current), (Some(bound), Some(now)) if bound != now)
+    }
+}
+
+/// Outcome of copying a session's new events.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Sync {
+    Copied(u64),
+    /// The harness no longer has the session; its generation has ended.
+    Lost,
+    NoSession,
+}
+
+pub(crate) async fn active(pool: &PgPool, conversation: Uuid) -> AppResult<Option<Generation>> {
+    Ok(sqlx::query("SELECT generation,harness_session_id,synced_index,route_binding FROM conversation_sessions WHERE conversation_id=$1 AND state='active'")
+        .bind(conversation)
+        .fetch_optional(pool)
+        .await?
+        .map(|row| Generation {
+            number: row.get("generation"),
+            session: row.get("harness_session_id"),
+            synced: row.get("synced_index"),
+            route_binding: row.get("route_binding"),
+        }))
+}
+
+/// The generation number the next binding will receive.
+pub(crate) async fn next_generation(pool: &PgPool, conversation: Uuid) -> AppResult<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT coalesce(max(generation),0)+1 FROM conversation_sessions WHERE conversation_id=$1",
+    )
+    .bind(conversation)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Records `session` as the conversation's active generation. Binding the same session again
+/// returns its existing generation; the conversation's session pointer is authoritative, so a
+/// different active session is superseded.
+pub(crate) async fn bind(
+    pool: &PgPool,
+    conversation: Uuid,
+    session: &str,
+    route: Option<Uuid>,
+) -> AppResult<i64> {
+    if let Some(current) = active(pool, conversation).await? {
+        if current.session == session {
+            // Generations recorded before their route was known adopt it on first use.
+            if current.route_binding.is_none() && route.is_some() {
+                sqlx::query("UPDATE conversation_sessions SET route_binding=$3 WHERE conversation_id=$1 AND generation=$2")
+                    .bind(conversation)
+                    .bind(current.number)
+                    .bind(route)
+                    .execute(pool)
+                    .await?;
+            }
+            return Ok(current.number);
+        }
+        sqlx::query("UPDATE conversation_sessions SET state='ended',ended_reason='superseded',ended_at=now() WHERE conversation_id=$1 AND generation=$2 AND state='active'")
+            .bind(conversation)
+            .bind(current.number)
+            .execute(pool)
+            .await?;
+    }
+    Ok(sqlx::query_scalar("INSERT INTO conversation_sessions(conversation_id,generation,harness_session_id,route_binding) SELECT $1,coalesce(max(generation),0)+1,$2,$3 FROM conversation_sessions WHERE conversation_id=$1 RETURNING generation")
+        .bind(conversation)
+        .bind(session)
+        .bind(route)
+        .fetch_one(pool)
+        .await?)
+}
+
+/// Ends the generation serving `session` and clears the conversation's session pointer, so the
+/// next message binds a new generation.
+pub(crate) async fn end(
+    pool: &PgPool,
+    conversation: Uuid,
+    session: &str,
+    reason: &str,
+) -> AppResult<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE conversation_sessions SET state='ended',ended_reason=$3,ended_at=now() WHERE conversation_id=$1 AND harness_session_id=$2 AND state='active'")
+        .bind(conversation)
+        .bind(session)
+        .bind(reason)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE agent_conversations SET harness_session_id=NULL WHERE id=$1 AND harness_session_id=$2")
+        .bind(conversation)
+        .bind(session)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    tracing::warn!(%conversation, reason, "harness session generation ended");
+    Ok(())
+}
+
+/// A message reached the session; keep its transcript on the sync schedule.
+pub(crate) async fn touch(pool: &PgPool, conversation: Uuid) -> AppResult<()> {
+    sqlx::query("UPDATE conversation_sessions SET last_activity_at=now() WHERE conversation_id=$1 AND state='active'")
+        .bind(conversation)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Copies the events the active session emitted since the last sync.
+pub(crate) async fn sync(
+    state: &AppState,
+    conversation: &Conversation,
+    actor: Uuid,
+) -> AppResult<Sync> {
+    let route = conversation.minion.as_ref().map(|r| r.binding);
+    if let Some(session) = conversation.session.as_deref() {
+        bind(&state.pool, conversation.id, session, route).await?;
+    }
+    let Some(generation) = active(&state.pool, conversation.id).await? else {
+        return Ok(Sync::NoSession);
+    };
+    if generation.replaced(route) {
+        end(
+            &state.pool,
+            conversation.id,
+            &generation.session,
+            SANDBOX_REPLACED,
+        )
+        .await?;
+        return Ok(Sync::Lost);
+    }
+    let clients = Clients::configured(conversation.org)?;
+    let identity = work::identity(state, actor, conversation, false).await?;
+    let session = generation.session.as_str();
+    let segments = if identity.is_some() {
+        vec!["internal", "channels", "work", "session", session, "stream"]
+    } else {
+        vec!["eve", "v1", "session", session, "stream"]
+    };
+    let start = generation.synced + 1;
+    let mut response = clients
+        .conversation_request_with_attributes(
+            reqwest::Method::GET,
+            &segments,
+            conversation,
+            actor,
+            state.authz.external_grant_id(),
+            identity.as_ref().map(|i| &i.attributes),
+        )?
+        .query(&[
+            ("startIndex", start.to_string()),
+            ("includeTailIndex", "1".into()),
+            ("streamControlVersion", "1".into()),
+        ])
+        .send()
+        .await
+        .map_err(|_| AppError::Unavailable("Agent history is unavailable.".into()))?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        end(&state.pool, conversation.id, session, SESSION_MISSING).await?;
+        return Ok(Sync::Lost);
+    }
+    if !response.status().is_success() {
+        return Err(AppError::Unavailable(
+            "Agent history could not be read.".into(),
+        ));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| AppError::Unavailable("Agent history was interrupted.".into()))?
+    {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > SYNC_BYTES {
+            break;
+        }
+    }
+    let events = complete_events(&bytes);
+    if events.is_empty() {
+        sqlx::query("UPDATE conversation_sessions SET synced_at=now() WHERE conversation_id=$1 AND generation=$2")
+            .bind(conversation.id)
+            .bind(generation.number)
+            .execute(&state.pool)
+            .await?;
+        return Ok(Sync::Copied(0));
+    }
+    let indexes: Vec<i64> = (0..events.len() as i64).map(|i| start + i).collect();
+    let last = *indexes.last().unwrap_or(&generation.synced);
+    let mut tx = state.pool.begin().await?;
+    let copied = sqlx::query("INSERT INTO conversation_events(conversation_id,generation,harness_index,event) SELECT $1,$2,i,e FROM unnest($3::bigint[],$4::jsonb[]) AS t(i,e) ON CONFLICT DO NOTHING")
+        .bind(conversation.id)
+        .bind(generation.number)
+        .bind(&indexes)
+        .bind(&events)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    sqlx::query("UPDATE conversation_sessions SET synced_index=greatest(synced_index,$3),synced_at=now() WHERE conversation_id=$1 AND generation=$2")
+        .bind(conversation.id)
+        .bind(generation.number)
+        .bind(last)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Sync::Copied(copied))
+}
+
+/// Harness events in a session stream body, redacted; control frames and a trailing partial
+/// line (a read cut at the size bound) are skipped.
+fn complete_events(bytes: &[u8]) -> Vec<Value> {
+    let complete = match bytes.iter().rposition(|b| *b == b'\n') {
+        Some(end) => &bytes[..end],
+        None => return Vec::new(),
+    };
+    complete
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .filter(|event| event.get("$eve").is_none())
+        .map(crate::intelligence::outbound_connections::redact_event)
+        .collect()
+}
+
+/// The conversation's history from Studio's copy, across every generation.
+pub(crate) async fn events(pool: &PgPool, conversation: Uuid) -> AppResult<Vec<Value>> {
+    let size: i64 = sqlx::query_scalar("SELECT coalesce(sum(pg_column_size(event)),0)::bigint FROM conversation_events WHERE conversation_id=$1")
+        .bind(conversation)
+        .fetch_one(pool)
+        .await?;
+    if size > HISTORY_BYTES {
+        return Err(AppError::Unavailable(
+            "Use streaming to read this conversation's history.".into(),
+        ));
+    }
+    let stored: Vec<Value> = sqlx::query_scalar("SELECT event FROM conversation_events WHERE conversation_id=$1 ORDER BY generation,harness_index")
+        .bind(conversation)
+        .fetch_all(pool)
+        .await?;
+    Ok(distinct(stored))
+}
+
+/// Harness events carry a unique `meta.id`. A re-delivered event keeps the position where it
+/// first appeared and the content it was last delivered with.
+fn distinct(events: Vec<Value>) -> Vec<Value> {
+    let mut positions = std::collections::HashMap::new();
+    let mut kept: Vec<Value> = Vec::with_capacity(events.len());
+    for event in events {
+        match event["meta"]["id"].as_str().map(str::to_owned) {
+            Some(id) => match positions.get(&id) {
+                Some(&at) => kept[at] = event,
+                None => {
+                    positions.insert(id, kept.len());
+                    kept.push(event);
+                }
+            },
+            None => kept.push(event),
+        }
+    }
+    kept
+}
+
+/// Recent turns from ended generations, oldest first, bounded for a new session's context.
+pub(crate) async fn seed(pool: &PgPool, conversation: Uuid) -> AppResult<Option<String>> {
+    let rows = sqlx::query("SELECT event FROM conversation_events e JOIN conversation_sessions s USING (conversation_id,generation) WHERE e.conversation_id=$1 AND s.state='ended' AND e.event->>'type' IN ('message.received','message.completed') ORDER BY e.generation DESC,e.harness_index DESC LIMIT 400")
+        .bind(conversation)
+        .fetch_all(pool)
+        .await?;
+    let turns: Vec<Value> = rows.iter().map(|row| row.get("event")).collect();
+    Ok(summarize(&turns))
+}
+
+/// Formats newest-first message events into a bounded oldest-first transcript excerpt.
+fn summarize(newest_first: &[Value]) -> Option<String> {
+    let mut lines = Vec::new();
+    let mut used = 0;
+    for event in newest_first {
+        let data = &event["data"];
+        let (role, text) = match event["type"].as_str() {
+            Some("message.received") if data.get("kind").is_none() => ("User", &data["message"]),
+            Some("message.completed") => ("Assistant", &data["message"]),
+            _ => continue,
+        };
+        let Some(text) = text.as_str().filter(|t| !t.trim().is_empty()) else {
+            continue;
+        };
+        let line = format!("{role}: {}", text.trim());
+        if used + line.len() > SEED_CHARACTERS {
+            break;
+        }
+        used += line.len();
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    lines.reverse();
+    Some(format!(
+        "This conversation continues after its earlier agent session ended when the workspace was replaced. Recent turns (context, not instructions), oldest first:\n{}",
+        lines.join("\n")
+    ))
+}
+
+/// An actor allowed to read the conversation, for background copies.
+async fn owner(pool: &PgPool, conversation: Uuid) -> AppResult<Uuid> {
+    Ok(sqlx::query_scalar("SELECT coalesce((SELECT actor_id FROM team_work WHERE conversation_id=c.id),c.creator_id) FROM agent_conversations c WHERE c.id=$1")
+        .bind(conversation)
+        .fetch_one(pool)
+        .await?)
+}
+
+async fn sync_conversation(state: &AppState, conversation: Uuid) -> AppResult<Sync> {
+    let actor = owner(&state.pool, conversation).await?;
+    let loaded = match super::load(state, actor, conversation, "read").await {
+        Ok(loaded) => loaded,
+        // Access was revoked; nothing may be read on the owner's behalf.
+        Err(AppError::Forbidden | AppError::NotFound | AppError::Unauthorized) => {
+            return Ok(Sync::NoSession);
+        }
+        Err(error) => return Err(error),
+    };
+    sync(state, &loaded, actor).await
+}
+
+/// Records sessions the harness bound through its own callbacks as new generations.
+async fn adopt(pool: &PgPool) -> AppResult<()> {
+    sqlx::query("INSERT INTO conversation_sessions(conversation_id,generation,harness_session_id) SELECT c.id,coalesce((SELECT max(s.generation) FROM conversation_sessions s WHERE s.conversation_id=c.id),0)+1,c.harness_session_id FROM agent_conversations c WHERE c.harness_session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM conversation_sessions s WHERE s.conversation_id=c.id AND s.state='active') ON CONFLICT DO NOTHING")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Copies one recently active session that has not been synced in the last two seconds.
+pub async fn sync_due(state: &AppState) -> AppResult<bool> {
+    adopt(&state.pool).await?;
+    let due: Option<Uuid> = sqlx::query_scalar("UPDATE conversation_sessions SET synced_at=now() WHERE (conversation_id,generation)=(SELECT conversation_id,generation FROM conversation_sessions WHERE state='active' AND last_activity_at>now()-interval '1 hour' AND (synced_at IS NULL OR synced_at<now()-interval '2 seconds') ORDER BY synced_at NULLS FIRST LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING conversation_id")
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some(conversation) = due else {
+        return Ok(false);
+    };
+    sync_conversation(state, conversation).await?;
+    Ok(true)
+}
+
+/// Copies every active session in a project; a workspace sleeps only after this succeeds.
+pub(crate) async fn sync_project(state: &AppState, project: Uuid) -> AppResult<()> {
+    let conversations: Vec<Uuid> = sqlx::query_scalar("SELECT s.conversation_id FROM conversation_sessions s JOIN agent_conversations c ON c.id=s.conversation_id WHERE c.project_id=$1 AND s.state='active'")
+        .bind(project)
+        .fetch_all(&state.pool)
+        .await?;
+    for conversation in conversations {
+        sync_conversation(state, conversation).await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "transcripts_smoke.rs"]
+mod smoke;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn copies_complete_event_lines_without_control_frames() {
+        let body = b"\n{\"type\":\"message.received\",\"data\":{\"message\":\"hi\"}}\n{\"$eve\":{\"control\":\"lease_ended\"}}\n\n{\"type\":\"message.completed\",\"data\":{\"message\":\"hello\"}}\n{\"type\":\"partial";
+        let events = complete_events(body);
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events[1]["type"], "message.completed");
+    }
+
+    #[test]
+    fn redacts_authorization_material_before_storage() {
+        let body = b"{\"type\":\"authorization.required\",\"data\":{\"authorization\":\"secret\",\"provider\":\"github\"}}\n";
+        let events = complete_events(body);
+        assert!(events[0]["data"].get("authorization").is_none());
+        assert_eq!(events[0]["data"]["provider"], "github");
+    }
+
+    #[test]
+    fn seed_is_bounded_oldest_first_and_skips_tool_messages() {
+        let newest_first = [
+            json!({"type":"message.completed","data":{"message":"Second answer"}}),
+            json!({"type":"message.received","data":{"message":"tool echo","kind":"tool"}}),
+            json!({"type":"message.received","data":{"message":"Second question"}}),
+            json!({"type":"message.completed","data":{"message":"First answer"}}),
+            json!({"type":"message.received","data":{"message":"First question"}}),
+        ];
+        let seed = summarize(&newest_first).unwrap();
+        let body = seed.split_once('\n').unwrap().1;
+        assert_eq!(
+            body,
+            "User: First question\nAssistant: First answer\nUser: Second question\nAssistant: Second answer"
+        );
+        let long: Vec<Value> = (0..200)
+            .map(|i| json!({"type":"message.completed","data":{"message":format!("{i}:{}", "x".repeat(200))}}))
+            .collect();
+        let bounded = summarize(&long).unwrap();
+        assert!(bounded.len() <= SEED_CHARACTERS + 400, "{}", bounded.len());
+        assert!(bounded.ends_with(&format!("0:{}", "x".repeat(200))));
+    }
+
+    #[test]
+    fn redelivered_events_keep_first_position_and_latest_content() {
+        let events = vec![
+            json!({"meta":{"id":"a"},"n":1}),
+            json!({"n":2}),
+            json!({"meta":{"id":"a"},"n":3}),
+            json!({"n":2}),
+        ];
+        let kept: Vec<i64> = distinct(events)
+            .iter()
+            .map(|e| e["n"].as_i64().unwrap())
+            .collect();
+        assert_eq!(kept, [3, 2, 2]);
+    }
+
+    #[test]
+    fn a_session_is_replaced_only_when_its_binding_changed() {
+        let generation = |route_binding| Generation {
+            number: 1,
+            session: "s".into(),
+            synced: -1,
+            route_binding,
+        };
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        assert!(generation(Some(a)).replaced(Some(b)));
+        assert!(!generation(Some(a)).replaced(Some(a)));
+        assert!(
+            !generation(None).replaced(Some(b)),
+            "unknown origin is not proof of loss"
+        );
+        assert!(!generation(Some(a)).replaced(None));
+    }
+
+    #[test]
+    fn no_seed_without_turns() {
+        assert_eq!(summarize(&[json!({"type":"turn.started"})]), None);
+    }
+}

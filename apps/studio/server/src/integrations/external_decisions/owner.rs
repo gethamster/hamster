@@ -105,14 +105,11 @@ async fn check_sources(
         .await?
         .ok_or(AppError::Forbidden)?;
         for actor in [requester, request.respondent_id] {
-            state
-                .authz
-                .check_in_tx(&mut **tx, actor, org, *id, "read")
-                .await?;
+            state.authz.check_in_tx(tx, actor, org, *id, "read").await?;
         }
         state
             .authz
-            .ensure_audience_subset_in_tx(&mut **tx, org, *id, request.thread_id)
+            .ensure_audience_subset_in_tx(tx, org, *id, request.thread_id)
             .await?;
         result.push(SourceVersion {
             resource_id: *id,
@@ -141,7 +138,7 @@ async fn review_evidence(
     for actor in [requester, request.respondent_id] {
         state
             .authz
-            .check_in_tx(&mut **tx, actor, org, payload.artifact_id, "approve")
+            .check_in_tx(tx, actor, org, payload.artifact_id, "approve")
             .await?;
     }
     let row=sqlx::query("SELECT v.id,v.status,v.checkpoint_id,r.version,r.data->>'revision' AS current_revision,r.data->>'title' AS title FROM workspace_artifacts a JOIN resources r ON r.id=a.document_id AND r.org_id=$4 JOIN workspace_reviews v ON v.thread_id=a.thread_id AND v.document_id=a.document_id AND v.document_version=r.version AND v.reviewer_id=$3 AND v.status<>'cancelled' WHERE a.thread_id=$1 AND a.document_id=$2 ORDER BY v.created_at DESC LIMIT 1 FOR UPDATE OF v").bind(request.thread_id).bind(payload.artifact_id).bind(request.respondent_id).bind(org).fetch_optional(&mut **tx).await?.ok_or_else(||AppError::Conflict("No current review is assigned to this respondent.".into()))?;
@@ -197,7 +194,7 @@ async fn capture_current(
     for actor in [requester, request.respondent_id] {
         state
             .authz
-            .check_in_tx(&mut **tx, actor, org, request.thread_id, permission)
+            .check_in_tx(tx, actor, org, request.thread_id, permission)
             .await?;
     }
     let ids = source_ids(tx, request).await?;
@@ -207,7 +204,7 @@ async fn capture_current(
     } else {
         crate::integrations::delivery::capture_decision_evidence(
             state,
-            &mut **tx,
+            tx,
             request.respondent_id,
             request.thread_id,
             action,
@@ -272,7 +269,7 @@ impl DecisionOwner for WorkspaceDecisionOwner {
         }
         if action == "accept"
             && crate::integrations::delivery::committed_decision_acceptance(
-                &mut **tx,
+                tx,
                 challenge.request.thread_id,
                 human.user_id,
                 operation,
@@ -311,13 +308,7 @@ impl DecisionOwner for WorkspaceDecisionOwner {
             }
             state
                 .authz
-                .check_in_tx(
-                    &mut **tx,
-                    actor,
-                    challenge.org_id,
-                    source.resource_id,
-                    "read",
-                )
+                .check_in_tx(tx, actor, challenge.org_id, source.resource_id, "read")
                 .await?;
         }
         Ok(())
@@ -487,8 +478,8 @@ impl WorkspaceDecisionOwner {
                 .complete_acceptance(state, challenge, human, operation, receipt)
                 .await;
         }
-        if action == "release" {
-            if let Some(receipt) = crate::integrations::delivery::recover_decision_release(
+        if action == "release"
+            && let Some(receipt) = crate::integrations::delivery::recover_decision_release(
                 state,
                 human.user_id,
                 challenge.request.thread_id,
@@ -497,21 +488,20 @@ impl WorkspaceDecisionOwner {
             )
             .await
             .map_err(|error| (error, true))?
-            {
-                tx.commit()
-                    .await
-                    .map_err(|error| (AppError::from(error), true))?;
-                crate::integrations::operations::finish(
-                    state,
-                    challenge.org_id,
-                    human.user_id,
-                    operation,
-                    &Ok(receipt.clone()),
-                )
+        {
+            tx.commit()
                 .await
-                .map_err(|error| (error, true))?;
-                return Ok(receipt);
-            }
+                .map_err(|error| (AppError::from(error), true))?;
+            crate::integrations::operations::finish(
+                state,
+                challenge.org_id,
+                human.user_id,
+                operation,
+                &Ok(receipt.clone()),
+            )
+            .await
+            .map_err(|error| (error, true))?;
+            return Ok(receipt);
         }
         if action != "review" {
             tx.commit().await.map_err(|e| (AppError::from(e), true))?;

@@ -6,7 +6,7 @@ use axum::{
     routing::get,
 };
 use serde_json::json;
-use sqlx::{PgPool, postgres::PgPoolOptions};
+use sqlx::PgPool;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -45,28 +45,11 @@ async fn external_decision_browser_fixture() -> anyhow::Result<()> {
         reqwest::Url::parse(&database)?.port() == Some(17643),
         "fixture must use dedicated scratch PostgreSQL"
     );
-    let admin = PgPool::connect(&database).await?;
-    let schema = format!("decision_browser_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let search_path = format!("SET search_path TO {schema}");
-    let pool = PgPoolOptions::new()
-        .max_connections(8)
-        .after_connect(move |conn, _| {
-            let command = search_path.clone();
-            Box::pin(async move {
-                sqlx::query(&command).execute(conn).await?;
-                Ok(())
-            })
-        })
-        .connect(&database)
-        .await?;
+    let scratch = studio_db::test_util::TestSchema::create("decision_browser", 8).await?;
+    let schema = scratch.name().to_owned();
+    let pool = scratch.pool();
     let result = serve(pool.clone(), &origin, &schema).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     result
 }
 async fn serve(pool: PgPool, origin: &str, schema: &str) -> anyhow::Result<()> {

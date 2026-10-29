@@ -1,11 +1,12 @@
 pub(crate) mod clients;
 pub(crate) mod conversations;
+/// Copies recently active harness sessions into Studio's transcript (ADR 0008).
+pub use conversations::transcripts::sync_due as sync_conversation_transcripts;
 pub(crate) mod delivery;
 pub(crate) use delivery::dispatch_human;
 pub mod external_agents;
 pub(crate) mod external_decisions;
 pub(crate) mod operations;
-mod project_bindings;
 pub(crate) mod runtime_owners;
 mod sandbox_access;
 mod tools;
@@ -19,14 +20,13 @@ pub use delivery::{
     dispatch, dispatch_protected_in_connection, inspect_signals, project_thread,
     source_resource_ids,
 };
-pub(crate) use project_bindings::{
+pub(crate) use studio_core::project_bindings::{
     repositories as configured_repositories, required as required_project_binding,
-    resolve_repository,
 };
 pub fn validate_project_binding(
     org: uuid::Uuid,
     tenant: &str,
     project: &str,
 ) -> crate::error::AppResult<()> {
-    project_bindings::validate(org, tenant, project)
+    studio_core::project_bindings::validate(org, tenant, project)
 }

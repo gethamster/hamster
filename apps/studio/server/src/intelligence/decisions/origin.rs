@@ -27,7 +27,7 @@ pub(super) async fn authorize(
         return Err(AppError::Forbidden);
     }
     // Organization Chief also uses isolated deduplication; isolation is not a grant.
-    let root: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 AND c.creator_id=$3 AND c.application_id='system-agent' AND c.adam_session_id IS NOT NULL AND c.automation_grant_id IS NULL AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions e WHERE e.conversation_id=c.id))")
+    let root: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 AND c.creator_id=$3 AND c.application_id='system-agent' AND c.harness_session_id IS NOT NULL AND c.automation_grant_id IS NULL AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions e WHERE e.conversation_id=c.id))")
         .bind(origin).bind(ctx.organization_id).bind(ctx.actor_id).fetch_one(&mut *conn).await?;
     if !root {
         return Err(AppError::Forbidden);

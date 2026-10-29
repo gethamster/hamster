@@ -77,7 +77,7 @@ jobs:
           fi
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
+          components: rustfmt, clippy
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -88,6 +88,66 @@ jobs:
           workspaces: apps/studio/server
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./apps/studio/scripts/check.sh
+  studio-database:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:17
+        env:
+          POSTGRES_USER: studio
+          POSTGRES_PASSWORD: studio
+          POSTGRES_DB: studio
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U studio" --health-interval 5s
+          --health-timeout 5s --health-retries 12
+      rustfs:
+        image: mirror.gcr.io/rustfs/rustfs:1.0.1
+        env:
+          RUSTFS_ACCESS_KEY: studiotest
+          RUSTFS_SECRET_KEY: studiotest-secret
+          RUSTFS_VOLUMES: /data
+          RUSTFS_CONSOLE_ENABLE: "false"
+        ports: ["9000:9000"]
+    env:
+      TEST_DATABASE_URL: postgres://studio:studio@127.0.0.1:5432/studio
+      STUDIO_PUBLIC_ORIGIN: http://127.0.0.1:18080
+      STUDIO_SMOKE_TOKEN: isolated-ci-smoke-token
+      SYSTEM_KNOWLEDGE_S3_ENDPOINT: http://127.0.0.1:9000
+      SYSTEM_KNOWLEDGE_S3_BUCKET: studio-test
+      SYSTEM_KNOWLEDGE_S3_REGION: us-east-1
+      SYSTEM_KNOWLEDGE_S3_ACCESS_KEY: studiotest
+      SYSTEM_KNOWLEDGE_S3_SECRET_KEY: studiotest-secret
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/studio/server
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install PostgreSQL 17 client and Squawk
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends postgresql-client-17
+          echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
+          python3 -m pip install --user squawk-cli==2.61.0
+      - name: Migration guard
+        run: |
+          python3 apps/studio/scripts/migrations.py guard \
+            --base "origin/${{ github.base_ref || 'main' }}" --squawk "$(command -v squawk)"
+      - name: Knowledge test bucket
+        run: |
+          for attempt in $(seq 1 30); do
+            python3 apps/studio/scripts/test_bucket.py && exit 0
+            sleep 2
+          done
+          exit 1
+      - run: ./apps/studio/scripts/check.sh --database
   agent:
     runs-on: gethamster-arc-small
     timeout-minutes: 10

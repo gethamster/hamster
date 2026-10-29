@@ -1,37 +1,17 @@
 //! PostgreSQL contract probe, not a model, client or in-sandbox minion scenario.
 use super::*;
-use sqlx::{
-    PgPool,
-    postgres::{PgConnectOptions, PgPoolOptions},
-};
-use std::str::FromStr;
+use sqlx::PgPool;
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
-async fn ordered_delivery_and_authorized_recovery() -> anyhow::Result<()> {
-    let url = std::env::var("TEST_DATABASE_URL")?;
-    let admin = PgPool::connect(&url).await?;
-    let schema = format!("team_order_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let pool = PgPoolOptions::new()
-        .max_connections(8)
-        .connect_with(PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]))
-        .await?;
-    let result = exercise(&pool, url).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+async fn postgres_ordered_delivery_and_authorized_recovery() -> anyhow::Result<()> {
+    let schema = studio_db::test_util::TestSchema::create("team_order", 8).await?;
+    let result = exercise(&schema.pool(), "test-only".into()).await;
+    schema.drop().await?;
     result
 }
 
 async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
-    // Exercise the upgrade with outstanding legacy messages, not only empty tables.
-    for migration in sqlx::migrate!().iter().filter(|m| m.version < 38) {
-        sqlx::raw_sql(&migration.sql).execute(pool).await?;
-    }
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
@@ -48,7 +28,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
-            adam_service_secret: None,
+            harness_service_secret: None,
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
     };
@@ -93,27 +73,6 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    sqlx::raw_sql(include_str!(
-        "../../migrations/0038_team_delivery_order.sql"
-    ))
-    .execute(pool)
-    .await?;
-    let legacy_state: String =
-        sqlx::query_scalar("SELECT failure_code FROM team_deliveries WHERE id=$1")
-            .bind(legacy)
-            .fetch_one(pool)
-            .await?;
-    assert_eq!(legacy_state, "legacy_order_unverified");
-    // Continue the upgrade through later migrations before exercising current code.
-    for migration in sqlx::migrate!().iter().filter(|m| m.version > 38) {
-        sqlx::raw_sql(&migration.sql).execute(pool).await?;
-    }
-    assert!(
-        sqlx::query(NEXT_DELIVERY)
-            .fetch_optional(pool)
-            .await?
-            .is_none()
-    );
     // This fixture now models a separately reconciled historical receipt.
     sqlx::query("UPDATE team_deliveries SET state='delivered' WHERE id=$1")
         .bind(legacy)

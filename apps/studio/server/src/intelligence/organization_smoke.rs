@@ -1,26 +1,14 @@
 //! Real owning-operation smoke in a disposable PostgreSQL schema.
 use super::*;
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use std::{str::FromStr, sync::Arc};
+use std::sync::Arc;
 
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_organization_operations_replay_versions_and_scope() -> anyhow::Result<()> {
-    let url = std::env::var("TEST_DATABASE_URL")?;
-    let admin = sqlx::PgPool::connect(&url).await?;
-    let schema = format!("organization_smoke_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let pool = PgPoolOptions::new()
-        .max_connections(4)
-        .connect_with(PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]))
-        .await?;
+    let scratch = studio_db::test_util::TestSchema::create("organization_smoke", 4).await?;
+    let pool = scratch.pool();
     let result = exercise(pool.clone()).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     result
 }
 
@@ -28,7 +16,7 @@ async fn context(state: &AppState, actor: Uuid, org: Uuid) -> anyhow::Result<Exe
     Ok(super::super::browser_context(state, actor, org, None).await?)
 }
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::migrate(&pool).await?;
     let state = AppState {
         authz: Arc::new(authz::Authorization::new(pool.clone()).await?),
         pool: pool.clone(),
@@ -46,7 +34,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
-            adam_service_secret: None,
+            harness_service_secret: None,
         }),
     };
     let owner = Uuid::new_v4();

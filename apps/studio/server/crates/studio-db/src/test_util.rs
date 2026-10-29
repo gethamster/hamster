@@ -1,0 +1,101 @@
+//! Isolated, migrated PostgreSQL schemas for database tests.
+//!
+//! Each schema gets a unique name on the server in `TEST_DATABASE_URL`, its own `search_path`
+//! and its own `_sqlx_migrations`, so tests run concurrently and leave nothing behind.
+
+use std::future::Future;
+use std::str::FromStr;
+use std::time::Duration;
+
+use anyhow::Context;
+use sqlx::PgPool;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use uuid::Uuid;
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// A migrated schema that exists until [`TestSchema::drop`].
+pub struct TestSchema {
+    admin: PgPool,
+    pool: PgPool,
+    name: String,
+    options: PgConnectOptions,
+}
+
+impl TestSchema {
+    /// Creates and migrates `<prefix>_<uuid>` on `TEST_DATABASE_URL`.
+    pub async fn create(prefix: &str, max_connections: u32) -> anyhow::Result<Self> {
+        let url = std::env::var("TEST_DATABASE_URL").context("TEST_DATABASE_URL is not set")?;
+        let admin = PgPool::connect(&url).await?;
+        let name = format!("{prefix}_{}", Uuid::new_v4().simple());
+        sqlx::query(&format!("CREATE SCHEMA {name}"))
+            .execute(&admin)
+            .await?;
+        let options = PgConnectOptions::from_str(&url)?.options([("search_path", name.as_str())]);
+        let pool = PgPoolOptions::new()
+            .max_connections(max_connections)
+            .connect_with(options.clone())
+            .await?;
+        let schema = Self {
+            admin,
+            pool,
+            name,
+            options,
+        };
+        if let Err(error) = crate::migrate(&schema.pool).await {
+            schema.drop().await?;
+            return Err(error.into());
+        }
+        Ok(schema)
+    }
+
+    pub fn pool(&self) -> PgPool {
+        self.pool.clone()
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Connection options bound to this schema, for tests that open their own pools.
+    pub fn options(&self) -> PgConnectOptions {
+        self.options.clone()
+    }
+
+    pub async fn drop(self) -> anyhow::Result<()> {
+        self.pool.close().await;
+        sqlx::query(&format!("DROP SCHEMA {} CASCADE", self.name))
+            .execute(&self.admin)
+            .await?;
+        self.admin.close().await;
+        Ok(())
+    }
+}
+
+/// Runs `exercise` against a fresh migrated schema, then drops it whatever the outcome.
+///
+/// The exercise is bounded by `TEST_SCHEMA_TIMEOUT_SECS` (default 120s) so a deadlocked
+/// test fails instead of hanging the suite.
+pub async fn isolated<F, Fut>(prefix: &str, exercise: F) -> anyhow::Result<()>
+where
+    F: FnOnce(PgPool) -> Fut,
+    Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+{
+    let schema = TestSchema::create(prefix, 10).await?;
+    let timeout = std::env::var("TEST_SCHEMA_TIMEOUT_SECS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .map_or(DEFAULT_TIMEOUT, Duration::from_secs);
+    let mut task = tokio::spawn(exercise(schema.pool()));
+    let result = match tokio::time::timeout(timeout, &mut task).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => Err(anyhow::anyhow!("{prefix} exercise failed: {error}")),
+        Err(_) => {
+            task.abort();
+            let _ = task.await;
+            Err(anyhow::anyhow!("{prefix} exceeded its {timeout:?} timeout"))
+        }
+    };
+    let cleanup = schema.drop().await;
+    result.and(cleanup)
+}

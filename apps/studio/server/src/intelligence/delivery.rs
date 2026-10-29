@@ -479,10 +479,11 @@ async fn dispatch_reserved(
         )
         .await?;
     }
-    if !cached_receipt && owning != "signals.inspect" {
-        if let Ok(patch) = &result {
-            crate::workspace::record_backend_state(&state.pool, target, patch).await?;
-        }
+    if !cached_receipt
+        && owning != "signals.inspect"
+        && let Ok(patch) = &result
+    {
+        crate::workspace::record_backend_state(&state.pool, target, patch).await?;
     }
     result.map(
         |receipt| json!({"id":id,"state":"complete","effectState":"accepted","receipt":receipt}),

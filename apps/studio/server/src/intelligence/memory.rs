@@ -82,13 +82,13 @@ async fn remember(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppR
     }
     let mut tx = state.pool.begin().await?;
     store::guard(state, &mut tx, ctx, ctx.organization_id, "read", false).await?;
-    if origin == "explicit" {
-        if let Some(conversation) = ctx.conversation_id {
-            let proof = store::text(&args, "sourceMessageOperationId", 200)?;
-            let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backend_operations b WHERE b.org_id=$1 AND b.resource_id=$2 AND b.actor_id=$3 AND b.operation_id=$4 AND b.action='agent_message' AND b.request->>'sourceKind'='human' AND b.state IN ('pending','dispatching','complete') AND COALESCE(b.request->'provenance','null'::jsonb)='null'::jsonb AND position($5 in b.request->>'text')>0 AND NOT EXISTS(SELECT 1 FROM backend_operations newer WHERE newer.org_id=b.org_id AND newer.resource_id=b.resource_id AND newer.actor_id=b.actor_id AND newer.action='agent_message' AND newer.updated_at>b.updated_at))").bind(ctx.organization_id).bind(conversation).bind(ctx.actor_id).bind(proof).bind(&body).fetch_one(&mut *tx).await?;
-            if !valid {
-                return Err(AppError::Forbidden);
-            }
+    if origin == "explicit"
+        && let Some(conversation) = ctx.conversation_id
+    {
+        let proof = store::text(&args, "sourceMessageOperationId", 200)?;
+        let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backend_operations b WHERE b.org_id=$1 AND b.resource_id=$2 AND b.actor_id=$3 AND b.operation_id=$4 AND b.action='agent_message' AND b.request->>'sourceKind'='human' AND b.state IN ('pending','dispatching','complete') AND COALESCE(b.request->'provenance','null'::jsonb)='null'::jsonb AND position($5 in b.request->>'text')>0 AND NOT EXISTS(SELECT 1 FROM backend_operations newer WHERE newer.org_id=b.org_id AND newer.resource_id=b.resource_id AND newer.actor_id=b.actor_id AND newer.action='agent_message' AND newer.updated_at>b.updated_at))").bind(ctx.organization_id).bind(conversation).bind(ctx.actor_id).bind(proof).bind(&body).fetch_one(&mut *tx).await?;
+        if !valid {
+            return Err(AppError::Forbidden);
         }
     }
     let source = args
@@ -175,6 +175,106 @@ async fn remember(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppR
 }
 
 #[cfg(test)]
+mod principal_smoke {
+    //! ADR 0008: one Chief workspace hosts many sessions, and memory recall is scoped to the
+    //! recalling principal; a teammate's memories never reach another principal's context.
+    use super::*;
+    use anyhow::Context;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_recall_never_returns_another_principals_memory() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("memory_principal", exercise).await
+    }
+
+    async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        let (alice, bob) = (Uuid::new_v4(), Uuid::new_v4());
+        let state = AppState {
+            pool: pool.clone(),
+            authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+            config: Arc::new(crate::config::Config {
+                federation: Default::default(),
+                bind: "127.0.0.1:0".parse()?,
+                database_url: String::new(),
+                public_origin: "http://localhost".into(),
+                web_dir: "web/dist".into(),
+                google_client_id: None,
+                google_client_secret: None,
+                bootstrap_subject: None,
+                installation: "memory-principal-smoke".into(),
+                smoke_token: None,
+                local_container: false,
+                agent_mcp_url: None,
+                agent_oauth_clients: vec![],
+                harness_service_secret: None,
+            }),
+        };
+        let mut tx = pool.begin().await?;
+        for (id, name) in [(alice, "Alice"), (bob, "Bob")] {
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+                .bind(id)
+                .bind(name)
+                .execute(&mut *tx)
+                .await?;
+        }
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, alice).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org)
+            .bind(bob)
+            .execute(&mut *tx)
+            .await?;
+        // Both teammates can read the shared workspace; each session is private to its principal.
+        state
+            .authz
+            .grant_owner_in_tx(&mut tx, org, org, bob)
+            .await?;
+        tx.commit().await?;
+        let alice_ctx = crate::intelligence::browser_context(&state, alice, org, None)
+            .await
+            .context("alice context")?;
+        let fact = "Alice prefers decisions summarised as tables";
+        execute(
+            &state,
+            &alice_ctx,
+            "memory.remember",
+            json!({"operationId":"alice-remember","key":"summary-format","body":fact,"origin":"explicit"}),
+        )
+        .await
+        .context("alice remembers")?;
+        // Remembering creates a resource, which advances the organization's policy revision;
+        // each harness call fetches a fresh context, so the recalls do too.
+        let alice_ctx = crate::intelligence::browser_context(&state, alice, org, None)
+            .await
+            .context("alice context")?;
+        let bob_ctx = crate::intelligence::browser_context(&state, bob, org, None)
+            .await
+            .context("bob context")?;
+        let recalled = |value: &Value| -> Vec<String> {
+            value["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| item["body"].as_str().map(str::to_owned))
+                .collect()
+        };
+        let mine = execute(&state, &alice_ctx, "memory.recall", json!({}))
+            .await
+            .context("alice recalls")?;
+        assert_eq!(recalled(&mine), [fact], "the owner recalls her own memory");
+        assert_eq!(mine["scope"], "actor_private");
+        let theirs = execute(&state, &bob_ctx, "memory.recall", json!({"query":"tables"}))
+            .await
+            .context("bob recalls")?;
+        assert!(
+            recalled(&theirs).is_empty(),
+            "another principal on the same workspace must not recall it: {theirs}"
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 mod smoke {
     use super::*;
     struct Browser {
@@ -200,7 +300,7 @@ mod smoke {
                 .header("Host", host)
                 .header(
                     "X-Foundry-Smoke-Token",
-                    std::env::var("FOUNDRY_SMOKE_TOKEN").unwrap(),
+                    studio_core::env::var("STUDIO_SMOKE_TOKEN").unwrap(),
                 )
                 .json(&json!({"identity":identity,"name":name}))
                 .send()

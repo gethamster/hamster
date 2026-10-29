@@ -400,7 +400,7 @@ pub(crate) async fn native(
     } else if operation == "team.workspace" {
         let session = text(&args, "_executionId", 256)?;
         let expected: Option<String> =
-            sqlx::query_scalar("SELECT adam_session_id FROM agent_conversations WHERE id=$1")
+            sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1")
                 .bind(context.conversation_id)
                 .fetch_one(&mut *tx)
                 .await?;
@@ -544,6 +544,7 @@ pub(crate) async fn delegate(
     let scope: Uuid = serde_json::from_value(args["scopeId"].clone()).map_err(|_| {
         AppError::Invalid("Provide scopeId, the accepted scope document's stable ID.".into())
     })?;
+    let references = knowledge_bundle::requested(args)?;
     // The member's own live grant: the session's, or their single active grant in
     // this project. Ambiguity is refused rather than choosing another authority.
     let grant_id = match context.external_grant_id {
@@ -589,7 +590,11 @@ pub(crate) async fn delegate(
     }
     let fingerprint = format!(
         "{:x}",
-        Sha256::digest(json!([title, message, scope]).to_string().as_bytes())
+        Sha256::digest(
+            json!([title, message, scope, references])
+                .to_string()
+                .as_bytes()
+        )
     );
     if let Some(row) = sqlx::query("SELECT request_sha256,thread_id FROM team_delegations WHERE conversation_id=$1 AND operation_id=$2")
         .bind(conversation).bind(op).fetch_optional(&state.pool).await?
@@ -599,9 +604,13 @@ pub(crate) async fn delegate(
         }
         return receipt(state, row.get("thread_id"), true).await;
     }
-    let binding =
+    let mut binding =
         crate::knowledge_files::context::bind(state, &grant, scope, &format!("{title}\n{message}"))
             .await?;
+    let revision: Uuid = serde_json::from_value(binding["revision"].clone())
+        .map_err(|_| AppError::Unavailable("The knowledge binding has no revision.".into()))?;
+    binding["references"] =
+        json!(knowledge_bundle::pin(state, grant.project_id, revision, &references).await?);
     let created = crate::workspace::create_thread_as(
         state,
         grant.actor_id,
@@ -627,13 +636,19 @@ pub(crate) async fn delegate(
             .join("\n")
     };
     let work = format!(
-        "{message}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nApplicable accepted decisions:\n{}\nMethod:\n{}\nRead these with knowledge.get at exactly this revision. Do not substitute a newer, proposed or unaccepted revision.",
+        "{message}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nApplicable accepted decisions:\n{}\nMethod:\n{}\nThe published knowledge tree at exactly this revision is on disk read-only at {}; the files above (and any references below) are paths in it. Read them there. Do not substitute a newer, proposed or unaccepted revision.{}",
         binding["revision"],
         binding["scope"]["title"],
         binding["scope"]["path"],
         binding["scope"]["fileId"],
         pins("decisions"),
         pins("method"),
+        knowledge_bundle::MINION_PATH,
+        if references.is_empty() {
+            String::new()
+        } else {
+            format!("\nReferences:\n{}", pins("references"))
+        },
     );
     external(
         state,
@@ -809,7 +824,7 @@ async fn record_transient_failure(
 }
 
 /// Background reconciliation projects lifecycle only; private event bodies stay private.
-/// Direct status requests never call this function or contact Adam.
+/// Direct status requests never call this function or contact the harness.
 pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
     workspace::idle_one(state).await?;
     // A sleeping thread environment is not contacted; its stored state is authoritative.
@@ -894,5 +909,7 @@ mod tests {
 
 #[cfg(test)]
 mod delivery_tests;
+pub(crate) mod knowledge_bundle;
 pub mod minion;
+pub mod oauth_vault;
 pub mod workspace;

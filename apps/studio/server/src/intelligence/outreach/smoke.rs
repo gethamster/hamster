@@ -48,26 +48,10 @@ fn dm_proof_rejects_group_stale_or_extra_human() {
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone, no live Slack or model"]
 async fn postgres_teammate_question_preserves_author_executor_and_revocation() -> anyhow::Result<()>
 {
-    use sqlx::{
-        PgPool,
-        postgres::{PgConnectOptions, PgPoolOptions},
-    };
-    use std::str::FromStr;
-    let url = std::env::var("TEST_DATABASE_URL")?;
-    let admin = PgPool::connect(&url).await?;
-    let schema = format!("outreach_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let pool = PgPoolOptions::new()
-        .max_connections(8)
-        .connect_with(PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]))
-        .await?;
+    let scratch = studio_db::test_util::TestSchema::create("outreach", 8).await?;
+    let pool = scratch.pool();
     let result = exercise(pool.clone()).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     result
 }
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
@@ -82,7 +66,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     };
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::migrate(&pool).await?;
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
@@ -99,7 +83,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
-            adam_service_secret: None,
+            harness_service_secret: None,
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
     };
@@ -147,13 +131,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .grant_owner_in_tx(&mut tx, org, target, actor)
             .await?;
     }
-    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,creator_id,creation_operation,adam_session_id,application_id,execution_tenant,execution_project,runtime_url,application_revision) VALUES($1,$2,$3,$4,$5,'original-outreach-session','system-agent','synthetic','system','http://127.0.0.1:1','fixture')").bind(conversation).bind(org).bind(target).bind(alice).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,creator_id,creation_operation,harness_session_id,application_id,execution_tenant,execution_project,runtime_url,application_revision) VALUES($1,$2,$3,$4,$5,'original-outreach-session','system-agent','synthetic','system','http://127.0.0.1:1','fixture')").bind(conversation).bind(org).bind(target).bind(alice).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
     tx.commit().await?;
     let mut context = super::super::browser_context(&state, alice, org, Some(target)).await?;
     context.conversation_id = Some(conversation);
     assert!(context.audience.contains(&bob) && context.audience.contains(&charlie));
     unsafe {
-        std::env::set_var("FOUNDRY_CHANNEL_CONNECTIONS_JSON",json!([{"connectionId":connection,"organizationId":org,"provider":"slack","providerWorkspace":"T-fixture","resourceId":target}]).to_string());
+        std::env::set_var("STUDIO_CHANNEL_CONNECTIONS_JSON",json!([{"connectionId":connection,"organizationId":org,"provider":"slack","providerWorkspace":"T-fixture","resourceId":target}]).to_string());
     }
     let administrator = super::super::browser_context(&state, alice, org, None).await?;
     channels::execute(&state,&administrator,"channelbinding.create",json!({"connectionId":connection,"provider":"slack","providerWorkspace":"T-fixture","externalMemberId":"U-bob","actorId":bob,"resourceId":target})).await.context("existing teammate mapping")?;
@@ -173,7 +157,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO intelligence_context_sources(org_id,conversation_id,source_id,source_version,actor_id,policy_revision) VALUES($1,$2,$3,1,$4,$5)").bind(org).bind(conversation).bind(source).bind(alice).bind(context.policy_revision).execute(&pool).await?;
     let secret = Uuid::new_v4().to_string().repeat(2);
     unsafe {
-        std::env::set_var("FOUNDRY_ADAM_SERVICE_SECRET", &secret);
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", &secret);
     }
     let args = json!({"operationId":Uuid::new_v4().to_string(),"respondentId":bob,"connectionId":connection});
     let prepared = native_operation(&state, &context, "outreach.prepare", args.clone())
@@ -252,7 +236,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let address = listener.local_addr()?;
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     unsafe {
-        std::env::set_var("FOUNDRY_ADAM_URL", format!("http://{address}"));
+        std::env::set_var("STUDIO_HARNESS_URL", format!("http://{address}"));
     }
     sqlx::query("UPDATE agent_conversations SET runtime_url=$2 WHERE id=$1")
         .bind(conversation)
@@ -395,15 +379,16 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         replied
     );
     assert_eq!(counts.load(Ordering::SeqCst), 2);
-    let calls = seen.lock().unwrap();
-    assert_eq!(
-        calls[0]["body"]["deliveryId"],
-        calls[1]["body"]["deliveryId"]
-    );
-    assert_eq!(calls[1]["claims"]["actor_id"], alice.to_string());
-    assert_eq!(calls[1]["claims"]["automation_grant_id"], grant.to_string());
-    assert_eq!(calls[1]["claims"]["invocation_id"], invocation.to_string());
-    drop(calls);
+    {
+        let calls = seen.lock().unwrap();
+        assert_eq!(
+            calls[0]["body"]["deliveryId"],
+            calls[1]["body"]["deliveryId"]
+        );
+        assert_eq!(calls[1]["claims"]["actor_id"], alice.to_string());
+        assert_eq!(calls[1]["claims"]["automation_grant_id"], grant.to_string());
+        assert_eq!(calls[1]["claims"]["invocation_id"], invocation.to_string());
+    }
     let (author, session): (Uuid, String) =
         sqlx::query_as("SELECT replied_by,session_id FROM intelligence_native_inputs WHERE id=$1")
             .bind(input)
@@ -512,7 +497,7 @@ async fn native_operation(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
         &json!({"iss":"adam","aud":"foundry-tools","iat":now,"exp":now+60,"sub":format!("foundry:{}:{conversation}",context.organization_id),"organization_id":context.organization_id,"actor_id":context.actor_id,"conversation_id":conversation,"session_id":"original-outreach-session"}),
         &jsonwebtoken::EncodingKey::from_secret(
-            std::env::var("FOUNDRY_ADAM_SERVICE_SECRET")?.as_bytes(),
+            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
         ),
     )?;
     let response = super::super::router()

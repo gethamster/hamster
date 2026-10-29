@@ -1,28 +1,49 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# Isolated fixture identities for database tests; no provider is ever called.
+fixture_environment() {
+  : "${TEST_DATABASE_URL:?Set an isolated scratch PostgreSQL URL}"
+  : "${STUDIO_PUBLIC_ORIGIN:?Set the isolated Studio browser origin}"
+  : "${STUDIO_SMOKE_TOKEN:?Set the isolated loopback smoke token}"
+  : "${SYSTEM_KNOWLEDGE_S3_ENDPOINT:?Set an isolated S3-compatible knowledge endpoint}"
+  export DECISION_FIXTURE_ORG="${DECISION_FIXTURE_ORG:-$(python3 -c 'import uuid;print(uuid.uuid4())')}"
+  export DECISION_FIXTURE_ADDR="${DECISION_FIXTURE_ADDR:-127.0.0.1:18020}"
+  export STUDIO_RELEASES_URL="http://$DECISION_FIXTURE_ADDR"
+  export STUDIO_HORDE_URL="http://$DECISION_FIXTURE_ADDR"
+  export STUDIO_ACCEPTANCE_KEY="$(python3 -c 'import secrets,base64;print(base64.b64encode(secrets.token_bytes(32)).decode())')"
+  export STUDIO_HARNESS_URL="http://$DECISION_FIXTURE_ADDR"
+  export STUDIO_HARNESS_SERVICE_SECRET="isolated-studio-qualification-secret-no-provider"
+  export STUDIO_BACKEND_CREDENTIALS_JSON="{\"fixture\":{\"organizationId\":\"$DECISION_FIXTURE_ORG\",\"tenantId\":\"fixture\",\"hordeToken\":\"isolated-fixture-token\",\"releasesToken\":\"isolated-fixture-token\"}}"
+}
+
+# Schema snapshot, migrate, then every database test against the scratch server.
+database_checks() {
+  fixture_environment
+  python3 -I scripts/migrations.py snapshot
+  DATABASE_URL="$TEST_DATABASE_URL" cargo run --manifest-path server/Cargo.toml --locked -q -- migrate
+  cargo test --manifest-path server/Cargo.toml --locked -p studio-db -- --ignored
+  cargo test --manifest-path server/Cargo.toml --locked --workspace postgres_ -- --ignored --test-threads=1 --skip postgres_teammate_question_preserves_author_executor_and_revocation
+}
+
+if [[ "${1:-}" == --database ]]; then
+  database_checks
+  exit 0
+fi
+
 cargo fmt --manifest-path server/Cargo.toml --all --check
-cargo check --manifest-path server/Cargo.toml --locked
-cargo test --manifest-path server/Cargo.toml --locked
+cargo clippy --manifest-path server/Cargo.toml --workspace --all-targets --locked -- -D warnings
+cargo test --manifest-path server/Cargo.toml --workspace --locked
+(cd scripts && python3 -m unittest migrations_test)
 npm --prefix web ci --no-audit --no-fund
 npm --prefix web test
 npm --prefix web run build
 
 if [[ "${1:-}" == --qualify ]]; then
-  : "${TEST_DATABASE_URL:?Set an isolated migrated scratch PostgreSQL URL}"
-  : "${FOUNDRY_PUBLIC_ORIGIN:?Set the isolated Studio browser origin}"
-  : "${FOUNDRY_SMOKE_TOKEN:?Set the isolated loopback smoke token}"
-  export DECISION_FIXTURE_ORG="${DECISION_FIXTURE_ORG:-$(python3 -c 'import uuid;print(uuid.uuid4())')}"
-  export DECISION_FIXTURE_ADDR="${DECISION_FIXTURE_ADDR:-127.0.0.1:18020}"
-  export FOUNDRY_RELEASES_URL="http://$DECISION_FIXTURE_ADDR"
-  export FOUNDRY_HORDE_URL="http://$DECISION_FIXTURE_ADDR"
-  export FOUNDRY_ACCEPTANCE_KEY="$(python3 -c 'import secrets,base64;print(base64.b64encode(secrets.token_bytes(32)).decode())')"
-  export FOUNDRY_ADAM_URL="http://$DECISION_FIXTURE_ADDR"
-  export FOUNDRY_ADAM_SERVICE_SECRET="isolated-studio-qualification-secret-no-provider"
-  export FOUNDRY_BACKEND_CREDENTIALS_JSON="{\"fixture\":{\"organizationId\":\"$DECISION_FIXTURE_ORG\",\"tenantId\":\"fixture\",\"hordeToken\":\"isolated-fixture-token\",\"releasesToken\":\"isolated-fixture-token\"}}"
-  cargo test --manifest-path server/Cargo.toml --locked --lib postgres_ -- --ignored --test-threads=1 --skip postgres_teammate_question_preserves_author_executor_and_revocation
+  database_checks
   npm --prefix web run test:browser
 elif [[ $# -gt 0 ]]; then
-  echo 'Usage: apps/studio/scripts/check.sh [--qualify]' >&2
+  echo 'Usage: apps/studio/scripts/check.sh [--qualify | --database]' >&2
   exit 2
 fi

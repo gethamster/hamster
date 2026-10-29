@@ -1,0 +1,20 @@
+[package]
+name = "studio-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Foundations shared by Studio crates: errors, HTTP middleware, ids and bindings"
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

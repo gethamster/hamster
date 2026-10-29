@@ -119,12 +119,11 @@ pub(super) async fn apply(
         if approved_only != restricted {
             return Err(AppError::Forbidden);
         }
-        if let Some(expected) = proposal["arguments"].get("readOnly") {
-            if rows.len() != 1
-                || rows[0].get::<Value, _>("arguments").get("readOnly") != Some(expected)
-            {
-                return Err(AppError::Forbidden);
-            }
+        if let Some(expected) = proposal["arguments"].get("readOnly")
+            && (rows.len() != 1
+                || rows[0].get::<Value, _>("arguments").get("readOnly") != Some(expected))
+        {
+            return Err(AppError::Forbidden);
         }
     }
     if restricted {

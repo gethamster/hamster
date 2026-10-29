@@ -383,7 +383,7 @@ async fn recover(state: &AppState, args: &Value) -> AppResult<Value> {
         ));
     }
     if let Some(session) = observed_session {
-        let changed = sqlx::query("UPDATE agent_conversations SET adam_session_id=$2 WHERE id=$1 AND application_id='system-agent' AND (adam_session_id IS NULL OR adam_session_id=$2)").bind(conversation).bind(session).execute(&mut *tx).await?;
+        let changed = sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND application_id='system-agent' AND (harness_session_id IS NULL OR harness_session_id=$2)").bind(conversation).bind(session).execute(&mut *tx).await?;
         if changed.rows_affected() != 1 {
             return Err(AppError::Conflict(
                 "Native conversation owner changed.".into(),
@@ -501,7 +501,7 @@ async fn bind(state: &AppState, args: &Value) -> AppResult<Value> {
             "Reconcile the original native session.".into(),
         ));
     }
-    let changed=sqlx::query("UPDATE agent_conversations SET adam_session_id=$2 WHERE id=$1 AND application_id='system-agent' AND (adam_session_id IS NULL OR adam_session_id=$2)").bind(conversation).bind(session).execute(&mut *tx).await?;
+    let changed=sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND application_id='system-agent' AND (harness_session_id IS NULL OR harness_session_id=$2)").bind(conversation).bind(session).execute(&mut *tx).await?;
     if changed.rows_affected() != 1 {
         return Err(AppError::Conflict("Native session binding changed.".into()));
     }
@@ -645,13 +645,13 @@ async fn status(state: &AppState, id: Uuid) -> AppResult<Value> {
     let active = live.is_ok()
         && ["running", "unknown"].contains(&row.get::<String, _>("state").as_str())
         && row.get::<DateTime<Utc>, _>("deadline") > Utc::now();
-    if let Err(e) = live {
-        if !matches!(
+    if let Err(e) = live
+        && !matches!(
             e,
             AppError::Forbidden | AppError::Conflict(_) | AppError::NotFound
-        ) {
-            return Err(e);
-        }
+        )
+    {
+        return Err(e);
     }
     let work: Value = row.get("work_ref");
     Ok(

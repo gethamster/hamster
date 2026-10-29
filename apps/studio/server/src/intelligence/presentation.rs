@@ -1,4 +1,4 @@
-//! Actor-safe human continuations backed by the existing records and native Adam requests.
+//! Actor-safe human continuations backed by the existing records and native harness requests.
 use super::{ExecutionContext, browser_context, knowledge, sources};
 mod inputs;
 pub(super) mod runtime_limits;

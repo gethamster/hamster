@@ -5,31 +5,18 @@ use axum::{
     http::{Request, StatusCode},
 };
 use chrono::Timelike;
-use sqlx::{
-    PgPool,
-    postgres::{PgConnectOptions, PgPoolOptions},
-};
-use std::{str::FromStr, sync::Arc};
+use sqlx::PgPool;
+use std::sync::Arc;
 use tower::ServiceExt;
 
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
 async fn postgres_origin_assigned_decision() -> anyhow::Result<()> {
     let url = std::env::var("TEST_DATABASE_URL")?;
-    let admin = PgPool::connect(&url).await?;
-    let schema = format!("origin_decision_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let pool = PgPoolOptions::new()
-        .max_connections(4)
-        .connect_with(PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]))
-        .await?;
+    let scratch = studio_db::test_util::TestSchema::create("origin_decision", 4).await?;
+    let pool = scratch.pool();
     let result = exercise(pool.clone(), url).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     result
 }
 async fn signed(
@@ -44,7 +31,7 @@ async fn signed(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
         &json!({"iss":"adam","aud":"foundry-tools","iat":now,"exp":now+60,"sub":format!("foundry:{}:{id}",ctx.organization_id),"organization_id":ctx.organization_id,"actor_id":ctx.actor_id,"conversation_id":id,"session_id":"origin-decision-native"}),
         &jsonwebtoken::EncodingKey::from_secret(
-            std::env::var("FOUNDRY_ADAM_SERVICE_SECRET")?.as_bytes(),
+            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
         ),
     )?;
     let response = crate::intelligence::router()
@@ -65,10 +52,10 @@ async fn signed(
     Ok((status, serde_json::from_slice(&bytes)?))
 }
 async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::migrate(&pool).await?;
     let secret = Uuid::new_v4().to_string();
     unsafe {
-        std::env::set_var("FOUNDRY_ADAM_SERVICE_SECRET", &secret);
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", &secret);
     }
     let state = AppState {
         pool: pool.clone(),
@@ -86,7 +73,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
-            adam_service_secret: Some(secret),
+            harness_service_secret: Some(secret),
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
     };
@@ -123,7 +110,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         (origin, "origin-decision-native"),
         (foreign, "foreign-native"),
     ] {
-        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,creator_id,creation_operation,execution_tenant,execution_project,runtime_url,adam_session_id,application_id,application_revision,isolated) VALUES($1,$2,CASE WHEN $5='origin-decision-native' THEN $2::uuid ELSE NULL END,$3,$4,'fixture','chief','http://localhost',$5,'system-agent','fixture',true)").bind(id).bind(org).bind(actor).bind(Uuid::new_v4().to_string()).bind(session).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,creator_id,creation_operation,execution_tenant,execution_project,runtime_url,harness_session_id,application_id,application_revision,isolated) VALUES($1,$2,CASE WHEN $5='origin-decision-native' THEN $2::uuid ELSE NULL END,$3,$4,'fixture','chief','http://localhost',$5,'system-agent','fixture',true)").bind(id).bind(org).bind(actor).bind(Uuid::new_v4().to_string()).bind(session).execute(&mut *tx).await?;
     }
     tx.commit().await?;
     sqlx::query("INSERT INTO intelligence_records(resource_id,title,body) VALUES($1,'Frozen evidence','Verified fixture source')").bind(source).execute(&pool).await?;

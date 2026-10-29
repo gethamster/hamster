@@ -7,12 +7,9 @@ use axum::{
     routing::get,
 };
 use serde_json::json;
-use std::{
-    str::FromStr,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 use tower::ServiceExt;
 
@@ -33,30 +30,16 @@ impl Drop for Environment {
 #[ignore = "isolated TEST_DATABASE_URL; owning Pg/native callback with mocked history, zero models"]
 async fn postgres_retained_derived_history_preserves_acl_and_strict_freshness() -> anyhow::Result<()>
 {
-    let url = std::env::var("TEST_DATABASE_URL")?;
-    let admin = sqlx::PgPool::connect(&url).await?;
-    let schema = format!("retained_sources_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(8)
-        .connect_with(
-            sqlx::postgres::PgConnectOptions::from_str(&url)?
-                .options([("search_path", schema.as_str())]),
-        )
-        .await?;
+    let scratch = studio_db::test_util::TestSchema::create("retained_sources", 8).await?;
+    let pool = scratch.pool();
     let result = exercise(pool.clone()).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     result
 }
 async fn callback(state: &AppState, ctx: &ExecutionContext) -> anyhow::Result<StatusCode> {
     let now = chrono::Utc::now().timestamp();
     let id = ctx.conversation_id.unwrap();
-    let secret = std::env::var("FOUNDRY_ADAM_SERVICE_SECRET")?;
+    let secret = studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?;
     let token = jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
         &json!({
@@ -90,15 +73,15 @@ async fn callback(state: &AppState, ctx: &ExecutionContext) -> anyhow::Result<St
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let _environment = Environment(
         [
-            "FOUNDRY_ORGANIZATION_EXECUTION_JSON",
-            "FOUNDRY_ADAM_SERVICE_SECRET",
-            "FOUNDRY_ADAM_URL",
+            "STUDIO_ORGANIZATION_EXECUTION_JSON",
+            "STUDIO_HARNESS_SERVICE_SECRET",
+            "STUDIO_HARNESS_URL",
         ]
         .into_iter()
         .map(|k| (k, std::env::var(k).ok()))
         .collect(),
     );
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::migrate(&pool).await?;
     let state = AppState {
         pool: pool.clone(),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
@@ -116,7 +99,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
-            adam_service_secret: None,
+            harness_service_secret: None,
         }),
     };
     let actor = Uuid::new_v4();
@@ -161,12 +144,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     });
     unsafe {
         std::env::set_var(
-            "FOUNDRY_ADAM_SERVICE_SECRET",
+            "STUDIO_HARNESS_SERVICE_SECRET",
             Uuid::new_v4().to_string().repeat(2),
         );
-        std::env::set_var("FOUNDRY_ADAM_URL", &runtime);
+        std::env::set_var("STUDIO_HARNESS_URL", &runtime);
         std::env::set_var(
-            "FOUNDRY_ORGANIZATION_EXECUTION_JSON",
+            "STUDIO_ORGANIZATION_EXECUTION_JSON",
             json!({org.to_string():{
             "tenantId":"retained-namespace","projectId":"retained-profile","runtimeUrl":runtime,
             "applicationId":"system-agent","revision":"retained-revision"}})
@@ -183,13 +166,11 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )
     .await?;
     sqlx::query(
-        "UPDATE agent_conversations SET adam_session_id='retained-history-session' WHERE id=$1",
+        "UPDATE agent_conversations SET harness_session_id='retained-history-session' WHERE id=$1",
     )
     .bind(conversation)
     .execute(&pool)
     .await?;
-    let mut ctx = super::super::browser_context(&state, actor, org, Some(org)).await?;
-    ctx.conversation_id = Some(conversation);
     // A provenance-carrying record citing the work at version 1. Goals themselves
     // are OKF files now (ADR 0007); the retained-source rules are what is tested.
     let goal_id = Uuid::new_v4();
@@ -206,7 +187,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let mut read = pool.begin().await?;
     let goal = knowledge::project(&mut read, goal_id).await?;
     read.commit().await?;
-    ctx = super::super::browser_context(&state, actor, org, Some(org)).await?;
+    let mut ctx = super::super::browser_context(&state, actor, org, Some(org)).await?;
     ctx.conversation_id = Some(conversation);
     capture(&state, &ctx, &goal).await?;
     crate::integrations::conversations::history_as(&state, actor, conversation).await?;

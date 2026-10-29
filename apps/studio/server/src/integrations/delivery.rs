@@ -531,12 +531,11 @@ async fn build(
             .bind(scope.id)
             .fetch_optional(&state.pool)
             .await?
+        && existing.get::<String, _>("submission_operation") != upstream_key(actor, operation)
     {
-        if existing.get::<String, _>("submission_operation") != upstream_key(actor, operation) {
-            return Err(AppError::Conflict(
-                "This thread already has a Run. Submit feedback to revise its branch.".into(),
-            ));
-        }
+        return Err(AppError::Conflict(
+            "This thread already has a Run. Submit feedback to revise its branch.".into(),
+        ));
     }
     let repo = clients
         .grant(&scope.backend_project, &scope.tenant)?

@@ -9,7 +9,7 @@ pub(crate) mod graph;
 mod lifecycle_smoke;
 pub(crate) mod okf;
 mod retrieval;
-mod storage;
+pub(crate) mod storage;
 mod studio;
 #[cfg(test)]
 mod tests;

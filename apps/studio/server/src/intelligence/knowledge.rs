@@ -108,10 +108,10 @@ pub(crate) async fn source_visible(
         }
         let row=sqlx::query("SELECT r.version,k.resource_id IS NOT NULL AS knowledge,k.source_resource_id,k.source_version,k.supersedes_id,k.tombstoned_at IS NOT NULL AS deleted,EXISTS(SELECT 1 FROM intelligence_records n WHERE n.supersedes_id=r.id AND n.tombstoned_at IS NULL) AS superseded FROM resources r LEFT JOIN intelligence_records k ON k.resource_id=r.id WHERE r.id=$1 AND r.org_id=$2").bind(current).bind(ctx.organization_id).fetch_optional(&mut *tx).await?;
         let Some(row) = row else { return Ok(false) };
-        if let Some(old) = row.get::<Option<Uuid>, _>("supersedes_id") {
-            if !accessible(state, tx, ctx, old).await? {
-                return Ok(false);
-            }
+        if let Some(old) = row.get::<Option<Uuid>, _>("supersedes_id")
+            && !accessible(state, tx, ctx, old).await?
+        {
+            return Ok(false);
         }
         if expected.is_some_and(|v| v != row.get::<i64, _>("version"))
             || row.get::<bool, _>("deleted")

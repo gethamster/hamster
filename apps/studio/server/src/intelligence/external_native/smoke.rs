@@ -39,17 +39,10 @@ async fn postgres_external_native_affinity() -> anyhow::Result<()> {
         pool.close().await;
         return result;
     }
-    let admin = PgPool::connect(&url).await?;
-    let schema = format!("native_affinity_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let pool = scoped_pool(&url, &schema).await?;
-    let result = run_phases(&pool, &url, &schema).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    // Child phases reconnect to this schema by name to simulate restarts.
+    let scratch = studio_db::test_util::TestSchema::create("native_affinity", 8).await?;
+    let result = run_phases(&scratch.pool(), &url, scratch.name()).await;
+    scratch.drop().await?;
     result
 }
 
@@ -76,7 +69,7 @@ async fn state(pool: PgPool, url: &str, secret: &str) -> anyhow::Result<AppState
             local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
-            adam_service_secret: Some(secret.into()),
+            harness_service_secret: Some(secret.into()),
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
         pool,
@@ -84,7 +77,7 @@ async fn state(pool: PgPool, url: &str, secret: &str) -> anyhow::Result<AppState
 }
 
 async fn run_phases(pool: &PgPool, url: &str, schema: &str) -> anyhow::Result<()> {
-    sqlx::migrate!().run(pool).await?;
+    studio_db::migrate(pool).await?;
     let secret = Uuid::new_v4().to_string();
     let state = state(pool.clone(), url, &secret).await?;
     let actor = Uuid::new_v4();
@@ -142,8 +135,8 @@ async fn run_phases(pool: &PgPool, url: &str, schema: &str) -> anyhow::Result<()
             .env("NATIVE_AFFINITY_SCHEMA", schema)
             .env("NATIVE_AFFINITY_FIXTURE", serde_json::to_string(&fixture)?)
             .env("NATIVE_AFFINITY_PHASE", phase)
-            .env("FOUNDRY_ORGANIZATION_EXECUTION_JSON", mapping.to_string())
-            .env("FOUNDRY_ADAM_SERVICE_SECRET", &fixture.secret)
+            .env("STUDIO_ORGANIZATION_EXECUTION_JSON", mapping.to_string())
+            .env("STUDIO_HARNESS_SERVICE_SECRET", &fixture.secret)
             .output()?;
         anyhow::ensure!(
             output.status.success(),
@@ -170,7 +163,7 @@ async fn call(
             "authorization",
             format!(
                 "Bearer {}",
-                state.config.adam_service_secret.as_deref().unwrap()
+                state.config.harness_service_secret.as_deref().unwrap()
             ),
         );
     }

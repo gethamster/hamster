@@ -1,7 +1,6 @@
 //! Opt-in local fixture using real System grants, authorization and publication code.
 //! Requires a private PostgreSQL database and a private output directory.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use foundry::{AppState, authz::Authorization, config::Config};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::{
@@ -9,6 +8,7 @@ use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 use std::{os::unix::fs::PermissionsExt, str::FromStr, sync::Arc};
+use studio::{AppState, authz::Authorization, config::Config};
 use uuid::Uuid;
 
 #[tokio::main]
@@ -58,7 +58,7 @@ async fn main() -> anyhow::Result<()> {
         .max_connections(16)
         .connect_with(PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]))
         .await?;
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::migrate(&pool).await?;
     // Defaults retain the original fixture ports; a new candidate selects its own.
     let bind = std::env::var("SYSTEM_TEAM_BIND").unwrap_or_else(|_| "127.0.0.1:18790".into());
     let agent = std::env::var("SYSTEM_TEAM_AGENT_ORIGIN")
@@ -72,18 +72,18 @@ async fn main() -> anyhow::Result<()> {
             bind: bind.parse()?,
             database_url: url,
             public_origin: public,
-            web_dir: std::env::var("FOUNDRY_WEB_DIR")
+            web_dir: studio_core::env::var("STUDIO_WEB_DIR")
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|_| root.join("web")),
             google_client_id: None,
             google_client_secret: None,
             bootstrap_subject: None,
             installation: "team-alignment".into(),
-            smoke_token: Some(std::env::var("FOUNDRY_SMOKE_TOKEN")?),
+            smoke_token: Some(studio_core::env::var("STUDIO_SMOKE_TOKEN")?),
             local_container: false,
             agent_mcp_url: Some(format!("{agent}/eve/v1/mcp")),
             agent_oauth_clients: vec![],
-            adam_service_secret: Some(std::env::var("ADAM_FOUNDRY_SERVICE_SECRET")?),
+            harness_service_secret: Some(std::env::var("ADAM_FOUNDRY_SERVICE_SECRET")?),
         }),
         authz: Arc::new(Authorization::new(pool.clone()).await?),
     };
@@ -163,13 +163,18 @@ async fn main() -> anyhow::Result<()> {
     let worker_state = state.clone();
     let worker = tokio::spawn(async move {
         loop {
-            if let Err(error) = foundry::team_work::dispatch_one(&worker_state).await {
+            if let Err(error) = studio::team_work::dispatch_one(&worker_state).await {
                 eprintln!("Team delivery pending: {error}");
             }
-            if let Err(error) = foundry::team_work::reconcile_one(&worker_state).await {
+            if let Err(error) = studio::team_work::reconcile_one(&worker_state).await {
                 tracing::warn!(%error, "Team lifecycle reconciliation pending");
             }
-            if let Err(error) = foundry::team_work::minion::reconcile_one(&worker_state).await {
+            if let Err(error) =
+                studio::integrations::sync_conversation_transcripts(&worker_state).await
+            {
+                tracing::warn!(%error, "Conversation transcript sync pending");
+            }
+            if let Err(error) = studio::team_work::minion::reconcile_one(&worker_state).await {
                 eprintln!("Thread minion quiescence pending: {error}");
             }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -177,7 +182,7 @@ async fn main() -> anyhow::Result<()> {
     });
     let listener = tokio::net::TcpListener::bind(state.config.bind).await?;
     println!("Local team fixture ready on {bind}; client grants retained privately.");
-    axum::serve(listener, foundry::router(state))
+    axum::serve(listener, studio::router(state))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })

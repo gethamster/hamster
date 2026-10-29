@@ -38,7 +38,7 @@ pub(super) async fn prepare(
     if !knowledge::valid_source(state, &mut tx, ctx, provider.resource_id).await? {
         return Err(AppError::Forbidden);
     }
-    let session:Option<String>=sqlx::query_scalar("SELECT adam_session_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND application_id='system-agent'").bind(conversation).bind(ctx.organization_id).fetch_optional(&mut *tx).await?.flatten();
+    let session:Option<String>=sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND application_id='system-agent'").bind(conversation).bind(ctx.organization_id).fetch_optional(&mut *tx).await?.flatten();
     let session = session.ok_or(AppError::Forbidden)?;
     if let Some(old)=sqlx::query("SELECT * FROM intelligence_outbound_connections WHERE org_id=$1 AND conversation_id=$2 AND operation_id=$3 FOR UPDATE").bind(ctx.organization_id).bind(conversation).bind(&input.operation_id).fetch_optional(&mut *tx).await?{
         if old.get::<String,_>("request_hash")!=c::digest(&args)?{return Err(AppError::Conflict("This operation identifies another connection request.".into()));}

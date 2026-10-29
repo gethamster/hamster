@@ -1,0 +1,68 @@
+use super::ACTIONS;
+use crate::{AppState, auth::CurrentUser, error::AppResult};
+use axum::{
+    Json,
+    extract::{Path, State},
+};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+pub(super) const RESOURCE_NAME: &str = "COALESCE(NULLIF(r.data->>'title',''),wt.title,wd.title,p.name,b.name,o.name,CASE WHEN r.kind='conversation' THEN 'Chief conversation' ELSE initcap(replace(r.kind,'_',' ')) END)";
+pub(super) const RESOURCE_JOINS: &str = "LEFT JOIN workspace_threads wt ON wt.id=r.id LEFT JOIN workspace_discussions wd ON wd.id=r.id LEFT JOIN projects p ON p.id=r.id LEFT JOIN business_units b ON b.id=r.id LEFT JOIN organizations o ON o.id=r.id";
+
+pub(super) async fn handler(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(org): Path<Uuid>,
+) -> AppResult<Json<Value>> {
+    let mut tx = s.pool.begin().await?;
+    s.authz
+        .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
+        .await?;
+    let units = sqlx::query_scalar::<_, Value>(
+        "SELECT to_jsonb(b)||jsonb_build_object('version',r.version) FROM business_units b JOIN resources r ON r.id=b.id AND r.org_id=b.org_id WHERE b.org_id=$1 ORDER BY b.name",
+    )
+    .bind(org)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut projects = sqlx::query_scalar::<_, Value>("SELECT jsonb_build_object('id',p.id,'org_id',p.org_id,'name',p.name,'unit_id',p.unit_id,'version',r.version,'executionConfigured',p.backend_project_id IS NOT NULL,'repositoryId',p.backend_project_id) FROM projects p JOIN resources r ON r.id=p.id AND r.org_id=p.org_id WHERE p.org_id=$1 ORDER BY p.name").bind(org).fetch_all(&mut *tx).await?;
+    let (repositories, repositories_unavailable) =
+        match studio_core::project_bindings::repositories(org) {
+            Ok(repositories) => (repositories, false),
+            Err(_) => {
+                tracing::warn!(organization = %org, "Repository connection catalog is unavailable");
+                (Vec::new(), true)
+            }
+        };
+    for project in &mut projects {
+        let repository = repositories
+            .iter()
+            .find(|repository| repository["id"] == project["repositoryId"]);
+        project["repositoryName"] = repository
+            .map(|repository| repository["name"].clone())
+            .unwrap_or(Value::Null);
+    }
+    let groups = sqlx::query_scalar::<_, Value>("SELECT to_jsonb(g)||jsonb_build_object('members',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',u.id,'name',u.name,'email',u.email,'active',m.active AND u.active,'kind',m.kind) ORDER BY u.name) FROM authz_group_members gm JOIN users u ON u.id=gm.user_id JOIN memberships m ON m.user_id=u.id AND m.org_id=gm.org_id WHERE gm.org_id=g.org_id AND gm.group_id=g.id),'[]'::jsonb)) FROM authz_groups g WHERE org_id=$1 ORDER BY name").bind(org).fetch_all(&mut *tx).await?;
+    let roles = sqlx::query_scalar::<_, Value>("SELECT to_jsonb(r) FROM authz_roles r WHERE org_id=$1 AND name NOT LIKE 'Owner: %' ORDER BY name").bind(org).fetch_all(&mut *tx).await?;
+    let members = sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',u.id,'name',u.name,'email',u.email,'kind',m.kind,'active',m.active AND u.active) FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.org_id=$1 ORDER BY u.name LIMIT 500").bind(org).fetch_all(&mut *tx).await?;
+    let directory_sql = format!(
+        "SELECT jsonb_build_object('id',r.id,'name',{RESOURCE_NAME},'kind',r.kind,'parentId',r.parent_id,'projectId',r.project_id,'context',CASE WHEN authz_permission_valid($1,$2,parent.id,'read',false,ARRAY[]::uuid[]) OR authz_permission_valid($1,$2,parent.id,'manage_access',false,ARRAY[]::uuid[]) THEN COALESCE(parent.data->>'title',pt.title,pp.name,pb.name,po.name) END) FROM resources r {RESOURCE_JOINS} LEFT JOIN resources parent ON parent.id=r.parent_id AND parent.org_id=r.org_id LEFT JOIN workspace_threads pt ON pt.id=parent.id LEFT JOIN projects pp ON pp.id=parent.id LEFT JOIN business_units pb ON pb.id=parent.id LEFT JOIN organizations po ON po.id=parent.id WHERE r.org_id=$1 AND (authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) OR authz_permission_valid($1,$2,r.id,'manage_access',false,ARRAY[]::uuid[])) ORDER BY r.kind,{RESOURCE_NAME},r.id LIMIT 500"
+    );
+    let resources = sqlx::query_scalar::<_, Value>(&directory_sql)
+        .bind(org)
+        .bind(u.user_id)
+        .fetch_all(&mut *tx)
+        .await?;
+    let audit_sql = format!(
+        "SELECT jsonb_build_object('id',a.id,'action',a.action,'created_at',a.created_at,'actorId',a.actor_id,'actorName',COALESCE(actor.name,'Former member'),'resourceId',CASE WHEN authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) OR authz_permission_valid($1,$2,r.id,'manage_access',false,ARRAY[]::uuid[]) THEN r.id END,'targetName',CASE WHEN r.id IS NULL THEN 'Removed resource' WHEN authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) OR authz_permission_valid($1,$2,r.id,'manage_access',false,ARRAY[]::uuid[]) THEN {RESOURCE_NAME} ELSE 'Restricted resource' END) FROM audit_events a LEFT JOIN users actor ON actor.id=a.actor_id LEFT JOIN resources r ON r.id=a.resource_id AND r.org_id=a.org_id {RESOURCE_JOINS} WHERE a.org_id=$1 ORDER BY a.id DESC LIMIT 100"
+    );
+    let audit = sqlx::query_scalar::<_, Value>(&audit_sql)
+        .bind(org)
+        .bind(u.user_id)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({"actorId":u.user_id,"units":units,"projects":projects,"groups":groups,"roles":roles,"members":members,"resources":resources,"repositories":repositories,"repositoriesUnavailable":repositories_unavailable,"audit":audit,"actions":ACTIONS}),
+    ))
+}

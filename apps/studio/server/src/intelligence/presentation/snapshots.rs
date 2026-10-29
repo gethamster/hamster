@@ -125,10 +125,9 @@ fn source_ids(value: &Value, ids: &mut BTreeSet<Uuid>) {
                     "id",
                 ]
                 .contains(&key.as_str())
+                    && let Some(id) = value.as_str().and_then(|id| id.parse().ok())
                 {
-                    if let Some(id) = value.as_str().and_then(|id| id.parse().ok()) {
-                        ids.insert(id);
-                    }
+                    ids.insert(id);
                 }
                 source_ids(value, ids);
             }

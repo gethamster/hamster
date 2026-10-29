@@ -9,13 +9,13 @@ Studio owns its PostgreSQL data, browser sessions and resource policies. Runtime
 
 ## Configuration
 
-Required: `DATABASE_URL`, canonical `FOUNDRY_PUBLIC_ORIGIN`. Optional listener and assets: `FOUNDRY_BIND`, `FOUNDRY_WEB_DIR`, `FOUNDRY_INSTALLATION`.
+Required: `DATABASE_URL`, canonical `STUDIO_PUBLIC_ORIGIN`. Optional listener and assets: `STUDIO_BIND`, `STUDIO_WEB_DIR`, `STUDIO_INSTALLATION`.
 
-Google requires `FOUNDRY_GOOGLE_CLIENT_ID`, `FOUNDRY_GOOGLE_CLIENT_SECRET`, registered HTTPS callback `<public-origin>/auth/callback`, a trusted local TLS terminator, and explicit Google-subject invitations or `FOUNDRY_BOOTSTRAP_SUBJECT`. Email does not establish membership. Authenticated sessions remain bound to current organization invitations, active membership and current policy.
+Google requires `STUDIO_GOOGLE_CLIENT_ID`, `STUDIO_GOOGLE_CLIENT_SECRET`, registered HTTPS callback `<public-origin>/auth/callback`, a trusted local TLS terminator, and explicit Google-subject invitations or `STUDIO_BOOTSTRAP_SUBJECT`. Email does not establish membership. Authenticated sessions remain bound to current organization invitations, active membership and current policy.
 
-Backend URLs: `FOUNDRY_ADAM_URL`, `FOUNDRY_HORDE_URL`, `FOUNDRY_RELEASES_URL`, `FOUNDRY_SIGNALS_URL`. Transport is HTTPS or explicitly supported private service/loopback HTTP. `FOUNDRY_ADAM_SERVICE_SECRET` and `FOUNDRY_ADAM_SERVICE_AUDIENCE` must match the configured Adam service adapter. `FOUNDRY_BACKEND_CREDENTIALS_JSON` maps installed backend project IDs to trusted `organizationId`, `tenantId`, optional `hordeToken`, `releasesToken`, `signalsToken` and server-owned `repo`. Organization administrators cannot bind another organization's backend scope.
+Backend URLs: `STUDIO_HARNESS_URL`, `STUDIO_HORDE_URL`, `STUDIO_RELEASES_URL`, `STUDIO_SIGNALS_URL`. Transport is HTTPS or explicitly supported private service/loopback HTTP. `STUDIO_HARNESS_SERVICE_SECRET` and `STUDIO_HARNESS_SERVICE_AUDIENCE` must match the configured Adam service adapter. `STUDIO_BACKEND_CREDENTIALS_JSON` maps installed backend project IDs to trusted `organizationId`, `tenantId`, optional `hordeToken`, `releasesToken`, `signalsToken` and server-owned `repo`. Organization administrators cannot bind another organization's backend scope.
 
-`FOUNDRY_ACCEPTANCE_KEY` is a base64-encoded 32-byte key matching Releases' `RELEASES_FOUNDRY_ACCEPTANCE_KEY`. Configure `RELEASES_FOUNDRY_PROJECTS_JSON` for the migrated tenant/project pairs; these projects reject legacy Adam acceptance proofs. Other projects retain their existing v1 behavior.
+`STUDIO_ACCEPTANCE_KEY` is a base64-encoded 32-byte key matching Releases' `RELEASES_FOUNDRY_ACCEPTANCE_KEY`. Configure `RELEASES_FOUNDRY_PROJECTS_JSON` for the migrated tenant/project pairs; these projects reject legacy Adam acceptance proofs. Other projects retain their existing v1 behavior.
 
 ## Local candidate layout
 

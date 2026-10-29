@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 
-const environment = process.env.FOUNDRY_SMOKE_ENV_FILE
-  ? JSON.parse(await readFile(process.env.FOUNDRY_SMOKE_ENV_FILE, 'utf8')) : process.env;
-const base = environment.FOUNDRY_PUBLIC_ORIGIN;
-const token = environment.FOUNDRY_SMOKE_TOKEN;
+const environment = (process.env.STUDIO_SMOKE_ENV_FILE ?? process.env.FOUNDRY_SMOKE_ENV_FILE)
+  ? JSON.parse(await readFile((process.env.STUDIO_SMOKE_ENV_FILE ?? process.env.FOUNDRY_SMOKE_ENV_FILE), 'utf8')) : process.env;
+const base = environment.STUDIO_PUBLIC_ORIGIN;
+const token = environment.STUDIO_SMOKE_TOKEN;
 assert.ok(base && token, 'Provide the explicitly isolated origin and smoke identity configuration.');
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const context = await browser.newContext({ baseURL: base, viewport: { width: 1440, height: 1000 } });
@@ -80,7 +80,7 @@ try {
     approvalEvidence.push({ actorId: session.user.id, threadId: fixture.id, artifactId, version: reviewVersion, decision });
   }
   console.log(JSON.stringify({ ok: true, nativeApprovalEvidence: approvalEvidence, staleVersionStatus: 409, wrongActorStatus: 403 }));
-  if (process.env.FOUNDRY_NATIVE_APPROVAL_ONLY === '1') process.exitCode = 0;
+  if ((process.env.STUDIO_NATIVE_APPROVAL_ONLY ?? process.env.FOUNDRY_NATIVE_APPROVAL_ONLY) === '1') process.exitCode = 0;
   else {
   const page = await context.newPage();
   page.on('pageerror', error => failures.push(error.message));
@@ -102,7 +102,7 @@ try {
   await panel.getByRole('button', { name: 'Other MCP client', exact: true }).click();
   const selectedProject = await panel.getByRole('combobox', { name: 'Project', exact: true }).inputValue();
   assert.ok(session.projects.some(project => project.id === selectedProject));
-  if (process.env.FOUNDRY_AGENT_SCREENSHOT) await page.screenshot({ path: process.env.FOUNDRY_AGENT_SCREENSHOT.replace(/\.png$/, '-setup.png'), fullPage: true });
+  if ((process.env.STUDIO_AGENT_SCREENSHOT ?? process.env.FOUNDRY_AGENT_SCREENSHOT)) await page.screenshot({ path: (process.env.STUDIO_AGENT_SCREENSHOT ?? process.env.FOUNDRY_AGENT_SCREENSHOT).replace(/\.png$/, '-setup.png'), fullPage: true });
   const createdPromise = page.waitForResponse(response => response.url().endsWith('/api/v1/agent-connections') && response.request().method() === 'POST');
   await panel.getByRole('button', { name: 'Create MCP access token', exact: true }).click();
   const created = await (await createdPromise).json();
@@ -138,7 +138,7 @@ try {
   assert.equal((await handshake(secondToken)).status(), 200);
   await panel.getByRole('button', { name: 'Refresh connections' }).click();
   await panel.getByText(/^Connected · /).first().waitFor();
-  if (process.env.FOUNDRY_AGENT_SCREENSHOT) await page.screenshot({ path: process.env.FOUNDRY_AGENT_SCREENSHOT, fullPage: true });
+  if ((process.env.STUDIO_AGENT_SCREENSHOT ?? process.env.FOUNDRY_AGENT_SCREENSHOT)) await page.screenshot({ path: (process.env.STUDIO_AGENT_SCREENSHOT ?? process.env.FOUNDRY_AGENT_SCREENSHOT), fullPage: true });
   await panel.getByRole('button', { name: 'Revoke', exact: true }).first().click();
   const revokedPromise = page.waitForResponse(response => response.url().endsWith(`/${replaced.connection.id}`) && response.request().method() === 'DELETE');
   await panel.getByRole('button', { name: 'Revoke access', exact: true }).click();
@@ -153,7 +153,7 @@ try {
   await page.getByRole('combobox', { name: 'Settings page', exact: true }).selectOption('agents');
   await panel.getByRole('button', { name: 'Other MCP client', exact: true }).click();
   assert.equal(await panel.evaluate(element => element.scrollWidth > element.clientWidth), false, 'Mobile panel should not overflow horizontally.');
-  if (process.env.FOUNDRY_AGENT_SCREENSHOT) await page.screenshot({ path: process.env.FOUNDRY_AGENT_SCREENSHOT.replace(/\.png$/, '-mobile.png'), fullPage: true });
+  if ((process.env.STUDIO_AGENT_SCREENSHOT ?? process.env.FOUNDRY_AGENT_SCREENSHOT)) await page.screenshot({ path: (process.env.STUDIO_AGENT_SCREENSHOT ?? process.env.FOUNDRY_AGENT_SCREENSHOT).replace(/\.png$/, '-mobile.png'), fullPage: true });
   assert.deepEqual(failures, []);
   console.log(JSON.stringify({ ok: true, origin: base, checks: ['current settings preserved', 'real pending grant', 'MCP handshake', 'rotation', 'revocation', 'memory-only token', 'mobile layout'], identityEvidence: 'isolated smoke identity, not Google or native provider qualification' }));
   }

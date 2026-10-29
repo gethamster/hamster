@@ -77,7 +77,7 @@ pub async fn authorize(state: &AppState, args: &Value) -> AppResult<Value> {
     let context=channel_context(state,&json!({"connectionId":connection,"threadKey":key,"conversationId":conversation,"actorId":actor})).await?;
     let session = c::text(scope, "sessionId", 256)?;
     let binding: Option<String> = sqlx::query_scalar(
-        "SELECT adam_session_id FROM agent_conversations WHERE id=$1 AND org_id=$2",
+        "SELECT harness_session_id FROM agent_conversations WHERE id=$1 AND org_id=$2",
     )
     .bind(conversation)
     .bind(org)

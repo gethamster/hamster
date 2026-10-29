@@ -1,22 +1,56 @@
-use foundry::{AppState, authz::Authorization, config::Config};
 use sqlx::postgres::PgPoolOptions;
 use std::sync::Arc;
+use studio::{AppState, authz::Authorization, config::Config};
+use studio_db::MigrateMode;
 use tracing_subscriber::EnvFilter;
+
+const USAGE: &str = "usage: studio [migrate | db reset --confirm <database>]";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("foundry=info,tower_http=info")),
+                .unwrap_or_else(|_| EnvFilter::new("studio=info,studio_db=info,tower_http=info")),
         )
         .init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        [] => serve().await,
+        ["migrate"] => {
+            let pool = PgPoolOptions::new()
+                .max_connections(1)
+                .connect(&std::env::var("DATABASE_URL")?)
+                .await?;
+            studio_db::migrate(&pool).await?;
+            tracing::info!("Studio schema is current");
+            Ok(())
+        }
+        ["db", "reset", "--confirm", database] => {
+            studio_db::reset_local(&std::env::var("DATABASE_URL")?, database).await?;
+            tracing::info!(database, "Local Studio database reset");
+            Ok(())
+        }
+        _ => anyhow::bail!(USAGE),
+    }
+}
+
+async fn serve() -> anyhow::Result<()> {
     let config = Arc::new(Config::from_env()?);
+    let mode = match std::env::var("STUDIO_MIGRATE") {
+        Ok(value) => value.parse()?,
+        Err(_) => MigrateMode::default(),
+    };
     let pool = PgPoolOptions::new()
         .max_connections(12)
         .connect(&config.database_url)
         .await?;
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::prepare(&pool, mode).await?;
     let state = AppState {
         pool: pool.clone(),
         config: config.clone(),
@@ -25,11 +59,16 @@ async fn main() -> anyhow::Result<()> {
     let team_state = state.clone();
     let team_dispatch = tokio::spawn(async move {
         loop {
-            if let Err(error) = foundry::team_work::dispatch_one(&team_state).await {
+            if let Err(error) = studio::team_work::dispatch_one(&team_state).await {
                 tracing::warn!(error = %error, "Team delivery awaits reconciliation");
             }
-            if let Err(error) = foundry::team_work::reconcile_one(&team_state).await {
+            if let Err(error) = studio::team_work::reconcile_one(&team_state).await {
                 tracing::warn!(%error, "Team lifecycle reconciliation pending");
+            }
+            if let Err(error) =
+                studio::integrations::sync_conversation_transcripts(&team_state).await
+            {
+                tracing::warn!(%error, "Conversation transcript sync pending");
             }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
@@ -39,7 +78,7 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(address = %config.bind, installation = %config.installation, "Studio listening");
     axum::serve(
         listener,
-        foundry::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        studio::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown)
     .await?;

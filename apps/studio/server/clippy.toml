@@ -1,0 +1,2 @@
+# Handlers take identity, scope and request pieces explicitly; nine is the existing ceiling.
+too-many-arguments-threshold = 9

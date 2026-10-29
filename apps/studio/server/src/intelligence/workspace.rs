@@ -60,15 +60,15 @@ async fn shared_creation_parent(
         .bind(context.organization_id)
         .fetch_one(&state.pool)
         .await?;
-    if matches!(kind.as_str(), "organization" | "business_unit") {
-        if let Some(project) = project {
-            let descendant:bool=sqlx::query_scalar("WITH RECURSIVE ancestry AS (SELECT id,parent_id FROM resources WHERE id=$1 AND org_id=$2 AND kind='project' UNION SELECT r.id,r.parent_id FROM resources r JOIN ancestry a ON r.id=a.parent_id WHERE r.org_id=$2) SELECT EXISTS(SELECT 1 FROM ancestry WHERE id=$3)")
+    if matches!(kind.as_str(), "organization" | "business_unit")
+        && let Some(project) = project
+    {
+        let descendant:bool=sqlx::query_scalar("WITH RECURSIVE ancestry AS (SELECT id,parent_id FROM resources WHERE id=$1 AND org_id=$2 AND kind='project' UNION SELECT r.id,r.parent_id FROM resources r JOIN ancestry a ON r.id=a.parent_id WHERE r.org_id=$2) SELECT EXISTS(SELECT 1 FROM ancestry WHERE id=$3)")
                 .bind(project).bind(context.organization_id).bind(parent).fetch_one(&state.pool).await?;
-            if !descendant {
-                return Err(AppError::Forbidden);
-            }
-            return Ok(project);
+        if !descendant {
+            return Err(AppError::Forbidden);
         }
+        return Ok(project);
     }
     Ok(parent)
 }
@@ -175,10 +175,10 @@ pub async fn execute(
                             .as_str()
                             .or_else(|| event["data"]["resourceId"].as_str())
                             .and_then(|s| s.parse().ok());
-                        if let Some(source) = source {
-                            if audience_read(state, context, source).await.is_err() {
-                                continue;
-                            }
+                        if let Some(source) = source
+                            && audience_read(state, context, source).await.is_err()
+                        {
+                            continue;
                         }
                         visible.push(event.clone());
                     }

@@ -1,9 +1,9 @@
 // Actual authenticated Foundry services, explicitly synthetic records, no mocked product endpoints.
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-const base=process.env.FOUNDRY_PUBLIC_ORIGIN;
-const token=process.env.FOUNDRY_SMOKE_TOKEN;
-const identity=process.env.FOUNDRY_SMOKE_IDENTITY;
+const base=(process.env.STUDIO_PUBLIC_ORIGIN ?? process.env.FOUNDRY_PUBLIC_ORIGIN);
+const token=(process.env.STUDIO_SMOKE_TOKEN ?? process.env.FOUNDRY_SMOKE_TOKEN);
+const identity=(process.env.STUDIO_SMOKE_IDENTITY ?? process.env.FOUNDRY_SMOKE_IDENTITY);
 assert.ok(base&&token&&identity?.startsWith('intelligence-'),'Use isolated intelligence qualification credentials.');
 const browser=await chromium.launch({executablePath:process.env.CHROME_EXECUTABLE||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});
 const context=await browser.newContext({baseURL:base,viewport:{width:1440,height:1000}});
@@ -57,8 +57,8 @@ try {
   await page.getByRole('button',{name:'Conversation history',exact:true}).click();
   await page.getByRole('textbox',{name:'Message Chief',exact:true}).waitFor();
   // Native question qualification uses a real pending same-session request supplied by the owning runtime canary.
-  if(process.env.FOUNDRY_SMOKE_INPUT_CONVERSATION_ID){
-    const id=process.env.FOUNDRY_SMOKE_INPUT_CONVERSATION_ID;
+  if((process.env.STUDIO_SMOKE_INPUT_CONVERSATION_ID ?? process.env.FOUNDRY_SMOKE_INPUT_CONVERSATION_ID)){
+    const id=(process.env.STUDIO_SMOKE_INPUT_CONVERSATION_ID ?? process.env.FOUNDRY_SMOKE_INPUT_CONVERSATION_ID);
     await page.evaluate(({id,user,org})=>sessionStorage.setItem(`foundry:${user}:${org}:chief`,id),{id,user:session.user.id,org:orgId});
     await page.reload();
     const actual=await(await context.request.get(`/api/v1/conversations/${id}/inputs`)).json();
@@ -73,5 +73,5 @@ try {
   }
   await operate('automation.grant.revoke',goal.id,{id:grant.id});
   assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({ok:true,goalId:goal.id,routineId:routine.id,decisionId:decision.id,checks:['persisted-goal-navigation','routine-pause','assigned-decision-answer','chief-history'],nativeInput:!!process.env.FOUNDRY_SMOKE_INPUT_CONVERSATION_ID}));
+  console.log(JSON.stringify({ok:true,goalId:goal.id,routineId:routine.id,decisionId:decision.id,checks:['persisted-goal-navigation','routine-pause','assigned-decision-answer','chief-history'],nativeInput:!!(process.env.STUDIO_SMOKE_INPUT_CONVERSATION_ID ?? process.env.FOUNDRY_SMOKE_INPUT_CONVERSATION_ID)}));
 }finally{await context.close();await browser.close();}

@@ -8,19 +8,19 @@ RUN npm run build
 
 FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS backend
 WORKDIR /src
-COPY server/Cargo.toml server/Cargo.lock server/build.rs ./
+COPY server/Cargo.toml server/Cargo.lock ./
+COPY server/crates ./crates
 COPY server/src ./src
-COPY server/migrations ./migrations
-RUN --mount=type=cache,id=foundry-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=foundry-cargo-target,target=/src/target,sharing=locked \
-    cargo build --release --locked && cp target/release/foundry /foundry
+RUN --mount=type=cache,id=studio-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=studio-cargo-target,target=/src/target,sharing=locked \
+    cargo build --release --locked && cp target/release/studio /studio
 
 FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251 AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=backend /foundry /usr/local/bin/foundry
+COPY --from=backend /studio /usr/local/bin/studio
 COPY --from=web /src/web/dist /app/web
 USER 10001:10001
-ENV FOUNDRY_BIND=0.0.0.0:8080 FOUNDRY_WEB_DIR=/app/web
+ENV STUDIO_BIND=0.0.0.0:8080 STUDIO_WEB_DIR=/app/web
 EXPOSE 8080
-ENTRYPOINT ["/usr/local/bin/foundry"]
+ENTRYPOINT ["/usr/local/bin/studio"]

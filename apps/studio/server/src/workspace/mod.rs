@@ -104,7 +104,7 @@ pub async fn list_threads(
         .bind(actor).bind(org).bind(project).fetch_all(&state.pool).await?;
     let mut items = Vec::new();
     for id in ids {
-        match project_thread(&state, actor, id).await {
+        match project_thread(state, actor, id).await {
             Ok(value) => items.push(value),
             Err(AppError::Forbidden | AppError::NotFound) => {}
             Err(error) => return Err(error),
@@ -136,15 +136,14 @@ pub(crate) async fn events(
             .as_str()
             .or_else(|| data["resourceId"].as_str())
             .and_then(|id| Uuid::parse_str(id).ok());
-        if let Some(scope) = scope {
-            if state
+        if let Some(scope) = scope
+            && state
                 .authz
                 .check(user.user_id, org, scope, "read")
                 .await
                 .is_err()
-            {
-                continue;
-            }
+        {
+            continue;
         }
         visible.push(json!({"id":row.get::<i64,_>("id"),"action":row.get::<String,_>("action"),"data":data,"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")}));
     }
@@ -224,7 +223,7 @@ pub async fn create_thread_in_context(
     {
         let id = payload_id(&result, "id")?;
         tx.commit().await?;
-        return Ok(project_thread(state, actor, id).await?);
+        return project_thread(state, actor, id).await;
     }
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$5,'thread',$6,$4)").bind(id).bind(input.org_id).bind(input.project_id).bind(actor).bind(scope).bind(parent.is_none()).execute(&mut *tx).await?;
@@ -249,7 +248,7 @@ pub async fn create_thread_in_context(
     .execute(&mut *tx)
     .await?;
     commands::set_parents(
-        &state,
+        state,
         &mut tx,
         actor,
         input.org_id,
@@ -279,7 +278,7 @@ pub async fn create_thread_in_context(
     )
     .await?;
     tx.commit().await?;
-    Ok(project_thread(state, actor, id).await?)
+    project_thread(state, actor, id).await
 }
 
 pub(crate) async fn resource_org(state: &AppState, id: Uuid) -> AppResult<Uuid> {

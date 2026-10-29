@@ -4,31 +4,18 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request as HttpRequest, StatusCode},
 };
-use sqlx::{
-    PgPool,
-    postgres::{PgConnectOptions, PgPoolOptions},
-};
-use std::{str::FromStr, sync::Arc};
+use sqlx::PgPool;
+use std::sync::Arc;
 use tower::ServiceExt;
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL on an isolated PostgreSQL database"]
 async fn postgres_external_agent_workspace_smoke() -> anyhow::Result<()> {
     let url = std::env::var("TEST_DATABASE_URL")?;
-    let admin = PgPool::connect(&url).await?;
-    let schema = format!("agent_adapter_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let pool = PgPoolOptions::new()
-        .max_connections(8)
-        .connect_with(PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]))
-        .await?;
+    let scratch = studio_db::test_util::TestSchema::create("agent_adapter", 8).await?;
+    let pool = scratch.pool();
     let result = exercise(pool.clone(), url).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     result
 }
 
@@ -48,7 +35,7 @@ async fn call(
                     "authorization",
                     format!(
                         "Bearer {}",
-                        state.config.adam_service_secret.as_deref().unwrap()
+                        state.config.harness_service_secret.as_deref().unwrap()
                     ),
                 )
                 .header("content-type", "application/json")
@@ -88,7 +75,7 @@ async fn callback(
         &jsonwebtoken::EncodingKey::from_secret(
             state
                 .config
-                .adam_service_secret
+                .harness_service_secret
                 .as_ref()
                 .unwrap()
                 .as_bytes(),
@@ -109,7 +96,7 @@ async fn callback(
     Ok(response.status())
 }
 async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::migrate(&pool).await?;
     let config = crate::config::Config {
         federation: Default::default(),
         bind: "127.0.0.1:0".parse()?,
@@ -124,7 +111,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         local_container: false,
         agent_mcp_url: None,
         agent_oauth_clients: vec![],
-        adam_service_secret: Some(Uuid::new_v4().to_string()),
+        harness_service_secret: Some(Uuid::new_v4().to_string()),
     };
     let state = AppState {
         pool: pool.clone(),
@@ -363,20 +350,19 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     .await?;
     // This ignored fixture runs serialized against its own disposable schema.
     unsafe {
-        std::env::set_var("FOUNDRY_ADAM_URL", "http://127.0.0.1:1");
         std::env::set_var(
-            "FOUNDRY_ADAM_SERVICE_SECRET",
-            state.config.adam_service_secret.as_ref().unwrap(),
+            "STUDIO_HARNESS_SERVICE_SECRET",
+            state.config.harness_service_secret.as_ref().unwrap(),
         );
         std::env::set_var(
-            "FOUNDRY_BACKEND_CREDENTIALS_JSON",
+            "STUDIO_BACKEND_CREDENTIALS_JSON",
             json!({"smoke":{"organizationId":org,"tenantId":"smoke"}}).to_string(),
         );
     }
     let callback_id = Uuid::new_v4();
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
         .bind(callback_id).bind(org).bind(project).bind(doc.as_str().unwrap().parse::<Uuid>()?).bind(actor).execute(&pool).await?;
-    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,adam_session_id) VALUES($1,$2,$3,$4,$5,'callback-smoke','callback-smoke')")
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,harness_session_id,application_id,application_revision,execution_tenant,execution_project,runtime_url) VALUES($1,$2,$3,$4,$5,'callback-smoke','callback-smoke','system-agent','smoke-revision','smoke','smoke','http://127.0.0.1:1/')")
         .bind(callback_id).bind(org).bind(doc.as_str().unwrap().parse::<Uuid>()?).bind(project).bind(actor).execute(&pool).await?;
     assert_eq!(
         callback(&state, &grant, callback_id, true).await?,
@@ -395,7 +381,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .await?,
         StatusCode::FORBIDDEN
     );
-    let guest_grant = Grant {
+    let _guest_grant = Grant {
         actor_id: guest,
         ..grant.clone()
     };

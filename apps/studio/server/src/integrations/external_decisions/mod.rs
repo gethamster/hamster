@@ -7,9 +7,12 @@ mod owner;
 mod store;
 mod view;
 
+// Owner contracts are exercised by delivery tests until the adapters are mounted.
+#[cfg(test)]
 pub(crate) use admission::{DecisionOwner, DispatchResult};
 pub(crate) use handlers::{get, get_external, request, respond};
 pub(crate) use owner::WorkspaceDecisionOwner;
+#[cfg(test)]
 pub(crate) use store::StoredChallenge;
 
 #[cfg(test)]

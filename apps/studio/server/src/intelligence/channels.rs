@@ -28,7 +28,7 @@ pub struct Connection {
     pub trusted_mta: Option<String>,
 }
 pub fn configured(id: Uuid) -> AppResult<Connection> {
-    let raw = std::env::var("FOUNDRY_CHANNEL_CONNECTIONS_JSON")
+    let raw = studio_core::env::var("STUDIO_CHANNEL_CONNECTIONS_JSON")
         .map_err(|_| AppError::Unavailable("Human channels are not configured.".into()))?;
     let entries: Vec<Connection> = serde_json::from_str(&raw)
         .map_err(|_| AppError::Unavailable("Human channel configuration is invalid.".into()))?;
@@ -52,7 +52,7 @@ pub fn configured(id: Uuid) -> AppResult<Connection> {
     Ok(item)
 }
 pub fn require_signer() -> AppResult<()> {
-    if std::env::var("FOUNDRY_ADAM_SERVICE_SECRET")
+    if studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")
         .ok()
         .is_none_or(|s| s.len() < 32)
     {
@@ -380,7 +380,7 @@ pub async fn bind_session(state: &AppState, conversation: Uuid, session: &str) -
             "Provide a bounded native session identity.".into(),
         ));
     }
-    let changed=sqlx::query("UPDATE agent_conversations SET adam_session_id=$2 WHERE id=$1 AND application_id='system-agent' AND (adam_session_id IS NULL OR adam_session_id=$2)").bind(conversation).bind(session).execute(&state.pool).await?;
+    let changed=sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND application_id='system-agent' AND (harness_session_id IS NULL OR harness_session_id=$2)").bind(conversation).bind(session).execute(&state.pool).await?;
     if changed.rows_affected() != 1 {
         return Err(AppError::Conflict(
             "Conversation already owns another native session; reconcile it.".into(),

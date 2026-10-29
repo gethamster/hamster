@@ -13,29 +13,14 @@ use tower::ServiceExt;
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; synthetic identities/history only, no OAuth/model/provider actions"]
 async fn postgres_native_connection_owner_replay_source_and_revocation() -> anyhow::Result<()> {
-    use std::str::FromStr;
-    let url = std::env::var("TEST_DATABASE_URL")?;
-    let admin = sqlx::PgPool::connect(&url).await?;
-    let schema = format!("outbound_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(8)
-        .connect_with(
-            sqlx::postgres::PgConnectOptions::from_str(&url)?
-                .options([("search_path", schema.as_str())]),
-        )
-        .await?;
+    let scratch = studio_db::test_util::TestSchema::create("outbound", 8).await?;
+    let pool = scratch.pool();
     let result = exercise(pool.clone()).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     result
 }
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::migrate(&pool).await?;
     let state = AppState {
         pool: pool.clone(),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
@@ -53,7 +38,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
-            adam_service_secret: None,
+            harness_service_secret: None,
         }),
     };
     let alice = Uuid::new_v4();
@@ -86,14 +71,14 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .grant_owner_in_tx(&mut tx, org, id, alice)
             .await?;
     }
-    sqlx::query("INSERT INTO agent_conversations(id,org_id,creator_id,creation_operation,adam_session_id,application_id,execution_tenant,execution_project,runtime_url,application_revision) VALUES($1,$2,$3,$4,'original-outbound-session','system-agent','synthetic','system','http://127.0.0.1:1','fixture')").bind(conversation).bind(org).bind(alice).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,creator_id,creation_operation,harness_session_id,application_id,execution_tenant,execution_project,runtime_url,application_revision) VALUES($1,$2,$3,$4,'original-outbound-session','system-agent','synthetic','system','http://127.0.0.1:1','fixture')").bind(conversation).bind(org).bind(alice).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
     tx.commit().await?;
     let mut ctx = super::super::super::browser_context(&state, alice, org, None).await?;
     ctx.conversation_id = Some(conversation);
     let provider = json!({"id":"synthetic-research","label":"Synthetic research fixture","organizationId":org,"resourceId":source,"resourceUrl":"http://127.0.0.1:17514/resource","authorizationOrigin":"http://127.0.0.1:17514","readUrl":"http://127.0.0.1:17514/read","synthetic":true});
     unsafe {
         std::env::set_var(
-            "FOUNDRY_OUTBOUND_PROVIDERS_JSON",
+            "STUDIO_OUTBOUND_PROVIDERS_JSON",
             json!([provider]).to_string(),
         );
     }
@@ -136,10 +121,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await?;
     unsafe {
         std::env::set_var(
-            "FOUNDRY_ADAM_SERVICE_SECRET",
+            "STUDIO_HARNESS_SERVICE_SECRET",
             Uuid::new_v4().to_string().repeat(2),
         );
-        std::env::set_var("FOUNDRY_ADAM_URL", &runtime);
+        std::env::set_var("STUDIO_HARNESS_URL", &runtime);
     }
     let args = json!({"operationId":Uuid::new_v4().to_string(),"providerId":"synthetic-research"});
     let (status, request) = native_call(&state, &ctx, "outbound.prepare", args.clone()).await?;
@@ -499,7 +484,7 @@ async fn native_call(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
         &json!({"iss":"adam","aud":"foundry-tools","iat":now,"exp":now+60,"sub":format!("foundry:{}:{}",ctx.organization_id,conversation),"organization_id":ctx.organization_id,"actor_id":ctx.actor_id,"conversation_id":conversation,"session_id":"original-outbound-session"}),
         &jsonwebtoken::EncodingKey::from_secret(
-            std::env::var("FOUNDRY_ADAM_SERVICE_SECRET")?.as_bytes(),
+            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
         ),
     )?;
     let response = crate::intelligence::router()

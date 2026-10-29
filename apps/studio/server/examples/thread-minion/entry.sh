@@ -13,7 +13,17 @@ while [ ! -f "$state/boot/ready" ]; do sleep 1; done
 rm -rf "$state/current"
 mv "$state/boot" "$state/current"
 chmod 700 "$state/current"
-chmod 600 "$state/current/"*
+# Knowledge the delegation bound, at its exact revision, read-only for this generation.
+if [ -d "$state/current/knowledge" ]; then
+  if [ -d /sandbox/knowledge ]; then
+    chmod -R u+w /sandbox/knowledge
+    rm -rf /sandbox/knowledge
+  fi
+  mv "$state/current/knowledge" /sandbox/knowledge
+  find /sandbox/knowledge -type d -exec chmod 555 {} +
+  find /sandbox/knowledge -type f -exec chmod 444 {} +
+fi
+find "$state/current" -maxdepth 1 -type f -exec chmod 600 {} +
 # Application source persists in the thread environment after first preparation.
 if [ -d /usr/local/share/system-minion/app ] && [ ! -d /sandbox/app ]; then
   cp -R /usr/local/share/system-minion/app /sandbox/app

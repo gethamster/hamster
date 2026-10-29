@@ -14,7 +14,7 @@ async fn native(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
         &json!({"iss":"adam","aud":"foundry-tools","iat":now,"exp":now+60,"sub":format!("foundry:{org}:{conversation}"),"organization_id":org,"actor_id":actor,"conversation_id":conversation,"session_id":session}),
         &jsonwebtoken::EncodingKey::from_secret(
-            std::env::var("FOUNDRY_ADAM_SERVICE_SECRET")?.as_bytes(),
+            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
         ),
     )?;
     let response = crate::intelligence::router()
@@ -61,7 +61,7 @@ pub(super) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     )
     .await?;
     sqlx::query(
-        "UPDATE agent_conversations SET adam_session_id='shared-creation-native' WHERE id=$1",
+        "UPDATE agent_conversations SET harness_session_id='shared-creation-native' WHERE id=$1",
     )
     .bind(conversation)
     .execute(&state.pool)
@@ -212,7 +212,7 @@ pub(super) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     )
     .await?;
     sqlx::query(
-        "UPDATE agent_conversations SET adam_session_id='shared-thread-native' WHERE id=$1",
+        "UPDATE agent_conversations SET harness_session_id='shared-thread-native' WHERE id=$1",
     )
     .bind(scoped)
     .execute(&state.pool)

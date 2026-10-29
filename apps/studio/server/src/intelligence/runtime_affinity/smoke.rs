@@ -25,7 +25,7 @@ async fn request(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
         &claims,
         &jsonwebtoken::EncodingKey::from_secret(
-            std::env::var("FOUNDRY_ADAM_SERVICE_SECRET")?.as_bytes(),
+            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
         ),
     )?;
     let response = crate::intelligence::broker::router()
@@ -57,7 +57,7 @@ async fn ok(
 }
 fn configure(org: Uuid, p: &Profile) {
     unsafe {
-        std::env::set_var("FOUNDRY_ORGANIZATION_EXECUTION_JSON",json!({org.to_string():{"tenantId":p.tenant_id,"projectId":p.project_id,"runtimeUrl":p.runtime_url,"applicationId":p.application_id,"revision":p.application_revision}}).to_string());
+        std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON",json!({org.to_string():{"tenantId":p.tenant_id,"projectId":p.project_id,"runtimeUrl":p.runtime_url,"applicationId":p.application_id,"revision":p.application_revision}}).to_string());
     }
 }
 pub(crate) async fn exercise(state: &AppState, org: Uuid, actor: Uuid) -> anyhow::Result<()> {
@@ -74,7 +74,7 @@ pub(crate) async fn exercise(state: &AppState, org: Uuid, actor: Uuid) -> anyhow
     };
     unsafe {
         std::env::set_var(
-            "FOUNDRY_RUNTIME_OWNER_ALIASES_JSON",
+            "STUDIO_RUNTIME_OWNER_ALIASES_JSON",
             json!([{"organizationId":org,"profile":a,"canonicalOwner":public_a.owner()?}])
                 .to_string(),
         );
@@ -351,7 +351,7 @@ pub(crate) async fn exercise(state: &AppState, org: Uuid, actor: Uuid) -> anyhow
         .execute(&state.pool)
         .await?;
     unsafe {
-        std::env::remove_var("FOUNDRY_RETAINED_ORGANIZATION_EXECUTION_JSON");
+        std::env::remove_var("STUDIO_RETAINED_ORGANIZATION_EXECUTION_JSON");
     }
     assert_eq!(
         ok(
@@ -375,7 +375,7 @@ pub(crate) async fn exercise(state: &AppState, org: Uuid, actor: Uuid) -> anyhow
     );
     unsafe {
         std::env::set_var(
-            "FOUNDRY_RETAINED_ORGANIZATION_EXECUTION_JSON",
+            "STUDIO_RETAINED_ORGANIZATION_EXECUTION_JSON",
             json!({org.to_string():a}).to_string(),
         );
     }
@@ -395,7 +395,7 @@ pub(crate) async fn exercise(state: &AppState, org: Uuid, actor: Uuid) -> anyhow
                 && v["runtimeOwner"] == json!(public_a.owner().unwrap()))
     );
     unsafe {
-        std::env::remove_var("FOUNDRY_RUNTIME_OWNER_ALIASES_JSON");
+        std::env::remove_var("STUDIO_RUNTIME_OWNER_ALIASES_JSON");
     }
     Ok(())
 }
@@ -440,7 +440,7 @@ pub(crate) async fn refuse_foreign_ingress(
 
 /// A historical DNS-frozen row and its canonical public owner coexist without retargeting history.
 pub(crate) async fn legacy_dns(state: &AppState, org: Uuid, actor: Uuid) -> anyhow::Result<()> {
-    let original = std::env::var("FOUNDRY_ORGANIZATION_EXECUTION_JSON")?;
+    let original = studio_core::env::var("STUDIO_ORGANIZATION_EXECUTION_JSON")?;
     let canonical = Profile {
         runtime_url: "http://127.0.0.1:18131/".into(),
         application_id: "system-agent".into(),
@@ -462,13 +462,13 @@ pub(crate) async fn legacy_dns(state: &AppState, org: Uuid, actor: Uuid) -> anyh
         "legacy-dns-frozen",
     )
     .await?;
-    sqlx::query("UPDATE agent_conversations SET adam_session_id='legacy-session' WHERE id=$1")
+    sqlx::query("UPDATE agent_conversations SET harness_session_id='legacy-session' WHERE id=$1")
         .bind(conversation)
         .execute(&state.pool)
         .await?;
     unsafe {
         std::env::set_var(
-            "FOUNDRY_RUNTIME_OWNER_ALIASES_JSON",
+            "STUDIO_RUNTIME_OWNER_ALIASES_JSON",
             json!([{"organizationId":org,"profile":legacy,"canonicalOwner":canonical.owner()?}])
                 .to_string(),
         );
@@ -505,11 +505,11 @@ pub(crate) async fn legacy_dns(state: &AppState, org: Uuid, actor: Uuid) -> anyh
     assert!(require_conversation(state, &args, fresh).await.is_ok());
     // The actual configured HTTP client uses that same profile equivalence for transport,
     // while its signed assertion continues carrying the frozen conversation namespace/revision.
-    let original_adam = std::env::var("FOUNDRY_ADAM_URL").ok();
-    let original_mode = std::env::var("FOUNDRY_LOCAL_MODE").ok();
+    let original_harness = studio_core::env::var("STUDIO_HARNESS_URL").ok();
+    let original_mode = studio_core::env::var("STUDIO_LOCAL_MODE").ok();
     unsafe {
-        std::env::set_var("FOUNDRY_ADAM_URL", "http://127.0.0.1:1/");
-        std::env::set_var("FOUNDRY_LOCAL_MODE", "loopback-compose");
+        std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1/");
+        std::env::set_var("STUDIO_LOCAL_MODE", "loopback-compose");
     }
     let frozen =
         crate::integrations::conversations::load(state, actor, conversation, "read").await?;
@@ -527,10 +527,10 @@ pub(crate) async fn legacy_dns(state: &AppState, org: Uuid, actor: Uuid) -> anyh
         current_request.url().as_str(),
         "http://discover.system.svc.cluster.local:17510/sessions/legacy-session/history"
     );
-    let saved_aliases = std::env::var("FOUNDRY_RUNTIME_OWNER_ALIASES_JSON")?;
+    let saved_aliases = studio_core::env::var("STUDIO_RUNTIME_OWNER_ALIASES_JSON")?;
     unsafe {
-        std::env::set_var("FOUNDRY_RUNTIME_OWNER_ALIASES_JSON", "[]");
-        std::env::set_var("FOUNDRY_LOCAL_MODE", "0");
+        std::env::set_var("STUDIO_RUNTIME_OWNER_ALIASES_JSON", "[]");
+        std::env::set_var("STUDIO_LOCAL_MODE", "0");
     }
     let fresh_row = crate::integrations::conversations::load(state, actor, fresh, "read").await?;
     let host_client = clients::Clients::configured(org)?;
@@ -543,8 +543,8 @@ pub(crate) async fn legacy_dns(state: &AppState, org: Uuid, actor: Uuid) -> anyh
         "an explicit empty compatibility setting does not activate Docker topology for a host process"
     );
     unsafe {
-        std::env::set_var("FOUNDRY_RUNTIME_OWNER_ALIASES_JSON", saved_aliases);
-        std::env::set_var("FOUNDRY_LOCAL_MODE", "loopback-compose");
+        std::env::set_var("STUDIO_RUNTIME_OWNER_ALIASES_JSON", saved_aliases);
+        std::env::set_var("STUDIO_LOCAL_MODE", "loopback-compose");
     }
     let next = Profile {
         runtime_url: "http://127.0.0.1:18132/".into(),
@@ -568,15 +568,15 @@ pub(crate) async fn legacy_dns(state: &AppState, org: Uuid, actor: Uuid) -> anyh
     );
     configure(org, &canonical);
     unsafe {
-        match original_adam {
-            Some(raw) => std::env::set_var("FOUNDRY_ADAM_URL", raw),
-            None => std::env::remove_var("FOUNDRY_ADAM_URL"),
+        match original_harness {
+            Some(raw) => std::env::set_var("STUDIO_HARNESS_URL", raw),
+            None => std::env::remove_var("STUDIO_HARNESS_URL"),
         };
     }
     unsafe {
         match original_mode {
-            Some(mode) => std::env::set_var("FOUNDRY_LOCAL_MODE", mode),
-            None => std::env::remove_var("FOUNDRY_LOCAL_MODE"),
+            Some(mode) => std::env::set_var("STUDIO_LOCAL_MODE", mode),
+            None => std::env::remove_var("STUDIO_LOCAL_MODE"),
         };
     }
     let wrong = Profile {
@@ -641,8 +641,8 @@ pub(crate) async fn legacy_dns(state: &AppState, org: Uuid, actor: Uuid) -> anyh
     );
     assert!(selected.contains(&conversation) && selected.contains(&fresh));
     unsafe {
-        std::env::remove_var("FOUNDRY_RUNTIME_OWNER_ALIASES_JSON");
-        std::env::set_var("FOUNDRY_ORGANIZATION_EXECUTION_JSON", original);
+        std::env::remove_var("STUDIO_RUNTIME_OWNER_ALIASES_JSON");
+        std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", original);
     }
     Ok(())
 }

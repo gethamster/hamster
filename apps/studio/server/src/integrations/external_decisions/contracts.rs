@@ -209,6 +209,7 @@ pub enum ChallengeState {
     Rejected,
 }
 impl ChallengeState {
+    #[cfg(test)]
     pub fn can_transition_to(self, next: Self) -> bool {
         matches!(
             (self, next),

@@ -12,25 +12,10 @@ use tower::ServiceExt;
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; actual owning Pg/HTTP, synthetic native history, zero provider/model actions"]
 async fn postgres_organization_outbound_admin_grant_cached_read_and_revoke() -> anyhow::Result<()> {
-    use std::str::FromStr;
-    let url = std::env::var("TEST_DATABASE_URL")?;
-    let admin = sqlx::PgPool::connect(&url).await?;
-    let schema = format!("org_outbound_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(8)
-        .connect_with(
-            sqlx::postgres::PgConnectOptions::from_str(&url)?
-                .options([("search_path", schema.as_str())]),
-        )
-        .await?;
+    let scratch = studio_db::test_util::TestSchema::create("org_outbound", 8).await?;
+    let pool = scratch.pool();
     let result = exercise(pool.clone()).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     result
 }
 
@@ -39,9 +24,9 @@ impl Environment {
     fn capture() -> Self {
         Self(
             [
-                "FOUNDRY_OUTBOUND_PROVIDERS_JSON",
-                "FOUNDRY_ADAM_SERVICE_SECRET",
-                "FOUNDRY_ADAM_URL",
+                "STUDIO_OUTBOUND_PROVIDERS_JSON",
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "STUDIO_HARNESS_URL",
             ]
             .into_iter()
             .map(|key| (key, std::env::var(key).ok()))
@@ -64,7 +49,7 @@ impl Drop for Environment {
 
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let _environment = Environment::capture();
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::migrate(&pool).await?;
     let state = AppState {
         pool: pool.clone(),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
@@ -82,7 +67,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
-            adam_service_secret: None,
+            harness_service_secret: None,
         }),
     };
     let alice = Uuid::new_v4();
@@ -148,7 +133,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         (second, bob, "org-second", None),
         (unrelated, carol, "org-unrelated", None),
     ] {
-        sqlx::query("INSERT INTO agent_conversations(id,org_id,creator_id,creation_operation,adam_session_id,application_id,execution_tenant,execution_project,runtime_url,application_revision,thread_id) VALUES($1,$2,$3,$4,$5,'system-agent','synthetic','system',$6,'fixture',$7)")
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,creator_id,creation_operation,harness_session_id,application_id,execution_tenant,execution_project,runtime_url,application_revision,thread_id) VALUES($1,$2,$3,$4,$5,'system-agent','synthetic','system',$6,'fixture',$7)")
             .bind(id).bind(org).bind(actor).bind(Uuid::new_v4().to_string()).bind(sid).bind(&runtime).bind(target).execute(&mut *tx).await?;
     }
     tx.commit().await?;
@@ -174,14 +159,14 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let provider = json!({"id":"org-synthetic","label":"Organization synthetic research","organizationId":org,"resourceId":source,"resourceUrl":"http://127.0.0.1:17514/resource","authorizationOrigin":"http://127.0.0.1:17514","readUrl":"http://127.0.0.1:17514/read","synthetic":true,"ownership":"organization"});
     unsafe {
         std::env::set_var(
-            "FOUNDRY_OUTBOUND_PROVIDERS_JSON",
+            "STUDIO_OUTBOUND_PROVIDERS_JSON",
             json!([provider]).to_string(),
         );
         std::env::set_var(
-            "FOUNDRY_ADAM_SERVICE_SECRET",
+            "STUDIO_HARNESS_SERVICE_SECRET",
             Uuid::new_v4().to_string().repeat(2),
         );
-        std::env::set_var("FOUNDRY_ADAM_URL", &runtime);
+        std::env::set_var("STUDIO_HARNESS_URL", &runtime);
     }
     let args = json!({"operationId":Uuid::new_v4().to_string(),"providerId":"org-synthetic"});
     let (status, initial) = native_call(&state, &ctx, "outbound.prepare", args.clone()).await?;
@@ -493,7 +478,7 @@ async fn native_call(
     let conversation = ctx.conversation_id.unwrap();
     let now = Utc::now().timestamp();
     let session: String =
-        sqlx::query_scalar("SELECT adam_session_id FROM agent_conversations WHERE id=$1")
+        sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1")
             .bind(conversation)
             .fetch_one(&state.pool)
             .await?;
@@ -501,7 +486,7 @@ async fn native_call(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
         &json!({"iss":"adam","aud":"foundry-tools","iat":now,"exp":now+60,"sub":format!("foundry:{}:{}",ctx.organization_id,conversation),"organization_id":ctx.organization_id,"actor_id":ctx.actor_id,"conversation_id":conversation,"session_id":session}),
         &jsonwebtoken::EncodingKey::from_secret(
-            std::env::var("FOUNDRY_ADAM_SERVICE_SECRET")?.as_bytes(),
+            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
         ),
     )?;
     let response = crate::intelligence::router()

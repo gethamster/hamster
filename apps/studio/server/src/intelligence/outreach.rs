@@ -137,7 +137,7 @@ async fn authorized(
     {
         return Err(AppError::Forbidden);
     }
-    let current:Option<(Option<String>,Option<Uuid>)>=sqlx::query_as("SELECT adam_session_id,automation_grant_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND application_id='system-agent'")
+    let current:Option<(Option<String>,Option<Uuid>)>=sqlx::query_as("SELECT harness_session_id,automation_grant_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND application_id='system-agent'")
         .bind(ctx.conversation_id).bind(ctx.organization_id).fetch_optional(&mut *conn).await?;
     if current.as_ref().is_none_or(|(session, grant)| {
         session.as_deref() != Some(route.session_id.as_str()) || *grant != ctx.automation_grant_id

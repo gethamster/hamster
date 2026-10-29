@@ -1,4 +1,4 @@
-//! Foundry-owned intelligence records and the scoped native Adam adapter.
+//! Studio-owned intelligence records and the scoped native harness adapter.
 pub mod broker;
 pub mod budgets;
 pub mod channels;
@@ -122,8 +122,8 @@ async fn native_claims(
             // Placed work accepts effects only from its current sandbox generation.
             return Err(AppError::Forbidden);
         }
-        let secret =
-            std::env::var("FOUNDRY_ADAM_SERVICE_SECRET").map_err(|_| AppError::Unauthorized)?;
+        let secret = studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")
+            .map_err(|_| AppError::Unauthorized)?;
         return Ok((native_assertion(headers, id, &secret)?, None));
     };
     let (binding, key) = match crate::team_work::minion::active(state, binding).await {
@@ -248,7 +248,7 @@ async fn native_context(
         .root_session_id
         .as_deref()
         .unwrap_or(&claims.session_id);
-    let row=sqlx::query("SELECT thread_id,project_id,creator_id,automation_grant_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND adam_session_id=$3 AND application_id='system-agent'").bind(id).bind(claims.organization_id).bind(root).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
+    let row=sqlx::query("SELECT thread_id,project_id,creator_id,automation_grant_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND harness_session_id=$3 AND application_id='system-agent'").bind(id).bind(claims.organization_id).bind(root).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
     external_native::validate_binding(
         state,
         id,
@@ -713,13 +713,13 @@ async fn native_operation(
     if input.capability != "context" && !context.capabilities.contains(&input.capability) {
         return Err(AppError::Forbidden);
     }
-    if input.capability == "workspace.command" {
-        if let Some(role) = claims.specialist.as_deref() {
-            let action = input.arguments["action"].as_str().unwrap_or("");
-            let allowed = specialist_workspace_action(role, action);
-            if !allowed {
-                return Err(AppError::Forbidden);
-            }
+    if input.capability == "workspace.command"
+        && let Some(role) = claims.specialist.as_deref()
+    {
+        let action = input.arguments["action"].as_str().unwrap_or("");
+        let allowed = specialist_workspace_action(role, action);
+        if !allowed {
+            return Err(AppError::Forbidden);
         }
     }
     let mut arguments = input.arguments;

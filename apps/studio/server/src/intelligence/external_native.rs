@@ -110,7 +110,7 @@ async fn admit(
         ))
         .execute(&mut *tx)
         .await?;
-    let row=sqlx::query("SELECT org_id,project_id,creator_id,application_id,application_revision,runtime_url,adam_session_id FROM agent_conversations WHERE id=$1 FOR UPDATE").bind(conversation).fetch_one(&mut *tx).await?;
+    let row=sqlx::query("SELECT org_id,project_id,creator_id,application_id,application_revision,runtime_url,harness_session_id FROM agent_conversations WHERE id=$1 FOR UPDATE").bind(conversation).fetch_one(&mut *tx).await?;
     if row.get::<Uuid, _>("org_id") != grant.org_id
         || row.get::<Option<Uuid>, _>("project_id") != Some(grant.project_id)
         || row.get::<Uuid, _>("creator_id") != grant.actor_id
@@ -121,7 +121,7 @@ async fn admit(
             != Some(&input.application_revision)
         || row.get::<Option<String>, _>("runtime_url").as_deref() != Some(&execution.runtime_url)
         || row
-            .get::<Option<String>, _>("adam_session_id")
+            .get::<Option<String>, _>("harness_session_id")
             .is_some_and(|id| id != input.session_id)
     {
         return Err(AppError::Forbidden);
@@ -133,7 +133,7 @@ async fn admit(
             "Native root already has a different owner or runtime.".into(),
         ));
     }
-    sqlx::query("UPDATE agent_conversations SET adam_session_id=$2 WHERE id=$1 AND (adam_session_id IS NULL OR adam_session_id=$2)").bind(conversation).bind(&input.session_id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND (harness_session_id IS NULL OR harness_session_id=$2)").bind(conversation).bind(&input.session_id).execute(&mut *tx).await?;
     tx.commit().await?;
     let context = super::browser_context(
         &scoped,
@@ -225,7 +225,7 @@ async fn owner(
         grant.org_id,
     )
     .await?;
-    let exact:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_external_native_sessions b JOIN agent_conversations c ON c.id=b.conversation_id WHERE b.conversation_id=$1 AND b.external_grant_id=$2 AND b.root_session_id=$3 AND c.adam_session_id=b.root_session_id AND c.application_id='system-agent' AND c.runtime_url=b.runtime_url AND c.application_revision=b.application_revision AND c.org_id=b.org_id AND c.project_id=b.project_id AND c.creator_id=b.actor_id)").bind(input.conversation_id).bind(grant.id).bind(&input.root_session_id).fetch_one(&state.pool).await?;
+    let exact:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_external_native_sessions b JOIN agent_conversations c ON c.id=b.conversation_id WHERE b.conversation_id=$1 AND b.external_grant_id=$2 AND b.root_session_id=$3 AND c.harness_session_id=b.root_session_id AND c.application_id='system-agent' AND c.runtime_url=b.runtime_url AND c.application_revision=b.application_revision AND c.org_id=b.org_id AND c.project_id=b.project_id AND c.creator_id=b.actor_id)").bind(input.conversation_id).bind(grant.id).bind(&input.root_session_id).fetch_one(&state.pool).await?;
     if !exact {
         return Err(AppError::Forbidden);
     }

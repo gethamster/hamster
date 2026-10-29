@@ -46,7 +46,7 @@ async fn target(
 ) -> AppResult<Target> {
     let secret = state
         .config
-        .adam_service_secret
+        .harness_service_secret
         .as_deref()
         .ok_or(AppError::Unauthorized)?;
     if secret.len() < 32 {
@@ -97,7 +97,7 @@ async fn target(
     } else {
         state.clone()
     };
-    let row=sqlx::query("SELECT c.thread_id,r.kind FROM agent_conversations c JOIN resources r ON r.id=c.thread_id AND r.org_id=c.org_id WHERE c.id=$1 AND c.org_id=$2 AND c.adam_session_id=$3").bind(id).bind(claims.organization_id).bind(&claims.session_id).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
+    let row=sqlx::query("SELECT c.thread_id,r.kind FROM agent_conversations c JOIN resources r ON r.id=c.thread_id AND r.org_id=c.org_id WHERE c.id=$1 AND c.org_id=$2 AND c.harness_session_id=$3").bind(id).bind(claims.organization_id).bind(&claims.session_id).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
     if row.get::<String, _>("kind") != "document" {
         return Err(AppError::Forbidden);
     }

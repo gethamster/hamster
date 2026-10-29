@@ -264,7 +264,7 @@ def assemble_into(reference, plan, components, output, version):
     embedded["assets"] = {v["archive"]: {"sha256": v["sha256"], "bytes": v["bytes"]} for v in artifacts.values()}
     studio = components / "studio" / catalog["applications"]["studioPath"]
     embedded["applications"]["studio"] = {"asset": artifacts["studio"]["archive"],
-        "binarySha256": sha(studio / "bin/foundry"), "sourceCommit": artifacts["studio"]["sourceCommit"]}
+        "binarySha256": sha(studio / "bin/studio"), "sourceCommit": artifacts["studio"]["sourceCommit"]}
     catalog["applications"]["manifest"]={"schemaVersion":1,"version":version,"repository":"gethamster/system",
         "sourceCommit":plan["systemCommit"],"sourceTree":system_source_tree(plan,evidence),"platform":TARGET,"compositionProfile":"native",
         "applications":embedded["applications"],"assets":embedded["assets"]}

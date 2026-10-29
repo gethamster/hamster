@@ -24,7 +24,7 @@ pub(crate) async fn original(
     if proposal.get("trigger").is_none() {
         return Ok(None);
     }
-    let rows=sqlx::query("SELECT i.*,r.trigger,o.source_ref,o.source_event_id,o.source_event_hash,r.paused FROM intelligence_invocations i JOIN intelligence_routine_occurrences o ON o.invocation_id=i.id JOIN intelligence_routines r ON r.id=o.routine_id AND r.org_id=i.org_id AND r.actor_id=i.actor_id AND r.grant_id=i.grant_id AND r.target_id=i.target_id JOIN agent_conversations ac ON ac.id::text=i.work_ref->>'conversationId' AND ac.org_id=i.org_id AND ac.automation_grant_id=i.grant_id AND ac.adam_session_id=i.work_ref->>'sessionId' AND ac.application_id='system-agent' WHERE i.org_id=$1 AND i.actor_id=$2 AND i.grant_id=$3 AND i.work_ref->>'conversationId'=$4")
+    let rows=sqlx::query("SELECT i.*,r.trigger,o.source_ref,o.source_event_id,o.source_event_hash,r.paused FROM intelligence_invocations i JOIN intelligence_routine_occurrences o ON o.invocation_id=i.id JOIN intelligence_routines r ON r.id=o.routine_id AND r.org_id=i.org_id AND r.actor_id=i.actor_id AND r.grant_id=i.grant_id AND r.target_id=i.target_id JOIN agent_conversations ac ON ac.id::text=i.work_ref->>'conversationId' AND ac.org_id=i.org_id AND ac.automation_grant_id=i.grant_id AND ac.harness_session_id=i.work_ref->>'sessionId' AND ac.application_id='system-agent' WHERE i.org_id=$1 AND i.actor_id=$2 AND i.grant_id=$3 AND i.work_ref->>'conversationId'=$4")
         .bind(ctx.organization_id).bind(ctx.actor_id).bind(grant).bind(ctx.conversation_id.ok_or(AppError::Forbidden)?.to_string()).fetch_all(&state.pool).await?;
     if rows.len() != 1 {
         return Err(AppError::Forbidden);

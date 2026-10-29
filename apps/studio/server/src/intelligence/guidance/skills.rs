@@ -84,7 +84,7 @@ async fn source_ceiling(
             }
             state
                 .authz
-                .ensure_audience_subset_in_tx(&mut **tx, ctx.organization_id, source, destination)
+                .ensure_audience_subset_in_tx(tx, ctx.organization_id, source, destination)
                 .await?;
         }
     }
@@ -135,7 +135,7 @@ async fn validate_sources(
         if let Some(destination) = destination {
             state
                 .authz
-                .ensure_audience_subset_in_tx(&mut **tx, ctx.organization_id, id, destination)
+                .ensure_audience_subset_in_tx(tx, ctx.organization_id, id, destination)
                 .await?;
         }
         checked.insert(id, version);
@@ -273,7 +273,7 @@ pub(super) async fn put(state: &AppState, ctx: &ExecutionContext, args: Value) -
         sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$4,'skill',$5)").bind(id).bind(ctx.organization_id).bind(parent).bind(project).bind(ctx.actor_id).execute(&mut *tx).await?;
         state
             .authz
-            .grant_owner_in_tx(&mut *tx, ctx.organization_id, id, ctx.actor_id)
+            .grant_owner_in_tx(&mut tx, ctx.organization_id, id, ctx.actor_id)
             .await?;
         sqlx::query("INSERT INTO intelligence_skills(resource_id,org_id,name) VALUES($1,$2,$3)")
             .bind(id)
