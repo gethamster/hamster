@@ -1,19 +1,20 @@
 # Thread-minion workload: the delivery minion (Adam) for one prepared thread.
 # It is a separate authored agent from Chief (ADR 0006) reusing System client code.
-# Build context: the directory holding the system/ and adam/ checkouts, plus a
-# named `override` context with adam-override.toml (written by `system dev`)
-# that patches Adam's git dependency to /src/adam.
+# Build context: the System checkout, plus named contexts written by `system dev`:
+# `adam` (the Adam source System pins, or SUPABUILD_ADAM_DIR) and `override`
+# (adam-override.toml, patching Adam's git dependency to /src/adam).
 FROM rust@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS builder
 ENV RUSTUP_TOOLCHAIN=1.99.0
 WORKDIR /src
 COPY --from=override adam-override.toml adam-override.toml
-COPY adam adam
-COPY system/apps/agent system/apps/agent
-COPY system/apps/minion system/apps/minion
+COPY --from=adam . adam
+COPY apps/agent system/apps/agent
+COPY apps/minion system/apps/minion
+# Not --locked: the patch rewrites only Adam's lockfile entries to the copied source.
 RUN --mount=type=cache,id=supabuild-minion-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=supabuild-minion-target,target=/build/target \
     cargo build --config "$PWD/adam-override.toml" --manifest-path system/apps/minion/Cargo.toml \
-      --locked --bin system-minion --target-dir /build/target \
+      --bin system-minion --target-dir /build/target \
  && cargo build --manifest-path adam/Cargo.toml --locked -p adam-sandbox-openshell \
       --bin adam-openshell-file --target-dir /build/target \
  && mkdir -p /out && cp /build/target/debug/system-minion /build/target/debug/adam-openshell-file /out/
@@ -56,7 +57,7 @@ COPY --from=builder --chown=1000:1000 /out/.adam/ /sandbox/.adam/
 COPY --from=builder /out/source.sha256 /out/binary.sha256 /usr/local/share/system-minion/
 COPY --from=tools /tools/claude /tools/codex /tools/codex-code-mode-host /tools/rg /tools/node /usr/local/bin/
 COPY --from=tools /tools/tools.sha256 /usr/local/share/system-minion/tools.sha256
-COPY system/apps/studio/server/examples/thread-minion/app/ /usr/local/share/system-minion/app/
-COPY system/apps/studio/server/examples/thread-minion/entry.sh /usr/local/bin/system-minion-entry
+COPY apps/studio/server/examples/thread-minion/app/ /usr/local/share/system-minion/app/
+COPY apps/studio/server/examples/thread-minion/entry.sh /usr/local/bin/system-minion-entry
 WORKDIR /sandbox
 CMD ["/bin/sleep", "infinity"]

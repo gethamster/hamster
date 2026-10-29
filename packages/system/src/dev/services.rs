@@ -6,6 +6,7 @@ use super::{
 };
 use anyhow::{Context, Result, bail};
 use std::{
+    net::TcpStream,
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -48,17 +49,50 @@ pub fn require_docker() -> Result<()> {
         .context("Docker is not running; start OrbStack or Docker Desktop")
 }
 
+pub fn listening(port: u16) -> bool {
+    TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(300)).is_ok()
+}
+
+// `container inspect`, not `inspect`: each container shares its name with its data volume.
 pub fn running(name: &str) -> bool {
-    docker(&["inspect", "--format", "{{.State.Running}}", name]).is_ok_and(|v| v == "true")
+    docker(&[
+        "container",
+        "inspect",
+        "--format",
+        "{{.State.Running}}",
+        name,
+    ])
+    .is_ok_and(|v| v == "true")
+}
+
+fn exists(name: &str) -> bool {
+    docker(&["container", "inspect", name]).is_ok()
+}
+
+/// Whether the container publishes its port on loopback. After a Docker engine restart
+/// a container can come back running without it.
+fn published(container: &Container) -> bool {
+    let (host, inner) = container.port;
+    docker(&["port", container.name, &format!("{inner}/tcp")])
+        .is_ok_and(|bindings| publishes(&bindings, host))
+}
+
+fn publishes(bindings: &str, host: u16) -> bool {
+    let expected = format!("127.0.0.1:{host}");
+    bindings.lines().any(|line| line.trim() == expected)
 }
 
 fn ensure(layout: &Layout, container: &Container) -> Result<()> {
-    if running(container.name) {
-        return Ok(());
-    }
-    if docker(&["inspect", container.name]).is_ok() {
-        docker(&["start", container.name])?;
-        return Ok(());
+    if exists(container.name) {
+        let started = running(container.name) || docker(&["start", container.name]).is_ok();
+        if started && published(container) {
+            return Ok(());
+        }
+        eprintln!(
+            "[dev] {} is not serving 127.0.0.1:{}; recreating it (its data volume is kept)",
+            container.name, container.port.0
+        );
+        docker(&["rm", "-f", container.name])?;
     }
     // Credentials reach Docker through an owner-only env file, never argv.
     let env_file = layout.path(&format!("{}.env", container.name));
@@ -126,6 +160,7 @@ pub fn ensure_all(layout: &Layout, secrets: &Secrets) -> Result<()> {
             args: &["/data"],
         },
     )?;
+    // Ready inside the container and reachable from the host, where Studio connects.
     wait("Postgres", || {
         docker(&[
             "exec",
@@ -138,6 +173,7 @@ pub fn ensure_all(layout: &Layout, secrets: &Secrets) -> Result<()> {
             "supabuild",
         ])
         .is_ok()
+            && listening(ports::POSTGRES)
     })?;
     let endpoint = format!("http://127.0.0.1:{}", ports::RUSTFS);
     wait("RustFS", || {
@@ -155,4 +191,17 @@ pub fn wait(what: &str, mut ready: impl FnMut() -> bool) -> Result<()> {
         thread::sleep(Duration::from_millis(500));
     }
     bail!("{what} did not become ready within 90 seconds")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::publishes;
+
+    #[test]
+    fn only_the_loopback_binding_on_our_port_counts() {
+        assert!(publishes("127.0.0.1:25432\n", 25432));
+        assert!(!publishes("", 25432));
+        assert!(!publishes("127.0.0.1:35432\n", 25432));
+        assert!(!publishes("0.0.0.0:25432\n", 25432));
+    }
 }

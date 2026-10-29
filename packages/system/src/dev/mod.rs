@@ -5,6 +5,7 @@
 mod build;
 mod gateway;
 mod layout;
+mod leftovers;
 mod login;
 mod s3;
 mod secrets;
@@ -17,7 +18,8 @@ use anyhow::{Result, bail};
 use std::io::{self, BufRead, IsTerminal, Write};
 
 pub const USAGE: &str = "\
-Local development (from the System checkout, with ../adam beside it).
+Local development (from the System checkout). Adam is the revision System pins;
+set SUPABUILD_ADAM_DIR to build against a local Adam checkout instead.
 Credentials come from a gitignored .env there; see .env.example.
   cargo dev [up] [--no-open]   Build and run everything; Ctrl-C stops it
   cargo dev login [--teammate] Print a fresh two-minute sign-in link

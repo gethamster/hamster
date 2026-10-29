@@ -4,12 +4,13 @@ FROM rust@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d
 ENV RUSTUP_TOOLCHAIN=1.99.0
 WORKDIR /src
 COPY --from=override adam-override.toml adam-override.toml
-COPY adam adam
-COPY system/apps/agent system/apps/agent
+COPY --from=adam . adam
+COPY apps/agent system/apps/agent
+# Not --locked: the patch rewrites only Adam's lockfile entries to the copied source.
 RUN --mount=type=cache,id=supabuild-minion-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=supabuild-workspace-target,target=/build/target \
     cargo build --config "$PWD/adam-override.toml" --manifest-path system/apps/agent/Cargo.toml \
-      --locked --bin system-agent --target-dir /build/target \
+      --bin system-agent --target-dir /build/target \
  && mkdir -p /out && cp /build/target/debug/system-agent /out/
 RUN SYSTEM_AGENT_PROFILE=local SYSTEM_AGENT_MODEL_PROVIDER=anthropic \
     SYSTEM_AGENT_MODEL_ID=claude-sonnet-5 SYSTEM_AGENT_SANDBOX_BACKEND=process \
@@ -37,6 +38,6 @@ COPY --from=tools /tools/tools.sha256 /usr/local/share/system-minion/tools.sha25
 COPY --from=builder /out/system-agent /usr/local/bin/system-agent
 COPY --from=builder --chown=1000:1000 /out/.adam/ /sandbox/.adam/
 COPY --from=builder /out/source.sha256 /out/binary.sha256 /usr/local/share/system-minion/
-COPY system/apps/studio/server/examples/thread-minion/entry.sh /usr/local/bin/system-minion-entry
+COPY apps/studio/server/examples/thread-minion/entry.sh /usr/local/bin/system-minion-entry
 WORKDIR /sandbox
 CMD ["/bin/sleep", "infinity"]
