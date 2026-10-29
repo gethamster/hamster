@@ -18,7 +18,9 @@ pub struct Provider {
     pub name: String,
     pub issuer: String,
     pub client_id: String,
-    pub client_secret_env: String,
+    /// Omit for a registered public PKCE client; otherwise name its secret variable.
+    #[serde(default)]
+    pub client_secret_env: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -88,13 +90,15 @@ impl FederationConfig {
                 "OIDC provider name and client ID required"
             );
             endpoint(&p.issuer, self.allow_loopback)?;
-            anyhow::ensure!(
-                !p.client_secret_env.is_empty()
-                    && p.client_secret_env
-                        .bytes()
-                        .all(|v| v.is_ascii_uppercase() || v.is_ascii_digit() || v == b'_'),
-                "OIDC secret must name an environment variable"
-            );
+            if let Some(secret_env) = &p.client_secret_env {
+                anyhow::ensure!(
+                    !secret_env.is_empty()
+                        && secret_env
+                            .bytes()
+                            .all(|v| v.is_ascii_uppercase() || v.is_ascii_digit() || v == b'_'),
+                    "OIDC secret must name an environment variable"
+                );
+            }
         }
         if self.mode == Mode::Dashboard {
             anyhow::ensure!(
@@ -167,6 +171,28 @@ pub fn origin(value: &str, allow_loopback: bool) -> anyhow::Result<url::Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn public_pkce_clients_omit_secrets_and_confidential_clients_name_them() {
+        for (secret, valid) in [
+            (None, true),
+            (Some("OIDC_SECRET"), true),
+            (Some(""), false),
+            (Some("secret-value"), false),
+        ] {
+            let provider: Provider = serde_json::from_value(serde_json::json!({
+                "id":"zitadel", "name":"Zitadel", "issuer":"https://identity.example", "client_id":"public-client", "client_secret_env":secret
+            })).expect("provider configuration");
+            let config = FederationConfig {
+                providers: vec![provider],
+                ..Default::default()
+            };
+            assert_eq!(
+                config.validate().is_ok(),
+                valid,
+                "secret reference {secret:?}"
+            );
+        }
+    }
     #[test]
     fn transport_rejects_credentials_redirects_and_nonlocal_plaintext() {
         for value in [

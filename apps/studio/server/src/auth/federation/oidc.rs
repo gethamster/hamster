@@ -82,10 +82,24 @@ pub async fn exchange(
     local: bool,
 ) -> AppResult<Claims> {
     let discovery = discover(provider, local).await?;
-    let secret = std::env::var(&provider.client_secret_env).map_err(|_| unavailable())?;
-    if secret.is_empty() {
+    let secret = provider
+        .client_secret_env
+        .as_ref()
+        .map(|name| std::env::var(name).map_err(|_| unavailable()))
+        .transpose()?;
+    if secret.as_deref() == Some("") {
         return Err(unavailable());
     }
+    let form = [
+        ("grant_type", "authorization_code"),
+        ("client_id", &provider.client_id),
+        ("code", code),
+        ("code_verifier", verifier),
+        ("redirect_uri", callback),
+    ]
+    .into_iter()
+    .chain(secret.as_deref().map(|value| ("client_secret", value)))
+    .collect::<Vec<_>>();
     #[derive(Deserialize)]
     struct Token {
         id_token: String,
@@ -93,14 +107,7 @@ pub async fn exchange(
     let token: Token = json(
         client()?
             .post(&discovery.token_endpoint)
-            .form(&[
-                ("grant_type", "authorization_code"),
-                ("client_id", &provider.client_id),
-                ("client_secret", &secret),
-                ("code", code),
-                ("code_verifier", verifier),
-                ("redirect_uri", callback),
-            ])
+            .form(&form)
             .send()
             .await
             .map_err(|_| unavailable())?,
@@ -194,6 +201,10 @@ pub async fn exchange(
 }
 
 #[cfg(test)]
+#[path = "public_pkce_tests.rs"]
+mod public_pkce_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -203,7 +214,7 @@ mod tests {
             name: "Company".into(),
             issuer: "https://id.example/realm".into(),
             client_id: "app".into(),
-            client_secret_env: "TEST_SECRET".into(),
+            client_secret_env: Some("TEST_SECRET".into()),
         };
         assert!(provider_endpoint(&p, "https://id.example/token", false).is_ok());
         assert!(provider_endpoint(&p, "https://evil.example/token", false).is_err());

@@ -56,7 +56,7 @@ pub fn providers(state: &AppState) -> Vec<Provider> {
             name: "Google".into(),
             issuer: "https://accounts.google.com".into(),
             client_id: id.clone(),
-            client_secret_env: "FOUNDRY_GOOGLE_CLIENT_SECRET".into(),
+            client_secret_env: Some("FOUNDRY_GOOGLE_CLIENT_SECRET".into()),
         }],
         None => vec![],
     }
