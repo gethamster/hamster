@@ -4,8 +4,8 @@
     "build",
     "dev"
   ],
-  "lock_sha256": "dc7e2bc4356887404af238229dca86e4be24d893c0f44b6834e0041b4baf9799",
-  "manifest_sha256": "fa3ca219ce42df47e2e98e71f1966c1bd907e43eca509edc1f30cf0cf3f06f33",
+  "lock_sha256": "8f488cbd183464b5e31bb52a9e01b46dfaa1115efe09ef59bb4a55111ba57eee",
+  "manifest_sha256": "800de2e6271879cc516ed04cc816da6c2cfa3c7d5a533294630d5386b3e7d931",
   "metadata_note": "Cargo metadata includes uncompiled optional SQLx dependency edges; selected feature graph is established by cargo tree.",
   "selection_method": "cargo tree --locked --offline --target TARGET --edges normal,build,dev --prefix none --format {p}",
   "sqlx_selected_features": {
@@ -15,12 +15,9 @@
       "chrono",
       "derive",
       "macros",
-      "migrate",
-      "postgres",
       "runtime-tokio",
       "sqlite",
       "sqlx-macros",
-      "sqlx-postgres",
       "sqlx-sqlite"
     ],
     "sqlx-macros-core": [
@@ -30,10 +27,7 @@
       "default",
       "derive",
       "macros",
-      "migrate",
-      "postgres",
       "sqlite",
-      "sqlx-postgres",
       "sqlx-sqlite",
       "tokio"
     ]
@@ -44,151 +38,151 @@
       "packages": [
         {
           "name": "adam",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-build",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-catalog",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-channel",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-channel-auth",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-channel-eve",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-channel-mcp",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-channel-slack",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-compiler",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-connections",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-context",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-definitions",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-discover",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-extension",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-harness",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-host",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-instrumentation",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-instrumentation-runtime",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-macros",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-memory",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-model",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-oauth",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-protocol",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-registry",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-runtime",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-sandbox",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-sandbox-docker",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-sandbox-egress",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-sandbox-process",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-self-modification",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-session",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-subagents",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-tasks",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-tools",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-tracing",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-workflow",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-workflow-program",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adler2",
@@ -357,10 +351,6 @@
         {
           "name": "bytecount",
           "version": "0.6.9"
-        },
-        {
-          "name": "byteorder",
-          "version": "1.5.0"
         },
         {
           "name": "bytes",
@@ -755,20 +745,12 @@
           "version": "0.4.3"
         },
         {
-          "name": "hkdf",
-          "version": "0.12.4"
-        },
-        {
           "name": "hmac",
           "version": "0.12.1"
         },
         {
           "name": "hmac",
           "version": "0.13.0"
-        },
-        {
-          "name": "home",
-          "version": "0.5.12"
         },
         {
           "name": "htmd",
@@ -1643,10 +1625,6 @@
           "version": "0.8.6"
         },
         {
-          "name": "sqlx-postgres",
-          "version": "0.8.6"
-        },
-        {
           "name": "sqlx-sqlite",
           "version": "0.8.6"
         },
@@ -1669,10 +1647,6 @@
         {
           "name": "string_cache_codegen",
           "version": "0.6.1"
-        },
-        {
-          "name": "stringprep",
-          "version": "0.1.5"
         },
         {
           "name": "strsim",
@@ -1879,10 +1853,6 @@
           "version": "2.9.0"
         },
         {
-          "name": "unicode-bidi",
-          "version": "0.3.18"
-        },
-        {
           "name": "unicode-general-category",
           "version": "1.1.0"
         },
@@ -1893,10 +1863,6 @@
         {
           "name": "unicode-normalization",
           "version": "0.1.25"
-        },
-        {
-          "name": "unicode-properties",
-          "version": "0.1.4"
         },
         {
           "name": "universal-hash",
@@ -1965,10 +1931,6 @@
         {
           "name": "webpki-roots",
           "version": "1.0.10"
-        },
-        {
-          "name": "whoami",
-          "version": "1.6.1"
         },
         {
           "name": "winnow",
@@ -2053,151 +2015,151 @@
       "packages": [
         {
           "name": "adam",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-build",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-catalog",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-channel",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-channel-auth",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-channel-eve",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-channel-mcp",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-channel-slack",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-compiler",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-connections",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-context",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-definitions",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-discover",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-extension",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-harness",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-host",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-instrumentation",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-instrumentation-runtime",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-macros",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-memory",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-model",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-oauth",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-protocol",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-registry",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-runtime",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-sandbox",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-sandbox-docker",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-sandbox-egress",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-sandbox-process",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-self-modification",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-session",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-subagents",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-tasks",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-tools",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-tracing",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-workflow",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adam-workflow-program",
-          "version": "0.1.27"
+          "version": "0.1.28"
         },
         {
           "name": "adler2",
@@ -2366,10 +2328,6 @@
         {
           "name": "bytecount",
           "version": "0.6.9"
-        },
-        {
-          "name": "byteorder",
-          "version": "1.5.0"
         },
         {
           "name": "bytes",
@@ -2768,20 +2726,12 @@
           "version": "0.4.3"
         },
         {
-          "name": "hkdf",
-          "version": "0.12.4"
-        },
-        {
           "name": "hmac",
           "version": "0.12.1"
         },
         {
           "name": "hmac",
           "version": "0.13.0"
-        },
-        {
-          "name": "home",
-          "version": "0.5.12"
         },
         {
           "name": "htmd",
@@ -3656,10 +3606,6 @@
           "version": "0.8.6"
         },
         {
-          "name": "sqlx-postgres",
-          "version": "0.8.6"
-        },
-        {
           "name": "sqlx-sqlite",
           "version": "0.8.6"
         },
@@ -3682,10 +3628,6 @@
         {
           "name": "string_cache_codegen",
           "version": "0.6.1"
-        },
-        {
-          "name": "stringprep",
-          "version": "0.1.5"
         },
         {
           "name": "strsim",
@@ -3892,10 +3834,6 @@
           "version": "2.9.0"
         },
         {
-          "name": "unicode-bidi",
-          "version": "0.3.18"
-        },
-        {
           "name": "unicode-general-category",
           "version": "1.1.0"
         },
@@ -3906,10 +3844,6 @@
         {
           "name": "unicode-normalization",
           "version": "0.1.25"
-        },
-        {
-          "name": "unicode-properties",
-          "version": "0.1.4"
         },
         {
           "name": "universal-hash",
@@ -3978,10 +3912,6 @@
         {
           "name": "webpki-roots",
           "version": "1.0.10"
-        },
-        {
-          "name": "whoami",
-          "version": "1.6.1"
         },
         {
           "name": "winnow",

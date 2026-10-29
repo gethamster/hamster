@@ -295,9 +295,9 @@ fn compact_workspace_result(result: &Value) -> Value {
             }
         }
     }
-    for (name, values) in [("discussions", &result["discussions"])] {
-        if let Some(values) = values.as_array() {
-            compact[name] = json!(
+    {
+        if let Some(values) = result["discussions"].as_array() {
+            compact["discussions"] = json!(
                 values
                     .iter()
                     .take(64)
@@ -315,8 +315,8 @@ fn compact_workspace_result(result: &Value) -> Value {
                     ))
                     .collect::<Vec<_>>()
             );
-            compact[format!("{name}Count")] = json!(values.len());
-            compact[format!("{name}OmittedCount")] = json!(values.len().saturating_sub(64));
+            compact["discussionsCount"] = json!(values.len());
+            compact["discussionsOmittedCount"] = json!(values.len().saturating_sub(64));
         }
     }
     compact_artifacts(result, &mut compact);

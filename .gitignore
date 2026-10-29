@@ -23,4 +23,3 @@ __pycache__/
 !**/*.env.example
 !packages/system/tests/fixtures/cluster/stack.json
 
-/apps/agent/vendor/adam-model/Cargo.lock

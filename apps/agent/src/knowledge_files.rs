@@ -928,6 +928,11 @@ pub struct Delegate {
     /// Stable ID of the accepted scope document the thread must deliver. System
     /// binds every applicable accepted decision and the method at that revision.
     pub scope_id: String,
+    /// Optional published knowledge file IDs the minion should have on hand. System pins
+    /// them at the bound revision and places them, with the scope, decisions and method,
+    /// read-only at /sandbox/knowledge in the minion's sandbox.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<String>,
 }
 /// A feature request to prepare context for; no lookup key is needed.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

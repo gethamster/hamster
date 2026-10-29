@@ -16,12 +16,12 @@ tonic-prost = "0.14"
 axum = "0.8"
 system-shared = { path = "extensions/system-shared" }
 system-model-federation = { path = "extensions/model-federation" }
-adam-harness = { git = "https://github.com/gethamster/adam.git", rev = "8f1527e09477d4bc0e516dd4e9ce1e551705e330" }
-adam-connections = { git = "https://github.com/gethamster/adam.git", rev = "8f1527e09477d4bc0e516dd4e9ce1e551705e330" }
-adam-channel-slack = { git = "https://github.com/gethamster/adam.git", rev = "8f1527e09477d4bc0e516dd4e9ce1e551705e330" }
-adam = { git = "https://github.com/gethamster/adam.git", rev = "8f1527e09477d4bc0e516dd4e9ce1e551705e330", default-features = false, features = ["channel-mcp"] }
-adam-protocol = { git = "https://github.com/gethamster/adam.git", rev = "8f1527e09477d4bc0e516dd4e9ce1e551705e330" }
-adam-sandbox = { git = "https://github.com/gethamster/adam.git", rev = "8f1527e09477d4bc0e516dd4e9ce1e551705e330" }
+adam-harness = { git = "https://github.com/gethamster/adam.git", rev = "753b9ebafdd22906206de7d7fab626c502f2a825" }
+adam-connections = { git = "https://github.com/gethamster/adam.git", rev = "753b9ebafdd22906206de7d7fab626c502f2a825" }
+adam-channel-slack = { git = "https://github.com/gethamster/adam.git", rev = "753b9ebafdd22906206de7d7fab626c502f2a825" }
+adam = { git = "https://github.com/gethamster/adam.git", rev = "753b9ebafdd22906206de7d7fab626c502f2a825", default-features = false, features = ["channel-mcp"] }
+adam-protocol = { git = "https://github.com/gethamster/adam.git", rev = "753b9ebafdd22906206de7d7fab626c502f2a825" }
+adam-sandbox = { git = "https://github.com/gethamster/adam.git", rev = "753b9ebafdd22906206de7d7fab626c502f2a825" }
 anyhow = "1"
 futures = "0.3"
 jsonwebtoken = "9"
@@ -45,16 +45,17 @@ http-body-util = "0.1"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tracing = "0.1"
 url = "2"
+# The minion ingress keeps harness OAuth vaults on the host (ADR 0008).
+adam-oauth = { git = "https://github.com/gethamster/adam.git", rev = "753b9ebafdd22906206de7d7fab626c502f2a825" }
 
 [build-dependencies]
-adam-build = { git = "https://github.com/gethamster/adam.git", rev = "8f1527e09477d4bc0e516dd4e9ce1e551705e330" }
+adam-build = { git = "https://github.com/gethamster/adam.git", rev = "753b9ebafdd22906206de7d7fab626c502f2a825" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 rcgen = "0.14"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 wiremock = "0.6"
-adam-oauth = { git = "https://github.com/gethamster/adam.git", rev = "8f1527e09477d4bc0e516dd4e9ce1e551705e330" }
 axum = "0.8"
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
@@ -69,9 +70,6 @@ path = "evals/tools_smoke.rs"
 [patch.crates-io]
 object_store = { path = "vendor/object_store" }
 
-[patch."https://github.com/gethamster/adam.git"]
-adam-oauth = { path = "vendor/adam-oauth" }
-adam-model = { path = "vendor/adam-model" }
 
 [[test]]
 name = "model_federation"

@@ -280,12 +280,36 @@ impl Owner {
             .context("activation omitted key")?;
         let files = boot::prepare(&self.config, binding, key, codex)?;
         // The ready marker is uploaded last; the entry consumes this boot once.
-        for file in files.names() {
+        let (ready, rest) = files.names().split_last().context("boot files")?;
+        for file in rest {
             let remote = format!("/sandbox/.system-minion/boot/{file}");
             self.openshell
                 .upload(name, &files.path(file), &remote)
                 .await?;
         }
+        // A thread minion starts with the published knowledge tree at its delegation's bound
+        // revision (ADR 0008). A directory upload lands inside the destination directory.
+        if let Some(thread) = binding.thread_id() {
+            let bundle = self
+                .api(json!({"action": "thread_knowledge", "threadId": thread}))
+                .await?;
+            if boot::write_knowledge(&files, &bundle)? {
+                self.openshell
+                    .upload(
+                        name,
+                        &files.path("knowledge"),
+                        "/sandbox/.system-minion/boot/",
+                    )
+                    .await?;
+            }
+        }
+        self.openshell
+            .upload(
+                name,
+                &files.path(ready),
+                &format!("/sandbox/.system-minion/boot/{ready}"),
+            )
+            .await?;
         Ok(())
     }
 

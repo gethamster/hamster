@@ -1,4 +1,0 @@
-Adam model
-Source: https://github.com/gethamster/adam/tree/8f1527e09477d4bc0e516dd4e9ce1e551705e330/crates/adam-model
-Licensed Apache-2.0 as declared by the pinned workspace.
-Local host-owned credential-source backport; see ../PATCHES.md.

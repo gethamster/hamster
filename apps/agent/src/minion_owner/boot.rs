@@ -72,6 +72,39 @@ impl Binding {
     }
 }
 
+impl Binding {
+    /// The thread a minion binding serves; `None` for a team workspace.
+    pub fn thread_id(&self) -> Option<&str> {
+        self.thread_id.as_deref()
+    }
+}
+
+/// Writes a thread's bound knowledge under `knowledge/`; returns whether any file was written.
+/// Paths come from System and are checked again here so nothing escapes the directory.
+pub fn write_knowledge(files: &Files, bundle: &Value) -> Result<bool> {
+    let root = files.path("knowledge");
+    let mut written = false;
+    for file in bundle["files"].as_array().into_iter().flatten() {
+        let path = file["path"].as_str().context("bundle file path")?;
+        anyhow::ensure!(
+            !path.is_empty()
+                && !path.starts_with('/')
+                && path
+                    .split('/')
+                    .all(|part| !part.is_empty() && part != "." && part != ".."),
+            "unsafe knowledge path"
+        );
+        let target = root.join(path);
+        std::fs::create_dir_all(target.parent().context("knowledge parent")?)?;
+        std::fs::write(
+            &target,
+            file["content"].as_str().context("bundle file content")?,
+        )?;
+        written = true;
+    }
+    Ok(written)
+}
+
 /// A private directory of boot files, removed when dropped.
 pub struct Files {
     directory: PathBuf,
@@ -136,6 +169,20 @@ pub fn prepare(
             "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON",
             execution.to_string(),
         ),
+        // The OAuth vault stays on the host (ADR 0008): no token, vault or secret in the sandbox.
+        (
+            "ADAM_OAUTH_VAULT_URL",
+            format!(
+                "{}/internal/agent/oauth/vault",
+                config.ingress_url.trim_end_matches('/')
+            ),
+        ),
+        ("ADAM_OAUTH_VAULT_TOKEN", key.to_owned()),
+        ("ADAM_OAUTH_VAULT_CA", CA_FILE.to_owned()),
+        (
+            "ADAM_OAUTH_VAULT_HEADERS_JSON",
+            serde_json::json!({ "x-system-minion-binding": binding.binding_id }).to_string(),
+        ),
     ]
     .iter()
     .map(|(name, value)| format!("{name}={}\n", shell_quote(value)))
@@ -197,6 +244,25 @@ pub fn stop_recorded_forward(record: &Record) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn knowledge_is_written_inside_its_directory_only() {
+        let files = Files {
+            directory: tempfile::tempdir().unwrap().keep(),
+            names: vec![],
+        };
+        let bundle = json!({"files":[{"path":"decisions/0001-files.md","content":"accepted"}]});
+        assert!(write_knowledge(&files, &bundle).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(files.path("knowledge/decisions/0001-files.md")).unwrap(),
+            "accepted"
+        );
+        assert!(!write_knowledge(&files, &json!({"files": []})).unwrap());
+        for path in ["../escape.md", "/etc/passwd", "a/../../b.md"] {
+            let hostile = json!({"files":[{"path":path,"content":"x"}]});
+            assert!(write_knowledge(&files, &hostile).is_err(), "{path}");
+        }
+    }
 
     #[test]
     fn values_survive_posix_sourcing() {

@@ -34,38 +34,22 @@ RUSTSEC-2026-0194 and RUSTSEC-2026-0195 identify 0.41.0 as the first fixed relea
 The selected 0.42.0 package is a published registry artifact and retains its real
 version and checksum in the application lock.
 
-## adam-oauth 0.1.27
+## Adam backports (retired)
 
-Source: `gethamster/adam` commit
-`8f1527e09477d4bc0e516dd4e9ce1e551705e330`, `crates/adam-oauth`.
-
-- `Cargo.toml` expands the pinned workspace dependencies into their exact existing
-  versions/source references and removes `openidconnect`.
-- `src/discovery.rs` delegates only OIDC provider-metadata discovery to the new
-  `src/oidc_metadata.rs`; exported functions and returned metadata remain intact.
-- `src/lib.rs` registers the private metadata module.
-- `src/oidc_metadata.rs` validates the configured issuer, required OIDC fields,
-  endpoint URLs and fetched JWKS envelope through the existing bounded,
-  DNS-pinned OAuth transport. Metadata cannot grant new trusted origins.
-  Remote endpoints require HTTPS; numeric/localhost HTTP remains available for
-  explicitly trusted loopback tests. Redirect and body-size policies are unchanged.
-
-The OAuth broker only used `openidconnect` for discovery, not token verification
-or signing. The replacement does not implement cryptography. It preserves the
-JWKS fetch and validation of the JSON envelope while discarding the unused key
-objects; it makes no claim that discovery authenticates a token. Actual token
-verification remains with the appropriate authentication owner.
-
-Regression tests include successful discovery, exact issuer mismatch, required
-field and malformed JWKS rejection, HTTPS rules and metadata-origin isolation.
-Existing OAuth transport, callback, PKCE, vault and discovery tests must pass.
+The adam-oauth OIDC metadata replacement (no `openidconnect`) and the adam-model
+host credential-source factory were upstreamed to `gethamster/adam` and are
+consumed directly from the pinned revision
+`753b9ebafdd22906206de7d7fab626c502f2a825`. Their vendored copies and hashes are
+removed; `dependency_security_test.py` still rejects any selected `openidconnect`
+or `rsa` package.
 
 ## Remaining lock-only RSA entry
 
 The application does not select MySQL. Cargo nevertheless retains the optional
-SQLx MySQL dependency and its rsa package in Cargo.lock. This override removes
-the previously active openidconnect dependency, but does not falsify Cargo.lock,
-suppress the advisory, or claim a clean lock-only cargo-audit result.
+SQLx MySQL dependency and its rsa package in Cargo.lock. The upstream Adam OIDC
+metadata replacement removes the previously active openidconnect dependency,
+but this record does not falsify Cargo.lock, suppress the advisory, or claim a
+clean lock-only cargo-audit result.
 
 `audit.json` preserves raw cargo-audit output. `active-dependencies.json` records
 Cargo-tree selection from this application's actual normal/build/dev graph for
@@ -87,10 +71,16 @@ in the native check script and CI. These checks do not substitute for live
 OpenShell/Kata qualification or provider sign-in. Raw cargo audit still exits 1
 for the uncompiled optional RSA entry and retains its other warnings.
 
+Re-validated locally on 2026-10-29 after retiring the Adam backports at Adam
+`753b9ebafdd22906206de7d7fab626c502f2a825`: native agent check (155 Rust and 19
+Python tests, Clippy with warnings denied), the graph guard against the new
+checksum-pinned source cache with Git network transports disabled, and the
+regenerated selection record. The selected graph no longer contains
+`sqlx-postgres`.
+
 ## Reproduction
 
 ```sh
-cargo test --manifest-path apps/agent/vendor/adam-oauth/Cargo.toml --lib
 cargo test --manifest-path apps/agent/vendor/object_store/Cargo.toml --features aws,gcp --lib
 cargo test --manifest-path apps/agent/Cargo.toml --locked --lib
 cargo tree --manifest-path apps/agent/Cargo.toml --locked --target x86_64-unknown-linux-gnu --edges normal,build,dev --invert rsa
@@ -101,25 +91,3 @@ The native package source snapshot includes vendor sources, licenses and these
 records. Standalone dependency test lockfiles and external build caches are not
 release inputs. Remove these overrides when a qualified upstream release supplies
 the same fixes, and re-run the native and package qualification gates.
-
-## adam-model 0.1.27 workload-federation hook
-
-Source: `gethamster/adam` commit
-`8f1527e09477d4bc0e516dd4e9ce1e551705e330`, `crates/adam-model`.
-The copied source and tests retain their upstream hashes in
-`upstream-sha256.json`; Apache-2.0 license and notice are preserved.
-
-- `Cargo.toml` expands workspace dependencies to the original versions and exact
-  pinned Git source, with a standalone workspace for review and tests.
-- `model_auth/host_source.rs` provides an additive host credential factory. When
-  absent, ordinary SDK authentication remains unchanged.
-- `resolve.rs` consults the host factory for direct OpenAI and Anthropic models
-  before static keys or development-gateway selection. Host-owned credentials
-  reject caller-selected API URLs and key variables instead of falling back.
-- `providers/anthropic.rs` uses Bearer authorization for OAuth/OIDC credentials;
-  API-key credentials retain `x-api-key` behavior.
-- `tests/host_federation.rs` verifies factory precedence, target confinement and
-  actual Anthropic HTTP Bearer headers.
-
-The System adapter obtains an immutable, provisioner-assigned connection for its
-runtime tenant. It does not implement consumer ChatGPT/Claude subscription login.
