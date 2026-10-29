@@ -255,15 +255,6 @@ impl Remote {
         })
     }
 }
-fn stable_request(name: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let hash = Sha256::digest(name.as_bytes());
-    let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&hash[..16]);
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    uuid::Uuid::from_bytes(bytes).to_string()
-}
 #[derive(Default)]
 struct Output {
     state: Mutex<OutputState>,

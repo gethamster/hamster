@@ -14,6 +14,9 @@ const ID: &str = "00000000-0000-4000-8000-000000000099";
 const FOREIGN: &str = "00000000-0000-4000-8000-000000000088";
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
+    BoundRead,
+    CreateCollision,
+    IdempotentCreation,
     Failed,
     Pending,
     UnknownOnce,
@@ -122,6 +125,11 @@ impl tonic::server::UnaryService<wire::Get> for Get {
     type Response = wire::SandboxResponse;
     type Future = std::future::Ready<Result<Response<Self::Response>, Status>>;
     fn call(&mut self, request: Request<wire::Get>) -> Self::Future {
+        if self.0.mode == Mode::BoundRead && self.0.creates.load(Ordering::SeqCst) == 0 {
+            return std::future::ready(Err(Status::permission_denied(
+                "sandbox name has no authorized creation binding",
+            )));
+        }
         let mut slot = self.0.sandbox.lock().unwrap();
         // The real access proxy resolves expected UUID headers before forwarding
         // a lookup, so a guarded lookup cannot observe confirmed absence.
@@ -150,14 +158,32 @@ impl tonic::server::UnaryService<wire::Create> for Create {
     type Future = std::future::Ready<Result<Response<Self::Response>, Status>>;
     fn call(&mut self, request: Request<wire::Create>) -> Self::Future {
         let attempt = self.0.creates.fetch_add(1, Ordering::SeqCst);
-        self.0
-            .request_ids
-            .lock()
-            .unwrap()
-            .push(request.into_inner().request_id);
+        let request_id = request.into_inner().request_id;
+        let original = {
+            let mut ids = self.0.request_ids.lock().unwrap();
+            let original = ids.first().cloned();
+            ids.push(request_id.clone());
+            original
+        };
+        if self.0.mode == Mode::CreateCollision {
+            return std::future::ready(Err(Status::already_exists(
+                "name belongs to another creation request",
+            )));
+        }
+        if self.0.mode == Mode::IdempotentCreation
+            && let Some(original) = original
+        {
+            return std::future::ready(if original == request_id {
+                Ok(Response::new(wire::SandboxResponse {
+                    sandbox: self.0.sandbox.lock().unwrap().clone(),
+                }))
+            } else {
+                Err(Status::already_exists("name belongs to another request"))
+            });
+        }
         let phase = match self.0.mode {
             Mode::Pending => 1,
-            Mode::UnknownOnce | Mode::SeedFailure => 2,
+            Mode::BoundRead | Mode::IdempotentCreation | Mode::UnknownOnce | Mode::SeedFailure => 2,
             _ => 3,
         };
         let value = sandbox(phase);
@@ -258,7 +284,7 @@ impl Drop for Harness {
 }
 async fn harness(mode: Mode) -> Harness {
     let initial = match mode {
-        Mode::ExistingFailed => Some(sandbox(3)),
+        Mode::ExistingFailed | Mode::CreateCollision => Some(sandbox(3)),
         Mode::ExistingSeedFailure => Some(sandbox(2)),
         _ => None,
     };
@@ -308,6 +334,102 @@ async fn harness(mode: Mode) -> Harness {
         context,
         server,
     }
+}
+#[tokio::test]
+async fn fresh_admission_creates_before_authority_requires_a_bound_lookup() {
+    let h = harness(Mode::BoundRead).await;
+    h.remote.admit(h.context.clone()).await.unwrap();
+    assert_eq!(h.state.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(h.remote.id().await.unwrap(), ID);
+    h.remote.delete().await.unwrap();
+    assert!(h.state.sandbox.lock().unwrap().is_none());
+}
+#[tokio::test]
+async fn conflicting_creation_never_adopts_or_deletes_an_existing_name() {
+    let h = harness(Mode::CreateCollision).await;
+    h.state
+        .sandbox
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .metadata
+        .as_mut()
+        .unwrap()
+        .id = FOREIGN.into();
+    assert!(h.remote.admit(h.context.clone()).await.is_err());
+    assert_eq!(h.state.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(h.state.polls.load(Ordering::SeqCst), 0);
+    assert!(h.remote.id().await.is_err());
+    assert!(h.remote.delete().await.is_err());
+    assert_eq!(h.state.deletes.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        h.state
+            .sandbox
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .as_ref()
+            .unwrap()
+            .id,
+        FOREIGN
+    );
+}
+#[tokio::test]
+async fn fresh_handle_never_replays_old_success_or_deletes_a_committed_guest() {
+    let h = harness(Mode::IdempotentCreation).await;
+    h.state.seed_failure.store(false, Ordering::SeqCst);
+    let first = crate::openshell::backend::test_handle(h.remote.clone());
+    let options = serde_json::json!({"networkPolicy":"deny-all", "identity":h.context});
+    first.use_session(Some(options.clone())).await.unwrap();
+    h.state.seed_failure.store(true, Ordering::SeqCst);
+    let fresh = Arc::new(Remote::new(
+        h.remote.config.clone(),
+        "system-test".into(),
+        None,
+    ));
+    let second = crate::openshell::backend::test_handle(fresh.clone());
+    assert!(second.use_session(Some(options)).await.is_err());
+    assert_eq!(h.state.creates.load(Ordering::SeqCst), 2);
+    {
+        let ids = h.state.request_ids.lock().unwrap();
+        assert_ne!(
+            ids[0], ids[1],
+            "fresh handles need distinct creation authority"
+        );
+    }
+    assert!(fresh.id().await.is_err());
+    assert_eq!(h.state.deletes.load(Ordering::SeqCst), 0);
+    assert_eq!(h.remote.id().await.unwrap(), ID);
+    assert!(h.state.sandbox.lock().unwrap().is_some());
+}
+#[tokio::test]
+async fn missing_restored_guest_never_creates_a_new_generation() {
+    let h = harness(Mode::ExistingFailed).await;
+    *h.state.sandbox.lock().unwrap() = None;
+    assert!(h.remote.admit(h.context.clone()).await.is_err());
+    assert_eq!(h.state.creates.load(Ordering::SeqCst), 0);
+    assert_eq!(h.state.deletes.load(Ordering::SeqCst), 0);
+}
+#[tokio::test]
+async fn restored_guest_replacement_never_gains_cleanup_authority() {
+    let h = harness(Mode::ExistingFailed).await;
+    h.state
+        .sandbox
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .metadata
+        .as_mut()
+        .unwrap()
+        .id = FOREIGN.into();
+    assert!(h.remote.admit(h.context.clone()).await.is_err());
+    assert_eq!(h.state.creates.load(Ordering::SeqCst), 0);
+    assert_eq!(h.state.deletes.load(Ordering::SeqCst), 0);
+    assert!(h.state.sandbox.lock().unwrap().is_some());
 }
 #[tokio::test]
 async fn failed_new_admission_deletes_only_verified_generation_and_confirms_absence() {
