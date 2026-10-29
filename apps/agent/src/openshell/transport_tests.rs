@@ -264,7 +264,7 @@ async fn native_operations_use_the_pinned_rust_workspace_helper_contract() {
     let remote = Arc::new(super::session::Remote::new(
         rpc.config.clone(),
         "system-test".into(),
-        None,
+        Some("00000000-0000-4000-8000-000000000099".into()),
     ));
     remote.admit(rpc.context.clone()).await.unwrap();
     let argument = "literal 'quoted'; $(not-a-shell)";
@@ -362,7 +362,11 @@ async fn an_incompatible_guest_helper_never_starts_user_commands() {
     ] {
         let captured = Arc::new(Mutex::new(Vec::new()));
         let (rpc, server) = fixture_options(None, Some(captured.clone()), protocol).await;
-        let remote = super::session::Remote::new(rpc.config.clone(), "system-test".into(), None);
+        let remote = super::session::Remote::new(
+            rpc.config.clone(),
+            "system-test".into(),
+            Some("00000000-0000-4000-8000-000000000099".into()),
+        );
         remote.admit(rpc.context.clone()).await.unwrap();
         let error = match remote
             .spawn(SandboxSpawnOptions {
