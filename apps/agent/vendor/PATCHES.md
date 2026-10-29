@@ -36,10 +36,12 @@ version and checksum in the application lock.
 
 ## Adam backports (retired)
 
-The adam-oauth OIDC metadata replacement (no `openidconnect`) and the adam-model
-host credential-source factory were upstreamed to `gethamster/adam` and are
+The adam-oauth OIDC metadata replacement (no `openidconnect`), the adam-model
+host credential-source factory, and the descriptor-bound native Vertex hook
+(`install_host_model_factory`, `GoogleModel::with_http_client` and
+`tests/host_model_factory.rs`) were upstreamed to `gethamster/adam` and are
 consumed directly from the pinned revision
-`753b9ebafdd22906206de7d7fab626c502f2a825`. Their vendored copies and hashes are
+`f723b8a0ad7799d4a6d7ecbc20c17ab7924cba23`. Their vendored copies and hashes are
 removed; `dependency_security_test.py` still rejects any selected `openidconnect`
 or `rsa` package.
 
@@ -72,7 +74,7 @@ OpenShell/Kata qualification or provider sign-in. Raw cargo audit still exits 1
 for the uncompiled optional RSA entry and retains its other warnings.
 
 Re-validated locally on 2026-10-29 after retiring the Adam backports at Adam
-`753b9ebafdd22906206de7d7fab626c502f2a825`: native agent check (155 Rust and 19
+`f723b8a0ad7799d4a6d7ecbc20c17ab7924cba23`: native agent check (155 Rust and 19
 Python tests, Clippy with warnings denied), the graph guard against the new
 checksum-pinned source cache with Git network transports disabled, and the
 regenerated selection record. The selected graph no longer contains

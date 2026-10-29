@@ -1,0 +1,216 @@
+//! Exact tenant workspace membership, including a separate policy-only broker subject.
+use super::{remote, scope};
+use crate::{ApiError, config::DeploymentProfile, proto::openshell::v1::*, store::Binding};
+use axum::http::StatusCode;
+use std::collections::BTreeSet;
+use tonic::transport::Channel;
+
+/// Derive a distinct broker subject without accepting caller-selected authority.
+pub(crate) fn network_policy_principal(
+    binding: &Binding,
+    deployment_profile: DeploymentProfile,
+) -> Result<String, ApiError> {
+    deployment_profile
+        .tenant_name(&binding.tenant_id)
+        .map_err(|_| mismatch("binding_invalid"))?;
+    if binding.workspace_id != binding.tenant_id
+        || binding.tenant_principal != format!("tenant:{}", binding.tenant_id)
+    {
+        return Err(mismatch("binding_invalid"));
+    }
+    let principal = format!("{}:network-policy", binding.tenant_principal);
+    if principal.len() > 192 {
+        return Err(mismatch("binding_invalid"));
+    }
+    Ok(principal)
+}
+
+/// Describe the complete operator-owned membership set for one workspace.
+pub(crate) fn expected_members(
+    binding: &Binding,
+    network_enabled: bool,
+    deployment_profile: DeploymentProfile,
+) -> Result<Vec<WorkspaceMember>, ApiError> {
+    let network = network_policy_principal(binding, deployment_profile)?;
+    let user = WorkspaceMember {
+        principal_subject: binding.tenant_principal.clone(),
+        role: WorkspaceRole::User as i32,
+        ..Default::default()
+    };
+    let mut members = if network_enabled {
+        vec![
+            user,
+            WorkspaceMember {
+                principal_subject: network,
+                role: WorkspaceRole::Admin as i32,
+                ..Default::default()
+            },
+        ]
+    } else {
+        vec![user]
+    };
+    members.sort_by(|left, right| left.principal_subject.cmp(&right.principal_subject));
+    Ok(members)
+}
+
+/// Verify exact subjects and roles while preserving observed membership metadata.
+pub(crate) fn verify_members(
+    binding: &Binding,
+    network_enabled: bool,
+    response: ListWorkspaceMembersResponse,
+    deployment_profile: DeploymentProfile,
+) -> Result<Vec<WorkspaceMember>, ApiError> {
+    let expected = expected_members(binding, network_enabled, deployment_profile)?;
+    validate_subset(&expected, &response)?;
+    if response.members.len() != expected.len() {
+        return Err(mismatch("membership_mismatch"));
+    }
+    let mut members = response.members;
+    members.sort_by(|left, right| left.principal_subject.cmp(&right.principal_subject));
+    Ok(members)
+}
+
+/// Add only missing owned memberships, then read back the exact complete set.
+pub(crate) async fn ensure_members(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    network_enabled: bool,
+    deployment_profile: DeploymentProfile,
+) -> Result<(), ApiError> {
+    let expected = expected_members(binding, network_enabled, deployment_profile)?;
+    let existing = read_members(client, binding).await?;
+    validate_subset(&expected, &existing)?;
+    for member in expected.iter().filter(|expected| {
+        !existing
+            .members
+            .iter()
+            .any(|actual| actual.principal_subject == expected.principal_subject)
+    }) {
+        let added = client
+            .add_workspace_member(AddWorkspaceMemberRequest {
+                workspace_scope: scope(&binding.workspace_id),
+                principal_subject: member.principal_subject.clone(),
+                role: member.role,
+                request_id: String::new(),
+            })
+            .await;
+        if let Err(error) = added
+            && error.code() != tonic::Code::AlreadyExists
+        {
+            return Err(remote(error));
+        }
+    }
+    verify_members(
+        binding,
+        network_enabled,
+        read_members(client, binding).await?,
+        deployment_profile,
+    )?;
+    Ok(())
+}
+
+/// Reject foreign workspace or membership authority before destructive cleanup.
+pub(super) async fn verify_removal(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    deployment_profile: DeploymentProfile,
+) -> Result<bool, ApiError> {
+    let expected = expected_members(binding, true, deployment_profile)?;
+    let workspace = match client
+        .get_workspace(GetWorkspaceRequest {
+            name: binding.workspace_id.clone(),
+        })
+        .await
+    {
+        Ok(response) => response.into_inner().workspace,
+        Err(error) if error.code() == tonic::Code::NotFound => return Ok(false),
+        Err(error) => return Err(remote(error)),
+    };
+    let metadata = workspace
+        .and_then(|workspace| workspace.metadata)
+        .ok_or(mismatch("workspace_not_owned"))?;
+    if metadata.name != binding.workspace_id
+        || metadata.labels.get("platform.tenant-id") != Some(&binding.tenant_id)
+        || metadata
+            .labels
+            .get("platform.managed-by")
+            .map(String::as_str)
+            != Some("sandbox-access")
+    {
+        return Err(mismatch("workspace_not_owned"));
+    }
+    validate_subset(&expected, &read_members(client, binding).await?)?;
+    Ok(true)
+}
+
+/// Remove both owned subjects, including a broker left by an earlier enabled profile.
+pub(crate) async fn remove_members(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    deployment_profile: DeploymentProfile,
+) -> Result<(), ApiError> {
+    if !verify_removal(client, binding, deployment_profile).await? {
+        return Ok(());
+    }
+    for member in expected_members(binding, true, deployment_profile)? {
+        let removed = client
+            .remove_workspace_member(RemoveWorkspaceMemberRequest {
+                workspace_scope: scope(&binding.workspace_id),
+                principal_subject: member.principal_subject,
+                allow_missing: true,
+                request_id: String::new(),
+            })
+            .await;
+        if let Err(error) = removed
+            && error.code() != tonic::Code::NotFound
+        {
+            return Err(remote(error));
+        }
+    }
+    let remaining = read_members(client, binding).await?;
+    if !remaining.next_page_token.is_empty() || !remaining.members.is_empty() {
+        return Err(mismatch("membership_mismatch"));
+    }
+    Ok(())
+}
+
+async fn read_members(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+) -> Result<ListWorkspaceMembersResponse, ApiError> {
+    client
+        .list_workspace_members(ListWorkspaceMembersRequest {
+            workspace_scope: scope(&binding.workspace_id),
+            page_size: 1000,
+            page_token: String::new(),
+        })
+        .await
+        .map(|response| response.into_inner())
+        .map_err(remote)
+}
+
+fn validate_subset(
+    expected: &[WorkspaceMember],
+    response: &ListWorkspaceMembersResponse,
+) -> Result<(), ApiError> {
+    let subjects: BTreeSet<_> = response
+        .members
+        .iter()
+        .map(|member| &member.principal_subject)
+        .collect();
+    if !response.next_page_token.is_empty()
+        || subjects.len() != response.members.len()
+        || !response.members.iter().all(|actual| {
+            expected.iter().any(|expected| {
+                actual.principal_subject == expected.principal_subject
+                    && actual.role == expected.role
+            })
+        })
+    {
+        return Err(mismatch("membership_mismatch"));
+    }
+    Ok(())
+}
+fn mismatch(code: &'static str) -> ApiError {
+    ApiError(StatusCode::CONFLICT, code)
+}

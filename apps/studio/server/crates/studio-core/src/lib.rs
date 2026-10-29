@@ -8,5 +8,6 @@ pub mod env;
 pub mod error;
 pub mod http;
 pub mod model_access_config;
+pub mod model_access_vertex_config;
 pub mod operation_ids;
 pub mod project_bindings;

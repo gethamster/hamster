@@ -217,6 +217,28 @@ fn compose_command(driver: &Acceptance, arguments: &[&str]) -> Command {
     command
 }
 pub(crate) fn seed_repository(destination: &Path, source: &Path, recipe: &Path) -> Result<String> {
+    seed_repository_with_recipe(destination, source, Some(recipe))
+}
+
+pub(crate) fn seed_native_repository(destination: &Path, source: &Path) -> Result<String> {
+    ensure!(
+        !destination.is_symlink(),
+        "native seed destination cannot be a symbolic link"
+    );
+    if !destination.exists() {
+        ensure!(
+            fs::symlink_metadata(source)?.is_dir(),
+            "native seed source must be a real directory"
+        );
+    }
+    seed_repository_with_recipe(destination, source, None)
+}
+
+fn seed_repository_with_recipe(
+    destination: &Path,
+    source: &Path,
+    recipe: Option<&Path>,
+) -> Result<String> {
     if destination.exists() {
         ensure!(
             destination.join(".git").is_dir(),
@@ -231,11 +253,13 @@ pub(crate) fn seed_repository(destination: &Path, source: &Path, recipe: &Path) 
     fs::create_dir_all(destination)?;
     fs::set_permissions(destination, fs::Permissions::from_mode(0o700))?;
     copy_seed(source, destination)?;
-    ensure!(
-        !fs::symlink_metadata(recipe)?.file_type().is_symlink(),
-        "seed cannot contain symbolic links"
-    );
-    fs::copy(recipe, destination.join("Dockerfile"))?;
+    if let Some(recipe) = recipe {
+        ensure!(
+            !fs::symlink_metadata(recipe)?.file_type().is_symlink(),
+            "seed cannot contain symbolic links"
+        );
+        fs::copy(recipe, destination.join("Dockerfile"))?;
+    }
     git(destination, &["init", "-b", "main"], None)?;
     git(
         destination,

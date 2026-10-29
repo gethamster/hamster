@@ -1,7 +1,6 @@
 //! Read-only evidence for adopting an already provisioned tenant workspace.
 use crate::{
     ApiError, App,
-    config::tenant_name,
     proto::openshell::{
         datamodel::v1::{Workspace, WorkspacePhase},
         v1::*,
@@ -44,7 +43,10 @@ async fn authorized_snapshot(
     app.identity
         .provisioner(&app.config, &app.http, headers)
         .await?;
-    tenant_name(tenant).map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant"))?;
+    app.config
+        .deployment_profile
+        .tenant_name(tenant)
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant"))?;
     snapshot(app, tenant).await
 }
 
@@ -61,12 +63,25 @@ async fn snapshot(app: &App, tenant: &str) -> Result<Value, ApiError> {
     validate_ca(&gateway_ca)?;
     let mut client = provision::admin_client(app).await?;
     let workspace = workspace(&mut client, &binding).await?;
-    let members = members(&mut client, &binding).await?;
+    let network_enabled = app.config.network_profile.is_some();
+    let members = members(
+        &mut client,
+        &binding,
+        network_enabled,
+        app.config.deployment_profile,
+    )
+    .await?;
     let (template, version) = templates::inspect(&mut client, &binding, &app.config).await?;
     // Workspace revisions do not establish member/template stability. Compare a
     // second complete collection before hashing; this is optimistic, not a lock.
     let confirmed_workspace = self::workspace(&mut client, &binding).await?;
-    let confirmed_members = self::members(&mut client, &binding).await?;
+    let confirmed_members = self::members(
+        &mut client,
+        &binding,
+        network_enabled,
+        app.config.deployment_profile,
+    )
+    .await?;
     let (confirmed_template, confirmed_version) =
         templates::inspect(&mut client, &binding, &app.config).await?;
     if confirmed_workspace != workspace
@@ -101,8 +116,8 @@ fn verified_binding(app: &App, tenant: &str) -> Result<Binding, ApiError> {
         .store
         .credential(tenant)
         .map_err(|_| unavailable("credential_unavailable"))?;
-    let expected =
-        Binding::for_tenant(tenant, &token).map_err(|_| unavailable("binding_invalid"))?;
+    let expected = Binding::for_profile(tenant, &token, app.config.deployment_profile)
+        .map_err(|_| unavailable("binding_invalid"))?;
     if binding.tenant_id != expected.tenant_id
         || binding.workspace_id != expected.workspace_id
         || binding.team_namespace != expected.team_namespace
@@ -117,6 +132,8 @@ fn verified_binding(app: &App, tenant: &str) -> Result<Binding, ApiError> {
 async fn members(
     client: &mut open_shell_client::OpenShellClient<tonic::transport::Channel>,
     binding: &Binding,
+    network_enabled: bool,
+    deployment_profile: crate::config::DeploymentProfile,
 ) -> Result<Vec<WorkspaceMember>, ApiError> {
     let members = client
         .list_workspace_members(ListWorkspaceMembersRequest {
@@ -127,14 +144,7 @@ async fn members(
         .await
         .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "membership_lookup_failed"))?
         .into_inner();
-    if !members.next_page_token.is_empty()
-        || members.members.len() != 1
-        || members.members[0].principal_subject != binding.tenant_principal
-        || members.members[0].role != WorkspaceRole::User as i32
-    {
-        return Err(ApiError(StatusCode::CONFLICT, "membership_mismatch"));
-    }
-    Ok(members.members)
+    provision::verify_members(binding, network_enabled, members, deployment_profile)
 }
 fn evidence(
     app: &App,
@@ -153,6 +163,17 @@ fn evidence(
         .metadata
         .as_ref()
         .ok_or(ApiError(StatusCode::BAD_GATEWAY, "invalid_workspace"))?;
+    let members = members
+        .iter()
+        .map(|member| {
+            let role = match WorkspaceRole::try_from(member.role) {
+                Ok(WorkspaceRole::User) => "user",
+                Ok(WorkspaceRole::Admin) => "admin",
+                _ => return Err(ApiError(StatusCode::CONFLICT, "membership_mismatch")),
+            };
+            Ok(json!({"principal_subject":member.principal_subject,"role":role}))
+        })
+        .collect::<Result<Vec<_>, ApiError>>()?;
     let result = json!({
         "schema_version":1,"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,
         "team_namespace":binding.team_namespace,"sandbox_namespace":binding.sandbox_namespace,
@@ -162,7 +183,7 @@ fn evidence(
         "gateway_endpoint":app.config.gateway_endpoint,"gateway_ca_sha256":hash(gateway_ca),
         "gateway_issuer":app.config.issuer,"gateway_audience":app.config.audience,
         "workspace":{"id":metadata.id,"name":metadata.name,"resource_version":metadata.resource_version.to_string(),
-            "labels":metadata.labels,"members":[{"principal_subject":members[0].principal_subject,"role":"user"}]},
+            "labels":metadata.labels,"members":members},
         "template_sha256":fingerprint(&template_value(template))?
     });
     Ok(result)

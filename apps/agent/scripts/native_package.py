@@ -84,6 +84,15 @@ def source_digest(files):
     return hashlib.sha256(canonical(files)).hexdigest()
 
 
+def stage_source(root, destination, files):
+    destination.mkdir(parents=True, exist_ok=False)
+    for name, expected in files.items():
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / name, target)
+        require(digest(target) == expected, "Authored source changed during staging")
+
+
 def valid_model_id(value, provider="openai"):
     # Match the application's current ExecutionConfig boundary; preserve the
     # exact operator-configured identifier instead of inferring a replacement.
@@ -92,6 +101,23 @@ def valid_model_id(value, provider="openai"):
     parts = value.split("/")
     return (len(parts) <= (2 if provider == "tuara" else 1)
             and all(part not in (".", "..") and re.fullmatch(r"[A-Za-z0-9_.-]+", part) for part in parts))
+
+
+def valid_execution(execution):
+    if not isinstance(execution, dict):
+        return False
+    fields = {"profile", "modelProvider", "modelId", "contextWindowTokens"}
+    if (set(execution) not in (fields, fields | {"sandboxBackend"})
+            or execution.get("sandboxBackend", "docker") not in ("docker", "process", "ax", "openshell")
+            or execution.get("profile") not in ("foundry", "local")
+            or execution.get("modelProvider") not in ("chatgpt", "openai", "anthropic", "tuara", "vertex")
+            or not valid_model_id(execution.get("modelId"), execution.get("modelProvider"))
+            or type(execution.get("contextWindowTokens")) is not int
+            or not 4096 <= execution["contextWindowTokens"] <= 2_000_000):
+        return False
+    return execution["modelProvider"] != "vertex" or (
+        execution.get("sandboxBackend") == "openshell"
+        and execution["profile"] == "foundry" and execution["modelId"] == "gemini-4-argon")
 
 
 def clean_environment():
@@ -184,6 +210,9 @@ def binary_platform(path):
 
 
 def build(args):
+    require(valid_execution({"sandboxBackend": args.sandbox_backend, "profile": args.execution_profile,
+                            "modelProvider": args.model_provider, "modelId": args.model_id,
+                            "contextWindowTokens": args.context_window}), "Invalid packaged model execution identity")
     root = pathlib.Path(__file__).resolve().parent.parent
     files = source_files(root)
     source_hash = source_digest(files)
@@ -208,10 +237,7 @@ def build(args):
         # bindings must name that same root (macOS /var aliases /private/var).
         stage = pathlib.Path(temporary).resolve() / f"system-agent-{version}-{rust_target}"
         app = stage / "app"
-        for name in files:
-            destination = app / name
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(root / name, destination)
+        stage_source(root, app, files)
         # No Adam CLI build helper: it would import development env files.
         cache = pathlib.Path(args.target_dir).resolve() if args.target_dir else root / "target"
         binaries = ["--bin", APPLICATION]
@@ -303,14 +329,7 @@ def verify(root, expected_manifest=None):
     require(all(isinstance(manifest[name], dict) and set(manifest[name]) == fields
                 for name, fields in keys.items()), "Unknown package identity fields")
     execution = manifest["build"]["execution"]
-    require(set(execution) in ({"profile", "modelProvider", "modelId", "contextWindowTokens"}, {"sandboxBackend", "profile", "modelProvider", "modelId", "contextWindowTokens"})
-            and execution.get("sandboxBackend", "docker") in ("docker", "process", "ax", "openshell")
-            and execution["profile"] in ("foundry", "local")
-            and execution["modelProvider"] in ("chatgpt", "openai", "anthropic", "tuara")
-            and valid_model_id(execution["modelId"], execution["modelProvider"])
-            and type(execution["contextWindowTokens"]) is int
-            and 4096 <= execution["contextWindowTokens"] <= 2_000_000,
-            "Invalid packaged model execution identity")
+    require(valid_execution(execution), "Invalid packaged model execution identity")
     require(isinstance(manifest["files"], dict) and 1 <= len(manifest["files"]) <= 4096,
             "Invalid package inventory")
     for name, sha in manifest["files"].items():
@@ -477,7 +496,7 @@ def main():
     package.add_argument("--allow-dirty", action="store_true")
     package.add_argument("--sandbox-backend", choices=("docker", "process", "ax", "openshell"), default="docker")
     package.add_argument("--execution-profile", choices=("foundry", "local"), default="foundry")
-    package.add_argument("--model-provider", choices=("openai", "chatgpt", "anthropic", "tuara"), default="chatgpt")
+    package.add_argument("--model-provider", choices=("openai", "chatgpt", "anthropic", "tuara", "vertex"), default="chatgpt")
     package.add_argument("--model-id")
     package.add_argument("--context-window", type=int, default=32768)
     for command in ("verify", "launch"):
@@ -489,7 +508,7 @@ def main():
     args = parser.parse_args()
     if args.command == "build":
         if args.model_id is None:
-            args.model_id = {"tuara": "google/gemini-4-argon", "anthropic": "claude-sonnet-5"}.get(args.model_provider, "gpt-6.1-sol")
+            args.model_id = {"tuara": "google/gemini-4-argon", "anthropic": "claude-sonnet-5", "vertex": "gemini-4-argon"}.get(args.model_provider, "gpt-6.1-sol")
         require(4096 <= args.context_window <= 2_000_000, "Invalid model context window")
         require(valid_model_id(args.model_id, args.model_provider), "Invalid configured model identifier")
         build(args)

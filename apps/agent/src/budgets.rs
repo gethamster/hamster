@@ -34,6 +34,9 @@ struct BudgetedModel {
 struct Policy {
     kind: String,
     invocation_id: Option<String>,
+    budget_id: Option<String>,
+    connection_id: Option<String>,
+    connection_revision: Option<u64>,
     #[serde(default)]
     max_input_bytes: u64,
     #[serde(default)]
@@ -53,6 +56,45 @@ fn now_ms() -> u64 {
         .as_millis()
         .try_into()
         .unwrap_or(u64::MAX)
+}
+
+fn vertex_policy(policy: &Policy) -> ModelResult<()> {
+    let id = |value: &Option<String>| {
+        value
+            .as_deref()
+            .and_then(|value| uuid::Uuid::parse_str(value).ok())
+            .is_some_and(|value| !value.is_nil())
+    };
+    if policy.kind != "bounded_calls"
+        || !id(&policy.budget_id)
+        || !id(&policy.connection_id)
+        || policy
+            .connection_revision
+            .is_none_or(|revision| revision == 0)
+        || !(1..=67_108_864).contains(&policy.max_input_bytes)
+        || !(1..=16_777_216).contains(&policy.max_output_bytes)
+        || !(1..=65_536).contains(&policy.max_tokens)
+        || policy.deadline_unix_ms <= now_ms()
+        || policy.deadline_unix_ms > now_ms().saturating_add(3_600_000)
+    {
+        return Err(error(
+            "Vertex requires a finite current native model reservation",
+        ));
+    }
+    Ok(())
+}
+
+fn same_policy_identity(current: &Policy, original: &Policy) -> bool {
+    current.invocation_id == original.invocation_id
+        && current.kind == original.kind
+        && current.deadline_unix_ms == original.deadline_unix_ms
+        && (original.budget_id.is_none()
+            || (current.budget_id == original.budget_id
+                && current.connection_id == original.connection_id
+                && current.connection_revision == original.connection_revision
+                && current.max_input_bytes == original.max_input_bytes
+                && current.max_output_bytes == original.max_output_bytes
+                && current.max_tokens == original.max_tokens))
 }
 fn scope() -> ModelResult<(FoundryClient, adam_protocol::SessionAuthContext)> {
     let ctx = adam::context::load_context().map_err(error)?;
@@ -239,7 +281,7 @@ fn watch(
                 false
             } else {
                 tokio::select! {
-                    result=policy(&scope)=>matches!(result,Ok(p) if p.invocation_id==original.invocation_id && p.kind==original.kind && p.deadline_unix_ms==original.deadline_unix_ms),
+                    result=policy(&scope)=>matches!(result,Ok(p) if same_policy_identity(&p, &original)),
                     _=tokio::time::sleep(Duration::from_millis(original.deadline_unix_ms.saturating_sub(now_ms())))=>false,
                 }
             };
@@ -283,6 +325,10 @@ impl LanguageModel for BudgetedModel {
     }
     fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
         Box::pin(async move {
+            let vertex = self.inner.provider() == "google.vertex.chat";
+            if vertex && !request.headers.is_empty() {
+                return Err(error("Native Vertex request headers are host-owned"));
+            }
             let (client, auth) = scope()?;
             let scope = client.broker_scope();
             if crate::model_broker::enabled() {
@@ -291,6 +337,9 @@ impl LanguageModel for BudgetedModel {
                     .await;
             }
             let original = policy(&scope).await?;
+            if vertex {
+                vertex_policy(&original)?;
+            }
             if original.kind == "unmetered" {
                 return self.inner.stream(request).await;
             }
@@ -338,6 +387,14 @@ async fn metered_stream(
     let request_hash = format!("{:x}", Sha256::digest(&bytes));
     let receipt=FoundryClient::broker_execute("budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(error)?;
     let max_bytes = reserved_output_bytes(&receipt, &call_id, &original)?;
+    if model.provider() == "google.vertex.chat" {
+        request.max_output_tokens = Some(
+            receipt["outputTokens"]
+                .as_u64()
+                .filter(|limit| *limit > 0 && *limit <= original.max_tokens)
+                .ok_or_else(|| error("Invalid native Vertex output token ceiling"))?,
+        );
+    }
     // Once reserved, no failure path refunds this call or its output allowance.
     let inner = if strict {
         model
@@ -453,12 +510,16 @@ async fn metered_stream(
 
 fn reserved_output_bytes(receipt: &Value, call_id: &str, original: &Policy) -> ModelResult<u64> {
     let invocation = original.invocation_id.as_deref().filter(|v| !v.is_empty());
-    if receipt["callId"] != call_id
-        || invocation.is_none()
-        || receipt["policy"]["invocationId"].as_str() != invocation
-        || receipt["policy"]["kind"] != original.kind
-        || receipt["policy"]["deadlineUnixMs"].as_u64() != Some(original.deadline_unix_ms)
-    {
+    let identity_matches = if original.budget_id.is_some() {
+        serde_json::from_value::<Policy>(receipt["policy"].clone())
+            .is_ok_and(|current| same_policy_identity(&current, original))
+    } else {
+        invocation.is_some()
+            && receipt["policy"]["invocationId"].as_str() == invocation
+            && receipt["policy"]["kind"] == original.kind
+            && receipt["policy"]["deadlineUnixMs"].as_u64() == Some(original.deadline_unix_ms)
+    };
+    if receipt["callId"] != call_id || !identity_matches {
         return Err(error("Model reservation does not match its invocation"));
     }
     receipt["outputBytes"]
@@ -570,6 +631,54 @@ mod tests {
             assert!(reserved_output_bytes(&changed, "this-call", &original).is_err());
         }
         assert!(reserved_output_bytes(&receipt, "other-call", &original).is_err());
+    }
+
+    #[test]
+    fn vertex_interactive_reservations_bind_real_budget_and_current_connection() {
+        let value = json!({"kind":"bounded_calls","invocationId":null,
+            "budgetId":"8c1e02b1-0b0a-41f1-b134-e13a0e888bc8",
+            "connectionId":"c3b34820-e3b8-4c5a-8719-51e7da90a013","connectionRevision":1,
+            "maxInputBytes":1024,"maxOutputBytes":4096,"maxTokens":16,
+            "deadlineUnixMs":now_ms()+60_000});
+        let original: Policy = serde_json::from_value(value.clone()).unwrap();
+        vertex_policy(&original).unwrap();
+        let receipt = json!({"callId":"call","outputBytes":1024,"outputTokens":16,"policy":value});
+        assert_eq!(
+            reserved_output_bytes(&receipt, "call", &original).unwrap(),
+            1024
+        );
+        for (key, invalid) in [
+            ("budgetId", json!(null)),
+            (
+                "connectionId",
+                json!("f3b34820-e3b8-4c5a-8719-51e7da90a013"),
+            ),
+            ("connectionRevision", json!(2)),
+            ("deadlineUnixMs", json!(now_ms() + 120_000)),
+        ] {
+            let mut changed = receipt.clone();
+            changed["policy"][key] = invalid;
+            assert!(reserved_output_bytes(&changed, "call", &original).is_err());
+            let policy: Policy = serde_json::from_value(changed["policy"].clone()).unwrap();
+            assert!(!same_policy_identity(&policy, &original));
+        }
+        for (key, invalid) in [
+            ("kind", json!("unmetered")),
+            ("kind", json!("strict_tokens")),
+            ("budgetId", json!("not-an-id")),
+            ("connectionId", json!(uuid::Uuid::nil())),
+            ("connectionRevision", json!(0)),
+            ("maxInputBytes", json!(0)),
+            ("maxOutputBytes", json!(0)),
+            ("maxTokens", json!(0)),
+            ("maxTokens", json!(65537)),
+            ("deadlineUnixMs", json!(now_ms() - 1)),
+        ] {
+            let mut changed = value.clone();
+            changed[key] = invalid;
+            let policy: Policy = serde_json::from_value(changed).unwrap();
+            assert!(vertex_policy(&policy).is_err(), "{key}");
+        }
     }
     #[test]
     fn bounded_calls_reject_opaque_custom_history_before_reservation() {

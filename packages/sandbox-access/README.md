@@ -87,8 +87,21 @@ retain the full valid tenant ID. IDs over 55 characters use the first 24 hex
 characters of SHA-256 only for the namespace suffix. Certificate pins cannot be
 changed through an idempotent retry.
 
-The service creates an owned OpenShell workspace and grants its tenant principal
-**Workspace User** membership. It also creates the workspace's `system-agent`
+The service creates an owned OpenShell workspace and grants `tenant:<tenant_id>`
+**Workspace User** membership. When `network_profile_file` is configured,
+enrollment also grants the separate `tenant:<tenant_id>:network-policy` subject
+**Workspace Admin** membership in that tenant's workspace. The tenant subject
+keeps its User role. The service derives both subjects from the validated tenant
+binding; enrollment callers cannot choose subjects or roles.
+
+Enrollment checks existing members before adding missing owned memberships and
+always verifies the complete set afterward. It rejects duplicate subjects,
+unexpected members and wrong roles without changing them. An existing User-only
+workspace can gain its separate policy broker when the operator enables the
+network profile. With the profile absent, enrollment requires only the User
+membership.
+
+The service also creates the workspace's `system-agent`
 workload template from the operator-configured, digest-pinned `sandbox_image`,
 with exactly 2 CPU, 4 GiB memory, no injected environment, no GPU, and no driver
 configuration overrides. Enrollment callers cannot choose the image or template.
@@ -116,11 +129,15 @@ hashes. Separate mode-0600 files hold the credentials. Files are atomically
 renamed and fsynced before acknowledgement. Partial enrollment reuses the saved
 credential; missing/inconsistent enrolled state fails closed on restart.
 
-DELETE rejects a nonempty workspace. It verifies ownership and shape before
-removing the managed template, confirms its absence, then removes workspace/member
-records, tombstones the tenant and removes its credentials. It never deletes a
-foreign or modified template. Namespace,
-workload and storage deletion remains with tenant-manager/IaC. A deleted tenant
+DELETE rejects a nonempty workspace. It verifies workspace ownership, membership
+subjects and roles, and template shape before removing the managed template.
+It removes both owned memberships, verifies that no members remain, then deletes
+the workspace, tombstones the tenant and removes its credentials. Cleanup also
+removes an owned policy broker left after the network profile was disabled, and
+accepts a partially completed removal on retry. Disabling the profile alone does
+not change existing memberships. The service never deletes a foreign or modified
+template. Namespace, workload and storage deletion remains with tenant-manager/IaC.
+A deleted tenant
 ID cannot be re-enrolled, preserving the platform's non-reuse rule.
 
 ## Tenant transport and authorization
@@ -136,10 +153,33 @@ The service preserves the native OpenShell gRPC wire protocol. System can import
 - `x-openshell-sandbox-id`: immutable sandbox ID after initial creation/lookup
 
 Supported methods are Create/Get/Delete/Start/StopSandbox, ExecSandbox,
-ExecSandboxInteractive, ForwardTcp and CreateSshSession. Administrative,
+ExecSandboxInteractive, ForwardTcp, CreateSshSession, scoped UpdateConfig and
+GetSandboxPolicyStatus. UpdateConfig accepts only a versioned native policy,
+nonzero expected resource version, and a request UUID identical to the Foundry
+operation UUID; settings, annotations, merge operations and global scope are
+rejected. Policy status requires an explicit nonzero revision. Administrative,
 credential, cross-workspace listing, and unknown RPCs are denied. All create
 requests must choose an explicit sandbox name. Direct public service exposures
 are rejected; previews use authorized forwarding.
+
+Public TCP networking is opt-in through optional absolute `network_profile_file`.
+Startup reads the bounded version-one profile once; absent configuration permits
+only empty native networking. Every create and policy update independently
+validates exact endpoint/port subsets and the uncredentialed VM-wide TCP policy
+shape. An update also remains within the immutable original create-time policy
+from the UUID-pinned preflight lookup.
+
+The stock gateway requires `config:write` and Workspace Admin authority for
+UpdateConfig. After Foundry authorization and the policy/UUID checks, the proxy
+mints a downstream JWT for the separate policy broker subject with only
+`config:write`. Other sandbox RPCs retain the ordinary tenant User subject and
+`sandbox:read sandbox:write` scopes. The access service sends the policy broker
+token only to the private gateway; tenant services continue using their existing
+access credential.
+The proxy admits only the scoped network update described above through this
+broker authority. See
+[deployment profiles](../../docs/deployment-profiles.md#explicit-public-tcp-sandbox-networking)
+for the shared native-agent configuration, semantic digest and runtime gates.
 
 The proxy decodes every protobuf message, checks the named workspace against
 enrollment, and prevents a bidirectional stream from changing its initial
@@ -214,8 +254,15 @@ and `role`. Versions are decimal strings. Credentials, PEM certificates and
 private keys are never returned.
 
 The live workspace must be active, have a stable nonempty ID and positive
-version, retain platform ownership labels, and have exactly the tenant's single
-`user` member. The immutable template must match the configured pinned image
+version, and retain platform ownership labels. With no network profile, its
+complete membership set must contain only `tenant:<tenant_id>` as `user`. With
+the profile enabled, the set must also contain
+`tenant:<tenant_id>:network-policy` as `admin`, while the ordinary tenant remains
+`user`. Missing, duplicate, foreign or incorrectly assigned members fail the
+snapshot. The response sorts all observed members by subject and records their
+actual roles, so enabling the broker changes `snapshot_sha256`.
+
+The immutable template must match the configured pinned image
 and resource profile. A second collection compares the complete workspace,
 membership and template objects, rejecting observed drift even when the workspace
 version stays unchanged.
@@ -233,3 +280,61 @@ closed with a conflict or gateway/service error. An unsupported HTTP route must
 never be interpreted as absence. Adoption must compare the complete expected
 placement and pins, then repeat the read and compare the fingerprint at commit;
 a read does not reserve gateway state against subsequent changes.
+
+## Native standalone Foundry
+
+Set `SANDBOX_ACCESS_CONFIG` to the private operator JSON file. Explicitly select
+`"deployment_profile": "standalone-foundry"` for the single native Foundry on one
+VM. Omitting the field retains the hosted tenant and endpoint rules. The profile
+accepts only tenant/workspace `foundry` and derives `team-foundry`,
+`sandbox-foundry`, and principal `tenant:foundry`; these namespace names do not
+select a Kubernetes DNS endpoint. Hosted deployments continue to reject the
+reserved `foundry` tenant ID. Do not reuse hosted state with this profile.
+
+The standalone configuration requires these exact values:
+
+```json
+{
+  "deployment_profile": "standalone-foundry",
+  "listen": "127.0.0.1:17320",
+  "issuer": "https://127.0.0.1:17321",
+  "google_audience": "https://127.0.0.1:17321",
+  "gateway_endpoint": "https://127.0.0.1:29670",
+  "foundry_endpoint_template": "https://127.0.0.1:17311/internal/sandbox/authorize"
+}
+```
+
+These fields supplement the existing required signing-key, JWKS, private CA,
+operator client certificate/key, provisioner allowlist, pinned sandbox image and
+private state paths. A native TLS proxy fronts Access on `127.0.0.1:17321` and
+Studio on `127.0.0.1:17311`. Both server certificates must include the IP SAN
+`127.0.0.1`. The OpenShell gateway uses its own verified TLS authority at
+`127.0.0.1:29670`; `private_ca_file` must trust that authority. Its issuer discovery
+must trust the Access TLS certificate. Enrollment still requires a Google ID token
+with the exact `google_audience` and an allowlisted verified service-account email.
+The independent Studio web OAuth client is separate from this machine identity.
+
+Enroll `PUT /v1/tenants/foundry/workspace` with the actual Studio public CA PEM
+and, if supplied, the exact fixed authorization endpoint. Persist the returned
+service token privately only after successful gateway enrollment. Native Agent
+and Preview use that enrolled credential; they do not receive the gateway operator
+key or model credentials. Every sandbox RPC still requires the original human,
+organization, conversation and operation context, fresh Foundry authorization,
+and the existing live-stream revocation checks. No local dogfood authority is
+part of this deployment profile.
+
+The operator may additionally set
+`"sandbox_resource_profile": "foundry-32cpu-128gib"` to pin each `system-agent`
+workload template to 32 vCPU, 128 GiB memory and no GPU. This resource profile is
+rejected unless `deployment_profile` is `standalone-foundry`; enrollment callers
+cannot select it. Existing hosted and local resource profiles and defaults are
+unchanged. Existing templates with a different resource shape are rejected,
+so changing the operator setting does not silently resize an enrolled template.
+
+The matching native adapter selects its operator resource profile with
+`OPENSHELL_KATA_RESOURCE_PROFILE=foundry-build`. Its VM policy retains profile
+`docker-vm` and must independently enforce `vcpus: 32`, `memory_mib: 131072`, and
+`disk_mib: 262144`; qualify the native guest before activation. OpenShell `SandboxResources` carries no disk
+size, so Access does not transmit or independently verify the 256 GiB private
+disk. A green enrollment or Access test does not establish adapter resource
+qualification or host concurrency capacity.

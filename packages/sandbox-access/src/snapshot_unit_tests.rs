@@ -102,6 +102,59 @@ async fn authenticated_snapshot_hashes_real_reads_without_mutation() {
         ]
     );
 }
+
+#[tokio::test]
+async fn network_snapshot_requires_exact_policy_admin_and_hashes_all_actual_roles() {
+    let mut gateway = Gateway::new().await;
+    let default = snapshot(&gateway.app, "tenant-a")
+        .await
+        .expect("default user-only snapshot");
+    let binding = gateway
+        .app
+        .store
+        .binding("tenant-a")
+        .expect("binding store")
+        .expect("binding");
+    let network_members =
+        provision::expected_members(&binding, true, crate::config::DeploymentProfile::Hosted)
+            .expect("scoped memberships");
+    gateway.data.lock().expect("fixture data").members.members = network_members.clone();
+    error(
+        snapshot(&gateway.app, "tenant-a").await,
+        "membership_mismatch",
+    );
+    gateway.app.config = std::sync::Arc::new(crate::config::Config {
+        network_profile_file: Some(gateway.fixture._dir.path().join("network.json")),
+        network_profile: Some(crate::network_profile::Profile::empty()),
+        ..gateway.app.config.as_ref().clone()
+    });
+    let network = snapshot(&gateway.app, "tenant-a")
+        .await
+        .expect("managed network memberships");
+    assert_eq!(
+        network["workspace"]["members"],
+        json!([
+            {"principal_subject":"tenant:tenant-a","role":"user"},
+            {"principal_subject":"tenant:tenant-a:network-policy","role":"admin"}
+        ])
+    );
+    assert_ne!(
+        network["snapshot_sha256"], default["snapshot_sha256"],
+        "membership authority is part of adoption evidence"
+    );
+    gateway.data.lock().expect("fixture data").members.members[1].role = WorkspaceRole::User as i32;
+    error(
+        snapshot(&gateway.app, "tenant-a").await,
+        "membership_mismatch",
+    );
+    gateway.data.lock().expect("fixture data").members.members = network_members;
+    gateway.data.lock().expect("fixture data").members.members[0].role =
+        WorkspaceRole::Admin as i32;
+    error(
+        snapshot(&gateway.app, "tenant-a").await,
+        "membership_mismatch",
+    );
+}
 #[tokio::test]
 async fn only_missing_store_binding_is_reported_absent() {
     let g = Gateway::new().await;

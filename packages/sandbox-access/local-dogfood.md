@@ -35,6 +35,25 @@ certificate must cover the fixture's numeric loopback address and chain to
 `gateway_ca_file`. Use the operator-selected local 1 CPU/2 GiB runtime and the
 exact qualified guest digest, including the Rust `kata-workspace` helper.
 
+For managed-network qualification, add optional absolute `network_profile_file`
+to the fixture JSON. It uses the same bounded version-one profile as production
+access and the native agent. The fixture writes its digest-bound managed
+selection and profile path into the existing private consumer receipt. The
+ordinary live consumer then additionally downloads an npm dependency, builds
+and runs a Docker image with npm installation, denies an unlisted destination,
+and revokes an established public stream through a loaded SDK deny-all update.
+The operator profile must cover the Docker Hub authentication/redirect endpoints,
+`registry.npmjs.org:443`, and `cloud-images.ubuntu.com:443` for this explicit gate.
+These endpoints are qualification inputs, not an automatic production allowance.
+
+The separate ignored test
+`openshell::tests::live_tests::network::live_initial_deny_all_cannot_gain_operator_network_capability`
+requires that operator profile but selects explicit initial deny-all. It checks
+both rejected SDK widening and actual denied dependency traffic. Run each live
+test against a fresh fixture enrollment and restart the local gateway between
+issuer instances. The fixture deliberately binds one sandbox name; it must not
+be widened to permit multiple names merely to reuse one fixture process.
+
 For EC operator identities, generate named-curve P-256 PKCS8 keys explicitly
 (`ec_param_enc:named_curve`) and sign the certificate with SHA-256. LibreSSL's
 explicit-parameter EC default is rejected by the actual Rust TLS provider even
@@ -90,9 +109,17 @@ authentication arguments:
 ```
 
 The fixture retries operator enrollment for at most two minutes. It creates the
-owned `local-dogfood` workspace, its tenant User membership and `system-agent`
-template through real gateway APIs, using the production immutable template
-verification with the local resource profile. It then publishes the production
+owned `local-dogfood` workspace and uses the production membership helper to
+add and verify `tenant:local-dogfood` as Workspace User. When
+`network_profile_file` is configured, that helper also enrolls
+`tenant:local-dogfood:network-policy` as Workspace Admin in this workspace. The
+ordinary tenant remains a User; only validated scoped policy updates receive
+the broker subject's `config:write` JWT. The helper rejects unexpected subjects
+or roles and verifies the complete membership set on every enrollment retry.
+
+The fixture creates the `system-agent` template through real gateway APIs,
+using production immutable template verification with the local resource
+profile. It then publishes the production
 access binding and writes `root/consumer-env.json` mode `0600`. That receipt
 contains the private tenant credential and all System configuration, including
 the observed template resource version and authenticated session options. Load

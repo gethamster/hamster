@@ -1,0 +1,340 @@
+//! Current user/session checks and the existing tenant-scoped OpenShell transport.
+use crate::proto::openshell::{
+    datamodel::v1::{WorkspaceSelector, workspace_selector},
+    v1::*,
+};
+use crate::{
+    Error, Result,
+    config::{Config, Tenant},
+};
+use async_trait::async_trait;
+use axum::{
+    body::Body,
+    http::{Request, Response},
+};
+use futures::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{sync::Arc, time::Duration};
+use tokio_util::sync::CancellationToken;
+use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
+use uuid::Uuid;
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Organization {
+    pub id: Uuid,
+    pub name: String,
+}
+
+#[derive(Clone)]
+pub(crate) struct User {
+    pub id: Uuid,
+    pub name: String,
+    pub csrf: String,
+    pub organizations: Vec<Organization>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct Target {
+    pub actor: Uuid,
+    pub organization: Uuid,
+    pub conversation: Uuid,
+    pub sandbox: String,
+    pub port: u16,
+}
+
+#[async_trait]
+pub(crate) trait Backend: Send + Sync {
+    async fn session(&self, tenant: &Tenant, cookie: &str) -> Result<User>;
+    async fn conversations(&self, tenant: &Tenant, cookie: &str, org: Uuid) -> Result<Value>;
+    async fn conversation(&self, tenant: &Tenant, cookie: &str, conversation: Uuid)
+    -> Result<Uuid>;
+    async fn authorize(&self, tenant: &Tenant, target: &Target) -> Result<()>;
+    async fn inspect(&self, tenant: &Tenant, target: &Target) -> Result<Uuid>;
+    async fn forward(
+        &self,
+        tenant: &Tenant,
+        target: &Target,
+        sandbox_id: Uuid,
+        request: Request<Body>,
+        cancel: CancellationToken,
+    ) -> Result<Response<Body>>;
+}
+
+pub(crate) struct LiveBackend {
+    pub access: String,
+    pub ca: String,
+}
+
+impl LiveBackend {
+    pub fn new(config: &Config) -> Self {
+        Self {
+            access: config.access_origin.clone(),
+            ca: config.access_ca.clone(),
+        }
+    }
+
+    pub(super) async fn channel(&self) -> Result<Channel> {
+        Endpoint::from_shared(self.access.clone())
+            .map_err(|_| Error::unavailable())?
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(5))
+            .tls_config(ClientTlsConfig::new().ca_certificate(Certificate::from_pem(&self.ca)))
+            .map_err(|_| Error::unavailable())?
+            .connect()
+            .await
+            .map_err(|_| Error::unavailable())
+    }
+}
+
+pub(super) async fn json_response(response: reqwest::Response, limit: usize) -> Result<Value> {
+    if !response.status().is_success() {
+        return Err(Error::denied());
+    }
+    let mut bytes = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| Error::unavailable())?;
+        if bytes.len() + chunk.len() > limit {
+            return Err(Error::unavailable());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| Error::unavailable())
+}
+
+fn uuid(value: &Value) -> Result<Uuid> {
+    value
+        .as_str()
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .filter(|id| !id.is_nil())
+        .ok_or_else(Error::denied)
+}
+
+fn request<T>(
+    tenant: &Tenant,
+    target: &Target,
+    value: T,
+    id: Option<Uuid>,
+) -> Result<tonic::Request<T>> {
+    let mut request = tonic::Request::new(value);
+    for (key, value) in [
+        ("authorization", format!("Bearer {}", tenant.token)),
+        ("x-foundry-actor-id", target.actor.to_string()),
+        ("x-foundry-organization-id", target.organization.to_string()),
+        ("x-foundry-conversation-id", target.conversation.to_string()),
+        ("x-foundry-operation-id", Uuid::new_v4().to_string()),
+    ] {
+        let mut value = value
+            .parse::<tonic::metadata::MetadataValue<_>>()
+            .map_err(|_| Error::unavailable())?;
+        value.set_sensitive(true);
+        request.metadata_mut().insert(key, value);
+    }
+    if let Some(id) = id {
+        request.metadata_mut().insert(
+            "x-openshell-sandbox-id",
+            id.to_string().parse().map_err(|_| Error::unavailable())?,
+        );
+    }
+    Ok(request)
+}
+
+fn scope(tenant: &Tenant) -> Option<WorkspaceSelector> {
+    Some(WorkspaceSelector {
+        selection: Some(workspace_selector::Selection::Workspace(
+            tenant.workspace.clone(),
+        )),
+    })
+}
+
+#[async_trait]
+impl Backend for LiveBackend {
+    async fn session(&self, tenant: &Tenant, cookie: &str) -> Result<User> {
+        let response = tenant
+            .http
+            .get(format!("{}/auth/session", tenant.foundry_origin))
+            .header("cookie", cookie)
+            .send()
+            .await
+            .map_err(|_| Error::unavailable())?;
+        let value = json_response(response, 65_536).await?;
+        let id = uuid(&value["user"]["id"])?;
+        let csrf = value["csrfToken"]
+            .as_str()
+            .filter(|s| {
+                s.len() == 43
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+            })
+            .ok_or_else(Error::denied)?
+            .to_owned();
+        if value["federationMode"] != "tenant" {
+            return Err(Error::denied());
+        }
+        let organizations: Vec<Organization> =
+            serde_json::from_value(value["organizations"].clone()).map_err(|_| Error::denied())?;
+        if organizations.len() > 200
+            || organizations
+                .iter()
+                .any(|org| org.id.is_nil() || org.name.len() > 200)
+        {
+            return Err(Error::denied());
+        }
+        let name = value["user"]["name"]
+            .as_str()
+            .filter(|s| s.len() <= 200)
+            .ok_or_else(Error::denied)?
+            .into();
+        Ok(User {
+            id,
+            name,
+            csrf,
+            organizations,
+        })
+    }
+    async fn conversations(&self, tenant: &Tenant, cookie: &str, org: Uuid) -> Result<Value> {
+        let response = tenant
+            .http
+            .get(format!("{}/api/v1/conversations", tenant.foundry_origin))
+            .header("cookie", cookie)
+            .query(&[("orgId", org.to_string()), ("chief", "true".into())])
+            .send()
+            .await
+            .map_err(|_| Error::unavailable())?;
+        let value = json_response(response, 262_144).await?;
+        let rows = value
+            .as_array()
+            .filter(|v| v.len() <= 100)
+            .ok_or_else(Error::unavailable)?;
+        let result = rows
+            .iter()
+            .map(|row| {
+                if uuid(&row["orgId"])? != org {
+                    return Err(Error::denied());
+                }
+                let id = uuid(&row["id"])?;
+                let title = row["title"]
+                    .as_str()
+                    .filter(|s| s.len() <= 500)
+                    .unwrap_or("Conversation");
+                Ok(json!({"id":id,"name":title}))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(json!(result))
+    }
+    async fn conversation(&self, tenant: &Tenant, cookie: &str, id: Uuid) -> Result<Uuid> {
+        let response = tenant
+            .http
+            .get(format!(
+                "{}/api/v1/conversations/{id}",
+                tenant.foundry_origin
+            ))
+            .header("cookie", cookie)
+            .send()
+            .await
+            .map_err(|_| Error::unavailable())?;
+        let value = json_response(response, 1_048_576).await?;
+        if uuid(&value["id"])? != id
+            || value["applicationId"] != "system-agent"
+            || value["agentSessionId"]
+                .as_str()
+                .is_none_or(|s| s.is_empty() || s.len() > 256)
+        {
+            return Err(Error::denied());
+        }
+        uuid(&value["orgId"])
+    }
+    async fn authorize(&self, tenant: &Tenant, target: &Target) -> Result<()> {
+        let response = tenant.http.post(format!("{}/internal/sandbox/authorize",tenant.foundry_origin)).bearer_auth(&tenant.token)
+            .json(&json!({"tenant_id":tenant.id,"actor_id":target.actor,"organization_id":target.organization,
+                "conversation_id":target.conversation,"operation_id":Uuid::new_v4(),"backend_project":null,
+                "action":"execute","sandbox_ref":target.sandbox,"external_grant_id":null}))
+            .send().await.map_err(|_| Error::unavailable())?;
+        let value = json_response(response, 16_384).await?;
+        if value["authorized"] != true || uuid(&value["resource_id"]).is_err() {
+            return Err(Error::denied());
+        }
+        Ok(())
+    }
+    async fn inspect(&self, tenant: &Tenant, target: &Target) -> Result<Uuid> {
+        let mut client = open_shell_client::OpenShellClient::new(self.channel().await?)
+            .max_decoding_message_size(4 * 1024 * 1024);
+        let value = client
+            .get_sandbox(request(
+                tenant,
+                target,
+                GetSandboxRequest {
+                    name: target.sandbox.clone(),
+                    workspace_scope: scope(tenant),
+                },
+                None,
+            )?)
+            .await
+            .map_err(|_| Error::denied())?
+            .into_inner()
+            .sandbox
+            .ok_or_else(Error::denied)?;
+        verify_sandbox(tenant, target, &value)
+    }
+    async fn forward(
+        &self,
+        tenant: &Tenant,
+        target: &Target,
+        sandbox_id: Uuid,
+        request: Request<Body>,
+        cancel: CancellationToken,
+    ) -> Result<Response<Body>> {
+        crate::transport::forward(
+            self.channel().await?,
+            tenant,
+            target,
+            sandbox_id,
+            request,
+            cancel,
+        )
+        .await
+    }
+}
+
+pub(crate) fn verify_sandbox(tenant: &Tenant, target: &Target, sandbox: &Sandbox) -> Result<Uuid> {
+    let meta = sandbox.metadata.as_ref().ok_or_else(Error::denied)?;
+    let id = Uuid::parse_str(&meta.id)
+        .ok()
+        .filter(|id| !id.is_nil())
+        .ok_or_else(Error::denied)?;
+    if meta.name != target.sandbox
+        || meta.workspace != tenant.workspace
+        || meta.deletion_time.is_some()
+        || meta.labels.get("system.horde.sh/conversation") != Some(&target.conversation.to_string())
+        || sandbox
+            .spec
+            .as_ref()
+            .and_then(|s| s.template.as_ref())
+            .is_none_or(|s| s.image != tenant.image)
+        || sandbox
+            .created_from_workload_template
+            .as_ref()
+            .is_none_or(|p| {
+                p.name != tenant.template || p.resource_version != tenant.version.to_string()
+            })
+        || sandbox
+            .status
+            .as_ref()
+            .is_none_or(|s| s.phase != SandboxPhase::Ready as i32)
+    {
+        return Err(Error::denied());
+    }
+    Ok(id)
+}
+
+pub(super) fn forward_request<T>(
+    tenant: &Tenant,
+    target: &Target,
+    value: T,
+    id: Uuid,
+) -> Result<tonic::Request<T>> {
+    request(tenant, target, value, Some(id))
+}
+
+pub(crate) type SharedBackend = Arc<dyn Backend>;

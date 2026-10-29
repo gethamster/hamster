@@ -4,8 +4,8 @@
     "build",
     "dev"
   ],
-  "lock_sha256": "8f488cbd183464b5e31bb52a9e01b46dfaa1115efe09ef59bb4a55111ba57eee",
-  "manifest_sha256": "800de2e6271879cc516ed04cc816da6c2cfa3c7d5a533294630d5386b3e7d931",
+  "lock_sha256": "5fe3e5bb3b189c8fc0486f23a9ecd5b7749b2bed36c934dc7884caeb820da97c",
+  "manifest_sha256": "69644a0247e792d4158e29acf2654511f8e3b41d78f434e89a03c7fc6cee8057",
   "metadata_note": "Cargo metadata includes uncompiled optional SQLx dependency edges; selected feature graph is established by cargo tree.",
   "selection_method": "cargo tree --locked --offline --target TARGET --edges normal,build,dev --prefix none --format {p}",
   "sqlx_selected_features": {
@@ -1690,6 +1690,10 @@
         },
         {
           "name": "system-model-federation",
+          "version": "0.1.0"
+        },
+        {
+          "name": "system-sandbox-network-profile",
           "version": "0.1.0"
         },
         {
@@ -3671,6 +3675,10 @@
         },
         {
           "name": "system-model-federation",
+          "version": "0.1.0"
+        },
+        {
+          "name": "system-sandbox-network-profile",
           "version": "0.1.0"
         },
         {

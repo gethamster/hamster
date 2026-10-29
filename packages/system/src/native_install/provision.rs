@@ -159,10 +159,9 @@ pub(super) fn reconcile(catalog: &Catalog, options: &InstallOptions) -> Result<(
         let repository = paths::under(state, &format!("repositories/{slug}"))?;
         if !repository.join(".git").is_dir() {
             if options.scope == "local" {
-                crate::acceptance::source::seed_repository(
+                crate::acceptance::source::seed_native_repository(
                     &repository,
                     &sources.path().join(slug),
-                    &sources.path().join("build.Dockerfile"),
                 )?;
             } else {
                 let artifact = catalog
@@ -176,11 +175,7 @@ pub(super) fn reconcile(catalog: &Catalog, options: &InstallOptions) -> Result<(
                 } else {
                     root
                 };
-                crate::acceptance::source::seed_repository(
-                    &repository,
-                    &source,
-                    &source.join("Dockerfile"),
-                )?;
+                crate::acceptance::source::seed_native_repository(&repository, &source)?;
             }
         }
         let remote = format!("http://127.0.0.1:{port}/{}/{slug}.git", options.scope);

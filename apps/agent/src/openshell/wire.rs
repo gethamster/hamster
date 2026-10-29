@@ -2,6 +2,9 @@
 //! Field numbers match the pinned upstream protocol; unknown fields are ignored.
 use prost::Message;
 use std::collections::HashMap;
+#[path = "wire_network.rs"]
+mod network;
+pub use network::*;
 #[derive(Clone, PartialEq, Message)]
 pub struct Workspace {
     #[prost(string, tag = "1")]
@@ -15,6 +18,8 @@ pub struct Meta {
     pub name: String,
     #[prost(map = "string,string", tag = "4")]
     pub labels: HashMap<String, String>,
+    #[prost(uint64, tag = "5")]
+    pub resource_version: u64,
     #[prost(string, tag = "7")]
     pub workspace: String,
 }
@@ -22,12 +27,6 @@ pub struct Meta {
 pub struct Template {
     #[prost(string, tag = "1")]
     pub image: String,
-}
-/// VM-wide policy marker; guest-root Docker cannot enforce native per-process policies.
-#[derive(Clone, PartialEq, Message)]
-pub struct VmPolicy {
-    #[prost(uint32, tag = "1")]
-    pub version: u32,
 }
 #[derive(Clone, PartialEq, Message)]
 pub struct Spec {
@@ -44,6 +43,8 @@ pub struct Spec {
 pub struct Status {
     #[prost(int32, tag = "6")]
     pub phase: i32,
+    #[prost(uint32, tag = "7")]
+    pub current_policy_version: u32,
 }
 #[derive(Clone, PartialEq, Message)]
 pub struct Provenance {
@@ -89,6 +90,53 @@ pub struct Get {
     pub name: String,
     #[prost(message, optional, tag = "2")]
     pub workspace_scope: Option<Workspace>,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct UpdatePolicy {
+    #[prost(string, tag = "1")]
+    pub sandbox: String,
+    #[prost(message, optional, tag = "2")]
+    pub policy: Option<VmPolicy>,
+    #[prost(uint64, tag = "8")]
+    pub expected_resource_version: u64,
+    #[prost(message, optional, tag = "10")]
+    pub workspace_scope: Option<Workspace>,
+    #[prost(string, tag = "11")]
+    pub request_id: String,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct UpdatedPolicy {
+    #[prost(uint32, tag = "1")]
+    pub version: u32,
+    #[prost(string, tag = "2")]
+    pub policy_hash: String,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct PolicyStatusRequest {
+    #[prost(string, tag = "1")]
+    pub sandbox: String,
+    #[prost(uint32, tag = "2")]
+    pub version: u32,
+    #[prost(message, optional, tag = "4")]
+    pub workspace_scope: Option<Workspace>,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct PolicyRevision {
+    #[prost(uint32, tag = "1")]
+    pub version: u32,
+    #[prost(string, tag = "2")]
+    pub policy_hash: String,
+    #[prost(int32, tag = "3")]
+    pub status: i32,
+    #[prost(message, optional, tag = "7")]
+    pub policy: Option<VmPolicy>,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct PolicyStatus {
+    #[prost(message, optional, tag = "1")]
+    pub revision: Option<PolicyRevision>,
+    #[prost(uint32, tag = "2")]
+    pub active_version: u32,
 }
 #[derive(Clone, PartialEq, Message)]
 pub struct Lifecycle {

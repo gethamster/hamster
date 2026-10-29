@@ -2,8 +2,9 @@ ARG BUILD_IMAGE
 ARG RUNTIME_IMAGE
 FROM ${BUILD_IMAGE} AS build
 WORKDIR /build
-COPY . .
-RUN cargo build --locked --release
+COPY packages/sandbox-access ./packages/sandbox-access
+COPY apps/agent/extensions/sandbox-network-profile ./apps/agent/extensions/sandbox-network-profile
+RUN cargo build --locked --release --manifest-path packages/sandbox-access/Cargo.toml --target-dir /build/target
 
 FROM ${RUNTIME_IMAGE}
 COPY --from=build /build/target/release/system-sandbox-access /usr/local/bin/system-sandbox-access

@@ -23,6 +23,11 @@ by its verifier and launcher. The defaults remain `openai` / `gpt-6.1-sol`.
 The Claude pilot uses `anthropic` / `claude-haiku-5-5`; qualify that exact package
 and retain its generated revision and deployment ID before installing it.
 
+The sandbox-access image uses the repository root as its Docker context. Its
+recipe copies only `packages/sandbox-access` and the pure shared profile crate
+under `apps/agent/extensions/sandbox-network-profile`; it does not build Studio
+or link the Adam SDK. Both consumers retain their existing lockfiles.
+
 ## Inputs and secrets
 
 The chart's `values.yaml` contains only deployment configuration and existing
@@ -124,11 +129,13 @@ Files are streamed through authenticated execution in the guest. Writes use
 length-framed chunks, an end marker and SHA-256 acknowledgment before atomic
 rename, so partial uploads cannot replace a prior file. Writable API paths are
 limited to `/sandbox`; this is not a claim to restrict a guest-root Docker
-workload's filesystem. The guest must contain Python 3 and Linux `/proc`.
-Commands run in separate process groups; cancellation validates PID start time
-before signaling the group. Detached processes that create a new session may
-survive command cancellation. Authoritative containment is stopping/deleting
-the entire sandbox through OpenShell.
+workload's filesystem. The guest must provide the versioned Rust
+`/usr/local/bin/kata-workspace` helper, protocol `openshell-kata-workspace/1`.
+The native runtime validates the protocol before using its framed file and
+process operations. Commands run in separate process groups; cancellation uses
+the helper's retained process identity. Detached processes that create a new
+session may survive command cancellation. Authoritative containment is
+stopping/deleting the entire sandbox through OpenShell.
 
 The `forward_preview` helper uses OpenShell's authenticated `ForwardTcp` RPC,
 only for the selected sandbox UUID and a nonzero guest-loopback port. It cannot

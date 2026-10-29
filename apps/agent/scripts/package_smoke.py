@@ -36,7 +36,14 @@ def launch_environment(state, manifest):
                     "11111111-1111-4111-8111-111111111111": {
                         "applicationId": "system-agent", "revision": manifest["application"]["revision"]}})})
     provider = manifest["build"]["execution"]["modelProvider"]
-    if provider == "tuara":
+    if provider == "vertex":
+        # Public startup binding only. This smoke never invokes a model or metadata.
+        env.update({"SYSTEM_AGENT_NATIVE_BUDGETS": "1",
+                    "SYSTEM_AGENT_VERTEX_PROJECT": "native-smoke",
+                    "SYSTEM_AGENT_VERTEX_LOCATION": "global",
+                    "SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT":
+                        "native-smoke@native-smoke.iam.gserviceaccount.com"})
+    elif provider == "tuara":
         env["FOUNDRY_TUARA_API_KEY"] = "synthetic-package-smoke-only"
     elif provider == "chatgpt":
         # Synthetic parser fixture, never an owner credential or provider request.

@@ -1,0 +1,103 @@
+# Native Vertex model access
+
+Foundry's native Agent uses the VM metadata credential source for the
+`foundry-vertex@oss-foundry.iam.gserviceaccount.com` service account. It calls
+`gemini-4-argon` through Vertex AI in `oss-foundry`, location `global`.
+The Agent checks the returned principal and credential expiry before inference.
+Google web sign-in supplies only the human's Studio identity; it never supplies
+or refreshes model credentials. OpenShell sandboxing is independent of model
+credential lookup.
+
+Studio stores only the public model identity, selected connection and usage
+ledger. Configure it with these nonsecret installation inputs:
+
+```text
+FOUNDRY_VERTEX_BINDING_JSON={"tenant_id":"oss-foundry","binding":{"project_id":"oss-foundry","location":"global","model_id":"gemini-4-argon","service_account":"foundry-vertex@oss-foundry.iam.gserviceaccount.com"}}
+```
+
+`FOUNDRY_VERTEX_POLICY_JSON` contains a finite policy, for example:
+
+```json
+{
+  "max_calls": 20,
+  "max_input_bytes": 2097152,
+  "max_output_bytes": 1048576,
+  "max_output_tokens": 32768,
+  "duration_seconds": 1800,
+  "aggregate": {
+    "max_calls": 200,
+    "max_input_bytes": 67108864,
+    "max_output_bytes": 16777216,
+    "window_seconds": 3600
+  }
+}
+```
+
+The existing private `FOUNDRY_ADAM_SERVICE_SECRET` authenticates native Agent
+callbacks. Vertex adds no enrollment authority, API key, operator certificate or
+consumer-model OAuth flow. Credential export from an OpenShell provider is not
+part of this path. The old model credential-broker configuration is incompatible
+with native Vertex configuration.
+
+The Agent uses these public target settings alongside the normal Foundry profile:
+
+```text
+SYSTEM_AGENT_PROFILE=foundry
+SYSTEM_AGENT_SANDBOX_BACKEND=openshell
+SYSTEM_AGENT_MODEL_PROVIDER=vertex
+SYSTEM_AGENT_MODEL_ID=gemini-4-argon
+SYSTEM_AGENT_NATIVE_BUDGETS=1
+SYSTEM_AGENT_VERTEX_PROJECT=oss-foundry
+SYSTEM_AGENT_VERTEX_LOCATION=global
+SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT=foundry-vertex@oss-foundry.iam.gserviceaccount.com
+```
+
+## Authorize the configured model
+
+An organization administrator signs into Studio normally, opens Models, adds a
+Vertex AI connection, and chooses **Use connection**. The existing authenticated
+HTTP operations are:
+
+```text
+POST /api/v1/organizations/<org>/model-connections
+{"operationId":"<new UUID>","provider":"google.vertex.chat","label":"Foundry Vertex"}
+
+POST /api/v1/organizations/<org>/model-connections/<connection>
+{"action":"select","revision":1}
+```
+
+Both operations require the administrator's current session and CSRF token.
+The server supplies the configured model binding. A caller cannot substitute a
+project, principal, model, provider credential or verification timestamp.
+Repeated creation with the same operation identity preserves the existing
+connection and never revives a revoked connection.
+
+An active connection denotes authorization to use the configured VM model. It
+does not claim that a credential lookup or inference succeeded. Studio writes no
+fabricated credential, OAuth-exchange or inference evidence when creating it.
+Deployment qualification separately proves a real metadata-principal lookup and
+Vertex inference, and a normal Agent conversation proves the composed path.
+Runtime credential failures remain real failures and do not authorize a fallback.
+
+## Reserve and settle calls
+
+The existing authenticated native `budget.policy`, `budget.reserve` and
+`budget.settle` operations retain Studio's resource authorization. Interactive
+calls receive a durable budget UUID and `invocationId: null`; automations retain
+their actual invocation UUID. Both carry the selected connection UUID and
+revision, a finite deadline, byte limits and output-token ceiling. Strict
+preflight total-token policies are rejected because this Vertex adapter does not
+provide exact preflight token counting.
+
+Studio records the request hash before returning one send allowance. The Agent
+receives no provider token or opaque hosted permit from this operation. Its SDK
+adapter clamps output tokens to the reservation and settles observed bytes and
+verified terminal usage. These limits bound calls, bytes and output tokens; they
+do not claim a monetary or exact total-token budget.
+
+Pending, interrupted and uncertain calls retain their reservation. Identical
+settlement may be retried; changed receipts are rejected. A bound completion can
+settle its existing call after revocation but cannot authorize another send.
+Tenant-wide aggregate limits continue across policy updates and concurrent
+conversations. Model credentials remain in the trusted native runtime and are
+never attached to a sandbox guest.

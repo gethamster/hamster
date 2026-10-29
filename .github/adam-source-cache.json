@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repository": "gethamster/system",
-  "release": "ci-dependency-adam-753b9ebafdd2",
-  "asset": "adam-source-753b9ebafdd2.tar.gz",
-  "bytes": 12570305,
-  "sha256": "fe36536f2b168dfe3846dbd28af1459d8dcb32958bfab2dd0159e0eca27dffcc",
+  "release": "ci-dependency-adam-f723b8a0ad77",
+  "asset": "adam-source-f723b8a0ad77.tar.gz",
+  "bytes": 12592119,
+  "sha256": "c92f1cd4d51b85b6080bf1423ed3b80059c3bf1fc9cb554a2daa4bc5b2aa6f8b",
   "upstream": "https://github.com/gethamster/adam.git",
-  "revision": "753b9ebafdd22906206de7d7fab626c502f2a825",
-  "tree": "9bf890ec0ada9d2f658cb7c9d36a5880cfb0930b"
+  "revision": "f723b8a0ad7799d4a6d7ecbc20c17ab7924cba23",
+  "tree": "eaa024e961079475294b481e2726442952623c9e"
 }

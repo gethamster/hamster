@@ -34,6 +34,60 @@ exercises seed files, command streams, cancellation, offline Docker/Compose,
 preview, stop/start persistence and deletion. An ignored test or a fake gRPC
 fixture does not establish that this live gate passed.
 
+### Explicit public TCP sandbox networking
+
+OpenShell sessions default to `deny-all`. Dependency downloads require the
+operator to mount the same bounded JSON profile into sandbox-access and the
+native agent, set access configuration `network_profile_file` and native
+`SYSTEM_AGENT_OPENSHELL_NETWORK_PROFILE_FILE` to those absolute paths, and use
+the qualified OpenShell/Kata network broker profile. Both services read their
+profile once at startup. A profile contains exact DNS names and TCP ports:
+
+```json
+{"version":1,"tcp_allow":[{"host":"registry.npmjs.org","port":443}]}
+```
+
+The limit is 256 authored endpoints and 128 KiB. Canonical identity is SHA-256
+of compact JSON in `version,tcp_allow` order, with endpoints in `host,port`
+order, lowercase DNS names, and sorted, deduplicated host/port pairs. This
+semantic identity is separate from the gateway's serialized native policy hash.
+
+With this profile configured, workspace enrollment adds the separate
+`tenant:<tenant_id>:network-policy` principal as Workspace Admin in that tenant's
+workspace. The ordinary `tenant:<tenant_id>` principal remains Workspace User.
+The access proxy uses the broker principal with only `config:write` for validated,
+Foundry-authorized network updates, because the stock gateway requires both that
+scope and the Admin role. Other sandbox RPCs keep ordinary tenant authority.
+Enrollment and adoption require the exact configured membership set, and snapshot
+evidence includes both subjects and their actual roles. Without the profile, the
+expected set contains only the tenant User.
+
+Operator opt-in makes the authenticated session hook explicitly select
+`networkPolicy: "managed-public-tcp-v1"` and `networkProfileSha256`. An explicit
+caller `deny-all` remains empty even when this profile is configured. Callers may
+instead select an SDK `{"allow":{"registry.npmjs.org":[{}]}}` policy; this
+selects only that host's operator-approved ports. Wildcards, literal IPs,
+`allow-all`, header transforms, credentials, and process or filesystem claims
+are rejected. Native policy uses the VM-wide `/**` selector and uninspected TCP
+with TLS skip; HTTPS remains encrypted end to end.
+
+The original requested capability is immutable for that sandbox generation.
+Later SDK changes may select subsets of it or deny all; they cannot add an
+initially excluded host or port. Access independently verifies the operator
+ceiling and original create-time policy on each update. Saved state pins the
+operator profile, original intent, current policy, and their semantic digests.
+Adoption and execution require the exact full loaded policy revision and active
+version. An unconfirmed update disables further execution and triggers a bounded,
+UUID-pinned stop, including when the calling future is cancelled.
+
+The broker additionally enforces public address resolution, infrastructure
+exclusions, network isolation, stream revocation and its authorization lease.
+This profile requires effective policy source `SANDBOX`; operators must clear a
+gateway global policy before enabling it. A healthy access proxy or mocked gRPC
+test does not qualify this runtime. Hosted qualification must prove actual
+dependency downloads and Docker builds plus denied destinations and active
+revocation on the deployed immutable artifacts.
+
 ## Distribution profiles
 
 System has one product architecture and three deployment profiles. Studio,

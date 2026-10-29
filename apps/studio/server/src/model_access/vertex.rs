@@ -1,0 +1,98 @@
+//! Native Vertex selection binds Studio authority to the VM's configured public model identity.
+use super::{connections, id, number, text};
+use crate::{
+    AppState,
+    error::{AppError, AppResult},
+};
+use chrono::{DateTime, Duration, Utc};
+use serde_json::{Value, json};
+use sqlx::{PgConnection, Row, postgres::PgRow};
+use uuid::Uuid;
+
+#[cfg(test)]
+#[path = "vertex/automation_smoke.rs"]
+mod automation_smoke;
+#[path = "vertex/budgets.rs"]
+mod budgets;
+#[cfg(test)]
+#[path = "vertex/smoke.rs"]
+mod smoke;
+#[cfg(test)]
+#[path = "vertex/tests.rs"]
+mod tests;
+
+pub use studio_core::model_access_vertex_config::{
+    Binding, Config, MODEL, PROVIDER, SERVICE_ACCOUNT, from_env,
+};
+
+/// Authorize the configured VM model through the same organization-admin operation as other connections.
+/// Active denotes an authorized binding, not an assertion of successful credential lookup or inference.
+pub(super) async fn create(
+    state: &AppState,
+    cfg: &Config,
+    actor: Uuid,
+    org: Uuid,
+    args: &Value,
+) -> AppResult<Value> {
+    let connection = id(args, "operationId")?;
+    let label = text(args, "label", 120)?.trim();
+    if label.is_empty() {
+        return Err(AppError::Forbidden);
+    }
+    let mut tx = state.pool.begin().await?;
+    connections::admin(state, &mut tx, actor, org).await?;
+    sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,authorized_by) VALUES($1,$2,$3,$4,'platform',$5,'active',$6,$7) ON CONFLICT(id) DO NOTHING")
+        .bind(connection).bind(org).bind(&cfg.admission.tenant).bind(PROVIDER).bind(label).bind(cfg.binding.value()?).bind(actor).execute(&mut *tx).await?;
+    let row = sqlx::query("SELECT * FROM model_connections WHERE id=$1")
+        .bind(connection)
+        .fetch_one(&mut *tx)
+        .await?;
+    if row.get::<Uuid, _>("org_id") != org
+        || row.get::<String, _>("tenant_id") != cfg.admission.tenant
+        || row.get::<String, _>("provider") != PROVIDER
+        || row.get::<String, _>("ownership") != "platform"
+        || row.get::<String, _>("label") != label
+        || row.get::<Option<Value>, _>("provider_binding") != Some(cfg.binding.value()?)
+    {
+        return Err(AppError::Conflict(
+            "Connection operation identity was reused.".into(),
+        ));
+    }
+    tx.commit().await?;
+    Ok(connections::projection(&row))
+}
+async fn selected(
+    state: &AppState,
+    conn: &mut PgConnection,
+    cfg: &Config,
+    org: Uuid,
+) -> AppResult<PgRow> {
+    let row=sqlx::query("SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND state='active' AND is_default FOR SHARE")
+        .bind(org).bind(&cfg.admission.tenant).bind(PROVIDER).fetch_optional(&mut *conn).await?.ok_or(AppError::Forbidden)?;
+    if row.get::<Option<Value>, _>("provider_binding") != Some(cfg.binding.value()?) {
+        return Err(AppError::Forbidden);
+    }
+    connections::admin(
+        state,
+        conn,
+        row.get::<Option<Uuid>, _>("authorized_by")
+            .ok_or(AppError::Forbidden)?,
+        org,
+    )
+    .await?;
+    Ok(row)
+}
+/// Existing signed native callback authentication precedes budget admission and accounting.
+pub(crate) async fn execute(
+    state: &AppState,
+    cfg: &Config,
+    capability: &str,
+    args: &Value,
+) -> AppResult<Value> {
+    match capability {
+        "budget.policy" => budgets::policy(state, cfg, &args["scope"]).await,
+        "budget.reserve" => budgets::reserve(state, cfg, args).await,
+        "budget.settle" => budgets::settle(state, cfg, args).await,
+        _ => Err(AppError::Forbidden),
+    }
+}

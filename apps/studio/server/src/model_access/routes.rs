@@ -30,9 +30,19 @@ fn fields(value: &Value, allowed: &[&str]) -> AppResult<()> {
     }
 }
 pub fn router() -> Router<AppState> {
-    router_with_config(config::from_env().ok().flatten())
+    router_with_configs(
+        config::from_env().ok().flatten(),
+        vertex::from_env().ok().flatten(),
+    )
 }
+#[cfg(test)]
 pub(super) fn router_with_config(config: Option<config::Config>) -> Router<AppState> {
+    router_with_configs(config, None)
+}
+pub(super) fn router_with_configs(
+    config: Option<config::Config>,
+    native: Option<vertex::Config>,
+) -> Router<AppState> {
     Router::new()
         .route(
             "/api/v1/organizations/{org}/model-connections",
@@ -48,10 +58,12 @@ pub(super) fn router_with_config(config: Option<config::Config>) -> Router<AppSt
         .route("/internal/models/connections/enroll", post(enroll))
         .layer(DefaultBodyLimit::max(16_384))
         .layer(Extension(config))
+        .layer(Extension(native))
 }
 async fn list(
     State(state): State<AppState>,
     Extension(config): Extension<Option<config::Config>>,
+    Extension(native): Extension<Option<vertex::Config>>,
     user: CurrentUser,
     Path(org): Path<Uuid>,
 ) -> AppResult<Response> {
@@ -64,21 +76,29 @@ async fn list(
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
+    let providers = available_providers(config.is_some(), native.is_some());
     Ok(private(
-        json!({"connections":rows.iter().map(connections::projection).collect::<Vec<_>>(),"configured":config.is_some()}),
+        json!({"connections":rows.iter().map(connections::projection).collect::<Vec<_>>(),"configured":!providers.is_empty(),"providers":providers}),
     ))
 }
 async fn create(
     State(state): State<AppState>,
     Extension(config): Extension<Option<config::Config>>,
+    Extension(native): Extension<Option<vertex::Config>>,
     user: CurrentUser,
     Path(org): Path<Uuid>,
     Json(args): Json<Value>,
 ) -> AppResult<Response> {
     fields(&args, &["provider", "label", "operationId"])?;
-    let cfg = cfg(&config)?;
     let provider = text(&args, "provider", 128)?;
     route(provider)?;
+    if provider == vertex::PROVIDER {
+        let cfg = native.ok_or(AppError::Forbidden)?;
+        return Ok(private(
+            vertex::create(&state, &cfg, user.user_id, org, &args).await?,
+        ));
+    }
+    let cfg = cfg(&config)?;
     let label = text(&args, "label", 120)?.trim();
     if label.is_empty() {
         return Err(AppError::Forbidden);
@@ -103,6 +123,17 @@ async fn create(
     }
     tx.commit().await?;
     Ok(private(connections::projection(&row)))
+}
+
+fn available_providers(hosted: bool, native: bool) -> Vec<&'static str> {
+    let mut providers = Vec::new();
+    if hosted {
+        providers.extend(["openai.responses", "anthropic.messages"]);
+    }
+    if native {
+        providers.push(vertex::PROVIDER);
+    }
+    providers
 }
 async fn change(
     State(state): State<AppState>,

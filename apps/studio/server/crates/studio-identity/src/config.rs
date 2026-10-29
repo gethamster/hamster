@@ -107,6 +107,8 @@ impl Config {
         crate::agent_access::validate_config(&config)?;
         studio_core::model_access_config::from_env()
             .map_err(|_| anyhow::anyhow!("Invalid hosted model configuration"))?;
+        studio_core::model_access_vertex_config::from_env()
+            .map_err(|_| anyhow::anyhow!("Invalid native Vertex configuration"))?;
         Ok(config)
     }
 }
