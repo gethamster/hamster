@@ -33,12 +33,12 @@ pub(super) async fn review(
     if reviewer != actor {
         state
             .authz
-            .check_in_tx(&mut **tx, actor, org, document, "manage_access")
+            .check_in_tx(tx, actor, org, document, "manage_access")
             .await?;
         state
             .authz
             .require_delegation_in_tx(
-                &mut **tx,
+                tx,
                 actor,
                 org,
                 document,

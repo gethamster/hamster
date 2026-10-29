@@ -1,25 +1,16 @@
 use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashMap, env, time::Duration};
+use std::{collections::HashMap, time::Duration};
 use uuid::Uuid;
 mod retained_transport;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Credentials {
-    pub organization_id: Uuid,
-    pub tenant_id: String,
-    pub horde_token: Option<String>,
-    pub releases_token: Option<String>,
-    pub signals_token: Option<String>,
-    pub repo: Option<String>,
-}
+pub use studio_core::credentials::Credentials;
 pub struct Clients {
     pub http: reqwest::Client,
-    pub adam: url::Url,
+    pub harness: url::Url,
     pub horde: Option<url::Url>,
     pub releases: Option<url::Url>,
     pub signals: Option<url::Url>,
@@ -60,12 +51,14 @@ impl Clients {
     pub fn configured(organization: Uuid) -> AppResult<Self> {
         let unavailable =
             || AppError::Unavailable("Agent connection has not been configured.".into());
-        let secret = env::var("FOUNDRY_ADAM_SERVICE_SECRET").map_err(|_| unavailable())?;
+        let secret =
+            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET").map_err(|_| unavailable())?;
         if secret.len() < 32 {
             return Err(unavailable());
         }
         let mut credentials: HashMap<String, Credentials> = serde_json::from_str(
-            &env::var("FOUNDRY_BACKEND_CREDENTIALS_JSON").unwrap_or_else(|_| "{}".into()),
+            &studio_core::env::var("STUDIO_BACKEND_CREDENTIALS_JSON")
+                .unwrap_or_else(|_| "{}".into()),
         )
         .map_err(|_| AppError::Unavailable("Backend credentials are unavailable.".into()))?;
         credentials.retain(|_, grant| grant.organization_id == organization);
@@ -76,12 +69,14 @@ impl Clients {
                 .timeout(Duration::from_secs(75))
                 .build()
                 .map_err(|_| unavailable())?,
-            adam: base(&env::var("FOUNDRY_ADAM_URL").map_err(|_| unavailable())?)?,
-            horde: optional_base("FOUNDRY_HORDE_URL")?,
-            releases: optional_base("FOUNDRY_RELEASES_URL")?,
-            signals: optional_base("FOUNDRY_SIGNALS_URL")?,
+            harness: base(
+                &studio_core::env::var("STUDIO_HARNESS_URL").map_err(|_| unavailable())?,
+            )?,
+            horde: optional_base("STUDIO_HORDE_URL")?,
+            releases: optional_base("STUDIO_RELEASES_URL")?,
+            signals: optional_base("STUDIO_SIGNALS_URL")?,
             secret,
-            audience: env::var("FOUNDRY_ADAM_SERVICE_AUDIENCE")
+            audience: studio_core::env::var("STUDIO_HARNESS_SERVICE_AUDIENCE")
                 .unwrap_or_else(|_| "adam-foundry".into()),
             credentials,
             retained_transport: retained_transport::configured()?,
@@ -188,12 +183,25 @@ impl Clients {
             application_id: Some(conversation.application_id.clone()),
             application_revision: conversation.application_revision.clone(),
         };
+        // A thread minion verifies only its own generation's derived key.
+        let key = conversation
+            .minion
+            .as_ref()
+            .map_or(self.secret.as_str(), |route| route.key.as_str());
         let assertion = jsonwebtoken::encode(
             &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
             &claim,
-            &jsonwebtoken::EncodingKey::from_secret(self.secret.as_bytes()),
+            &jsonwebtoken::EncodingKey::from_secret(key.as_bytes()),
         )
         .map_err(|_| AppError::Unavailable("Agent authentication is unavailable.".into()))?;
+        if let Some(route) = &conversation.minion {
+            return Ok(self
+                .http
+                .request(method, endpoint(&base(&route.url)?, segments)?)
+                .header("x-foundry-assertion", assertion)
+                .header("x-adam-tenant", &conversation.tenant)
+                .header("x-adam-project", &conversation.backend_project));
+        }
         let owner_url = base(&conversation.runtime_url)?;
         let alias_transport = if conversation.application_id == "system-agent" {
             self.owner_aliases.transport(
@@ -425,7 +433,10 @@ pub fn endpoint(base: &url::Url, segments: &[&str]) -> AppResult<url::Url> {
     Ok(url)
 }
 fn optional_base(key: &str) -> AppResult<Option<url::Url>> {
-    env::var(key).ok().map(|v| base(&v)).transpose()
+    studio_core::env::var(key)
+        .ok()
+        .map(|v| base(&v))
+        .transpose()
 }
 fn base(value: &str) -> AppResult<url::Url> {
     let url =
@@ -460,7 +471,7 @@ pub struct OrganizationExecution {
     pub revision: String,
 }
 pub fn organization_execution(org: Uuid) -> AppResult<OrganizationExecution> {
-    let raw = env::var("FOUNDRY_ORGANIZATION_EXECUTION_JSON").map_err(|_| {
+    let raw = studio_core::env::var("STUDIO_ORGANIZATION_EXECUTION_JSON").map_err(|_| {
         AppError::Unavailable("Chief has not been configured for this organization.".into())
     })?;
     let mappings: HashMap<Uuid, OrganizationExecution> =

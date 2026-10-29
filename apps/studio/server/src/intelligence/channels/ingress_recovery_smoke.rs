@@ -114,9 +114,9 @@ pub(super) async fn exercise(
         }
     }));
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let prior = std::env::var("FOUNDRY_ADAM_URL").ok();
+    let prior = studio_core::env::var("STUDIO_HARNESS_URL").ok();
     unsafe {
-        std::env::set_var("FOUNDRY_ADAM_URL", format!("http://{address}"));
+        std::env::set_var("STUDIO_HARNESS_URL", format!("http://{address}"));
     }
     let mock_owner =
         mock_runtime_binding(state, conversation, &format!("http://{address}")).await?;
@@ -176,8 +176,8 @@ pub(super) async fn exercise(
     mock_owner.restore(state).await?;
     unsafe {
         match prior {
-            Some(v) => std::env::set_var("FOUNDRY_ADAM_URL", v),
-            None => std::env::remove_var("FOUNDRY_ADAM_URL"),
+            Some(v) => std::env::set_var("STUDIO_HARNESS_URL", v),
+            None => std::env::remove_var("STUDIO_HARNESS_URL"),
         }
     }
     server.abort();

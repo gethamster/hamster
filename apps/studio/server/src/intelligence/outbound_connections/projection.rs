@@ -7,17 +7,16 @@ pub fn redact_event(mut event: Value) -> Value {
     if matches!(
         event["type"].as_str(),
         Some("authorization.required" | "authorization.completed")
-    ) {
-        if let Some(data) = event["data"].as_object_mut() {
-            for key in [
-                "authorization",
-                "webhookUrl",
-                "hookUrl",
-                "resume",
-                "principal",
-            ] {
-                data.remove(key);
-            }
+    ) && let Some(data) = event["data"].as_object_mut()
+    {
+        for key in [
+            "authorization",
+            "webhookUrl",
+            "hookUrl",
+            "resume",
+            "principal",
+        ] {
+            data.remove(key);
         }
     }
     // Native child-session events wrap the same event schema. Redact those too.

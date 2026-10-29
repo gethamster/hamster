@@ -28,6 +28,8 @@ import { filterThreads } from "./threads.mjs";
 import { request, post, command as apiCommand, operationId } from "./api";
 import { useAuth } from "./auth/AuthBoundary";
 import { SharedDocument } from "./SharedDocument";
+import { KnowledgePage } from "./KnowledgePage";
+import { isKnowledgeHash } from "./knowledge.mjs";
 import { DecisionRequest } from "./DecisionRequest";
 import { useIntelligence } from "./agent-intelligence";
 import { IntelligenceInbox } from "./IntelligenceInbox";
@@ -47,17 +49,20 @@ export default function App() {
   const { session } = useAuth();
   const [documentId, setDocumentId] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("document"));
   const [decisionId, setDecisionId] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("decision"));
+  const [knowledge, setKnowledge] = useState(() => isKnowledgeHash(window.location.hash));
   useEffect(() => {
     const route = () => {
       const parameters = new URLSearchParams(window.location.hash.slice(1));
       setDocumentId(parameters.get("document"));
       setDecisionId(parameters.get("decision"));
+      setKnowledge(isKnowledgeHash(window.location.hash));
     };
     window.addEventListener("hashchange", route);
     return () => window.removeEventListener("hashchange", route);
   }, []);
   if (session.federationMode === 'dashboard') return <HostedDashboard />;
   if (decisionId !== null) return <DecisionRequest key={decisionId} decisionId={decisionId} />;
+  if (knowledge) return <KnowledgePage orgId={session?.organizations[0]?.id} />;
   return documentId === null ? <WorkspaceApp /> : <SharedDocument key={documentId} documentId={documentId} />;
 }
 
@@ -212,6 +217,7 @@ function WorkspaceApp() {
           history.replaceState(null, "", window.location.pathname);
         }}
         onSettings={() => setSettingsOpen(true)}
+        onKnowledge={() => { window.location.hash = "knowledge"; }}
         creating={creating}
         systemActive={section === "System"}
         threadsActive={section === "Threads" && !selected && !creating && !nativeRecordId}

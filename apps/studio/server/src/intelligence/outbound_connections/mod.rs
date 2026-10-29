@@ -1,4 +1,4 @@
-//! Personal outbound credentials remain in Adam's encrypted vault. Foundry owns their use.
+//! Personal outbound credentials remain in the harness's encrypted vault. Studio owns their use.
 use super::{ExecutionContext, coordination as c, knowledge, presentation};
 use crate::{
     AppState,
@@ -52,7 +52,8 @@ impl Ownership {
 }
 
 fn configured(id: &str) -> AppResult<Provider> {
-    let raw = std::env::var("FOUNDRY_OUTBOUND_PROVIDERS_JSON").unwrap_or_else(|_| "[]".into());
+    let raw =
+        studio_core::env::var("STUDIO_OUTBOUND_PROVIDERS_JSON").unwrap_or_else(|_| "[]".into());
     if raw.len() > 65536 {
         return Err(AppError::Unavailable(
             "Connection configuration is unavailable.".into(),
@@ -118,13 +119,11 @@ fn context(row: &PgRow) -> AppResult<ExecutionContext> {
     serde_json::from_value(row.get("execution_context")).map_err(|_| AppError::Forbidden)
 }
 async fn load(conn: &mut PgConnection, id: Uuid) -> AppResult<PgRow> {
-    Ok(
-        sqlx::query("SELECT * FROM intelligence_outbound_connections WHERE id=$1 FOR UPDATE")
-            .bind(id)
-            .fetch_optional(&mut *conn)
-            .await?
-            .ok_or(AppError::NotFound)?,
-    )
+    sqlx::query("SELECT * FROM intelligence_outbound_connections WHERE id=$1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(AppError::NotFound)
 }
 fn same_execution(stored: &ExecutionContext, current: &ExecutionContext) -> AppResult<()> {
     if stored.organization_id != current.organization_id
@@ -174,7 +173,8 @@ async fn list(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppResul
     if args.as_object().is_none_or(|map| !map.is_empty()) {
         return Err(AppError::Forbidden);
     }
-    let raw = std::env::var("FOUNDRY_OUTBOUND_PROVIDERS_JSON").unwrap_or_else(|_| "[]".into());
+    let raw =
+        studio_core::env::var("STUDIO_OUTBOUND_PROVIDERS_JSON").unwrap_or_else(|_| "[]".into());
     if raw.len() > 65536 {
         return Err(AppError::Forbidden);
     }

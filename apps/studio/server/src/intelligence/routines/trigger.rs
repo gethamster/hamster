@@ -2,6 +2,10 @@
 use super::*;
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "kind", deny_unknown_fields)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "short-lived wire value; boxing adds churn, not savings"
+)]
 pub(crate) enum Trigger {
     #[serde(rename = "calendar")]
     Calendar,

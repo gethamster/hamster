@@ -14,7 +14,6 @@ const VISIBLE: &[&str] = &[
     "workspace.create_thread",
     "workspace.command",
     "workspace.read_document",
-    "workspace.edit_document",
     "workspace.action.build",
     "workspace.action.answer_question",
     "invocation.get",

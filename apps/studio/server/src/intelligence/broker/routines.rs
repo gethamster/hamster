@@ -336,10 +336,10 @@ async fn routine_receipt_scoped(state: &AppState, args: &Value, bind: bool) -> A
     let session = c::text(args, "sessionId", 256)?;
     let (context, work) = routine_context(state, invocation).await?;
     let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
-    if let Some(provided) = args["conversationId"].as_str() {
-        if provided != conversation.to_string() {
-            return Err(AppError::Forbidden);
-        }
+    if let Some(provided) = args["conversationId"].as_str()
+        && provided != conversation.to_string()
+    {
+        return Err(AppError::Forbidden);
     }
     valid_lease(&work, context.actor_id, lease)?;
     let mut tx = state.pool.begin().await?;
@@ -397,7 +397,7 @@ async fn routine_receipt_scoped(state: &AppState, args: &Value, bind: bool) -> A
             "Routine lease expired before native session binding.".into(),
         ));
     }
-    let changed=sqlx::query("UPDATE agent_conversations SET adam_session_id=$2 WHERE id=$1 AND application_id='system-agent' AND (adam_session_id IS NULL OR adam_session_id=$2)").bind(conversation).bind(session).execute(&mut *tx).await?;
+    let changed=sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND application_id='system-agent' AND (harness_session_id IS NULL OR harness_session_id=$2)").bind(conversation).bind(session).execute(&mut *tx).await?;
     if changed.rows_affected() != 1 {
         return Err(AppError::Conflict(
             "Routine owns another native session; reconcile it.".into(),

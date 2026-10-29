@@ -5,26 +5,15 @@ use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
-use std::{str::FromStr, sync::Arc};
+use std::sync::Arc;
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_model_budget_reservations_survive_restart() -> anyhow::Result<()> {
-    let url = std::env::var("TEST_DATABASE_URL")?;
-    let admin = PgPool::connect(&url).await?;
-    let schema = format!("native_budget_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let options = PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]);
-    let pool = PgPoolOptions::new()
-        .max_connections(8)
-        .connect_with(options.clone())
-        .await?;
+    let scratch = studio_db::test_util::TestSchema::create("native_budget", 8).await?;
+    let options = scratch.options();
+    let pool = scratch.pool();
     let result = exercise(pool.clone(), options).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     result
 }
 async fn state(pool: PgPool) -> anyhow::Result<AppState> {
@@ -45,10 +34,9 @@ async fn state(pool: PgPool) -> anyhow::Result<AppState> {
             local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
-            adam_service_secret: None,
+            harness_service_secret: None,
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool).await?),
     })
 }
 pub(crate) async fn fixture(
@@ -79,7 +67,7 @@ pub(crate) async fn fixture(
         .execute(&mut *tx)
         .await?;
     }
-    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,creator_id,creation_operation,adam_session_id,application_id,execution_tenant,execution_project,runtime_url,application_revision) VALUES($1,$2,$3,$4,$5,'budget-native-session','system-agent','synthetic','chief','http://127.0.0.1:1/','budget-fixture')").bind(conversation).bind(org).bind(target).bind(actor).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,creator_id,creation_operation,harness_session_id,application_id,execution_tenant,execution_project,runtime_url,application_revision) VALUES($1,$2,$3,$4,$5,'budget-native-session','system-agent','synthetic','chief','http://127.0.0.1:1/','budget-fixture')").bind(conversation).bind(org).bind(target).bind(actor).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
     tx.commit().await?;
     let mut context = super::super::browser_context(state, actor, org, Some(target)).await?;
     context.conversation_id = Some(conversation);
@@ -101,7 +89,7 @@ fn reserve(scope: &Value, call: Uuid, input: Option<u64>, bytes: u64) -> Value {
     json!({"scope":scope,"callId":call,"requestHash":"a".repeat(64),"provider":"openai.responses","modelId":"fixture-no-network","inputBytes":bytes,"inputTokens":input,"requestedOutputTokens":100})
 }
 async fn exercise(pool: PgPool, options: PgConnectOptions) -> anyhow::Result<()> {
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::migrate(&pool).await?;
     let first = state(pool.clone()).await?;
     let (context, scope, invocation, grant) = fixture(&first, "bounded_calls")
         .await

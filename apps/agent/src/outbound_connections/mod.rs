@@ -314,6 +314,15 @@ pub fn sources_definition() -> adam::ToolDefinition {
                 }
                 let client = FoundryClient::from_callback_session(ctx.session(), None)
                     .map_err(|e| ToolError::message(e.to_string()))?;
+                let context = client
+                    .context()
+                    .await
+                    .map_err(|e| ToolError::message(e.to_string()))?;
+                if !context.capabilities.iter().any(|c| c == "outbound.list") {
+                    return Ok(ToolOutcome::Value(
+                        json!({"available":false,"reason":"Protected sources are outside this conversation's capabilities; use its scoped filesystem tools."}),
+                    ));
+                }
                 let value = client
                     .execute("outbound.list", json!({}))
                     .await

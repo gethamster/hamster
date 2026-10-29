@@ -20,30 +20,17 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use sqlx::{
-    PgPool,
-    postgres::{PgConnectOptions, PgPoolOptions},
-};
-use std::{str::FromStr, sync::Arc};
+use sqlx::PgPool;
+use std::sync::Arc;
 use tower::ServiceExt;
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires isolated TEST_DATABASE_URL; run this smoke alone"]
 async fn postgres_broker_recovery_authorization_smoke() -> anyhow::Result<()> {
     let url = std::env::var("TEST_DATABASE_URL")?;
-    let admin = PgPool::connect(&url).await?;
-    let schema = format!("intelligence_broker_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let pool = PgPoolOptions::new()
-        .max_connections(8)
-        .connect_with(PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]))
-        .await?;
+    let scratch = studio_db::test_util::TestSchema::create("intelligence_broker", 8).await?;
+    let pool = scratch.pool();
     let result = exercise(pool.clone(), url).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     result
 }
 async fn request(
@@ -53,7 +40,7 @@ async fn request(
     claim_capability: &str,
     expired: bool,
 ) -> anyhow::Result<(StatusCode, Value)> {
-    let secret = std::env::var("FOUNDRY_ADAM_SERVICE_SECRET")?;
+    let secret = studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?;
     let now = Utc::now().timestamp();
     let token = jsonwebtoken::encode(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
@@ -112,12 +99,12 @@ async fn mock_runtime_binding(
             .execute(&state.pool)
             .await?;
     }
-    let legacy = std::env::var("FOUNDRY_RETAINED_ORGANIZATION_EXECUTION_JSON").ok();
+    let legacy = studio_core::env::var("STUDIO_RETAINED_ORGANIZATION_EXECUTION_JSON").ok();
     let mut configured: Value = serde_json::from_str(legacy.as_deref().unwrap_or("{}"))?;
     configured[org.to_string()] = json!({"runtimeUrl":url,"applicationId":row.get::<String,_>("application_id"),"applicationRevision":row.get::<String,_>("application_revision"),"tenantId":row.get::<String,_>("execution_tenant"),"projectId":row.get::<String,_>("execution_project")});
     unsafe {
         std::env::set_var(
-            "FOUNDRY_RETAINED_ORGANIZATION_EXECUTION_JSON",
+            "STUDIO_RETAINED_ORGANIZATION_EXECUTION_JSON",
             configured.to_string(),
         );
     }
@@ -144,8 +131,8 @@ impl MockRuntimeBinding {
         }
         unsafe {
             match self.legacy {
-                Some(v) => std::env::set_var("FOUNDRY_RETAINED_ORGANIZATION_EXECUTION_JSON", v),
-                None => std::env::remove_var("FOUNDRY_RETAINED_ORGANIZATION_EXECUTION_JSON"),
+                Some(v) => std::env::set_var("STUDIO_RETAINED_ORGANIZATION_EXECUTION_JSON", v),
+                None => std::env::remove_var("STUDIO_RETAINED_ORGANIZATION_EXECUTION_JSON"),
             };
         }
         Ok(())
@@ -153,7 +140,7 @@ impl MockRuntimeBinding {
 }
 async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::migrate(&pool).await?;
     let secret = Uuid::new_v4().to_string();
     let config = crate::config::Config {
         local_auth: Default::default(),
@@ -170,13 +157,12 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         local_container: false,
         agent_mcp_url: None,
         agent_oauth_clients: vec![],
-        adam_service_secret: Some(secret.clone()),
+        harness_service_secret: Some(secret.clone()),
     };
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(config),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
     };
     let actor = Uuid::new_v4();
     let resource = Uuid::new_v4();
@@ -198,10 +184,10 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     tx.commit().await?;
     // This ignored smoke runs alone in a single-thread test process; no environment changes escape it.
     unsafe {
-        std::env::set_var("FOUNDRY_ADAM_SERVICE_SECRET", &secret);
-        std::env::set_var("FOUNDRY_RETAINED_ORGANIZATION_EXECUTION_JSON",json!({org.to_string():{"tenantId":"broker-smoke","projectId":"chief","runtimeUrl":"http://127.0.0.1:17511/","applicationId":"system-agent","applicationRevision":"smoke-revision"}}).to_string());
-        std::env::set_var("FOUNDRY_CHANNEL_CONNECTIONS_JSON",json!([{"connectionId":connection,"organizationId":org,"provider":"slack","providerWorkspace":"T-smoke","resourceId":resource,"quietSeconds":0}]).to_string());
-        std::env::set_var("FOUNDRY_ORGANIZATION_EXECUTION_JSON",json!({org.to_string():{"tenantId":"broker-smoke","projectId":"chief","runtimeUrl":"http://127.0.0.1:17511","applicationId":"system-agent","revision":"smoke-revision"}}).to_string());
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", &secret);
+        std::env::set_var("STUDIO_RETAINED_ORGANIZATION_EXECUTION_JSON",json!({org.to_string():{"tenantId":"broker-smoke","projectId":"chief","runtimeUrl":"http://127.0.0.1:17511/","applicationId":"system-agent","applicationRevision":"smoke-revision"}}).to_string());
+        std::env::set_var("STUDIO_CHANNEL_CONNECTIONS_JSON",json!([{"connectionId":connection,"organizationId":org,"provider":"slack","providerWorkspace":"T-smoke","resourceId":resource,"quietSeconds":0}]).to_string());
+        std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON",json!({org.to_string():{"tenantId":"broker-smoke","projectId":"chief","runtimeUrl":"http://127.0.0.1:17511","applicationId":"system-agent","revision":"smoke-revision"}}).to_string());
     }
     crate::intelligence::runtime_affinity::smoke::legacy_dns(&state, org, actor).await?;
     let context = super::super::browser_context(&state, actor, org, Some(resource)).await?;

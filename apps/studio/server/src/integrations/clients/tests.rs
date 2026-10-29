@@ -88,11 +88,11 @@ fn legacy_dns_transport_retains_original_signed_conversation_identity() {
     .unwrap();
     let clients = Clients {
         http: reqwest::Client::new(),
-        adam: url::Url::parse("http://127.0.0.1:17000/").unwrap(),
         horde: None,
         releases: None,
         signals: None,
         secret: "synthetic-owner-secret-with-at-least-32-bytes".into(),
+        harness: url::Url::parse("http://127.0.0.1:17000/").unwrap(),
         audience: "adam-foundry".into(),
         credentials: HashMap::new(),
         retained_transport: HashMap::new(),
@@ -110,6 +110,7 @@ fn legacy_dns_transport_retains_original_signed_conversation_identity() {
         runtime_url: legacy.runtime_url.clone(),
         session: Some("saved-session".into()),
         native_external_grant: None,
+        minion: None,
     };
     for url in [&legacy.runtime_url, &canonical.runtime_url] {
         conversation.runtime_url = url.clone();

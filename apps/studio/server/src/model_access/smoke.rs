@@ -5,11 +5,8 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use sqlx::{
-    PgPool, Row,
-    postgres::{PgConnectOptions, PgPoolOptions},
-};
-use std::{str::FromStr, sync::Arc};
+use sqlx::{PgPool, Row};
+use std::sync::Arc;
 use tower::ServiceExt;
 const AUTH: &str = "isolated-broker-authority-not-a-production-secret";
 pub(super) fn config() -> config::Config {
@@ -88,10 +85,9 @@ pub(super) async fn seed(pool: PgPool) -> anyhow::Result<(AppState, Router, Stri
             local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
-            adam_service_secret: None,
+            harness_service_secret: None,
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool).await?),
     };
     let app = Router::new()
         .merge(crate::auth::router())
@@ -150,7 +146,7 @@ pub(super) async fn conversation(
         .execute(&state.pool)
         .await?;
     }
-    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,creator_id,creation_operation,adam_session_id,application_id,execution_tenant,execution_project,runtime_url,application_revision) VALUES($1,$2,$3,$4,$5,$6,'system-agent','tenant-fixture','chief','http://127.0.0.1:1/','model-fixture')").bind(conversation).bind(org).bind(thread).bind(actor).bind(Uuid::new_v4().to_string()).bind(&session).execute(&state.pool).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,creator_id,creation_operation,harness_session_id,application_id,execution_tenant,execution_project,runtime_url,application_revision) VALUES($1,$2,$3,$4,$5,$6,'system-agent','tenant-fixture','chief','http://127.0.0.1:1/','model-fixture')").bind(conversation).bind(org).bind(thread).bind(actor).bind(Uuid::new_v4().to_string()).bind(&session).execute(&state.pool).await?;
     Ok(
         json!({"organizationId":org,"actorId":actor,"conversationId":conversation,"sessionId":session,"rootSessionId":session}),
     )
@@ -171,26 +167,14 @@ pub(super) fn binding(claim: &Value) -> Value {
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL; creates and drops a schema"]
 async fn postgres_hosted_model_admission_http_smoke() -> anyhow::Result<()> {
-    let url = std::env::var("TEST_DATABASE_URL")?;
-    let admin = PgPool::connect(&url).await?;
-    let schema = format!("model_access_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let opts = PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]);
-    let pool = PgPoolOptions::new()
-        .max_connections(10)
-        .connect_with(opts)
-        .await?;
+    let scratch = studio_db::test_util::TestSchema::create("model_access", 10).await?;
+    let pool = scratch.pool();
     let result = exercise(pool.clone()).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     result
 }
 async fn exercise(pool: PgPool) -> anyhow::Result<()> {
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::migrate(&pool).await?;
     let (state, app, cookie, session) = seed(pool.clone()).await?;
     let cfg = config();
     let actor = id(&session["user"], "id")?;

@@ -5,11 +5,7 @@ use axum::{
     extract::{Path, State},
     routing::get,
 };
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use std::{
-    str::FromStr,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 async fn owner(State(record): State<Arc<Mutex<Value>>>, Path(key): Path<String>) -> Json<Value> {
     let record = record.lock().unwrap().clone();
@@ -20,24 +16,14 @@ async fn owner(State(record): State<Arc<Mutex<Value>>>, Path(key): Path<String>)
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
 async fn postgres_postrelease_held_receipt_with_current_merge_checkpoint() -> anyhow::Result<()> {
     let url = std::env::var("TEST_DATABASE_URL")?;
-    let admin = sqlx::PgPool::connect(&url).await?;
-    let schema = format!("postrelease_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let pool = PgPoolOptions::new()
-        .max_connections(5)
-        .connect_with(PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]))
-        .await?;
+    let scratch = studio_db::test_util::TestSchema::create("postrelease", 5).await?;
+    let pool = scratch.pool();
     let result = exercise(pool.clone(), url).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     result
 }
 async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::migrate(&pool).await?;
     let actor = Uuid::new_v4();
     let project = Uuid::new_v4();
     let thread = Uuid::new_v4();
@@ -58,10 +44,9 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
             local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
-            adam_service_secret: Some("f".repeat(32)),
+            harness_service_secret: Some("f".repeat(32)),
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
     };
     sqlx::query("INSERT INTO users(id,name) VALUES($1,'Post-release fixture')")
         .bind(actor)
@@ -104,10 +89,10 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
         .into_future(),
     );
     let names = [
-        "FOUNDRY_ADAM_SERVICE_SECRET",
-        "FOUNDRY_ADAM_URL",
-        "FOUNDRY_RELEASES_URL",
-        "FOUNDRY_BACKEND_CREDENTIALS_JSON",
+        "STUDIO_HARNESS_SERVICE_SECRET",
+        "STUDIO_HARNESS_URL",
+        "STUDIO_RELEASES_URL",
+        "STUDIO_BACKEND_CREDENTIALS_JSON",
     ];
     let previous: Vec<_> = names
         .iter()

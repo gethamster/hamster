@@ -1144,7 +1144,7 @@ pub fn start(p: &PreparedInstall) -> Result<Value> {
         }
     }
     postgres(p, &r)?;
-    let executable = p.studio_root.join("bin/foundry");
+    let executable = p.studio_root.join("bin/studio");
     let mut cmd = Command::new(&executable);
     application_environment(&mut cmd, &r.studio_env);
     launch(p, &mut r, "studio", cmd, &executable)?;

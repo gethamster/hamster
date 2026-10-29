@@ -1,0 +1,186 @@
+//! The owner's private provider records and journal. Records hold provider
+//! identities and ports only, never credentials or transcripts.
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    io::Write,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+};
+
+/// One provider environment: a thread minion, or a team workspace keyed
+/// `workspace:<project>`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Record {
+    pub name: String,
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_provider: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_subscription: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_sign_in: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaced: Vec<Value>,
+    /// Fields written by earlier owners are kept, not discarded.
+    #[serde(flatten)]
+    pub retained: Map<String, Value>,
+}
+
+impl Record {
+    pub fn is_workspace(&self) -> bool {
+        self.kind.as_deref() == Some("workspace")
+    }
+}
+
+pub fn workspace_key(project: &str) -> String {
+    format!("workspace:{project}")
+}
+
+pub struct Store {
+    path: PathBuf,
+    journal: PathBuf,
+    pub records: BTreeMap<String, Record>,
+    _lock: File,
+}
+
+impl Store {
+    /// Opens the records exclusively: a second owner on the same runtime is refused.
+    pub fn open(root: &Path) -> Result<Self> {
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(root.join("owner.lock"))?;
+        lock.try_lock()
+            .map_err(|_| anyhow::anyhow!("another minion owner holds {}", root.display()))?;
+        let path = root.join("owner-state.json");
+        let records = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).context("owner-state.json")?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Self {
+            path,
+            journal: root.join("owner-journal.jsonl"),
+            records,
+            _lock: lock,
+        })
+    }
+
+    pub fn get(&self, key: &str) -> Result<&Record> {
+        self.records
+            .get(key)
+            .with_context(|| format!("no provider record for {key}"))
+    }
+
+    /// Replaces one record and persists atomically.
+    pub fn put(&mut self, key: &str, record: Record) -> Result<()> {
+        self.records.insert(key.to_owned(), record);
+        self.save()
+    }
+
+    pub fn update(&mut self, key: &str, change: impl FnOnce(Record) -> Record) -> Result<()> {
+        let current = self.get(key)?.clone();
+        self.put(key, change(current))
+    }
+
+    fn save(&self) -> Result<()> {
+        let temporary = self.path.with_extension("tmp");
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        file.write_all(&serde_json::to_vec_pretty(&self.records)?)?;
+        file.sync_all()?;
+        fs::rename(&temporary, &self.path)?;
+        Ok(())
+    }
+
+    /// Appends a credential-free event to the journal and the process log.
+    pub fn record(&self, event: Value) {
+        let mut event = event;
+        event["at"] = Value::String(now());
+        let line = event.to_string();
+        let written = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&self.journal)
+            .and_then(|mut file| writeln!(file, "{line}"));
+        if let Err(error) = written {
+            eprintln!("[owner] journal write failed: {error}");
+        }
+        println!("{line}");
+    }
+}
+
+fn now() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    format!("{seconds:.3}")
+}
+
+/// Writes an owner-only file.
+pub fn private_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    fs::write(path, bytes)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_round_trip_python_owner_state() {
+        let text = r#"{"1f0c":{"name":"tm-1f0c","port":18810,"workspaceId":"w",
+            "sandboxId":"s","generation":2,"bindingId":"b","forwardPid":42,
+            "memberId":"m","claudeSubscription":null,"codexSignIn":false},
+            "workspace:p":{"name":"tw-p","port":18850,"kind":"workspace","replaced":[],
+            "modelProvider":true,"providerGeneration":3}}"#;
+        let records: BTreeMap<String, Record> = serde_json::from_str(text).unwrap();
+        assert_eq!(records["1f0c"].generation, Some(2));
+        assert!(records["workspace:p"].is_workspace());
+        assert_eq!(
+            records["workspace:p"].retained["providerGeneration"],
+            Value::from(3)
+        );
+        let again: BTreeMap<String, Record> =
+            serde_json::from_str(&serde_json::to_string(&records).unwrap()).unwrap();
+        assert_eq!(again, records);
+    }
+
+    #[test]
+    fn a_second_owner_is_refused() {
+        let dir = std::env::temp_dir().join(format!("owner-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let first = Store::open(&dir).unwrap();
+        assert!(Store::open(&dir).is_err());
+        drop(first);
+        assert!(Store::open(&dir).is_ok());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -1,0 +1,541 @@
+//! PostgreSQL + S3 contract for ADR 0007: decision lifecycle in files, retrieval,
+//! traversal, context preparation and delivery binding. Actors call the same
+//! boundaries as agent grants and Studio; no model or client is involved.
+use super::*;
+use sqlx::PgPool;
+use std::sync::Arc;
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
+async fn postgres_knowledge_lifecycle_retrieval_context_and_binding() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    let scratch = studio_db::test_util::TestSchema::create("knowledge_lifecycle", 8).await?;
+    let pool = scratch.pool();
+    let result = exercise(&pool, url).await;
+    scratch.drop().await?;
+    result
+}
+
+fn okf(kind: &str, title: &str, extension: &str, body: &str) -> String {
+    format!("---\ntype: {kind}\ntitle: {title:?}\nsupabuild:\n{extension}---\n{body}\n")
+}
+
+struct World {
+    state: AppState,
+    storage: Storage,
+    org: Uuid,
+    project: Uuid,
+    owner: Uuid,
+    a: Grant,
+    b: Grant,
+}
+
+impl World {
+    async fn agent(&self, grant: &Grant, op: &str, args: Value) -> AppResult<Value> {
+        execute_with_storage(&self.state, grant, op, &args, &self.storage).await
+    }
+    async fn files(&self) -> anyhow::Result<(Uuid, Vec<Value>)> {
+        let read = self.agent(&self.a, "knowledge.read", json!({})).await?;
+        Ok((
+            serde_json::from_value(read["revision"].clone())?,
+            read["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| json!({"id":f["id"],"path":f["path"],"content":f["content"]}))
+                .collect(),
+        ))
+    }
+    async fn publish(&self, grant: &Grant, op: &str, add: Vec<Value>) -> AppResult<Value> {
+        let (head, mut files) = self.files().await.map_err(AppError::Internal)?;
+        files.retain(|f| !add.iter().any(|a| a["id"] == f["id"]));
+        files.extend(add);
+        self.agent(
+            grant,
+            "knowledge.publish",
+            json!({"operationId":op,"expectedRevision":head,"files":files}),
+        )
+        .await
+    }
+    async fn decide(&self, op: &str, file: Uuid, revision: Uuid, action: &str) -> AppResult<Value> {
+        let mut tx = self.state.pool.begin().await?;
+        let result = acceptance::decide_tx(
+            &self.state,
+            &mut tx,
+            self.owner,
+            self.org,
+            self.project,
+            None,
+            op,
+            acceptance::Decide {
+                file_id: file,
+                revision,
+                action: action.into(),
+                rationale: format!("{action} after review"),
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+    async fn head(&self) -> anyhow::Result<Uuid> {
+        Ok(head(&self.state, self.project).await?.unwrap())
+    }
+}
+
+fn ids(values: &Value) -> Vec<String> {
+    values
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|v| v["id"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
+    studio_db::migrate(pool).await?;
+    let state = AppState {
+        pool: pool.clone(),
+        config: Arc::new(crate::config::Config {
+            local_auth: Default::default(),
+            federation: Default::default(),
+            bind: "127.0.0.1:0".parse()?,
+            database_url: url,
+            public_origin: "http://localhost".into(),
+            web_dir: "web/dist".into(),
+            google_client_id: None,
+            google_client_secret: None,
+            bootstrap_subject: None,
+            installation: "knowledge-lifecycle".into(),
+            smoke_token: None,
+            local_container: false,
+            agent_mcp_url: None,
+            agent_oauth_clients: vec![],
+            harness_service_secret: None,
+        }),
+        authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+    };
+    let (owner, member) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut tx = pool.begin().await?;
+    for (user, name) in [(owner, "Person A"), (member, "Person B")] {
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+            .bind(user)
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+        .bind(org)
+        .bind(member)
+        .execute(&mut *tx)
+        .await?;
+    let project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Product','product')")
+        .bind(project)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(owner).execute(&mut *tx).await?;
+    state
+        .authz
+        .grant_participant_role_in_tx(&mut tx, org, project, owner, member, "Editor")
+        .await?;
+    let mut grants = Vec::new();
+    for (user, client) in [(owner, "claude-code"), (member, "codex")] {
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,'Lifecycle',$6,now()+interval '1 hour')")
+            .bind(id).bind(user).bind(org).bind(project).bind(client).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+        grants.push(Grant {
+            id,
+            actor_id: user,
+            org_id: org,
+            project_id: project,
+            client_id: client.into(),
+        });
+    }
+    tx.commit().await?;
+    let b = grants.pop().unwrap();
+    let a = grants.pop().unwrap();
+    let w = World {
+        state,
+        storage: Storage::configured()?,
+        org,
+        project,
+        owner,
+        a,
+        b,
+    };
+
+    // Regression (JOURNEY-01 trial 1): an empty project is an empty corpus.
+    let empty = w
+        .agent(&w.b, "knowledge.search", json!({"query":"anything"}))
+        .await?;
+    assert_eq!(empty["results"], json!([]));
+    assert!(empty["revision"].is_null());
+    let none = w
+        .agent(&w.b, "knowledge.context", json!({"request":"anything"}))
+        .await?;
+    assert_eq!(none["applicableDecisions"], json!([]));
+
+    // Person A's agent teaches a decision; an unrelated control and the method.
+    let (decision, control, method, feature, scope) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let first = w.agent(&w.a, "knowledge.publish", json!({"operationId":"seed","expectedRevision":null,"files":[
+        {"id":decision,"path":"decisions/review-checks.md","content":okf("Decision","Reviewer settings keep mandatory org checks","  status: proposed\n  applies_to: [reviewer-settings]\n  rationale: Org checks protect every repository.\n","Repository reviewer settings cannot disable the organization's mandatory checks.")},
+        {"id":control,"path":"decisions/spelling.md","content":okf("Decision","Release notes use British spelling","  status: proposed\n","Write colour, organisation and behaviour in release notes.")},
+        {"id":method,"path":"method/delivery.md","content":okf("Method","Delivery method","  status: proposed\n","Validate in a browser and retain a screenshot before reporting done.")},
+        {"id":feature,"path":"features/reviewer-settings.md","content":okf("Feature","Reviewer settings page","  links:\n    - rel: constrained_by\n      target: ../decisions/review-checks.md\n","Per-repository reviewer configuration.")},
+    ]})).await?;
+    let r1: Uuid = serde_json::from_value(first["revision"].clone())?;
+
+    // Agents cannot self-accept.
+    let forged = w
+        .publish(&w.a, "forge", vec![json!({"id":Uuid::new_v4(),"path":"decisions/forged.md","content":okf("Decision","Forged","  status: accepted\n","x")})])
+        .await;
+    assert!(matches!(forged, Err(AppError::Invalid(_))), "{forged:?}");
+
+    // Person A accepts in Studio at the exact reviewed revision; replay is stable.
+    let accepted = w.decide("accept-decision", decision, r1, "accept").await?;
+    let replay = w.decide("accept-decision", decision, r1, "accept").await?;
+    assert_eq!(replay["revision"], accepted["revision"]);
+    assert_eq!(replay["replayed"], json!(true));
+    let r2: Uuid = serde_json::from_value(accepted["revision"].clone())?;
+    let stale = w
+        .decide("accept-control-stale", control, r1, "accept")
+        .await;
+    assert!(matches!(stale, Err(AppError::Conflict(_))), "{stale:?}");
+    w.decide("accept-control", control, r2, "accept").await?;
+    w.decide("accept-method", method, w.head().await?, "accept")
+        .await?;
+    let decided = w
+        .agent(&w.a, "knowledge.get", json!({"id":decision}))
+        .await?;
+    assert_eq!(decided["document"]["standing"], "accepted");
+    assert!(
+        decided["document"]["content"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("decided_revision: {r1}"))
+    );
+
+    // Accepted bytes are immutable to agents, including removal.
+    let (_, current) = w.files().await?;
+    let mut edited: Vec<Value> = current.clone();
+    for f in &mut edited {
+        if f["id"] == json!(decision) {
+            f["content"] = json!(f["content"].as_str().unwrap().replace("cannot", "can"));
+        }
+    }
+    let changed = w
+        .agent(&w.a, "knowledge.publish", json!({"operationId":"edit-accepted","expectedRevision":w.head().await?,"files":edited}))
+        .await;
+    assert!(matches!(changed, Err(AppError::Conflict(_))), "{changed:?}");
+    let removed: Vec<Value> = current
+        .iter()
+        .filter(|f| f["id"] != json!(decision))
+        .cloned()
+        .collect();
+    let removal = w
+        .agent(&w.a, "knowledge.publish", json!({"operationId":"remove-accepted","expectedRevision":w.head().await?,"files":removed}))
+        .await;
+    assert!(matches!(removal, Err(AppError::Conflict(_))), "{removal:?}");
+
+    // Person B searches without any lookup key; the control does not match.
+    let request = "Make the org checks optional per repository in reviewer settings";
+    let found = w
+        .agent(
+            &w.b,
+            "knowledge.search",
+            json!({"query":request,"standing":"accepted"}),
+        )
+        .await?;
+    assert_eq!(found["results"][0]["id"], json!(decision));
+    assert!(!ids(&found["results"]).contains(&control.to_string()));
+    let looked = w
+        .agent(&w.b, "knowledge.get", json!({"id":decision}))
+        .await?;
+    assert_eq!(looked["links"]["backlinks"][0]["rel"], "constrained_by");
+    assert_eq!(
+        looked["links"]["backlinks"][0]["document"]["id"],
+        json!(feature)
+    );
+    let walk = w
+        .agent(
+            &w.b,
+            "knowledge.neighbors",
+            json!({"id":feature,"depth":2,"direction":"out"}),
+        )
+        .await?;
+    assert_eq!(walk["neighbors"][0]["document"]["id"], json!(decision));
+    assert_eq!(walk["neighbors"][0]["rel"], "constrained_by");
+
+    let package = w
+        .agent(&w.b, "knowledge.context", json!({"request":request}))
+        .await?;
+    let applicable = ids(&package["applicableDecisions"]);
+    assert!(applicable.contains(&decision.to_string()), "{package}");
+    assert!(
+        !applicable.contains(&control.to_string()),
+        "unrelated control leaked: {package}"
+    );
+    assert_eq!(ids(&package["method"]), vec![method.to_string()]);
+    assert!(package["bytes"].as_u64().unwrap() < 32 * 1024);
+
+    // B proposes a replacement; accepted guidance stays effective meanwhile.
+    let replacement = Uuid::new_v4();
+    w.publish(&w.b, "propose-replacement", vec![json!({"id":replacement,"path":"decisions/optional-checks.md","content":okf("Decision","Repositories may make org checks optional","  status: proposed\n  applies_to: [reviewer-settings]\n",&format!("Supersedes the mandatory rule for opted-in repositories.\n\nsupabuild.supersedes: {decision}"))})]).await?;
+    let (_, files) = w.files().await?;
+    let mut with_link = files.clone();
+    for f in &mut with_link {
+        if f["id"] == json!(replacement) {
+            f["content"] = json!(okf(
+                "Decision",
+                "Repositories may make org checks optional",
+                &format!(
+                    "  status: proposed\n  applies_to: [reviewer-settings]\n  supersedes: {decision}\n"
+                ),
+                "Supersedes the mandatory rule for opted-in repositories."
+            ));
+        }
+    }
+    w.agent(&w.b, "knowledge.publish", json!({"operationId":"link-replacement","expectedRevision":w.head().await?,"files":with_link})).await?;
+    let pending = w
+        .agent(&w.b, "knowledge.context", json!({"request":request}))
+        .await?;
+    let current = pending["applicableDecisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == json!(decision))
+        .cloned()
+        .unwrap();
+    assert_eq!(current["standing"], "accepted");
+    assert_eq!(current["pendingReplacements"][0]["id"], json!(replacement));
+    assert!(ids(&pending["openProposals"]).contains(&replacement.to_string()));
+    let still = w
+        .agent(
+            &w.b,
+            "knowledge.search",
+            json!({"query":request,"standing":"accepted"}),
+        )
+        .await?;
+    assert_eq!(still["results"][0]["id"], json!(decision));
+
+    // B cannot decide; only the approving human through Studio.
+    let mut tx = w.state.pool.begin().await?;
+    let denied = acceptance::decide_tx(
+        &w.state,
+        &mut tx,
+        member,
+        org,
+        project,
+        None,
+        "b-accepts",
+        acceptance::Decide {
+            file_id: replacement,
+            revision: w.head().await?,
+            action: "accept".into(),
+            rationale: String::new(),
+        },
+    )
+    .await;
+    tx.rollback().await?;
+    assert!(matches!(denied, Err(AppError::Forbidden)), "{denied:?}");
+
+    // Accepting the replacement supersedes the original in the files.
+    let swap = w
+        .decide("accept-replacement", replacement, w.head().await?, "accept")
+        .await?;
+    assert_eq!(swap["superseded"], json!([decision]));
+    let old = w
+        .agent(&w.b, "knowledge.get", json!({"id":decision}))
+        .await?;
+    assert_eq!(old["document"]["standing"], "historical");
+    assert_eq!(old["document"]["status"], "superseded");
+    let receipts = acceptance::receipts(&w.state, project, decision).await?;
+    assert_eq!(receipts.as_array().unwrap().len(), 2, "{receipts}");
+    let after = w
+        .agent(&w.b, "knowledge.context", json!({"request":request}))
+        .await?;
+    assert_eq!(
+        ids(&after["applicableDecisions"])[0],
+        replacement.to_string()
+    );
+    assert!(ids(&after["historical"]).contains(&decision.to_string()));
+
+    // A rejected proposal becomes historical and never applies.
+    let rejected = Uuid::new_v4();
+    w.publish(&w.b, "propose-rejected", vec![json!({"id":rejected,"path":"decisions/no-checks.md","content":okf("Decision","Remove org checks from reviewer settings entirely","  status: proposed\n","Drop org checks.")})]).await?;
+    w.decide("reject", rejected, w.head().await?, "reject")
+        .await?;
+    let gone = w
+        .agent(&w.b, "knowledge.context", json!({"request":request}))
+        .await?;
+    assert!(!ids(&gone["applicableDecisions"]).contains(&rejected.to_string()));
+
+    // Delivery binds the accepted scope, every applicable decision and the method.
+    w.publish(&w.a, "scope", vec![json!({"id":scope,"path":"scope/optional-checks.md","content":okf("Scope","Optional org checks in reviewer settings","  status: proposed\n  applies_to: [reviewer-settings]\n","Add a per-repository opt-out toggle for org checks in reviewer settings.")})]).await?;
+    let unaccepted = context::bind(&w.state, &w.a, scope, "Implement optional org checks").await;
+    assert!(
+        matches!(unaccepted, Err(AppError::Conflict(_))),
+        "{unaccepted:?}"
+    );
+    w.decide("accept-scope", scope, w.head().await?, "accept")
+        .await?;
+    let binding = context::bind(&w.state, &w.a, scope, "Implement optional org checks").await?;
+    assert_eq!(binding["revision"], json!(w.head().await?));
+    assert_eq!(binding["scope"]["fileId"], json!(scope));
+    let bound = binding["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["fileId"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert!(bound.contains(&replacement.to_string()), "{binding}");
+    assert!(
+        !bound.contains(&control.to_string()) && !bound.contains(&decision.to_string()),
+        "{binding}"
+    );
+    assert_eq!(binding["method"][0]["fileId"], json!(method));
+    assert!(binding["scope"]["contentSha256"].as_str().unwrap().len() == 64);
+    // A delegated minion receives the whole published tree at the bound revision, and
+    // Chief's references are pinned at that same revision (ADR 0008).
+    let revision: Uuid = serde_json::from_value(binding["revision"].clone())?;
+    let pinned =
+        crate::team_work::knowledge_bundle::pin(&w.state, w.a.project_id, revision, &[decision])
+            .await?;
+    assert_eq!(pinned[0]["fileId"], json!(decision));
+    assert!(
+        crate::team_work::knowledge_bundle::pin(
+            &w.state,
+            w.a.project_id,
+            revision,
+            &[Uuid::new_v4()]
+        )
+        .await
+        .is_err(),
+        "an unpublished reference is refused"
+    );
+    let tree = crate::team_work::knowledge_bundle::tree(&w.state, w.a.project_id, &binding).await?;
+    assert_eq!(tree["revision"], binding["revision"]);
+    let delivered: Vec<String> = tree["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["fileId"].as_str().unwrap().to_owned())
+        .collect();
+    for required in [scope, decision, method] {
+        assert!(
+            delivered.contains(&required.to_string()),
+            "{required} missing from {tree}"
+        );
+    }
+    // Draft trees (ADR 0007): one member's two Chief conversations recover
+    // independently; a concurrent publication is refused, never overwritten.
+    let mut conversations = Vec::new();
+    for (actor, op) in [(owner, "a-one"), (owner, "a-two"), (member, "b-one")] {
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
+            .bind(id).bind(org).bind(project).bind(actor).execute(pool).await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,$5,$5,'system-agent')")
+            .bind(id).bind(org).bind(project).bind(actor).bind(op).execute(pool).await?;
+        let mut ctx =
+            crate::intelligence::browser_context(&w.state, actor, org, Some(project)).await?;
+        ctx.conversation_id = Some(id);
+        ctx.project_id = Some(project);
+        conversations.push(ctx);
+    }
+    let draft = |ctx: &crate::intelligence::ExecutionContext, args: Value| {
+        let state = w.state.clone();
+        let ctx = ctx.clone();
+        async move { execute_native(&state, &ctx, "knowledge.draft", &args).await }
+    };
+    let base = w.head().await?;
+    let tree = |n: &str| json!([{"id":Uuid::new_v4(),"path":format!("drafts/{n}.md"),"content":format!("---\ntype: Note\n---\n{n}")}]);
+    let (one, two) = (tree("one"), tree("two"));
+    draft(
+        &conversations[0],
+        json!({"action":"save","operationId":"s1","baseRevision":base,"files":one}),
+    )
+    .await?;
+    draft(
+        &conversations[1],
+        json!({"action":"save","operationId":"s2","baseRevision":base,"files":two}),
+    )
+    .await?;
+    let r1 = draft(&conversations[0], json!({"action":"restore"})).await?;
+    let r2 = draft(&conversations[1], json!({"action":"restore"})).await?;
+    assert_eq!(r1["files"][0]["path"], "drafts/one.md", "{r1}");
+    assert_eq!(r2["files"][0]["path"], "drafts/two.md", "{r2}");
+    assert_eq!(r1["treeId"], json!(conversations[0].conversation_id));
+    assert_ne!(r1["treeId"], r2["treeId"]);
+    let fresh = draft(&conversations[2], json!({"action":"restore"})).await?;
+    assert!(
+        fresh["checkpoint"].is_null(),
+        "another member's tree is never restored"
+    );
+
+    // Two sessions publish from the same base; the second is refused, not merged.
+    let (_, files) = w.files().await?;
+    let mut first_copy = files.clone();
+    first_copy
+        .push(json!({"id":Uuid::new_v4(),"path":"notes/a.md","content":"---\ntype: Note\n---\nA"}));
+    let mut second_copy = files.clone();
+    second_copy
+        .push(json!({"id":Uuid::new_v4(),"path":"notes/b.md","content":"---\ntype: Note\n---\nB"}));
+    let race_base = w.head().await?;
+    w.agent(
+        &w.a,
+        "knowledge.publish",
+        json!({"operationId":"race-a","expectedRevision":race_base,"files":first_copy}),
+    )
+    .await?;
+    let lost = w
+        .agent(
+            &w.b,
+            "knowledge.publish",
+            json!({"operationId":"race-b","expectedRevision":race_base,"files":second_copy}),
+        )
+        .await;
+    assert!(matches!(lost, Err(AppError::Conflict(_))), "{lost:?}");
+
+    // Revocation: B loses project access; drafts and publication stop at once.
+    let mut tx = pool.begin().await?;
+    w.state
+        .authz
+        .grant_participant(&mut tx, org, project, owner, member, true)
+        .await?;
+    tx.commit().await?;
+    let saved = draft(
+        &conversations[2],
+        json!({"action":"save","operationId":"s3","baseRevision":base,"files":tree("three")}),
+    )
+    .await;
+    assert!(saved.is_err(), "revoked member saved a draft: {saved:?}");
+    assert!(
+        draft(&conversations[2], json!({"action":"restore"}))
+            .await
+            .is_err()
+    );
+    let published = w.publish(&w.b, "after-revoke", vec![json!({"id":Uuid::new_v4(),"path":"notes/c.md","content":"---\ntype: Note\n---\nC"})]).await;
+    assert!(
+        published.is_err(),
+        "revoked member published: {published:?}"
+    );
+    assert!(
+        w.agent(&w.b, "knowledge.search", json!({"query":"org checks"}))
+            .await
+            .is_err()
+    );
+    println!(
+        "LIFECYCLE_PROOF {}",
+        json!({"decision":decision,"replacement":replacement,"control":control,"binding":binding})
+    );
+    Ok(())
+}

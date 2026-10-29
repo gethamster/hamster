@@ -29,7 +29,13 @@ async fn recall(
     crate::external_native::admit(session).await?;
     let client = FoundryClient::from_callback_session(session, None)?;
     // Only a fresh owning context can close recall. Revocation and admission errors propagate.
-    if finish_only(&client.context().await?) {
+    let authority = client.context().await?;
+    if finish_only(&authority)
+        || !authority
+            .capabilities
+            .iter()
+            .any(|capability| capability == "memory.recall")
+    {
         return Ok(None);
     }
     let memory = client.execute("memory.recall", json!({"limit":20})).await?;
@@ -50,7 +56,13 @@ async fn recall(
             content,
         });
     }
-    if !query.trim().is_empty() && budget > 1000 {
+    if !query.trim().is_empty()
+        && budget > 1000
+        && authority
+            .capabilities
+            .iter()
+            .any(|capability| capability == "knowledge.search")
+    {
         let result = client
             .execute("knowledge.search", json!({"query":query,"limit":5}))
             .await?;

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 mod trigger;
-pub(crate) use trigger::{SignalBinding, Trigger};
+pub(crate) use trigger::Trigger;
 pub(crate) mod ceiling;
 mod signals;
 #[cfg(test)]
@@ -338,7 +338,7 @@ pub async fn execute(
                             operation_id: format!(
                                 "routine:{}:{}",
                                 routine,
-                                c::digest(&json!(key))?[..32].to_string()
+                                &c::digest(&json!(key))?[..32]
                             ),
                             arguments: row.get("arguments"),
                             work_ref: json!({"routineId":routine,"occurrenceKey":key}),

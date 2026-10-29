@@ -1,0 +1,524 @@
+//! Thread minions: one prepared provider sandbox per managed thread.
+//!
+//! System derives a thread-scoped key for each provider generation; the sandbox
+//! never receives the service secret. Activating a newer generation or
+//! acknowledging suspension revokes the previous key. The external lifecycle
+//! owner creates, wakes and stops compute. These records stay in System's store,
+//! so stored reads and queued messages never require the sandbox to be awake.
+use super::*;
+use axum::{Json, extract::State, http::HeaderMap, routing::post};
+use hmac::{Hmac, Mac};
+
+pub(crate) const BINDING_HEADER: &str = "x-system-minion-binding";
+const KEY_CONTEXT: &[u8] = b"system-thread-minion:v1:";
+
+/// A verified per-generation binding; carried server-side, never model input.
+#[derive(Clone, Debug)]
+pub(crate) struct Binding {
+    pub id: Uuid,
+    pub thread: Uuid,
+    pub conversation: Uuid,
+    pub org: Uuid,
+    pub actor: Uuid,
+    pub grant: Uuid,
+    pub generation: i64,
+    pub sandbox_id: String,
+    pub sandbox_name: String,
+}
+
+/// Transport for System-to-minion requests on a minion-placed conversation.
+#[derive(Clone, Debug)]
+pub struct Route {
+    pub binding: Uuid,
+    pub url: String,
+    pub key: String,
+}
+
+fn service_secret() -> AppResult<String> {
+    studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")
+        .ok()
+        .filter(|s| s.len() >= 32)
+        .ok_or(AppError::Unauthorized)
+}
+
+/// HMAC-SHA256 derivation; one binding's key reveals neither the secret nor another key.
+pub(crate) fn binding_key(secret: &str, binding: Uuid) -> AppResult<String> {
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(secret.as_bytes()).map_err(|_| AppError::Unauthorized)?;
+    mac.update(KEY_CONTEXT);
+    mac.update(binding.as_bytes());
+    Ok(hex::encode(mac.finalize().into_bytes()))
+}
+
+pub(crate) fn requested_binding(headers: &axum::http::HeaderMap) -> AppResult<Option<Uuid>> {
+    let mut values = headers.get_all(BINDING_HEADER).iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(AppError::Unauthorized);
+    }
+    value
+        .to_str()
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map(Some)
+        .ok_or(AppError::Unauthorized)
+}
+
+const ACTIVE: &str = "SELECT b.id,b.thread_id,b.generation,b.sandbox_id,b.sandbox_name,w.conversation_id,w.org_id,w.actor_id,w.grant_id FROM team_minion_bindings b JOIN team_minion_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation JOIN team_work w ON w.thread_id=b.thread_id WHERE b.id=$1 AND b.state='active' AND e.phase IN ('starting','active','suspend_requested','quiesced')";
+
+/// The binding and its derived key, only while it is the thread's current generation.
+pub(crate) async fn active(state: &AppState, id: Uuid) -> AppResult<(Binding, String)> {
+    let row = sqlx::query(ACTIVE)
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    let binding = Binding {
+        id,
+        thread: row.get("thread_id"),
+        conversation: row.get("conversation_id"),
+        org: row.get("org_id"),
+        actor: row.get("actor_id"),
+        grant: row.get("grant_id"),
+        generation: row.get("generation"),
+        sandbox_id: row.get("sandbox_id"),
+        sandbox_name: row.get("sandbox_name"),
+    };
+    Ok((binding, binding_key(&service_secret()?, id)?))
+}
+
+/// Route a conversation to its thread minion. A minion-placed thread never falls
+/// back to the top-level runtime; without an active generation it is unavailable.
+pub async fn route(state: &AppState, conversation: Uuid) -> AppResult<Option<Route>> {
+    let row = sqlx::query("SELECT e.thread_id,b.id AS binding_id,b.route_url FROM team_work w JOIN team_minion_environments e ON e.thread_id=w.thread_id LEFT JOIN team_minion_bindings b ON b.thread_id=e.thread_id AND b.generation=e.generation AND b.state='active' AND e.phase IN ('starting','active','suspend_requested','quiesced') WHERE w.conversation_id=$1")
+        .bind(conversation)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let binding: Uuid = row
+        .get::<Option<Uuid>, _>("binding_id")
+        .ok_or_else(|| AppError::Unavailable("Thread environment is not active.".into()))?;
+    Ok(Some(Route {
+        binding,
+        url: row.get("route_url"),
+        key: binding_key(&service_secret()?, binding)?,
+    }))
+}
+
+/// Place new managed work in a thread minion when the installation selects it.
+pub(crate) async fn place_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+) -> AppResult<()> {
+    match studio_core::env::var("STUDIO_TEAM_MINION_PROVIDER").as_deref() {
+        Err(_) => Ok(()),
+        Ok("openshell") => {
+            sqlx::query("INSERT INTO team_minion_environments(thread_id,provider) VALUES($1,'openshell') ON CONFLICT DO NOTHING")
+                .bind(thread)
+                .execute(&mut **tx)
+                .await?;
+            Ok(())
+        }
+        Ok(_) => Err(AppError::Unavailable(
+            "Unsupported thread minion provider.".into(),
+        )),
+    }
+}
+
+/// Before admission: a sleeping or unprovisioned environment records one durable
+/// wake request and the delivery waits without spending its retry budget.
+pub(crate) async fn admission_ready(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+) -> AppResult<bool> {
+    let phase: Option<String> = sqlx::query_scalar(
+        "SELECT phase FROM team_minion_environments WHERE thread_id=$1 FOR UPDATE",
+    )
+    .bind(thread)
+    .fetch_optional(&mut **tx)
+    .await?;
+    match phase.as_deref() {
+        None | Some("active") => Ok(true),
+        Some("suspended") => {
+            sqlx::query("UPDATE team_minion_environments SET wake_requested_at=COALESCE(wake_requested_at,now()),updated_at=now() WHERE thread_id=$1")
+                .bind(thread)
+                .execute(&mut **tx)
+                .await?;
+            Ok(false)
+        }
+        // Provisioning, suspension in progress or failed recovery: hold the message.
+        Some(_) => Ok(false),
+    }
+}
+
+/// `team.suspend`: the minion has checkpointed and asks its owner to stop it.
+pub(crate) async fn request_suspension(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    binding: &Binding,
+    args: &Value,
+) -> AppResult<()> {
+    let op = text(args, "operationId", 128)?;
+    crate::integrations::operations::validate_operation(op)?;
+    let checkpoint = text(args, "draftCheckpoint", 64)?;
+    if checkpoint.len() != 64 || !checkpoint.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(AppError::Invalid(
+            "Invalid private draft checkpoint hash.".into(),
+        ));
+    }
+    if args["generation"].as_i64() != Some(binding.generation) {
+        return Err(AppError::Conflict("Stale minion generation.".into()));
+    }
+    let prior = sqlx::query("SELECT operation_id,draft_checkpoint FROM team_minion_suspensions WHERE thread_id=$1 AND generation=$2")
+        .bind(binding.thread).bind(binding.generation).fetch_optional(&mut **tx).await?;
+    if let Some(prior) = prior {
+        if prior.get::<String, _>("operation_id") != op
+            || prior.get::<String, _>("draft_checkpoint") != checkpoint
+        {
+            return Err(AppError::Conflict(
+                "This generation already requested suspension with another checkpoint.".into(),
+            ));
+        }
+        return Ok(());
+    }
+    sqlx::query("INSERT INTO team_minion_suspensions(thread_id,generation,binding_id,operation_id,draft_checkpoint) VALUES($1,$2,$3,$4,$5)")
+        .bind(binding.thread).bind(binding.generation).bind(binding.id).bind(op).bind(checkpoint)
+        .execute(&mut **tx).await?;
+    let changed = sqlx::query("UPDATE team_minion_environments SET phase='suspend_requested',updated_at=now() WHERE thread_id=$1 AND generation=$2 AND phase='active'")
+        .bind(binding.thread).bind(binding.generation).execute(&mut **tx).await?;
+    if changed.rows_affected() != 1 {
+        return Err(AppError::Conflict(
+            "Thread environment is not active.".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// `team.coding`: the supervisor's observed attempt state. Identity fields are
+/// immutable; an operation ID names exactly one attempt.
+pub(crate) async fn record_coding(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    binding: &Binding,
+    args: &Value,
+) -> AppResult<()> {
+    let attempt = text(args, "attemptId", 64)?;
+    let harness = text(args, "harness", 16)?;
+    let state = text(args, "state", 32)?;
+    if !matches!(harness, "claude" | "codex")
+        || !matches!(
+            state,
+            "running"
+                | "idle"
+                | "failed"
+                | "cancelled"
+                | "cancel_failed"
+                | "interrupted"
+                | "uncertain_launch"
+                | "exited_unobserved"
+        )
+    {
+        return Err(AppError::Invalid("Unknown coding harness or state.".into()));
+    }
+    if args["generation"].as_i64() != Some(binding.generation) {
+        return Err(AppError::Conflict("Stale minion generation.".into()));
+    }
+    let turn = args["turn"]
+        .as_i64()
+        .and_then(|t| i32::try_from(t).ok())
+        .filter(|t| *t > 0)
+        .ok_or_else(|| AppError::Invalid("Invalid coding turn.".into()))?;
+    let session = args["nativeSessionId"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 128);
+    let exit = args["exitCode"]
+        .as_i64()
+        .and_then(|c| i32::try_from(c).ok());
+    let cancelled = args["cancelled"].as_bool().unwrap_or(false);
+    let prior = sqlx::query("SELECT harness,native_session_id FROM team_coding_attempts WHERE thread_id=$1 AND attempt_id=$2 FOR UPDATE")
+        .bind(binding.thread).bind(attempt).fetch_optional(&mut **tx).await?;
+    if let Some(prior) = &prior {
+        let known: Option<String> = prior.get("native_session_id");
+        if prior.get::<String, _>("harness") != harness
+            || known.as_deref().is_some_and(|k| Some(k) != session)
+        {
+            return Err(AppError::Conflict(
+                "Coding attempt identity changed.".into(),
+            ));
+        }
+    }
+    sqlx::query("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(thread_id,attempt_id) DO UPDATE SET native_session_id=COALESCE(team_coding_attempts.native_session_id,excluded.native_session_id),turn=excluded.turn,state=excluded.state,generation=excluded.generation,exit_code=excluded.exit_code,cancelled=excluded.cancelled,updated_at=now()")
+        .bind(binding.thread).bind(attempt).bind(harness).bind(session).bind(turn).bind(state)
+        .bind(binding.generation).bind(exit).bind(cancelled).bind(binding.actor).execute(&mut **tx).await?;
+    if let Some(op) = args["operationId"].as_str() {
+        crate::integrations::operations::validate_operation(op)?;
+        let named: Option<String> = sqlx::query_scalar("INSERT INTO team_coding_operations(thread_id,operation_id,attempt_id) VALUES($1,$2,$3) ON CONFLICT(thread_id,operation_id) DO UPDATE SET operation_id=excluded.operation_id RETURNING attempt_id")
+            .bind(binding.thread).bind(op).bind(attempt).fetch_optional(&mut **tx).await?;
+        if named.as_deref() != Some(attempt) {
+            return Err(AppError::Conflict(
+                "Operation already names another coding attempt.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Observe quiescence outside the sandbox: after a suspension request, the
+/// minion's turn must have finished before its owner may stop compute.
+pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
+    let row = sqlx::query("SELECT e.thread_id,e.generation,w.conversation_id,w.actor_id,w.grant_id FROM team_minion_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.phase='suspend_requested' AND e.updated_at<now()-interval '2 seconds' ORDER BY e.updated_at LIMIT 1")
+        .fetch_optional(&state.pool).await?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let thread: Uuid = row.get("thread_id");
+    let generation: i64 = row.get("generation");
+    let grant = agent_access::active_grant(state, row.get("grant_id")).await?;
+    let scoped = AppState {
+        authz: Arc::new(
+            state
+                .authz
+                .within_project(grant.org_id, grant.project_id, grant.id),
+        ),
+        ..state.clone()
+    };
+    let history =
+        conversations::history_as(&scoped, row.get("actor_id"), row.get("conversation_id")).await?;
+    let delivered: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND state='delivered'",
+    )
+    .bind(thread)
+    .fetch_one(&state.pool)
+    .await?;
+    let quiet = observed_lifecycle(&history, usize::try_from(delivered).unwrap_or(usize::MAX));
+    let next = if quiet == "running" {
+        "suspend_requested"
+    } else {
+        "quiesced"
+    };
+    let mut tx = state.pool.begin().await?;
+    let changed = sqlx::query("UPDATE team_minion_environments SET phase=$3,updated_at=now() WHERE thread_id=$1 AND generation=$2 AND phase='suspend_requested'")
+        .bind(thread).bind(generation).bind(next).execute(&mut *tx).await?;
+    if next == "quiesced" && changed.rows_affected() == 1 {
+        // Stored status must not keep reporting a stopped environment as running.
+        sqlx::query(
+            "UPDATE team_work SET state=$2,updated_at=now() WHERE thread_id=$1 AND state='running'",
+        )
+        .bind(thread)
+        .bind(quiet)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new().route("/internal/team/minions/lifecycle", post(lifecycle))
+}
+
+/// Privileged owner operations. Only the host lifecycle owner holds the bearer.
+async fn lifecycle(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<Value>,
+) -> AppResult<Json<Value>> {
+    agent_access::service_auth(&state, &headers)?;
+    Ok(Json(lifecycle_action(&state, &input).await?))
+}
+
+pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResult<Value> {
+    let action = text(input, "action", 32)?;
+    if action == "pending" {
+        let mut work = pending(state).await?;
+        let workspaces = super::workspace::pending(state).await?;
+        work["work"]
+            .as_array_mut()
+            .expect("pending array")
+            .extend(workspaces);
+        return Ok(work);
+    }
+    if action.starts_with("workspace_") {
+        return super::workspace::lifecycle(state, action, input).await;
+    }
+    if action == "thread_knowledge" {
+        return super::knowledge_bundle::bundle(state, id(input, "threadId")?).await;
+    }
+    let thread = id(input, "threadId")?;
+    let generation = input["generation"]
+        .as_i64()
+        .filter(|g| *g > 0)
+        .ok_or_else(|| AppError::Invalid("Provide the provider generation.".into()))?;
+    let mut tx = state.pool.begin().await?;
+    let env = sqlx::query("SELECT e.phase,e.generation,e.sandbox_id,w.conversation_id,w.org_id,w.actor_id,w.workspace_id FROM team_minion_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.thread_id=$1 FOR UPDATE OF e")
+        .bind(thread).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+    let phase: String = env.get("phase");
+    let current: i64 = env.get("generation");
+    let result = match action {
+        "activate" => {
+            let sandbox = text(input, "sandboxId", 256)?;
+            let name = text(input, "sandboxName", 256)?;
+            let route = text(input, "routeUrl", 256)?;
+            let url =
+                url::Url::parse(route).map_err(|_| AppError::Invalid("Invalid route.".into()))?;
+            if url.scheme() != "http"
+                || url.host_str() != Some("127.0.0.1")
+                || url.path() != "/"
+                || url.query().is_some()
+            {
+                return Err(AppError::Invalid(
+                    "Minion routes are loopback provider forwards.".into(),
+                ));
+            }
+            let replay = sqlx::query_scalar::<_, Uuid>("SELECT id FROM team_minion_bindings WHERE thread_id=$1 AND generation=$2 AND sandbox_id=$3 AND route_url=$4 AND state='active'")
+                .bind(thread).bind(generation).bind(sandbox).bind(route).fetch_optional(&mut *tx).await?;
+            let binding = if let Some(binding) = replay.filter(|_| {
+                current == generation && matches!(phase.as_str(), "starting" | "active")
+            }) {
+                binding
+            } else {
+                // One owner wins a wake: the provider generation must advance from the
+                // recorded one, and a sleeping thread keeps its provider identity.
+                if generation <= current || !matches!(phase.as_str(), "requested" | "suspended") {
+                    return Err(AppError::Conflict(
+                        "Stale or concurrent thread environment owner.".into(),
+                    ));
+                }
+                if let Some(prior) = env.get::<Option<String>, _>("sandbox_id")
+                    && prior != sandbox
+                {
+                    return Err(AppError::Conflict(
+                        "Thread sandbox identity changed; explicit recovery is required.".into(),
+                    ));
+                }
+                let binding = Uuid::new_v4();
+                sqlx::query("UPDATE team_minion_bindings SET state='revoked',revoked_at=now(),revoke_reason='superseded' WHERE thread_id=$1 AND state='active'")
+                    .bind(thread).execute(&mut *tx).await?;
+                sqlx::query("INSERT INTO team_minion_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,$3,$4,$5,$6)")
+                    .bind(binding).bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
+                // Deliveries wait until the owner confirms this generation's process is serving.
+                sqlx::query("UPDATE team_minion_environments SET phase='starting',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,wake_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
+                    .bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
+                binding
+            };
+            json!({"bindingId":binding,"key":binding_key(&service_secret()?, binding)?,
+                "threadId":thread,"workspaceId":env.get::<Uuid,_>("workspace_id"),
+                "conversationId":env.get::<Uuid,_>("conversation_id"),"generation":generation})
+        }
+        "ready" => {
+            if current != generation || !matches!(phase.as_str(), "starting" | "active") {
+                return Err(AppError::Conflict(
+                    "Only the current starting generation can become ready.".into(),
+                ));
+            }
+            sqlx::query("UPDATE team_minion_environments SET phase='active',updated_at=now() WHERE thread_id=$1")
+                .bind(thread).execute(&mut *tx).await?;
+            json!({"ready":true,"threadId":thread,"generation":generation})
+        }
+        "acknowledge" => {
+            if current != generation || phase != "quiesced" {
+                return Err(AppError::Conflict(
+                    "Suspension is not quiesced for this generation.".into(),
+                ));
+            }
+            sqlx::query("UPDATE team_minion_suspensions SET acknowledged_at=now() WHERE thread_id=$1 AND generation=$2")
+                .bind(thread).bind(generation).execute(&mut *tx).await?;
+            sqlx::query("UPDATE team_minion_bindings SET state='revoked',revoked_at=now(),revoke_reason='suspension_acknowledged' WHERE thread_id=$1 AND generation=$2 AND state='active'")
+                .bind(thread).bind(generation).execute(&mut *tx).await?;
+            sqlx::query("UPDATE team_minion_environments SET phase='suspending',updated_at=now() WHERE thread_id=$1")
+                .bind(thread).execute(&mut *tx).await?;
+            json!({"acknowledged":true,"threadId":thread,"generation":generation})
+        }
+        "stopped" => {
+            let sandbox = text(input, "sandboxId", 256)?;
+            if current != generation
+                || phase != "suspending"
+                || env.get::<Option<String>, _>("sandbox_id").as_deref() != Some(sandbox)
+            {
+                return Err(AppError::Conflict(
+                    "Only an acknowledged generation can be recorded as stopped.".into(),
+                ));
+            }
+            let checkpoint: String = sqlx::query_scalar("UPDATE team_minion_suspensions SET stopped_at=now() WHERE thread_id=$1 AND generation=$2 RETURNING draft_checkpoint")
+                .bind(thread).bind(generation).fetch_one(&mut *tx).await?;
+            sqlx::query("UPDATE team_minion_environments SET phase='suspended',updated_at=now() WHERE thread_id=$1")
+                .bind(thread).execute(&mut *tx).await?;
+            // The owner, not the stopped workload, records the final provider phase.
+            sqlx::query("UPDATE team_work SET workspace_observation=jsonb_set(jsonb_set(workspace_observation,'{phase}','\"suspended\"'),'{draftCheckpoint}',to_jsonb($2::text)),updated_at=now() WHERE thread_id=$1 AND workspace_observation->>'sandboxId'=$3 AND (workspace_observation->>'generation')::bigint=$4")
+                .bind(thread).bind(&checkpoint).bind(sandbox).bind(generation).execute(&mut *tx).await?;
+            json!({"suspended":true,"threadId":thread,"generation":generation,"draftCheckpoint":checkpoint})
+        }
+        "lost" => {
+            // The owner observed the provider sandbox missing. Revoke its key and
+            // hold the work; files and sessions are not silently replaced.
+            let reason = text(input, "reason", 200)?;
+            if current != generation || phase == "lost" {
+                return Err(AppError::Conflict(
+                    "Only the current generation can be recorded lost.".into(),
+                ));
+            }
+            sqlx::query("UPDATE team_minion_bindings SET state='revoked',revoked_at=now(),revoke_reason='provider_lost' WHERE thread_id=$1 AND state='active'")
+                .bind(thread).execute(&mut *tx).await?;
+            sqlx::query("UPDATE team_minion_environments SET phase='lost',lost_reason=$2,wake_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
+                .bind(thread).bind(reason).execute(&mut *tx).await?;
+            sqlx::query("UPDATE team_work SET state='blocked',progress='Thread environment was lost; explicit recovery is required.',updated_at=now() WHERE thread_id=$1")
+                .bind(thread).execute(&mut *tx).await?;
+            json!({"lost":true,"threadId":thread,"generation":generation})
+        }
+        _ => return Err(AppError::Invalid("Unknown lifecycle action.".into())),
+    };
+    tx.commit().await?;
+    Ok(result)
+}
+
+/// Work for the owner: provision, wake on a recorded request, or stop after quiescence.
+async fn pending(state: &AppState) -> AppResult<Value> {
+    let rows = sqlx::query("SELECT e.thread_id,e.phase,e.generation,e.sandbox_id,e.sandbox_name,e.wake_requested_at,w.workspace_id,w.conversation_id,w.org_id,w.actor_id FROM team_minion_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.phase IN ('requested','quiesced') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) ORDER BY e.updated_at LIMIT 20")
+        .fetch_all(&state.pool).await?;
+    let work: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            let phase: String = r.get("phase");
+            json!({"threadId":r.get::<Uuid,_>("thread_id"),
+                "action":match phase.as_str(){"requested"=>"provision","quiesced"=>"stop",_=>"wake"},
+                "generation":r.get::<i64,_>("generation"),"sandboxId":r.get::<Option<String>,_>("sandbox_id"),
+                "sandboxName":r.get::<Option<String>,_>("sandbox_name"),"workspaceId":r.get::<Uuid,_>("workspace_id"),
+                "conversationId":r.get::<Uuid,_>("conversation_id"),"organizationId":r.get::<Uuid,_>("org_id"),"actorId":r.get::<Uuid,_>("actor_id")})
+        })
+        .collect();
+    Ok(json!({"work":work}))
+}
+
+#[cfg(test)]
+#[path = "minion_tests.rs"]
+mod contract_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn derived_keys_are_binding_scoped_and_hide_the_service_secret() {
+        let secret = "s".repeat(64);
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let key = binding_key(&secret, a).unwrap();
+        assert_eq!(key, binding_key(&secret, a).unwrap());
+        assert_ne!(key, binding_key(&secret, b).unwrap());
+        assert_ne!(key, binding_key(&"t".repeat(64), a).unwrap());
+        assert_eq!(key.len(), 64);
+        assert!(!key.contains(&secret));
+    }
+    #[test]
+    fn binding_header_is_single_and_exact() {
+        let mut headers = axum::http::HeaderMap::new();
+        assert_eq!(requested_binding(&headers).unwrap(), None);
+        headers.insert(BINDING_HEADER, "not-a-uuid".parse().unwrap());
+        assert!(requested_binding(&headers).is_err());
+        let id = Uuid::new_v4();
+        headers.insert(BINDING_HEADER, id.to_string().parse().unwrap());
+        assert_eq!(requested_binding(&headers).unwrap(), Some(id));
+        headers.append(BINDING_HEADER, id.to_string().parse().unwrap());
+        assert!(requested_binding(&headers).is_err());
+    }
+}

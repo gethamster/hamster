@@ -89,8 +89,8 @@ fn verify(
     if !CAPABILITIES.contains(&capability) {
         return Err(AppError::Forbidden);
     }
-    let secret =
-        std::env::var("FOUNDRY_ADAM_SERVICE_SECRET").map_err(|_| AppError::Unauthorized)?;
+    let secret = studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")
+        .map_err(|_| AppError::Unauthorized)?;
     if secret.len() < 32 {
         return Err(AppError::Unauthorized);
     }
@@ -176,7 +176,7 @@ async fn session_context(state: &AppState, scope: &Value) -> AppResult<Execution
             std::sync::Arc::new(state.authz.within_project(org, grant.project_id, grant.id));
     }
     let state = &scoped;
-    let row=sqlx::query("SELECT thread_id,creator_id,automation_grant_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND adam_session_id=$3 AND application_id='system-agent'").bind(conversation).bind(org).bind(session).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
+    let row=sqlx::query("SELECT thread_id,creator_id,automation_grant_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND harness_session_id=$3 AND application_id='system-agent'").bind(conversation).bind(org).bind(session).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
     let target: Option<Uuid> = row.get("thread_id");
     let mut context = super::browser_context(state, actor, org, target).await?;
     state
@@ -388,44 +388,42 @@ pub(super) async fn ingress_receipt(
     } else {
         args["receipt"].clone()
     };
-    if let Some(previous) = row.get::<Option<Value>, _>("receipt") {
-        if !previous["nativeDispatch"].is_null() {
-            if receipt["sessionId"] != previous["sessionId"] {
-                return Err(AppError::Conflict(
-                    "Original ingress session changed.".into(),
-                ));
-            }
-            if bind {
-                receipt = previous;
-            } else {
-                receipt["nativeDispatch"] = previous["nativeDispatch"].clone();
-            }
+    if let Some(previous) = row.get::<Option<Value>, _>("receipt")
+        && !previous["nativeDispatch"].is_null()
+    {
+        if receipt["sessionId"] != previous["sessionId"] {
+            return Err(AppError::Conflict(
+                "Original ingress session changed.".into(),
+            ));
+        }
+        if bind {
+            receipt = previous;
+        } else {
+            receipt["nativeDispatch"] = previous["nativeDispatch"].clone();
         }
     }
     let session = c::text(&receipt, "sessionId", 256)?;
-    if let Some(supplied) = args["conversationId"].as_str() {
-        if supplied
+    if let Some(supplied) = args["conversationId"].as_str()
+        && supplied
             != context
                 .conversation_id
                 .ok_or(AppError::Forbidden)?
                 .to_string()
-        {
-            return Err(AppError::Forbidden);
-        }
+    {
+        return Err(AppError::Forbidden);
     }
-    if let Some(supplied) = args["connectionId"].as_str() {
-        if Some(supplied.to_owned())
+    if let Some(supplied) = args["connectionId"].as_str()
+        && Some(supplied.to_owned())
             != row
                 .get::<Option<Uuid>, _>("connection_id")
                 .map(|v| v.to_string())
-        {
-            return Err(AppError::Forbidden);
-        }
+    {
+        return Err(AppError::Forbidden);
     }
-    if let Some(supplied) = args["threadKey"].as_str() {
-        if Some(supplied.to_owned()) != row.get::<Option<String>, _>("thread_key") {
-            return Err(AppError::Forbidden);
-        }
+    if let Some(supplied) = args["threadKey"].as_str()
+        && Some(supplied.to_owned()) != row.get::<Option<String>, _>("thread_key")
+    {
+        return Err(AppError::Forbidden);
     }
     let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
     if !bind && args["state"] != "complete" {
@@ -450,7 +448,7 @@ pub(super) async fn ingress_receipt(
             "Ingress lease expired; reconcile its original session.".into(),
         ));
     }
-    let changed=sqlx::query("UPDATE agent_conversations SET adam_session_id=$2 WHERE id=$1 AND application_id='system-agent' AND (adam_session_id IS NULL OR adam_session_id=$2)").bind(conversation).bind(session).execute(&mut *tx).await?;
+    let changed=sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND application_id='system-agent' AND (harness_session_id IS NULL OR harness_session_id=$2)").bind(conversation).bind(session).execute(&mut *tx).await?;
     if changed.rows_affected() != 1 {
         return Err(AppError::Conflict(
             "Ingress owns a different native session; reconcile it.".into(),
@@ -572,10 +570,9 @@ async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> A
                 | "channel.deliveries"
         )
         && !(operation == "event.complete" && args.get("scope").is_none())
+        && let Some(map) = args.as_object_mut()
     {
-        if let Some(map) = args.as_object_mut() {
-            map.remove("_runtimeOwner");
-        }
+        map.remove("_runtimeOwner");
     }
     match operation {
         "conversation.work" => {

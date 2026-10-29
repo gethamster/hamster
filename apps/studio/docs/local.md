@@ -16,8 +16,8 @@ setup-code file protects first-user enrollment; a random visitor cannot claim an
 existing store.
 
 For a source checkout, build the backend and frontend, put `DATABASE_URL`,
-`FOUNDRY_BIND=127.0.0.1:17410`, `FOUNDRY_PUBLIC_ORIGIN=http://localhost:17410`, and
-`FOUNDRY_WEB_DIR` in a mode-0600 environment file inside a mode-0700 directory.
+`STUDIO_BIND=127.0.0.1:17410`, `STUDIO_PUBLIC_ORIGIN=http://localhost:17410`, and
+`STUDIO_WEB_DIR` in a mode-0600 environment file inside a mode-0700 directory.
 Run `scripts/run-local.sh /private/path/backend.env`. The launcher generates or
 reuses `studio-local-setup-token` beside that file and prints its path, not its
 contents. Open the local URL and enter that setup code, a name, username and a
@@ -37,20 +37,20 @@ credentials still revoke access.
 
 Connecting an external account is optional: configure a registered OIDC provider
 only when wanted. It appears beside local sign-in and is never selected
-implicitly. `FOUNDRY_LOCAL_AUTH=false` explicitly disables local authentication.
+implicitly. `STUDIO_LOCAL_AUTH=false` explicitly disables local authentication.
 Hosted or tenant-federated profiles retain their existing authentication policy.
 Model execution and external integrations still require their own configured
 providers; local account setup, editing and persistence do not.
 
 ## Configuration
 
-Required: `DATABASE_URL`, canonical `FOUNDRY_PUBLIC_ORIGIN`. Optional listener and assets: `FOUNDRY_BIND`, `FOUNDRY_WEB_DIR`, `FOUNDRY_INSTALLATION`.
+Required: `DATABASE_URL`, canonical `STUDIO_PUBLIC_ORIGIN`. Optional listener and assets: `STUDIO_BIND`, `STUDIO_WEB_DIR`, `STUDIO_INSTALLATION`.
 
-Optional Google sign-in requires `FOUNDRY_GOOGLE_CLIENT_ID`, `FOUNDRY_GOOGLE_CLIENT_SECRET`, registered HTTPS callback `<public-origin>/auth/callback`, a trusted local TLS terminator, and explicit Google-subject invitations or `FOUNDRY_BOOTSTRAP_SUBJECT`. Email does not establish membership. Authenticated sessions remain bound to current organization invitations, active membership and current policy.
+Optional Google sign-in requires `STUDIO_GOOGLE_CLIENT_ID`, `STUDIO_GOOGLE_CLIENT_SECRET`, registered HTTPS callback `<public-origin>/auth/callback`, a trusted local TLS terminator, and explicit Google-subject invitations or `STUDIO_BOOTSTRAP_SUBJECT`. Email does not establish membership. Authenticated sessions remain bound to current organization invitations, active membership and current policy.
 
-Backend URLs: `FOUNDRY_ADAM_URL`, `FOUNDRY_HORDE_URL`, `FOUNDRY_RELEASES_URL`, `FOUNDRY_SIGNALS_URL`. Transport is HTTPS or explicitly supported private service/loopback HTTP. `FOUNDRY_ADAM_SERVICE_SECRET` and `FOUNDRY_ADAM_SERVICE_AUDIENCE` must match the configured Adam service adapter. `FOUNDRY_BACKEND_CREDENTIALS_JSON` maps installed backend project IDs to trusted `organizationId`, `tenantId`, optional `hordeToken`, `releasesToken`, `signalsToken` and server-owned `repo`. Organization administrators cannot bind another organization's backend scope.
+Backend URLs: `STUDIO_HARNESS_URL`, `STUDIO_HORDE_URL`, `STUDIO_RELEASES_URL`, `STUDIO_SIGNALS_URL`. Transport is HTTPS or explicitly supported private service/loopback HTTP. `STUDIO_HARNESS_SERVICE_SECRET` and `STUDIO_HARNESS_SERVICE_AUDIENCE` must match the configured Adam service adapter. `STUDIO_BACKEND_CREDENTIALS_JSON` maps installed backend project IDs to trusted `organizationId`, `tenantId`, optional `hordeToken`, `releasesToken`, `signalsToken` and server-owned `repo`. Organization administrators cannot bind another organization's backend scope.
 
-`FOUNDRY_ACCEPTANCE_KEY` is a base64-encoded 32-byte key matching Releases' `RELEASES_FOUNDRY_ACCEPTANCE_KEY`. Configure `RELEASES_FOUNDRY_PROJECTS_JSON` for the migrated tenant/project pairs; these projects reject legacy Adam acceptance proofs. Other projects retain their existing v1 behavior.
+`STUDIO_ACCEPTANCE_KEY` is a base64-encoded 32-byte key matching Releases' `RELEASES_STUDIO_ACCEPTANCE_KEY`. Configure `RELEASES_STUDIO_PROJECTS_JSON` for the migrated tenant/project pairs; these projects reject legacy Adam acceptance proofs. Other projects retain their existing v1 behavior.
 
 ## Local candidate layout
 
@@ -74,7 +74,7 @@ workspace edits, restart, and revocation checks. It never calls `/auth/smoke`:
 
 ```sh
 python3 server/tests/local_standalone_smoke.py \
-  --binary server/target/debug/foundry \
+  --binary server/target/debug/studio \
   --postgres-container <test-postgres-container> --web-dir web/dist
 ```
 

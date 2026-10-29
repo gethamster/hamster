@@ -183,40 +183,6 @@ test("generated artifact overlays preserve release evidence references", () => {
   );
 });
 
-test("validates real editor schema JSON for tables and task lists", async () => {
-  const { getSchema } = await import("@tiptap/core");
-  const { default: StarterKit } = await import("@tiptap/starter-kit");
-  const { TableKit } = await import("@tiptap/extension-table");
-  const { TaskList, TaskItem } = await import("@tiptap/extension-list");
-  const { validArtifactDocument } = await import("./artifact-edits.mjs");
-  const schema = getSchema([
-    StarterKit,
-    TableKit,
-    TaskList,
-    TaskItem.configure({ nested: true }),
-  ]);
-  const paragraph = schema.nodes.paragraph.create(
-    null,
-    schema.text("Table content"),
-  );
-  const cell = schema.nodes.tableCell.create({ colwidth: [160] }, paragraph);
-  const header = schema.nodes.tableHeader.create(null, paragraph);
-  const row = schema.nodes.tableRow.create(null, [header, cell]);
-  const table = schema.nodes.table.create(null, row);
-  const task = schema.nodes.taskItem.create({ checked: true }, paragraph);
-  const tasks = schema.nodes.taskList.create(null, task);
-  const document = schema.nodes.doc.create(null, [table, tasks]).toJSON();
-  assert.equal(validArtifactDocument(document), true);
-  for (const content of [
-    [{ type: "text", text: "No paragraph" }],
-    [{ type: "paragraph", content: [{ type: "table" }] }],
-    [{ type: "table", content: [{ type: "paragraph" }] }],
-    [{ type: "taskList", content: [{ type: "paragraph" }] }],
-    [{ type: "taskItem", content: [{ type: "heading" }] }],
-  ])
-    assert.equal(validArtifactDocument({ type: "doc", content }), false);
-});
-
 test("drafts cannot inherit decisions and stale version decisions are rejected", async () => {
   const { submitArtifactDraft } = await import("./artifact-edits.mjs");
   const { setArtifactReview } = await import("./jobs.mjs");

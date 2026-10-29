@@ -7,12 +7,9 @@ use axum::{
     routing::get,
 };
 use serde_json::json;
-use std::{
-    str::FromStr,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 use tower::ServiceExt;
 
@@ -33,30 +30,16 @@ impl Drop for Environment {
 #[ignore = "isolated TEST_DATABASE_URL; owning Pg/native callback with mocked history, zero models"]
 async fn postgres_retained_derived_history_preserves_acl_and_strict_freshness() -> anyhow::Result<()>
 {
-    let url = std::env::var("TEST_DATABASE_URL")?;
-    let admin = sqlx::PgPool::connect(&url).await?;
-    let schema = format!("retained_sources_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(8)
-        .connect_with(
-            sqlx::postgres::PgConnectOptions::from_str(&url)?
-                .options([("search_path", schema.as_str())]),
-        )
-        .await?;
+    let scratch = studio_db::test_util::TestSchema::create("retained_sources", 8).await?;
+    let pool = scratch.pool();
     let result = exercise(pool.clone()).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     result
 }
 async fn callback(state: &AppState, ctx: &ExecutionContext) -> anyhow::Result<StatusCode> {
     let now = chrono::Utc::now().timestamp();
     let id = ctx.conversation_id.unwrap();
-    let secret = std::env::var("FOUNDRY_ADAM_SERVICE_SECRET")?;
+    let secret = studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?;
     let token = jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
         &json!({
@@ -90,19 +73,18 @@ async fn callback(state: &AppState, ctx: &ExecutionContext) -> anyhow::Result<St
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let _environment = Environment(
         [
-            "FOUNDRY_ORGANIZATION_EXECUTION_JSON",
-            "FOUNDRY_ADAM_SERVICE_SECRET",
-            "FOUNDRY_ADAM_URL",
+            "STUDIO_ORGANIZATION_EXECUTION_JSON",
+            "STUDIO_HARNESS_SERVICE_SECRET",
+            "STUDIO_HARNESS_URL",
         ]
         .into_iter()
         .map(|k| (k, std::env::var(k).ok()))
         .collect(),
     );
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::migrate(&pool).await?;
     let state = AppState {
         pool: pool.clone(),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
         config: Arc::new(crate::config::Config {
             local_auth: Default::default(),
             federation: Default::default(),
@@ -118,7 +100,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
-            adam_service_secret: None,
+            harness_service_secret: None,
         }),
     };
     let actor = Uuid::new_v4();
@@ -163,12 +145,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     });
     unsafe {
         std::env::set_var(
-            "FOUNDRY_ADAM_SERVICE_SECRET",
+            "STUDIO_HARNESS_SERVICE_SECRET",
             Uuid::new_v4().to_string().repeat(2),
         );
-        std::env::set_var("FOUNDRY_ADAM_URL", &runtime);
+        std::env::set_var("STUDIO_HARNESS_URL", &runtime);
         std::env::set_var(
-            "FOUNDRY_ORGANIZATION_EXECUTION_JSON",
+            "STUDIO_ORGANIZATION_EXECUTION_JSON",
             json!({org.to_string():{
             "tenantId":"retained-namespace","projectId":"retained-profile","runtimeUrl":runtime,
             "applicationId":"system-agent","revision":"retained-revision"}})
@@ -185,25 +167,41 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )
     .await?;
     sqlx::query(
-        "UPDATE agent_conversations SET adam_session_id='retained-history-session' WHERE id=$1",
+        "UPDATE agent_conversations SET harness_session_id='retained-history-session' WHERE id=$1",
     )
     .bind(conversation)
     .execute(&pool)
     .await?;
+    // A provenance-carrying record citing the work at version 1. Goals themselves
+    // are OKF files now (ADR 0007); the retained-source rules are what is tested.
+    let goal_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO resources(id,org_id,parent_id,kind,creator_id) VALUES($1,$2,$2,'goal',$3)",
+    )
+    .bind(goal_id)
+    .bind(org)
+    .bind(actor)
+    .execute(&pool)
+    .await?;
+    sqlx::query("INSERT INTO intelligence_records(resource_id,title,body,source_resource_id,source_version) VALUES($1,'Explicit synthetic goal','Recorded from initial work',$2,1)")
+        .bind(goal_id).bind(work).execute(&pool).await?;
+    let mut read = pool.begin().await?;
+    let goal = knowledge::project(&mut read, goal_id).await?;
+    read.commit().await?;
     let mut ctx = super::super::browser_context(&state, actor, org, Some(org)).await?;
-    ctx.conversation_id = Some(conversation);
-    let goal=super::super::goals::execute(&state,&ctx,"goals.put",json!({"operationId":"retained-goal-create",
-        "kind":"goal","parentId":org,"title":"Explicit synthetic goal","body":"Recorded from initial work",
-        "sourceResourceId":work,"sourceVersion":1})).await?;
-    let goal_id = knowledge::id(&goal, "id")?;
-    ctx = super::super::browser_context(&state, actor, org, Some(org)).await?;
     ctx.conversation_id = Some(conversation);
     capture(&state, &ctx, &goal).await?;
     crate::integrations::conversations::history_as(&state, actor, conversation).await?;
     assert_eq!(callback(&state, &ctx).await?, StatusCode::OK);
-    super::super::workspace::execute(&state,&ctx,"workspace.command",json!({"threadId":work,
-        "operationId":"retained-draft-authoring","expectedVersion":1,"action":"create_artifact",
-        "payload":{"title":"Spec","kind":"criteria","body":"Real synthetic authored requirements"}})).await?;
+    super::super::workspace::execute(
+        &state,
+        &ctx,
+        "workspace.command",
+        json!({"threadId":work,
+        "operationId":"retained-draft-authoring","expectedVersion":1,"action":"metadata",
+        "payload":{"title":"Retained synthetic work, revised"}}),
+    )
+    .await?;
     let version: i64 = sqlx::query_scalar("SELECT version FROM resources WHERE id=$1")
         .bind(work)
         .fetch_one(&pool)
@@ -239,11 +237,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "protected snapshot remains strict"
     );
     tx.commit().await?;
-    assert!(
-        super::super::goals::execute(&state, &ctx, "goals.get", json!({"id":goal_id}))
-            .await
-            .is_err()
-    );
     let provenance: i64 =
         sqlx::query_scalar("SELECT source_version FROM intelligence_records WHERE resource_id=$1")
             .bind(goal_id)

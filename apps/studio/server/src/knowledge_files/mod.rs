@@ -1,0 +1,734 @@
+//! Filesystem OKF knowledge: the only store for documents, decisions and the graph.
+//! PostgreSQL stores only heads/receipts and exact S3 references, never file bytes.
+pub(crate) mod acceptance;
+pub mod artifacts;
+pub(crate) mod context;
+mod drafts;
+pub(crate) mod graph;
+#[cfg(test)]
+mod lifecycle_smoke;
+pub(crate) mod okf;
+mod retrieval;
+pub(crate) mod storage;
+mod studio;
+#[cfg(test)]
+mod tests;
+use crate::{
+    AppState,
+    agent_access::{self, Grant},
+    error::{AppError, AppResult},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::Row;
+use std::collections::BTreeSet;
+use storage::ObjectRef;
+pub use storage::Storage;
+use uuid::Uuid;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    id: Uuid,
+    path: String,
+    content: String,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Publish {
+    operation_id: String,
+    expected_revision: Option<Uuid>,
+    files: Vec<File>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Read {
+    revision: Option<Uuid>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    schema_version: u32,
+    project_id: Uuid,
+    revision: Uuid,
+    parent_revision: Option<Uuid>,
+    files: Vec<ManifestFile>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManifestFile {
+    id: Uuid,
+    path: String,
+    object: ObjectRef,
+}
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+fn invalid(message: &str) -> AppError {
+    AppError::Invalid(message.into())
+}
+
+fn validate(files: &[File]) -> AppResult<()> {
+    if files.is_empty() || files.len() > 128 {
+        return Err(invalid(
+            "Publish between 1 and 128 files as a complete snapshot.",
+        ));
+    }
+    let mut paths = BTreeSet::new();
+    let mut ids = BTreeSet::new();
+    let mut total = 0;
+    for file in files {
+        if file.path.len() > 512
+            || !file.path.ends_with(".md")
+            || file.path.starts_with('/')
+            || file.path.contains(['\\', '\0'])
+            || file
+                .path
+                .split('/')
+                .any(|p| p.is_empty() || p == "." || p == "..")
+            || !paths.insert(&file.path)
+            || !ids.insert(file.id)
+        {
+            return Err(invalid(
+                "Knowledge IDs and relative Markdown paths must be unique and scoped.",
+            ));
+        }
+        if matches!(file.path.rsplit('/').next(), Some("index.md" | "log.md")) {
+            return Err(invalid(
+                "Reserved OKF index.md and log.md paths are not concept documents; this endpoint publishes concepts only.",
+            ));
+        }
+        total += file.content.len();
+        if total > 1024 * 1024 {
+            return Err(invalid("Knowledge snapshot exceeds 1 MiB."));
+        }
+        // Preserve the original UTF-8 bytes, including unknown provenance/extension fields.
+        let normalized = file.content.replace("\r\n", "\n");
+        let rest = normalized
+            .strip_prefix("---\n")
+            .ok_or_else(|| invalid("OKF requires YAML frontmatter."))?;
+        let (yaml, _) = rest
+            .split_once("\n---\n")
+            .ok_or_else(|| invalid("OKF frontmatter is not closed."))?;
+        let metadata: serde_yaml::Value =
+            serde_yaml::from_str(yaml).map_err(|_| invalid("Invalid OKF YAML frontmatter."))?;
+        if !metadata.is_mapping()
+            || metadata["type"]
+                .as_str()
+                .is_none_or(|t| t.trim().is_empty())
+        {
+            return Err(invalid("OKF concept frontmatter requires a nonempty type."));
+        }
+        // These are content claims only. They never assign acceptance or access rights.
+    }
+    Ok(())
+}
+
+/// Agents author proposals only. Decided files (accepted, rejected, superseded) keep
+/// their exact bytes; lifecycle changes come from human acceptance (ADR 0007).
+fn lifecycle_guard(base: &[(Uuid, String, String, ObjectRef)], files: &[File]) -> AppResult<()> {
+    for (id, path, content, _) in base {
+        let decided = okf::parse(content)
+            .ok()
+            .and_then(|c| c.status)
+            .is_some_and(|s| s != okf::Status::Proposed);
+        if decided && !files.iter().any(|f| f.id == *id && f.content == *content) {
+            return Err(AppError::Conflict(format!(
+                "{path} is a decided record and cannot be changed or removed; author a proposal that supersedes it."
+            )));
+        }
+    }
+    for file in files {
+        let unchanged = base.iter().any(|b| b.0 == file.id && b.2 == file.content);
+        let claimed = okf::parse(&file.content).ok().and_then(|c| c.status);
+        if !unchanged && claimed.is_some_and(|s| s != okf::Status::Proposed) {
+            return Err(invalid(
+                "Only human acceptance in Studio records accepted, rejected or superseded; publish the decision as proposed.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Called only after the owning external-agent boundary admits and guards the grant.
+pub async fn execute(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    args: &Value,
+) -> AppResult<Value> {
+    let storage = Storage::configured()?;
+    execute_with_storage(state, grant, operation, args, &storage).await
+}
+
+/// Trusted identity supplied by either the existing grant boundary or native context.
+struct Authority<'a> {
+    actor_id: Uuid,
+    org_id: Uuid,
+    project_id: Uuid,
+    grant: Option<&'a Grant>,
+    native: Option<&'a crate::intelligence::ExecutionContext>,
+}
+impl<'a> From<&'a Grant> for Authority<'a> {
+    fn from(grant: &'a Grant) -> Self {
+        Self {
+            actor_id: grant.actor_id,
+            org_id: grant.org_id,
+            project_id: grant.project_id,
+            grant: Some(grant),
+            native: None,
+        }
+    }
+}
+async fn authorize(state: &AppState, authority: &Authority<'_>, action: &str) -> AppResult<()> {
+    if let Some(grant) = authority.grant {
+        let current = agent_access::active_grant(state, grant.id).await?;
+        if current.actor_id != authority.actor_id
+            || current.project_id != authority.project_id
+            || current.org_id != authority.org_id
+        {
+            return Err(AppError::Forbidden);
+        }
+    }
+    if let Some(context) = authority.native {
+        if let Some(id) = context.external_grant_id {
+            let grant = agent_access::active_grant(state, id).await?;
+            if grant.actor_id != authority.actor_id
+                || grant.project_id != authority.project_id
+                || grant.org_id != authority.org_id
+            {
+                return Err(AppError::Forbidden);
+            }
+        }
+        crate::intelligence::coordination::validate_automation_context(state, context).await?;
+        for member in &context.audience {
+            state
+                .authz
+                .check(*member, authority.org_id, authority.project_id, "read")
+                .await?;
+        }
+    }
+    state
+        .authz
+        .check(
+            authority.actor_id,
+            authority.org_id,
+            authority.project_id,
+            action,
+        )
+        .await
+}
+
+/// Native Chief operations retain their verified conversation and audience authority.
+pub async fn execute_native(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    operation: &str,
+    args: &Value,
+) -> AppResult<Value> {
+    let project = context
+        .project_id
+        .ok_or_else(|| invalid("Select a project for filesystem knowledge."))?;
+    let authority = Authority {
+        actor_id: context.actor_id,
+        org_id: context.organization_id,
+        project_id: project,
+        grant: None,
+        native: Some(context),
+    };
+    let storage = Storage::configured()?;
+    if operation == "knowledge.draft" {
+        return drafts::execute(state, context, args, &storage).await;
+    }
+    match execute_authorized(state, &authority, operation, args, &storage).await {
+        Err(AppError::NotFound) if operation == "knowledge.read" && args["revision"].is_null() => {
+            authorize(state, &authority, "read").await?;
+            let head: Option<Uuid> = sqlx::query_scalar::<_, Option<Uuid>>(
+                "SELECT revision FROM knowledge_file_heads WHERE project_id=$1",
+            )
+            .bind(project)
+            .fetch_optional(&state.pool)
+            .await?
+            .flatten();
+            if head.is_some() {
+                return Err(AppError::NotFound);
+            }
+            Ok(json!({"revision":null,"files":[]}))
+        }
+        result => result,
+    }
+}
+
+/// Explicit storage injection lets live tests use the same publication boundary.
+pub async fn execute_with_storage(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    args: &Value,
+    storage: &Storage,
+) -> AppResult<Value> {
+    execute_authorized(state, &Authority::from(grant), operation, args, storage).await
+}
+async fn execute_authorized(
+    state: &AppState,
+    grant: &Authority<'_>,
+    operation: &str,
+    args: &Value,
+    storage: &Storage,
+) -> AppResult<Value> {
+    match operation {
+        "knowledge.publish" => {
+            // Require an explicit null for the initial revision; omission is not an accidental create.
+            if args.get("expectedRevision").is_none() {
+                return Err(invalid(
+                    "Provide expectedRevision, null only for the initial publication.",
+                ));
+            }
+            let input: Publish = serde_json::from_value(args.clone())
+                .map_err(|_| invalid("Invalid knowledge publication."))?;
+            publish(state, grant, input, storage).await
+        }
+        "knowledge.accepted" => {
+            authorize(state, grant, "read").await?;
+            let accepted = acceptance::current(
+                state,
+                grant.project_id,
+                args["appliesTo"]
+                    .as_str()
+                    .or(args["applicability"].as_str()),
+            )
+            .await?;
+            let mut decisions = Vec::new();
+            for reference in accepted.as_array().into_iter().flatten() {
+                let revision = serde_json::from_value(reference["revision"].clone())
+                    .map_err(anyhow::Error::from)?;
+                let snapshot = read(state, grant, Some(revision), storage).await?;
+                let file = snapshot["files"]
+                    .as_array()
+                    .and_then(|files| files.iter().find(|f| f["id"] == reference["fileId"]))
+                    .ok_or(AppError::NotFound)?;
+                decisions.push(json!({"acceptance":reference,"file":file}));
+            }
+            authorize(state, grant, "read").await?;
+            Ok(json!({"decisions":decisions}))
+        }
+        // Before the first publication there is no revision: an empty corpus, not an error.
+        "knowledge.search" | "knowledge.list" | "knowledge.context"
+            if args["revision"].is_null() && head(state, grant.project_id).await?.is_none() =>
+        {
+            authorize(state, grant, "read").await?;
+            Ok(
+                json!({"revision":null,"results":[],"documents":[],"applicableDecisions":[],
+                "method":[],"openProposals":[],"historical":[],"openQuestions":[],"relatedWork":[],
+                "empty":true}),
+            )
+        }
+        "knowledge.search" | "knowledge.list" | "knowledge.get" | "knowledge.neighbors" => {
+            retrieval::execute(state, grant, operation, args, storage).await
+        }
+        "knowledge.context" => context::prepare(state, grant, args, storage).await,
+        "knowledge.read" => {
+            let input: Read = serde_json::from_value(args.clone())
+                .map_err(|_| invalid("Invalid knowledge read."))?;
+            read(state, grant, input.revision, storage).await
+        }
+        _ => Err(invalid("Unknown knowledge operation.")),
+    }
+}
+
+async fn publish(
+    state: &AppState,
+    grant: &Authority<'_>,
+    input: Publish,
+    storage: &Storage,
+) -> AppResult<Value> {
+    authorize(state, grant, "edit").await?;
+    crate::integrations::operations::validate_operation(&input.operation_id)?;
+    validate(&input.files)?;
+    let fingerprint = digest(&serde_json::to_vec(&input).map_err(anyhow::Error::from)?);
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("INSERT INTO knowledge_file_heads(project_id) VALUES($1) ON CONFLICT DO NOTHING")
+        .bind(grant.project_id)
+        .execute(&mut *tx)
+        .await?;
+    let head: Option<Uuid> = sqlx::query_scalar(
+        "SELECT revision FROM knowledge_file_heads WHERE project_id=$1 FOR UPDATE",
+    )
+    .bind(grant.project_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let prior = sqlx::query("SELECT revision,request_sha256,manifest_ref FROM knowledge_file_publications WHERE project_id=$1 AND actor_id=$2 AND operation_id=$3")
+        .bind(grant.project_id).bind(grant.actor_id).bind(&input.operation_id).fetch_optional(&mut *tx).await?;
+    if let Some(prior) = prior {
+        if prior.get::<String, _>("request_sha256") != fingerprint {
+            return Err(AppError::Conflict(
+                "Operation ID was used with different content.".into(),
+            ));
+        }
+        let receipt = json!({"revision":prior.get::<Uuid,_>("revision"),"manifest":prior.get::<Value,_>("manifest_ref")});
+        tx.commit().await?;
+        return Ok(receipt);
+    }
+    if head != input.expected_revision {
+        return Err(AppError::Conflict(
+            "Published knowledge changed; read the current revision before editing.".into(),
+        ));
+    }
+    if let Some(head) = head {
+        let base = load_unchecked(state, grant.project_id, Some(head), storage).await?;
+        lifecycle_guard(&base.files, &input.files)?;
+    } else {
+        lifecycle_guard(&[], &input.files)?;
+    }
+    let titles: std::collections::HashMap<Uuid, String> = input
+        .files
+        .iter()
+        .map(|f| {
+            (
+                f.id,
+                okf::parse(&f.content).map(|c| c.title).unwrap_or_default(),
+            )
+        })
+        .collect();
+    let mut files = Vec::with_capacity(input.files.len());
+    for file in input.files {
+        let key = format!("projects/{}/files/{}", grant.project_id, file.id);
+        let object = storage.put(&key, file.content.into_bytes()).await?;
+        files.push(ManifestFile {
+            id: file.id,
+            path: file.path,
+            object,
+        });
+    }
+    let commit = Commit {
+        project: grant.project_id,
+        actor: grant.actor_id,
+        operation: input.operation_id,
+        fingerprint,
+        head,
+    };
+    let (revision, reference) = write_manifest(storage, &commit, files.as_slice()).await?;
+    // Upload success does not publish. Recheck live authority before changing the shared head.
+    authorize(state, grant, "edit").await?;
+    commit_head(&mut tx, &commit, revision, &reference, &files, &titles).await?;
+    tx.commit().await?;
+    Ok(json!({"revision":revision,"manifest":reference}))
+}
+
+/// Identity of one publication attempt against an exact base head.
+struct Commit {
+    project: Uuid,
+    actor: Uuid,
+    operation: String,
+    fingerprint: String,
+    head: Option<Uuid>,
+}
+
+async fn write_manifest(
+    storage: &Storage,
+    commit: &Commit,
+    files: &[ManifestFile],
+) -> AppResult<(Uuid, Value)> {
+    let revision = Uuid::new_v4();
+    let manifest = Manifest {
+        schema_version: 1,
+        project_id: commit.project,
+        revision,
+        parent_revision: commit.head,
+        files: files
+            .iter()
+            .map(|f| ManifestFile {
+                id: f.id,
+                path: f.path.clone(),
+                object: f.object.clone(),
+            })
+            .collect(),
+    };
+    let reference = storage
+        .put(
+            &format!("projects/{}/manifests/{revision}.json", commit.project),
+            serde_json::to_vec(&manifest).map_err(anyhow::Error::from)?,
+        )
+        .await?;
+    Ok((
+        revision,
+        serde_json::to_value(reference).map_err(anyhow::Error::from)?,
+    ))
+}
+
+async fn commit_head(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    commit: &Commit,
+    revision: Uuid,
+    reference: &Value,
+    files: &[ManifestFile],
+    titles: &std::collections::HashMap<Uuid, String>,
+) -> AppResult<()> {
+    sqlx::query("INSERT INTO knowledge_file_publications(project_id,revision,parent_revision,actor_id,operation_id,request_sha256,manifest_ref) VALUES($1,$2,$3,$4,$5,$6,$7)")
+        .bind(commit.project).bind(revision).bind(commit.head).bind(commit.actor).bind(&commit.operation)
+        .bind(&commit.fingerprint).bind(reference).execute(&mut **tx).await?;
+    sqlx::query("UPDATE knowledge_file_heads SET revision=$2 WHERE project_id=$1")
+        .bind(commit.project)
+        .bind(revision)
+        .execute(&mut **tx)
+        .await?;
+    artifacts::refresh(tx, commit.project, revision, files, titles).await
+}
+
+/// System-authored change applied to the current head under its lock: upserted
+/// files replace by stable ID and every other file keeps its exact object version.
+/// Callers have already enforced the human or service authority for the change.
+#[cfg(test)]
+pub(crate) async fn apply_system(
+    state: &AppState,
+    project: Uuid,
+    actor: Uuid,
+    operation: &str,
+    upserts: Vec<(Uuid, String, String)>,
+    storage: &Storage,
+) -> AppResult<Uuid> {
+    let mut tx = state.pool.begin().await?;
+    let revision = apply_system_tx(
+        state, &mut tx, project, actor, operation, None, upserts, storage,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(revision.0)
+}
+
+/// As `apply_system`, inside the caller's transaction so receipts commit with the
+/// publication. `expected` refuses the change when the head moved since review.
+/// Returns the revision and whether it replays an earlier identical operation.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn apply_system_tx(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project: Uuid,
+    actor: Uuid,
+    operation: &str,
+    expected: Option<Uuid>,
+    upserts: Vec<(Uuid, String, String)>,
+    storage: &Storage,
+) -> AppResult<(Uuid, bool)> {
+    crate::integrations::operations::validate_operation(operation)?;
+    let fingerprint = digest(&serde_json::to_vec(&upserts).map_err(anyhow::Error::from)?);
+    sqlx::query("INSERT INTO knowledge_file_heads(project_id) VALUES($1) ON CONFLICT DO NOTHING")
+        .bind(project)
+        .execute(&mut **tx)
+        .await?;
+    let head: Option<Uuid> = sqlx::query_scalar(
+        "SELECT revision FROM knowledge_file_heads WHERE project_id=$1 FOR UPDATE",
+    )
+    .bind(project)
+    .fetch_one(&mut **tx)
+    .await?;
+    if let Some(prior) = sqlx::query("SELECT revision,request_sha256 FROM knowledge_file_publications WHERE project_id=$1 AND actor_id=$2 AND operation_id=$3")
+        .bind(project).bind(actor).bind(operation).fetch_optional(&mut **tx).await?
+    {
+        if prior.get::<String, _>("request_sha256") != fingerprint {
+            return Err(AppError::Conflict("Operation ID was used with different content.".into()));
+        }
+        return Ok((prior.get("revision"), true));
+    }
+    if expected.is_some() && head != expected {
+        return Err(AppError::Conflict(
+            "Published knowledge changed; review the current revision first.".into(),
+        ));
+    }
+    let current = match head {
+        Some(head) => {
+            load_unchecked(state, project, Some(head), storage)
+                .await?
+                .files
+        }
+        None => Vec::new(),
+    };
+    let mut all: Vec<File> = current
+        .iter()
+        .filter(|f| !upserts.iter().any(|u| u.0 == f.0))
+        .map(|f| File {
+            id: f.0,
+            path: f.1.clone(),
+            content: f.2.clone(),
+        })
+        .collect();
+    all.extend(upserts.iter().map(|u| File {
+        id: u.0,
+        path: u.1.clone(),
+        content: u.2.clone(),
+    }));
+    validate(&all)?;
+    let titles = all
+        .iter()
+        .map(|f| {
+            (
+                f.id,
+                okf::parse(&f.content).map(|c| c.title).unwrap_or_default(),
+            )
+        })
+        .collect();
+    let mut files = Vec::with_capacity(all.len());
+    for (id, path, _, object) in current
+        .into_iter()
+        .filter(|f| !upserts.iter().any(|u| u.0 == f.0))
+    {
+        files.push(ManifestFile { id, path, object });
+    }
+    for (id, path, content) in upserts {
+        let object = storage
+            .put(
+                &format!("projects/{project}/files/{id}"),
+                content.into_bytes(),
+            )
+            .await?;
+        files.push(ManifestFile { id, path, object });
+    }
+    let commit = Commit {
+        project,
+        actor,
+        operation: operation.to_owned(),
+        fingerprint,
+        head,
+    };
+    let (revision, reference) = write_manifest(storage, &commit, &files).await?;
+    commit_head(tx, &commit, revision, &reference, &files, &titles).await?;
+    Ok((revision, false))
+}
+
+/// One exact published revision, typed for internal readers.
+pub(crate) struct Snapshot {
+    pub revision: Uuid,
+    pub parent_revision: Option<Uuid>,
+    pub files: Vec<(Uuid, String, String, ObjectRef)>,
+}
+
+async fn read(
+    state: &AppState,
+    grant: &Authority<'_>,
+    revision: Option<Uuid>,
+    storage: &Storage,
+) -> AppResult<Value> {
+    let snapshot = load(state, grant, revision, storage).await?;
+    let files: Vec<Value> = snapshot
+        .files
+        .into_iter()
+        .map(|(id, path, content, object)| json!({"id":id,"path":path,"content":content,"object":object}))
+        .collect();
+    Ok(
+        json!({"revision":snapshot.revision,"parentRevision":snapshot.parent_revision,"files":files}),
+    )
+}
+
+/// Current head revision for a project, if any knowledge has been published.
+pub(crate) async fn head(state: &AppState, project: Uuid) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar::<_, Option<Uuid>>(
+        "SELECT revision FROM knowledge_file_heads WHERE project_id=$1",
+    )
+    .bind(project)
+    .fetch_optional(&state.pool)
+    .await?
+    .flatten())
+}
+
+async fn load(
+    state: &AppState,
+    grant: &Authority<'_>,
+    revision: Option<Uuid>,
+    storage: &Storage,
+) -> AppResult<Snapshot> {
+    authorize(state, grant, "read").await?;
+    let snapshot = load_unchecked(state, grant.project_id, revision, storage).await?;
+    authorize(state, grant, "read").await?;
+    Ok(snapshot)
+}
+
+/// Reads an exact revision for a caller that already enforced resource authority.
+pub(crate) async fn load_unchecked(
+    state: &AppState,
+    project: Uuid,
+    revision: Option<Uuid>,
+    storage: &Storage,
+) -> AppResult<Snapshot> {
+    let revision = match revision {
+        Some(revision) => revision,
+        None => sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT revision FROM knowledge_file_heads WHERE project_id=$1",
+        )
+        .bind(project)
+        .fetch_optional(&state.pool)
+        .await?
+        .flatten()
+        .ok_or(AppError::NotFound)?,
+    };
+    let reference: Value = sqlx::query_scalar(
+        "SELECT manifest_ref FROM knowledge_file_publications WHERE project_id=$1 AND revision=$2",
+    )
+    .bind(project)
+    .bind(revision)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let reference: ObjectRef = serde_json::from_value(reference).map_err(anyhow::Error::from)?;
+    let manifest: Manifest =
+        serde_json::from_slice(&storage.read(&reference).await?).map_err(anyhow::Error::from)?;
+    if manifest.project_id != project
+        || manifest.revision != revision
+        || manifest.schema_version != 1
+    {
+        return Err(AppError::Unavailable(
+            "Published manifest identity mismatch.".into(),
+        ));
+    }
+    let mut files = Vec::with_capacity(manifest.files.len());
+    for file in manifest.files {
+        let bytes = storage.read(&file.object).await?;
+        let content = String::from_utf8(bytes).map_err(anyhow::Error::from)?;
+        files.push((file.id, file.path, content, file.object));
+    }
+    Ok(Snapshot {
+        revision,
+        parent_revision: manifest.parent_revision,
+        files,
+    })
+}
+
+/// Public filesystem API uses the same opaque grant and live authority as System MCP.
+pub fn router() -> axum::Router<AppState> {
+    studio::router().route(
+        "/api/v1/knowledge/{operation}",
+        axum::routing::post(http_operation),
+    )
+}
+async fn http_operation(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    axum::extract::Path(operation): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
+    axum::Json(args): axum::Json<Value>,
+) -> AppResult<axum::Json<Value>> {
+    let token = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or(AppError::Unauthorized)?;
+    let (grant, guard) = agent_access::authenticate_token(&state, token).await?;
+    let state = AppState {
+        authz: std::sync::Arc::new(state.authz.within_project(
+            grant.org_id,
+            grant.project_id,
+            grant.id,
+        )),
+        ..state
+    };
+    let result = execute(&state, &grant, &format!("knowledge.{operation}"), &args).await;
+    agent_access::audit_operation(
+        &state,
+        &grant,
+        &format!("knowledge.{operation}"),
+        &args,
+        result.is_ok(),
+    )
+    .await?;
+    guard.commit().await?;
+    Ok(axum::Json(result?))
+}

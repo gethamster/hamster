@@ -114,9 +114,9 @@ pub async fn exercise(
         );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let conversation = c::id(admission, "conversationId")?;
-    let prior = std::env::var("FOUNDRY_ADAM_URL").ok();
+    let prior = studio_core::env::var("STUDIO_HARNESS_URL").ok();
     unsafe {
-        std::env::set_var("FOUNDRY_ADAM_URL", format!("http://{address}"));
+        std::env::set_var("STUDIO_HARNESS_URL", format!("http://{address}"));
     }
     let mock_owner =
         mock_runtime_binding(state, conversation, &format!("http://{address}")).await?;
@@ -180,8 +180,8 @@ pub async fn exercise(
     mock_owner.restore(state).await?;
     unsafe {
         match prior {
-            Some(value) => std::env::set_var("FOUNDRY_ADAM_URL", value),
-            None => std::env::remove_var("FOUNDRY_ADAM_URL"),
+            Some(value) => std::env::set_var("STUDIO_HARNESS_URL", value),
+            None => std::env::remove_var("STUDIO_HARNESS_URL"),
         };
     }
     server.abort();
@@ -212,7 +212,7 @@ pub async fn shared_thread(
         .await?;
     tx.commit().await?;
     unsafe {
-        std::env::set_var("FOUNDRY_CHANNEL_CONNECTIONS_JSON",json!([{"connectionId":connection,"organizationId":org,"provider":"slack","providerWorkspace":"T-smoke","resourceId":resource,"quietSeconds":0}]).to_string());
+        std::env::set_var("STUDIO_CHANNEL_CONNECTIONS_JSON",json!([{"connectionId":connection,"organizationId":org,"provider":"slack","providerWorkspace":"T-smoke","resourceId":resource,"quietSeconds":0}]).to_string());
     }
     let context = super::super::super::browser_context(state, alice, org, None).await?;
     for (member, actor) in [("U-alice", alice), ("U-bob", bob)] {
@@ -258,7 +258,7 @@ pub async fn shared_thread(
         "authorized teammate reply cannot create a replacement conversation"
     );
     let session: String =
-        sqlx::query_scalar("SELECT adam_session_id FROM agent_conversations WHERE id=$1")
+        sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1")
             .bind(conversation)
             .fetch_one(&state.pool)
             .await?;

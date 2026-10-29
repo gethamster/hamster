@@ -143,13 +143,13 @@ class ProducerTests(unittest.TestCase):
             names=["agent","studio","system-helper","walgit"]
             catalog={"completeSystem":True,"schemaVersion":1,"profile":{"artifacts":{name:{"sourceCommit":PIN} for name in names},
                 "services":{"agent":{"artifact":"agent","executable":package+"/bin/native_package.py","runtimeExecutable":package+"/bin/system-agent","arguments":[],"environment":{}},
-                    "studio":{"artifact":"studio","executable":"studio/bin/foundry","arguments":[],"environment":{}},
+                    "studio":{"artifact":"studio","executable":"studio/bin/studio","arguments":[],"environment":{}},
                     "walgit":{"artifact":"walgit","executable":"bin/walgit-server","arguments":[],"environment":{}}}},
                 "applications":{"agentPath":package,"studioPath":"studio","manifest":{"images":{"legacy":"not-native"},"applications":{"agent":{},"studio":{}}}}}
             plan=producer.build_plan(catalog,PIN)
             source=base / "source.tar"
             source.write_bytes(b"synthetic source acquisition")
-            for name,paths in {"agent":[package+"/bin/system-agent"],"studio":["studio/bin/foundry"],
+            for name,paths in {"agent":[package+"/bin/system-agent"],"studio":["studio/bin/studio"],
                 "system-helper":["bin/system","bin/system-worker","bin/system-admission"],
                 "walgit":["libexec/system-native/walgit-server"]}.items():
                 for namepath in paths:

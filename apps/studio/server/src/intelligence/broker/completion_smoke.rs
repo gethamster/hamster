@@ -28,8 +28,8 @@ pub(super) async fn exercise(
     let unavailable = Arc::new(AtomicBool::new(true));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
-    let previous = std::env::var("FOUNDRY_ADAM_URL").ok();
-    unsafe { std::env::set_var("FOUNDRY_ADAM_URL", &origin) }
+    let previous = studio_core::env::var("STUDIO_HARNESS_URL").ok();
+    unsafe { std::env::set_var("STUDIO_HARNESS_URL", &origin) }
     let peer_events = events.clone();
     let peer_revoke = revoke.clone();
     let peer_unavailable = unavailable.clone();
@@ -137,9 +137,9 @@ pub(super) async fn exercise(
     mock_owner.restore(state).await?;
     unsafe {
         if let Some(value) = previous {
-            std::env::set_var("FOUNDRY_ADAM_URL", value)
+            std::env::set_var("STUDIO_HARNESS_URL", value)
         } else {
-            std::env::remove_var("FOUNDRY_ADAM_URL")
+            std::env::remove_var("STUDIO_HARNESS_URL")
         }
     }
     Ok(complete)

@@ -68,10 +68,10 @@ impl Environment {
     fn capture() -> Self {
         Self(
             [
-                "FOUNDRY_ORGANIZATION_EXECUTION_JSON",
-                "FOUNDRY_ADAM_SERVICE_SECRET",
-                "FOUNDRY_ADAM_URL",
-                "FOUNDRY_BACKEND_CREDENTIALS_JSON",
+                "STUDIO_ORGANIZATION_EXECUTION_JSON",
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "STUDIO_HARNESS_URL",
+                "STUDIO_BACKEND_CREDENTIALS_JSON",
             ]
             .into_iter()
             .map(|key| (key, std::env::var(key).ok()))
@@ -96,31 +96,16 @@ impl Drop for Environment {
 #[ignore = "isolated TEST_DATABASE_URL; real owning browser/Pg, mocked native HTTP; zero model/Run/provider calls"]
 async fn postgres_projectless_thread_message_uses_organization_native_owner() -> anyhow::Result<()>
 {
-    use std::str::FromStr;
-    let url = std::env::var("TEST_DATABASE_URL")?;
-    let admin = sqlx::PgPool::connect(&url).await?;
-    let schema = format!("projectless_message_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(8)
-        .connect_with(
-            sqlx::postgres::PgConnectOptions::from_str(&url)?
-                .options([("search_path", schema.as_str())]),
-        )
-        .await?;
+    let scratch = studio_db::test_util::TestSchema::create("projectless_message", 8).await?;
+    let pool = scratch.pool();
     let result =
         tokio::time::timeout(std::time::Duration::from_secs(20), exercise(pool.clone())).await?;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     result
 }
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let _environment = Environment::capture();
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::migrate(&pool).await?;
     let actor = Uuid::new_v4();
     let teammate = Uuid::new_v4();
     let thread = Uuid::new_v4();
@@ -128,7 +113,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let state = AppState {
         pool: pool.clone(),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
         config: Arc::new(crate::config::Config {
             local_auth: Default::default(),
             federation: Default::default(),
@@ -144,7 +128,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
-            adam_service_secret: None,
+            harness_service_secret: None,
         }),
     };
     let mut tx = pool.begin().await?;
@@ -187,10 +171,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         axum::serve(listener, native_router).await.unwrap();
     });
     unsafe {
-        std::env::set_var("FOUNDRY_ORGANIZATION_EXECUTION_JSON",json!({org.to_string():{"tenantId":"organization-namespace","projectId":"organization-profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"synthetic-native-revision"}}).to_string());
-        std::env::set_var("FOUNDRY_ADAM_SERVICE_SECRET", &native.secret);
-        std::env::set_var("FOUNDRY_ADAM_URL", &runtime);
-        std::env::set_var("FOUNDRY_BACKEND_CREDENTIALS_JSON", "{}");
+        std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON",json!({org.to_string():{"tenantId":"organization-namespace","projectId":"organization-profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"synthetic-native-revision"}}).to_string());
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", &native.secret);
+        std::env::set_var("STUDIO_HARNESS_URL", &runtime);
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
     }
     let token = "p".repeat(43);
     sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'synthetic-csrf','smoke',now()+interval '1 hour')").bind(Uuid::new_v4()).bind(actor).bind(hex::encode(Sha256::digest(token.as_bytes()))).execute(&pool).await?;

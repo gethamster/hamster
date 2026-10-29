@@ -123,7 +123,7 @@ async fn execute_as(
         .is_some_and(|value| value["__pending"] == true);
     if receipt.is_some() && !replaying {
         tx.commit().await?;
-        return Ok(project_thread(state, actor, id).await?);
+        return project_thread(state, actor, id).await;
     }
     if !replaying
         && input
@@ -138,7 +138,7 @@ async fn execute_as(
         // Reserve before I/O. Service reconciliation retains this operation identity.
         let dispatched_payload = if input.action == "forward_message" {
             forward_payload(
-                &state,
+                state,
                 &mut tx,
                 actor,
                 org,
@@ -161,7 +161,7 @@ async fn execute_as(
                 expected_version: input.expected_version,
                 payload: dispatched_payload.clone(),
             };
-            store_message(&state, &mut tx, actor, org, id, &message).await?;
+            store_message(state, &mut tx, actor, org, id, &message).await?;
         }
         if input.action == "answer_question" {
             validate_answer(&mut tx, actor, id, &input.payload).await?;
@@ -179,7 +179,7 @@ async fn execute_as(
         )
         .await?;
         tx.commit().await?;
-        let thread = project_thread(&state, actor, id).await?;
+        let thread = project_thread(state, actor, id).await?;
         let dispatched_action = if input.action == "forward_message" {
             "message"
         } else {
@@ -187,7 +187,7 @@ async fn execute_as(
         };
         let patch = if origin == CommandOrigin::BrowserHuman {
             crate::integrations::dispatch_human(
-                &state,
+                state,
                 actor,
                 &thread,
                 dispatched_action,
@@ -197,7 +197,7 @@ async fn execute_as(
             .await?
         } else {
             crate::integrations::delivery::dispatch_with_maintenance(
-                &state,
+                state,
                 actor,
                 &thread,
                 dispatched_action,
@@ -220,9 +220,9 @@ async fn execute_as(
         )
         .await?;
         tx.commit().await?;
-        return Ok(project_thread(state, actor, id).await?);
+        return project_thread(state, actor, id).await;
     }
-    mutate(&state, &mut tx, actor, org, id, &input).await?;
+    mutate(state, &mut tx, actor, org, id, &input).await?;
     if !matches!(input.action.as_str(), "pin" | "unpin") {
         sqlx::query("UPDATE resources SET version=version+1,updated_at=now() WHERE id=$1")
             .bind(id)
@@ -240,19 +240,19 @@ async fn execute_as(
     }
     finish_operation(&mut tx, org, actor, &input.operation_id, &json!({"id":id})).await?;
     tx.commit().await?;
-    Ok(project_thread(state, actor, id).await?)
+    project_thread(state, actor, id).await
 }
 
 fn permission(action: &str) -> AppResult<&'static str> {
     Ok(match action {
         "message" | "forward_message" | "add_link" | "remove_link" | "answer_question" => "comment",
-        "pin" | "unpin" | "artifact_metadata" | "request_review" | "review" | "withdraw_review" => {
-            "read"
-        }
+        "pin" | "unpin" | "request_review" | "review" | "withdraw_review" => "read",
         "metadata" | "membership_add" | "membership_remove" | "membership_move"
-        | "create_artifact" | "create_discussion" | "assign_question" => "edit",
+        | "create_artifact" | "create_discussion" | "assign_question" | "propose_knowledge" => {
+            "edit"
+        }
         "add_participant" | "remove_participant" | "release_policy" => "manage_access",
-        "accept" => "approve",
+        "accept" | "accept_knowledge" => "approve",
         "build" | "feedback" | "stop" | "retry" | "finding" | "resolve_finding" => "execute",
         "release" => "release",
         _ => return Err(AppError::Invalid("This command is not supported.".into())),
@@ -295,16 +295,31 @@ async fn mutate(
 ) -> AppResult<()> {
     let p = &c.payload;
     match c.action.as_str() {
+        "accept_knowledge" => {
+            crate::knowledge_files::acceptance::accept(
+                state,
+                tx,
+                actor,
+                org,
+                id,
+                &c.operation_id,
+                p,
+            )
+            .await?;
+        }
+        "propose_knowledge" => {
+            crate::knowledge_files::acceptance::propose(state, tx, actor, org, id, p).await?;
+        }
         "assign_question" => {
             let question = payload_id(p, "questionId")?;
             let assignee = payload_id(p, "assigneeId")?;
             state
                 .authz
-                .check_in_tx(&mut **tx, assignee, org, id, "read")
+                .check_in_tx(tx, assignee, org, id, "read")
                 .await?;
             state
                 .authz
-                .check_in_tx(&mut **tx, assignee, org, id, "comment")
+                .check_in_tx(tx, assignee, org, id, "comment")
                 .await?;
             let changed=sqlx::query("UPDATE workspace_questions SET assignee_id=$3 WHERE id=$1 AND thread_id=$2 AND status='open'").bind(question).bind(id).bind(assignee).execute(&mut **tx).await?.rows_affected();
             if changed != 1 {
@@ -334,7 +349,7 @@ async fn mutate(
                 }
                 state
                     .authz
-                    .check_in_tx(&mut **tx, actor, org, parent, "comment")
+                    .check_in_tx(tx, actor, org, parent, "comment")
                     .await?;
             }
             let discussion = Uuid::new_v4();
@@ -362,7 +377,7 @@ async fn mutate(
                 }
                 state
                     .authz
-                    .check_in_tx(&mut **tx, actor, org, resource, "read")
+                    .check_in_tx(tx, actor, org, resource, "read")
                     .await?;
             }
             if c.action == "pin" {
@@ -381,7 +396,7 @@ async fn mutate(
                 state
                     .authz
                     .require_delegation_in_tx(
-                        &mut **tx,
+                        tx,
                         actor,
                         org,
                         id,
@@ -395,11 +410,11 @@ async fn mutate(
                     .await?;
                 state
                     .authz
-                    .check_in_tx(&mut **tx, actor, org, project, "read")
+                    .check_in_tx(tx, actor, org, project, "read")
                     .await?;
                 state
                     .authz
-                    .check_in_tx(&mut **tx, actor, org, project, "create")
+                    .check_in_tx(tx, actor, org, project, "create")
                     .await?;
                 let matches: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2)",
@@ -428,7 +443,7 @@ async fn mutate(
                         .execute(&mut **tx)
                         .await?;
                     crate::authz::Authorization::bump_in_tx(
-                        &mut **tx,
+                        tx,
                         org,
                         actor,
                         id,
@@ -451,7 +466,7 @@ async fn mutate(
             }
             if p.get("brief").is_some() {
                 return Err(AppError::Invalid(
-                    "Edit the Brief document to change its content.".into(),
+                    "The brief is fixed at creation; agents author documents as OKF files.".into(),
                 ));
             }
         }
@@ -481,7 +496,7 @@ async fn mutate(
             if role == "reviewer" {
                 state
                     .authz
-                    .grant_participant_role_in_tx(&mut **tx, org, id, actor, target, "Reviewer")
+                    .grant_participant_role_in_tx(tx, org, id, actor, target, "Reviewer")
                     .await?;
             }
             sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,$3) ON CONFLICT(thread_id,user_id) DO UPDATE SET role=CASE WHEN workspace_thread_members.role='owner' THEN 'owner' ELSE excluded.role END").bind(id).bind(target).bind(role).execute(&mut **tx).await?;
@@ -540,7 +555,7 @@ async fn mutate(
             let child = payload_id(p, "childId")?;
             state
                 .authz
-                .check_in_tx(&mut **tx, actor, org, child, "edit")
+                .check_in_tx(tx, actor, org, child, "edit")
                 .await?;
             let kind: String =
                 sqlx::query_scalar("SELECT thread_kind FROM workspace_threads WHERE id=$1")
@@ -578,17 +593,15 @@ async fn mutate(
             .execute(&mut **tx)
             .await?;
         }
-        "create_artifact" => {
-            let title = p["title"].as_str().unwrap_or("Untitled");
-            validate_text(title, 120, "Provide a title up to 120 characters.")?;
-            let body = p["body"].as_str().unwrap_or("");
-            if body.len() > 100_000 {
-                return Err(AppError::Invalid("The document is too large.".into()));
+        "create_artifact" | "link_artifact" => {
+            // Artifacts are agent-authored OKF files; Studio only binds an exact file.
+            if p.get("body").is_some() || p.get("document").is_some() {
+                return Err(AppError::Invalid(
+                    "Documents are authored as OKF files by agents; link a published file ID."
+                        .into(),
+                ));
             }
             let kind = p["kind"].as_str().unwrap_or("document");
-            if !["brief", "criteria", "plan", "document"].contains(&kind) {
-                return Err(AppError::Invalid("Unsupported artifact type.".into()));
-            }
             if ["brief", "criteria", "plan"].contains(&kind) {
                 let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_artifacts WHERE thread_id=$1 AND kind=$2)").bind(id).bind(kind).fetch_one(&mut **tx).await?;
                 if exists {
@@ -597,33 +610,18 @@ async fn mutate(
                     ));
                 }
             }
-            let doc =
-                crate::documents::create_in_transaction(tx, actor, org, id, title, body).await?;
-            sqlx::query(
-                "INSERT INTO workspace_artifacts(document_id,thread_id,kind) VALUES($1,$2,$3)",
+            let file = payload_id(p, "fileId")?;
+            crate::knowledge_files::artifacts::link_in_transaction(
+                state, tx, actor, org, id, file, kind,
             )
-            .bind(doc)
-            .bind(id)
-            .bind(kind)
-            .execute(&mut **tx)
             .await?;
-        }
-        "artifact_metadata" => {
-            let document = artifact(state, tx, actor, org, id, p, "edit").await?;
-            if p.get("body").is_some() || p.get("document").is_some() {
-                return Err(AppError::Conflict(
-                    "Document content must be edited through its collaborative connection.".into(),
-                ));
-            }
-            let title = text(p, "title", 120)?;
-            sqlx::query("UPDATE resources SET data=jsonb_set(data,'{title}',to_jsonb($2::text)),version=version+1,updated_at=now() WHERE id=$1").bind(document).bind(title).execute(&mut **tx).await?;
         }
         "request_review" => {
             let document = artifact(state, tx, actor, org, id, p, "edit").await?;
             let reviewer = payload_id(p, "reviewerId")?;
             state
                 .authz
-                .check_in_tx(&mut **tx, reviewer, org, document, "approve")
+                .check_in_tx(tx, reviewer, org, document, "approve")
                 .await?;
             let before: i64 =
                 sqlx::query_scalar("SELECT version FROM resources WHERE id=$1 FOR UPDATE")
@@ -639,7 +637,7 @@ async fn mutate(
                 ));
             }
             let checkpoint =
-                crate::documents::checkpoint_in_transaction(tx, document, actor).await?;
+                crate::knowledge_files::artifacts::checkpoint_in_transaction(tx, document).await?;
             let version: i64 =
                 sqlx::query_scalar("SELECT version FROM resources WHERE id=$1 FOR UPDATE")
                     .bind(document)
@@ -663,7 +661,7 @@ async fn mutate(
             }
             state
                 .authz
-                .check_in_tx(&mut **tx, actor, org, id, "release")
+                .check_in_tx(tx, actor, org, id, "release")
                 .await?;
             sqlx::query("UPDATE workspace_threads SET release_policy=$2 WHERE id=$1")
                 .bind(id)
@@ -696,10 +694,7 @@ pub(super) async fn artifact(
     if !exists {
         return Err(AppError::NotFound);
     }
-    state
-        .authz
-        .check_in_tx(&mut **tx, actor, org, id, action)
-        .await?;
+    state.authz.check_in_tx(tx, actor, org, id, action).await?;
     Ok(id)
 }
 async fn store_message(
@@ -723,7 +718,7 @@ async fn store_message(
         }
         state
             .authz
-            .check_in_tx(&mut **tx, actor, org, id, "comment")
+            .check_in_tx(tx, actor, org, id, "comment")
             .await?;
     }
     sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id,context_id,provenance) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(thread_id,author_id,operation_id) DO NOTHING").bind(Uuid::new_v4()).bind(thread).bind(actor).bind(content).bind(&c.operation_id).bind(context).bind(c.payload.get("provenance").cloned().unwrap_or_else(||json!({}))).execute(&mut **tx).await?;
@@ -745,15 +740,15 @@ async fn forward_payload(
     }
     state
         .authz
-        .check_in_tx(&mut **tx, actor, org, source, "read")
+        .check_in_tx(tx, actor, org, source, "read")
         .await?;
     state
         .authz
-        .check_in_tx(&mut **tx, actor, org, destination, "comment")
+        .check_in_tx(tx, actor, org, destination, "comment")
         .await?;
     state
         .authz
-        .ensure_audience_subset_in_tx(&mut **tx, org, source, destination)
+        .ensure_audience_subset_in_tx(tx, org, source, destination)
         .await?;
     if destination != thread {
         let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_artifacts WHERE thread_id=$1 AND document_id=$2) OR EXISTS(SELECT 1 FROM workspace_discussions WHERE thread_id=$1 AND id=$2)").bind(thread).bind(destination).fetch_one(&mut **tx).await?;
@@ -821,7 +816,7 @@ pub(super) async fn set_parents(
     for parent in parents {
         state
             .authz
-            .check_in_tx(&mut **tx, actor, org, *parent, "edit")
+            .check_in_tx(tx, actor, org, *parent, "edit")
             .await?;
         let parent_kind:Option<String>=sqlx::query_scalar("SELECT t.thread_kind FROM workspace_threads t JOIN resources r ON r.id=t.id WHERE t.id=$1 AND r.org_id=$2").bind(parent).bind(org).fetch_optional(&mut **tx).await?;
         if parent_kind.as_deref() != Some(required) || *parent == id {
@@ -845,25 +840,8 @@ pub(super) async fn set_parents(
 fn protected_human_action(action: &str) -> bool {
     matches!(
         action,
-        "review" | "withdraw_review" | "accept" | "release" | "release_policy"
+        "review" | "withdraw_review" | "accept" | "accept_knowledge" | "release" | "release_policy"
     )
-}
-#[cfg(test)]
-mod external_human_tests {
-    #[test]
-    fn external_permission_never_records_human_approval() {
-        for action in [
-            "review",
-            "withdraw_review",
-            "accept",
-            "release",
-            "release_policy",
-        ] {
-            assert!(super::protected_human_action(action));
-        }
-        assert!(!super::protected_human_action("request_review"));
-        assert!(!super::protected_human_action("build"));
-    }
 }
 
 /// Execute an already authenticated human review using the caller's proof transaction.
@@ -881,7 +859,7 @@ pub(crate) async fn review_in_transaction(
     crate::integrations::operations::validate_operation(operation)?;
     state
         .authz
-        .check_in_tx(&mut **tx, human.user_id, org, thread, "read")
+        .check_in_tx(tx, human.user_id, org, thread, "read")
         .await?;
     let request = json!({"threadId":thread,"action":"review","payload":payload,"expectedVersion":expected_version});
     if let Some(receipt) =
@@ -918,4 +896,21 @@ pub(crate) async fn review_in_transaction(
     .await?;
     finish_operation(tx, org, human.user_id, operation, &receipt).await?;
     Ok(receipt)
+}
+#[cfg(test)]
+mod external_human_tests {
+    #[test]
+    fn external_permission_never_records_human_approval() {
+        for action in [
+            "review",
+            "withdraw_review",
+            "accept",
+            "release",
+            "release_policy",
+        ] {
+            assert!(super::protected_human_action(action));
+        }
+        assert!(!super::protected_human_action("request_review"));
+        assert!(!super::protected_human_action("build"));
+    }
 }

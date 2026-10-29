@@ -60,7 +60,7 @@ pub(super) async fn prepare(
             )
             .await?;
     }
-    let (session,version):(String,i64)=sqlx::query_as("SELECT c.adam_session_id,r.version FROM agent_conversations c JOIN resources r ON r.id=$2 AND r.org_id=c.org_id WHERE c.id=$1 AND c.org_id=$3 AND c.application_id='system-agent' AND c.adam_session_id IS NOT NULL AND c.thread_id=$2")
+    let (session,version):(String,i64)=sqlx::query_as("SELECT c.harness_session_id,r.version FROM agent_conversations c JOIN resources r ON r.id=$2 AND r.org_id=c.org_id WHERE c.id=$1 AND c.org_id=$3 AND c.application_id='system-agent' AND c.harness_session_id IS NOT NULL AND c.thread_id=$2")
         .bind(conversation).bind(target).bind(ctx.organization_id).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
     let rows=sqlx::query("SELECT id,connection_id,provider_workspace,external_member_id,resource_id FROM intelligence_channel_bindings WHERE org_id=$1 AND actor_id=$2 AND provider='slack' AND revoked_at IS NULL AND ($3::uuid IS NULL OR connection_id=$3) ORDER BY id LIMIT 21")
         .bind(ctx.organization_id).bind(input.respondent_id).bind(input.connection_id).fetch_all(&mut *tx).await?;
@@ -261,15 +261,14 @@ pub async fn respondent_for_request(
     {
         return Err(AppError::Forbidden);
     }
-    if let Some(old) = observation(&mut tx, conversation.org, id, "teammate.attached").await? {
-        if old["inputRequestId"] != request_id
+    if let Some(old) = observation(&mut tx, conversation.org, id, "teammate.attached").await?
+        && (old["inputRequestId"] != request_id
             || old["inputEventId"] != event_id
-            || old["questionDigest"] != c::digest(request)?
-        {
-            return Err(AppError::Conflict(
-                "This teammate route already owns a different native question.".into(),
-            ));
-        }
+            || old["questionDigest"] != c::digest(request)?)
+    {
+        return Err(AppError::Conflict(
+            "This teammate route already owns a different native question.".into(),
+        ));
     }
     tx.commit().await?;
     Ok(Some(route.respondent_id))

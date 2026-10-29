@@ -31,17 +31,12 @@ async fn postgres_versioned_guidance_scope_and_execution_pins() {
         local_container: false,
         agent_mcp_url: None,
         agent_oauth_clients: vec![],
-        adam_service_secret: None,
+        harness_service_secret: None,
     };
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(config),
         authz: authz.clone(),
-        documents: Arc::new(
-            crate::documents::DocumentHub::new(pool.clone())
-                .await
-                .unwrap(),
-        ),
     };
     let org = Uuid::new_v4();
     let alice = Uuid::new_v4();
@@ -80,7 +75,7 @@ async fn postgres_versioned_guidance_scope_and_execution_pins() {
     sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,source) VALUES($1,$2,$2,'user',$3,$4,'allow',true,'bootstrap')").bind(Uuid::new_v4()).bind(org).bind(alice).bind(role).execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
     unsafe {
-        std::env::set_var("FOUNDRY_ORGANIZATION_EXECUTION_JSON",json!({org.to_string():{"tenantId":"synthetic","projectId":"chief","runtimeUrl":"http://127.0.0.1:1/","applicationId":"system-agent","revision":"guidance-fixture"}}).to_string());
+        std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON",json!({org.to_string():{"tenantId":"synthetic","projectId":"chief","runtimeUrl":"http://127.0.0.1:1/","applicationId":"system-agent","revision":"guidance-fixture"}}).to_string());
     }
     let context = super::super::browser_context(&state, alice, org, None)
         .await

@@ -49,10 +49,9 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         if let Some(source) = provenance["sourceId"]
             .as_str()
             .and_then(|value| Uuid::parse_str(value).ok())
+            && state.authz.check(actor, org, source, "read").await.is_err()
         {
-            if state.authz.check(actor, org, source, "read").await.is_err() {
-                continue;
-            }
+            continue;
         }
         if let Some(provenance) = provenance.as_object() {
             for (key, value) in provenance {
@@ -69,11 +68,17 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     let mut artifacts = Vec::new();
     for reference in refs {
         let doc_id: Uuid = reference.get("document_id");
-        match crate::documents::project(state, actor, doc_id).await {
+        match crate::knowledge_files::artifacts::project(state, actor, doc_id).await {
             Ok(mut doc) => {
                 let mut document_permissions = serde_json::Map::new();
                 document_permissions.insert("read".into(), json!(true));
-                for action in ["edit", "comment", "review", "approve"] {
+                // Content is agent-authored through files; Studio never edits it.
+                document_permissions.insert("edit".into(), json!(false));
+                document_permissions.insert(
+                    "requestReview".into(),
+                    json!(state.authz.check(actor, org, doc_id, "edit").await.is_ok()),
+                );
+                for action in ["comment", "review", "approve"] {
                     document_permissions.insert(
                         action.into(),
                         json!(state.authz.check(actor, org, doc_id, action).await.is_ok()),
@@ -110,8 +115,19 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
                 doc["messages"] = json!(context_messages.remove(&doc_id).unwrap_or_default());
                 doc["producer"] = json!("Foundry");
                 doc["pinned"] = json!(pins.contains(&doc_id));
-                let checkpoints=sqlx::query("SELECT c.id,c.document,c.body,c.created_at,v.document_version FROM document_checkpoints c JOIN (SELECT DISTINCT checkpoint_id,document_version FROM workspace_reviews WHERE document_id=$1) v ON v.checkpoint_id=c.id ORDER BY c.created_at,c.id").bind(doc_id).fetch_all(&state.pool).await?;
-                doc["versions"]=json!(checkpoints.into_iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"checkpointId":r.get::<Uuid,_>("id"),"version":r.get::<i64,_>("document_version"),"title":doc["title"],"body":r.get::<String,_>("body"),"document":r.get::<Value,_>("document"),"at":r.get::<chrono::DateTime<chrono::Utc>,_>("created_at")})).collect::<Vec<_>>());
+                // Reviewed versions are exact knowledge revisions of the same file.
+                let reviewed=sqlx::query("SELECT checkpoint_id,document_version,min(created_at) AS at FROM workspace_reviews WHERE document_id=$1 GROUP BY checkpoint_id,document_version ORDER BY min(created_at),checkpoint_id").bind(doc_id).fetch_all(&state.pool).await?;
+                let mut versions = Vec::new();
+                for r in reviewed {
+                    let revision: Uuid = r.get("checkpoint_id");
+                    let Ok(body) =
+                        crate::knowledge_files::artifacts::body_at(state, doc_id, revision).await
+                    else {
+                        continue;
+                    };
+                    versions.push(json!({"id":revision,"checkpointId":revision,"revision":revision,"version":r.get::<i64,_>("document_version"),"title":doc["title"],"body":body,"at":r.get::<chrono::DateTime<chrono::Utc>,_>("at")}));
+                }
+                doc["versions"] = json!(versions);
                 let review_events=sqlx::query("SELECT id,actor_id,data,created_at FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action='document_review' ORDER BY id").bind(org).bind(doc_id).fetch_all(&state.pool).await?;
                 doc["reviewEvents"] = json!(review_events.into_iter().map(|event|{
                     let data:Value=event.get("data");
@@ -198,9 +214,10 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     }
     // External availability must not prevent access to durable human work.
     if source_access {
-        result["executionArtifactVersions"] = source_versions;
-        let frozen_brief:Option<String>=sqlx::query_scalar("SELECT c.body FROM backend_runs b CROSS JOIN LATERAL jsonb_array_elements(b.evidence->'artifactVersions') source JOIN workspace_artifacts a ON a.document_id=(source->>'documentId')::uuid AND a.thread_id=b.thread_id AND a.kind='brief' JOIN document_checkpoints c ON c.id=(source->>'checkpointId')::uuid AND c.document_id=a.document_id WHERE b.thread_id=$1 LIMIT 1").bind(id).fetch_optional(&state.pool).await?;
+        let frozen_brief =
+            crate::knowledge_files::artifacts::frozen_brief(state, id, &source_versions).await?;
         result["executionBrief"] = json!(frozen_brief);
+        result["executionArtifactVersions"] = source_versions;
         match crate::integrations::project_thread(state, actor, id).await {
             Ok(patch) => {
                 if let Some(object) = patch.as_object() {
@@ -226,17 +243,14 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     if let Some(context) = result["backend"]["contextAgent"]["resourceId"]
         .as_str()
         .and_then(|value| Uuid::parse_str(value).ok())
-    {
-        if state
+        && state
             .authz
             .check(actor, org, context, "read")
             .await
             .is_err()
-        {
-            if let Some(backend) = result["backend"].as_object_mut() {
-                backend.remove("contextAgent");
-            }
-        }
+        && let Some(backend) = result["backend"].as_object_mut()
+    {
+        backend.remove("contextAgent");
     }
     if source_access {
         // Owning projection discovers and persists new Horde questions above.
@@ -264,6 +278,15 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     if !source_access {
         result["stage"] = json!("Execution access restricted");
         result["state"] = json!("Needs you");
+    }
+    result["knowledgeProposals"] =
+        crate::knowledge_files::acceptance::proposals(state, actor, org, id).await?;
+    result["teamWork"] = crate::team_work::status(state, actor, org, id).await?;
+    if let Some(project) = row.get::<Option<Uuid>, _>("project_id")
+        && state.authz.check(actor, org, project, "read").await.is_ok()
+    {
+        result["acceptedKnowledge"] =
+            crate::knowledge_files::acceptance::current(state, project, None).await?;
     }
     Ok(result)
 }
@@ -338,47 +361,45 @@ async fn project_delivery(
         preview["preview_id"].as_str(),
         preview["validation_id"].as_str(),
         preview["commit_sha"].as_str(),
-    ) {
-        if preview["state"] == "ready"
-            && checkpoint["payload"]["validation_id"] == validation
-            && checkpoint["payload"]["commit_sha"] == commit
+    ) && preview["state"] == "ready"
+        && checkpoint["payload"]["validation_id"] == validation
+        && checkpoint["payload"]["commit_sha"] == commit
+    {
+        let mut tx = state.pool.begin().await?;
+        let stored = sqlx::query("SELECT data,version FROM resources WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+        let mut data: Value = stored.get("data");
+        let mut versions = data["backendVersions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        // A slower response must not append older evidence after a concurrent refresh.
+        if result["version"].as_i64() == Some(stored.get::<i64, _>("version"))
+            && !versions.iter().any(|v| v["previewId"] == preview_id)
         {
-            let mut tx = state.pool.begin().await?;
-            let stored = sqlx::query("SELECT data,version FROM resources WHERE id=$1 FOR UPDATE")
-                .bind(id)
-                .fetch_one(&mut *tx)
-                .await?;
-            let mut data: Value = stored.get("data");
-            let mut versions = data["backendVersions"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            // A slower response must not append older evidence after a concurrent refresh.
-            if result["version"].as_i64() == Some(stored.get::<i64, _>("version"))
-                && !versions.iter().any(|v| v["previewId"] == preview_id)
-            {
-                let number = versions.len() + 1;
-                let checks=checkpoint["payload"]["passed_checks"].as_array().cloned().unwrap_or_default().into_iter().enumerate().map(|(index,check)|json!({"id":format!("{validation}:{index}"),"label":check.as_str().or_else(||check["name"].as_str()).unwrap_or("Validated checkpoint check"),"status":"passed","evidence":check.as_str().or_else(||check["evidence"].as_str()).unwrap_or(""),"receipt":check})).collect::<Vec<_>>();
-                let changes = if backend["changes"]["head_sha"] == commit {
-                    backend["changes"]["files"]
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                versions.push(json!({"id":validation,"number":number,"description":result["title"],"at":chrono::Utc::now(),"commit":commit,"previewId":preview_id,"artifactDigest":preview["artifact_digest"],"artifactVersions":result["executionArtifactVersions"],"brief":result["executionBrief"],"changes":changes,"preview":{"status":"ready","url":preview["url"],"checks":checks}}));
-                data["backendVersions"] = json!(versions);
-                sqlx::query(
-                    "UPDATE resources SET data=$2,version=version+1,updated_at=now() WHERE id=$1",
-                )
-                .bind(id)
-                .bind(data)
-                .execute(&mut *tx)
-                .await?;
-            }
-            tx.commit().await?;
+            let number = versions.len() + 1;
+            let checks=checkpoint["payload"]["passed_checks"].as_array().cloned().unwrap_or_default().into_iter().enumerate().map(|(index,check)|json!({"id":format!("{validation}:{index}"),"label":check.as_str().or_else(||check["name"].as_str()).unwrap_or("Validated checkpoint check"),"status":"passed","evidence":check.as_str().or_else(||check["evidence"].as_str()).unwrap_or(""),"receipt":check})).collect::<Vec<_>>();
+            let changes = if backend["changes"]["head_sha"] == commit {
+                backend["changes"]["files"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            versions.push(json!({"id":validation,"number":number,"description":result["title"],"at":chrono::Utc::now(),"commit":commit,"previewId":preview_id,"artifactDigest":preview["artifact_digest"],"artifactVersions":result["executionArtifactVersions"],"brief":result["executionBrief"],"changes":changes,"preview":{"status":"ready","url":preview["url"],"checks":checks}}));
+            data["backendVersions"] = json!(versions);
+            sqlx::query(
+                "UPDATE resources SET data=$2,version=version+1,updated_at=now() WHERE id=$1",
+            )
+            .bind(id)
+            .bind(data)
+            .execute(&mut *tx)
+            .await?;
         }
+        tx.commit().await?;
     }
     let data: Value = sqlx::query_scalar("SELECT data FROM resources WHERE id=$1")
         .bind(id)
@@ -523,24 +544,24 @@ async fn project_delivery(
         // The fresh owning integration decides phase. Historical versions and
         // release receipts cannot override a newer or unresolved Run revision.
         result["records"]["prototypes"]=json!(versions.iter().map(|v|json!({"id":v["previewId"],"threadId":id,"title":result["title"],"revision":v["number"],"versionId":v["id"],"url":v["preview"]["url"],"commit":v["commit"],"artifactDigest":v["artifactDigest"],"changes":v["changes"],"brief":v["brief"],"artifactIds":artifact_ids(&v["artifactVersions"]),"artifactVersions":v["artifactVersions"],"at":v["at"]})).collect::<Vec<_>>());
-        if let Some(acceptance) = backend["acceptance"].get("payload") {
-            if let Some(accepted) = versions.iter().find(|version| {
+        if let Some(acceptance) = backend["acceptance"].get("payload")
+            && let Some(accepted) = versions.iter().find(|version| {
                 version["id"] == acceptance["validation_id"]
                     && version["commit"] == acceptance["commit_sha"]
                     && version["artifactDigest"] == acceptance["artifact_digest"]
-            }) {
-                result["lifecycle"]["reviews"]=json!(acceptance["approval_decisions"].as_array().cloned().unwrap_or_default().into_iter().enumerate().map(|(i,a)|json!({"id":format!("{}:{i}",acceptance["validation_id"]),"versionId":acceptance["validation_id"],"actorId":a["reviewer_id"],"decision":"approved","comment":"","at":acceptance["accepted_at"]})).collect::<Vec<_>>());
-                result["records"]["approvals"] = json!([{"id":backend["acceptance"]["operationId"],"threadId":id,"title":result["title"],"revision":accepted["number"],"prototypeId":accepted["previewId"],"artifactIds":artifact_ids(&acceptance["artifact_versions"]),"artifactVersions":acceptance["artifact_versions"],"status":"approved","approvedBy":acceptance["actor_id"],"approvedAt":acceptance["accepted_at"],"at":acceptance["accepted_at"]}]);
-            }
+            })
+        {
+            result["lifecycle"]["reviews"]=json!(acceptance["approval_decisions"].as_array().cloned().unwrap_or_default().into_iter().enumerate().map(|(i,a)|json!({"id":format!("{}:{i}",acceptance["validation_id"]),"versionId":acceptance["validation_id"],"actorId":a["reviewer_id"],"decision":"approved","comment":"","at":acceptance["accepted_at"]})).collect::<Vec<_>>());
+            result["records"]["approvals"] = json!([{"id":backend["acceptance"]["operationId"],"threadId":id,"title":result["title"],"revision":accepted["number"],"prototypeId":accepted["previewId"],"artifactIds":artifact_ids(&acceptance["artifact_versions"]),"artifactVersions":acceptance["artifact_versions"],"status":"approved","approvedBy":acceptance["actor_id"],"approvedAt":acceptance["accepted_at"],"at":acceptance["accepted_at"]}]);
         }
-        if release["state"] == "succeeded" {
-            if let Some(released) = versions.iter().find(|version| {
+        if release["state"] == "succeeded"
+            && let Some(released) = versions.iter().find(|version| {
                 version["commit"] == release["commit_sha"]
                     && version["id"] == release["validation_id"]
                     && version["artifactDigest"] == release["artifact_digest"]
-            }) {
-                result["records"]["releases"] = json!([{"id":release["idempotency_key"],"threadId":id,"title":result["title"],"revision":released["number"],"prototypeId":released["previewId"],"artifactIds":artifact_ids(&released["artifactVersions"]),"artifactVersions":released["artifactVersions"],"environment":"Local","at":release["updated_at"],"receipt":release}]);
-            }
+            })
+        {
+            result["records"]["releases"] = json!([{"id":release["idempotency_key"],"threadId":id,"title":result["title"],"revision":released["number"],"prototypeId":released["previewId"],"artifactIds":artifact_ids(&released["artifactVersions"]),"artifactVersions":released["artifactVersions"],"environment":"Local","at":release["updated_at"],"receipt":release}]);
         }
     }
     let version: i64 = sqlx::query_scalar("SELECT version FROM resources WHERE id=$1")

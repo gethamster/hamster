@@ -6,6 +6,16 @@ mod guidance_tests;
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    // Host-side provider lifecycle for thread minions and team workspaces.
+    match arguments.first().map(String::as_str) {
+        Some("minion-owner") => {
+            std::process::exit(system_agent::minion_owner::main(&arguments[1..]))
+        }
+        Some("minion-ingress") => {
+            std::process::exit(system_agent::minion_owner::ingress_main(&arguments[1..]))
+        }
+        _ => {}
+    }
     let starts_runtime = arguments.first().is_some_and(|command| {
         matches!(
             command.as_str(),
@@ -36,7 +46,8 @@ fn main() {
                 std::process::exit(2);
             }
         }
-        let validation = system_agent::execution::ExecutionConfig::from_env()
+        let validation = system_agent::minion::validate_startup()
+            .and_then(|_| system_agent::execution::ExecutionConfig::from_env())
             .and_then(|_| {
                 system_agent::model_access::install_from_env().map_err(anyhow::Error::msg)
             })
@@ -100,7 +111,15 @@ mod tests {
                 panic!("Sandbox module must export a native sandbox");
             };
             assert!(matches!(sandbox.as_ref(), adam::SandboxDefinition::Own(_)));
-            for prohibited in ["agent", "bash", "read_file", "write_file", "web_fetch"] {
+            // Chief reads and writes its OKF knowledge tree as files (ADR 0007). Subagents keep the
+            // original no-file-tools policy and run in their own sandboxes, which do not hold
+            // that tree; giving them file tools is a separate policy decision.
+            let file_tools: &[&str] = if node.logical_path.is_empty() {
+                &[]
+            } else {
+                &["read_file", "write_file"]
+            };
+            for prohibited in ["agent", "bash", "web_fetch"].iter().chain(file_tools) {
                 let path = format!("tools/{prohibited}.rs");
                 assert!(
                     !node.modules.iter().any(|m| m.logical_path == path),

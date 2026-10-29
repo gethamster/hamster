@@ -1,4 +1,4 @@
 [workspace]
 members = ["packages/system"]
-exclude = ["apps/studio/server", "apps/agent", "examples/local-projects/hello", "examples/local-projects/calculator", "examples/local-projects/notes"]
+exclude = ["apps/studio/server", "apps/agent", "apps/minion", "examples/local-projects/hello", "examples/local-projects/calculator", "examples/local-projects/notes"]
 resolver = "3"

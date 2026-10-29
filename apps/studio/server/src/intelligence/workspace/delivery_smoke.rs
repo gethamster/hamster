@@ -4,30 +4,16 @@ use axum::{
     Json,
     extract::{Path, State},
 };
-use sqlx::{
-    PgPool,
-    postgres::{PgConnectOptions, PgPoolOptions},
-};
-use std::{str::FromStr, sync::Arc};
+use sqlx::PgPool;
+use std::sync::Arc;
 
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
 async fn postgres_delivery_compact_review_receipt_smoke() -> anyhow::Result<()> {
-    let url = std::env::var("TEST_DATABASE_URL")?;
-    let admin = PgPool::connect(&url).await?;
-    let schema = format!("delivery_compact_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let pool = PgPoolOptions::new()
-        .max_connections(8)
-        .connect_with(PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]))
-        .await?;
+    let scratch = studio_db::test_util::TestSchema::create("delivery_compact", 8).await?;
+    let pool = scratch.pool();
     let result = exercise(pool.clone()).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     result
 }
 
@@ -63,7 +49,7 @@ async fn command(
 }
 
 async fn exercise(pool: PgPool) -> anyhow::Result<()> {
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::migrate(&pool).await?;
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
@@ -81,10 +67,9 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
             local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
-            adam_service_secret: None,
+            harness_service_secret: None,
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
     };
     let actor = Uuid::new_v4();
     let outsider = Uuid::new_v4();
@@ -96,12 +81,19 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     .execute(&pool)
     .await?;
     let org = state.authz.bootstrap_org(actor).await?;
+    let project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Delivery','delivery')")
+        .bind(project)
+        .bind(org)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(actor).execute(&pool).await?;
     let work = crate::workspace::create_thread_as(
         &state,
         actor,
         crate::workspace::CreateThread {
             org_id: org,
-            project_id: None,
+            project_id: Some(project),
             idea: "Exact owning review smoke".into(),
             thread_kind: "work".into(),
             parent_thread_ids: vec![],
@@ -110,9 +102,22 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     )
     .await?;
     let thread: Uuid = work["id"].as_str().unwrap().parse()?;
-    let created = command(&state,actor,thread,"create_artifact",json!({"title":"Supporting document","kind":"document","body":"Owning artifact body stays out of compact inspection."})).await?;
-    let document = created["records"]["artifacts"][0]["id"].clone();
-    let version = created["records"]["artifacts"][0]["version"].clone();
+    let (document, _) = crate::knowledge_files::artifacts::fixture(
+        &state,
+        actor,
+        org,
+        thread,
+        "document",
+        "Supporting document",
+        "Owning artifact body stays out of compact inspection.",
+    )
+    .await?;
+    let document = json!(document);
+    let version: i64 = sqlx::query_scalar("SELECT version FROM resources WHERE id=$1")
+        .bind(document.as_str().unwrap().parse::<Uuid>()?)
+        .fetch_one(&pool)
+        .await?;
+    let version = json!(version);
     command(
         &state,
         actor,

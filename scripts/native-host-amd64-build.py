@@ -190,9 +190,9 @@ def stage_payload(name, source, target, packages, root):
         for binary in ("system", "system-worker", "system-admission"):
             copy_binary(release / binary, root, binary)
     elif name == "studio":
-        copy_binary(release / "foundry", root / "studio", "foundry")
+        copy_binary(release / "studio", root / "studio", "studio")
         copy_plain(source / "apps/studio/web/dist", root / "studio/web")
-        copy_plain(source / "apps/studio/server/migrations", root / "studio/migrations")
+        copy_plain(source / "apps/studio/server/crates/studio-db/migrations", root / "studio/migrations")
     elif name == "agent":
         candidates = list(packages.glob("system-agent-*-" + producer.TARGET))
         producer.require(len(candidates) == 1, "Expected one native Agent package")
@@ -334,7 +334,7 @@ def bundle_libraries(root):
 
 
 def build_outputs(name,source,target,packages):
-    names = {"system-helper":["system","system-worker","system-admission"], "studio":["foundry"],
+    names = {"system-helper":["system","system-worker","system-admission"], "studio":["studio"],
              "discovery":["branch-agent"], "runs":["adam-runs-server"], "walgit":["walgit","walgit-server"],
              "releases":["releases"], "horde":["horde"]}
     if name in names: return [target / "release" / binary for binary in names[name]]

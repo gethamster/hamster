@@ -232,9 +232,9 @@ def main():
             base_env = {key: value for key, value in os.environ.items() if not key.startswith("FOUNDRY_")}
             def launch(database, origin, settings):
                 env = {**base_env, "DATABASE_URL": f"postgres://{dbuser}@127.0.0.1:{pgport}/{database}",
-                       "FOUNDRY_BIND": "127.0.0.1:" + urllib.parse.urlparse(origin).netloc.split(":")[1],
-                       "FOUNDRY_PUBLIC_ORIGIN": origin, "FOUNDRY_WEB_DIR": str(args.web_dir.resolve() if args.web_dir else root),
-                       "FOUNDRY_FEDERATION_LOOPBACK_TEST": "true", **settings}
+                       "STUDIO_BIND": "127.0.0.1:" + urllib.parse.urlparse(origin).netloc.split(":")[1],
+                       "STUDIO_PUBLIC_ORIGIN": origin, "STUDIO_WEB_DIR": str(args.web_dir.resolve() if args.web_dir else root),
+                       "STUDIO_FEDERATION_LOOPBACK_TEST": "true", **settings}
                 logfile = (root / f"{database}.log").open("wb")
                 process = subprocess.Popen([str(args.binary.resolve())], env=env, stdout=logfile, stderr=logfile)
                 logfile.close()
@@ -249,9 +249,9 @@ def main():
                         pass
                     time.sleep(0.1)
                 raise AssertionError("server startup timeout")
-            launch("dashboard", dashboard, {"FOUNDRY_FEDERATION_MODE": "dashboard",
-                   "FOUNDRY_FEDERATION_PLATFORM_TOKEN": platform_token, "TEST_OIDC_SECRET": "fixture-client-secret",
-                   "FOUNDRY_OIDC_PROVIDERS_JSON": json.dumps([{"id": "test", "name": "Test", "issuer": issuer.origin,
+            launch("dashboard", dashboard, {"STUDIO_FEDERATION_MODE": "dashboard",
+                   "STUDIO_FEDERATION_PLATFORM_TOKEN": platform_token, "TEST_OIDC_SECRET": "fixture-client-secret",
+                   "STUDIO_OIDC_PROVIDERS_JSON": json.dumps([{"id": "test", "name": "Test", "issuer": issuer.origin,
                                                               "client_id": "test-client", "client_secret_env": "TEST_OIDC_SECRET"}])})
             private, certfile = private_tls(root, dashboard)
             admin = Browser()
@@ -261,11 +261,11 @@ def main():
                     "service_token": tenant_token[name], "bootstrap_provider": "test",
                     "bootstrap_issuer": issuer.origin, "bootstrap_subject": "owner-a"}, platform_token)
                 assert result[0] == 200, result[2]
-                launch("tenant_" + name, tenant_origin[name], {"FOUNDRY_FEDERATION_MODE": "tenant",
-                    "FOUNDRY_FEDERATION_DASHBOARD_ORIGIN": dashboard, "FOUNDRY_FEDERATION_TENANT_ID": "tenant-" + name,
-                    "FOUNDRY_FEDERATION_DASHBOARD_API_ORIGIN": f"https://127.0.0.1:{private.server_port}",
-                    "FOUNDRY_FEDERATION_CA_FILE": str(certfile),
-                    "FOUNDRY_FEDERATION_TENANT_TOKEN": tenant_token[name], "FOUNDRY_FEDERATION_ORGANIZATION_ID": orgs[name]})
+                launch("tenant_" + name, tenant_origin[name], {"STUDIO_FEDERATION_MODE": "tenant",
+                    "STUDIO_FEDERATION_DASHBOARD_ORIGIN": dashboard, "STUDIO_FEDERATION_TENANT_ID": "tenant-" + name,
+                    "STUDIO_FEDERATION_DASHBOARD_API_ORIGIN": f"https://127.0.0.1:{private.server_port}",
+                    "STUDIO_FEDERATION_CA_FILE": str(certfile),
+                    "STUDIO_FEDERATION_TENANT_TOKEN": tenant_token[name], "STUDIO_FEDERATION_ORGANIZATION_ID": orgs[name]})
             browser = Browser()
             # Stop before consume to test browser binding and code replay.
             status, headers, body = browser.request(tenant_origin["a"] + "/auth/login")

@@ -384,9 +384,9 @@ def main():
     assert not run('git', 'diff', studio_source, 'HEAD', '--', 'apps/studio'), 'Qualified Studio authored source differs from this distribution'
     studio = out / f'studio-{metadata["version"]}-{platform}.tar.gz'
     with tarfile.open(studio, 'w:gz') as archive:
-        archive.add(Path(args.studio_binary).resolve(), arcname='bin/foundry')
+        archive.add(Path(args.studio_binary).resolve(), arcname='bin/studio')
         archive.add(ROOT / 'apps/studio/web/dist', arcname='web')
-        archive.add(ROOT / 'apps/studio/server/migrations', arcname='migrations')
+        archive.add(ROOT / 'apps/studio/server/crates/studio-db/migrations', arcname='migrations')
     native_catalogs, catalog_clis = package_native_catalogs(args.native_catalog, out, metadata['version'], cli_overrides)
     cli_archives = {platform: {'asset': cli.name, 'sourceCommit': source}, **catalog_clis}
     # Apply explicit platform CLI inputs after all catalog defaults.

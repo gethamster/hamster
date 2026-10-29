@@ -15,8 +15,8 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     let event = json!({"type":"input.requested","meta":{"at":"2026-10-03T00:00:00Z","id":"runtime-limit-event"},"data":{"requests":[request.clone()]}});
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
-    let prior = std::env::var("FOUNDRY_ADAM_URL").ok();
-    unsafe { std::env::set_var("FOUNDRY_ADAM_URL", &origin) };
+    let prior = studio_core::env::var("STUDIO_HARNESS_URL").ok();
+    unsafe { std::env::set_var("STUDIO_HARNESS_URL", &origin) };
     let peer = axum::Router::new().route(
         "/eve/v1/session/{id}/stream",
         axum::routing::get(move || {
@@ -51,7 +51,7 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     .bind(source)
     .execute(&state.pool)
     .await?;
-    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,creator_id,creation_operation,adam_session_id,application_id,runtime_url,application_revision,execution_tenant,execution_project) VALUES($1,$2,$6,$3,'runtime-limit-smoke',$4,'system-agent',$5,'smoke-revision','broker-smoke','chief')")
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,creator_id,creation_operation,harness_session_id,application_id,runtime_url,application_revision,execution_tenant,execution_project) VALUES($1,$2,$6,$3,'runtime-limit-smoke',$4,'system-agent',$5,'smoke-revision','broker-smoke','chief')")
         .bind(id).bind(org).bind(actor).bind(session).bind(&origin).bind(target).execute(&state.pool).await?;
     let mut context = browser_context(state, actor, org, Some(target)).await?;
     context.conversation_id = Some(id);
@@ -343,8 +343,8 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     assert_eq!(later[0]["policyRevision"], context.policy_revision);
     unsafe {
         match prior {
-            Some(value) => std::env::set_var("FOUNDRY_ADAM_URL", value),
-            None => std::env::remove_var("FOUNDRY_ADAM_URL"),
+            Some(value) => std::env::set_var("STUDIO_HARNESS_URL", value),
+            None => std::env::remove_var("STUDIO_HARNESS_URL"),
         }
     };
     serving.abort();

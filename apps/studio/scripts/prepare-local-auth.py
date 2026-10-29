@@ -43,14 +43,19 @@ def private_regular(path: Path) -> None:
         raise ValueError("Local authentication requires a private regular file owned by this user.")
 
 
+def setting(environment: dict[str, str], suffix: str, default: str | None = None) -> str | None:
+    """Reads STUDIO_<suffix>, falling back to the legacy FOUNDRY_<suffix> (ADR 0008)."""
+    return environment.get(f"STUDIO_{suffix}", environment.get(f"FOUNDRY_{suffix}", default))
+
+
 def prepare(config_path: str, environment: dict[str, str]) -> Path | None:
-    selected = environment.get("FOUNDRY_LOCAL_AUTH", "")
+    selected = setting(environment, "LOCAL_AUTH", "")
     if selected not in ("", "true", "1", "false", "0"):
-        raise ValueError("FOUNDRY_LOCAL_AUTH must be true or false.")
+        raise ValueError("STUDIO_LOCAL_AUTH must be true or false.")
     if selected in ("false", "0"):
         return None
-    eligible = environment.get("FOUNDRY_FEDERATION_MODE", "off") in ("", "off") and loopback(
-        environment.get("FOUNDRY_PUBLIC_ORIGIN", ""), environment.get("FOUNDRY_BIND", "127.0.0.1:17310")
+    eligible = setting(environment, "FEDERATION_MODE", "off") in ("", "off") and loopback(
+        setting(environment, "PUBLIC_ORIGIN", ""), setting(environment, "BIND", "127.0.0.1:17310")
     )
     if not eligible:
         if selected in ("true", "1"):
@@ -61,7 +66,7 @@ def prepare(config_path: str, environment: dict[str, str]) -> Path | None:
     directory = config.resolve().parent
     if directory.stat().st_mode & 0o077:
         raise ValueError("Local configuration must be stored in a private directory (0700).")
-    supplied = environment.get("FOUNDRY_LOCAL_SETUP_TOKEN_FILE")
+    supplied = setting(environment, "LOCAL_SETUP_TOKEN_FILE")
     path = Path(supplied) if supplied else directory / "studio-local-setup-token"
     if not path.is_absolute():
         raise ValueError("Local setup capability path must be absolute.")

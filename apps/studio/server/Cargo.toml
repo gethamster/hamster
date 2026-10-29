@@ -1,40 +1,86 @@
-[package]
-name = "foundry"
-version = "0.1.0"
-edition = "2024"
-publish = false
+[workspace]
+members = [".", "crates/studio-core", "crates/studio-db", "crates/studio-identity"]
+resolver = "3"
 
-[dependencies]
-cap-std = "4"
+[workspace.dependencies]
 anyhow = "1"
 argon2 = "0.5"
-async-trait = "0.1"
-axum = { version = "0.8", features = ["ws", "macros"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
+studio-core = { path = "crates/studio-core" }
+studio-db = { path = "crates/studio-db" }
+studio-identity = { path = "crates/studio-identity" }
 base64 = "0.22"
 casbin = { version = "2", default-features = false, features = ["runtime-tokio", "logging"] }
 chrono = { version = "0.4", features = ["serde"] }
-chrono-tz = "0.10"
-futures = "0.3"
 getrandom = "0.3"
 hex = "0.4"
 hmac = "0.12"
 jsonwebtoken = "9"
 libc = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+sha2 = "0.10"
+tower = { version = "0.5", features = ["util"] }
+url = "2"
+tempfile = "3"
+axum = { version = "0.8", features = ["ws", "macros"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
 subtle = "2"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
-tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["fs", "trace", "limit", "request-id"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
-yrs = { version = "0.25", features = ["sync"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+
+[package]
+name = "studio"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+object_store = { version = "0.11.2", default-features = false, features = ["aws"] }
+serde_yaml = "0.9"
+cap-std = "4"
+anyhow.workspace = true
+async-trait = "0.1"
+axum.workspace = true
+base64.workspace = true
+casbin.workspace = true
+chrono.workspace = true
+chrono-tz = "0.10"
+futures = "0.3"
+getrandom.workspace = true
+hex.workspace = true
+hmac.workspace = true
+jsonwebtoken.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tower-http = { version = "0.6", features = ["fs", "trace", "limit", "request-id"] }
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url.workspace = true
+uuid.workspace = true
+studio-core.workspace = true
+studio-db.workspace = true
+studio-identity.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
+studio-db = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

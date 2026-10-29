@@ -47,7 +47,7 @@ async fn authorize(
     Path(policy_id): Path<String>,
     headers: HeaderMap,
 ) -> AppResult<(HeaderMap, Json<Value>)> {
-    let secret = std::env::var("FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN").ok();
+    let secret = studio_core::env::var("STUDIO_MAINTENANCE_AUTHORITY_TOKEN").ok();
     authenticate(&headers, secret.as_deref())?;
     let state = AppState {
         authz: std::sync::Arc::new(state.authz.for_callback_reads()),

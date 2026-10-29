@@ -1,0 +1,365 @@
+//! Team knowledge workspace placement (ADR 0006): one sandbox per project
+//! hosting Chief sessions for many members. Same key scheme, owner protocol and
+//! no-fallback routing as thread minions, scoped to the project's Chief
+//! conversations; thread-work conversations never route here. An idle workspace
+//! is stopped by its owner and woken by the next Chief message (ADR 0007).
+use super::*;
+use hmac::{Hmac, Mac};
+
+const KEY_CONTEXT: &[u8] = b"system-team-workspace:v1:";
+
+#[derive(Clone, Debug)]
+pub(crate) struct Binding {
+    pub project: Uuid,
+    pub org: Uuid,
+}
+
+fn secret() -> AppResult<String> {
+    studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")
+        .ok()
+        .filter(|s| s.len() >= 32)
+        .ok_or(AppError::Unauthorized)
+}
+
+pub(crate) fn binding_key(secret: &str, binding: Uuid) -> AppResult<String> {
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(secret.as_bytes()).map_err(|_| AppError::Unauthorized)?;
+    mac.update(KEY_CONTEXT);
+    mac.update(binding.as_bytes());
+    Ok(hex::encode(mac.finalize().into_bytes()))
+}
+
+/// Chief conversation's project when it is eligible for workspace placement.
+async fn chief_project(state: &AppState, conversation: Uuid) -> AppResult<Option<(Uuid, Uuid)>> {
+    Ok(sqlx::query("SELECT c.project_id,c.org_id FROM agent_conversations c WHERE c.id=$1 AND c.application_id='system-agent' AND c.project_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM team_work w WHERE w.conversation_id=c.id)")
+        .bind(conversation).fetch_optional(&state.pool).await?
+        .map(|r| (r.get("project_id"), r.get("org_id"))))
+}
+
+pub(crate) async fn placed(state: &AppState, conversation: Uuid) -> AppResult<bool> {
+    let Some((project, _)) = chief_project(state, conversation).await? else {
+        return Ok(false);
+    };
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_workspaces WHERE project_id=$1)")
+            .bind(project)
+            .fetch_one(&state.pool)
+            .await?,
+    )
+}
+
+/// Active binding and key for a verified workspace callback.
+pub(crate) async fn active(state: &AppState, id: Uuid) -> AppResult<(Binding, String)> {
+    let row = sqlx::query("SELECT b.project_id,w.org_id FROM team_workspace_bindings b JOIN team_workspaces w ON w.project_id=b.project_id AND w.generation=b.generation WHERE b.id=$1 AND b.state='active' AND w.phase IN ('starting','active')")
+        .bind(id).fetch_optional(&state.pool).await?.ok_or(AppError::Unauthorized)?;
+    Ok((
+        Binding {
+            project: row.get("project_id"),
+            org: row.get("org_id"),
+        },
+        binding_key(&secret()?, id)?,
+    ))
+}
+
+/// The binding may act only for its own project's Chief conversations.
+pub(crate) async fn admits(
+    state: &AppState,
+    binding: &Binding,
+    conversation: Uuid,
+) -> AppResult<bool> {
+    Ok(chief_project(state, conversation)
+        .await?
+        .is_some_and(|(p, o)| p == binding.project && o == binding.org))
+}
+
+pub(crate) async fn route(
+    state: &AppState,
+    conversation: Uuid,
+) -> AppResult<Option<minion::Route>> {
+    let Some((project, _)) = chief_project(state, conversation).await? else {
+        return Ok(None);
+    };
+    let mut tx = state.pool.begin().await?;
+    let Some(phase) = sqlx::query_scalar::<_, String>(
+        "SELECT phase FROM team_workspaces WHERE project_id=$1 FOR UPDATE",
+    )
+    .bind(project)
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Ok(None);
+    };
+    match phase.as_str() {
+        // Not yet stopped: a new message simply keeps the workspace active.
+        "idle" => {
+            sqlx::query("UPDATE team_workspaces SET phase='active',last_activity_at=now(),updated_at=now() WHERE project_id=$1")
+                .bind(project).execute(&mut *tx).await?;
+        }
+        "active" => {
+            sqlx::query("UPDATE team_workspaces SET last_activity_at=now() WHERE project_id=$1")
+                .bind(project)
+                .execute(&mut *tx)
+                .await?;
+        }
+        // Sleeping or stopping: record one wake request; the caller retries.
+        "suspended" | "stopping" => {
+            sqlx::query("UPDATE team_workspaces SET wake_requested_at=COALESCE(wake_requested_at,now()),updated_at=now() WHERE project_id=$1")
+                .bind(project).execute(&mut *tx).await?;
+            tx.commit().await?;
+            return Err(AppError::Unavailable(
+                "The team workspace is waking; retry shortly.".into(),
+            ));
+        }
+        _ => {}
+    }
+    tx.commit().await?;
+    let row = sqlx::query("SELECT b.id,b.route_url FROM team_workspaces w LEFT JOIN team_workspace_bindings b ON b.project_id=w.project_id AND b.generation=w.generation AND b.state='active' AND w.phase='active' WHERE w.project_id=$1")
+        .bind(project).fetch_one(&state.pool).await?;
+    let binding: Uuid = row
+        .get::<Option<Uuid>, _>("id")
+        .ok_or_else(|| AppError::Unavailable("The team workspace is not active.".into()))?;
+    Ok(Some(minion::Route {
+        binding,
+        url: row.get("route_url"),
+        key: binding_key(&secret()?, binding)?,
+    }))
+}
+
+/// Privileged owner actions for workspaces; called from the minion lifecycle API.
+pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> AppResult<Value> {
+    if action == "workspace_ensure" {
+        let project = id(input, "projectId")?;
+        let org: Uuid = sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1")
+            .bind(project)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or(AppError::NotFound)?;
+        sqlx::query(
+            "INSERT INTO team_workspaces(project_id,org_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
+        )
+        .bind(project)
+        .bind(org)
+        .execute(&state.pool)
+        .await?;
+        return Ok(json!({"projectId":project}));
+    }
+    let project = id(input, "projectId")?;
+    let generation = input["generation"]
+        .as_i64()
+        .filter(|g| *g > 0)
+        .ok_or_else(|| AppError::Invalid("Provide the provider generation.".into()))?;
+    let mut tx = state.pool.begin().await?;
+    let row = sqlx::query(
+        "SELECT phase,generation,sandbox_id FROM team_workspaces WHERE project_id=$1 FOR UPDATE",
+    )
+    .bind(project)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let phase: String = row.get("phase");
+    let current: i64 = row.get("generation");
+    let result = match action {
+        "workspace_activate" => {
+            let sandbox = text(input, "sandboxId", 256)?;
+            let name = text(input, "sandboxName", 256)?;
+            let route = text(input, "routeUrl", 256)?;
+            let url =
+                url::Url::parse(route).map_err(|_| AppError::Invalid("Invalid route.".into()))?;
+            if url.scheme() != "http" || url.host_str() != Some("127.0.0.1") || url.path() != "/" {
+                return Err(AppError::Invalid(
+                    "Workspace routes are loopback provider forwards.".into(),
+                ));
+            }
+            if generation <= current
+                || !matches!(phase.as_str(), "requested" | "lost" | "suspended")
+            {
+                return Err(AppError::Conflict(
+                    "Stale or concurrent workspace owner.".into(),
+                ));
+            }
+            let prior: Option<String> = row.get("sandbox_id");
+            // A lost workspace may be replaced explicitly; drafts restore from checkpoints.
+            if !matches!(phase.as_str(), "lost" | "suspended")
+                && prior.as_deref().is_some_and(|p| p != sandbox)
+            {
+                return Err(AppError::Conflict(
+                    "Workspace sandbox identity changed.".into(),
+                ));
+            }
+            let binding = Uuid::new_v4();
+            sqlx::query("UPDATE team_workspace_bindings SET state='revoked',revoked_at=now(),revoke_reason='superseded' WHERE project_id=$1 AND state='active'")
+                .bind(project).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,$3,$4,$5,$6)")
+                .bind(binding).bind(project).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
+            sqlx::query("UPDATE team_workspaces SET phase='starting',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,lost_reason=NULL,wake_requested_at=NULL,last_activity_at=now(),replaced_sandbox_ids=CASE WHEN phase IN ('lost','suspended') AND sandbox_id IS NOT NULL AND sandbox_id<>$3 THEN array_append(replaced_sandbox_ids,sandbox_id) ELSE replaced_sandbox_ids END,updated_at=now() WHERE project_id=$1")
+                .bind(project).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
+            json!({"bindingId":binding,"key":binding_key(&secret()?, binding)?,"projectId":project,"generation":generation})
+        }
+        "workspace_ready" => {
+            if current != generation || phase != "starting" {
+                return Err(AppError::Conflict(
+                    "Only the starting generation can become ready.".into(),
+                ));
+            }
+            sqlx::query(
+                "UPDATE team_workspaces SET phase='active',updated_at=now() WHERE project_id=$1",
+            )
+            .bind(project)
+            .execute(&mut *tx)
+            .await?;
+            json!({"ready":true,"projectId":project,"generation":generation})
+        }
+        // The owner stops an idle generation: no new turns route to it from here.
+        "workspace_acknowledge" => {
+            // Idempotent: an owner that crashed after acknowledging retries the stop.
+            if current != generation || !matches!(phase.as_str(), "idle" | "stopping") {
+                return Err(AppError::Conflict(
+                    "Only the current idle generation can be stopped.".into(),
+                ));
+            }
+            sqlx::query("UPDATE team_workspace_bindings SET state='revoked',revoked_at=now(),revoke_reason='idle_suspension' WHERE project_id=$1 AND state='active'")
+                .bind(project).execute(&mut *tx).await?;
+            sqlx::query(
+                "UPDATE team_workspaces SET phase='stopping',updated_at=now() WHERE project_id=$1",
+            )
+            .bind(project)
+            .execute(&mut *tx)
+            .await?;
+            json!({"stopping":true,"projectId":project,"generation":generation})
+        }
+        "workspace_stopped" => {
+            if current != generation || phase != "stopping" {
+                return Err(AppError::Conflict(
+                    "Only an acknowledged generation can be recorded as stopped.".into(),
+                ));
+            }
+            sqlx::query("UPDATE team_workspaces SET phase='suspended',suspended_at=now(),updated_at=now() WHERE project_id=$1")
+                .bind(project).execute(&mut *tx).await?;
+            json!({"suspended":true,"projectId":project,"generation":generation})
+        }
+        "workspace_lost" => {
+            if current != generation || phase == "lost" {
+                return Err(AppError::Conflict(
+                    "Only the current generation can be recorded lost.".into(),
+                ));
+            }
+            // A stopped idle workspace is asleep, not lost: it wakes on demand.
+            if matches!(phase.as_str(), "suspended" | "stopping") {
+                return Err(AppError::Conflict(
+                    "A suspended workspace is not lost; it wakes on the next message.".into(),
+                ));
+            }
+            sqlx::query("UPDATE team_workspace_bindings SET state='revoked',revoked_at=now(),revoke_reason='provider_lost' WHERE project_id=$1 AND state='active'")
+                .bind(project).execute(&mut *tx).await?;
+            sqlx::query("UPDATE team_workspaces SET phase='lost',lost_reason=$2,updated_at=now() WHERE project_id=$1")
+                .bind(project).bind(text(input, "reason", 200)?).execute(&mut *tx).await?;
+            json!({"lost":true,"projectId":project,"generation":generation})
+        }
+        _ => {
+            return Err(AppError::Invalid(
+                "Unknown workspace lifecycle action.".into(),
+            ));
+        }
+    };
+    tx.commit().await?;
+    Ok(result)
+}
+
+pub(crate) async fn pending(state: &AppState) -> AppResult<Vec<Value>> {
+    // A lost workspace is replaced explicitly: the operator recorded the loss.
+    // Idle workspaces are stopped; a recorded wake request restarts the same sandbox.
+    Ok(sqlx::query("SELECT project_id,org_id,phase,generation,sandbox_id,sandbox_name FROM team_workspaces WHERE phase IN ('requested','lost','idle','stopping') OR (phase='suspended' AND wake_requested_at IS NOT NULL) ORDER BY updated_at LIMIT 5")
+        .fetch_all(&state.pool).await?.iter().map(|r| json!({"kind":"workspace","action":match r.get::<String,_>("phase").as_str(){"idle"|"stopping"=>"stop_workspace","suspended"=>"wake_workspace",_=>"provision_workspace"},
+            "sandboxId":r.get::<Option<String>,_>("sandbox_id"),"sandboxName":r.get::<Option<String>,_>("sandbox_name"),
+            "replacing":r.get::<Option<String>,_>("sandbox_id"),
+            "projectId":r.get::<Uuid,_>("project_id"),"organizationId":r.get::<Uuid,_>("org_id"),
+            "generation":r.get::<i64,_>("generation")})).collect())
+}
+
+/// External-native admission for Chief sessions in a workspace: the bearer is
+/// the binding's derived key. `None` means the caller must use the service bearer.
+pub(crate) async fn bearer(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+) -> AppResult<Option<Binding>> {
+    let Some(id) = minion::requested_binding(headers)? else {
+        return Ok(None);
+    };
+    let (binding, key) = active(state, id).await?;
+    let supplied = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or(AppError::Unauthorized)?;
+    use subtle::ConstantTimeEq;
+    let expected = Sha256::digest(key.as_bytes());
+    if Sha256::digest(supplied.as_bytes())
+        .as_slice()
+        .ct_eq(expected.as_slice())
+        .unwrap_u8()
+        != 1
+    {
+        return Err(AppError::Unauthorized);
+    }
+    Ok(Some(binding))
+}
+
+pub(crate) fn require_project(
+    binding: &Option<Binding>,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<()> {
+    match binding {
+        Some(b) if b.org != org || b.project != project => Err(AppError::Forbidden),
+        _ => Ok(()),
+    }
+}
+
+/// Seconds without Chief traffic before an active workspace is stopped.
+fn idle_after() -> i64 {
+    studio_core::env::var("STUDIO_WORKSPACE_IDLE_SECONDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|v: &i64| *v >= 5)
+        .unwrap_or(900)
+}
+
+/// Mark one quiet active workspace idle. Every workspace callback during a turn
+/// refreshes activity, so a turn in progress keeps it active.
+///
+/// Conversation transcripts are copied into Studio first (ADR 0008), so stopping compute
+/// loses no history. A harness that cannot be read delays sleep for up to three idle periods.
+pub async fn idle_one(state: &AppState) -> AppResult<bool> {
+    let quiet = idle_after() as f64;
+    let candidate: Option<(Uuid, bool)> = sqlx::query_as("SELECT project_id,last_activity_at<now()-make_interval(secs=>$1*3) FROM team_workspaces WHERE phase='active' AND last_activity_at<now()-make_interval(secs=>$1) ORDER BY last_activity_at LIMIT 1")
+        .bind(quiet)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some((project, overdue)) = candidate else {
+        return Ok(false);
+    };
+    if let Err(error) =
+        crate::integrations::conversations::transcripts::sync_project(state, project).await
+    {
+        if !overdue {
+            tracing::warn!(%project, %error, "workspace stays awake until its transcripts are copied");
+            return Ok(false);
+        }
+        tracing::error!(%project, %error, "sleeping a workspace whose transcripts could not be copied");
+    }
+    let changed = sqlx::query("UPDATE team_workspaces SET phase='idle',updated_at=now() WHERE project_id=$1 AND phase='active' AND last_activity_at<now()-make_interval(secs=>$2)")
+        .bind(project)
+        .bind(quiet)
+        .execute(&state.pool)
+        .await?;
+    Ok(changed.rows_affected() > 0)
+}
+
+/// A verified workspace callback is activity for idle accounting.
+pub(crate) async fn touch(state: &AppState, project: Uuid) -> AppResult<()> {
+    sqlx::query("UPDATE team_workspaces SET last_activity_at=now() WHERE project_id=$1 AND phase IN ('active','idle')")
+        .bind(project)
+        .execute(&state.pool)
+        .await?;
+    Ok(())
+}

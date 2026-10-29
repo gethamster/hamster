@@ -22,14 +22,15 @@ pub(crate) struct Aliases {
 }
 impl Aliases {
     pub fn configured() -> AppResult<Self> {
-        match std::env::var("FOUNDRY_RUNTIME_OWNER_ALIASES_JSON") {
+        match studio_core::env::var("STUDIO_RUNTIME_OWNER_ALIASES_JSON") {
             Ok(raw) => {
                 let aliases = Self::parse(&raw)?;
-                if !std::env::var("FOUNDRY_LOCAL_MODE").is_ok_and(|mode| mode == "loopback-compose")
+                if !studio_core::env::var("STUDIO_LOCAL_MODE")
+                    .is_ok_and(|mode| mode == "loopback-compose")
                 {
                     return Ok(aliases);
                 }
-                let current = match std::env::var("FOUNDRY_ORGANIZATION_EXECUTION_JSON") {
+                let current = match studio_core::env::var("STUDIO_ORGANIZATION_EXECUTION_JSON") {
                     Ok(raw) => raw,
                     Err(std::env::VarError::NotPresent) => "{}".into(),
                     Err(_) => {

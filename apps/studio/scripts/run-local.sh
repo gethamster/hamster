@@ -9,8 +9,8 @@ source "$config_path"
 set +a
 setup_token_path="$(python3 scripts/prepare-local-auth.py "$config_path")"
 if [[ -n "$setup_token_path" ]]; then
-  export FOUNDRY_LOCAL_AUTH=true
-  export FOUNDRY_LOCAL_SETUP_TOKEN_FILE="$setup_token_path"
+  export STUDIO_LOCAL_AUTH=true
+  export STUDIO_LOCAL_SETUP_TOKEN_FILE="$setup_token_path"
   printf 'Local setup code file: %s\n' "$setup_token_path" >&2
 fi
-exec "${CARGO_TARGET_DIR:-$PWD/server/target}/debug/foundry"
+exec "${CARGO_TARGET_DIR:-$PWD/server/target}/debug/studio"

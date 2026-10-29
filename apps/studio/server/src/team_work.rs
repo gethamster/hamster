@@ -1,0 +1,915 @@
+//! Explicit shared progress and attributed answers around a private Chief conversation.
+use crate::{
+    AppState,
+    agent_access::{self, Grant},
+    error::{AppError, AppResult},
+    integrations::conversations,
+    intelligence::ExecutionContext,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::Row;
+use std::sync::Arc;
+use uuid::Uuid;
+
+// A locked, delayed, blocked or exhausted predecessor remains an ordering barrier.
+// SKIP LOCKED can select another thread, never a later message of the same thread.
+const NEXT_DELIVERY: &str = "SELECT d.id,d.text,d.thread_id,d.question_id,d.origin_actor_id,d.origin_grant_id,d.attempts,d.retry_after_attempt,w.grant_id,w.actor_id,w.conversation_id,w.org_id,w.project_id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id WHERE d.state='queued' AND d.next_attempt_at<=now() AND NOT EXISTS(SELECT 1 FROM team_deliveries prior WHERE prior.thread_id=d.thread_id AND prior.sequence<d.sequence AND prior.state<>'delivered') ORDER BY d.sequence FOR UPDATE OF d SKIP LOCKED LIMIT 1";
+const DELIVERY_ATTEMPTS: i32 = 5;
+
+fn id(args: &Value, key: &str) -> AppResult<Uuid> {
+    crate::workspace::payload_id(args, key)
+}
+fn text<'a>(args: &'a Value, key: &str, max: usize) -> AppResult<&'a str> {
+    args[key]
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && s.len() <= max && !s.contains('\0'))
+        .ok_or_else(|| AppError::Invalid(format!("Provide bounded {key}.")))
+}
+async fn authorize(state: &AppState, grant: &Grant, thread: Uuid, action: &str) -> AppResult<()> {
+    let live = agent_access::active_grant(state, grant.id).await?;
+    if live.actor_id != grant.actor_id
+        || live.project_id != grant.project_id
+        || live.org_id != grant.org_id
+    {
+        return Err(AppError::Forbidden);
+    }
+    let scoped: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND org_id=$2 AND project_id=$3 AND kind='thread')")
+        .bind(thread).bind(grant.org_id).bind(grant.project_id).fetch_one(&state.pool).await?;
+    if !scoped {
+        return Err(AppError::NotFound);
+    }
+    state
+        .authz
+        .check(grant.actor_id, grant.org_id, thread, action)
+        .await
+}
+/// Read only stored, explicitly shared state. Never query runtime history or invoke a model.
+pub(crate) async fn status(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+) -> AppResult<Value> {
+    state.authz.check(actor, org, thread, "read").await?;
+    let work = sqlx::query(
+        "SELECT state,progress,updated_at,workspace_id,workspace_observation,scope_binding FROM team_work WHERE thread_id=$1 AND org_id=$2",
+    )
+    .bind(thread)
+    .bind(org)
+    .fetch_optional(&state.pool)
+    .await?;
+    let questions = sqlx::query("SELECT id,question,respondent_id,answer,answered_by,answered_at FROM team_questions WHERE thread_id=$1 ORDER BY id")
+        .bind(thread).fetch_all(&state.pool).await?;
+    let coding: Vec<Value> = sqlx::query("SELECT attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id,updated_at FROM team_coding_attempts WHERE thread_id=$1 ORDER BY created_at")
+        .bind(thread).fetch_all(&state.pool).await?.iter().map(|r| json!({
+            "attemptId":r.get::<String,_>("attempt_id"),"harness":r.get::<String,_>("harness"),
+            "nativeSessionId":r.get::<Option<String>,_>("native_session_id"),"turn":r.get::<i32,_>("turn"),
+            "state":r.get::<String,_>("state"),"generation":r.get::<i64,_>("generation"),
+            "exitCode":r.get::<Option<i32>,_>("exit_code"),"cancelled":r.get::<bool,_>("cancelled"),
+            "memberId":r.get::<Uuid,_>("member_id"),"updatedAt":r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")})).collect();
+    let deliveries = sqlx::query("SELECT id,sequence,state,attempts,failure_code FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence")
+        .bind(thread).fetch_all(&state.pool).await?;
+    let deliveries: Vec<Value> = deliveries
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<Uuid,_>("id"), "sequence": r.get::<i64,_>("sequence"),
+                "state": r.get::<String,_>("state"), "attempts": r.get::<i32,_>("attempts"),
+                "failureCode": r.get::<Option<String>,_>("failure_code")
+            })
+        })
+        .collect();
+    let audience = crate::intelligence::browser_context(state, actor, org, Some(thread))
+        .await?
+        .audience;
+    let mut respondents = Vec::new();
+    for member in audience {
+        if state
+            .authz
+            .check(member, org, thread, "comment")
+            .await
+            .is_ok()
+        {
+            respondents.push(member);
+        }
+    }
+    Ok(
+        json!({"threadId":thread,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
+    )
+}
+pub(crate) async fn external(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    args: &Value,
+) -> AppResult<Value> {
+    let thread = id(args, "threadId")?;
+    authorize(
+        state,
+        grant,
+        thread,
+        if operation == "team.get" {
+            "read"
+        } else {
+            "comment"
+        },
+    )
+    .await?;
+    if operation == "team.get" {
+        return status(state, grant.actor_id, grant.org_id, thread).await;
+    }
+    let op = text(args, "operationId", 128)?;
+    crate::integrations::operations::validate_operation(op)?;
+    // Conversation creation owns a separate transaction. Never invoke it while
+    // holding the organization's authorization lock in this admission transaction.
+    let conversation = if operation == "team.start" {
+        text(args, "message", 16000)?;
+        state
+            .authz
+            .check(grant.actor_id, grant.org_id, thread, "execute")
+            .await?;
+        Some(
+            conversations::ensure_isolated(
+                state,
+                grant.actor_id,
+                grant.org_id,
+                None,
+                Some(grant.project_id),
+                &format!("team:{thread}"),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(
+            &mut tx,
+            grant.actor_id,
+            grant.org_id,
+            thread,
+            if operation == "team.start" {
+                "execute"
+            } else {
+                "comment"
+            },
+        )
+        .await?;
+    sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
+    if operation == "team.start" {
+        state
+            .authz
+            .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, "execute")
+            .await?;
+        let message = text(args, "message", 16000)?;
+        let hash = format!("{:x}", Sha256::digest(message.as_bytes()));
+        if let Some(row) = sqlx::query("SELECT actor_id,grant_id,start_operation,request_sha256 FROM team_work WHERE thread_id=$1").bind(thread).fetch_optional(&mut *tx).await? {
+            if row.get::<Uuid,_>("actor_id") != grant.actor_id || row.get::<Uuid,_>("grant_id") != grant.id || row.get::<String,_>("start_operation") != op || row.get::<String,_>("request_sha256") != hash { return Err(AppError::Conflict("This thread already owns continuing work.".into())); }
+        } else {
+            let conversation = conversation.ok_or(AppError::Forbidden)?;
+            sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+                .bind(thread).bind(grant.org_id).bind(grant.project_id).bind(conversation).bind(grant.actor_id).bind(grant.id).bind(op).bind(hash).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO team_deliveries(id,thread_id,text) VALUES($1,$2,$3)").bind(Uuid::new_v4()).bind(thread).bind(message).execute(&mut *tx).await?;
+            minion::place_in_tx(&mut tx, thread).await?;
+        }
+    } else if operation == "team.message" {
+        state
+            .authz
+            .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, "execute")
+            .await?;
+        let message = text(args, "message", 16000)?;
+        let owner_id: Uuid =
+            sqlx::query_scalar("SELECT grant_id FROM team_work WHERE thread_id=$1")
+                .bind(thread)
+                .fetch_one(&mut *tx)
+                .await?;
+        let owner = agent_access::active_grant(state, owner_id).await?;
+        authorize(state, &owner, thread, "execute").await?;
+        if let Some(prior) = sqlx::query("SELECT text,origin_grant_id FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id=$2 AND operation_id=$3")
+            .bind(thread).bind(grant.actor_id).bind(op).fetch_optional(&mut *tx).await? {
+            if prior.get::<String,_>("text") != message || prior.get::<Option<Uuid>,_>("origin_grant_id") != Some(grant.id) { return Err(AppError::Conflict("Follow-up identity changed.".into())); }
+        } else {
+            let lifecycle: String = sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
+                .bind(thread).fetch_one(&mut *tx).await?;
+            if matches!(lifecycle.as_str(), "failed" | "completed" | "blocked") {
+                return Err(AppError::Conflict("Reconcile the existing session before sending follow-up work.".into()));
+            }
+            let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL)").bind(thread).fetch_one(&mut *tx).await?;
+            if pending { return Err(AppError::Conflict("Answer the recorded question before steering this work.".into())); }
+            sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,origin_actor_id,origin_grant_id,operation_id) VALUES($1,$2,$3,$4,$5,$6)")
+                .bind(Uuid::new_v4()).bind(thread).bind(message).bind(grant.actor_id).bind(grant.id).bind(op).execute(&mut *tx).await?;
+            sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1").bind(thread).execute(&mut *tx).await?;
+        }
+    } else if operation == "team.retry" {
+        state
+            .authz
+            .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, "execute")
+            .await?;
+        let delivery = id(args, "deliveryId")?;
+        let prior = sqlx::query("SELECT delivery_id,grant_id FROM team_delivery_retries WHERE thread_id=$1 AND actor_id=$2 AND operation_id=$3")
+            .bind(thread).bind(grant.actor_id).bind(op).fetch_optional(&mut *tx).await?;
+        if let Some(prior) = prior {
+            if prior.get::<Uuid, _>("delivery_id") != delivery
+                || prior.get::<Uuid, _>("grant_id") != grant.id
+            {
+                return Err(AppError::Conflict("Retry identity changed.".into()));
+            }
+        } else {
+            let owner_id: Uuid =
+                sqlx::query_scalar("SELECT grant_id FROM team_work WHERE thread_id=$1")
+                    .bind(thread)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            let owner = agent_access::active_grant(state, owner_id).await?;
+            authorize(state, &owner, thread, "execute").await?;
+            let changed = sqlx::query("UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts,failure_code=NULL,next_attempt_at=now() WHERE id IN (SELECT id FROM team_deliveries WHERE id=$1 AND thread_id=$2 AND state='exhausted' FOR UPDATE SKIP LOCKED)")
+                .bind(delivery).bind(thread).execute(&mut *tx).await?;
+            if changed.rows_affected() != 1 {
+                return Err(AppError::Conflict("Only an exhausted delivery can be retried; authority or terminal-session blocks require reconciliation.".into()));
+            }
+            sqlx::query("INSERT INTO team_delivery_retries(thread_id,actor_id,operation_id,delivery_id,grant_id) VALUES($1,$2,$3,$4,$5)")
+                .bind(thread).bind(grant.actor_id).bind(op).bind(delivery).bind(grant.id).execute(&mut *tx).await?;
+            sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1")
+                .bind(thread)
+                .execute(&mut *tx)
+                .await?;
+        }
+    } else if operation == "team.answer" {
+        let owner_grant: Uuid =
+            sqlx::query_scalar("SELECT grant_id FROM team_work WHERE thread_id=$1")
+                .bind(thread)
+                .fetch_one(&mut *tx)
+                .await?;
+        let owner = agent_access::active_grant(state, owner_grant).await?;
+        authorize(state, &owner, thread, "execute").await?;
+        let question = id(args, "questionId")?;
+        let answer = text(args, "answer", 10000)?;
+        let row =
+            sqlx::query("SELECT * FROM team_questions WHERE id=$1 AND thread_id=$2 FOR UPDATE")
+                .bind(question)
+                .bind(thread)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(AppError::NotFound)?;
+        if row.get::<Uuid, _>("respondent_id") != grant.actor_id {
+            return Err(AppError::Forbidden);
+        }
+        if let Some(prior) = row.get::<Option<String>, _>("answer_operation") {
+            if prior != op
+                || row.get::<Option<String>, _>("answer").as_deref() != Some(answer)
+                || row.get::<Option<Uuid>, _>("answered_by") != Some(grant.actor_id)
+            {
+                return Err(AppError::Conflict(
+                    "This question already has a different answer.".into(),
+                ));
+            }
+        } else {
+            sqlx::query("UPDATE team_questions SET answer=$2,answered_by=$3,answer_operation=$4,answered_at=now() WHERE id=$1").bind(question).bind(answer).bind(grant.actor_id).bind(op).execute(&mut *tx).await?;
+            let message = format!(
+                "Shared question {question} answered by verified member {}: {answer}. Continue the same work; this answer is clarification, not product acceptance.",
+                grant.actor_id
+            );
+            sqlx::query(
+                "INSERT INTO team_deliveries(id,thread_id,question_id,text,origin_actor_id,origin_grant_id,operation_id) VALUES($1,$2,$3,$4,$5,$6,$7)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(thread)
+            .bind(question)
+            .bind(message)
+            .bind(grant.actor_id)
+            .bind(grant.id)
+            .bind(op)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1")
+                .bind(thread)
+                .execute(&mut *tx)
+                .await?;
+        }
+    } else {
+        return Err(AppError::Invalid("Unknown team operation.".into()));
+    }
+    tx.commit().await?;
+    status(state, grant.actor_id, grant.org_id, thread).await
+}
+/// Narrow dedicated shared-work sessions to project files and explicit shared progress.
+pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> AppResult<()> {
+    let Some(conversation) = context.conversation_id else {
+        return Ok(());
+    };
+    let row = sqlx::query("SELECT * FROM team_work WHERE conversation_id=$1")
+        .bind(conversation)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some(row) = row else {
+        // Outside thread work, thread-environment operations are not offered.
+        context.capabilities.retain(|c| {
+            !matches!(
+                c.as_str(),
+                "team.workspace"
+                    | "team.suspend"
+                    | "team.coding"
+                    | "team.progress"
+                    | "team.question"
+            )
+        });
+        return Ok(());
+    };
+    let grant = agent_access::active_grant(state, row.get("grant_id")).await?;
+    if grant.actor_id != context.actor_id
+        || context.external_grant_id != Some(grant.id)
+        || grant.project_id != row.get::<Uuid, _>("project_id")
+        || grant.org_id != context.organization_id
+    {
+        return Err(AppError::Forbidden);
+    }
+    let thread = row.get("thread_id");
+    authorize(state, &grant, thread, "execute").await?;
+    context.resource_id = Some(thread);
+    context.audience =
+        crate::intelligence::browser_context(state, grant.actor_id, grant.org_id, Some(thread))
+            .await?
+            .audience;
+    context.capabilities.retain(|c| {
+        matches!(
+            c.as_str(),
+            "knowledge.read"
+                | "knowledge.publish"
+                | "knowledge.accepted"
+                | "team.progress"
+                | "team.question"
+                | "team.get"
+                | "team.workspace"
+                | "team.suspend"
+                | "team.coding"
+        )
+    });
+    Ok(())
+}
+pub(crate) async fn native(
+    state: &AppState,
+    context: &ExecutionContext,
+    operation: &str,
+    args: Value,
+) -> AppResult<Value> {
+    let mut current = context.clone();
+    scope(state, &mut current).await?;
+    let row = sqlx::query(
+        "SELECT thread_id,actor_id FROM team_work WHERE conversation_id=$1 AND org_id=$2",
+    )
+    .bind(context.conversation_id)
+    .bind(context.organization_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::Forbidden)?;
+    if row.get::<Uuid, _>("actor_id") != context.actor_id {
+        return Err(AppError::Forbidden);
+    }
+    let thread: Uuid = row.get("thread_id");
+    let binding = minion_binding(state, &args, thread).await?;
+    if operation == "team.get" {
+        return status(state, context.actor_id, context.organization_id, thread).await;
+    }
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(
+            &mut tx,
+            context.actor_id,
+            context.organization_id,
+            thread,
+            "execute",
+        )
+        .await?;
+    sqlx::query("SELECT thread_id FROM team_work WHERE thread_id=$1 FOR UPDATE")
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
+    if operation == "team.suspend" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        minion::request_suspension(&mut tx, binding, &args).await?;
+    } else if operation == "team.coding" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        minion::record_coding(&mut tx, binding, &args).await?;
+    } else if operation == "team.workspace" {
+        let session = text(&args, "_executionId", 256)?;
+        let expected: Option<String> =
+            sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1")
+                .bind(context.conversation_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if expected.as_deref() != Some(session) {
+            return Err(AppError::Forbidden);
+        }
+        let generation = args["generation"]
+            .as_u64()
+            .filter(|g| *g > 0)
+            .ok_or_else(|| AppError::Invalid("Missing provider ownership generation.".into()))?;
+        let phase = text(&args, "phase", 32)?;
+        if !matches!(phase, "active" | "suspending" | "suspended") {
+            return Err(AppError::Invalid("Unknown workspace phase.".into()));
+        }
+        let provider = text(&args, "provider", 32)?;
+        let sandbox = text(&args, "sandboxId", 256)?;
+        let name = text(&args, "sandboxName", 256)?;
+        if let Some(binding) = &binding {
+            // The owner-recorded provider identity, not the workload, defines the binding.
+            if provider != "openshell"
+                || sandbox != binding.sandbox_id
+                || name != binding.sandbox_name
+                || i64::try_from(generation).ok() != Some(binding.generation)
+                || phase == "suspended"
+            {
+                return Err(AppError::Conflict(
+                    "Workspace observation differs from the active thread generation.".into(),
+                ));
+            }
+        }
+        let checkpoint = args.get("draftCheckpoint").cloned().unwrap_or(Value::Null);
+        if !checkpoint.is_null()
+            && checkpoint
+                .as_str()
+                .is_none_or(|v| v.len() != 64 || !v.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(AppError::Invalid(
+                "Invalid private draft checkpoint hash.".into(),
+            ));
+        }
+        let revision = args
+            .get("hydratedRevision")
+            .filter(|v| !v.is_null())
+            .map(|v| {
+                v.as_str()
+                    .ok_or_else(|| AppError::Invalid("Invalid revision.".into()))
+                    .and_then(|s| {
+                        Uuid::parse_str(s)
+                            .map_err(|_| AppError::Invalid("Invalid revision.".into()))
+                    })
+            })
+            .transpose()?;
+        let prior: Option<Value> =
+            sqlx::query_scalar("SELECT workspace_observation FROM team_work WHERE thread_id=$1")
+                .bind(thread)
+                .fetch_one(&mut *tx)
+                .await?;
+        if let Some(prior) = prior {
+            if prior["sessionId"] != session
+                || prior["sandboxId"] != sandbox
+                || prior["provider"] != provider
+                || prior["generation"].as_u64().is_none_or(|g| g > generation)
+            {
+                return Err(AppError::Conflict(
+                    "Workspace identity changed; reconcile through its owning runtime.".into(),
+                ));
+            }
+            if prior["phase"] == "suspended"
+                && phase != "suspended"
+                && prior["generation"] == generation
+            {
+                return Err(AppError::Conflict(
+                    "Suspended ownership cannot become active without a new generation.".into(),
+                ));
+            }
+        }
+        let observation = json!({"sessionId":session,"provider":provider,"sandboxId":sandbox,"sandboxName":name,"generation":generation,"phase":phase,"draftCheckpoint":checkpoint,"hydratedRevision":revision});
+        sqlx::query(
+            "UPDATE team_work SET workspace_observation=$2,state=CASE WHEN state='ready' AND $2->>'phase'='active' THEN 'running' ELSE state END,updated_at=now() WHERE thread_id=$1",
+        )
+        .bind(thread)
+        .bind(observation)
+        .execute(&mut *tx)
+        .await?;
+    } else if operation == "team.question" {
+        let op = text(&args, "operationId", 128)?;
+        crate::integrations::operations::validate_operation(op)?;
+        let respondent = id(&args, "respondentId")?;
+        let question = text(&args, "question", 10000)?;
+        if !current.audience.contains(&respondent) {
+            return Err(AppError::Forbidden);
+        }
+        state
+            .authz
+            .check_in_tx(
+                &mut tx,
+                respondent,
+                context.organization_id,
+                thread,
+                "comment",
+            )
+            .await?;
+        let pending: Option<Uuid> = sqlx::query_scalar("SELECT id FROM team_questions WHERE thread_id=$1 AND answer IS NULL AND operation_id<>$2").bind(thread).bind(op).fetch_optional(&mut *tx).await?;
+        if pending.is_some() {
+            return Err(AppError::Conflict(
+                "Resolve the pending question first.".into(),
+            ));
+        }
+        if let Some(old) = sqlx::query("SELECT question,respondent_id FROM team_questions WHERE thread_id=$1 AND operation_id=$2").bind(thread).bind(op).fetch_optional(&mut *tx).await? {
+            if old.get::<String,_>("question") != question || old.get::<Uuid,_>("respondent_id") != respondent { return Err(AppError::Conflict("Question identity changed.".into())); }
+        } else {
+            sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,$3,$4,$5)").bind(Uuid::new_v4()).bind(thread).bind(op).bind(question).bind(respondent).execute(&mut *tx).await?;
+        }
+        sqlx::query("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL)").bind(thread).bind(op).execute(&mut *tx).await?;
+    } else if operation == "team.progress" {
+        let progress = text(&args, "progress", 4000)?;
+        sqlx::query("UPDATE team_work SET progress=$2,updated_at=now() WHERE thread_id=$1")
+            .bind(thread)
+            .bind(progress)
+            .execute(&mut *tx)
+            .await?;
+    } else {
+        return Err(AppError::Forbidden);
+    }
+    tx.commit().await?;
+    status(state, context.actor_id, context.organization_id, thread).await
+}
+/// `team.delegate`: Chief starts thread work for its member, bound at one exact
+/// revision to an accepted scope, every applicable accepted decision and the
+/// accepted method (ADR 0007). Replays return the same thread.
+pub(crate) async fn delegate(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
+) -> AppResult<Value> {
+    let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
+    let op = text(args, "operationId", 128)?;
+    crate::integrations::operations::validate_operation(op)?;
+    let title = text(args, "title", 200)?;
+    let message = text(args, "message", 12000)?;
+    let scope: Uuid = serde_json::from_value(args["scopeId"].clone()).map_err(|_| {
+        AppError::Invalid("Provide scopeId, the accepted scope document's stable ID.".into())
+    })?;
+    let references = knowledge_bundle::requested(args)?;
+    // The member's own live grant: the session's, or their single active grant in
+    // this project. Ambiguity is refused rather than choosing another authority.
+    let grant_id = match context.external_grant_id {
+        Some(id) => id,
+        None => {
+            let project = context.project_id.ok_or(AppError::Forbidden)?;
+            let grants: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM agent_connections WHERE actor_id=$1 AND org_id=$2 AND project_id=$3 AND revoked_at IS NULL AND expires_at>now()")
+                .bind(context.actor_id).bind(context.organization_id).bind(project).fetch_all(&state.pool).await?;
+            match grants.as_slice() {
+                [only] => *only,
+                [] => return Err(AppError::Forbidden),
+                _ => {
+                    return Err(AppError::Conflict(
+                        "Select one connected client to delegate under; several grants are active."
+                            .into(),
+                    ));
+                }
+            }
+        }
+    };
+    let grant = agent_access::active_grant(state, grant_id).await?;
+    if grant.actor_id != context.actor_id || grant.org_id != context.organization_id {
+        return Err(AppError::Forbidden);
+    }
+    // Create and admit exactly as the member's own client would: grant-scoped authority.
+    let scoped = AppState {
+        authz: Arc::new(
+            state
+                .authz
+                .within_project(grant.org_id, grant.project_id, grant.id),
+        ),
+        ..state.clone()
+    };
+    let state = &scoped;
+    let managed: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE conversation_id=$1)")
+            .bind(conversation)
+            .fetch_one(&state.pool)
+            .await?;
+    if managed {
+        // Thread work (a minion's conversation) cannot fan out new threads.
+        return Err(AppError::Forbidden);
+    }
+    let fingerprint = format!(
+        "{:x}",
+        Sha256::digest(
+            json!([title, message, scope, references])
+                .to_string()
+                .as_bytes()
+        )
+    );
+    if let Some(row) = sqlx::query("SELECT request_sha256,thread_id FROM team_delegations WHERE conversation_id=$1 AND operation_id=$2")
+        .bind(conversation).bind(op).fetch_optional(&state.pool).await?
+    {
+        if row.get::<String, _>("request_sha256") != fingerprint {
+            return Err(AppError::Conflict("This delegation operation already started other work.".into()));
+        }
+        return receipt(state, row.get("thread_id"), true).await;
+    }
+    let mut binding =
+        crate::knowledge_files::context::bind(state, &grant, scope, &format!("{title}\n{message}"))
+            .await?;
+    let revision: Uuid = serde_json::from_value(binding["revision"].clone())
+        .map_err(|_| AppError::Unavailable("The knowledge binding has no revision.".into()))?;
+    binding["references"] =
+        json!(knowledge_bundle::pin(state, grant.project_id, revision, &references).await?);
+    let created = crate::workspace::create_thread_as(
+        state,
+        grant.actor_id,
+        crate::workspace::CreateThread {
+            org_id: grant.org_id,
+            project_id: Some(grant.project_id),
+            idea: title.into(),
+            thread_kind: "work".into(),
+            parent_thread_ids: vec![],
+            operation_id: format!("delegate-thread:{op}"),
+        },
+    )
+    .await?;
+    let thread: Uuid = serde_json::from_value(created["id"].clone())
+        .map_err(|_| AppError::Unavailable("Thread creation returned no ID.".into()))?;
+    let pins = |key: &str| {
+        binding[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|d| format!("- {} ({}, file {})", d["title"], d["path"], d["fileId"]))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let work = format!(
+        "{message}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nApplicable accepted decisions:\n{}\nMethod:\n{}\nThe published knowledge tree at exactly this revision is on disk read-only at {}; the files above (and any references below) are paths in it. Read them there. Do not substitute a newer, proposed or unaccepted revision.{}",
+        binding["revision"],
+        binding["scope"]["title"],
+        binding["scope"]["path"],
+        binding["scope"]["fileId"],
+        pins("decisions"),
+        pins("method"),
+        knowledge_bundle::MINION_PATH,
+        if references.is_empty() {
+            String::new()
+        } else {
+            format!("\nReferences:\n{}", pins("references"))
+        },
+    );
+    external(
+        state,
+        &grant,
+        "team.start",
+        &json!({"threadId":thread,"operationId":format!("delegate-start:{op}"),"message":work}),
+    )
+    .await?;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("UPDATE team_work SET scope_binding=$2 WHERE thread_id=$1")
+        .bind(thread)
+        .bind(&binding)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,$2,$3,$4)")
+        .bind(conversation).bind(op).bind(&fingerprint).bind(thread).execute(&mut *tx).await?;
+    tx.commit().await?;
+    receipt(state, thread, false).await
+}
+
+/// A delegation receipt names the thread and its binding; the thread's progress
+/// is read separately with team.get and is not a source of this conversation.
+async fn receipt(state: &AppState, thread: Uuid, replayed: bool) -> AppResult<Value> {
+    let row = sqlx::query("SELECT state,scope_binding FROM team_work WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(&state.pool)
+        .await?;
+    Ok(
+        json!({"threadId":thread,"state":row.get::<String,_>("state"),
+        "scopeBinding":row.get::<Option<Value>,_>("scope_binding"),"replayed":replayed}),
+    )
+}
+
+/// Only System inserts this argument after verifying the binding header.
+async fn minion_binding(
+    state: &AppState,
+    args: &Value,
+    thread: Uuid,
+) -> AppResult<Option<minion::Binding>> {
+    let placed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM team_minion_environments WHERE thread_id=$1)",
+    )
+    .bind(thread)
+    .fetch_one(&state.pool)
+    .await?;
+    let Some(id) = args.get("_minionBinding") else {
+        // A minion-placed thread accepts effects only from its current generation.
+        return if placed {
+            Err(AppError::Forbidden)
+        } else {
+            Ok(None)
+        };
+    };
+    let id: Uuid = serde_json::from_value(id.clone()).map_err(|_| AppError::Forbidden)?;
+    let (binding, _) = minion::active(state, id).await?;
+    if binding.thread != thread {
+        return Err(AppError::Forbidden);
+    }
+    Ok(Some(binding))
+}
+/// Replay-safe dispatch uses the owning conversation's persisted delivery IDs.
+/// A worker holds a database lock across admission; a crash releases it for exact replay.
+pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
+    let mut tx = state.pool.begin().await?;
+    let row = sqlx::query(NEXT_DELIVERY).fetch_optional(&mut *tx).await?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let delivery: Uuid = row.get("id");
+    let thread: Uuid = row.get("thread_id");
+    if !minion::admission_ready(&mut tx, thread).await? {
+        // Hold this delivery (and its successors) without spending retry budget.
+        sqlx::query(
+            "UPDATE team_deliveries SET next_attempt_at=now()+interval '2 seconds' WHERE id=$1",
+        )
+        .bind(delivery)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Ok(false);
+    }
+    let result = async {
+        let grant_id = row.get("grant_id");
+        let guard = agent_access::operation_guard(state, grant_id).await?;
+        let grant = agent_access::active_grant(state, grant_id).await?;
+        let scoped = AppState {
+            authz: Arc::new(
+                state
+                    .authz
+                    .within_project(grant.org_id, grant.project_id, grant.id),
+            ),
+            ..state.clone()
+        };
+        authorize(&scoped, &grant, thread, "execute").await?;
+        if grant.actor_id != row.get::<Uuid, _>("actor_id")
+            || grant.org_id != row.get::<Uuid, _>("org_id")
+            || grant.project_id != row.get::<Uuid, _>("project_id")
+        {
+            return Err(AppError::Forbidden);
+        }
+        // Keep the collaborator's authority live through admission, just as for
+        // the private session owner. Revocation must not race queued delivery.
+        let origin_guard = if let Some(origin) = row.get::<Option<Uuid>, _>("origin_grant_id") {
+            let origin_guard = agent_access::operation_guard(state, origin).await?;
+            let submitter = agent_access::active_grant(state, origin).await?;
+            if Some(submitter.actor_id) != row.get::<Option<Uuid>, _>("origin_actor_id") {
+                return Err(AppError::Forbidden);
+            }
+            let action = if row.get::<Option<Uuid>, _>("question_id").is_some() {
+                "comment"
+            } else {
+                "execute"
+            };
+            authorize(state, &submitter, thread, action).await?;
+            Some(origin_guard)
+        } else {
+            None
+        };
+        let result = conversations::send_team(
+            &scoped,
+            grant.actor_id,
+            row.get("conversation_id"),
+            &format!("team:{delivery}"),
+            &row.get::<String, _>("text"),
+        )
+        .await;
+        if let Some(origin_guard) = origin_guard {
+            origin_guard.commit().await?;
+        }
+        guard.commit().await?;
+        result
+    }
+    .await;
+    if result.is_ok() {
+        sqlx::query("UPDATE team_deliveries SET state='delivered',attempts=attempts+1,failure_code=NULL WHERE id=$1")
+            .bind(delivery)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE team_work SET state='running',updated_at=now() WHERE thread_id=$1 AND state='queued'").bind(thread).execute(&mut *tx).await?;
+    } else if matches!(
+        &result,
+        Err(AppError::Forbidden
+            | AppError::Unauthorized
+            | AppError::NotFound
+            | AppError::AgentSessionEnded)
+    ) {
+        sqlx::query("UPDATE team_deliveries SET state='blocked',attempts=attempts+1,failure_code='authority_or_session' WHERE id=$1")
+            .bind(delivery)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE team_work SET state='blocked',progress='Continuation requires renewed authority or session reconciliation.',updated_at=now() WHERE thread_id=$1").bind(thread).execute(&mut *tx).await?;
+    } else {
+        record_transient_failure(&mut tx, delivery, thread).await?;
+    }
+    tx.commit().await?;
+    result.map(|_| true)
+}
+
+/// Retain the immutable delivery identity across bounded retry cycles.
+async fn record_transient_failure(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    delivery: Uuid,
+    thread: Uuid,
+) -> AppResult<()> {
+    // The caller owns the delivery row lock. Never expose raw transport errors.
+    let exhausted: bool = sqlx::query_scalar("UPDATE team_deliveries SET attempts=attempts+1,state=CASE WHEN attempts-retry_after_attempt+1 >= $2 THEN 'exhausted' ELSE 'queued' END,failure_code='transport_unavailable',next_attempt_at=now()+interval '30 seconds' WHERE id=$1 RETURNING state='exhausted'")
+        .bind(delivery).bind(DELIVERY_ATTEMPTS).fetch_one(&mut **tx).await?;
+    if exhausted {
+        sqlx::query("UPDATE team_work SET state='blocked',progress='Message delivery exhausted its retry budget. An authorized teammate can retry the retained delivery.',updated_at=now() WHERE thread_id=$1")
+            .bind(thread).execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+/// Background reconciliation projects lifecycle only; private event bodies stay private.
+/// Direct status requests never call this function or contact the harness.
+pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
+    workspace::idle_one(state).await?;
+    // A sleeping thread environment is not contacted; its stored state is authoritative.
+    let row = sqlx::query("SELECT thread_id,conversation_id,actor_id,grant_id,updated_at FROM team_work WHERE state='running' AND updated_at<now()-interval '5 seconds' AND NOT EXISTS(SELECT 1 FROM team_minion_environments e WHERE e.thread_id=team_work.thread_id AND e.phase NOT IN ('active','suspend_requested')) ORDER BY updated_at LIMIT 1")
+        .fetch_optional(&state.pool).await?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let thread: Uuid = row.get("thread_id");
+    let grant = agent_access::active_grant(state, row.get("grant_id")).await;
+    let lifecycle = match grant {
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => "blocked",
+        Err(error) => return Err(error),
+        Ok(grant) => {
+            let scoped = AppState {
+                authz: Arc::new(state.authz.within_project(
+                    grant.org_id,
+                    grant.project_id,
+                    grant.id,
+                )),
+                ..state.clone()
+            };
+            authorize(&scoped, &grant, thread, "execute").await?;
+            let history =
+                conversations::history_as(&scoped, row.get("actor_id"), row.get("conversation_id"))
+                    .await?;
+            let delivered: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND state='delivered'",
+            )
+            .bind(thread)
+            .fetch_one(&state.pool)
+            .await?;
+            observed_lifecycle(&history, usize::try_from(delivered).unwrap_or(usize::MAX))
+        }
+    };
+    // A question or answer recorded during the history read wins over this observation.
+    sqlx::query("UPDATE team_work SET state=$2,updated_at=now() WHERE thread_id=$1 AND state='running' AND updated_at=$3")
+        .bind(thread).bind(lifecycle).bind(row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")).execute(&state.pool).await?;
+    Ok(true)
+}
+
+fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
+    let received = history["events"].as_array().map_or(0, |events| {
+        events
+            .iter()
+            .filter(|event| event["type"] == "message.received")
+            .count()
+    });
+    if received < delivered {
+        "running"
+    } else {
+        history["events"]
+            .as_array()
+            .and_then(|events| {
+                events
+                    .iter()
+                    .rev()
+                    .find_map(|event| match event["type"].as_str()? {
+                        "session.failed" => Some("failed"),
+                        "session.completed" => Some("completed"),
+                        "session.waiting" => Some("ready"),
+                        "turn.started" => Some("running"),
+                        _ => None,
+                    })
+            })
+            .unwrap_or("running")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn accepted_delivery_cannot_reuse_previous_waiting_event() {
+        let history = json!({"events":[{"type":"message.received"},{"type":"session.waiting"}]});
+        assert_eq!(observed_lifecycle(&history, 1), "ready");
+        assert_eq!(observed_lifecycle(&history, 2), "running");
+        let batched = json!({"events":[{"type":"turn.started"},{"type":"message.received"},{"type":"message.received"},{"type":"session.waiting"}]});
+        assert_eq!(observed_lifecycle(&batched, 2), "ready");
+    }
+}
+
+#[cfg(test)]
+mod delivery_tests;
+pub(crate) mod knowledge_bundle;
+pub mod minion;
+pub mod oauth_vault;
+pub mod workspace;

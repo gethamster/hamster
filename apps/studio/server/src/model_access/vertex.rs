@@ -1,11 +1,10 @@
 //! Native Vertex selection binds Studio authority to the VM's configured public model identity.
-use super::{config, connections, id, number, text};
+use super::{connections, id, number, text};
 use crate::{
     AppState,
     error::{AppError, AppResult},
 };
 use chrono::{DateTime, Duration, Utc};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row, postgres::PgRow};
 use uuid::Uuid;
@@ -22,94 +21,9 @@ mod smoke;
 #[path = "vertex/tests.rs"]
 mod tests;
 
-pub const PROVIDER: &str = "google.vertex.chat";
-const MODEL: &str = "gemini-4-argon";
-const SERVICE_ACCOUNT: &str = "foundry-vertex@oss-foundry.iam.gserviceaccount.com";
-
-/// Public model identity; credentials belong to the VM metadata source, outside Studio.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Binding {
-    pub project_id: String,
-    pub location: String,
-    pub model_id: String,
-    pub service_account: String,
-}
-impl Binding {
-    fn validate(&self) -> AppResult<()> {
-        // Match the native Agent's metadata source and pinned Vertex endpoint.
-        if self.project_id != "oss-foundry"
-            || self.location != "global"
-            || self.model_id != MODEL
-            || self.service_account != SERVICE_ACCOUNT
-        {
-            return Err(AppError::Invalid(
-                "Invalid native Vertex model identity.".into(),
-            ));
-        }
-        Ok(())
-    }
-    fn value(&self) -> AppResult<Value> {
-        serde_json::to_value(self).map_err(|_| AppError::Forbidden)
-    }
-}
-#[derive(Clone)]
-pub struct Config {
-    pub binding: Binding,
-    pub admission: config::Config,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Installation {
-    tenant_id: String,
-    binding: Binding,
-}
-impl Config {
-    /// Use the existing internal service authority; this creates no credential or enrollment ceremony.
-    pub fn new(
-        tenant: String,
-        binding: Binding,
-        authority: String,
-        policy: config::Policy,
-    ) -> AppResult<Self> {
-        binding.validate()?;
-        Ok(Self {
-            binding,
-            admission: config::Config::new(tenant, authority, policy)?,
-        })
-    }
-}
-/// Load only public model identity and finite policy, with the existing native service authority.
-pub fn from_env() -> AppResult<Option<Config>> {
-    let values = ["FOUNDRY_VERTEX_BINDING_JSON", "FOUNDRY_VERTEX_POLICY_JSON"]
-        .map(|name| std::env::var(name).ok());
-    if values.iter().all(Option::is_none) {
-        return Ok(None);
-    }
-    let [Some(binding), Some(policy)] = values else {
-        return Err(AppError::Invalid(
-            "Native Vertex configuration must be complete.".into(),
-        ));
-    };
-    if std::env::var_os("FOUNDRY_MODEL_BROKER_AUTHORITY").is_some() {
-        return Err(AppError::Invalid(
-            "Native Vertex cannot use a model credential broker.".into(),
-        ));
-    }
-    let authority = std::env::var("FOUNDRY_ADAM_SERVICE_SECRET")
-        .map_err(|_| AppError::Invalid("Native service authority is required.".into()))?;
-    let installation: Installation = serde_json::from_str(&binding)
-        .map_err(|_| AppError::Invalid("Invalid native Vertex binding.".into()))?;
-    let policy = serde_json::from_str(&policy)
-        .map_err(|_| AppError::Invalid("Invalid native Vertex budget policy.".into()))?;
-    Config::new(
-        installation.tenant_id,
-        installation.binding,
-        authority,
-        policy,
-    )
-    .map(Some)
-}
+pub use studio_core::model_access_vertex_config::{
+    Binding, Config, MODEL, PROVIDER, SERVICE_ACCOUNT, from_env,
+};
 
 /// Authorize the configured VM model through the same organization-admin operation as other connections.
 /// Active denotes an authorized binding, not an assertion of successful credential lookup or inference.

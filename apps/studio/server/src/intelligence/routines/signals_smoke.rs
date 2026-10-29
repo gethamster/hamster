@@ -17,7 +17,7 @@ async fn native(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
         &json!({"iss":"adam","aud":"foundry-tools","iat":now,"exp":now+60,"sub":format!("foundry:{}:{conversation}",ctx.organization_id),"organization_id":ctx.organization_id,"actor_id":ctx.actor_id,"conversation_id":conversation,"session_id":"signals-closure-fixture"}),
         &jsonwebtoken::EncodingKey::from_secret(
-            std::env::var("FOUNDRY_ADAM_SERVICE_SECRET")?.as_bytes(),
+            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
         ),
     )?;
     let response = crate::intelligence::router()
@@ -45,7 +45,7 @@ async fn watchdog(state: &AppState, cap: &str, args: Value) -> anyhow::Result<Va
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
         &json!({"iss":"system-agent","aud":"foundry-broker","sub":"system-agent-channel-broker","iat":now,"exp":now+60,"capability":cap}),
         &jsonwebtoken::EncodingKey::from_secret(
-            std::env::var("FOUNDRY_ADAM_SERVICE_SECRET")?.as_bytes(),
+            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
         ),
     )?;
     let response = crate::intelligence::broker::router()
@@ -138,7 +138,7 @@ pub(crate) async fn run(
     let conversation = Uuid::new_v4();
     sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)").bind(conversation).bind(ctx.organization_id).bind(target).bind(ctx.project_id).bind(ctx.actor_id).execute(pool).await?;
     // The fixture native root retains the exact owner frozen by the approved occurrence.
-    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,application_id,isolated,adam_session_id,automation_grant_id,runtime_url,application_revision,execution_tenant,execution_project) SELECT $1,$2,$3,$4,$5,'signals-closure-fixture',runtime_owner->>'applicationId',true,'signals-closure-fixture',$6,runtime_owner->>'runtimeUrl',runtime_owner->>'applicationRevision',runtime_owner->>'tenantId',runtime_owner->>'projectId' FROM intelligence_invocations WHERE id=$7 AND org_id=$2 AND runtime_owner IS NOT NULL")
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,application_id,isolated,harness_session_id,automation_grant_id,runtime_url,application_revision,execution_tenant,execution_project) SELECT $1,$2,$3,$4,$5,'signals-closure-fixture',runtime_owner->>'applicationId',true,'signals-closure-fixture',$6,runtime_owner->>'runtimeUrl',runtime_owner->>'applicationRevision',runtime_owner->>'tenantId',runtime_owner->>'projectId' FROM intelligence_invocations WHERE id=$7 AND org_id=$2 AND runtime_owner IS NOT NULL")
         .bind(conversation).bind(ctx.organization_id).bind(target).bind(ctx.project_id).bind(ctx.actor_id).bind(grant).bind(invocation).execute(pool).await?;
     sqlx::query("UPDATE intelligence_invocations SET state='running',work_ref=work_ref||jsonb_build_object('conversationId',$2::text,'sessionId','signals-closure-fixture','dispatchAccepted',true) WHERE id=$1").bind(invocation).bind(conversation.to_string()).execute(pool).await?;
     sqlx::query("UPDATE intelligence_routine_occurrences SET conversation_id=$2,session_id='signals-closure-fixture' WHERE invocation_id=$1").bind(invocation).bind(conversation).execute(pool).await?;
@@ -162,7 +162,6 @@ pub(crate) async fn run(
     let caps = context["capabilities"].as_array().unwrap();
     assert!(caps.iter().any(|cap| cap == "workspace.command"));
     for cap in [
-        "workspace.edit_document",
         "workspace.create_thread",
         "goals.put",
         "knowledge.put",

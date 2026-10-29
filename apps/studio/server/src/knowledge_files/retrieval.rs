@@ -1,0 +1,173 @@
+//! Lookup, lexical search and bounded traversal over one exact published revision.
+//! Results always carry that revision and each document's standing.
+use super::graph::{self, Graph};
+use super::*;
+use std::sync::Arc;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Search {
+    query: String,
+    revision: Option<Uuid>,
+    standing: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct List {
+    revision: Option<Uuid>,
+    #[serde(default)]
+    types: Vec<String>,
+    standing: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Get {
+    id: Option<Uuid>,
+    path: Option<String>,
+    revision: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Neighbors {
+    id: Uuid,
+    revision: Option<Uuid>,
+    depth: Option<usize>,
+    #[serde(default)]
+    rels: Vec<String>,
+    direction: Option<String>,
+    limit: Option<usize>,
+}
+
+const STANDINGS: [&str; 4] = ["accepted", "proposed", "historical", "reference"];
+
+/// Builds (or reuses) the derived graph for an authorized exact revision.
+pub(crate) async fn graph_at(
+    state: &AppState,
+    authority: &Authority<'_>,
+    revision: Option<Uuid>,
+    storage: &Storage,
+) -> AppResult<Arc<Graph>> {
+    let snapshot = load(state, authority, revision, storage).await?;
+    let revision = snapshot.revision;
+    Ok(graph::cached(authority.project_id, revision, || {
+        Graph::build(
+            revision,
+            snapshot
+                .files
+                .into_iter()
+                .map(|(id, path, content, _)| (id, path, content))
+                .collect(),
+        )
+    }))
+}
+
+pub(super) async fn execute(
+    state: &AppState,
+    authority: &Authority<'_>,
+    operation: &str,
+    args: &Value,
+    storage: &Storage,
+) -> AppResult<Value> {
+    match operation {
+        "knowledge.search" => {
+            let input: Search = serde_json::from_value(args.clone())
+                .map_err(|_| invalid("Provide query and optional revision, standing, limit."))?;
+            if input.query.trim().is_empty() || input.query.len() > 2000 {
+                return Err(invalid("Provide a search query up to 2000 characters."));
+            }
+            if input
+                .standing
+                .as_deref()
+                .is_some_and(|s| !STANDINGS.contains(&s))
+            {
+                return Err(invalid(
+                    "Standing is accepted, proposed, historical or reference.",
+                ));
+            }
+            let graph = graph_at(state, authority, input.revision, storage).await?;
+            let hits = graph.search(
+                &input.query,
+                input.standing.as_deref(),
+                input.limit.unwrap_or(10).clamp(1, 50),
+            );
+            Ok(json!({
+                "revision": graph.revision,
+                "results": hits.iter().map(|(id, score)| {
+                    let mut hit = graph.summary(*id);
+                    hit["score"] = json!((score * 1000.0).round() / 1000.0);
+                    hit["snippet"] = json!(graph.snippet(*id, &input.query));
+                    hit
+                }).collect::<Vec<_>>(),
+            }))
+        }
+        "knowledge.list" => {
+            let input: List = serde_json::from_value(args.clone())
+                .map_err(|_| invalid("Provide optional revision, types, standing, limit."))?;
+            let graph = graph_at(state, authority, input.revision, storage).await?;
+            let documents: Vec<Value> = graph
+                .nodes
+                .values()
+                .filter(|n| {
+                    input.types.is_empty()
+                        || n.concept.as_ref().is_some_and(|c| {
+                            input.types.iter().any(|t| t.eq_ignore_ascii_case(&c.kind))
+                        })
+                })
+                .filter(|n| {
+                    input
+                        .standing
+                        .as_deref()
+                        .is_none_or(|s| graph.standing(n.id) == s)
+                })
+                .take(input.limit.unwrap_or(100).clamp(1, 500))
+                .map(|n| graph.summary(n.id))
+                .collect();
+            Ok(json!({"revision":graph.revision,"documents":documents}))
+        }
+        "knowledge.get" => {
+            let input: Get = serde_json::from_value(args.clone())
+                .map_err(|_| invalid("Provide id or path and an optional revision."))?;
+            let graph = graph_at(state, authority, input.revision, storage).await?;
+            let node = match (input.id, input.path.as_deref()) {
+                (Some(id), None) => graph.nodes.get(&id),
+                (None, Some(path)) => graph.nodes.values().find(|n| n.path == path),
+                _ => return Err(invalid("Provide exactly one of id or path.")),
+            }
+            .ok_or(AppError::NotFound)?;
+            let mut document = graph.summary(node.id);
+            document["content"] = json!(node.content);
+            document["rationale"] = json!(node.concept.as_ref().and_then(|c| c.rationale.clone()));
+            Ok(json!({"revision":graph.revision,"document":document,"links":graph.links(node.id)}))
+        }
+        "knowledge.neighbors" => {
+            let input: Neighbors = serde_json::from_value(args.clone()).map_err(|_| {
+                invalid("Provide id and optional revision, depth, rels, direction, limit.")
+            })?;
+            let direction = input.direction.as_deref().unwrap_or("both");
+            if !["in", "out", "both"].contains(&direction) {
+                return Err(invalid("Direction is in, out or both."));
+            }
+            let graph = graph_at(state, authority, input.revision, storage).await?;
+            if !graph.nodes.contains_key(&input.id) {
+                return Err(AppError::NotFound);
+            }
+            Ok(json!({
+                "revision": graph.revision,
+                "start": graph.summary(input.id),
+                "neighbors": graph.traverse(
+                    input.id,
+                    input.depth.unwrap_or(1).clamp(1, 4),
+                    &input.rels,
+                    direction,
+                    input.limit.unwrap_or(25).clamp(1, 100),
+                ),
+            }))
+        }
+        _ => Err(invalid("Unknown knowledge operation.")),
+    }
+}

@@ -1,10 +1,10 @@
 // Requires an actual pending native question; creates no organization resources.
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-const base = process.env.FOUNDRY_PUBLIC_ORIGIN;
-const identity = process.env.FOUNDRY_SMOKE_IDENTITY;
-const token = process.env.FOUNDRY_SMOKE_TOKEN;
-const conversationId = process.env.FOUNDRY_SMOKE_INPUT_CONVERSATION_ID;
+const base = (process.env.STUDIO_PUBLIC_ORIGIN ?? process.env.FOUNDRY_PUBLIC_ORIGIN);
+const identity = (process.env.STUDIO_SMOKE_IDENTITY ?? process.env.FOUNDRY_SMOKE_IDENTITY);
+const token = (process.env.STUDIO_SMOKE_TOKEN ?? process.env.FOUNDRY_SMOKE_TOKEN);
+const conversationId = (process.env.STUDIO_SMOKE_INPUT_CONVERSATION_ID ?? process.env.FOUNDRY_SMOKE_INPUT_CONVERSATION_ID);
 assert.ok(base && identity?.startsWith('intelligence-') && token && conversationId,
   'Use an isolated synthetic candidate and an actual pending native question.');
 assert.equal(new URL(base).hostname, 'localhost');
@@ -25,7 +25,7 @@ try {
   const original = await response.json();
   const input = original.inputs.find(item => item.kind === 'question' && item.canReply);
   assert.ok(input, 'The original assigned native question must remain replyable after restart.');
-  const orgId = process.env.FOUNDRY_SMOKE_ORGANIZATION_ID || session.organizations[0].id;
+  const orgId = (process.env.STUDIO_SMOKE_ORGANIZATION_ID ?? process.env.FOUNDRY_SMOKE_ORGANIZATION_ID) || session.organizations[0].id;
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));

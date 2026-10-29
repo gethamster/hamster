@@ -101,7 +101,8 @@ pub fn capability_effect(capability: &str) -> Effect {
         || capability.ends_with(".neighbors")
         || matches!(
             capability,
-            "workspace.orient"
+            "knowledge.read"
+                | "workspace.orient"
                 | "signals.inspect"
                 | "workspace.context"
                 | "workspace.read_document"
@@ -127,7 +128,13 @@ fn definition<T>(
 where
     T: DeserializeOwned + Serialize + JsonSchema + Send + 'static,
 {
-    let schema = serde_json::to_value(schemars::schema_for!(T)).expect("typed tool schema");
+    let schema = if name == "system_knowledge_files" {
+        crate::knowledge_files::tool_schema()
+    } else if name == "system_coding_session" {
+        crate::coding::tool_schema()
+    } else {
+        object_root(serde_json::to_value(schemars::schema_for!(T)).expect("typed tool schema"))
+    };
     Arc::new(ToolDefinition::new(
         description,
         schema.as_object().cloned().expect("schema object"),
@@ -169,7 +176,16 @@ where
                         crate::delivery_tools::admitted(name, &context.capabilities),
                         "Delivery action is unavailable for this session"
                     );
-                    if capability == "outreach.prepare" {
+                    if name == "system_coding_session" {
+                        crate::coding::execute(client, serde_json::from_value(args)?).await
+                    } else if name == "system_knowledge_files" {
+                        crate::knowledge_files::execute(
+                            client,
+                            ctx.as_ref(),
+                            serde_json::from_value(args)?,
+                        )
+                        .await
+                    } else if capability == "outreach.prepare" {
                         anyhow::ensure!(specialist.is_none(), "Chief owns teammate coordination");
                         crate::channels::outreach::prepare(client, args).await
                     } else {
@@ -185,6 +201,59 @@ where
             })
         }),
     ))
+}
+
+/// Anthropic requires an object root. A `oneOf` enum root is presented as the
+/// union of its variants' properties; the typed deserializer still validates
+/// every call strictly against the real variants.
+fn object_root(schema: JsonValue) -> JsonValue {
+    if schema.get("type") == Some(&JsonValue::String("object".into())) {
+        return schema;
+    }
+    let Some(variants) = schema.get("oneOf").and_then(JsonValue::as_array) else {
+        return schema;
+    };
+    let mut properties = serde_json::Map::new();
+    let mut required: Option<std::collections::BTreeSet<String>> = None;
+    for variant in variants {
+        for (key, value) in variant["properties"].as_object().into_iter().flatten() {
+            match (properties.get_mut(key), value.get("const")) {
+                // A discriminator keeps every variant selectable as one enum.
+                (Some(existing), Some(tag)) => {
+                    let mut tags = existing["enum"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_else(|| existing.get("const").cloned().into_iter().collect());
+                    if !tags.contains(tag) {
+                        tags.push(tag.clone());
+                    }
+                    *existing = serde_json::json!({"type":"string","enum":tags});
+                }
+                (Some(_), None) => {}
+                (None, _) => {
+                    properties.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        let names: std::collections::BTreeSet<String> = variant["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        required = Some(match required {
+            None => names,
+            Some(prior) => prior.intersection(&names).cloned().collect(),
+        });
+    }
+    let mut root = serde_json::json!({"type":"object","properties":properties,
+        "required":required.unwrap_or_default().into_iter().collect::<Vec<_>>()});
+    for key in ["$defs", "definitions", "description", "title"] {
+        if let Some(value) = schema.get(key) {
+            root[key] = value.clone();
+        }
+    }
+    root
 }
 
 /// Native shims provide their specialist's fixed group ceiling. Foundry supplies
@@ -244,6 +313,61 @@ pub async fn native_tools(
                 );
             }
         };
+    }
+    tool!(
+        crate::knowledge_files::Status,
+        "system_team_status",
+        "team.get",
+        Collaboration,
+        "Read shared team progress, questions, answers and permitted respondent identities. No inference or transcript access is required."
+    );
+    tool!(
+        crate::knowledge_files::Progress,
+        "system_team_progress",
+        "team.progress",
+        Collaboration,
+        "Record a concise progress update on this shared thread. Share only project work, never private conversation content."
+    );
+    tool!(
+        crate::knowledge_files::Question,
+        "system_team_question",
+        "team.question",
+        Collaboration,
+        "Record a durable clarification for a permitted teammate using their returned member ID. Then finish this turn and wait. Their attributed answer will continue this same session; an answer is not acceptance."
+    );
+    tool!(
+        crate::knowledge_files::Input,
+        "system_knowledge_files",
+        "knowledge.read",
+        Artifacts,
+        "Read the session's scoped OKF filesystem working copy, edit one concept, or checkpoint the full snapshot through System. Untouched files are retained. Checkpoint publishes, never accepts. Author decisions with supabuild.status proposed, rationale, applies_to and typed supabuild.links; replace accepted guidance with a proposal whose supabuild.supersedes names it. Cite exact base revisions; on conflict reconcile explicitly."
+    );
+    // Chief starts threads; delivery minions never fan out work (ADR 0006).
+    if !crate::minion::thread_minion() {
+        tool!(
+            crate::knowledge_files::Delegate,
+            "system_team_delegate",
+            "team.delegate",
+            Collaboration,
+            "Start a new thread of delivery work for the requesting member. Pass scopeId, the stable ID of an accepted scope document; System binds it, every applicable accepted decision and the accepted method at one exact revision, and a thread minion delivers against that baseline. Use a stable operationId; a retry returns the same thread. Fails unless the scope is accepted: acceptance is a human Studio action."
+        );
+        tool!(
+            crate::knowledge_files::ContextRequest,
+            "system_knowledge_context",
+            "knowledge.context",
+            Research,
+            "Prepare context for a feature request before acting or delegating: applicable accepted decisions (with any pending replacements), accepted method, open proposals, relevant documents, historical records, open questions and related work already underway, each at one exact revision, bounded in size. No lookup key is needed. If the request conflicts with an accepted decision, explain the decision with its path and revision and ask how to proceed; reuse related work rather than duplicating it."
+        );
+    }
+    // Coding sessions exist only inside a thread environment (ADR 0006).
+    if crate::minion::thread_minion() {
+        tool!(
+            crate::coding::Input,
+            "system_coding_session",
+            "team.coding",
+            Collaboration,
+            "Supervise this thread's one primary Claude Code or Codex session against /sandbox/app: start, steer the same native session, inspect state and heartbeat, or cancel. Use stable operation IDs and retry uncertain results with identical arguments. A finished or heartbeating process is not validation or delivery."
+        );
     }
     tool!(
         crate::channels::outreach::Prepare,
@@ -323,88 +447,39 @@ pub async fn native_tools(
         "Read the current authorized document and its sequence before proposing an edit."
     );
     tool!(
-        DocumentEdit,
-        "system_edit_document",
-        "workspace.edit_document",
-        Artifacts,
-        "Apply a unique-match text edit at the exact read sequence with a stable operation ID. Conflict requires a fresh read; unknown outcome requires the same operation ID."
-    );
-    tool!(
         Search,
         "knowledge_search",
         "knowledge.search",
         Research,
-        "Search authorized durable knowledge; preserve provenance and distinguish evidence from inference."
+        "Lexical search over the published OKF knowledge corpus at an exact revision. Results carry each document's stable ID, path, revision and standing (accepted guidance, proposed, historical, reference). Filter with standing when only accepted guidance applies. Cite exact revisions; never treat a proposal or historical decision as current guidance."
     );
     tool!(
         Lookup,
         "knowledge_get",
         "knowledge.get",
         Research,
-        "Read a named authorized knowledge item and its version/source references."
+        "Read one published OKF document by stable ID with its exact revision, standing, rationale, typed outgoing links, backlinks and unresolved targets."
     );
     tool!(
         Neighbors,
         "knowledge_neighbors",
         "knowledge.neighbors",
         Research,
-        "Read bounded authorized relationships for a knowledge item."
-    );
-    tool!(
-        KnowledgePut,
-        "knowledge_put",
-        "knowledge.put",
-        Research,
-        "Create or revise durable knowledge with a stable operation ID, version and explicit source provenance. Do not treat inference as verified evidence."
-    );
-    tool!(
-        KnowledgeLink,
-        "knowledge_link",
-        "knowledge.link",
-        Research,
-        "Add an authorized relationship at the exact expected version."
-    );
-    tool!(
-        DeleteVersioned,
-        "knowledge_delete",
-        "knowledge.delete",
-        Research,
-        "Remove a knowledge item with a stable operation ID and exact expected version."
+        "Traverse the OKF knowledge graph from a document: typed links from frontmatter and Markdown, in, out or both directions, bounded by depth (1-4), relation filter and limit. Every result names its exact revision and standing."
     );
     tool!(
         Empty,
         "goals_list",
         "goals.list",
         Goals,
-        "List authorized goals and initiatives with their actual state and measures."
+        "List published Goal, Initiative and Measure OKF documents with exact revisions and standing. Goals are authored as files through knowledge drafts."
     );
     tool!(
         Lookup,
         "goals_get",
         "goals.get",
         Goals,
-        "Read an authorized goal, initiative or measure and its version."
-    );
-    tool!(
-        GoalPut,
-        "goals_put",
-        "goals.put",
-        Goals,
-        "Create or revise a goal, initiative or measure using a stable operation ID and current version; attach evidence rather than inventing progress."
-    );
-    tool!(
-        DeleteVersioned,
-        "goals_delete",
-        "goals.delete",
-        Goals,
-        "Remove an authorized goal at the exact expected version."
-    );
-    tool!(
-        GoalEvidence,
-        "goals_evidence",
-        "goals.evidence",
-        Goals,
-        "Attach an actual source version as goal evidence; do not convert an unsupported claim to verified progress."
+        "Read one published Goal, Initiative or Measure OKF document with links and backlinks."
     );
     tool!(
         AutomationRequest,
@@ -617,4 +692,35 @@ pub async fn native_tools(
         "Inspect the actual pending or verified connection request; do not claim connected from prose."
     );
     Ok(DynamicToolResult::Map(out))
+}
+
+#[cfg(test)]
+mod schema_roots {
+    use super::*;
+    #[test]
+    fn every_registered_tool_schema_has_an_object_root() {
+        for schema in [
+            serde_json::to_value(schemars::schema_for!(ContextQuery)).unwrap(),
+            serde_json::to_value(schemars::schema_for!(MemoryRemember)).unwrap(),
+        ] {
+            let root = object_root(schema);
+            assert_eq!(root["type"], "object");
+            assert!(
+                root["properties"]
+                    .as_object()
+                    .is_some_and(|p| !p.is_empty())
+            );
+            assert!(root.get("oneOf").is_none());
+            let tag = ["kind", "origin"]
+                .into_iter()
+                .find(|k| root["properties"].get(*k).is_some())
+                .unwrap();
+            assert!(
+                root["properties"][tag]["enum"]
+                    .as_array()
+                    .is_some_and(|e| e.len() >= 2),
+                "all variants selectable"
+            );
+        }
+    }
 }

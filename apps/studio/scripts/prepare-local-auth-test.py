@@ -34,6 +34,11 @@ class LocalAuthPreparation(unittest.TestCase):
         self.assertEqual(self.prepare(), path)
         self.assertEqual(path.read_bytes(), contents)
 
+    def test_studio_names_take_precedence_over_legacy_names(self):
+        self.assertIsNone(self.prepare(STUDIO_LOCAL_AUTH="false", FOUNDRY_LOCAL_AUTH="true"))
+        self.assertIsNone(self.prepare(STUDIO_PUBLIC_ORIGIN="https://studio.example"))
+        self.assertEqual(list(self.root.iterdir()), [self.config])
+
     def test_explicit_disabled_setting_creates_nothing(self):
         self.assertIsNone(self.prepare(FOUNDRY_LOCAL_AUTH="false"))
         self.assertEqual(list(self.root.iterdir()), [self.config])
@@ -90,15 +95,15 @@ class LocalAuthPreparation(unittest.TestCase):
             self.prepare(FOUNDRY_LOCAL_AUTH="true", FOUNDRY_PUBLIC_ORIGIN="http://localhost:80")
 
     def test_launcher_exports_only_the_file_path_and_never_its_contents(self):
-        binary = self.root / "target/debug/foundry"
+        binary = self.root / "target/debug/studio"
         binary.parent.mkdir(parents=True)
-        binary.write_text("#!/bin/sh\nprintf '%s\\n' \"$FOUNDRY_LOCAL_AUTH\" \"$FOUNDRY_LOCAL_SETUP_TOKEN_FILE\"\n")
+        binary.write_text("#!/bin/sh\nprintf '%s\\n' \"$STUDIO_LOCAL_AUTH\" \"$STUDIO_LOCAL_SETUP_TOKEN_FILE\"\n")
         binary.chmod(0o700)
         self.config.write_text(
-            f"FOUNDRY_PUBLIC_ORIGIN=http://localhost:17310\nFOUNDRY_BIND=127.0.0.1:17310\nCARGO_TARGET_DIR={self.root}/target\n"
+            f"STUDIO_PUBLIC_ORIGIN=http://localhost:17310\nSTUDIO_BIND=127.0.0.1:17310\nCARGO_TARGET_DIR={self.root}/target\n"
         )
         command = ["bash", str(Path(__file__).with_name("run-local.sh")), str(self.config)]
-        env = {key: value for key, value in os.environ.items() if not key.startswith("FOUNDRY_")}
+        env = {key: value for key, value in os.environ.items() if not key.startswith(("FOUNDRY_", "STUDIO_"))}
         completed = subprocess.run(command, env=env, text=True, capture_output=True, check=True)
         self.assertEqual(completed.stdout.splitlines(), ["true", str(self.root / "studio-local-setup-token")])
         token = (self.root / "studio-local-setup-token").read_text().strip()

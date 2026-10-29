@@ -1,0 +1,16 @@
+.knowledge-toolbar { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-bottom: 1rem; }
+.knowledge-layout { display: grid; grid-template-columns: minmax(16rem, 22rem) minmax(0, 1fr); gap: 1.5rem; }
+@media (max-width: 800px) { .knowledge-layout { grid-template-columns: 1fr; } }
+.knowledge-results ul, .knowledge-links, .knowledge-history { list-style: none; padding: 0; margin: 0.5rem 0 1rem; display: grid; gap: 0.25rem; }
+.knowledge-result { display: grid; width: 100%; text-align: left; gap: 0.1rem; padding: 0.5rem 0.6rem; border-radius: 8px; border: 1px solid transparent; background: transparent; cursor: pointer; }
+.knowledge-result:hover, .knowledge-result[aria-current] { border-color: var(--border); background: var(--muted); }
+.knowledge-title { font-weight: 600; }
+.knowledge-path, .knowledge-meta, .knowledge-snippet { color: var(--muted-foreground); font-size: 0.8rem; overflow-wrap: anywhere; }
+.knowledge-standing { justify-self: start; font-size: 0.72rem; border-radius: 999px; padding: 0 0.5em; border: 1px solid var(--border); }
+.standing-accepted { border-color: color-mix(in oklab, var(--primary) 60%, transparent); }
+.standing-historical { opacity: 0.7; text-decoration: line-through; }
+.knowledge-document h3 { margin: 1.25rem 0 0.25rem; font-weight: 600; }
+.knowledge-document button:not([class]) { text-decoration: underline; background: none; border: 0; padding: 0; cursor: pointer; color: inherit; }
+.knowledge-decision { display: grid; gap: 0.5rem; margin: 1rem 0; padding: 0.75rem; border: 1px solid var(--border); border-radius: 8px; }
+.knowledge-decision textarea { width: 100%; min-height: 4rem; margin-top: 0.25rem; border: 1px solid var(--border); border-radius: 6px; padding: 0.4rem; background: transparent; }
+.knowledge-rationale { font-size: 0.9rem; }

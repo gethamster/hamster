@@ -1,4 +1,4 @@
-//! Fresh Foundry authority for the private sandbox access proxy.
+//! Fresh Studio authority for the private sandbox access proxy.
 use crate::{
     AppState,
     error::{AppError, AppResult},
@@ -34,10 +34,10 @@ async fn authorize(
     headers: HeaderMap,
     Json(input): Json<AuthorizationRequest>,
 ) -> AppResult<Json<Value>> {
-    let tenant =
-        std::env::var("FOUNDRY_SANDBOX_ACCESS_TENANT").map_err(|_| AppError::Unauthorized)?;
+    let tenant = studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT")
+        .map_err(|_| AppError::Unauthorized)?;
     let secret =
-        std::env::var("FOUNDRY_SANDBOX_ACCESS_TOKEN").map_err(|_| AppError::Unauthorized)?;
+        studio_core::env::var("STUDIO_SANDBOX_ACCESS_TOKEN").map_err(|_| AppError::Unauthorized)?;
     verify_service(&headers, &secret)?;
     authorize_request(&state.pool, &state.authz, &tenant, input)
         .await
@@ -193,33 +193,14 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; uses an isolated PostgreSQL schema"]
     async fn postgres_authority_binds_names_and_observes_revocation() -> anyhow::Result<()> {
-        let database = std::env::var("TEST_DATABASE_URL")?;
-        let admin = sqlx::PgPool::connect(&database).await?;
-        let schema = format!("sandbox_access_{}", Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
-            .execute(&admin)
-            .await?;
-        let search = format!("SET search_path TO {schema}");
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(5)
-            .after_connect(move |connection, _| {
-                let search = search.clone();
-                Box::pin(async move {
-                    sqlx::query(&search).execute(connection).await?;
-                    Ok(())
-                })
-            })
-            .connect(&database)
-            .await?;
+        let scratch = studio_db::test_util::TestSchema::create("sandbox_access", 5).await?;
+        let pool = scratch.pool();
         let result = exercise(pool.clone()).await;
-        pool.close().await;
-        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-            .execute(&admin)
-            .await?;
+        scratch.drop().await?;
         result
     }
     async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
-        sqlx::migrate!().run(&pool).await?;
+        studio_db::migrate(&pool).await?;
         let actor = Uuid::new_v4();
         sqlx::query("INSERT INTO users(id,name) VALUES($1,'Sandbox owner')")
             .bind(actor)

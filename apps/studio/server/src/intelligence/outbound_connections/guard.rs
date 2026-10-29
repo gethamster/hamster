@@ -57,10 +57,10 @@ async fn current(
     } else if configured.ownership != Ownership::Personal {
         return Err(AppError::Forbidden);
     }
-    let conversation=sqlx::query("SELECT c.adam_session_id,c.automation_grant_id,EXISTS(SELECT 1 FROM intelligence_external_native_sessions e WHERE e.conversation_id=c.id) AS external_native FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 AND c.application_id='system-agent'")
+    let conversation=sqlx::query("SELECT c.harness_session_id,c.automation_grant_id,EXISTS(SELECT 1 FROM intelligence_external_native_sessions e WHERE e.conversation_id=c.id) AS external_native FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 AND c.application_id='system-agent'")
         .bind(ctx.conversation_id).bind(ctx.organization_id).fetch_optional(&mut *conn).await?.ok_or(AppError::Forbidden)?;
     if conversation
-        .get::<Option<String>, _>("adam_session_id")
+        .get::<Option<String>, _>("harness_session_id")
         .as_deref()
         != Some(row.get::<String, _>("session_id").as_str())
         || conversation.get::<Option<Uuid>, _>("automation_grant_id") != ctx.automation_grant_id

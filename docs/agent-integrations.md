@@ -23,8 +23,8 @@ they are not inferred from MCP support or from a successful local deployment.
 The human application is Studio, developed in [`apps/studio`](../apps/studio/README.md).
 Its browser source lives in `apps/studio/web` and its owning Rust API in
 `apps/studio/server`. Studio owns Google authentication, PostgreSQL product
-state, Casbin resource authorization, shared threads, Yjs/yrs documents and
-immutable checkpoints, durable command receipts, and the backend delivery
+state, Casbin resource authorization, shared threads, OKF filesystem knowledge
+at exact revisions (ADR 0007), durable command receipts, and the backend delivery
 interface. The [implementation contract](../apps/studio/docs/implementation.md)
 and [local runtime runbook](../apps/studio/docs/local-runtime.md) document those
 boundaries. The native application is developed in

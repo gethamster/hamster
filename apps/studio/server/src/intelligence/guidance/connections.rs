@@ -206,7 +206,7 @@ pub(super) async fn connection(
     for recipient in row.get::<Vec<Uuid>, _>("audience") {
         state
             .authz
-            .check_in_tx(&mut *tx, recipient, ctx.organization_id, project, "read")
+            .check_in_tx(&mut tx, recipient, ctx.organization_id, project, "read")
             .await?;
     }
     sqlx::query("UPDATE intelligence_connection_requests SET state='authorized',connection_id=$2,authorized_by=$3 WHERE id=$1").bind(id).bind(linked).bind(ctx.actor_id).execute(&mut *tx).await?;

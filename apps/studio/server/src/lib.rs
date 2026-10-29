@@ -1,30 +1,18 @@
-pub mod agent_access;
-pub mod auth;
-pub mod authz;
-pub mod config;
-pub mod documents;
-pub mod error;
-mod http;
+// Smoke tests set process environment, which is `unsafe` since edition 2024; each runs alone.
+#![cfg_attr(test, allow(unsafe_code))]
+pub use studio_core::{error, http};
+pub use studio_identity::{AppState, agent_access, auth, authz, coding_subscriptions, config};
 pub mod integrations;
 pub mod intelligence;
+pub mod knowledge_files;
 pub mod model_access;
 pub mod workspace;
 
 use axum::{Router, extract::DefaultBodyLimit, routing::get};
-use sqlx::PgPool;
-use std::sync::Arc;
 use tower_http::{
     services::{ServeDir, ServeFile},
     trace::TraceLayer,
 };
-
-#[derive(Clone)]
-pub struct AppState {
-    pub pool: PgPool,
-    pub config: Arc<config::Config>,
-    pub authz: Arc<authz::Authorization>,
-    pub documents: Arc<documents::DocumentHub>,
-}
 
 fn health_routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
@@ -44,8 +32,11 @@ pub fn router(state: AppState) -> Router {
         .merge(agent_access::router())
         .merge(integrations::external_agents::router())
         .merge(authz::router())
+        .merge(coding_subscriptions::router())
         .merge(model_access::router())
-        .merge(documents::router())
+        .merge(knowledge_files::router())
+        .merge(team_work::minion::router())
+        .merge(team_work::oauth_vault::router())
         .merge(integrations::router())
         .merge(intelligence::router())
         .merge(workspace::router())
@@ -57,6 +48,9 @@ pub fn router(state: AppState) -> Router {
         }))
         .with_state(state)
 }
+
+#[cfg(test)]
+mod agent_access_smoke;
 
 #[cfg(test)]
 mod health_tests {
@@ -88,3 +82,5 @@ mod health_tests {
         }
     }
 }
+
+pub mod team_work;

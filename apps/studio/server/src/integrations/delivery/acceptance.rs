@@ -93,10 +93,6 @@ pub(super) async fn accept_in_connection(
             .as_str()
             .and_then(|id| id.parse::<Uuid>().ok())
             .ok_or(AppError::NotFound)?;
-        sqlx::query("SELECT document_id FROM documents WHERE document_id=$1 FOR UPDATE")
-            .bind(document)
-            .fetch_one(&mut *tx)
-            .await?;
         let current: i64 = sqlx::query_scalar(
             "SELECT version FROM resources WHERE id=$1 AND org_id=$2 FOR UPDATE",
         )
@@ -151,7 +147,7 @@ pub(super) async fn accept_in_connection(
     ] {
         proof[key] = value
     }
-    let key = std::env::var("FOUNDRY_ACCEPTANCE_KEY").map_err(|_| {
+    let key = studio_core::env::var("STUDIO_ACCEPTANCE_KEY").map_err(|_| {
         AppError::Unavailable("Studio acceptance signing is not configured.".into())
     })?;
     let key = STANDARD.decode(key).map_err(|_| {
@@ -471,10 +467,9 @@ pub(super) async fn release_in_connection(
     let release_key = upstream_key(actor, operation).replace(':', "-");
     if let Some(receipt) =
         release_status_record(clients, scope, actor, operation, &cp["payload"], &preview).await?
+        && receipt["state"] == "succeeded"
     {
-        if receipt["state"] == "succeeded" {
-            return Ok(json!({"phase":"released","backend":{"release":receipt}}));
-        }
+        return Ok(json!({"phase":"released","backend":{"release":receipt}}));
     }
     let current = checkpoint(&summary(state, scope, clients).await?)?;
     if cp != current {
@@ -532,10 +527,6 @@ pub(super) async fn release_in_connection(
             .as_str()
             .and_then(|v| v.parse::<Uuid>().ok())
             .ok_or(AppError::NotFound)?;
-        sqlx::query("SELECT document_id FROM documents WHERE document_id=$1 FOR UPDATE")
-            .bind(document)
-            .fetch_one(&mut *decision)
-            .await?;
         let current: i64 = sqlx::query_scalar(
             "SELECT version FROM resources WHERE id=$1 AND org_id=$2 FOR UPDATE",
         )

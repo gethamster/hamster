@@ -6,11 +6,7 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use std::{
-    str::FromStr,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
 struct Owner {
@@ -82,25 +78,15 @@ async fn horde(
 async fn postgres_released_readback_replaces_stale_acceptance_without_current_checkpoint()
 -> anyhow::Result<()> {
     let url = std::env::var("TEST_DATABASE_URL")?;
-    let admin = sqlx::PgPool::connect(&url).await?;
-    let schema = format!("readback_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let pool = PgPoolOptions::new()
-        .max_connections(5)
-        .connect_with(PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]))
-        .await?;
+    let scratch = studio_db::test_util::TestSchema::create("readback", 5).await?;
+    let pool = scratch.pool();
     let result = exercise(pool.clone(), url).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     result
 }
 
 async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::migrate(&pool).await?;
     let actor = Uuid::new_v4();
     let project = Uuid::new_v4();
     let thread = Uuid::new_v4();
@@ -122,10 +108,9 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
             local_container: false,
             agent_mcp_url: None,
             agent_oauth_clients: vec![],
-            adam_service_secret: Some("f".repeat(32)),
+            harness_service_secret: Some("f".repeat(32)),
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-        documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
     };
     sqlx::query("INSERT INTO users(id,name) VALUES($1,'Readback fixture')")
         .bind(actor)
@@ -194,7 +179,7 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
         )
         .into_future(),
     );
-    let settings=[("FOUNDRY_ADAM_SERVICE_SECRET","f".repeat(32)),("FOUNDRY_ADAM_URL",origin.clone()),("FOUNDRY_HORDE_URL",origin.clone()),("FOUNDRY_RELEASES_URL",origin), ("FOUNDRY_BACKEND_CREDENTIALS_JSON",json!({"project":{"organizationId":org,"tenantId":"readback","hordeToken":"fixture-only","releasesToken":"fixture-only"}}).to_string())];
+    let settings=[("STUDIO_HARNESS_SERVICE_SECRET","f".repeat(32)),("STUDIO_HARNESS_URL",origin.clone()),("STUDIO_HORDE_URL",origin.clone()),("STUDIO_RELEASES_URL",origin), ("STUDIO_BACKEND_CREDENTIALS_JSON",json!({"project":{"organizationId":org,"tenantId":"readback","hordeToken":"fixture-only","releasesToken":"fixture-only"}}).to_string())];
     let previous = settings
         .iter()
         .map(|(name, _)| (*name, std::env::var(name).ok()))
@@ -336,27 +321,17 @@ async fn current_projection_branches(
     .bind(thread)
     .execute(&state.pool)
     .await?;
-    let mut tx = state.pool.begin().await?;
-    let brief = crate::documents::create_in_transaction(
-        &mut tx,
+    let (brief, brief_revision) = crate::knowledge_files::artifacts::fixture(
+        state,
         actor,
         scope.org,
         thread,
+        "brief",
         "Execution brief",
         "Frozen execution brief",
     )
     .await?;
-    let brief_checkpoint =
-        crate::documents::checkpoint_in_transaction(&mut tx, brief, actor).await?;
-    sqlx::query(
-        "INSERT INTO workspace_artifacts(document_id,thread_id,kind) VALUES($1,$2,'brief')",
-    )
-    .bind(brief)
-    .bind(thread)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    let brief_versions = json!([{"documentId":brief,"version":1,"checkpointId":brief_checkpoint}]);
+    let brief_versions = json!([{"documentId":brief,"version":1,"checkpointId":brief_revision,"revision":brief_revision}]);
     let mut brief_inputs = original_inputs.clone();
     brief_inputs["artifactVersions"] = brief_versions.clone();
     sqlx::query("UPDATE backend_runs SET evidence=$2 WHERE thread_id=$1")

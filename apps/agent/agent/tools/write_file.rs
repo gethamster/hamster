@@ -1,0 +1,5 @@
+//! Adam's framework `write_file`, enabled for Chief's on-disk OKF knowledge (ADR 0007).
+//! Chief has no shell; its file tools cover the workspace knowledge tree.
+pub fn __adam_default() -> adam::Export {
+    adam::Export::Tool(std::sync::Arc::new(adam::tools::write_file()))
+}

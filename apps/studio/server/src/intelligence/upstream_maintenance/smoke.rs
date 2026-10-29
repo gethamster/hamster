@@ -114,7 +114,7 @@ pub(super) async fn exercise(
     );
     let service_secret = "isolated-upstream-maintenance-service-credential";
     unsafe {
-        std::env::set_var("FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN", service_secret);
+        std::env::set_var("STUDIO_MAINTENANCE_AUTHORITY_TOKEN", service_secret);
     }
     let check = |invocation: Uuid, credential: &str| {
         let request = Request::builder()
@@ -296,7 +296,7 @@ pub(super) async fn exercise(
         StatusCode::FORBIDDEN
     );
     unsafe {
-        std::env::remove_var("FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN");
+        std::env::remove_var("STUDIO_MAINTENANCE_AUTHORITY_TOKEN");
     }
     Ok(())
 }
@@ -550,7 +550,7 @@ async fn native_operation(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
         &claims,
         &jsonwebtoken::EncodingKey::from_secret(
-            std::env::var("FOUNDRY_ADAM_SERVICE_SECRET")?.as_bytes(),
+            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
         ),
     )?;
     let response = crate::intelligence::router()
@@ -611,9 +611,9 @@ async fn export_budget_fixture(
     let origin = format!("http://{}", listener.local_addr()?);
     let server = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
     let keys = [
-        "FOUNDRY_HORDE_URL",
-        "FOUNDRY_ADAM_URL",
-        "FOUNDRY_BACKEND_CREDENTIALS_JSON",
+        "STUDIO_HORDE_URL",
+        "STUDIO_HARNESS_URL",
+        "STUDIO_BACKEND_CREDENTIALS_JSON",
     ];
     let previous = keys.map(|key| (key, std::env::var_os(key)));
     unsafe {

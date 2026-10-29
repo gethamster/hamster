@@ -21,6 +21,7 @@ struct Proposal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trigger: Option<routines::Trigger>,
     arguments: Value,
+    #[serde(deserialize_with = "postgres_instant")]
     expires_at: DateTime<Utc>,
     max_invocations: i32,
     max_attempts: i32,
@@ -36,6 +37,13 @@ struct Proposal {
 fn bounded_calls() -> String {
     "bounded_calls".into()
 }
+/// Postgres keeps microseconds. A finer proposed expiry (Linux clocks give nanoseconds)
+/// would sort after its own stored copy and fail later deadline checks against the grant.
+fn postgres_instant<'de, D: serde::Deserializer<'de>>(d: D) -> Result<DateTime<Utc>, D::Error> {
+    use chrono::SubsecRound;
+    DateTime::<Utc>::deserialize(d).map(|instant| instant.trunc_subsecs(6))
+}
+
 fn validate(input: &Proposal) -> AppResult<()> {
     crate::intelligence::read_only::validate(&input.action, &input.arguments)?;
     crate::intelligence::upstream_maintenance::validate_arguments(&input.action, &input.arguments)?;

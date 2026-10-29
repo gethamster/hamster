@@ -1,20 +1,22 @@
 import { useEffect, useState } from "react";
-import { ArtifactEditor, type ArtifactEditorValue } from "./ArtifactEditor";
+import { MarkdownView } from "./MarkdownView";
 import { request } from "./api";
-import { useAuth } from "./auth/AuthBoundary";
 import { PageShell } from "./components/PageShell";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { Button } from "./components/ui/button";
 
-type SharedDocumentValue = ArtifactEditorValue & {
+type SharedDocumentValue = {
   title: string;
   documentId: string;
-  permissions: { read: boolean; edit: boolean };
+  content: string;
+  path: string;
+  knowledgeRevision: string;
+  permissions: { read: boolean };
 };
 
+/** A linked artifact is an OKF file at an exact revision; Studio only displays it. */
 export function SharedDocument({ documentId }: { documentId: string }) {
-  const { session } = useAuth();
   const [document, setDocument] = useState<SharedDocumentValue | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -27,7 +29,7 @@ export function SharedDocument({ documentId }: { documentId: string }) {
       setError("This document link is invalid.");
       return () => controller.abort();
     }
-    void request<SharedDocumentValue>(`/api/v1/documents/${encodeURIComponent(documentId)}`, { signal: controller.signal })
+    void request<SharedDocumentValue>(`/api/v1/artifacts/${encodeURIComponent(documentId)}`, { signal: controller.signal })
       .then(value => {
         if (controller.signal.aborted) return;
         if (!value.permissions?.read) throw new Error("Document access is unavailable.");
@@ -43,15 +45,9 @@ export function SharedDocument({ documentId }: { documentId: string }) {
     <PageShell screenKey={`document:${documentId}`}>
       <PageContent className="artifact-document" spacing="responsive">
         {error ? <><p role="alert">{error}</p><Button variant="outline" onClick={() => setAttempt(value => value + 1)}>Try again</Button></> : document ? <div className="artifact-document-scroll">
-          <PanelContentHeader title={document.title} />
-          <ArtifactEditor
-            documentId={document.documentId}
-            csrfToken={session.csrfToken}
-            readOnly={!document.permissions.edit}
-            body={document.body}
-            document={document.document}
-            onChange={() => {}}
-          />
+          <PanelContentHeader title={document.title || document.path} />
+          <p className="artifact-source">{document.path} · revision {document.knowledgeRevision.slice(0, 8)}</p>
+          <MarkdownView content={document.content} />
         </div> : <p role="status">Opening document…</p>}
       </PageContent>
     </PageShell>

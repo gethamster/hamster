@@ -1,0 +1,694 @@
+#[path = "admin_overview.rs"]
+mod overview;
+#[path = "admin_projects.rs"]
+mod projects;
+#[path = "admin_structure.rs"]
+mod structure;
+use super::{ACTIONS, Authorization};
+use crate::{
+    AppState,
+    auth::CurrentUser,
+    error::{AppError, AppResult},
+};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    routing::{get, post},
+};
+pub use projects::{ProjectInput, create_project_in_tx};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::{PgConnection, Row};
+pub use structure::{RenameInput, UnitInput, create_unit_in_tx, rename_in_tx};
+use uuid::Uuid;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/admin/organizations/{org}", get(overview::handler))
+        .route("/api/v1/admin/organizations/{org}/units", post(create_unit))
+        .route(
+            "/api/v1/admin/organizations/{org}/units/{resource}",
+            axum::routing::put(structure::rename_unit),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{resource}",
+            axum::routing::put(structure::rename_project),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/projects",
+            post(projects::create),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/connection",
+            post(projects::connect),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/groups",
+            post(create_group),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/groups/{group}/members",
+            post(group_member),
+        )
+        .route("/api/v1/admin/organizations/{org}/roles", post(create_role))
+        .route(
+            "/api/v1/admin/organizations/{org}/roles/{role}",
+            axum::routing::put(update_role),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/grants",
+            post(create_grant),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/grants/{grant}",
+            axum::routing::delete(remove_grant),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/resources/{resource}/access",
+            get(explain).post(change_private),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/resources/{resource}/parent",
+            post(move_resource),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/members/{user}",
+            post(change_membership),
+        )
+}
+async fn lock_org(conn: &mut PgConnection, org: Uuid) -> AppResult<()> {
+    sqlx::query("SELECT auth_revision FROM organizations WHERE id=$1 FOR UPDATE")
+        .bind(org)
+        .fetch_optional(conn)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    Ok(())
+}
+fn name(input: &str) -> AppResult<&str> {
+    let n = input.trim();
+    if n.is_empty() || n.len() > 200 {
+        return Err(AppError::Invalid(
+            "Enter a name of at most 200 characters.".into(),
+        ));
+    }
+    Ok(n)
+}
+async fn create_unit(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(org): Path<Uuid>,
+    Json(input): Json<UnitInput>,
+) -> AppResult<Json<Value>> {
+    let mut tx = s.pool.begin().await?;
+    let result = create_unit_in_tx(&s, &mut tx, u.user_id, org, input).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+#[derive(Deserialize)]
+struct NamedInput {
+    name: String,
+}
+async fn create_group(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(org): Path<Uuid>,
+    Json(input): Json<NamedInput>,
+) -> AppResult<Json<Value>> {
+    let mut tx = s.pool.begin().await?;
+    lock_org(&mut tx, org).await?;
+    s.authz
+        .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
+        .await?;
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_groups(id,org_id,name) VALUES($1,$2,$3)")
+        .bind(id)
+        .bind(org)
+        .bind(name(&input.name)?)
+        .execute(&mut *tx)
+        .await?;
+    Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        u.user_id,
+        org,
+        "group.create",
+        json!({"id":id,"name":input.name}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"id":id})))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupMemberInput {
+    user_id: Uuid,
+    #[serde(default)]
+    remove: bool,
+}
+async fn group_member(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path((org, group)): Path<(Uuid, Uuid)>,
+    Json(input): Json<GroupMemberInput>,
+) -> AppResult<Json<Value>> {
+    let mut tx = s.pool.begin().await?;
+    lock_org(&mut tx, org).await?;
+    s.authz
+        .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
+        .await?;
+    let grants=sqlx::query("SELECT g.resource_id,r.actions FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND g.subject_type='group' AND g.subject_id=$2").bind(org).bind(group).fetch_all(&mut *tx).await?;
+    for grant in grants {
+        s.authz
+            .require_delegation_in_tx(
+                &mut tx,
+                u.user_id,
+                org,
+                grant.get("resource_id"),
+                &grant.get::<Vec<String>, _>("actions"),
+            )
+            .await?;
+    }
+    let guest:bool=sqlx::query_scalar("SELECT COALESCE((SELECT kind='guest' FROM memberships WHERE org_id=$1 AND user_id=$2),false)").bind(org).bind(input.user_id).fetch_one(&mut *tx).await?;
+    if guest && !input.remove {
+        return Err(AppError::Invalid(
+            "Share artifacts with guests directly.".into(),
+        ));
+    }
+    if input.remove {
+        sqlx::query(
+            "DELETE FROM authz_group_members WHERE org_id=$1 AND group_id=$2 AND user_id=$3",
+        )
+        .bind(org)
+        .bind(group)
+        .bind(input.user_id)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        let active: bool = sqlx::query_scalar("SELECT authz_member_valid($1,$2)")
+            .bind(org)
+            .bind(input.user_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        if !active {
+            return Err(AppError::Forbidden);
+        }
+        sqlx::query("INSERT INTO authz_group_members(org_id,group_id,user_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING").bind(org).bind(group).bind(input.user_id).execute(&mut *tx).await?;
+    }
+    Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        u.user_id,
+        org,
+        "group.membership",
+        json!({"groupId":group,"userId":input.user_id,"remove":input.remove}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
+}
+#[derive(Deserialize)]
+struct RoleInput {
+    name: String,
+    actions: Vec<String>,
+}
+async fn create_role(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(org): Path<Uuid>,
+    Json(input): Json<RoleInput>,
+) -> AppResult<Json<Value>> {
+    if input.name.trim().starts_with("Owner: ") {
+        return Err(AppError::Invalid("This role name is reserved.".into()));
+    }
+    if input.actions.is_empty()
+        || input.actions.len() > ACTIONS.len()
+        || input.actions.iter().any(|a| !ACTIONS.contains(&a.as_str()))
+    {
+        return Err(AppError::Invalid("Select supported permissions.".into()));
+    }
+    let mut tx = s.pool.begin().await?;
+    lock_org(&mut tx, org).await?;
+    s.authz
+        .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
+        .await?;
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,$3,$4)")
+        .bind(id)
+        .bind(org)
+        .bind(name(&input.name)?)
+        .bind(&input.actions)
+        .execute(&mut *tx)
+        .await?;
+    Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        u.user_id,
+        org,
+        "role.create",
+        json!({"id":id,"name":input.name,"actions":input.actions}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"id":id})))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GrantInput {
+    resource_id: Uuid,
+    subject_type: String,
+    subject_id: Uuid,
+    role_id: Uuid,
+    #[serde(default = "allow")]
+    effect: String,
+    #[serde(default)]
+    delegable: bool,
+    expires_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+fn allow() -> String {
+    "allow".into()
+}
+async fn create_grant(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(org): Path<Uuid>,
+    Json(input): Json<GrantInput>,
+) -> AppResult<Json<Value>> {
+    if !["user", "group"].contains(&input.subject_type.as_str())
+        || !["allow", "deny"].contains(&input.effect.as_str())
+    {
+        return Err(AppError::Invalid("Invalid grant subject or effect.".into()));
+    }
+    if input.expires_at.is_some_and(|e| e <= chrono::Utc::now()) {
+        return Err(AppError::Invalid(
+            "Grant expiry must be in the future.".into(),
+        ));
+    }
+    let mut tx = s.pool.begin().await?;
+    lock_org(&mut tx, org).await?;
+    let actions = sqlx::query_scalar::<_, Vec<String>>(
+        "SELECT actions FROM authz_roles WHERE org_id=$1 AND id=$2",
+    )
+    .bind(org)
+    .bind(input.role_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    s.authz
+        .require_delegation_in_tx(&mut tx, u.user_id, org, input.resource_id, &actions)
+        .await?;
+    let valid: bool = if input.subject_type == "user" {
+        sqlx::query_scalar("SELECT authz_member_valid($1,$2)")
+            .bind(org)
+            .bind(input.subject_id)
+            .fetch_one(&mut *tx)
+            .await?
+    } else {
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM authz_groups WHERE org_id=$1 AND id=$2)")
+            .bind(org)
+            .bind(input.subject_id)
+            .fetch_one(&mut *tx)
+            .await?
+    };
+    if !valid {
+        return Err(AppError::Forbidden);
+    }
+    if input.subject_type == "user" {
+        let guest: bool = sqlx::query_scalar(
+            "SELECT kind='guest' FROM memberships WHERE org_id=$1 AND user_id=$2",
+        )
+        .bind(org)
+        .bind(input.subject_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if guest {
+            let kind: String =
+                sqlx::query_scalar("SELECT kind FROM resources WHERE org_id=$1 AND id=$2")
+                    .bind(org)
+                    .bind(input.resource_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if ["organization", "business_unit", "project"].contains(&kind.as_str())
+                || input.delegable
+                || actions.iter().any(|a| {
+                    !["read", "comment", "edit", "create", "review", "approve"]
+                        .contains(&a.as_str())
+                })
+            {
+                return Err(AppError::Invalid(
+                    "Guests receive direct access to work artifacts only.".into(),
+                ));
+            }
+        }
+    }
+    let mut expiry = input.expires_at;
+    let mut requirements = actions.clone();
+    requirements.push("delegate".into());
+    for (requirement, delegation) in requirements
+        .iter()
+        .map(|a| (a.as_str(), true))
+        .chain(std::iter::once(("manage_access", false)))
+    {
+        let ceiling:Option<chrono::DateTime<chrono::Utc>>=sqlx::query_scalar("SELECT CASE WHEN ceiling='infinity'::timestamptz THEN NULL ELSE ceiling END FROM (SELECT authz_permission_expiry($1,$2,$3,$4,$5,ARRAY[]::uuid[]) ceiling) c").bind(org).bind(u.user_id).bind(input.resource_id).bind(requirement).bind(delegation).fetch_one(&mut *tx).await?;
+        if let Some(ceiling) = ceiling
+            && expiry.is_none_or(|e| e > ceiling)
+        {
+            expiry = Some(ceiling)
+        }
+    }
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(id).bind(org).bind(input.resource_id).bind(input.subject_type).bind(input.subject_id).bind(input.role_id).bind(input.effect).bind(input.delegable).bind(expiry).execute(&mut *tx).await?;
+    let mut authority = actions;
+    authority.push("delegate".into());
+    sqlx::query("INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions) VALUES($1,$2,$3,$4,$5)").bind(id).bind(org).bind(u.user_id).bind(input.resource_id).bind(authority).execute(&mut *tx).await?;
+    Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        u.user_id,
+        input.resource_id,
+        "access.grant",
+        json!({"id":id,"subjectId":input.subject_id,"roleId":input.role_id}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"id":id})))
+}
+async fn remove_grant(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path((org, id)): Path<(Uuid, Uuid)>,
+) -> AppResult<Json<Value>> {
+    let mut tx = s.pool.begin().await?;
+    lock_org(&mut tx, org).await?;
+    let row=sqlx::query("SELECT g.resource_id,r.actions FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND g.id=$2").bind(org).bind(id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+    let resource = row.get("resource_id");
+    s.authz
+        .require_delegation_in_tx(
+            &mut tx,
+            u.user_id,
+            org,
+            resource,
+            &row.get::<Vec<String>, _>("actions"),
+        )
+        .await?;
+    sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND id=$2")
+        .bind(org)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        u.user_id,
+        resource,
+        "access.revoke",
+        json!({"id":id}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
+}
+async fn explain(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path((org, resource)): Path<(Uuid, Uuid)>,
+) -> AppResult<Json<Value>> {
+    s.authz
+        .check(u.user_id, org, resource, "manage_access")
+        .await?;
+    let resource_data=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'parentId',parent_id,'private',private,'kind',kind) FROM resources WHERE org_id=$1 AND id=$2").bind(org).bind(resource).fetch_one(&s.pool).await?;
+    let grants=sqlx::query_scalar::<_,Value>("WITH RECURSIVE a AS(SELECT id,parent_id,0 AS depth,ARRAY[id] AS seen FROM resources WHERE org_id=$1 AND id=$2 UNION ALL SELECT p.id,p.parent_id,a.depth+1,a.seen||p.id FROM resources p JOIN a ON p.id=a.parent_id WHERE p.org_id=$1 AND NOT p.id=ANY(a.seen) AND a.depth<128) SELECT to_jsonb(g)||jsonb_build_object('roleName',r.name,'actions',r.actions,'depth',a.depth,'subjectName',COALESCE(subject_user.name,subject_group.name,'Former member'),'scopeName',CASE WHEN authz_permission_valid($1,$3,scope.id,'read',false,ARRAY[]::uuid[]) OR authz_permission_valid($1,$3,scope.id,'manage_access',false,ARRAY[]::uuid[]) THEN COALESCE(scope.data->>'title',scope_thread.title,scope_project.name,scope_unit.name,scope_org.name,initcap(replace(scope.kind,'_',' '))) ELSE 'Restricted resource' END) FROM a JOIN authz_grants g ON g.org_id=$1 AND g.resource_id=a.id JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id LEFT JOIN users subject_user ON g.subject_type='user' AND subject_user.id=g.subject_id LEFT JOIN authz_groups subject_group ON g.subject_type='group' AND subject_group.id=g.subject_id AND subject_group.org_id=g.org_id LEFT JOIN resources scope ON scope.id=a.id LEFT JOIN workspace_threads scope_thread ON scope_thread.id=scope.id LEFT JOIN projects scope_project ON scope_project.id=scope.id LEFT JOIN business_units scope_unit ON scope_unit.id=scope.id LEFT JOIN organizations scope_org ON scope_org.id=scope.id").bind(org).bind(resource).bind(u.user_id).fetch_all(&s.pool).await?;
+    let mut effective = Vec::new();
+    for action in ACTIONS {
+        if s.authz
+            .check(u.user_id, org, resource, action)
+            .await
+            .is_ok()
+        {
+            effective.push(*action)
+        }
+    }
+    Ok(Json(
+        json!({"resource":resource_data,"grants":grants,"effectiveActions":effective}),
+    ))
+}
+#[derive(Deserialize)]
+struct PrivateInput {
+    private: bool,
+}
+async fn change_private(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path((org, resource)): Path<(Uuid, Uuid)>,
+    Json(input): Json<PrivateInput>,
+) -> AppResult<Json<Value>> {
+    let mut tx = s.pool.begin().await?;
+    lock_org(&mut tx, org).await?;
+    let actions: Vec<String> = ACTIONS
+        .iter()
+        .filter(|a| **a != "manage_org")
+        .map(|a| a.to_string())
+        .collect();
+    s.authz
+        .require_delegation_in_tx(&mut tx, u.user_id, org, resource, &actions)
+        .await?;
+    sqlx::query("UPDATE resources SET private=$3,version=version+1 WHERE org_id=$1 AND id=$2")
+        .bind(org)
+        .bind(resource)
+        .bind(input.private)
+        .execute(&mut *tx)
+        .await?;
+    Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        u.user_id,
+        resource,
+        "access.inheritance",
+        json!({"private":input.private}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ParentInput {
+    parent_id: Uuid,
+}
+async fn move_resource(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path((org, resource)): Path<(Uuid, Uuid)>,
+    Json(input): Json<ParentInput>,
+) -> AppResult<Json<Value>> {
+    let mut tx = s.pool.begin().await?;
+    lock_org(&mut tx, org).await?;
+    let actions: Vec<String> = ACTIONS
+        .iter()
+        .filter(|a| **a != "manage_org")
+        .map(|a| a.to_string())
+        .collect();
+    s.authz
+        .require_delegation_in_tx(&mut tx, u.user_id, org, resource, &actions)
+        .await?;
+    s.authz
+        .require_delegation_in_tx(&mut tx, u.user_id, org, input.parent_id, &actions)
+        .await?;
+    let kind: String = sqlx::query_scalar("SELECT kind FROM resources WHERE org_id=$1 AND id=$2")
+        .bind(org)
+        .bind(resource)
+        .fetch_one(&mut *tx)
+        .await?;
+    let parent_kind: String =
+        sqlx::query_scalar("SELECT kind FROM resources WHERE org_id=$1 AND id=$2")
+            .bind(org)
+            .bind(input.parent_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    if kind == "organization"
+        || ((kind == "business_unit" || kind == "project")
+            && !["organization", "business_unit"].contains(&parent_kind.as_str()))
+    {
+        return Err(AppError::Invalid("Invalid security parent.".into()));
+    }
+    if kind == "business_unit" || kind == "project" {
+        s.authz
+            .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
+            .await?;
+    } else {
+        let old_project: Option<Uuid> =
+            sqlx::query_scalar("SELECT project_id FROM resources WHERE org_id=$1 AND id=$2")
+                .bind(org)
+                .bind(resource)
+                .fetch_one(&mut *tx)
+                .await?;
+        let new_project: Option<Uuid> =
+            sqlx::query_scalar("SELECT project_id FROM resources WHERE org_id=$1 AND id=$2")
+                .bind(org)
+                .bind(input.parent_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if old_project != new_project {
+            return Err(AppError::Invalid(
+                "Move work between projects through a project transfer.".into(),
+            ));
+        }
+    }
+    sqlx::query("UPDATE resources SET parent_id=$3,version=version+1 WHERE org_id=$1 AND id=$2")
+        .bind(org)
+        .bind(resource)
+        .bind(input.parent_id)
+        .execute(&mut *tx)
+        .await?;
+    if kind == "business_unit" {
+        sqlx::query("UPDATE business_units SET parent_id=$3 WHERE org_id=$1 AND id=$2")
+            .bind(org)
+            .bind(resource)
+            .bind(if parent_kind == "organization" {
+                None
+            } else {
+                Some(input.parent_id)
+            })
+            .execute(&mut *tx)
+            .await?;
+    }
+    if kind == "project" {
+        sqlx::query("UPDATE projects SET unit_id=$3 WHERE org_id=$1 AND id=$2")
+            .bind(org)
+            .bind(resource)
+            .bind(if parent_kind == "organization" {
+                None
+            } else {
+                Some(input.parent_id)
+            })
+            .execute(&mut *tx)
+            .await?;
+    }
+    Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        u.user_id,
+        resource,
+        "resource.move",
+        json!({"parentId":input.parent_id}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
+}
+#[derive(Deserialize)]
+struct MembershipInput {
+    active: bool,
+}
+async fn change_membership(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path((org, user)): Path<(Uuid, Uuid)>,
+    Json(input): Json<MembershipInput>,
+) -> AppResult<Json<Value>> {
+    let mut tx = s.pool.begin().await?;
+    lock_org(&mut tx, org).await?;
+    s.authz
+        .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
+        .await?;
+    if input.active {
+        let grants=sqlx::query("SELECT g.resource_id,r.actions FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND (g.subject_type='user' AND g.subject_id=$2 OR g.subject_type='group' AND EXISTS(SELECT 1 FROM authz_group_members gm WHERE gm.org_id=$1 AND gm.user_id=$2 AND gm.group_id=g.subject_id))").bind(org).bind(user).fetch_all(&mut *tx).await?;
+        for grant in grants {
+            s.authz
+                .require_delegation_in_tx(
+                    &mut tx,
+                    u.user_id,
+                    org,
+                    grant.get("resource_id"),
+                    &grant.get::<Vec<String>, _>("actions"),
+                )
+                .await?;
+        }
+    }
+    sqlx::query("UPDATE memberships SET active=$3 WHERE org_id=$1 AND user_id=$2")
+        .bind(org)
+        .bind(user)
+        .bind(input.active)
+        .execute(&mut *tx)
+        .await?;
+    Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        u.user_id,
+        org,
+        "membership.status",
+        json!({"userId":user,"active":input.active}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
+}
+
+async fn update_role(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path((org, role)): Path<(Uuid, Uuid)>,
+    Json(input): Json<RoleInput>,
+) -> AppResult<Json<Value>> {
+    if input.name.trim().starts_with("Owner: ") {
+        return Err(AppError::Invalid("This role name is reserved.".into()));
+    }
+    if input.actions.is_empty()
+        || input.actions.len() > ACTIONS.len()
+        || input.actions.iter().any(|a| !ACTIONS.contains(&a.as_str()))
+    {
+        return Err(AppError::Invalid("Select supported permissions.".into()));
+    }
+    let mut tx = s.pool.begin().await?;
+    lock_org(&mut tx, org).await?;
+    s.authz
+        .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
+        .await?;
+    let row = sqlx::query("SELECT actions,builtin FROM authz_roles WHERE org_id=$1 AND id=$2")
+        .bind(org)
+        .bind(role)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if row.get::<bool, _>("builtin") {
+        return Err(AppError::Invalid(
+            "Built-in roles cannot be changed.".into(),
+        ));
+    }
+    let mut ceiling = row.get::<Vec<String>, _>("actions");
+    super::admin_policy::ensure_role_change_in_tx(&mut tx, org, role, &ceiling, &input.actions)
+        .await?;
+    ceiling.extend(input.actions.iter().cloned());
+    ceiling.sort();
+    ceiling.dedup();
+    let resources = sqlx::query_scalar::<_, Uuid>(
+        "SELECT DISTINCT resource_id FROM authz_grants WHERE org_id=$1 AND role_id=$2",
+    )
+    .bind(org)
+    .bind(role)
+    .fetch_all(&mut *tx)
+    .await?;
+    for resource in resources {
+        s.authz
+            .require_delegation_in_tx(&mut tx, u.user_id, org, resource, &ceiling)
+            .await?;
+    }
+    sqlx::query("UPDATE authz_roles SET name=$3,actions=$4 WHERE org_id=$1 AND id=$2")
+        .bind(org)
+        .bind(role)
+        .bind(name(&input.name)?)
+        .bind(&input.actions)
+        .execute(&mut *tx)
+        .await?;
+    Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        u.user_id,
+        org,
+        "role.update",
+        json!({"id":role,"name":input.name,"actions":input.actions}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"id":role})))
+}

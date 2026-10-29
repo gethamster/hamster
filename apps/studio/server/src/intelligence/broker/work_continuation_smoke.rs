@@ -37,16 +37,16 @@ pub(super) async fn exercise(
     // native admission only; no SDK input or provider call occurs in this boundary fixture.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
-    let previous_adam_url = std::env::var("FOUNDRY_ADAM_URL").ok();
+    let previous_harness_url = studio_core::env::var("STUDIO_HARNESS_URL").ok();
     unsafe {
-        std::env::set_var("FOUNDRY_ADAM_URL", &origin);
+        std::env::set_var("STUDIO_HARNESS_URL", &origin);
     }
     let peer_state = state.clone();
     let expected = args.clone();
     let peer=axum::Router::new().route("/internal/channels/work/session/{session}",axum::routing::post(move |headers:axum::http::HeaderMap,Json(body):Json<Value>| {
         let state=peer_state.clone();let expected=expected.clone();async move {
             let mut validation=jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);validation.set_issuer(&["foundry"]);validation.set_audience(&["adam-foundry"]);
-            let claims=jsonwebtoken::decode::<Value>(headers.get("x-foundry-assertion").unwrap().to_str().unwrap(),&jsonwebtoken::DecodingKey::from_secret(std::env::var("FOUNDRY_ADAM_SERVICE_SECRET").unwrap().as_bytes()),&validation).unwrap().claims;
+            let claims=jsonwebtoken::decode::<Value>(headers.get("x-foundry-assertion").unwrap().to_str().unwrap(),&jsonwebtoken::DecodingKey::from_secret(studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET").unwrap().as_bytes()),&validation).unwrap().claims;
             assert_eq!(claims["automation_grant_id"],expected["attributes"]["automationGrantId"]);assert_eq!(claims["invocation_id"],expected["attributes"]["invocationId"]);assert_eq!(claims["initiating_actor_id"],expected["attributes"]["initiatingActorId"]);
             assert_eq!(body["message"],"Correct the typed request identifier");
             // This independent proof connection used to self-deadlock behind the outer org SHARE.
@@ -72,10 +72,10 @@ pub(super) async fn exercise(
     mock_owner.restore(state).await?;
     serving.abort();
     unsafe {
-        if let Some(url) = previous_adam_url {
-            std::env::set_var("FOUNDRY_ADAM_URL", url);
+        if let Some(url) = previous_harness_url {
+            std::env::set_var("STUDIO_HARNESS_URL", url);
         } else {
-            std::env::remove_var("FOUNDRY_ADAM_URL");
+            std::env::remove_var("STUDIO_HARNESS_URL");
         }
     }
     let operation = "work-human-continuation-smoke";

@@ -60,15 +60,15 @@ async fn shared_creation_parent(
         .bind(context.organization_id)
         .fetch_one(&state.pool)
         .await?;
-    if matches!(kind.as_str(), "organization" | "business_unit") {
-        if let Some(project) = project {
-            let descendant:bool=sqlx::query_scalar("WITH RECURSIVE ancestry AS (SELECT id,parent_id FROM resources WHERE id=$1 AND org_id=$2 AND kind='project' UNION SELECT r.id,r.parent_id FROM resources r JOIN ancestry a ON r.id=a.parent_id WHERE r.org_id=$2) SELECT EXISTS(SELECT 1 FROM ancestry WHERE id=$3)")
+    if matches!(kind.as_str(), "organization" | "business_unit")
+        && let Some(project) = project
+    {
+        let descendant:bool=sqlx::query_scalar("WITH RECURSIVE ancestry AS (SELECT id,parent_id FROM resources WHERE id=$1 AND org_id=$2 AND kind='project' UNION SELECT r.id,r.parent_id FROM resources r JOIN ancestry a ON r.id=a.parent_id WHERE r.org_id=$2) SELECT EXISTS(SELECT 1 FROM ancestry WHERE id=$3)")
                 .bind(project).bind(context.organization_id).bind(parent).fetch_one(&state.pool).await?;
-            if !descendant {
-                return Err(AppError::Forbidden);
-            }
-            return Ok(project);
+        if !descendant {
+            return Err(AppError::Forbidden);
         }
+        return Ok(project);
     }
     Ok(parent)
 }
@@ -151,7 +151,8 @@ pub async fn execute(
                 "document" => {
                     let document = id(&args, "id")?;
                     audience_read(state, context, document).await?;
-                    crate::documents::project(state, context.actor_id, document).await
+                    crate::knowledge_files::artifacts::project(state, context.actor_id, document)
+                        .await
                 }
                 "thread_events" => {
                     let thread = id(&args, "id")?;
@@ -174,10 +175,10 @@ pub async fn execute(
                             .as_str()
                             .or_else(|| event["data"]["resourceId"].as_str())
                             .and_then(|s| s.parse().ok());
-                        if let Some(source) = source {
-                            if audience_read(state, context, source).await.is_err() {
-                                continue;
-                            }
+                        if let Some(source) = source
+                            && audience_read(state, context, source).await.is_err()
+                        {
+                            continue;
                         }
                         visible.push(event.clone());
                     }
@@ -186,24 +187,24 @@ pub async fn execute(
                 "document_revisions" => {
                     let document = id(&args, "id")?;
                     audience_read(state, context, document).await?;
-                    Ok(crate::documents::revisions(
-                        State(state.clone()),
-                        user(context),
-                        Path(document),
+                    crate::knowledge_files::artifacts::list_revisions(
+                        state,
+                        context.actor_id,
+                        document,
                     )
-                    .await?
-                    .0)
+                    .await
                 }
                 "document_revision" => {
                     let document = id(&args, "id")?;
                     audience_read(state, context, document).await?;
-                    Ok(crate::documents::revision(
-                        State(state.clone()),
-                        user(context),
-                        Path((document, id(&args, "checkpointId")?)),
+                    let revision = id(&args, "revision").or_else(|_| id(&args, "checkpointId"))?;
+                    crate::knowledge_files::artifacts::get_revision(
+                        state,
+                        context.actor_id,
+                        document,
+                        revision,
                     )
-                    .await?
-                    .0)
+                    .await
                 }
                 _ => Err(AppError::Invalid("Unknown context type.".into())),
             }
@@ -291,29 +292,7 @@ pub async fn execute(
         "workspace.read_document" => {
             let document = id(&args, "documentId")?;
             audience_read(state, context, document).await?;
-            crate::documents::project(state, context.actor_id, document).await
-        }
-        "workspace.edit_document" => {
-            let document = id(&args, "documentId")?;
-            audience_read(state, context, document).await?;
-            let sequence = args["expectedSequence"].as_i64().ok_or_else(|| {
-                AppError::Invalid("Read the document sequence before editing.".into())
-            })?;
-            let text = |key: &str| {
-                args[key]
-                    .as_str()
-                    .ok_or_else(|| AppError::Invalid(format!("Provide {key}.")))
-            };
-            crate::documents::apply_text_edit_operation(
-                state,
-                context.actor_id,
-                document,
-                sequence,
-                text("find")?,
-                text("replacement")?,
-                text("operationId")?,
-            )
-            .await
+            crate::knowledge_files::artifacts::project(state, context.actor_id, document).await
         }
         _ => Err(AppError::Invalid("Unknown workspace capability.".into())),
     }

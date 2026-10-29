@@ -1,32 +1,16 @@
 use super::*;
-use sqlx::{
-    PgPool, Row,
-    postgres::{PgConnectOptions, PgPoolOptions},
-};
-use std::str::FromStr;
+use sqlx::{PgPool, Row};
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL; creates and drops a schema"]
 async fn postgres_hosted_automation_reuses_budget_authority() -> anyhow::Result<()> {
-    let url = std::env::var("TEST_DATABASE_URL")?;
-    let admin = PgPool::connect(&url).await?;
-    let schema = format!("model_auto_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await?;
-    let opts = PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]);
-    let pool = PgPoolOptions::new()
-        .max_connections(10)
-        .connect_with(opts)
-        .await?;
+    let scratch = studio_db::test_util::TestSchema::create("model_auto", 10).await?;
+    let pool = scratch.pool();
     let result = exercise(pool.clone()).await;
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await?;
+    scratch.drop().await?;
     result
 }
 async fn exercise(pool: PgPool) -> anyhow::Result<()> {
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::migrate(&pool).await?;
     let (state, _, _, _) = smoke::seed(pool.clone()).await?;
     let cfg = smoke::config();
     let (context, scope, invocation, grant) =

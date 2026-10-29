@@ -84,7 +84,7 @@ pub(super) async fn fetch(base: &str, path: &str) -> AppResult<Value> {
     let mut response = client
         .get(url.clone())
         .header("Accept-Encoding", "identity")
-        .header("User-Agent", "Foundry-Research/1")
+        .header("User-Agent", "Studio-Research/1")
         .send()
         .await
         .map_err(|_| unavailable())?;

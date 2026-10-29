@@ -1,3 +1,5 @@
+// The full contract module is compiled; these tests exercise a subset of it.
+#[allow(dead_code)]
 #[path = "../src/integrations/external_decisions/contracts.rs"]
 mod contracts;
 #[path = "../src/integrations/external_decisions/view.rs"]

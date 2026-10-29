@@ -8,16 +8,16 @@ the dashboard. There is one registered OAuth callback per configured provider:
 
 ## Configuration
 
-All instances retain `DATABASE_URL`, `FOUNDRY_BIND`, `FOUNDRY_PUBLIC_ORIGIN`, and
-`FOUNDRY_WEB_DIR`. Apply migrations through the existing executable startup.
+All instances retain `DATABASE_URL`, `STUDIO_BIND`, `STUDIO_PUBLIC_ORIGIN`, and
+`STUDIO_WEB_DIR`. Apply migrations through the existing executable startup.
 
 | Instance | Additional configuration |
 | --- | --- |
-| Dashboard | `FOUNDRY_FEDERATION_MODE=dashboard`; `FOUNDRY_FEDERATION_PLATFORM_TOKEN` (at least 32 bytes); normal Google client variables or the provider list below |
-| Tenant | `FOUNDRY_FEDERATION_MODE=tenant`; `FOUNDRY_FEDERATION_DASHBOARD_ORIGIN=https://tryhamster.dev`; private `FOUNDRY_FEDERATION_DASHBOARD_API_ORIGIN`; `FOUNDRY_FEDERATION_TENANT_ID`; `FOUNDRY_FEDERATION_ORGANIZATION_ID`; unique `FOUNDRY_FEDERATION_TENANT_TOKEN` |
+| Dashboard | `STUDIO_FEDERATION_MODE=dashboard`; `STUDIO_FEDERATION_PLATFORM_TOKEN` (at least 32 bytes); normal Google client variables or the provider list below |
+| Tenant | `STUDIO_FEDERATION_MODE=tenant`; `STUDIO_FEDERATION_DASHBOARD_ORIGIN=https://tryhamster.dev`; private `STUDIO_FEDERATION_DASHBOARD_API_ORIGIN`; `STUDIO_FEDERATION_TENANT_ID`; `STUDIO_FEDERATION_ORGANIZATION_ID`; unique `STUDIO_FEDERATION_TENANT_TOKEN` |
 | Standalone | Leave federation mode unset. Existing Google configuration and browser sessions remain compatible. Configure the provider list to use a different OIDC provider. |
 
-`FOUNDRY_OIDC_PROVIDERS_JSON` configures trusted providers:
+`STUDIO_OIDC_PROVIDERS_JSON` configures trusted providers:
 
 ```json
 [
@@ -32,7 +32,7 @@ All instances retain `DATABASE_URL`, `FOUNDRY_BIND`, `FOUNDRY_PUBLIC_ORIGIN`, an
 ```
 
 The named environment variable supplies the secret privately. If the list is
-empty, existing `FOUNDRY_GOOGLE_CLIENT_ID` and `FOUNDRY_GOOGLE_CLIENT_SECRET`
+empty, existing `STUDIO_GOOGLE_CLIENT_ID` and `STUDIO_GOOGLE_CLIENT_SECRET`
 configure Google. Secrets never appear in the public provider list.
 
 For a registered public client using PKCE and token endpoint authentication
@@ -44,7 +44,7 @@ Providers use discovery, authorization code flow with S256 PKCE, a browser-bound
 state nonce, signed ID tokens, exact issuer/audience checks and expiry checks.
 Discovery endpoints must stay on the configured issuer origin; the standard
 Google endpoint origins are explicitly allowed for Google. HTTPS is required.
-`FOUNDRY_FEDERATION_LOOPBACK_TEST=true` admits numeric-loopback HTTP only for an
+`STUDIO_FEDERATION_LOOPBACK_TEST=true` admits numeric-loopback HTTP only for an
 explicitly loopback-bound HTTP test installation. It is not a cloud setting.
 
 ## Tenant provisioning
@@ -109,10 +109,10 @@ by signing in again.
 
 Keep the backchannel endpoints behind the deployment's private service boundary,
 and require their machine credentials even on private networks. Configure
-`FOUNDRY_FEDERATION_DASHBOARD_API_ORIGIN` to the private HTTPS listener (for example
+`STUDIO_FEDERATION_DASHBOARD_API_ORIGIN` to the private HTTPS listener (for example
 `https://platform-auth.platform-auth.svc.cluster.local:8443`) and mount its public
-CA PEM through `FOUNDRY_FEDERATION_CA_FILE`. Certificate and hostname verification
-remain enabled. Browser redirects always use `FOUNDRY_FEDERATION_DASHBOARD_ORIGIN`.
+CA PEM through `STUDIO_FEDERATION_CA_FILE`. Certificate and hostname verification
+remain enabled. Browser redirects always use `STUDIO_FEDERATION_DASHBOARD_ORIGIN`.
 Standalone test setups may omit the API origin to use the public origin.
 Log paths without query strings; callback codes and credentials are not logs.
 
@@ -122,7 +122,7 @@ Log paths without query strings; callback codes and credentials are not logs.
 cargo test --manifest-path apps/studio/server/Cargo.toml auth:: --lib
 cargo build --manifest-path apps/studio/server/Cargo.toml
 python3 apps/studio/server/tests/federation_e2e.py \
-  --binary target/debug/foundry \
+  --binary target/debug/studio \
   --web-dir apps/studio/web/dist \
   --browser-script apps/studio/web/tests/federation.browser.mjs
 ```

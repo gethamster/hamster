@@ -67,7 +67,12 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
             inputs_ready = false;
         }
         result["executionArtifactVersions"] = active["artifactVersions"].clone();
-        if let Some(brief)=sqlx::query_scalar::<_,String>("SELECT c.body FROM backend_runs b CROSS JOIN LATERAL jsonb_array_elements(b.evidence->'artifactVersions') version JOIN workspace_artifacts a ON a.document_id=(version->>'documentId')::uuid AND a.thread_id=b.thread_id AND a.kind='brief' JOIN document_checkpoints c ON c.id=(version->>'checkpointId')::uuid WHERE b.thread_id=$1 ORDER BY a.created_at LIMIT 1").bind(id).fetch_optional(&state.pool).await?{result["executionBrief"]=json!(brief);}
+        if let Some(brief) =
+            crate::knowledge_files::artifacts::frozen_brief(state, id, &active["artifactVersions"])
+                .await?
+        {
+            result["executionBrief"] = json!(brief);
+        }
         result["runId"] = json!(run(state, &scope).await?);
         result["backend"] = json!({"summary":public_summary::project(&summary),"inputsPending":!inputs_ready,"mergeCheckpoint":null});
         // A connected Run needs fresh projected evidence before a saved released

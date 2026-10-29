@@ -108,18 +108,18 @@ no implementation can promise all allocator or HTTP-library copies are erased.
 
 ## Integration and validation
 
-The pinned Adam 0.1.27 backport adds an exclusive host credential-source factory;
-the SDK revision is unchanged. It runs before static/development/gateway auth,
-retains System's model budget wrapper, and uses Bearer authorization for Claude
-OIDC credentials while retaining `x-api-key` for ordinary API-key installations.
-See `apps/agent/vendor/PATCHES.md` for exact provenance and changed files.
+Adam's `adam-model` provides an exclusive host credential-source factory at the
+pinned revision (formerly a System backport). It runs before
+static/development/gateway auth, retains System's model budget wrapper, and uses
+Bearer authorization for Claude OIDC credentials while retaining `x-api-key` for
+ordinary API-key installations.
+See `apps/agent/vendor/PATCHES.md` for provenance of the retired backport.
 
 Run:
 
 ```sh
 cargo test --manifest-path apps/agent/extensions/model-federation/Cargo.toml
 cargo llvm-cov --manifest-path apps/agent/extensions/model-federation/Cargo.toml --fail-under-lines 80
-cargo test --manifest-path apps/agent/vendor/adam-model/Cargo.toml --test host_federation
 cargo test --manifest-path apps/agent/Cargo.toml --locked
 python3 apps/agent/scripts/native_package_test.py
 ```

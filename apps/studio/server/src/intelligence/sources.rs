@@ -28,10 +28,9 @@ fn references(value: &Value, ids: &mut std::collections::BTreeSet<Uuid>) {
                     "targetId",
                 ]
                 .contains(&key.as_str())
+                    && let Some(id) = value.as_str().and_then(|s| s.parse().ok())
                 {
-                    if let Some(id) = value.as_str().and_then(|s| s.parse().ok()) {
-                        ids.insert(id);
-                    }
+                    ids.insert(id);
                 }
                 references(value, ids);
             }

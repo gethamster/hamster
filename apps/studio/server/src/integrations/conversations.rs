@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 
+pub mod transcripts;
 pub mod work;
 
 pub fn router() -> Router<AppState> {
@@ -73,6 +74,8 @@ pub struct Conversation {
     pub runtime_url: String,
     pub application_revision: Option<String>,
     pub native_external_grant: Option<Uuid>,
+    /// Present for minion-placed work: route and sign for its current generation.
+    pub minion: Option<crate::team_work::minion::Route>,
 }
 impl Conversation {
     fn projection(&self) -> Value {
@@ -90,8 +93,18 @@ pub async fn load(
     id: Uuid,
     action: &str,
 ) -> AppResult<Conversation> {
-    let row=sqlx::query("SELECT c.id,c.org_id,c.thread_id,c.project_id,c.adam_session_id,c.application_id,c.runtime_url,c.application_revision,c.execution_tenant,c.execution_project,p.backend_tenant_id,p.backend_project_id,b.external_grant_id AS native_external_grant,b.root_session_id AS native_external_root,b.actor_id AS native_external_actor FROM agent_conversations c LEFT JOIN projects p ON p.id=c.project_id AND p.org_id=c.org_id LEFT JOIN intelligence_external_native_sessions b ON b.conversation_id=c.id WHERE c.id=$1").bind(id).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
+    let row=sqlx::query("SELECT c.id,c.org_id,c.thread_id,c.project_id,c.harness_session_id,c.application_id,c.runtime_url,c.application_revision,c.execution_tenant,c.execution_project,p.backend_tenant_id,p.backend_project_id,b.external_grant_id AS native_external_grant,b.root_session_id AS native_external_root,b.actor_id AS native_external_actor FROM agent_conversations c LEFT JOIN projects p ON p.id=c.project_id AND p.org_id=c.org_id LEFT JOIN intelligence_external_native_sessions b ON b.conversation_id=c.id WHERE c.id=$1").bind(id).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     let org = row.get("org_id");
+    // Shared participation never grants access to the coordinating transcript.
+    if let Some(owner) =
+        sqlx::query_scalar::<_, Uuid>("SELECT actor_id FROM team_work WHERE conversation_id=$1")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?
+        && owner != actor
+    {
+        return Err(AppError::Forbidden);
+    }
     state.authz.check(actor, org, id, action).await?;
     let native_external_grant: Option<Uuid> = row.get("native_external_grant");
     if let Some(grant) = native_external_grant {
@@ -131,7 +144,7 @@ pub async fn load(
     let runtime_url = match row.get::<Option<String>, _>("runtime_url") {
         Some(runtime) => runtime,
         None if application_id == "branch-agent" => {
-            let runtime = Clients::configured(org)?.adam.to_string();
+            let runtime = Clients::configured(org)?.harness.to_string();
             // Pin legacy history before an operator configures a different default.
             sqlx::query(
                 "UPDATE agent_conversations SET runtime_url=$2 WHERE id=$1 AND runtime_url IS NULL",
@@ -153,13 +166,17 @@ pub async fn load(
         org,
         thread: row.get("thread_id"),
         project: row.get("project_id"),
-        session: row.get("adam_session_id"),
+        session: row.get("harness_session_id"),
         tenant,
         backend_project,
         application_id,
         runtime_url,
         application_revision: row.get("application_revision"),
         native_external_grant,
+        minion: match crate::team_work::minion::route(state, id).await? {
+            Some(route) => Some(route),
+            None => crate::team_work::workspace::route(state, id).await?,
+        },
     })
 }
 #[derive(Deserialize)]
@@ -234,10 +251,11 @@ async fn create_chief(
         ChiefScope::Organization => Some(input.org_id),
         ChiefScope::Personal => None,
     };
+    let project = team_workspace_project(state, input.org_id).await?;
     let previous:Option<Uuid>=sqlx::query_scalar("SELECT id FROM agent_conversations WHERE org_id=$1 AND creator_id=$2 AND creation_operation=$3").bind(input.org_id).bind(actor).bind(&input.operation_id).fetch_optional(&state.pool).await?;
     if let Some(id) = previous {
         let previous = load(state, actor, id, "comment").await?;
-        if previous.thread != thread || previous.project.is_some() {
+        if previous.thread != thread || previous.project != project {
             return Err(AppError::Conflict(
                 "This operation already identifies a different conversation scope.".into(),
             ));
@@ -251,15 +269,37 @@ async fn create_chief(
                 actor,
                 input.org_id,
                 thread,
-                None,
+                project,
                 &input.operation_id,
             )
             .await
         }
         ChiefScope::Personal => {
-            ensure(state, actor, input.org_id, None, None, &input.operation_id).await
+            ensure(
+                state,
+                actor,
+                input.org_id,
+                None,
+                project,
+                &input.operation_id,
+            )
+            .await
         }
     }
+}
+/// Chief serves members from a project's team workspace (ADR 0006). When the
+/// organization has exactly one, Chief panel conversations belong to that project
+/// so they reach the workspace Chief; otherwise they stay organization-level.
+async fn team_workspace_project(state: &AppState, org: Uuid) -> AppResult<Option<Uuid>> {
+    let projects: Vec<Uuid> =
+        sqlx::query_scalar("SELECT project_id FROM team_workspaces WHERE org_id=$1 LIMIT 2")
+            .bind(org)
+            .fetch_all(&state.pool)
+            .await?;
+    Ok(match projects[..] {
+        [only] => Some(only),
+        _ => None,
+    })
 }
 pub async fn ensure(
     state: &AppState,
@@ -356,12 +396,11 @@ async fn ensure_internal(
             .authz
             .check_in_tx(&mut tx, actor, org, id, "comment")
             .await?;
-        if let Some(owner) = owner {
-            if crate::intelligence::runtime_affinity::conversation_in_tx(&mut tx, org, id).await?
+        if let Some(owner) = owner
+            && crate::intelligence::runtime_affinity::conversation_in_tx(&mut tx, org, id).await?
                 != *owner
-            {
-                return Err(AppError::Forbidden);
-            }
+        {
+            return Err(AppError::Forbidden);
         }
         tx.commit().await?;
         return Ok(id);
@@ -428,22 +467,27 @@ pub(super) async fn send_with_provenance(
     text: &str,
     provenance: Option<&Value>,
 ) -> AppResult<Value> {
-    let source_kind = if state.authz.external_grant_id().is_some() {
-        "external_agent"
+    let origin = if state.authz.external_grant_id().is_some() {
+        MessageOrigin::Ordinary("external_agent")
     } else {
-        "human"
+        MessageOrigin::Ordinary("human")
     };
-    send_scoped(state, actor, id, operation, text, provenance, source_kind).await
+    send_scoped(state, actor, id, operation, text, provenance, origin).await
 }
-pub async fn send_automation(
+pub(crate) async fn send_team(
     state: &AppState,
     actor: Uuid,
     id: Uuid,
     operation: &str,
     text: &str,
 ) -> AppResult<Value> {
-    send_scoped(state, actor, id, operation, text, None, "automation").await
+    send_scoped(state, actor, id, operation, text, None, MessageOrigin::Team).await
 }
+enum MessageOrigin {
+    Ordinary(&'static str),
+    Team,
+}
+
 async fn send_scoped(
     state: &AppState,
     actor: Uuid,
@@ -451,13 +495,29 @@ async fn send_scoped(
     operation: &str,
     text: &str,
     provenance: Option<&Value>,
-    source_kind: &str,
+    origin: MessageOrigin,
 ) -> AppResult<Value> {
+    if !matches!(origin, MessageOrigin::Team) {
+        let managed: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE conversation_id=$1)")
+                .bind(id)
+                .fetch_one(&state.pool)
+                .await?;
+        if managed {
+            return Err(AppError::Conflict(
+                "Send continuing team work through its shared thread.".into(),
+            ));
+        }
+    }
     if text.trim().is_empty() || text.len() > 32_000 {
         return Err(AppError::Invalid(
             "Enter a message of at most 32,000 bytes.".into(),
         ));
     }
+    let source_kind = match origin {
+        MessageOrigin::Ordinary(kind) => kind,
+        MessageOrigin::Team => "external_agent",
+    };
     let conversation = load(state, actor, id, "comment").await?;
     let mut payload = json!({"text":text,"sourceKind":source_kind});
     if let Some(provenance) = provenance {
@@ -499,6 +559,12 @@ async fn send_scoped(
     operations::finish(state, conversation.org, actor, operation, &result).await?;
     result
 }
+/// Result of one delivery attempt to the harness.
+enum Upstream {
+    Sent(Value),
+    /// The harness no longer has this session (its sandbox was replaced or lost).
+    SessionMissing(String),
+}
 async fn send_upstream(
     state: &AppState,
     actor: Uuid,
@@ -509,10 +575,54 @@ async fn send_upstream(
     source_kind: &str,
     legacy_reservation: bool,
 ) -> AppResult<Value> {
+    let attempt = || {
+        send_upstream_once(
+            state,
+            actor,
+            conversation,
+            operation,
+            text,
+            provenance,
+            source_kind,
+            legacy_reservation,
+        )
+    };
+    match attempt().await? {
+        Upstream::Sent(receipt) => Ok(receipt),
+        Upstream::SessionMissing(session) => {
+            // The transcript is already Studio's; end the lost generation and continue the
+            // conversation on a new session seeded with its recent turns.
+            transcripts::end(
+                &state.pool,
+                conversation.id,
+                &session,
+                transcripts::SESSION_MISSING,
+            )
+            .await?;
+            match attempt().await? {
+                Upstream::Sent(receipt) => Ok(receipt),
+                Upstream::SessionMissing(_) => Err(AppError::Unavailable(
+                    "The agent session could not be restored; retry with the same operation ID."
+                        .into(),
+                )),
+            }
+        }
+    }
+}
+async fn send_upstream_once(
+    state: &AppState,
+    actor: Uuid,
+    conversation: &Conversation,
+    operation: &str,
+    text: &str,
+    provenance: Option<&Value>,
+    source_kind: &str,
+    legacy_reservation: bool,
+) -> AppResult<Upstream> {
     let clients = Clients::configured(conversation.org)?;
     let work_identity = work::identity(state, actor, conversation, true).await?;
     // Serializes creation and delivery decisions. The upstream delivery IDs are durable
-    // and remain unchanged after response loss or a Foundry process restart.
+    // and remain unchanged after response loss or a Studio process restart.
     let mut tx = state.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("agent-send:{}", conversation.id))
@@ -556,16 +666,35 @@ async fn send_upstream(
         ));
     }
     let existing: Option<String> =
-        sqlx::query_scalar("SELECT adam_session_id FROM agent_conversations WHERE id=$1")
+        sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1")
             .bind(conversation.id)
             .fetch_one(&mut *tx)
             .await?;
+    let mut seed = None;
+    let route = conversation.minion.as_ref().map(|r| r.binding);
     let session = match existing {
-        Some(session) => Some(session),
+        Some(session) => {
+            transcripts::bind(&state.pool, conversation.id, &session, route).await?;
+            // The sandbox holding this session was replaced: start the next generation.
+            if transcripts::active(&state.pool, conversation.id)
+                .await?
+                .is_some_and(|generation| generation.replaced(route))
+            {
+                return Ok(Upstream::SessionMissing(session));
+            }
+            Some(session)
+        }
         None if legacy_reservation => None,
         None => {
             // Eve's message-free creation establishes an owned durable session but
-            // starts no model turn. A lost receipt replays this exact creation key.
+            // starts no model turn. A lost receipt replays this exact creation key;
+            // each later generation has its own key.
+            let generation = transcripts::next_generation(&state.pool, conversation.id).await?;
+            let prewarm = if generation == 1 {
+                format!("foundry-prewarm:{}", conversation.id)
+            } else {
+                format!("foundry-prewarm:{}:{generation}", conversation.id)
+            };
             let warm = clients
                 .conversation_request(
                     reqwest::Method::POST,
@@ -574,23 +703,28 @@ async fn send_upstream(
                     actor,
                     state.authz.external_grant_id(),
                 )?
-                .json(&json!({"operationId":format!("foundry-prewarm:{}",conversation.id)}));
+                .json(&json!({"operationId":prewarm}));
             let receipt = json_response(warm.send().await).await?;
             let session = receipt["sessionId"]
                 .as_str()
                 .filter(|id| !id.is_empty() && id.len() <= 256)
                 .ok_or_else(|| {
-                    AppError::Unavailable("Adam did not return a session binding receipt.".into())
+                    AppError::Unavailable(
+                        "The harness did not return a session binding receipt.".into(),
+                    )
                 })?
                 .to_owned();
             // Commit the binding before sending a message so native tool resolvers
             // on another Pg connection can verify it. The outer conversation and
             // organization policy locks remain held throughout dispatch.
-            let updated=sqlx::query("UPDATE agent_conversations SET adam_session_id=$2 WHERE id=$1 AND adam_session_id IS NULL").bind(conversation.id).bind(&session).execute(&state.pool).await?.rows_affected();
+            let updated=sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND harness_session_id IS NULL").bind(conversation.id).bind(&session).execute(&state.pool).await?.rows_affected();
             if updated != 1 {
                 return Err(AppError::Conflict(
                     "Conversation session binding changed.".into(),
                 ));
+            }
+            if transcripts::bind(&state.pool, conversation.id, &session, route).await? > 1 {
+                seed = transcripts::seed(&state.pool, conversation.id).await?;
             }
             Some(session)
         }
@@ -603,8 +737,9 @@ async fn send_upstream(
         (None, None) => vec!["eve", "v1", "session"],
         (None, Some(_)) => return Err(AppError::Forbidden),
     };
+    let has_session = session.is_some();
     let upstream_id = format!("{}:{}", actor, operation);
-    let mut body = json!({"message":text,"clientContext":[format!("Verified initiating Foundry user: {actor}. Organization: {}. Conversation: {}. Only use authorized sources. Human approval must come from Foundry assigned decisions; never manufacture approval or completed evidence.",conversation.org,conversation.id)]});
+    let mut body = json!({"message":text,"clientContext":[format!("Verified initiating Studio user: {actor}. Organization: {}. Conversation: {}. Only use authorized sources. Human approval must come from Studio assigned decisions; never manufacture approval or completed evidence.",conversation.org,conversation.id)]});
     if let Some(thread) = conversation.thread {
         // Only the original thread creation message is shared here. Documents,
         // current briefs and contextual/forwarded messages have separate scopes.
@@ -633,6 +768,12 @@ async fn send_upstream(
                 provenance
             )));
     }
+    if let Some(seed) = seed {
+        body["clientContext"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(seed));
+    }
     body[if session.is_some() {
         "deliveryId"
     } else {
@@ -655,102 +796,83 @@ async fn send_upstream(
             work_identity.as_ref().map(|i| &i.attributes),
         )?
         .json(&body);
-    let receipt = json_response(request.send().await).await?;
-    let returned = receipt["sessionId"]
-        .as_str()
-        .ok_or_else(|| AppError::Unavailable("Adam did not return a session receipt.".into()))?;
+    let receipt = match json_response(request.send().await).await {
+        Err(AppError::NotFound) if has_session => {
+            return Ok(Upstream::SessionMissing(session.unwrap_or_default()));
+        }
+        other => other?,
+    };
+    let returned = receipt["sessionId"].as_str().ok_or_else(|| {
+        AppError::Unavailable("The harness did not return a session receipt.".into())
+    })?;
     if session
         .as_deref()
         .is_some_and(|session| session != returned)
     {
         return Err(AppError::Unavailable(
-            "Adam returned a different session identity.".into(),
+            "The harness returned a different session identity.".into(),
         ));
     }
     if session.is_none() {
-        sqlx::query("UPDATE agent_conversations SET adam_session_id=$2 WHERE id=$1 AND adam_session_id IS NULL").bind(conversation.id).bind(returned).execute(&state.pool).await?;
+        sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND harness_session_id IS NULL").bind(conversation.id).bind(returned).execute(&state.pool).await?;
+        transcripts::bind(&state.pool, conversation.id, returned, route).await?;
     }
+    transcripts::touch(&state.pool, conversation.id).await?;
     if work_identity.is_some() {
         work::identity(state, actor, conversation, true)
             .await?
             .ok_or(AppError::Forbidden)?;
     }
     tx.commit().await?;
-    Ok(
+    Ok(Upstream::Sent(
         json!({"conversationId":conversation.id,"agentSessionId":returned,"delivery":receipt,"authorId":actor,"operationId":operation,"provenance":provenance}),
-    )
+    ))
 }
 async fn history(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
-    Ok(Json(history_as(&state, user.user_id, id).await?))
+    Ok(Json(
+        history_with(&state, user.user_id, id, Freshness::BestEffort).await?,
+    ))
 }
 
+/// How current a history read must be.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Freshness {
+    /// Copy the harness's latest events first; fail if it cannot be read. Callers infer live
+    /// state (turn completion, lifecycle) from these events.
+    Required,
+    /// Serve the stored transcript when the harness cannot be read, e.g. a sleeping workspace.
+    BestEffort,
+}
+
+/// The conversation's current history, copied from the harness into Studio first. A session the
+/// harness no longer has ends its generation; the stored transcript is then authoritative.
 pub async fn history_as(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Value> {
-    let conversation = load(&state, actor, id, "read").await?;
+    history_with(state, actor, id, Freshness::Required).await
+}
+
+async fn history_with(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    freshness: Freshness,
+) -> AppResult<Value> {
+    let conversation = load(state, actor, id, "read").await?;
     let mut projection = conversation.projection();
-    projection["events"] = match conversation.session.as_deref() {
-        None => json!([]),
-        Some(session) => {
-            let clients = Clients::configured(conversation.org)?;
-            let identity = work::identity(state, actor, &conversation, false).await?;
-            let channel = if identity.is_some() { "work" } else { "eve" };
-            let segments = if channel == "work" {
-                vec!["internal", "channels", "work", "session", session, "stream"]
-            } else {
-                vec!["eve", "v1", "session", session, "stream"]
-            };
-            let response = clients
-                .conversation_request_with_attributes(
-                    reqwest::Method::GET,
-                    &segments,
-                    &conversation,
-                    actor,
-                    state.authz.external_grant_id(),
-                    identity.as_ref().map(|i| &i.attributes),
-                )?
-                .query(&[("includeTailIndex", "1"), ("streamControlVersion", "1")])
-                .send()
-                .await
-                .map_err(|_| AppError::Unavailable("Agent history is unavailable.".into()))?;
-            if !response.status().is_success() {
-                return Err(AppError::Unavailable(
-                    "Agent history could not be read.".into(),
-                ));
+    if conversation.session.is_some() {
+        match transcripts::sync(state, &conversation, actor).await {
+            Ok(_) => {}
+            Err(error) if freshness == Freshness::BestEffort => {
+                tracing::warn!(conversation = %id, %error, "serving history from the stored transcript");
             }
-            let mut response = response;
-            let mut bytes = Vec::new();
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(|_| AppError::Unavailable("Agent history was interrupted.".into()))?
-            {
-                if bytes.len() + chunk.len() > 2 * 1024 * 1024 {
-                    return Err(AppError::Unavailable(
-                        "Use streaming to read this conversation's history.".into(),
-                    ));
-                }
-                bytes.extend_from_slice(&chunk)
-            }
-            let mut events = Vec::new();
-            for line in bytes.split(|b| *b == b'\n') {
-                if line.is_empty() {
-                    continue;
-                }
-                if let Ok(event) = serde_json::from_slice::<Value>(line) {
-                    if event.get("$eve").is_none() {
-                        events.push(crate::intelligence::outbound_connections::redact_event(
-                            event,
-                        ))
-                    }
-                }
-            }
-            json!(events)
+            Err(error) => return Err(error),
         }
-    };
-    // A history read can wait on Adam while access or source audiences change.
+    }
+    projection["events"] = json!(transcripts::events(&state.pool, id).await?);
+    // A history read can wait on the harness while access or source audiences change.
     // Revalidate the owning conversation before publishing the collected output.
     load(state, actor, id, "read").await?;
     work::identity(state, actor, &conversation, false).await?;
