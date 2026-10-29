@@ -276,6 +276,18 @@ mod tests {
             reqwest::StatusCode::FORBIDDEN
         );
         request["sandbox_ref"] = json!("job");
+        request["actor_id"] = json!(Uuid::new_v4());
+        assert_eq!(
+            http.post(&url)
+                .bearer_auth(&secret)
+                .json(&request)
+                .send()
+                .await?
+                .status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "a valid workload credential must not authorize another actor"
+        );
+        request["actor_id"] = json!(actor);
         request["tenant_id"] = json!("tenant-b");
         assert_eq!(
             http.post(&url)
