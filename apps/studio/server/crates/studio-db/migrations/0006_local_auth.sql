@@ -16,7 +16,7 @@ CREATE TABLE local_auth_grants (
 );
 CREATE TABLE local_auth_attempts (
  username_hash TEXT PRIMARY KEY,
- attempts INTEGER NOT NULL DEFAULT 1,
+ attempts BIGINT NOT NULL DEFAULT 1,
  window_start TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE browser_sessions DROP CONSTRAINT browser_sessions_login_kind_check;

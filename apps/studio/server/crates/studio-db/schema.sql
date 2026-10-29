@@ -1646,7 +1646,7 @@ CREATE TABLE public.knowledge_file_publications (
 
 CREATE TABLE public.local_auth_attempts (
     username_hash text NOT NULL,
-    attempts integer DEFAULT 1 NOT NULL,
+    attempts bigint DEFAULT 1 NOT NULL,
     window_start timestamp with time zone DEFAULT now() NOT NULL
 );
 
