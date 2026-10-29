@@ -78,7 +78,7 @@ async fn postgres_native_vertex_connections_and_call_accounting() -> anyhow::Res
     result
 }
 async fn exercise(pool: PgPool) -> anyhow::Result<()> {
-    sqlx::migrate!().run(&pool).await?;
+    studio_db::migrate(&pool).await?;
     let (state, _, cookie, session) = super::super::smoke::seed(pool.clone()).await?;
     let cfg = config();
     let app = Router::new()

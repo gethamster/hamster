@@ -1699,6 +1699,7 @@ CREATE TABLE public.model_call_permits (
     claimed_at timestamp with time zone,
     completion jsonb,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    native_call boolean DEFAULT false NOT NULL,
     CONSTRAINT model_call_permits_check CHECK (((invocation_id IS NULL) <> (interactive_budget_id IS NULL))),
     CONSTRAINT model_call_permits_check1 CHECK ((((lease_id IS NULL) AND (wire_sha256 IS NULL) AND (claimed_at IS NULL) AND (wire_input_bytes IS NULL)) OR ((lease_id IS NOT NULL) AND (wire_sha256 IS NOT NULL) AND (claimed_at IS NOT NULL) AND (wire_input_bytes IS NOT NULL)))),
     CONSTRAINT model_call_permits_connection_revision_check CHECK ((connection_revision > 0)),
@@ -1707,11 +1708,12 @@ CREATE TABLE public.model_call_permits (
     CONSTRAINT model_call_permits_model_id_check CHECK (((length(model_id) >= 1) AND (length(model_id) <= 256))),
     CONSTRAINT model_call_permits_output_reserved_check CHECK ((output_reserved > 0)),
     CONSTRAINT model_call_permits_permit_hash_check CHECK ((length(permit_hash) = 64)),
-    CONSTRAINT model_call_permits_provider_check CHECK ((provider = ANY (ARRAY['openai.responses'::text, 'anthropic.messages'::text]))),
+    CONSTRAINT model_call_permits_provider_check CHECK ((provider = ANY (ARRAY['openai.responses'::text, 'anthropic.messages'::text, 'google.vertex.chat'::text]))),
     CONSTRAINT model_call_permits_request_hash_check CHECK ((length(request_hash) = 64)),
     CONSTRAINT model_call_permits_session_id_check CHECK (((length(session_id) >= 1) AND (length(session_id) <= 256))),
     CONSTRAINT model_call_permits_wire_input_bytes_check CHECK ((wire_input_bytes >= 0)),
-    CONSTRAINT model_call_permits_wire_sha256_check CHECK ((length(wire_sha256) = 64))
+    CONSTRAINT model_call_permits_wire_sha256_check CHECK ((length(wire_sha256) = 64)),
+    CONSTRAINT native_vertex_accounting CHECK (((NOT native_call) OR (provider = 'google.vertex.chat'::text)))
 );
 
 --
@@ -1735,14 +1737,16 @@ CREATE TABLE public.model_connections (
     authorized_by uuid,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    provider_binding jsonb,
+    CONSTRAINT model_connection_active_state CHECK (((state <> 'active'::text) OR ((provider = 'google.vertex.chat'::text) AND (provider_binding IS NOT NULL) AND (jsonb_typeof(provider_binding) = 'object'::text)) OR ((provider <> 'google.vertex.chat'::text) AND (enrollment_id IS NOT NULL) AND (google_subject IS NOT NULL) AND (exchange_verified_at IS NOT NULL) AND (inference_verified_at IS NOT NULL)))),
     CONSTRAINT model_connections_check CHECK (((NOT is_default) OR (state = 'active'::text))),
-    CONSTRAINT model_connections_check1 CHECK (((state <> 'active'::text) OR ((enrollment_id IS NOT NULL) AND (google_subject IS NOT NULL) AND (exchange_verified_at IS NOT NULL) AND (inference_verified_at IS NOT NULL)))),
     CONSTRAINT model_connections_label_check CHECK (((length(label) >= 1) AND (length(label) <= 120))),
     CONSTRAINT model_connections_ownership_check CHECK ((ownership = ANY (ARRAY['platform'::text, 'customer'::text]))),
-    CONSTRAINT model_connections_provider_check CHECK ((provider = ANY (ARRAY['openai.responses'::text, 'anthropic.messages'::text]))),
+    CONSTRAINT model_connections_provider_check CHECK ((provider = ANY (ARRAY['openai.responses'::text, 'anthropic.messages'::text, 'google.vertex.chat'::text]))),
     CONSTRAINT model_connections_revision_check CHECK ((revision > 0)),
     CONSTRAINT model_connections_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'active'::text, 'revoked'::text]))),
-    CONSTRAINT model_connections_tenant_id_check CHECK (((length(tenant_id) >= 1) AND (length(tenant_id) <= 128)))
+    CONSTRAINT model_connections_tenant_id_check CHECK (((length(tenant_id) >= 1) AND (length(tenant_id) <= 128))),
+    CONSTRAINT native_vertex_platform_owner CHECK (((provider <> 'google.vertex.chat'::text) OR (ownership = 'platform'::text)))
 );
 
 --
