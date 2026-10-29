@@ -85,6 +85,9 @@ fn policy(row: &PgRow) -> Value {
 
 /// This entry point is only mounted on the authenticated native broker, never model tools.
 pub async fn execute(state: &AppState, capability: &str, args: Value) -> AppResult<Value> {
+    if let Some(config) = crate::model_access::vertex::from_env()? {
+        return crate::model_access::vertex::execute(state, &config, capability, &args).await;
+    }
     if capability == "budget.reserve" && crate::model_access::config::from_env()?.is_some() {
         return crate::model_access::reserve(state, &args).await;
     }

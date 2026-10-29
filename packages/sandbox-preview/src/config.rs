@@ -4,10 +4,20 @@ use serde::Deserialize;
 use std::{collections::HashMap, path::Path, sync::Arc};
 use url::Url;
 
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum DeploymentProfile {
+    #[default]
+    Hosted,
+    StandaloneFoundry,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
     schema_version: u32,
+    #[serde(default)]
+    deployment_profile: DeploymentProfile,
     domain: String,
     access_origin: String,
     access_ca_pem: String,
@@ -30,6 +40,7 @@ struct TenantInput {
 
 /// Validated platform destinations with independently enrolled tenant credentials.
 pub struct Config {
+    pub(crate) deployment_profile: DeploymentProfile,
     pub(crate) domain: String,
     pub(crate) access_origin: String,
     pub(crate) access_ca: String,
@@ -124,6 +135,20 @@ pub(crate) fn client(pem: &str) -> anyhow::Result<reqwest::Client> {
 }
 
 impl Config {
+    /// Validate native listener boundaries before opening either socket.
+    ///
+    /// # Errors
+    /// Rejects noncanonical standalone listener placement.
+    pub fn validate_listeners(&self, control: &str, public: &str) -> anyhow::Result<()> {
+        if self.deployment_profile == DeploymentProfile::StandaloneFoundry {
+            ensure!(
+                control == "127.0.0.1:17322" && public == "127.0.0.1:17323",
+                "fixed standalone preview listeners required"
+            );
+        }
+        Ok(())
+    }
+
     /// Load private files and pin the complete operator-enrolled configuration at startup.
     ///
     /// # Errors
@@ -131,15 +156,28 @@ impl Config {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let input: Input = serde_json::from_slice(&private_file(path, 1_048_576)?)
             .map_err(|_| anyhow::anyhow!("invalid preview configuration"))?;
+        let standalone = input.deployment_profile == DeploymentProfile::StandaloneFoundry;
+        let domain = if standalone {
+            "foundry.tryhamster.dev"
+        } else {
+            "tryhamster.dev"
+        };
         ensure!(
-            input.schema_version == 1
-                && input.domain == "tryhamster.dev"
-                && input.tenants.len() <= 128,
+            input.schema_version == 1 && input.domain == domain && input.tenants.len() <= 128,
             "invalid preview configuration"
         );
+        let access_origin = if standalone {
+            "https://127.0.0.1:17321"
+        } else {
+            "https://sandbox-access.internal.tryhamster.dev"
+        };
         ensure!(
-            input.access_origin == "https://sandbox-access.internal.tryhamster.dev",
+            input.access_origin == access_origin,
             "invalid access origin"
+        );
+        ensure!(
+            !standalone || input.tenants.len() == 1,
+            "one Foundry tenant required"
         );
         client(&input.access_ca_pem)?;
         let mut tenants = HashMap::new();
@@ -147,13 +185,16 @@ impl Config {
         for value in input.tenants {
             ensure!(
                 crate::policy::sandbox_name(&value.tenant_id)
-                    && value.workspace_id == value.tenant_id,
+                    && value.workspace_id == value.tenant_id
+                    && (!standalone || value.tenant_id == "foundry"),
                 "invalid tenant placement"
             );
-            ensure!(
-                value.origin == format!("https://{}.{}", value.tenant_id, input.domain),
-                "invalid tenant origin"
-            );
+            let public_origin = if standalone {
+                "https://foundry.tryhamster.dev".to_owned()
+            } else {
+                format!("https://{}.{}", value.tenant_id, input.domain)
+            };
+            ensure!(value.origin == public_origin, "invalid tenant origin");
             origin(&value.origin)?;
             let foundry = origin(&value.foundry_origin)?;
             let namespace = if value.tenant_id.len() <= 55 {
@@ -161,12 +202,14 @@ impl Config {
             } else {
                 format!("team-{}", &crate::policy::digest(&value.tenant_id)[..24])
             };
-            ensure!(
+            let valid_foundry = if standalone {
+                value.foundry_origin == "https://127.0.0.1:17311"
+            } else {
                 foundry.host_str()
                     == Some(format!("studio-internal.{namespace}.svc.cluster.local").as_str())
-                    && matches!(foundry.port_or_known_default(), Some(443 | 8443)),
-                "invalid foundry origin"
-            );
+                    && matches!(foundry.port_or_known_default(), Some(443 | 8443))
+            };
+            ensure!(valid_foundry, "invalid foundry origin");
             let (image, hash) = value
                 .sandbox_image
                 .rsplit_once("@sha256:")
@@ -218,6 +261,7 @@ impl Config {
             );
         }
         Ok(Self {
+            deployment_profile: input.deployment_profile,
             domain: input.domain,
             access_origin: input.access_origin,
             access_ca: input.access_ca_pem,

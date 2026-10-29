@@ -115,7 +115,9 @@ async fn network_snapshot_requires_exact_policy_admin_and_hashes_all_actual_role
         .binding("tenant-a")
         .expect("binding store")
         .expect("binding");
-    let network_members = provision::expected_members(&binding, true).expect("scoped memberships");
+    let network_members =
+        provision::expected_members(&binding, true, crate::config::DeploymentProfile::Hosted)
+            .expect("scoped memberships");
     gateway.data.lock().expect("fixture data").members.members = network_members.clone();
     error(
         snapshot(&gateway.app, "tenant-a").await,

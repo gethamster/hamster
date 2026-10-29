@@ -99,6 +99,7 @@ impl FixtureConfig {
             audience: "openshell-cli".into(),
             gateway_endpoint: self.gateway_endpoint.clone(),
             sandbox_image: self.sandbox_image.clone(),
+            deployment_profile: Default::default(),
             sandbox_resource_profile: SandboxResourceProfile::Local1Cpu2Gib,
             network_profile_file: self.network_profile_file.clone(),
             network_profile: self

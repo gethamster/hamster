@@ -152,7 +152,7 @@ pub async fn forward(
             return Err(ApiError(StatusCode::FORBIDDEN, "network_update_denied"));
         }
         (
-            crate::provision::network_policy_principal(&binding)?,
+            crate::provision::network_policy_principal(&binding, app.config.deployment_profile)?,
             "config:write",
         )
     } else {
@@ -380,6 +380,7 @@ pub async fn authorize(
         .context("tenant authorization certificate missing")?;
     let client = reqwest::Client::builder()
         .tls_built_in_root_certs(false)
+        .no_proxy()
         .add_root_certificate(reqwest::Certificate::from_pem(certificate.as_bytes())?)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))

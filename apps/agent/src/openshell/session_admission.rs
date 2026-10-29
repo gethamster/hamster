@@ -1,6 +1,6 @@
 //! Private ownership and cleanup authority retained before execution admission.
 
-use super::{Remote, stable_request, wire};
+use super::{Remote, wire};
 use crate::openshell::{config::Context, rpc::Rpc};
 use anyhow::{Result, ensure};
 use std::time::Duration;
@@ -145,34 +145,34 @@ impl Remote {
                 (rpc, sandbox, *newly_created)
             } else {
                 let rpc = Rpc::connect(self.config.clone(), context).await?;
-                match rpc.find(&self.name).await? {
-                    Some(sandbox) => (rpc, sandbox, false),
-                    None => {
-                        ensure!(
-                            self.expected_id.is_none(),
-                            "persisted OpenShell sandbox no longer exists"
-                        );
-                        let request = self.create_request(&rpc);
-                        // Record dispatch intent before awaiting a result that could be lost.
-                        *state = state.with_cleanup(Cleanup::Pending {
-                            rpc: rpc.clone(),
-                            request: Box::new(request.clone()),
-                        });
-                        let response: wire::SandboxResponse = rpc
-                            .unary(
-                                "/openshell.v1.OpenShell/CreateSandbox",
-                                request.clone(),
-                                &request.request_id,
-                            )
-                            .await?;
-                        (
-                            rpc,
-                            response.sandbox.ok_or_else(|| {
-                                anyhow::anyhow!("OpenShell creation omitted sandbox")
-                            })?,
-                            true,
+                if self.expected_id.is_some() {
+                    let sandbox = rpc.find(&self.name).await?.ok_or_else(|| {
+                        anyhow::anyhow!("persisted OpenShell sandbox no longer exists")
+                    })?;
+                    (rpc, sandbox, false)
+                } else {
+                    // Creation establishes the authority's name binding. A fresh
+                    // name cannot be looked up through the access proxy first.
+                    let request = self.create_request(&rpc);
+                    // Retain the exact intent before dispatch, including unknown results.
+                    *state = state.with_cleanup(Cleanup::Pending {
+                        rpc: rpc.clone(),
+                        request: Box::new(request.clone()),
+                    });
+                    let response: wire::SandboxResponse = rpc
+                        .unary(
+                            "/openshell.v1.OpenShell/CreateSandbox",
+                            request.clone(),
+                            &request.request_id,
                         )
-                    }
+                        .await?;
+                    (
+                        rpc,
+                        response
+                            .sandbox
+                            .ok_or_else(|| anyhow::anyhow!("OpenShell creation omitted sandbox"))?,
+                        true,
+                    )
                 }
             };
         let id = rpc.verify(&sandbox, &self.name, self.expected_id.as_deref())?;
@@ -257,7 +257,9 @@ impl Remote {
             .into(),
             workload_template: self.config.workload_template.clone(),
             workspace_scope: rpc.scope(),
-            request_id: stable_request(&self.name),
+            // The pending state retains this exact request for retries. A new
+            // handle must not replay a previous handle's successful creation.
+            request_id: uuid::Uuid::new_v4().to_string(),
         }
     }
     async fn wait_ready(

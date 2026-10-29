@@ -123,3 +123,24 @@ The copied source and tests retain their upstream hashes in
 
 The System adapter obtains an immutable, provisioner-assigned connection for its
 runtime tenant. It does not implement consumer ChatGPT/Claude subscription login.
+
+### Descriptor-bound native Vertex models
+
+The existing vendored `resolve.rs` additionally exposes
+`install_host_model_factory`. An installed factory receives the complete native
+model descriptor before any environment or gateway credential lookup. Bare model
+IDs are denied while this factory is installed. Without a factory, the resolver
+and its OpenAI/Anthropic credential hook retain their existing behavior.
+
+System validates its exact Vertex provider, model and API and refuses a
+model-supplied endpoint. It constructs the public `GoogleModel` at the official
+Google endpoint derived from the operator's project/location settings, with a
+per-request `ModelAuth::Source` for its named attached GCE service account.
+`providers/google.rs` adds an optional host-owned HTTP client. Native Vertex uses
+it to disable ambient proxies and redirects for inference; ordinary SDK clients
+retain their existing transport. A real native metadata-plus-inference HTTP test
+runs under proxy environment settings and proves redirect rejection.
+The normal model wrapper still applies after resolution, preserving native authorization and
+budget admission. `tests/host_model_factory.rs` verifies descriptor confinement,
+absence of ambient credential fallback, and wrapper application in an isolated
+test process. These are local changes; original upstream hashes remain unchanged.

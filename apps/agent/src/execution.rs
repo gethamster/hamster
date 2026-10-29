@@ -16,11 +16,13 @@ pub enum ModelProvider {
     OpenAi,
     ChatGpt,
     Tuara,
+    Vertex,
 }
 
 pub const TUARA_BASE_URL: &str = "https://tuara.com/router/v1";
 pub const TUARA_KEY_ENV: &str = "FOUNDRY_TUARA_API_KEY";
 pub const TUARA_DEFAULT_MODEL: &str = "google/gemini-4-argon";
+pub const VERTEX_MODEL: &str = "gemini-4-argon";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutionConfig {
@@ -42,11 +44,17 @@ impl ExecutionConfig {
             "openai" => (ModelProvider::OpenAi, "gpt-6.1-sol"),
             "chatgpt" => (ModelProvider::ChatGpt, "gpt-6.1-sol"),
             "tuara" => (ModelProvider::Tuara, TUARA_DEFAULT_MODEL),
+            "vertex" => (ModelProvider::Vertex, VERTEX_MODEL),
             _ => anyhow::bail!(
-                "SYSTEM_AGENT_MODEL_PROVIDER must be anthropic, openai, chatgpt, or tuara"
+                "SYSTEM_AGENT_MODEL_PROVIDER must be anthropic, openai, chatgpt, tuara, or vertex"
             ),
         };
         let model_id = model_id.unwrap_or(default_model);
+        anyhow::ensure!(
+            provider != ModelProvider::Vertex
+                || (profile == ExecutionProfile::Foundry && model_id == VERTEX_MODEL),
+            "Vertex requires the Foundry profile and its qualified Gemini model"
+        );
         anyhow::ensure!(
             valid_model_id(model_id, provider),
             "SYSTEM_AGENT_MODEL_ID must be an exact model identifier; only Tuara accepts provider/model"
@@ -71,6 +79,11 @@ impl ExecutionConfig {
             read_env("SYSTEM_AGENT_MODEL_PROVIDER")?.unwrap_or_else(|| "anthropic".into());
         let model = read_env("SYSTEM_AGENT_MODEL_ID")?;
         let config = Self::parse(&profile, &provider, model.as_deref())?;
+        anyhow::ensure!(
+            config.provider != ModelProvider::Vertex
+                || read_env("SYSTEM_AGENT_SANDBOX_BACKEND")?.as_deref() == Some("openshell"),
+            "Vertex requires the OpenShell sandbox backend"
+        );
         let window = read_env("SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS")?;
         Ok(Self {
             context_window_tokens: context_window(window.as_deref())?,
@@ -83,6 +96,14 @@ impl ExecutionConfig {
             ModelProvider::Anthropic => adam::models::anthropic(&self.model_id),
             ModelProvider::OpenAi => adam::models::openai(&self.model_id),
             ModelProvider::ChatGpt => adam::models::chatgpt(&self.model_id),
+            ModelProvider::Vertex => adam::StaticModel::Instance(adam::ModelInstance {
+                provider: "google.vertex.chat".into(),
+                model_id: self.model_id.clone(),
+                base_url: None,
+                api_key_env: None,
+                api: Some(adam::ModelApi::Gemini),
+                provider_options: None,
+            }),
             ModelProvider::Tuara => adam::StaticModel::Instance(adam::ModelInstance {
                 provider: "openai".into(),
                 model_id: self.model_id.clone(),
@@ -206,6 +227,30 @@ pub fn sandbox() -> Export {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vertex_uses_the_native_pinned_google_model_without_a_key_environment() {
+        let config = ExecutionConfig::parse("foundry", "vertex", None).unwrap();
+        assert_eq!(config.provider, ModelProvider::Vertex);
+        assert_eq!(config.model_id, "gemini-4-argon");
+        let adam::AgentModel::Static(adam::StaticModel::Instance(instance)) =
+            config.definition("supervisor", false).model
+        else {
+            panic!("Vertex requires an explicit native provider instance");
+        };
+        assert_eq!(instance.provider, "google.vertex.chat");
+        assert_eq!(instance.api, Some(adam::ModelApi::Gemini));
+        assert_eq!(instance.api_key_env, None);
+        assert_eq!(instance.base_url, None);
+        assert!(ExecutionConfig::parse("local", "vertex", None).is_err());
+        for model in [
+            "google/gemini-4-argon",
+            "gemini-4-argon?key=private",
+            "gemini-other",
+        ] {
+            assert!(ExecutionConfig::parse("foundry", "vertex", Some(model)).is_err());
+        }
+    }
 
     #[test]
     fn tuara_routes_the_exact_google_model_over_chat_with_an_owning_key() {

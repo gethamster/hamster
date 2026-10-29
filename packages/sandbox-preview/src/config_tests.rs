@@ -41,6 +41,12 @@ fn valid_enrollment_pins_origins_and_private_credentials_without_inference() {
     let tenant = config
         .tenant("tenant-a.tryhamster.dev")
         .expect("own tenant");
+    assert!(
+        config
+            .validate_listeners("0.0.0.0:8080", "0.0.0.0:8081")
+            .is_ok(),
+        "hosted listener configurability remains unchanged"
+    );
     assert_eq!(tenant.workspace, "tenant-a");
     assert_eq!(tenant.version, 1);
     assert_eq!(tenant.token, "t".repeat(64));
@@ -153,4 +159,71 @@ fn runtime_secret_files_reject_public_modes_symlinks_special_files_and_oversize(
     write(&token, "t".repeat(64).as_bytes());
     std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o644)).expect("fixture mode");
     assert!(load(directory.path(), &original).is_err());
+}
+
+#[test]
+fn standalone_foundry_requires_explicit_profile_and_exact_private_origins() {
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let mut value = input(directory.path());
+    value["deployment_profile"] = json!("standalone-foundry");
+    value["domain"] = json!("foundry.tryhamster.dev");
+    value["access_origin"] = json!("https://127.0.0.1:17321");
+    value["tenants"][0]["tenant_id"] = json!("foundry");
+    value["tenants"][0]["workspace_id"] = json!("foundry");
+    value["tenants"][0]["origin"] = json!("https://foundry.tryhamster.dev");
+    value["tenants"][0]["foundry_origin"] = json!("https://127.0.0.1:17311");
+    let config = load(directory.path(), &value).expect("explicit standalone enrollment");
+    assert!(
+        config
+            .validate_listeners("127.0.0.1:17322", "127.0.0.1:17323")
+            .is_ok()
+    );
+    for (control, public) in [
+        ("0.0.0.0:17322", "127.0.0.1:17323"),
+        ("127.0.0.1:17322", "0.0.0.0:17323"),
+        ("127.0.0.1:17323", "127.0.0.1:17322"),
+        ("localhost:17322", "127.0.0.1:17323"),
+    ] {
+        assert!(config.validate_listeners(control, public).is_err());
+    }
+    assert_eq!(
+        config
+            .tenant("foundry.tryhamster.dev")
+            .expect("own tenant")
+            .workspace,
+        "foundry"
+    );
+    assert!(config.tenant("tenant-a.tryhamster.dev").is_none());
+    for endpoint in [
+        "http://127.0.0.1:17321",
+        "https://localhost:17321",
+        "https://127.0.0.1:17322",
+        "https://127.0.0.1:17321/",
+        "https://attacker.test",
+    ] {
+        let mut changed = value.clone();
+        changed["access_origin"] = json!(endpoint);
+        assert!(load(directory.path(), &changed).is_err(), "{endpoint}");
+    }
+    for (field, bad) in [
+        ("tenant_id", "tenant-a"),
+        ("workspace_id", "tenant-a"),
+        ("origin", "https://tenant-a.tryhamster.dev"),
+        ("foundry_origin", "https://localhost:17311"),
+        ("foundry_origin", "https://127.0.0.1:17312"),
+        ("foundry_origin", "https://127.0.0.1:17311/?q=1"),
+    ] {
+        let mut changed = value.clone();
+        changed["tenants"][0][field] = json!(bad);
+        assert!(load(directory.path(), &changed).is_err(), "{field}: {bad}");
+    }
+    let mut absent = value.clone();
+    absent
+        .as_object_mut()
+        .expect("object")
+        .remove("deployment_profile");
+    assert!(load(directory.path(), &absent).is_err());
+    let mut empty = value;
+    empty["tenants"] = json!([]);
+    assert!(load(directory.path(), &empty).is_err());
 }

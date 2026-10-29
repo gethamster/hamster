@@ -29,7 +29,14 @@ pub struct Binding {
 impl Binding {
     /// Derive placement from a validated tenant ID.
     pub fn for_tenant(tenant: &str, token: &str) -> anyhow::Result<Self> {
-        let name = crate::config::tenant_name(tenant)?;
+        Self::for_profile(tenant, token, crate::config::DeploymentProfile::Hosted)
+    }
+    pub(crate) fn for_profile(
+        tenant: &str,
+        token: &str,
+        profile: crate::config::DeploymentProfile,
+    ) -> anyhow::Result<Self> {
+        let name = profile.tenant_name(tenant)?;
         Ok(Self {
             tenant_id: tenant.to_owned(),
             workspace_id: tenant.to_owned(),
@@ -46,11 +53,19 @@ impl Binding {
 #[derive(Clone)]
 pub struct Store {
     root: Arc<PathBuf>,
+    profile: crate::config::DeploymentProfile,
     pub mutation: Arc<Mutex<()>>,
 }
 impl Store {
     /// Open a dedicated private volume and reject unsafe existing permissions.
     pub fn open(root: &Path) -> anyhow::Result<Self> {
+        Self::open_for_profile(root, crate::config::DeploymentProfile::Hosted)
+    }
+    /// Open state under an explicit operator-selected tenant boundary.
+    pub fn open_for_profile(
+        root: &Path,
+        profile: crate::config::DeploymentProfile,
+    ) -> anyhow::Result<Self> {
         fs::create_dir_all(root)?;
         fs::set_permissions(root, fs::Permissions::from_mode(0o700))?;
         let credentials = root.join("credentials");
@@ -59,9 +74,11 @@ impl Store {
         fs::create_dir_all(root.join("deleted"))?;
         let store = Self {
             root: Arc::new(root.to_owned()),
+            profile,
             mutation: Arc::new(Mutex::new(())),
         };
         for binding in store.bindings()?.values() {
+            store.validate_binding(binding)?;
             let token = store.credential(&binding.tenant_id)?;
             ensure!(
                 hex::encode(Sha256::digest(token.as_bytes())) == binding.token_sha256,
@@ -69,6 +86,17 @@ impl Store {
             );
         }
         Ok(store)
+    }
+    fn validate_binding(&self, binding: &Binding) -> anyhow::Result<()> {
+        let expected = Binding::for_profile(&binding.tenant_id, "", self.profile)?;
+        ensure!(
+            binding.workspace_id == expected.workspace_id
+                && binding.team_namespace == expected.team_namespace
+                && binding.sandbox_namespace == expected.sandbox_namespace
+                && binding.tenant_principal == expected.tenant_principal,
+            "invalid tenant placement"
+        );
+        Ok(())
     }
     fn bindings(&self) -> anyhow::Result<BTreeMap<String, Binding>> {
         match fs::read(self.root.join("bindings.json")) {
@@ -107,10 +135,10 @@ impl Store {
     }
     /// Prepare a stable credential before any upstream side effect; retries reuse it.
     pub fn prepare(&self, tenant: &str) -> anyhow::Result<Binding> {
-        crate::config::tenant_name(tenant)?;
+        self.profile.tenant_name(tenant)?;
         ensure!(!self.deleted(tenant), "deleted tenant cannot be reenrolled");
         let records = self.bindings()?;
-        let placement = Binding::for_tenant(tenant, "")?;
+        let placement = Binding::for_profile(tenant, "", self.profile)?;
         ensure!(
             records.values().all(|record| record.tenant_id == tenant
                 || record.team_namespace != placement.team_namespace),
@@ -134,10 +162,11 @@ impl Store {
             }
             Err(error) => return Err(error),
         };
-        Binding::for_tenant(tenant, &token)
+        Binding::for_profile(tenant, &token, self.profile)
     }
     /// Publish a verified binding after the gateway acknowledges workspace membership.
     pub fn publish(&self, binding: Binding) -> anyhow::Result<()> {
+        self.validate_binding(&binding)?;
         let mut records = self.bindings()?;
         if let Some(existing) = records.get(&binding.tenant_id) {
             ensure!(existing == &binding, "conflicting binding");

@@ -41,7 +41,10 @@ impl Drop for Server {
 }
 impl Server {
     pub(super) async fn new(router: Router) -> Self {
-        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])
+        Self::with_authority(router, "localhost").await
+    }
+    async fn with_authority(router: Router, authority: &str) -> Self {
+        let cert = rcgen::generate_simple_self_signed(vec![authority.into()])
             .expect("fixture certificate");
         let pem = cert.cert.pem();
         let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(
@@ -61,7 +64,7 @@ impl Server {
             .await
             .expect("fixture listener");
         let origin = format!(
-            "https://localhost:{}",
+            "https://{authority}:{}",
             listener.local_addr().expect("fixture address").port()
         );
         let cancel = CancellationToken::new();
@@ -360,4 +363,43 @@ async fn actual_tls_session_authority_and_fragmented_forward_preserve_final_gues
     };
     assert!(backend.session(&bad, &fixture.cookie).await.is_err());
     tokio::time::sleep(Duration::from_millis(5)).await;
+}
+
+#[tokio::test]
+async fn native_loopback_tls_requires_the_enrolled_ca_and_matching_ip_san() {
+    let server = Server::with_authority(
+        Router::new().route(
+            "/healthz",
+            axum::routing::get(|| async { StatusCode::NO_CONTENT }),
+        ),
+        "127.0.0.1",
+    )
+    .await;
+    let client = crate::config::client(&server.pem).expect("pinned private client");
+    let response = client
+        .get(format!("{}/healthz", server.origin))
+        .send()
+        .await
+        .expect("verified loopback TLS");
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let other = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).expect("unrelated CA");
+    assert!(
+        crate::config::client(&other.cert.pem())
+            .expect("unrelated trust client")
+            .get(format!("{}/healthz", server.origin))
+            .send()
+            .await
+            .is_err()
+    );
+    assert!(
+        client
+            .get(format!(
+                "{}/healthz",
+                server.origin.replace("127.0.0.1", "localhost")
+            ))
+            .send()
+            .await
+            .is_err(),
+        "a trusted certificate cannot bypass SAN verification"
+    );
 }

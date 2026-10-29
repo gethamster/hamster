@@ -24,15 +24,14 @@ async fn main() -> anyhow::Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/app/web"));
     anyhow::ensure!(web.is_absolute(), "preview web directory must be absolute");
+    let control_bind =
+        std::env::var("SANDBOX_PREVIEW_CONTROL_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
+    let public_bind =
+        std::env::var("SANDBOX_PREVIEW_PUBLIC_BIND").unwrap_or_else(|_| "127.0.0.1:8081".into());
+    config.validate_listeners(&control_bind, &public_bind)?;
     let app = App::new(config, web);
-    let control = tokio::net::TcpListener::bind(
-        std::env::var("SANDBOX_PREVIEW_CONTROL_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into()),
-    )
-    .await?;
-    let public = tokio::net::TcpListener::bind(
-        std::env::var("SANDBOX_PREVIEW_PUBLIC_BIND").unwrap_or_else(|_| "127.0.0.1:8081".into()),
-    )
-    .await?;
+    let control = tokio::net::TcpListener::bind(control_bind).await?;
+    let public = tokio::net::TcpListener::bind(public_bind).await?;
     let maintenance = app.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(5));

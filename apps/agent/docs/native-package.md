@@ -35,6 +35,28 @@ budgets retain their existing durable reservation, deadline and revocation check
 Package startup with synthetic credentials does not establish Argon capacity,
 real model execution, or tool-signature replay; qualify those against the exact
 published Adam dependency and assembled application before activation.
+
+Foundry's OpenShell deployment uses `--sandbox-backend openshell
+--execution-profile foundry --model-provider vertex`, which freezes
+`gemini-4-argon` and the native Google Vertex transport. Runtime startup requires
+`SYSTEM_AGENT_NATIVE_BUDGETS=1` and the public operator settings
+`SYSTEM_AGENT_VERTEX_PROJECT`, `SYSTEM_AGENT_VERTEX_LOCATION`, and
+`SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT`. Foundry sets these to `oss-foundry`,
+`global`, and `foundry-vertex@oss-foundry.iam.gserviceaccount.com`.
+Every provider send obtains a short-lived OAuth access token from GCE metadata
+for that named attached account, after checking its identity and cloud-platform
+scope. Metadata requests disable proxies and redirects and validate token expiry;
+inference uses an explicit HTTP client that also disables proxies and redirects.
+The official Google endpoint is derived from the operator's project and location;
+the model cannot override it. This provider does not use ADC files, web OAuth
+credentials, model secrets, or credentials belonging to another provider.
+
+Vertex requires a finite `bounded_calls` policy tied to its current model
+connection. Interactive calls also reserve and settle their byte and provider
+usage receipts; neither an unmetered policy nor an unsupported strict token
+policy can activate this provider. GCE owns credential refresh, and cloud access
+tokens remain in the native agent process outside sandbox guests.
+
 `--profile dev --allow-dirty` is available for local package qualification; these
 flags do not make a development package release evidence. Sources changing during
 the build cause packaging to fail. `--target-dir` selects a build cache; no
@@ -78,7 +100,8 @@ python3 /absolute/install/bin/native_package.py verify --package /absolute/insta
 python3 scripts/package_smoke.py --package /absolute/install
 ```
 
-The smoke uses synthetic local credentials, a fresh private state directory and
+The smoke uses synthetic local credentials (a public binding without credentials
+for Vertex), a fresh private state directory and
 a loopback startup probe. It makes no model invocation, uses no owner credential,
 and does not qualify provider or delivery execution. It verifies an actual frozen
 native launch, compares the SDK's actual startup deployment identity with the
