@@ -3,6 +3,7 @@
 pub mod federation;
 mod google;
 mod limits;
+pub mod local;
 mod local_link;
 
 use crate::{
@@ -152,6 +153,9 @@ async fn authenticated(
     {
         return Err(AppError::Unauthorized);
     }
+    if kind == "local" && !local::session_active(state, row.get("user_id")).await? {
+        return Err(AppError::Unauthorized);
+    }
     if kind == "google" {
         let subject: String = row.get("google_subject");
         if state.config.bootstrap_subject.as_deref() != Some(subject.as_str()) {
@@ -171,6 +175,7 @@ async fn authenticated(
 pub fn router() -> Router<AppState> {
     Router::new()
         .merge(federation::router())
+        .merge(local::router())
         .route("/auth/login", get(login))
         .route("/auth/callback", get(callback))
         .route("/auth/session", get(session))
@@ -404,13 +409,26 @@ async fn issue_session(
     expires: i64,
     redirect: bool,
 ) -> AppResult<Response> {
+    let mut tx = state.pool.begin().await?;
+    let response = issue_session_in_tx(state, &mut tx, user_id, kind, expires, redirect).await?;
+    tx.commit().await?;
+    Ok(response)
+}
+async fn issue_session_in_tx(
+    state: &AppState,
+    connection: &mut sqlx::PgConnection,
+    user_id: Uuid,
+    kind: &str,
+    expires: i64,
+    redirect: bool,
+) -> AppResult<Response> {
     let token = random()?;
     let csrf = random()?;
     sqlx::query("DELETE FROM browser_sessions WHERE expires_at<=now()")
-        .execute(&state.pool)
+        .execute(&mut *connection)
         .await?;
     sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,$4,$5,to_timestamp($6))")
-        .bind(Uuid::new_v4()).bind(user_id).bind(hash(&token)).bind(&csrf).bind(kind).bind(expires as f64).execute(&state.pool).await?;
+        .bind(Uuid::new_v4()).bind(user_id).bind(hash(&token)).bind(&csrf).bind(kind).bind(expires as f64).execute(&mut *connection).await?;
     let mut result = response(
         if redirect {
             StatusCode::SEE_OTHER
@@ -521,6 +539,9 @@ pub async fn session_active(state: &AppState, session_id: Uuid, user_id: Uuid) -
     let kind: String = row.get("login_kind");
     if kind == "smoke" {
         return Ok(state.config.smoke_token.is_some());
+    }
+    if kind == "local" {
+        return local::session_active(state, user_id).await;
     }
     if kind == "federation" {
         return federation::identity_session_active(state, session_id, user_id).await;

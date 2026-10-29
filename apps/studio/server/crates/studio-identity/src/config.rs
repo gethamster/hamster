@@ -3,6 +3,7 @@ use std::{env, net::SocketAddr, path::PathBuf};
 #[derive(Clone)]
 pub struct Config {
     pub federation: crate::auth::federation::FederationConfig,
+    pub local_auth: crate::auth::local::LocalAuthConfig,
     pub bind: SocketAddr,
     pub database_url: String,
     pub public_origin: String,
@@ -34,6 +35,7 @@ impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
         let config = Self {
             federation: crate::auth::federation::FederationConfig::from_env()?,
+            local_auth: crate::auth::local::LocalAuthConfig::from_env()?,
             bind: studio_core::env::var("STUDIO_BIND")
                 .unwrap_or_else(|_| "127.0.0.1:17310".into())
                 .parse()?,
@@ -104,6 +106,12 @@ impl Config {
                         .is_ok_and(|url| url.scheme() == "http")),
             "Federation loopback test mode requires a loopback-bound HTTP installation"
         );
+        config.local_auth.validate(
+            &config.public_origin,
+            config.bind,
+            config.local_container,
+            &config.federation.mode,
+        )?;
         crate::agent_access::validate_config(&config)?;
         studio_core::model_access_config::from_env()
             .map_err(|_| anyhow::anyhow!("Invalid hosted model configuration"))?;

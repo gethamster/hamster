@@ -92,6 +92,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     let secret = random()?;
     let smoke_secret = random()?;
     let config = crate::config::Config {
+        local_auth: Default::default(),
         federation: Default::default(),
         bind: "127.0.0.1:18760".parse()?,
         database_url: "test-only".into(),

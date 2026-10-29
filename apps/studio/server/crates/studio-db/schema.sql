@@ -70,10 +70,13 @@ CREATE FUNCTION public.authz_member_valid(org uuid, actor uuid) RETURNS boolean
  SELECT EXISTS(
  SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id
  WHERE m.org_id=org AND m.user_id=actor AND m.active AND u.active AND (
-   (NOT EXISTS(SELECT 1 FROM federation_identities i WHERE i.user_id=u.id)
-     AND (u.google_subject IS NULL OR u.google_subject LIKE 'smoke:%'
-       OR EXISTS(SELECT 1 FROM browser_bootstraps b WHERE b.user_id=u.id AND b.org_id=org)
-       OR EXISTS(SELECT 1 FROM browser_invitations b WHERE b.google_subject=u.google_subject AND b.org_id=org AND b.revoked_at IS NULL AND (b.expires_at IS NULL OR b.expires_at>now()))))
+   EXISTS(SELECT 1 FROM local_credentials c JOIN local_auth_grants g ON g.user_id=c.user_id WHERE c.user_id=u.id AND c.active AND g.org_id=org AND g.active)
+   OR (NOT EXISTS(SELECT 1 FROM federation_identities i WHERE i.user_id=u.id) AND (
+     (NOT EXISTS(SELECT 1 FROM local_credentials c WHERE c.user_id=u.id)
+       AND (u.google_subject IS NULL OR u.google_subject LIKE 'smoke:%'))
+     OR (u.google_subject IS NOT NULL AND u.google_subject NOT LIKE 'smoke:%' AND (
+       EXISTS(SELECT 1 FROM browser_bootstraps b WHERE b.user_id=u.id AND b.org_id=org)
+       OR EXISTS(SELECT 1 FROM browser_invitations b WHERE b.google_subject=u.google_subject AND b.org_id=org AND b.revoked_at IS NULL AND (b.expires_at IS NULL OR b.expires_at>now()))))))
    OR EXISTS(SELECT 1 FROM federation_identities i WHERE i.user_id=u.id AND i.active AND (
      EXISTS(SELECT 1 FROM browser_bootstraps b WHERE b.user_id=u.id AND b.org_id=org)
      OR (i.provider='google' AND i.issuer='https://accounts.google.com' AND EXISTS(SELECT 1 FROM browser_invitations b WHERE b.google_subject=i.subject AND b.org_id=org AND b.revoked_at IS NULL AND (b.expires_at IS NULL OR b.expires_at>now())))
@@ -661,7 +664,7 @@ CREATE TABLE public.browser_sessions (
     expires_at timestamp with time zone NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     federation_identity uuid,
-    CONSTRAINT browser_sessions_login_kind_check CHECK ((login_kind = ANY (ARRAY['google'::text, 'smoke'::text, 'federation'::text, 'tenant'::text])))
+    CONSTRAINT browser_sessions_login_kind_check CHECK ((login_kind = ANY (ARRAY['google'::text, 'smoke'::text, 'federation'::text, 'tenant'::text, 'local'::text])))
 );
 
 --
@@ -1635,6 +1638,39 @@ CREATE TABLE public.knowledge_file_publications (
     request_sha256 text NOT NULL,
     manifest_ref jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: local_auth_attempts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.local_auth_attempts (
+    username_hash text NOT NULL,
+    attempts integer DEFAULT 1 NOT NULL,
+    window_start timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: local_auth_grants; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.local_auth_grants (
+    user_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    active boolean DEFAULT true NOT NULL
+);
+
+--
+-- Name: local_credentials; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.local_credentials (
+    user_id uuid NOT NULL,
+    username text NOT NULL,
+    password_hash text NOT NULL,
+    active boolean DEFAULT true NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT local_credentials_username_check CHECK ((username ~ '^[a-z0-9][a-z0-9._-]{2,63}$'::text))
 );
 
 --
@@ -2907,6 +2943,34 @@ ALTER TABLE ONLY public.knowledge_file_publications
 
 ALTER TABLE ONLY public.knowledge_file_publications
     ADD CONSTRAINT knowledge_file_publications_project_id_actor_id_operation_i_key UNIQUE (project_id, actor_id, operation_id);
+
+--
+-- Name: local_auth_attempts local_auth_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.local_auth_attempts
+    ADD CONSTRAINT local_auth_attempts_pkey PRIMARY KEY (username_hash);
+
+--
+-- Name: local_auth_grants local_auth_grants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.local_auth_grants
+    ADD CONSTRAINT local_auth_grants_pkey PRIMARY KEY (user_id, org_id);
+
+--
+-- Name: local_credentials local_credentials_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.local_credentials
+    ADD CONSTRAINT local_credentials_pkey PRIMARY KEY (user_id);
+
+--
+-- Name: local_credentials local_credentials_username_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.local_credentials
+    ADD CONSTRAINT local_credentials_username_key UNIQUE (username);
 
 --
 -- Name: memberships memberships_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4845,6 +4909,27 @@ ALTER TABLE ONLY public.knowledge_file_publications
 
 ALTER TABLE ONLY public.knowledge_file_publications
     ADD CONSTRAINT knowledge_file_publications_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.resources(id);
+
+--
+-- Name: local_auth_grants local_auth_grants_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.local_auth_grants
+    ADD CONSTRAINT local_auth_grants_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: local_auth_grants local_auth_grants_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.local_auth_grants
+    ADD CONSTRAINT local_auth_grants_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.local_credentials(user_id);
+
+--
+-- Name: local_credentials local_credentials_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.local_credentials
+    ADD CONSTRAINT local_credentials_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 --
 -- Name: memberships memberships_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

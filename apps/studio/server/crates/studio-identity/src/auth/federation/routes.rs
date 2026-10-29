@@ -62,10 +62,11 @@ pub fn providers(state: &AppState) -> Vec<Provider> {
     }
 }
 
-async fn public_config(State(state): State<AppState>) -> Json<Value> {
-    Json(
-        json!({"mode":state.config.federation.mode,"providers":providers(&state).iter().map(|p|json!({"id":p.id,"name":p.name})).collect::<Vec<_>>()}),
-    )
+async fn public_config(State(state): State<AppState>) -> AppResult<Json<Value>> {
+    let local = super::super::local::options(&state).await?;
+    Ok(Json(
+        json!({"mode":state.config.federation.mode,"providers":providers(&state).iter().map(|p|json!({"id":p.id,"name":p.name})).collect::<Vec<_>>(),"local":local}),
+    ))
 }
 
 pub async fn login(state: AppState, headers: HeaderMap, input: LoginQuery) -> AppResult<Response> {

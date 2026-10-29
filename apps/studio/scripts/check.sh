@@ -32,6 +32,7 @@ if [[ "${1:-}" == --database ]]; then
   exit 0
 fi
 
+python3 scripts/prepare-local-auth-test.py
 cargo fmt --manifest-path server/Cargo.toml --all --check
 cargo clippy --manifest-path server/Cargo.toml --workspace --all-targets --locked -- -D warnings
 cargo test --manifest-path server/Cargo.toml --workspace --locked

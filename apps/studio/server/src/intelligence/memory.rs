@@ -194,6 +194,7 @@ mod principal_smoke {
             pool: pool.clone(),
             authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
             config: Arc::new(crate::config::Config {
+                local_auth: Default::default(),
                 federation: Default::default(),
                 bind: "127.0.0.1:0".parse()?,
                 database_url: String::new(),

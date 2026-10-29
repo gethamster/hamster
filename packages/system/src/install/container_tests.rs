@@ -333,3 +333,27 @@ fn container_status_reads_application_endpoints_without_starting_processes() {
         false
     );
 }
+
+#[test]
+fn local_studio_translates_only_the_setup_capability_path() {
+    let input = BTreeMap::from([
+        (
+            "DATABASE_URL".into(),
+            "postgres://system:opaque@127.0.0.1:17413/studio".into(),
+        ),
+        ("FOUNDRY_LOCAL_AUTH".into(), "true".into()),
+        (
+            "FOUNDRY_LOCAL_SETUP_TOKEN_FILE".into(),
+            "/private/local/setup-token".into(),
+        ),
+    ]);
+    let output = studio_environment(&input).unwrap();
+    assert_eq!(
+        output["FOUNDRY_LOCAL_SETUP_TOKEN_FILE"],
+        "/run/studio-local-setup-token"
+    );
+    assert_eq!(
+        input["FOUNDRY_LOCAL_SETUP_TOKEN_FILE"],
+        "/private/local/setup-token"
+    );
+}

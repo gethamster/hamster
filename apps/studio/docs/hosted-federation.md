@@ -122,7 +122,7 @@ Log paths without query strings; callback codes and credentials are not logs.
 cargo test --manifest-path apps/studio/server/Cargo.toml auth:: --lib
 cargo build --manifest-path apps/studio/server/Cargo.toml
 python3 apps/studio/server/tests/federation_e2e.py \
-  --binary target/debug/foundry \
+  --binary target/debug/studio \
   --web-dir apps/studio/web/dist \
   --browser-script apps/studio/web/tests/federation.browser.mjs
 ```
