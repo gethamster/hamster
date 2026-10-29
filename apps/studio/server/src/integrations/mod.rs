@@ -1,7 +1,10 @@
 pub(crate) mod clients;
 pub(crate) mod conversations;
 /// Copies recently active harness sessions into Studio's transcript (ADR 0008).
-pub use conversations::transcripts::sync_due as sync_conversation_transcripts;
+pub use conversations::transcripts::{
+    Backfill as TranscriptBackfill, backfill as backfill_transcripts,
+    sync_due as sync_conversation_transcripts,
+};
 pub(crate) mod delivery;
 pub(crate) use delivery::dispatch_human;
 pub mod external_agents;

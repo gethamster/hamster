@@ -4,7 +4,8 @@ use studio::{AppState, authz::Authorization, config::Config};
 use studio_db::MigrateMode;
 use tracing_subscriber::EnvFilter;
 
-const USAGE: &str = "usage: studio [migrate | db reset --confirm <database>]";
+const USAGE: &str =
+    "usage: studio [migrate | db reset --confirm <database> | transcripts backfill]";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -36,8 +37,36 @@ async fn main() -> anyhow::Result<()> {
             tracing::info!(database, "Local Studio database reset");
             Ok(())
         }
+        ["transcripts", "backfill"] => backfill().await,
         _ => anyhow::bail!(USAGE),
     }
+}
+
+/// Copies every live harness session into Studio once (ADR 0008), reporting the conversations
+/// whose sandbox is already gone.
+async fn backfill() -> anyhow::Result<()> {
+    let config = Arc::new(Config::from_env()?);
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect(&config.database_url)
+        .await?;
+    studio_db::prepare(&pool, MigrateMode::Verify).await?;
+    let state = AppState {
+        pool: pool.clone(),
+        config,
+        authz: Arc::new(Authorization::new(pool).await?),
+    };
+    let report = studio::integrations::backfill_transcripts(&state).await?;
+    tracing::info!(
+        conversations = report.conversations,
+        events = report.events,
+        unrecoverable = report.lost.len(),
+        "Transcript backfill complete"
+    );
+    for conversation in &report.lost {
+        tracing::warn!(%conversation, "Harness session is gone; earlier history is unrecoverable");
+    }
+    Ok(())
 }
 
 async fn serve() -> anyhow::Result<()> {

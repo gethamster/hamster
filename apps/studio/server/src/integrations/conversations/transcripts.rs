@@ -378,6 +378,39 @@ pub async fn sync_due(state: &AppState) -> AppResult<bool> {
     Ok(true)
 }
 
+/// What a backfill copied, and which conversations could not be recovered.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Backfill {
+    pub events: u64,
+    pub conversations: u64,
+    /// Conversations whose harness session is gone; their history before Studio held
+    /// transcripts cannot be recovered.
+    pub lost: Vec<Uuid>,
+}
+
+/// One-off copy of every active session while its sandbox still exists, regardless of recent
+/// activity. Safe to repeat: copies are idempotent on `(conversation_id, seq)`.
+pub async fn backfill(state: &AppState) -> AppResult<Backfill> {
+    adopt(&state.pool).await?;
+    let conversations: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT conversation_id FROM conversation_sessions WHERE state='active' ORDER BY conversation_id",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    let mut report = Backfill::default();
+    for conversation in conversations {
+        match sync_conversation(state, conversation).await? {
+            Sync::Copied(events) => {
+                report.events += events;
+                report.conversations += 1;
+            }
+            Sync::Lost => report.lost.push(conversation),
+            Sync::NoSession => {}
+        }
+    }
+    Ok(report)
+}
+
 /// Copies every active session in a project; a workspace sleeps only after this succeeds.
 pub(crate) async fn sync_project(state: &AppState, project: Uuid) -> AppResult<()> {
     let conversations: Vec<Uuid> = sqlx::query_scalar("SELECT s.conversation_id FROM conversation_sessions s JOIN agent_conversations c ON c.id=s.conversation_id WHERE c.project_id=$1 AND s.state='active'")

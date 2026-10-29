@@ -354,6 +354,23 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         4,
         "no cross-talk into the first conversation"
     );
+
+    // A one-off backfill copies every live session and names those whose sandbox is gone.
+    assert!(backfill(&state).await?.lost.is_empty());
+    harness.replace_sandbox();
+    let mut lost = backfill(&state).await?.lost;
+    lost.sort();
+    let mut expected = vec![conversation, other];
+    expected.sort();
+    assert_eq!(lost, expected, "both lost sessions are reported");
+    assert_eq!(
+        history_as(&state, actor, other).await?["events"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "what was copied before the loss stays readable"
+    );
     server.abort();
     Ok(())
 }

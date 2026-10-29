@@ -11,3 +11,4 @@ Andrew's task-specific instruction: prioritize real local smoke tests and browse
 - Regenerate the snapshot with `scripts/migrations.py snapshot --write` and commit `crates/studio-db/schema.sql` with every migration.
 - Database tests use `studio_db::test_util::{isolated, TestSchema}`, never hand-rolled schemas. `scripts/check.sh --database` runs them against `TEST_DATABASE_URL` and an S3-compatible endpoint.
 - Locally the server migrates on startup (`STUDIO_MIGRATE=auto`). Deployments run `studio migrate` as a separate step and start with `STUDIO_MIGRATE=verify`. A database from before the baseline must be reset: `studio db reset --confirm <database>` (loopback only).
+- Conversation transcripts are Studio's: the server copies harness sessions into `conversation_events` continuously and before a workspace sleeps. `studio transcripts backfill` copies every live session once (run it where sandboxes predate this) and names conversations whose sandbox is already gone.
