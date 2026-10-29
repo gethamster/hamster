@@ -28,8 +28,18 @@ existing System project identity and uses the qualified Signals source as its
 starter repository. The distribution bundles include upstream dependencies, so a
 fresh machine does not need the publisher's local registry.
 
-Supply your Google OAuth client configuration and the authorized model access
-file when prompted, or provide a private configuration file:
+The current source supports independent local Studio accounts on loopback
+installations. Local setup does not require the Dashboard or a Hamster/Google
+account. The installer generates a private setup-code file at
+`config/studio-local-setup-token` in the installation state directory; use it
+once to create the local account in Studio. Existing users can add local sign-in
+from personal Settings without changing their identity or history. See
+[Studio's local setup](../apps/studio/docs/local.md) for the source launcher.
+Older published distributions retain their prior behavior until upgraded to a
+distribution containing this feature.
+
+Supply the authorized model access file for the full agent stack when prompted,
+or provide a private configuration file:
 
 ```sh
 system install --config /private/path/system.json
@@ -39,9 +49,6 @@ The configuration is a JSON object with string values and permissions `0600`:
 
 ```json
 {
-  "FOUNDRY_GOOGLE_CLIENT_ID": "your-client-id",
-  "FOUNDRY_GOOGLE_CLIENT_SECRET": "your-client-secret",
-  "FOUNDRY_BOOTSTRAP_SUBJECT": "your-google-subject",
   "SYSTEM_AGENT_CHATGPT_ACCESS_FILE": "/private/path/access-only.json"
 }
 ```
@@ -97,9 +104,12 @@ Preserve the existing native authored-owner upgrade gate: changing the agent
 source revision requires a separate state directory or an explicitly supported
 ownership migration. A package rebuild alone does not migrate retained sessions.
 
-Google sign-in needs a client ID, client secret, and the bootstrap owner's Google
-subject. Register Studio's `/auth/callback` URL with that client. The current
-native packages use their declared ChatGPT execution profile and an explicitly
+Optional Google sign-in needs `FOUNDRY_GOOGLE_CLIENT_ID`,
+`FOUNDRY_GOOGLE_CLIENT_SECRET`, and an explicitly authorized Google subject
+(`FOUNDRY_BOOTSTRAP_SUBJECT` for the bootstrap owner). Register Studio's
+`/auth/callback` URL with that client. Hosted and tenant profiles retain their
+required identity policy. The current native packages use their declared
+ChatGPT execution profile and an explicitly
 supplied access-only credential file. That explicit credential also enrolls one
 Codex coding account through Horde and grants it to the installation’s projects
 with one execution slot. Installation does not copy ambient login sessions or
