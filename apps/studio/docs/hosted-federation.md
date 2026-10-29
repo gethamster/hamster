@@ -35,6 +35,11 @@ The named environment variable supplies the secret privately. If the list is
 empty, existing `FOUNDRY_GOOGLE_CLIENT_ID` and `FOUNDRY_GOOGLE_CLIENT_SECRET`
 configure Google. Secrets never appear in the public provider list.
 
+For a registered public client using PKCE and token endpoint authentication
+method `none`, omit `client_secret_env`. Studio sends the client ID and PKCE
+verifier without a client secret. A configured secret variable must exist and
+contain a nonempty value; an unavailable secret fails the exchange.
+
 Providers use discovery, authorization code flow with S256 PKCE, a browser-bound
 state nonce, signed ID tokens, exact issuer/audience checks and expiry checks.
 Discovery endpoints must stay on the configured issuer origin; the standard
