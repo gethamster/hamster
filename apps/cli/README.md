@@ -4,11 +4,17 @@
 
 ## Local development
 
-From this repository, with the Adam checkout beside it (`../adam`), run:
+From this repository, run:
 
 ```sh
 cargo dev
 ```
+
+Adam is the revision System pins in `apps/agent/Cargo.toml`, built exactly as
+locked; the sandbox images reuse Cargo's checkout of that revision, so no Adam
+checkout is needed. To try local Adam changes, set `SUPABUILD_ADAM_DIR` to your
+checkout: host and image builds are then patched to it, and the committed
+lockfiles are left unchanged.
 
 It builds what changed and runs the complete stack in one terminal: PostgreSQL
 and RustFS containers, an OpenShell gateway, the Studio API and web app (with

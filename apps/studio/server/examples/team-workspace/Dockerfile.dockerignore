@@ -1,7 +1,6 @@
 *
-!adam
-!system/apps/agent
-!system/apps/studio/server/examples/thread-minion/entry.sh
+!apps/agent
+!apps/studio/server/examples/thread-minion/entry.sh
 **/.git
 **/target
 **/.adam

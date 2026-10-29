@@ -1,23 +1,117 @@
 //! Incremental host builds, sandbox images and rendered sandbox policies.
-//! System builds against the sibling Adam checkout through an explicit Cargo
-//! patch, generated from Adam's own crate manifests (no hand-kept list).
+//! Host builds use the Adam revision System pins, exactly as locked. Sandbox images
+//! copy that same source (Cargo's own checkout of it) and patch Adam's git dependency
+//! to it, since the image cannot fetch the private repository. SUPABUILD_ADAM_DIR
+//! swaps in a local Adam checkout for working on Adam itself.
 use super::{
     layout::{Layout, ports},
     secrets::{private_dir, private_file},
 };
 use anyhow::{Context, Result, bail};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
+
+const ADAM_GIT: &str = "git+https://github.com/gethamster/adam.git";
 
 pub struct Artifacts {
     pub studio: PathBuf,
     pub agent: PathBuf,
     pub minion_image: String,
     pub workspace_image: String,
+}
+
+/// The Adam source a build uses.
+enum Adam {
+    /// Cargo's checkout of the revision System pins.
+    Pinned(PathBuf),
+    /// A developer's checkout named by SUPABUILD_ADAM_DIR.
+    Local(PathBuf),
+}
+
+impl Adam {
+    fn resolve(layout: &Layout) -> Result<Self> {
+        if let Some(local) = &layout.adam_override {
+            return Ok(Self::Local(local.clone()));
+        }
+        let mut command = Command::new("cargo");
+        command
+            .args(["metadata", "--locked", "--format-version", "1"])
+            .arg("--manifest-path")
+            .arg(layout.system.join("apps/agent/Cargo.toml"))
+            .current_dir(&layout.system)
+            .stderr(Stdio::inherit());
+        without_outer_cargo(&mut command);
+        let output = command.output()?;
+        if !output.status.success() {
+            bail!("resolving the pinned Adam revision failed");
+        }
+        let root = pinned_root(&serde_json::from_slice(&output.stdout)?)?;
+        if !root.join("Cargo.toml").is_file() {
+            bail!("Cargo's Adam checkout is incomplete at {}", root.display());
+        }
+        Ok(Self::Pinned(root))
+    }
+
+    fn root(&self) -> &Path {
+        match self {
+            Self::Pinned(root) | Self::Local(root) => root,
+        }
+    }
+}
+
+/// The workspace root of Cargo's checkout of the pinned `adam` crate, from `cargo metadata`.
+fn pinned_root(metadata: &Value) -> Result<PathBuf> {
+    let package = metadata["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|package| {
+            package["name"] == "adam"
+                && package["source"]
+                    .as_str()
+                    .is_some_and(|source| source.starts_with(ADAM_GIT))
+        })
+        .context("apps/agent does not depend on a pinned Adam revision")?;
+    let manifest = Path::new(
+        package["manifest_path"]
+            .as_str()
+            .context("adam manifest path")?,
+    );
+    // <checkout>/crates/adam/Cargo.toml
+    manifest
+        .ancestors()
+        .nth(3)
+        .map(Path::to_path_buf)
+        .context("unexpected Adam checkout layout")
+}
+
+/// Puts a committed lockfile back after a build that patched Adam to a local checkout.
+struct RestoreLockfile {
+    path: PathBuf,
+    original: Vec<u8>,
+}
+
+impl RestoreLockfile {
+    fn new(path: PathBuf) -> Result<Self> {
+        let original = fs::read(&path)?;
+        Ok(Self { path, original })
+    }
+}
+
+impl Drop for RestoreLockfile {
+    fn drop(&mut self) {
+        if fs::read(&self.path).ok().as_deref() == Some(self.original.as_slice()) {
+            return;
+        }
+        if let Err(error) = fs::write(&self.path, &self.original) {
+            eprintln!("[dev] could not restore {}: {error}", self.path.display());
+        }
+    }
 }
 
 fn adam_crates(adam: &Path) -> Result<Vec<(String, String)>> {
@@ -57,8 +151,8 @@ fn render_override(crates: &[(String, String)], root: &str) -> String {
     text
 }
 
-/// Runs a build step with inherited output, without the outer `cargo run` environment.
-fn step(what: &str, command: &mut Command) -> Result<()> {
+/// Drops the outer `cargo run` environment and model credentials from a build command.
+fn without_outer_cargo(command: &mut Command) {
     for (key, _) in std::env::vars_os() {
         let key = key.to_string_lossy();
         if key.starts_with("CARGO_") && key != "CARGO_HOME"
@@ -68,6 +162,11 @@ fn step(what: &str, command: &mut Command) -> Result<()> {
             command.env_remove(key.as_ref());
         }
     }
+}
+
+/// Runs a build step with inherited output, without the outer `cargo run` environment.
+fn step(what: &str, command: &mut Command) -> Result<()> {
+    without_outer_cargo(command);
     eprintln!("==> {what}");
     let started = std::time::Instant::now();
     if !command.status()?.success() {
@@ -78,15 +177,48 @@ fn step(what: &str, command: &mut Command) -> Result<()> {
 }
 
 fn cargo(layout: &Layout, what: &str, manifest: &Path, extra: &[&str]) -> Result<()> {
+    cargo_build(layout, what, manifest, extra, true)
+}
+
+fn cargo_build(
+    layout: &Layout,
+    what: &str,
+    manifest: &Path,
+    extra: &[&str],
+    locked: bool,
+) -> Result<()> {
     let mut command = Command::new("cargo");
-    command
-        .arg("build")
-        .arg("--locked")
-        .arg("--manifest-path")
-        .arg(manifest)
-        .args(extra);
+    command.arg("build");
+    if locked {
+        command.arg("--locked");
+    }
+    command.arg("--manifest-path").arg(manifest).args(extra);
     command.current_dir(&layout.system);
     step(what, &mut command)
+}
+
+/// Builds Chief against the pinned Adam as locked, or patched to a local checkout.
+fn chief(layout: &Layout, adam: &Adam) -> Result<()> {
+    const WHAT: &str = "Build Chief (system-agent)";
+    let manifest = layout.system.join("apps/agent/Cargo.toml");
+    let Adam::Local(root) = adam else {
+        return cargo(layout, WHAT, &manifest, &["--bin", "system-agent"]);
+    };
+    let host_override = layout.path("build/adam-override.toml");
+    private_file(
+        &host_override,
+        render_override(&adam_crates(root)?, &root.to_string_lossy()).as_bytes(),
+    )?;
+    let config = host_override.to_string_lossy().into_owned();
+    // Patching rewrites Adam's entries in the lockfile; the committed one stays as it was.
+    let _restore = RestoreLockfile::new(manifest.with_file_name("Cargo.lock"))?;
+    cargo_build(
+        layout,
+        WHAT,
+        &manifest,
+        &["--config", &config, "--bin", "system-agent"],
+        false,
+    )
 }
 
 /// Paths a build never reads, mirroring the image's Dockerfile.dockerignore.
@@ -125,9 +257,10 @@ fn hash_tree(hasher: &mut Sha256, root: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A digest of everything the image build can read: the Dockerfile, its
-/// allowlist (`!path` lines in Dockerfile.dockerignore) and the Adam override.
-fn fingerprint(layout: &Layout, context: &Path, folder: &str) -> Result<String> {
+/// A digest of everything the image build can read: the Dockerfile, its allowlist of
+/// System paths (`!path` lines in Dockerfile.dockerignore), the Adam override and the
+/// Adam source.
+fn fingerprint(layout: &Layout, adam: &Path, folder: &str) -> Result<String> {
     let recipe = layout.examples().join(folder);
     let ignore = fs::read_to_string(recipe.join("Dockerfile.dockerignore"))?;
     let mut hasher = Sha256::new();
@@ -135,8 +268,14 @@ fn fingerprint(layout: &Layout, context: &Path, folder: &str) -> Result<String> 
     hasher.update(ignore.as_bytes());
     hasher.update(fs::read(layout.path("build/image/adam-override.toml"))?);
     for allowed in ignore.lines().filter_map(|line| line.strip_prefix('!')) {
-        hash_tree(&mut hasher, context, &context.join(allowed.trim()))?;
+        hash_tree(
+            &mut hasher,
+            &layout.system,
+            &layout.system.join(allowed.trim()),
+        )?;
     }
+    hasher.update(b"adam\0");
+    hash_tree(&mut hasher, adam, adam)?;
     Ok(hasher
         .finalize()
         .iter()
@@ -144,14 +283,10 @@ fn fingerprint(layout: &Layout, context: &Path, folder: &str) -> Result<String> 
         .collect())
 }
 
-fn image(layout: &Layout, what: &str, folder: &str, tag: &str) -> Result<String> {
-    let context = layout.system.parent().context("checkout parent")?;
-    if context.join("adam") != layout.adam || context.join("system") != layout.system {
-        bail!(
-            "sandbox images build from a folder holding the `system` and `adam` checkouts side by side"
-        );
-    }
-    let digest = fingerprint(layout, context, folder)?;
+/// Builds a sandbox image from the System checkout, with Adam's source as the named
+/// `adam` context (filtered by Adam's own .dockerignore).
+fn image(layout: &Layout, adam: &Path, what: &str, folder: &str, tag: &str) -> Result<String> {
+    let digest = fingerprint(layout, adam, folder)?;
     let record = layout.path(&format!("build/{folder}.image"));
     if let Some((recorded, id)) = fs::read_to_string(&record)
         .ok()
@@ -174,9 +309,11 @@ fn image(layout: &Layout, what: &str, folder: &str, tag: &str) -> Result<String>
         .arg(layout.examples().join(folder).join("Dockerfile"))
         .arg("--build-context")
         .arg(format!("override={}", layout.path("build/image").display()))
+        .arg("--build-context")
+        .arg(format!("adam={}", adam.display()))
         .args(["-t", tag, "--iidfile"])
         .arg(&iid)
-        .arg(context);
+        .arg(&layout.system);
     step(what, &mut command)?;
     let id = fs::read_to_string(&iid)?.trim().to_owned();
     if !id.starts_with("sha256:") || id.len() != 71 {
@@ -209,18 +346,6 @@ fn render_policies(layout: &Layout) -> Result<()> {
 }
 
 pub fn all(layout: &Layout) -> Result<Artifacts> {
-    let crates = adam_crates(&layout.adam)?;
-    private_dir(&layout.path("build/image"))?;
-    let host_override = layout.path("build/adam-override.toml");
-    private_file(
-        &host_override,
-        render_override(&crates, &layout.adam.to_string_lossy()).as_bytes(),
-    )?;
-    private_file(
-        &layout.path("build/image/adam-override.toml"),
-        render_override(&crates, "/src/adam").as_bytes(),
-    )?;
-    let config = host_override.to_string_lossy().into_owned();
     let system = &layout.system;
     cargo(
         layout,
@@ -228,20 +353,27 @@ pub fn all(layout: &Layout) -> Result<Artifacts> {
         &system.join("apps/studio/server/Cargo.toml"),
         &["--example", "local_team"],
     )?;
-    cargo(
-        layout,
-        "Build Chief (system-agent)",
-        &system.join("apps/agent/Cargo.toml"),
-        &["--config", &config, "--bin", "system-agent"],
+    let adam = Adam::resolve(layout)?;
+    match &adam {
+        Adam::Pinned(root) => eprintln!("==> Adam: pinned revision ({})", root.display()),
+        Adam::Local(root) => eprintln!("==> Adam: local checkout {}", root.display()),
+    }
+    chief(layout, &adam)?;
+    private_dir(&layout.path("build/image"))?;
+    private_file(
+        &layout.path("build/image/adam-override.toml"),
+        render_override(&adam_crates(adam.root())?, "/src/adam").as_bytes(),
     )?;
     let minion_image = image(
         layout,
+        adam.root(),
         "Build thread minion image",
         "thread-minion",
         "supabuild-dev/thread-minion:latest",
     )?;
     let workspace_image = image(
         layout,
+        adam.root(),
         "Build team workspace image",
         "team-workspace",
         "supabuild-dev/team-workspace:latest",
@@ -274,5 +406,21 @@ mod tests {
         assert!(text.contains(
             "adam-sandbox-openshell = { path = \"/src/adam/crates/adam-sandbox-openshell\" }"
         ));
+    }
+
+    #[test]
+    fn pinned_root_is_cargos_checkout_of_the_git_dependency() {
+        let metadata = serde_json::json!({"packages": [
+            {"name": "adam", "source": null, "manifest_path": "/elsewhere/crates/adam/Cargo.toml"},
+            {"name": "adam", "source": format!("{ADAM_GIT}?rev=f723b8a0#f723b8a0"),
+             "manifest_path": "/cargo/git/checkouts/adam-1/f723b8a/crates/adam/Cargo.toml"},
+        ]});
+        assert_eq!(
+            pinned_root(&metadata).unwrap(),
+            Path::new("/cargo/git/checkouts/adam-1/f723b8a")
+        );
+        let unpinned = serde_json::json!({"packages": [{"name": "adam", "source": null,
+            "manifest_path": "/elsewhere/crates/adam/Cargo.toml"}]});
+        assert!(pinned_root(&unpinned).is_err());
     }
 }

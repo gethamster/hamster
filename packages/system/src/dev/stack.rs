@@ -4,9 +4,9 @@ use super::{
     build::{self, Artifacts},
     gateway,
     layout::{GATEWAY, Layout, ports},
-    login, secrets,
+    leftovers, login, secrets,
     secrets::Secrets,
-    services,
+    services::{self, listening},
     supervise::{self, Supervisor, stopping},
 };
 use anyhow::{Context, Result, bail};
@@ -15,7 +15,6 @@ use std::{
     env,
     ffi::OsString,
     fs,
-    net::TcpStream,
     path::Path,
     process::Command,
     thread,
@@ -37,10 +36,6 @@ fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
         }
     }
     command
-}
-
-fn listening(port: u16) -> bool {
-    TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(300)).is_ok()
 }
 
 fn check_ports() -> Result<()> {
@@ -78,6 +73,19 @@ fn wait_for(
         thread::sleep(Duration::from_millis(500));
     }
     bail!("{name} did not become ready within three minutes")
+}
+
+/// Studio refuses a database migrated before the squashed baseline (ADR 0008); local
+/// data from then has no upgrade path, so name the command that starts fresh.
+fn explain_studio_exit(layout: &Layout, error: anyhow::Error) -> anyhow::Error {
+    let log = fs::read_to_string(layout.path("logs/studio.log")).unwrap_or_default();
+    if log.contains("predate the Studio baseline") {
+        return anyhow::anyhow!(
+            "the local database predates Studio's migration baseline; \
+             run `cargo dev reset` (deletes local data) and start again"
+        );
+    }
+    error
 }
 
 fn openshell_env(command: &mut Command, layout: &Layout) {
@@ -364,6 +372,7 @@ fn banner(layout: &Layout, secrets: &Secrets, model: bool) -> Result<String> {
 
 pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     services::require_docker()?;
+    leftovers::stop(layout);
     check_ports()?;
     layout.load_dotenv()?;
     let secrets = secrets::ensure(layout)?;
@@ -394,7 +403,8 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     let model = gateway::has_provider(layout, "anthropic")?;
     compile_chief(layout, &secrets, &artifacts)?;
     supervisor.spawn("studio", &mut studio(layout, &secrets, &artifacts))?;
-    wait_for(&mut supervisor, "studio", || listening(ports::STUDIO))?;
+    wait_for(&mut supervisor, "studio", || listening(ports::STUDIO))
+        .map_err(|error| explain_studio_exit(layout, error))?;
     // The founder's own subscription for coding sessions; teammates connect
     // theirs in Studio under Settings, Coding subscriptions.
     let founder = fixture(layout)?["clients"][0]["actor"]

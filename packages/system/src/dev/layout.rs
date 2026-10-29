@@ -31,7 +31,8 @@ pub mod ports {
 
 pub struct Layout {
     pub system: PathBuf,
-    pub adam: PathBuf,
+    /// A local Adam checkout to build against instead of the revision System pins.
+    pub adam_override: Option<PathBuf>,
     pub state: PathBuf,
     pub openshell: PathBuf,
     pub openshell_gateway: PathBuf,
@@ -40,32 +41,25 @@ pub struct Layout {
 impl Layout {
     pub fn discover() -> Result<Self> {
         let system = system_root()?;
-        let adam = match env::var_os("SUPABUILD_ADAM_DIR") {
-            Some(path) => PathBuf::from(path),
-            None => system.parent().map(|p| p.join("adam")).unwrap_or_default(),
+        let adam_override = match env::var_os("SUPABUILD_ADAM_DIR") {
+            Some(path) => Some(adam_checkout(Path::new(&path))?),
+            None => None,
         };
-        if !adam
-            .join("crates/adam-sandbox-openshell/Cargo.toml")
-            .is_file()
-        {
-            bail!(
-                "Adam checkout not found at {}. Clone gethamster/adam next to this repository \
-                 or set SUPABUILD_ADAM_DIR.",
-                adam.display()
-            );
-        }
-        let adam = adam.canonicalize()?;
         let state = match env::var_os("SUPABUILD_DEV_HOME") {
             Some(path) => PathBuf::from(path),
             None => home()?.join(".local/share/supabuild/dev"),
         };
-        if state.starts_with(&system) || state.starts_with(&adam) {
+        if state.starts_with(&system)
+            || adam_override
+                .as_deref()
+                .is_some_and(|adam| state.starts_with(adam))
+        {
             bail!("SUPABUILD_DEV_HOME must be outside the source checkouts");
         }
         let (openshell, openshell_gateway) = openshell_tools(&state)?;
         Ok(Self {
             system,
-            adam,
+            adam_override,
             state,
             openshell,
             openshell_gateway,
@@ -123,6 +117,20 @@ fn system_root() -> Result<PathBuf> {
         return Ok(built.canonicalize()?);
     }
     bail!("run `cargo dev` from inside the System repository")
+}
+
+/// The checkout named by SUPABUILD_ADAM_DIR, for working on Adam itself.
+fn adam_checkout(path: &Path) -> Result<PathBuf> {
+    if !path
+        .join("crates/adam-sandbox-openshell/Cargo.toml")
+        .is_file()
+    {
+        bail!(
+            "SUPABUILD_ADAM_DIR={} is not an Adam checkout; unset it to use the revision System pins",
+            path.display()
+        );
+    }
+    Ok(path.canonicalize()?)
 }
 
 /// OpenShell 0.1.6 tools from SUPABUILD_OPENSHELL_BIN, PATH or the state's bin/,
