@@ -34,6 +34,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         documents: Arc::new(crate::documents::DocumentHub::new(pool.clone()).await?),
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
+            local_auth: Default::default(),
             federation: Default::default(),
             bind: "127.0.0.1:0".parse()?,
             database_url: String::new(),

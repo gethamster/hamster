@@ -62,6 +62,7 @@ fn input(id: &str, org: Uuid) -> Value {
 }
 async fn app(pool: PgPool, mode: Mode) -> anyhow::Result<Router> {
     let config = Config {
+        local_auth: Default::default(),
         federation: FederationConfig {
             mode,
             platform_token: Some(AUTH.into()),

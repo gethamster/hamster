@@ -11,8 +11,10 @@ import "./settings-panel.css";
 import { ModelConnections } from "./ModelConnections";
 import { AgentConnections } from "./AgentConnections";
 import { IntelligenceRoutines } from "./IntelligenceRecords";
+import { LocalAccountSettings } from "./LocalAccountSettings";
+import { useAuth } from "./auth/AuthBoundary";
 
-export type SettingsPage = "appearance" | "agents" | "routines" | "models" | OrganizationPage;
+export type SettingsPage = "appearance" | "local-account" | "agents" | "routines" | "models" | OrganizationPage;
 const organizationPages: { id: OrganizationPage; label: string }[] = [
   { id: "people", label: "People" },
   { id: "units", label: "Business units" },
@@ -29,6 +31,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
   orgId: string;
   initialPage?: SettingsPage;
 }) {
+  const { localEnabled } = useAuth();
   const [page, setPage] = useState<SettingsPage>("appearance");
   const [mode, setMode] = useState(() => {
     try { return readAppearance(window.localStorage); } catch { return "system"; }
@@ -53,6 +56,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
               <Button variant={page === "appearance" ? "secondary" : "ghost"}
                 aria-current={page === "appearance" ? "page" : undefined}
                 onClick={() => setPage("appearance")}>Appearance</Button>
+              {localEnabled && <Button variant={page === "local-account" ? "secondary" : "ghost"} aria-current={page === "local-account" ? "page" : undefined} onClick={() => setPage("local-account")}>Local sign-in</Button>}
               <Button variant={page === "agents" ? "secondary" : "ghost"}
                 aria-current={page === "agents" ? "page" : undefined}
                 onClick={() => setPage("agents")}>Agents</Button>
@@ -70,7 +74,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
           <label className="settings-mobile-pages">
             <span className="sr-only">Settings page</span>
             <select value={page} onChange={event => setPage(event.target.value as SettingsPage)}>
-              <optgroup label="PERSONAL"><option value="appearance">Appearance</option><option value="agents">Agents</option><option value="routines">Routines</option></optgroup>
+              <optgroup label="PERSONAL"><option value="appearance">Appearance</option>{localEnabled && <option value="local-account">Local sign-in</option>}<option value="agents">Agents</option><option value="routines">Routines</option></optgroup>
               {orgId && <optgroup label="ORGANIZATION"><option value="models">Models</option>
                 {organizationPages.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
               </optgroup>}
@@ -79,7 +83,8 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
         </aside>
         <div className="settings-content" key={`${orgId}:${page}`}>
           <PageContent spacing="responsive" align="start">
-            {page !== "appearance" && page !== "agents" && page !== "routines" && page !== "models" && orgId && <OrganizationAdmin orgId={orgId} page={page} />}
+            {page !== "appearance" && page !== "local-account" && page !== "agents" && page !== "routines" && page !== "models" && orgId && <OrganizationAdmin orgId={orgId} page={page} />}
+            {open && page === "local-account" && localEnabled && <LocalAccountSettings />}
             {open && page === "models" && orgId && <ModelConnections orgId={orgId} />}
             {open && page === "agents" && <AgentConnections orgId={orgId} />}
             {open && page === "routines" && <IntelligenceRoutines orgId={orgId}/>}

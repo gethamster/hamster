@@ -74,6 +74,7 @@ pub(super) async fn seed(pool: PgPool) -> anyhow::Result<(AppState, Router, Stri
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
+            local_auth: Default::default(),
             federation: Default::default(),
             bind: "127.0.0.1:18782".parse()?,
             database_url: "isolated".into(),

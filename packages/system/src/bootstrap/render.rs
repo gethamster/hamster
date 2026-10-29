@@ -1,4 +1,6 @@
 //! Render the declarative local installation without reading component state.
+#[path = "render_local_auth.rs"]
+mod local_auth;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -120,6 +122,7 @@ fn render_with_offset(
     };
     let mut expanded = context.expand(&selected)?;
     if host {
+        local_auth::apply(scope, lock, &mut expanded)?;
         for service in ["deliver", "release"] {
             if expanded["services"].get(service).is_some() {
                 if expanded["services"][service].get("environment").is_none() {
