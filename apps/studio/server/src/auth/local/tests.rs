@@ -135,6 +135,8 @@ async fn retained_enrollment_case(initial: &AppState) -> anyhow::Result<()> {
         .bind(user)
         .execute(pool)
         .await?;
+    sqlx::query("INSERT INTO browser_invitations(id,google_subject,org_id) VALUES($1,'retained-fixture-subject',$2)")
+        .bind(Uuid::new_v4()).bind(other_org).execute(pool).await?;
     let before: Vec<(Uuid, String, bool)> = sqlx::query_as(
         "SELECT org_id,kind,active FROM memberships WHERE user_id=$1 ORDER BY org_id",
     )
@@ -209,6 +211,26 @@ async fn retained_enrollment_case(initial: &AppState) -> anyhow::Result<()> {
     assert_eq!(
         before, after,
         "enrollment does not rewrite memberships or roles"
+    );
+    let permitted: bool = sqlx::query_scalar("SELECT authz_member_valid($1,$2)")
+        .bind(other_org)
+        .bind(user)
+        .fetch_one(pool)
+        .await?;
+    assert!(
+        permitted,
+        "a current legacy Google invitation survives enrollment"
+    );
+    sqlx::query("UPDATE browser_invitations SET revoked_at=now() WHERE org_id=$1 AND google_subject='retained-fixture-subject'")
+        .bind(other_org).execute(pool).await?;
+    let revoked: bool = sqlx::query_scalar("SELECT authz_member_valid($1,$2)")
+        .bind(other_org)
+        .bind(user)
+        .fetch_one(pool)
+        .await?;
+    assert!(
+        !revoked,
+        "local enrollment does not preserve a revoked invitation"
     );
     Ok(())
 }

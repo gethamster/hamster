@@ -26,11 +26,12 @@ CREATE OR REPLACE FUNCTION authz_member_valid(org UUID, actor UUID) RETURNS BOOL
  SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id
  WHERE m.org_id=org AND m.user_id=actor AND m.active AND u.active AND (
    EXISTS(SELECT 1 FROM local_credentials c JOIN local_auth_grants g ON g.user_id=c.user_id WHERE c.user_id=u.id AND c.active AND g.org_id=org AND g.active)
-   OR (NOT EXISTS(SELECT 1 FROM federation_identities i WHERE i.user_id=u.id)
-     AND NOT EXISTS(SELECT 1 FROM local_credentials c WHERE c.user_id=u.id)
-     AND (u.google_subject IS NULL OR u.google_subject LIKE 'smoke:%'
-       OR EXISTS(SELECT 1 FROM browser_bootstraps b WHERE b.user_id=u.id AND b.org_id=org)
-       OR EXISTS(SELECT 1 FROM browser_invitations b WHERE b.google_subject=u.google_subject AND b.org_id=org AND b.revoked_at IS NULL AND (b.expires_at IS NULL OR b.expires_at>now()))))
+   OR (NOT EXISTS(SELECT 1 FROM federation_identities i WHERE i.user_id=u.id) AND (
+     (NOT EXISTS(SELECT 1 FROM local_credentials c WHERE c.user_id=u.id)
+       AND (u.google_subject IS NULL OR u.google_subject LIKE 'smoke:%'))
+     OR (u.google_subject IS NOT NULL AND u.google_subject NOT LIKE 'smoke:%' AND (
+       EXISTS(SELECT 1 FROM browser_bootstraps b WHERE b.user_id=u.id AND b.org_id=org)
+       OR EXISTS(SELECT 1 FROM browser_invitations b WHERE b.google_subject=u.google_subject AND b.org_id=org AND b.revoked_at IS NULL AND (b.expires_at IS NULL OR b.expires_at>now()))))))
    OR EXISTS(SELECT 1 FROM federation_identities i WHERE i.user_id=u.id AND i.active AND (
      EXISTS(SELECT 1 FROM browser_bootstraps b WHERE b.user_id=u.id AND b.org_id=org)
      OR (i.provider='google' AND i.issuer='https://accounts.google.com' AND EXISTS(SELECT 1 FROM browser_invitations b WHERE b.google_subject=i.subject AND b.org_id=org AND b.revoked_at IS NULL AND (b.expires_at IS NULL OR b.expires_at>now())))
