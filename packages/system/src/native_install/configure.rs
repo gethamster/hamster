@@ -140,7 +140,7 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
     );
     let deferred = config["host"]["enrollment"] == "deferred";
     if deferred {
-        super::deferred::configure(catalog, state, &mut config)?;
+        super::deferred::configure(catalog, state, &mut config, &options.scope)?;
     }
     if !deferred && catalog.applications.is_some() {
         crate::bootstrap::init::initialize(&options.scope, state)?;

@@ -188,6 +188,7 @@ async fn postgres_guarded_acceptance_recovery() -> anyhow::Result<()> {
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
+            local_auth: Default::default(),
             federation: Default::default(),
             bind: "127.0.0.1:18762".parse()?,
             database_url: "fixture-only".into(),

@@ -108,6 +108,7 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
+            local_auth: Default::default(),
             federation: Default::default(),
             bind: "127.0.0.1:0".parse()?,
             database_url: url,

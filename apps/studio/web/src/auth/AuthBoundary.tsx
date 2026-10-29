@@ -1,9 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, Fragment, type ReactNode } from 'react'
 import { Button } from '../components/ui/button'
 import { setApiSession, type Session } from '../api'
+import { LocalSignIn } from './LocalSignIn'
+import { loginConfiguration } from './local-auth.mjs'
 export type { Session } from '../api'
 
-type AuthContextValue = { session: Session; refresh: () => Promise<void>; logout: () => Promise<void> }
+type LoginConfiguration = {
+  mode: string
+  providers: { id: string; name: string }[]
+  local: { enabled: boolean; setupRequired: boolean }
+}
+type AuthContextValue = { session: Session; localEnabled: boolean; refresh: () => Promise<void>; logout: () => Promise<void> }
 const AuthContext = createContext<AuthContextValue | null>(null)
 export function useAuth(): AuthContextValue {
   const auth = useContext(AuthContext)
@@ -12,11 +19,14 @@ export function useAuth(): AuthContextValue {
 }
 
 export function AuthBoundary({ children }: { children: ReactNode }) {
-  const [login, setLogin] = useState<{ mode: string; providers: { id: string; name: string }[] }>({ mode: 'off', providers: [{ id: 'google', name: 'Google' }] })
+  const [login, setLogin] = useState<LoginConfiguration>({ mode: 'off', providers: [], local: { enabled: false, setupRequired: false } })
   const [session, setSession] = useState<Session | null>(null)
   const [loading, setLoading] = useState(true)
+  const [settingsLoading, setSettingsLoading] = useState(true)
   const [error, setError] = useState('')
+  const [settingsError, setSettingsError] = useState('')
   const generation = useRef(0)
+  const settingsGeneration = useRef(0)
   const refresh = useCallback(async () => {
     const requestGeneration = ++generation.current
     try {
@@ -33,15 +43,24 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
       if (requestGeneration === generation.current) setError(failure instanceof Error ? failure.message : 'Could not load your account.')
     } finally { if (requestGeneration === generation.current) setLoading(false) }
   }, [])
-  useEffect(() => { void refresh() }, [refresh])
-  useEffect(() => {
-    let current = true
-    fetch('/auth/config', { credentials: 'same-origin', cache: 'no-store' })
-      .then(response => { if (!response.ok) throw new Error('Could not load sign-in settings.'); return response.json() })
-      .then(value => { if (current) setLogin(value) })
-      .catch(failure => { if (current) setError(failure.message) })
-    return () => { current = false }
+  const refreshSettings = useCallback(async () => {
+    const current = ++settingsGeneration.current
+    try {
+      const response = await fetch('/auth/config', { credentials: 'same-origin', cache: 'no-store' })
+      if (!response.ok) throw new Error('Could not load sign-in settings.')
+      const next = loginConfiguration(await response.json())
+      if (current !== settingsGeneration.current) return
+      setLogin(next)
+      setSettingsError('')
+    } catch (failure) {
+      if (current === settingsGeneration.current) setSettingsError(failure instanceof Error ? failure.message : 'Could not load sign-in settings.')
+    } finally { if (current === settingsGeneration.current) setSettingsLoading(false) }
   }, [])
+  useEffect(() => {
+    void refresh()
+    void refreshSettings()
+    return () => { ++generation.current; ++settingsGeneration.current }
+  }, [refresh, refreshSettings])
   useEffect(() => {
     const check = () => { if (document.visibilityState === 'visible') void refresh() }
     document.addEventListener('visibilitychange', check)
@@ -63,8 +82,21 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
     setApiSession(null)
     setSession(null)
     setLoading(false)
-  }, [session])
-  if (loading) return <main className="flex min-h-screen items-center justify-center"><p role="status">Loading…</p></main>
-  if (!session) return <main className="flex min-h-screen items-center justify-center bg-background p-6"><div className="flex max-w-sm flex-col items-center gap-5"><h1 className="text-2xl font-semibold">{login.mode === 'dashboard' ? 'Your teams' : 'Studio'}</h1>{error && <p role="alert" className="text-sm text-destructive">{error}</p>}{login.mode === 'tenant' ? <Button onClick={() => window.location.assign('/auth/login')}>Sign in</Button> : login.providers.map(provider => <Button key={provider.id} onClick={() => window.location.assign(`/auth/login?provider=${encodeURIComponent(provider.id)}`)}>Sign in with {provider.name}</Button>)}{error && <Button variant="ghost" onClick={() => void refresh()}>Try again</Button>}</div></main>
-  return <AuthContext.Provider value={{ session, refresh, logout }}><Fragment key={session.user.id}>{children}</Fragment></AuthContext.Provider>
+    await refreshSettings()
+  }, [session, refreshSettings])
+  const refreshAll = useCallback(async () => { await Promise.all([refresh(), refreshSettings()]) }, [refresh, refreshSettings])
+  if (loading || (!session && settingsLoading)) return <main className="flex min-h-screen items-center justify-center"><p role="status">Loading…</p></main>
+  if (!session) return <main className="flex min-h-screen items-center justify-center bg-background p-6">
+    <div className="flex w-full max-w-sm flex-col items-center gap-5">
+      <h1 className="text-2xl font-semibold">{login.mode === 'dashboard' ? 'Your teams' : 'Studio'}</h1>
+      {(error || settingsError) && <p role="alert" className="text-sm text-destructive">{error || settingsError}</p>}
+      {!settingsError && login.local.enabled && <LocalSignIn key={String(login.local.setupRequired)} setupRequired={login.local.setupRequired} onAuthenticated={refreshAll} />}
+      {!settingsError && (login.mode === 'tenant' || login.providers.length > 0) && <div className={`grid w-full gap-2${login.local.enabled ? ' border-t border-border pt-5' : ''}`}>
+        {login.mode === 'tenant' ? <Button onClick={() => window.location.assign('/auth/login')}>Sign in</Button> : login.providers.map(provider => <Button variant={login.local.enabled ? 'outline' : 'default'} key={provider.id} onClick={() => window.location.assign(`/auth/login?provider=${encodeURIComponent(provider.id)}`)}>Sign in with {provider.name}</Button>)}
+      </div>}
+      {!settingsError && !login.local.enabled && login.mode !== 'tenant' && login.providers.length === 0 && <p role="alert" className="text-sm text-destructive">Sign-in is not configured for this installation.</p>}
+      {(error || settingsError) && <Button variant="ghost" onClick={() => void refreshAll()}>Try again</Button>}
+    </div>
+  </main>
+  return <AuthContext.Provider value={{ session, localEnabled: login.local.enabled, refresh, logout }}><Fragment key={session.user.id}>{children}</Fragment></AuthContext.Provider>
 }

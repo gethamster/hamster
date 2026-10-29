@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+python3 scripts/prepare-local-auth-test.py
 cargo fmt --manifest-path server/Cargo.toml --all --check
 cargo check --manifest-path server/Cargo.toml --locked
 cargo test --manifest-path server/Cargo.toml --locked

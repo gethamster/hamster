@@ -166,6 +166,19 @@ pub(super) fn studio_environment(input: &Environment) -> Result<Environment> {
     ] {
         result.insert(key.into(), value.into());
     }
+    if input
+        .get("FOUNDRY_LOCAL_AUTH")
+        .is_some_and(|value| matches!(value.as_str(), "true" | "1"))
+    {
+        ensure!(
+            input.contains_key("FOUNDRY_LOCAL_SETUP_TOKEN_FILE"),
+            "local setup capability file is missing"
+        );
+        result.insert(
+            "FOUNDRY_LOCAL_SETUP_TOKEN_FILE".into(),
+            "/run/studio-local-setup-token".into(),
+        );
+    }
     result
         .entry("FOUNDRY_RUNTIME_OWNER_ALIASES_JSON".into())
         .or_insert_with(|| "[]".into());
