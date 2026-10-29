@@ -217,23 +217,28 @@ fn frontmatter(content: &str) -> BTreeMap<String, String> {
 /// Rebuild the draft list from disk. A file keeps its stable ID through its
 /// frontmatter `id`, or its earlier path; a new file gets a new ID.
 async fn rescan(sandbox: &dyn RuntimeSandboxSession, copy: &mut Copy) -> anyhow::Result<()> {
-    let Some(filesystem) = sandbox.filesystem() else {
-        return Ok(());
-    };
-    let ops = filesystem
-        .restrict(
-            adam::sandbox_filesystem::SandboxPathPolicy {
-                workspace: "/workspace".into(),
-                readable_roots: Vec::new(),
-            },
-            Vec::new(),
-        )
+    // Commands run at the workspace root, whether or not /workspace is literal.
+    let listing = sandbox
+        .run(adam::sandbox::SandboxRunOptions::shell(
+            "cd /workspace 2>/dev/null; test -d knowledge/drafts || { echo __no_drafts__; exit 0; }; find knowledge/drafts -type f -name '*.md' | head -n 500",
+        ))
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    let paths = match ops.find_files("**/*.md".into(), DRAFTS.into(), 500).await {
-        Ok(paths) => paths,
-        Err(_) => return Ok(()),
-    };
+    ensure!(
+        listing.exit_code == 0,
+        "Could not list the draft tree on disk: {}",
+        listing.stderr.trim()
+    );
+    if listing.stdout.contains("__no_drafts__") {
+        // Nothing on disk yet: keep the recorded tree rather than emptying it.
+        return Ok(());
+    }
+    let paths: Vec<String> = listing
+        .stdout
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("knowledge/drafts/"))
+        .map(|rest| format!("{DRAFTS}/{rest}"))
+        .collect();
     let mut files = Vec::new();
     for found in paths {
         let relative = found
@@ -244,10 +249,11 @@ async fn rescan(sandbox: &dyn RuntimeSandboxSession, copy: &mut Copy) -> anyhow:
         if file_path(&relative).is_err() {
             continue;
         }
-        let bytes = ops
-            .read_buffer(format!("{DRAFTS}/{relative}"))
+        let bytes = sandbox
+            .read_binary_file(&format!("{DRAFTS}/{relative}"))
             .await
-            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?
+            .context("Draft file disappeared while scanning")?;
         let content = String::from_utf8(bytes.to_vec())?;
         let declared = frontmatter(&content)
             .get("id")
