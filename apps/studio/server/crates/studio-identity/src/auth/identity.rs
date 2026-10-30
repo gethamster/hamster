@@ -1214,11 +1214,7 @@ async fn provider_callback(
             "/v2/users/human"
         };
         let created = z.request(HttpMethod::POST, path, Some(create)).await?;
-        created["userId"]
-            .as_str()
-            .or(created["id"].as_str())
-            .ok_or(AppError::Unauthorized)?
-            .to_owned()
+        created_subject(&created)?.to_owned()
     };
     let session=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":subject},"idpIntent":{"idpIntentId":id,"idpIntentToken":token}},"lifetime":"3600s"}))).await?;
     let r = complete(
@@ -1231,6 +1227,13 @@ async fn provider_callback(
     )
     .await?;
     redirect_completion(r).await
+}
+fn created_subject(value: &Value) -> AppResult<&str> {
+    value["userId"]
+        .as_str()
+        .or(value["id"].as_str())
+        .filter(|id| !id.is_empty())
+        .ok_or(AppError::Unauthorized)
 }
 async fn redirect_completion(r: Response) -> AppResult<Response> {
     let status = r.status();
@@ -1427,4 +1430,26 @@ async fn mfa_enroll(
         )
         .await?;
     Ok(response(StatusCode::OK, result))
+}
+
+#[cfg(test)]
+mod creation_tests {
+    use super::*;
+    #[test]
+    fn federation_accepts_current_and_legacy_create_user_responses() {
+        assert_eq!(
+            created_subject(&json!({"id":"current-user"})).unwrap(),
+            "current-user"
+        );
+        assert_eq!(
+            created_subject(&json!({"userId":"legacy-user"})).unwrap(),
+            "legacy-user"
+        );
+        for value in [json!({}), json!({"id":null}), json!({"id":""})] {
+            assert!(matches!(
+                created_subject(&value),
+                Err(AppError::Unauthorized)
+            ));
+        }
+    }
 }
