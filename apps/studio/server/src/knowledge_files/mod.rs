@@ -318,11 +318,14 @@ async fn execute_authorized(
             if args["revision"].is_null() && head(state, grant.project_id).await?.is_none() =>
         {
             authorize(state, grant, "read").await?;
-            Ok(
-                json!({"revision":null,"results":[],"documents":[],"applicableDecisions":[],
-                "method":[],"openProposals":[],"historical":[],"openQuestions":[],"relatedWork":[],
-                "empty":true}),
-            )
+            Ok(match operation {
+                "knowledge.search" => json!({"revision":null,"results":[]}),
+                "knowledge.list" => json!({"revision":null,"documents":[]}),
+                _ => {
+                    json!({"revision":null,"applicableDecisions":[],"method":[],"openProposals":[],
+                    "documents":[],"historical":[],"openQuestions":[],"relatedWork":[]})
+                }
+            })
         }
         "knowledge.search" | "knowledge.list" | "knowledge.get" | "knowledge.neighbors" => {
             retrieval::execute(state, grant, operation, args, storage).await
