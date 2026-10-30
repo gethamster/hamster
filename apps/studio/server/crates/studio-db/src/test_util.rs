@@ -25,6 +25,16 @@ pub struct TestSchema {
 impl TestSchema {
     /// Creates and migrates `<prefix>_<uuid>` on `TEST_DATABASE_URL`.
     pub async fn create(prefix: &str, max_connections: u32) -> anyhow::Result<Self> {
+        let schema = Self::empty(prefix, max_connections).await?;
+        if let Err(error) = crate::migrate(&schema.pool).await {
+            schema.drop().await?;
+            return Err(error.into());
+        }
+        Ok(schema)
+    }
+
+    /// Creates an isolated empty schema for testing historical installations.
+    pub async fn empty(prefix: &str, max_connections: u32) -> anyhow::Result<Self> {
         let url = std::env::var("TEST_DATABASE_URL").context("TEST_DATABASE_URL is not set")?;
         let admin = PgPool::connect(&url).await?;
         let name = format!("{prefix}_{}", Uuid::new_v4().simple());
@@ -36,17 +46,12 @@ impl TestSchema {
             .max_connections(max_connections)
             .connect_with(options.clone())
             .await?;
-        let schema = Self {
+        Ok(Self {
             admin,
             pool,
             name,
             options,
-        };
-        if let Err(error) = crate::migrate(&schema.pool).await {
-            schema.drop().await?;
-            return Err(error.into());
-        }
-        Ok(schema)
+        })
     }
 
     pub fn pool(&self) -> PgPool {
