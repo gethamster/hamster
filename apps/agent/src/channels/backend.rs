@@ -56,9 +56,13 @@ pub async fn admit(input: Inbound) -> anyhow::Result<Admission> {
             "Invalid provider correlation identity"
         );
     }
-    let admission: Admission = serde_json::from_value(
-        StudioClient::broker_execute("channel.admit", serde_json::to_value(input)?).await?,
-    )?;
+    admit_stored(serde_json::to_value(input)?).await
+}
+
+/// Only the owning broker can resolve this opaque confirmation to a verified envelope.
+pub async fn admit_stored(input: Value) -> anyhow::Result<Admission> {
+    let admission: Admission =
+        serde_json::from_value(StudioClient::broker_execute("channel.admit", input).await?)?;
     if admission.accepted {
         let auth = admission
             .auth

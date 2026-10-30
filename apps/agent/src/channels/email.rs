@@ -49,6 +49,7 @@ pub async fn poll(args: &dyn adam::ScheduleHandlerArgs) -> anyhow::Result<()> {
     let Some(config) = email_transport::EmailConfig::from_env()? else {
         return Ok(());
     };
+    drain_confirmed(args, &config).await?;
     let cursor = crate::client::StudioClient::broker_execute(
         "channel.cursor",
         json!({"connectionId":config.connection_id,"provider":"email"}),
@@ -87,13 +88,23 @@ pub async fn poll(args: &dyn adam::ScheduleHandlerArgs) -> anyhow::Result<()> {
             .as_deref()
             .unwrap_or(&mail.message_id)
             .to_string();
-        let admission = backend::admit(backend::Inbound {
-            connection_id:config.connection_id.clone(),provider:"email".into(),provider_workspace:config.from.clone(),
-            external_member_id:mail.from.clone(),thread_key:thread.clone(),provider_message_id:format!("{}:{}",mail.uid_validity,mail.uid),
-            body_digest:backend::digest(&mail.body),text:mail.body.clone(), authentication_evidence:json!({"trustedMta":config.trusted_mta,"dmarcAlignedPass":true,"messageId":mail.message_id,"uidValidity":mail.uid_validity,"uid":mail.uid}),
-        }).await?;
-        if let Some(reason @ ("sender-authorization" | "channel-context")) =
-            admission.rejection.as_deref()
+        let input = serde_json::to_value(backend::Inbound {
+            connection_id: config.connection_id.clone(),
+            provider: "email".into(),
+            provider_workspace: config.from.clone(),
+            external_member_id: mail.from.clone(),
+            thread_key: thread.clone(),
+            provider_message_id: format!("{}:{}", mail.uid_validity, mail.uid),
+            body_digest: backend::digest(&mail.body),
+            text: mail.body.clone(),
+            authentication_evidence: json!({"trustedMta":config.trusted_mta,"dmarcAlignedPass":true,"messageId":mail.message_id,"uidValidity":mail.uid_validity,"uid":mail.uid}),
+        })?;
+        let staged = crate::client::StudioClient::broker_execute("channel.email.stage", json!({
+            "connectionId":config.connection_id,"providerWorkspace":config.from,"threadKey":thread,
+            "input":input,"afterUid":after_uid,"subject":mail.subject,"replyTo":mail.message_id,
+        })).await?;
+        if let Some(reason @ ("sender-authorization" | "channel-context" | "confirmation-limit")) =
+            staged["rejection"].as_str()
         {
             crate::client::StudioClient::broker_execute("channel.reject", json!({
                 "connectionId":config.connection_id,"provider":"email",
@@ -103,14 +114,45 @@ pub async fn poll(args: &dyn adam::ScheduleHandlerArgs) -> anyhow::Result<()> {
             after_uid = mail.uid;
             continue;
         }
+        after_uid = staged["afterUid"]
+            .as_u64()
+            .context("Missing staged email cursor")?
+            .try_into()?;
+    }
+    drain_confirmed(args, &config).await
+}
+
+async fn drain_confirmed(
+    args: &dyn adam::ScheduleHandlerArgs,
+    config: &email_transport::EmailConfig,
+) -> anyhow::Result<()> {
+    // This drain does not depend on IMAP's cursor or availability: confirmation is durable work.
+    let pending=crate::client::StudioClient::broker_execute("channel.email.ready",json!({
+        "connectionId":config.connection_id,"providerWorkspace":config.from,"threadKey":"email-confirmations",
+    })).await?;
+    for envelope in pending["emails"]
+        .as_array()
+        .context("Invalid confirmed email queue")?
+    {
+        let input = &envelope["input"];
+        let thread = input["threadKey"]
+            .as_str()
+            .context("Missing confirmed thread")?;
+        let admission = backend::admit_stored(input.clone()).await?;
         if !admission.accepted || admission.reconcile_only {
-            break;
+            continue;
         }
         let binding = json!({"id":admission.event_id,"leaseId":admission.lease_id,"connectionId":config.connection_id,"threadKey":thread,"conversationId":admission.conversation_id});
-        let target = args.to(&*channel(),json!({"operationId":admission.event_id,"binding":binding,"context":admission.context,"conversationId":admission.conversation_id,"connectionId":config.connection_id,"recipient":mail.from,"subject":format!("Re: {}",mail.subject),"replyTo":mail.message_id,"threadKey":thread}));
+        let subject = format!("Re: {}", envelope["subject"].as_str().unwrap_or(""));
+        let target=args.to(&*channel(),json!({"operationId":admission.event_id,"binding":binding,"context":admission.context,"conversationId":admission.conversation_id,"connectionId":config.connection_id,"recipient":input["externalMemberId"],"subject":subject,"replyTo":envelope["replyTo"],"threadKey":thread}));
         let session = target
             .send(
-                adam_protocol::UserContent::Text(mail.body),
+                adam_protocol::UserContent::Text(
+                    input["text"]
+                        .as_str()
+                        .context("Missing confirmed message")?
+                        .to_owned(),
+                ),
                 adam::ProactiveSendOptions {
                     auth: admission.auth.clone(),
                     context: Some(vec![admission.context.to_string()]),
@@ -123,8 +165,7 @@ pub async fn poll(args: &dyn adam::ScheduleHandlerArgs) -> anyhow::Result<()> {
                     "Email session outcome unknown; preserve ingress lease for reconciliation"
                 )
             })?;
-        crate::client::StudioClient::broker_execute("event.complete",json!({"id":admission.event_id,"leaseId":admission.lease_id,"state":"complete","receipt":{"sessionId":session.session_id,"uidValidity":mail.uid_validity,"uid":mail.uid,"connectionId":config.connection_id,"threadKey":thread}})).await?;
-        after_uid = mail.uid;
+        crate::client::StudioClient::broker_execute("event.complete",json!({"id":admission.event_id,"leaseId":admission.lease_id,"state":"complete","receipt":{"sessionId":session.session_id,"uidValidity":input["authenticationEvidence"]["uidValidity"],"uid":input["authenticationEvidence"]["uid"],"connectionId":config.connection_id,"threadKey":thread}})).await?;
     }
     Ok(())
 }

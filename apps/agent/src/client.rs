@@ -366,6 +366,8 @@ impl StudioClient {
                 capability,
                 "conversation.work"
                     | "channel.admit"
+                    | "channel.email.stage"
+                    | "channel.email.ready"
                     | "channel.dispatching"
                     | "channel.ingress"
                     | "channel.reconcile"
