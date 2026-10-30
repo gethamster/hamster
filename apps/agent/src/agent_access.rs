@@ -159,8 +159,7 @@ impl FoundryAccess {
             _ => anyhow::bail!("External-agent authorization required"),
         };
         anyhow::ensure!(
-            (OPERATIONS.contains(&operation) || CHIEF_OPERATIONS.contains(&operation))
-                && arguments.is_object(),
+            crate::mcp_tools::operations().contains(&operation) && arguments.is_object(),
             "Unknown operation or invalid arguments"
         );
         let grant_id = match auth.attributes.get(grant_attribute) {
@@ -242,30 +241,6 @@ pub fn channel_auth() -> AuthFn {
         ),
     }
 }
-
-/// Studio operations behind the MCP `agent_*` tools: Chief in the team workspace.
-pub const CHIEF_OPERATIONS: &[&str] = &["chief.start", "chief.get", "chief.update", "chief.cancel"];
-
-/// Direct System operations exposed through `system_workflow`; none of them runs Chief.
-pub const OPERATIONS: &[&str] = &[
-    "team.start",
-    "team.get",
-    "team.answer",
-    "team.message",
-    "team.retry",
-    "knowledge.publish",
-    "knowledge.read",
-    "knowledge.accepted",
-    "knowledge.search",
-    "knowledge.list",
-    "knowledge.get",
-    "knowledge.neighbors",
-    "projects.list",
-    "threads.list",
-    "threads.get",
-    "threads.create",
-    "threads.command",
-];
 
 /// Use the exact same scope as Foundry's authorization and token endpoints.
 pub fn with_resource_metadata(

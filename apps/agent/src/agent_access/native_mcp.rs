@@ -16,8 +16,10 @@ use serde::{
 use serde_json::{Value, json};
 use std::{collections::HashSet, fmt, sync::Arc};
 
-/// Keep SDK routing, OAuth metadata and schemas unchanged; answer the four invocation
-/// tools from the team workspace instead of the front door's own runtime.
+/// Keep SDK routing, OAuth metadata and the named System tools. The SDK always mounts
+/// its generic `agent_*` invocation tools, which would run an agent in this front door;
+/// they are hidden from `tools/list` and refused, so the Discovery agent only ever runs
+/// in the team workspace (through `discovery_ask`).
 pub fn guard_channel(channel: Channel) -> Channel {
     let routes = channel
         .routes
@@ -31,9 +33,11 @@ pub fn guard_channel(channel: Channel) -> Channel {
                     handler: route_handler(move |request, args| {
                         let original = original.clone();
                         async move {
-                            match lifecycle_call(&request) {
-                                Ok(Some(call)) => Ok(ask_chief(&request, call).await),
-                                Ok(None) => original(request, args).await,
+                            match screen(&request).await {
+                                Ok(Screen::Pass) => original(request, args).await,
+                                Ok(Screen::Answer(body)) => {
+                                    Ok(ChannelResponse::json(http::StatusCode::OK, &body))
+                                }
                                 Err(error) => Ok(denied(error)),
                             }
                         }
@@ -99,90 +103,46 @@ fn denied(error: anyhow::Error) -> ChannelResponse {
     )
 }
 
-struct Call {
-    id: Value,
-    name: String,
-    arguments: serde_json::Map<String, Value>,
+enum Screen {
+    Pass,
+    Answer(Value),
 }
 
-fn lifecycle_call(request: &ChannelRequest) -> anyhow::Result<Option<Call>> {
+const HIDDEN: [&str; 4] = ["agent_start", "agent_get", "agent_update", "agent_cancel"];
+
+/// Unambiguous JSON only; `tools/list` is answered here and hidden tools are refused.
+/// Authentication still applies: a list without verified access falls through to the SDK,
+/// which answers it with its usual challenge.
+async fn screen(request: &ChannelRequest) -> anyhow::Result<Screen> {
     anyhow::ensure!(
         request.body.len() <= adam::channels::mcp::MCP_REQUEST_BODY_MAX_BYTES,
         "MCP request exceeds its bound"
     );
     let StrictValue(body) = serde_json::from_slice::<StrictValue>(&request.body)?;
     anyhow::ensure!(body.is_object(), "MCP batch requests are unsupported");
-    if body["method"] != "tools/call" {
-        return Ok(None);
-    }
-    let name = body["params"]["name"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("Missing MCP tool name"))?;
-    if !["agent_start", "agent_get", "agent_update", "agent_cancel"].contains(&name) {
-        return Ok(None);
-    }
-    anyhow::ensure!(
-        body.get("id").is_some() && body["jsonrpc"] == "2.0",
-        "Chief invocation requires an exact JSON-RPC request"
-    );
-    let arguments = body["params"]["arguments"]
-        .as_object()
-        .ok_or_else(|| anyhow::anyhow!("Chief invocation requires typed arguments"))?
-        .clone();
-    Ok(Some(Call {
-        id: body["id"].clone(),
-        name: name.into(),
-        arguments,
-    }))
-}
-
-/// Studio's operation for each invocation tool.
-fn operation(name: &str) -> &'static str {
-    match name {
-        "agent_start" => "chief.start",
-        "agent_get" => "chief.get",
-        "agent_update" => "chief.update",
-        _ => "chief.cancel",
-    }
-}
-
-/// A JSON-RPC tool result in the MCP invocation shape; failures are tool errors.
-fn tool_result(id: Value, status: u16, body: Value) -> Value {
-    let ok = (200..300).contains(&status);
-    let structured = if ok {
-        body
-    } else {
-        let message = body["error"]
-            .as_str()
-            .unwrap_or("Chief invocation failed.")
-            .to_owned();
-        json!({"error":{"code":-(i64::from(status)),"message":message}})
-    };
-    json!({"jsonrpc":"2.0","id":id,"result":{
-        "content":[{"type":"text","text":structured.to_string()}],
-        "structuredContent":structured,
-        "isError":!ok,
-    }})
-}
-
-async fn ask_chief(request: &ChannelRequest, call: Call) -> ChannelResponse {
-    let answer = async {
-        let access = FoundryAccess::configured()?;
-        let auth = access
-            .authenticate(request)
-            .await
-            .map_err(|_| anyhow::anyhow!("Chief invocation authorization unavailable"))?
-            .ok_or_else(|| anyhow::anyhow!("Chief invocation authorization required"))?;
-        access
-            .operation(&auth, operation(&call.name), Value::Object(call.arguments))
-            .await
-    }
-    .await;
-    match answer {
-        Ok((status, body)) => {
-            ChannelResponse::json(http::StatusCode::OK, &tool_result(call.id, status, body))
+    let id = body.get("id").cloned().unwrap_or(Value::Null);
+    match body["method"].as_str() {
+        Some("tools/call")
+            if body["params"]["name"]
+                .as_str()
+                .is_some_and(|name| HIDDEN.contains(&name)) =>
+        {
+            Ok(Screen::Answer(
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Unknown tool. Ask the Discovery agent with discovery_ask."}}),
+            ))
         }
-        Err(error) => denied(error),
+        Some("tools/list") if authenticated(request).await => Ok(Screen::Answer(
+            json!({"jsonrpc":"2.0","id":id,"result":{"tools":crate::mcp_tools::definitions()}}),
+        )),
+        _ => Ok(Screen::Pass),
+    }
+}
+
+/// Only a caller with a live grant gets the list from here.
+async fn authenticated(request: &ChannelRequest) -> bool {
+    match FoundryAccess::configured() {
+        Ok(access) => matches!(access.authenticate(request).await, Ok(Some(_))),
+        Err(_) => false,
     }
 }
 
@@ -252,36 +212,32 @@ mod tests {
         )
         .with_body(body)
     }
-    #[test]
-    fn rejects_ambiguous_requests_and_leaves_other_calls_to_the_sdk() {
+    #[tokio::test]
+    async fn hides_generic_invocation_tools_and_rejects_ambiguous_json() {
         for body in [
             r#"[{"method":"tools/call"}]"#,
             r#"{"method":"tools/call","method":"ping"}"#,
-            r#"{"method":"tools/call","params":{"name":"agent_get","arguments":{"invocationId":"one","invocationId":"two"}}}"#,
-            r#"{"method":"tools/call","params":{"name":"agent_get","arguments":{"invocationId":"x"}}}"#,
         ] {
-            assert!(lifecycle_call(&request(body)).is_err(), "{body}");
+            assert!(screen(&request(body)).await.is_err(), "{body}");
         }
-        let other = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"system_workflow","arguments":{}}}"#;
-        assert!(lifecycle_call(&request(other)).unwrap().is_none());
-        let start = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"agent_start","arguments":{"message":"hi","idempotencyKey":"k"}}}"#;
-        let call = lifecycle_call(&request(start)).unwrap().unwrap();
-        assert_eq!((call.id, operation(&call.name)), (json!(7), "chief.start"));
-    }
-    #[test]
-    fn studio_answers_become_mcp_tool_results() {
-        let ok = tool_result(
-            json!(3),
-            200,
-            json!({"status":"working","invocationId":"i"}),
-        );
-        assert_eq!(ok["result"]["structuredContent"]["status"], "working");
-        assert_eq!(ok["result"]["isError"], false);
-        let refused = tool_result(json!(4), 409, json!({"error":"Not yet"}));
-        assert_eq!(refused["result"]["isError"], true);
-        assert_eq!(
-            refused["result"]["structuredContent"]["error"]["message"],
-            "Not yet"
-        );
+        let hidden = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"agent_start","arguments":{"message":"x"}}}"#;
+        match screen(&request(hidden)).await.unwrap() {
+            Screen::Answer(body) => {
+                assert_eq!(body["id"], 5);
+                assert_eq!(body["error"]["code"], -32602);
+            }
+            Screen::Pass => panic!("agent_start must not reach the SDK"),
+        }
+        let named = r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"knowledge_search","arguments":{"query":"x"}}}"#;
+        assert!(matches!(
+            screen(&request(named)).await.unwrap(),
+            Screen::Pass
+        ));
+        // Without verified access the list is left to the SDK's authentication.
+        let list = r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#;
+        assert!(matches!(
+            screen(&request(list)).await.unwrap(),
+            Screen::Pass
+        ));
     }
 }

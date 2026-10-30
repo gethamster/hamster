@@ -40,7 +40,7 @@ Public installation routing must preserve the authenticated Adam ingress and kee
 
 ## Shared workflow
 
-Adam’s `system_workflow` tool calls Foundry’s owning operations directly. It can discover its authorized project, read shared threads and documents, create/refine work, apply conflict-checked document edits, inspect checkpoints, and invoke existing review/build/feedback/accept/release/finding commands. These commands retain Foundry’s existing durable receipts, expected versions, exact acceptance proofs, and backend service checks. The four durable `agent_start`, `agent_get`, `agent_update`, and `agent_cancel` tools remain available for headless delegation.
+System's MCP tools (see [agent-workflow-protocol.md](agent-workflow-protocol.md)) call Studio's owning operations under the member's grant: `discovery_*` asks the Discovery agent, which runs in the team workspace sandbox; `knowledge_*` reads published knowledge; `thread_*` follows and steers delivery threads. The front door never runs an agent itself.
 
 The branch-agent example qualifies the adapter locally while the native System agent owns the application runtime. Its model tool set disables ambient shell, filesystem, web, and subagent tools. Connector discovery also rejects; document operations and delegated workflow calls use the existing Foundry authorization boundary. Publish reusable Adam transport/protocol changes and Foundry integration changes through their owning repositories, then coordinate native-agent adoption before changing an installed runtime.
 
