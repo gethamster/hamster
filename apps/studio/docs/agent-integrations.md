@@ -26,13 +26,12 @@ Configure these values privately; never put access tokens or service secrets in 
 
 | Setting | Purpose |
 | --- | --- |
-| `STUDIO_AGENT_MCP_URL` | Exact public Adam MCP resource URL, normally ending `/mcp`. |
+| `SYSTEM_MCP_URL` | Public URL of System's MCP surface, ending `/mcp`. It is the OAuth resource every agent token is bound to; Studio and the System front door both read it. Replaces `STUDIO_AGENT_MCP_URL` and `ADAM_EXTERNAL_MCP_RESOURCE`, still accepted for one release. |
 | `STUDIO_AGENT_OAUTH_CLIENTS_JSON` | Array of registered clients: `client_id`, `name`, `provider` (`claude`, `openai`, `grok`, `other`), and exact `redirect_uris`. |
 | `STUDIO_HARNESS_SERVICE_SECRET` | Private service authentication shared with Adam. |
 | `ADAM_FOUNDRY_SERVICE_SECRET` | Same private service secret. |
 | `ADAM_FOUNDRY_TOOLS_URL` | Private Foundry origin accessible only by trusted services. |
-| `ADAM_FOUNDRY_PUBLIC_ORIGIN` | Foundry authorization-server issuer used by MCP discovery. |
-| `ADAM_EXTERNAL_MCP_RESOURCE` | Same canonical resource as `STUDIO_AGENT_MCP_URL`. |
+| `SYSTEM_OAUTH_ISSUER` | Studio's public origin, the authorization server the front door advertises to MCP clients. Replaces `ADAM_FOUNDRY_PUBLIC_ORIGIN`, still accepted for one release. |
 
 The authorization server publishes `/.well-known/oauth-authorization-server`, `/oauth/authorize`, and `/oauth/token`. This implementation requires registered clients; it does not offer dynamic registration or refresh tokens. A compatible client may instead use a manually issued access token. Settings display native OAuth as unconfigured when that provider has no registered client.
 

@@ -230,16 +230,25 @@ pub fn channel_auth() -> AuthFn {
             .authenticate(&request)
             .await
     });
-    let resource = std::env::var("ADAM_EXTERNAL_MCP_RESOURCE");
-    let issuer = std::env::var("ADAM_FOUNDRY_PUBLIC_ORIGIN");
-    match (resource, issuer) {
-        (Err(_), Err(_)) => auth,
-        (Ok(resource), Ok(issuer)) => with_resource_metadata(auth, &resource, &issuer)
-            .expect("Valid external MCP resource and Foundry authorization origin"),
-        _ => panic!(
-            "ADAM_EXTERNAL_MCP_RESOURCE and ADAM_FOUNDRY_PUBLIC_ORIGIN must be configured together"
-        ),
+    match (
+        setting("SYSTEM_MCP_URL", "ADAM_EXTERNAL_MCP_RESOURCE"),
+        setting("SYSTEM_OAUTH_ISSUER", "ADAM_FOUNDRY_PUBLIC_ORIGIN"),
+    ) {
+        (None, None) => auth,
+        (Some(resource), Some(issuer)) => with_resource_metadata(auth, &resource, &issuer)
+            .expect("Valid SYSTEM_MCP_URL and SYSTEM_OAUTH_ISSUER"),
+        _ => panic!("SYSTEM_MCP_URL and SYSTEM_OAUTH_ISSUER must be configured together"),
     }
+}
+
+/// Reads `name`, accepting its pre-rename spelling for one release.
+#[allow(clippy::disallowed_methods)] // Installation configuration, read once at startup.
+fn setting(name: &str, legacy: &str) -> Option<String> {
+    std::env::var(name).ok().or_else(|| {
+        let value = std::env::var(legacy).ok()?;
+        tracing::warn!(legacy, name, "deprecated setting; rename it");
+        Some(value)
+    })
 }
 
 /// Use the exact same scope as Foundry's authorization and token endpoints.

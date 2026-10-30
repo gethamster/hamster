@@ -58,7 +58,11 @@ impl Config {
                     anyhow::bail!("unsupported Studio local mode")
                 }
             },
-            agent_mcp_url: studio_core::env::var("STUDIO_AGENT_MCP_URL").ok(),
+            // One URL for System's MCP surface, shared with the front door; the
+            // former Studio-only name is still accepted for one release.
+            agent_mcp_url: env::var("SYSTEM_MCP_URL")
+                .or_else(|_| studio_core::env::var("STUDIO_AGENT_MCP_URL"))
+                .ok(),
             agent_oauth_clients: serde_json::from_str(
                 &studio_core::env::var("STUDIO_AGENT_OAUTH_CLIENTS_JSON")
                     .unwrap_or_else(|_| "[]".into()),
