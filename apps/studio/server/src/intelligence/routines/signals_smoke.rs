@@ -15,7 +15,7 @@ async fn native(
     let now = Utc::now().timestamp();
     let token = jsonwebtoken::encode(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-        &json!({"iss":"adam","aud":"foundry-tools","iat":now,"exp":now+60,"sub":format!("foundry:{}:{conversation}",ctx.organization_id),"organization_id":ctx.organization_id,"actor_id":ctx.actor_id,"conversation_id":conversation,"session_id":"signals-closure-fixture"}),
+        &json!({"iss":"adam","aud":"studio-tools","iat":now,"exp":now+60,"sub":format!("studio:{}:{conversation}",ctx.organization_id),"organization_id":ctx.organization_id,"actor_id":ctx.actor_id,"conversation_id":conversation,"session_id":"signals-closure-fixture"}),
         &jsonwebtoken::EncodingKey::from_secret(
             studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
         ),
@@ -43,7 +43,7 @@ async fn watchdog(state: &AppState, cap: &str, args: Value) -> anyhow::Result<Va
     let now = Utc::now().timestamp();
     let token = jsonwebtoken::encode(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-        &json!({"iss":"system-agent","aud":"foundry-broker","sub":"system-agent-channel-broker","iat":now,"exp":now+60,"capability":cap}),
+        &json!({"iss":"system-agent","aud":"studio-broker","sub":"system-agent-channel-broker","iat":now,"exp":now+60,"capability":cap}),
         &jsonwebtoken::EncodingKey::from_secret(
             studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
         ),

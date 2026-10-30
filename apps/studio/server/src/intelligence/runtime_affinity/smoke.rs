@@ -15,7 +15,7 @@ async fn request(
     owner: Option<&Profile>,
 ) -> anyhow::Result<(StatusCode, Value)> {
     let now = Utc::now().timestamp();
-    let mut claims = json!({"iss":"system-agent","aud":"foundry-broker","sub":"system-agent-channel-broker","iat":now,"exp":now+60,"capability":cap});
+    let mut claims = json!({"iss":"system-agent","aud":"studio-broker","sub":"system-agent-channel-broker","iat":now,"exp":now+60,"capability":cap});
     if let Some(p) = owner {
         claims["runtime_url"] = json!(p.runtime_url);
         claims["application_id"] = json!(p.application_id);

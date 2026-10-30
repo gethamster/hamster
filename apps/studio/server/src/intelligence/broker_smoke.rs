@@ -46,7 +46,7 @@ async fn request(
     let now = Utc::now().timestamp();
     let token = jsonwebtoken::encode(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-        &json!({"iss":"system-agent","aud":"foundry-broker","sub":"system-agent-channel-broker","iat":if expired{now-120}else{now},"exp":if expired{now-60}else{now+60},"capability":claim_capability}),
+        &json!({"iss":"system-agent","aud":"studio-broker","sub":"system-agent-channel-broker","iat":if expired{now-120}else{now},"exp":if expired{now-60}else{now+60},"capability":claim_capability}),
         &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
     )?;
     let response = router()

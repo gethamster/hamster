@@ -79,7 +79,7 @@ pub(super) async fn exercise(
     let (_, native, _) = invocations::context(state, invocation).await?;
     let now = Utc::now().timestamp();
     let claims = serde_json::from_value(json!({"exp":now+60,"iat":now,
-        "sub":format!("foundry:{org}:{}",claim["conversationId"].as_str().unwrap()),
+        "sub":format!("studio:{org}:{}",claim["conversationId"].as_str().unwrap()),
         "organization_id":org,"conversation_id":claim["conversationId"],"actor_id":actor,
         "session_id":"upstream-maintenance-fixture"}))?;
     let verified = crate::intelligence::native_context(state, &claims, false).await?;
@@ -543,8 +543,8 @@ async fn native_operation(
 ) -> anyhow::Result<Value> {
     let conversation = ctx.conversation_id.unwrap();
     let now = Utc::now().timestamp();
-    let claims = json!({"iss":"adam","aud":"foundry-tools","iat":now,"exp":now+60,
-        "sub":format!("foundry:{}:{conversation}",ctx.organization_id),"organization_id":ctx.organization_id,
+    let claims = json!({"iss":"adam","aud":"studio-tools","iat":now,"exp":now+60,
+        "sub":format!("studio:{}:{conversation}",ctx.organization_id),"organization_id":ctx.organization_id,
         "conversation_id":conversation,"actor_id":ctx.actor_id,"session_id":"upstream-maintenance-fixture"});
     let token = jsonwebtoken::encode(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),

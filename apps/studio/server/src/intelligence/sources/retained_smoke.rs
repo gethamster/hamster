@@ -43,8 +43,8 @@ async fn callback(state: &AppState, ctx: &ExecutionContext) -> anyhow::Result<St
     let token = jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
         &json!({
-            "iss":"adam","aud":"foundry-tools","iat":now,"exp":now+60,
-            "sub":format!("foundry:{}:{id}",ctx.organization_id),"organization_id":ctx.organization_id,
+            "iss":"adam","aud":"studio-tools","iat":now,"exp":now+60,
+            "sub":format!("studio:{}:{id}",ctx.organization_id),"organization_id":ctx.organization_id,
             "conversation_id":id,"actor_id":ctx.actor_id,"session_id":"retained-history-session"
         }),
         &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),

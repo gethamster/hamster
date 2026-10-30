@@ -17,10 +17,10 @@ struct Native {
 }
 fn claims(native: &Native, headers: &HeaderMap) -> Value {
     let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-    validation.set_issuer(&["foundry"]);
-    validation.set_audience(&["adam-foundry"]);
+    validation.set_issuer(&["studio"]);
+    validation.set_audience(&["adam-studio"]);
     jsonwebtoken::decode::<Value>(
-        headers["x-foundry-assertion"].to_str().unwrap(),
+        headers["x-studio-assertion"].to_str().unwrap(),
         &jsonwebtoken::DecodingKey::from_secret(native.secret.as_bytes()),
         &validation,
     )
