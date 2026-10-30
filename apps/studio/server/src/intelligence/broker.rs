@@ -33,6 +33,8 @@ const CAPABILITIES: &[&str] = &[
     "notification.complete",
     "notification.reply",
     "channel.admit",
+    "channel.email.stage",
+    "channel.email.ready",
     "channel.dispatching",
     "channel.ingress",
     "channel.reconcile",
@@ -564,6 +566,8 @@ async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> A
         && !matches!(
             operation,
             "channel.admit"
+                | "channel.email.stage"
+                | "channel.email.ready"
                 | "channel.reject"
                 | "channel.bind"
                 | "channel.reconcile"
@@ -609,6 +613,14 @@ async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> A
         | "invocation.status"
         | "invocation.cancellations"
         | "invocation.cancelled" => invocations::execute(state, operation, args).await,
+        "channel.email.stage" | "channel.email.ready" => {
+            super::runtime_affinity::require_channel_admission(state, &args).await?;
+            if operation == "channel.email.stage" {
+                channels::email_confirmations::stage(state, args).await
+            } else {
+                channels::email_confirmations::ready(state, &args).await
+            }
+        }
         "channel.admit" => {
             super::runtime_affinity::require_channel_admission(state, &args).await?;
             let owner = args.clone();

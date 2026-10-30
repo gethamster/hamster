@@ -36,7 +36,9 @@ Slack and email are optional organization connections. Studio must configure
 their verified connection, member and thread mappings before the native adapter
 admits work. Email requires authenticated TLS IMAP/SMTP, a readable Sent mailbox,
 and a trusted receiving MTA that strips forged authentication evidence and
-validates aligned DMARC. A sender address cannot authorize a protected decision.
+validates aligned DMARC. Incoming email is staged as proposed input; the mapped
+member must confirm the exact message in Studio before agent execution. A sender
+address or DMARC result cannot supply member authority. See [email confirmation](docs/email.md).
 Uncertain outbound results are reconciled against their original identity.
 
 Keep `SYSTEM_OBSERVATION_SPOOL` on a private persistent host volume: native hooks

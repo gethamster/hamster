@@ -1,0 +1,53 @@
+import { useEffect, useRef, useState } from 'react';
+import { Mail } from 'lucide-react';
+import { request, post } from './api';
+import { useAuth } from './auth/AuthBoundary';
+import { PageShell } from './components/PageShell';
+import { PageContent } from './components/PageContent';
+import { PanelContentHeader } from './components/PanelContentHeader';
+import { Button } from './components/ui/button';
+import { DetailRow } from './components/DetailRow';
+import { DividedList } from './components/DividedList';
+
+type Email = { id: string; digest: string; subject: string; targetTitle: string; sender: string; text: string; expiresAt: string };
+
+export function EmailConfirmations() {
+  const { session } = useAuth();
+  const [emails, setEmails] = useState<Email[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const generation = useRef(0);
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    const current = ++generation.current;
+    const abort = new AbortController();
+    setEmails([]); setLoading(true); setError(''); setBusy(null);
+    request<{ emails: Email[] }>('/api/v1/email-confirmations', { signal: abort.signal })
+      .then(result => { if (current === generation.current) setEmails(result.emails); })
+      .catch(cause => { if (!abort.signal.aborted && current === generation.current) setError((cause as Error).message); })
+      .finally(() => { if (current === generation.current) setLoading(false); });
+    return () => { ++generation.current; abort.abort(); };
+  }, [session.user.id, refresh]);
+  async function respond(email: Email, decision: 'confirm' | 'decline') {
+    if (busy) return;
+    const current = generation.current;
+    setBusy(email.id); setError('');
+    try {
+      await post(`/api/v1/email-confirmations/${encodeURIComponent(email.id)}`, { digest: email.digest, decision });
+      if (current === generation.current) setEmails(items => items.filter(item => item.id !== email.id));
+    } catch (cause) { if (current === generation.current) setError((cause as Error).message); }
+    finally { if (current === generation.current) setBusy(null); }
+  }
+  return <div className="app-shell"><PageShell screenKey="email-confirmations"><PageContent spacing="responsive">
+    <PanelContentHeader title="Email requests" actions={<><Button variant="outline" disabled={!!busy || loading} onClick={() => setRefresh(value => value + 1)}>Refresh</Button><Button variant="ghost" onClick={() => { window.location.hash = ''; }}>Back to workspace</Button></>} />
+    <p>Email text is sent to your agent only after you confirm it here.</p>
+    {error && <p role="alert">{error} <Button variant="outline" disabled={!!busy} onClick={() => setRefresh(value => value + 1)}>Refresh</Button></p>}
+    {loading ? <p role="status">Loading email requests…</p> : !emails.length ? <p role="status">No email requests need confirmation.</p> : <DividedList aria-label="Email requests">
+      {emails.map(email => <DetailRow key={email.id} icon={<Mail size={18} />} title={email.subject || 'No subject'} meta={`From ${email.sender} · ${email.targetTitle}`} actions={<div className="flex gap-2">
+        <Button variant="outline" disabled={!!busy} onClick={() => void respond(email, 'decline')}>Decline</Button>
+        <Button disabled={!!busy || Date.parse(email.expiresAt) <= Date.now()} onClick={() => void respond(email, 'confirm')}>{busy === email.id ? 'Saving…' : 'Send to my agent'}</Button>
+      </div>}><div className="whitespace-pre-wrap break-words">{email.text}</div><p className="text-sm text-muted-foreground">Expires {new Date(email.expiresAt).toLocaleString()}</p></DetailRow>)}
+    </DividedList>}
+  </PageContent></PageShell></div>;
+}
