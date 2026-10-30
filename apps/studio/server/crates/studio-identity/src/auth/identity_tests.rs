@@ -207,3 +207,60 @@ async fn postgres_third_party_login_does_not_grant_studio_authority() -> anyhow:
         server.abort();Ok(())
     }).await
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and dedicated identity env configuration; isolated schema only"]
+async fn postgres_dedicated_authority_denies_legacy_sessions_without_data_changes()
+-> anyhow::Result<()> {
+    use tower::ServiceExt;
+    assert!(
+        identity::IdentityConfig::from_env()?.is_some(),
+        "run with a configured dedicated issuer"
+    );
+    studio_db::test_util::isolated("dedicated_authority",|pool| async move {
+        let mut s=state(pool.clone()).await?;
+        let config=Arc::make_mut(&mut s.config);config.smoke_token=Some("legacy-smoke-test-token-long-enough-for-validation".into());config.bootstrap_subject=Some("legacy-google-subject".into());config.google_client_id=Some("retained-google-client".into());
+        let user=Uuid::new_v4();sqlx::query("INSERT INTO users(id,google_subject,name) VALUES($1,'legacy-google-subject','Retained legacy user')").bind(user).execute(&pool).await?;
+        let org=s.authz.bootstrap_org(user).await?;sqlx::query("INSERT INTO browser_bootstraps(user_id,org_id) VALUES($1,$2)").bind(user).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO local_credentials(user_id,username,password_hash) VALUES($1,'retained-legacy','retained-original-hash')").bind(user).execute(&pool).await?;
+        sqlx::query("INSERT INTO local_auth_grants(user_id,org_id) VALUES($1,$2)").bind(user).bind(org).execute(&pool).await?;
+        let grants:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM authz_grants ORDER BY id").fetch_all(&pool).await?;
+        for kind in ["google","federation","tenant","local","smoke"] {
+            let id=Uuid::new_v4();let token=random()?;
+            sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'csrf',$4,now()+interval '1 hour')").bind(id).bind(user).bind(hash(&token)).bind(kind).execute(&pool).await?;
+            let response=super::router().with_state(s.clone()).oneshot(axum::http::Request::builder().uri("/auth/session").header(header::COOKIE,format!("{}={token}",cookie_name(&s,"session"))).body(axum::body::Body::empty())?).await?;
+            assert_eq!(response.status(),StatusCode::UNAUTHORIZED,"dedicated policy must reject retained {kind} browser sessions");
+            assert!(!super::session_active(&s,id,user).await?,"upgraded connections must reject retained {kind} sessions too");
+        }
+        for path in ["/auth/login?provider=google","/auth/consume?request=00000000-0000-0000-0000-000000000001&code=unused","/auth/local?code=unused"] {
+            let response=super::router().with_state(s.clone()).oneshot(axum::http::Request::builder().uri(path).body(axum::body::Body::empty())?).await?;
+            assert_eq!(response.status(),StatusCode::CONFLICT,"retired authority path must fail before provider or user writes: {path}");
+        }
+        let response=super::router().with_state(s.clone()).oneshot(axum::http::Request::builder().method("POST").uri("/auth/smoke").header(header::CONTENT_TYPE,"application/json").body(axum::body::Body::from(r#"{"identity":"must-not-be-created"}"#))?).await?;
+        assert_eq!(response.status(),StatusCode::CONFLICT);
+        let response=super::router().with_state(s.clone()).oneshot(axum::http::Request::builder().uri("/auth/callback?code=unused&state=unused").body(axum::body::Body::empty())?).await?;
+        assert_eq!(response.status(),StatusCode::UNAUTHORIZED,"legacy callback cannot issue independent authority even if legacy env flag is set");
+        let response=super::router().with_state(s.clone()).oneshot(axum::http::Request::builder().uri("/auth/config").body(axum::body::Body::empty())?).await?;
+        let body=axum::body::to_bytes(response.into_body(),65536).await?;let config:Value=serde_json::from_slice(&body)?;
+        assert!(config["providers"].as_array().unwrap().iter().all(|provider|provider["kind"]!="federation"),"legacy env flag must not re-enable direct provider login");
+        let mut tx=pool.begin().await?;assert!(matches!(super::issue_session_in_tx(&s,&mut tx,user,"google",chrono::Utc::now().timestamp()+300,false).await,Err(AppError::Unauthorized)));tx.rollback().await?;
+        let sessions:i64=sqlx::query_scalar("SELECT count(*) FROM browser_sessions").fetch_one(&pool).await?;assert_eq!(sessions,5,"old session records are retained without new bypass sessions");
+        let after:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM authz_grants ORDER BY id").fetch_all(&pool).await?;assert_eq!(after,grants,"credential cutover must preserve resource grants");
+        let encoded:String=sqlx::query_scalar("SELECT password_hash FROM local_credentials WHERE user_id=$1").bind(user).fetch_one(&pool).await?;assert_eq!(encoded,"retained-original-hash");
+        let users:i64=sqlx::query_scalar("SELECT count(*) FROM users").fetch_one(&pool).await?;assert_eq!(users,1);
+        let active:bool=sqlx::query_scalar("SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2").bind(org).bind(user).fetch_one(&pool).await?;assert!(active);Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_dedicated_dashboard_continuation_is_bound_and_single_use() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("dedicated_continuation",|pool| async move {
+        let s=state(pool.clone()).await?;let continuation=Uuid::new_v4();
+        sqlx::query("INSERT INTO federation_logins(state_hash,binding_hash,provider,issuer,nonce,verifier,continuation) VALUES($1,$2,'dedicated_identity','http://localhost:18883','nonce','verifier',$3)").bind(hash("login-state")).bind(hash("browser-binding")).bind(continuation).execute(&pool).await?;
+        assert_eq!(identity::take_continuation(&s,"login-state","foreign-browser","http://localhost:18883").await?,None);
+        assert_eq!(identity::take_continuation(&s,"login-state","browser-binding","http://foreign-issuer").await?,None);
+        assert_eq!(identity::take_continuation(&s,"login-state","browser-binding","http://localhost:18883").await?,Some(continuation));
+        assert_eq!(identity::take_continuation(&s,"login-state","browser-binding","http://localhost:18883").await?,None);Ok(())
+    }).await
+}
