@@ -54,6 +54,80 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    let organization_context = context(&state, owner, org).await?;
+    assert!(organization_context.project_id.is_none());
+    for (operation, expected) in [
+        ("knowledge.search", json!({"revision":null,"results":[]})),
+        ("knowledge.list", json!({"revision":null,"documents":[]})),
+        ("knowledge.read", json!({"revision":null,"files":[]})),
+        ("knowledge.accepted", json!({"decisions":[]})),
+        (
+            "knowledge.context",
+            json!({"revision":null,"applicableDecisions":[],"method":[],
+            "openProposals":[],"documents":[],"historical":[],"openQuestions":[],"relatedWork":[]}),
+        ),
+    ] {
+        assert_eq!(
+            crate::intelligence::execute(
+                &state,
+                &organization_context,
+                operation,
+                json!({"query":"deployment verification","limit":5})
+            )
+            .await?,
+            expected
+        );
+    }
+    for operation in [
+        "knowledge.publish",
+        "knowledge.draft",
+        "knowledge.get",
+        "knowledge.neighbors",
+    ] {
+        assert!(matches!(
+            crate::intelligence::execute(&state, &organization_context, operation, json!({})).await,
+            Err(AppError::Invalid(_))
+        ));
+    }
+    assert!(matches!(
+        crate::intelligence::execute(
+            &state,
+            &organization_context,
+            "knowledge.read",
+            json!({"revision":Uuid::new_v4()})
+        )
+        .await,
+        Err(AppError::Invalid(_))
+    ));
+    for denied_context in [
+        ExecutionContext {
+            actor_id: Uuid::new_v4(),
+            ..organization_context.clone()
+        },
+        ExecutionContext {
+            audience: vec![Uuid::new_v4()],
+            ..organization_context.clone()
+        },
+        ExecutionContext {
+            policy_revision: organization_context.policy_revision + 1,
+            ..organization_context.clone()
+        },
+        ExecutionContext {
+            external_grant_id: Some(Uuid::new_v4()),
+            ..organization_context.clone()
+        },
+    ] {
+        assert!(matches!(
+            crate::intelligence::execute(
+                &state,
+                &denied_context,
+                "knowledge.search",
+                json!({"query":"deployment verification"})
+            )
+            .await,
+            Err(AppError::Forbidden)
+        ));
+    }
     let unit_args = json!({"operationId":Uuid::new_v4(),"name":"Research"});
     let unit = execute(
         &state,
