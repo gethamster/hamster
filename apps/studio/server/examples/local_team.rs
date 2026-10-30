@@ -61,10 +61,10 @@ async fn main() -> anyhow::Result<()> {
     studio_db::migrate(&pool).await?;
     // Defaults retain the original fixture ports; a new candidate selects its own.
     let bind = std::env::var("SYSTEM_TEAM_BIND").unwrap_or_else(|_| "127.0.0.1:18790".into());
-    let agent = std::env::var("SYSTEM_TEAM_AGENT_ORIGIN")
-        .unwrap_or_else(|_| "http://127.0.0.1:18791".into());
     let public = std::env::var("SYSTEM_TEAM_PUBLIC_ORIGIN")
         .unwrap_or_else(|_| "http://localhost:18790".into());
+    // Studio forwards `/mcp` to the System agent, as in every installation.
+    let mcp = format!("{public}/mcp");
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(Config {
@@ -82,7 +82,7 @@ async fn main() -> anyhow::Result<()> {
             installation: "team-alignment".into(),
             smoke_token: Some(studio_core::env::var("STUDIO_SMOKE_TOKEN")?),
             local_container: false,
-            agent_mcp_url: Some(format!("{agent}/mcp")),
+            agent_mcp_url: Some(mcp),
             agent_oauth_clients: vec![],
             harness_service_secret: Some(std::env::var("ADAM_FOUNDRY_SERVICE_SECRET")?),
         }),

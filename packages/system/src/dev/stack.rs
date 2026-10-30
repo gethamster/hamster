@@ -183,8 +183,8 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
             secrets.service_secret.clone(),
         ),
         ("STUDIO_HARNESS_URL", agent.clone()),
+        ("STUDIO_SYSTEM_AGENT_URL", agent.clone()),
         ("SYSTEM_TEAM_BIND", format!("127.0.0.1:{}", ports::STUDIO)),
-        ("SYSTEM_TEAM_AGENT_ORIGIN", agent.clone()),
         ("SYSTEM_TEAM_PUBLIC_ORIGIN", login::origin()),
         (
             "STUDIO_BOOTSTRAP_ORGANIZATION_ID",
@@ -358,12 +358,12 @@ fn banner(layout: &Layout, secrets: &Secrets, model: bool) -> Result<String> {
          \n  Studio            {}\
          \n  Sign in (founder) {founder}\
          \n  Teammate          run `cargo dev login --teammate` (links last two minutes)\
-         \n  Chief MCP         http://127.0.0.1:{}/mcp  (grants: {})\
+         \n  System MCP        {}/mcp  (grants: {})\
          \n  Claude coding     CLAUDE_CODE_OAUTH_TOKEN in .env, or Studio Settings > Coding subscriptions\
          \n  Logs and state    {}\
          \n\n  Ctrl-C stops everything; data and sandboxes persist.\n",
         login::origin(),
-        ports::CHIEF,
+        login::origin(),
         layout.path("fixture/clients.json").display(),
         layout.state.display(),
     );

@@ -1,7 +1,8 @@
 # System MCP tools
 
-Connected agents (Claude Code, Codex, others) reach System at `/mcp` on the host
-front door with a member's grant. Every tool acts as that member under current
+Connected agents (Claude Code, Codex, others) reach System at `/mcp` on the
+installation's public origin (for example `https://<tenant>.tryhamster.dev/mcp`)
+with a member's grant. Studio forwards it to the System agent, the MCP front door. Every tool acts as that member under current
 authorization; no caller supplies an actor, organization or credential. A refused
 call returns `isError` with `structuredContent.error`.
 

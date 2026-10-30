@@ -1,8 +1,7 @@
 //! External-agent transport. Foundry owns identity, live policy, and all workspace operations.
 use adam::channel::http::ChannelRequest;
 use adam::channels::auth::{
-    AuthError, AuthErrorOptions, AuthFn, OAuthResourceOptions, UnauthorizedChallenge,
-    extract_bearer_token, oauth_resource,
+    AuthError, AuthErrorOptions, AuthFn, UnauthorizedChallenge, extract_bearer_token,
 };
 use adam_protocol::{AuthAttributeValue, SessionAuthContext};
 use serde::Deserialize;
@@ -218,10 +217,10 @@ fn unavailable() -> AuthError {
     AuthError::Other("Agent authorization unavailable".into())
 }
 
-/// Explicit resource URL prevents proxy host headers from defining the OAuth audience.
-#[allow(clippy::disallowed_methods)]
+/// Bearer access for System MCP. Clients reach it through Studio's public `/mcp`, which
+/// adds the OAuth discovery challenge and metadata for the installation's origin.
 pub fn channel_auth() -> AuthFn {
-    let auth = AuthFn::new(|request| async move {
+    AuthFn::new(|request| async move {
         if extract_bearer_token(request.header("authorization")).is_none() {
             return Err(unauthenticated());
         }
@@ -229,41 +228,5 @@ pub fn channel_auth() -> AuthFn {
             .map_err(|_| unavailable())?
             .authenticate(&request)
             .await
-    });
-    match (
-        setting("SYSTEM_MCP_URL", "ADAM_EXTERNAL_MCP_RESOURCE"),
-        setting("SYSTEM_OAUTH_ISSUER", "ADAM_FOUNDRY_PUBLIC_ORIGIN"),
-    ) {
-        (None, None) => auth,
-        (Some(resource), Some(issuer)) => with_resource_metadata(auth, &resource, &issuer)
-            .expect("Valid SYSTEM_MCP_URL and SYSTEM_OAUTH_ISSUER"),
-        _ => panic!("SYSTEM_MCP_URL and SYSTEM_OAUTH_ISSUER must be configured together"),
-    }
-}
-
-/// Reads `name`, accepting its pre-rename spelling for one release.
-#[allow(clippy::disallowed_methods)] // Installation configuration, read once at startup.
-fn setting(name: &str, legacy: &str) -> Option<String> {
-    std::env::var(name).ok().or_else(|| {
-        let value = std::env::var(legacy).ok()?;
-        tracing::warn!(legacy, name, "deprecated setting; rename it");
-        Some(value)
     })
-}
-
-/// Use the exact same scope as Foundry's authorization and token endpoints.
-pub fn with_resource_metadata(
-    auth: AuthFn,
-    resource: &str,
-    issuer: &str,
-) -> Result<AuthFn, adam::channels::mcp::BoxError> {
-    oauth_resource(
-        vec![auth],
-        OAuthResourceOptions {
-            metadata_path: None,
-            resource: Some(resource.into()),
-            scopes: Some(vec!["system:access".into()]),
-            authorization_servers: vec![issuer.into()],
-        },
-    )
 }
