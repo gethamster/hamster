@@ -286,7 +286,7 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         && state.authz.check(actor, org, project, "read").await.is_ok()
     {
         result["acceptedKnowledge"] =
-            crate::knowledge_files::acceptance::current(state, project, None).await?;
+            crate::knowledge_files::acceptance::current(state, actor, org, project, None).await?;
     }
     Ok(result)
 }

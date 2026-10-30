@@ -52,18 +52,34 @@ pub(crate) async fn graph_at(
     revision: Option<Uuid>,
     storage: &Storage,
 ) -> AppResult<Arc<Graph>> {
-    let snapshot = load(state, authority, revision, storage).await?;
+    authorize(state, authority, "read").await?;
+    let mut snapshot = load_unchecked(state, authority.project_id, revision, storage).await?;
     let revision = snapshot.revision;
-    Ok(graph::cached(authority.project_id, revision, || {
+    let graph = graph::cached(authority.project_id, revision, || {
         Graph::build(
             revision,
             snapshot
                 .files
-                .into_iter()
-                .map(|(id, path, content, _)| (id, path, content))
+                .iter()
+                .map(|(id, path, content, _)| (*id, path.clone(), content.clone()))
                 .collect(),
         )
-    }))
+    });
+    // Cache only caller-independent data. Rebuild the caller's view after checking
+    // live resource policies so warmed graphs cannot retain revoked access.
+    filter_snapshot(state, authority, &mut snapshot).await?;
+    authorize(state, authority, "read").await?;
+    if snapshot.files.len() == graph.nodes.len() {
+        return Ok(graph);
+    }
+    Ok(Arc::new(Graph::build(
+        revision,
+        snapshot
+            .files
+            .into_iter()
+            .map(|(id, path, content, _)| (id, path, content))
+            .collect(),
+    )))
 }
 
 pub(super) async fn execute(
