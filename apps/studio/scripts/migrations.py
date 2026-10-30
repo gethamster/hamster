@@ -19,6 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1] / "server"
 MIGRATIONS = ROOT / "crates/studio-db/migrations"
+LEGACY_MIGRATIONS = ROOT / "crates/studio-db/legacy_migrations"
 SNAPSHOT = ROOT / "crates/studio-db/schema.sql"
 NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
 BASELINE_VERSION = 1
@@ -87,20 +88,35 @@ def guard(args):
     relative = MIGRATIONS.relative_to(Path(git("rev-parse", "--show-toplevel").strip()))
     changes, merged = git_changes(args.base, relative)
     problems, added = problems_for(current, changes, merged)
-    lintable = [n for n in added if NAME.match(n) and int(NAME.match(n)[1]) != BASELINE_VERSION]
+    legacy = sorted(path.name for path in LEGACY_MIGRATIONS.glob("*.sql"))
+    legacy_relative = LEGACY_MIGRATIONS.relative_to(Path(git("rev-parse", "--show-toplevel").strip()))
+    legacy_changes, legacy_merged = git_changes(args.base, legacy_relative)
+    # README is documentation, not a migration.
+    legacy_changes = {n: s for n, s in legacy_changes.items() if n.endswith('.sql')}
+    legacy_problems, legacy_added = problems_for(legacy, legacy_changes, legacy_merged)
+    problems += ["legacy history: " + p for p in legacy_problems]
+    for name in current:
+        version = int(name[:4]) if NAME.match(name) else 0
+        if version > 1 and version != 4:
+            counterpart = LEGACY_MIGRATIONS / (f"{version + 45:04}" + name[4:])
+            if not counterpart.is_file() or counterpart.read_bytes() != (MIGRATIONS / name).read_bytes():
+                problems.append(f"{name} must have an identical legacy-history migration at version {version + 45:04}")
+    lintable = [MIGRATIONS / n for n in added if NAME.match(n) and int(NAME.match(n)[1]) != BASELINE_VERSION]
+    mirrored = {f"{int(n[:4]) + 45:04}" + n[4:] for n in current if NAME.match(n) and int(n[:4]) > 1}
+    lintable += [LEGACY_MIGRATIONS / n for n in legacy_added
+                 if NAME.match(n) and int(n[:4]) > 45 and n not in mirrored]
     if args.squawk and lintable:
-        for name in lintable:
-            path = MIGRATIONS / name
+        for path in lintable:
             mode = "--no-assume-in-transaction" if no_transaction(path) else "--assume-in-transaction"
             result = subprocess.run([args.squawk, mode, "--pg-version=17.0", f"--exclude={SQUAWK_EXCLUDE}",
                                      str(path)], text=True)
             if result.returncode:
-                problems.append(f"{name} fails Squawk")
+                problems.append(f"{path.name} fails Squawk")
     elif lintable:
-        print(f"migration check: Squawk not run on {', '.join(lintable)} (pass --squawk)", file=sys.stderr)
+        print(f"migration check: Squawk not run on {', '.join(p.name for p in lintable)} (pass --squawk)", file=sys.stderr)
     if problems:
         fail(problems)
-    print(f"migration check: {len(current)} migrations, {len(added)} added, guard passed")
+    print(f"migration check: {len(current)} fresh and {len(legacy)} legacy migrations, guard passed")
 
 
 def database_url(admin_url, name):

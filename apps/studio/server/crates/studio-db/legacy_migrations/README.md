@@ -1,0 +1,28 @@
+# Existing installations
+
+SQLx records a version and checksum for each applied file. A squash is a fresh
+installation shortcut; it does not replace those receipts on an existing database.
+`studio migrate` recognizes the original version-1 checksum and continues this
+append-only history. It never edits, deletes, or baselines migration ledger rows.
+
+- 0001–0033 are byte-for-byte copies of the released history at System
+  `27e6cc21671f71efe5ccf45650d53873de604bc2`, including native Vertex at 0033.
+- 0034–0045 apply the knowledge/team changes squashed from the parallel history
+  at `3e412b12bb1008fa49b2579c96a512a34044e692^` (its 0033–0044).
+- 0046 preserves existing session identifiers under their current column name.
+- Later files mirror the post-baseline migrations with version offset 45.
+  Baseline 0004 is already present as historical 0033; it is not reapplied.
+
+Keep both histories immutable. Append each new common migration in `migrations/`
+and an identical file here numbered 45 higher. The guard and tests enforce this.
+Do not reintroduce old document-store deletion: legacy checkpoint/update/grant
+and accepted-head tables retain their contents for recovery. Equivalence tests
+compare every required current object while explicitly retaining those four
+retired tables.
+
+Upgrade during a quiesced maintenance window with a verified database and state
+backup. Run `studio migrate`, then start with `STUDIO_MIGRATE=verify`. Checksums,
+unknown history and dirty migrations remain errors. Interrupted transactional
+migrations roll back and resume through SQLx. A binary rollback across the session
+column rename requires restoring the matching pre-upgrade database and runtime
+state; replacing the executable alone is not a supported rollback.
