@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Pure and mocked provisioning checks; never creates live credentials or services."""
+import argparse
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import hashlib
+from pathlib import Path
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from unittest.mock import patch
+
+
+def module(name, file):
+    spec=importlib.util.spec_from_file_location(name,Path(__file__).with_name(file))
+    value=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(value)
+    return value
+
+boot=module("identity_run","run.py")
+builder=module("identity_build","build-native.py")
+launcher=module("identity_launch","launch-studio.py")
+assembler=module("identity_assemble","assemble-native.py")
+
+
+class IdentityInstaller(unittest.TestCase):
+    def test_plan_creates_nothing_and_starts_nothing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state=Path(temp)/"absent"
+            args=["run.py","--state-dir",str(state),"--postgres-container","fixture-pg","--studio-origin","http://localhost:18880"]
+            with patch("sys.argv",args), patch.object(boot,"run",side_effect=AssertionError("plan executed a command")), redirect_stdout(io.StringIO()) as output:
+                boot.main()
+            self.assertEqual(json.loads(output.getvalue())["status"],"planned")
+            self.assertFalse(state.exists())
+
+    def test_canonical_origins(self):
+        for origin in ("http://localhost:18881","https://identity.example","http://[::1]:18881"):
+            boot.canonical_origin(origin)
+        for origin in ("http://identity.example","https://identity.example/","https://u:p@identity.example","https://identity.example:443","https://identity.example?token=bad"):
+            with self.assertRaises(ValueError): boot.canonical_origin(origin)
+
+    def test_private_state_rejects_links_permissions_and_preserves_bytes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/"fixture"
+            path.write_text("synthetic-fixture")
+            path.chmod(0o644)
+            with self.assertRaises(ValueError): boot.private_write(path,"changed")
+            self.assertEqual(path.read_text(),"synthetic-fixture")
+            path.chmod(0o600)
+            linked=Path(temp)/"linked"
+            os.link(path,linked)
+            with self.assertRaises(ValueError): boot.private_file(path)
+            linked.unlink()
+            linked.symlink_to(path)
+            with self.assertRaises(ValueError): boot.private_write(linked,"changed")
+            self.assertEqual(path.read_text(),"synthetic-fixture")
+
+    def test_native_patch_is_exact_idempotent_and_refuses_upstream_drift(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            file=root/"cmd/start/start.go"
+            file.parent.mkdir(parents=True)
+            file.write_text(builder.BEFORE)
+            builder.patch_listener(root)
+            self.assertEqual(file.read_text(),builder.AFTER)
+            builder.patch_listener(root)
+            file.write_text("unexpected upstream source")
+            with self.assertRaises(ValueError): builder.patch_listener(root)
+
+    def test_stock_native_binary_is_rejected_before_process_start(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            binary=root/"bin/zitadel"
+            binary.parent.mkdir()
+            binary.write_text("synthetic-executable")
+            binary.chmod(0o700)
+            (root/"identity-build.json").write_text(json.dumps({"loopbackOnly":False}))
+            args=argparse.Namespace(native_binary=binary)
+            with patch.object(boot.subprocess,"Popen",side_effect=AssertionError("stock native process started")):
+                with self.assertRaises(ValueError): boot.native_start(args,root,{},False)
+
+    def test_native_catalog_hook_starts_identity_before_studio_and_loads_private_config(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            binary=root/"bin/zitadel";binary.parent.mkdir();binary.write_bytes(b"synthetic-archive-binary")
+            receipt=root/"identity-build.json";receipt.write_text(json.dumps({"upstreamCommit":boot.REVISION,"loopbackOnly":True,"binarySha256":hashlib.sha256(binary.read_bytes()).hexdigest(),"platform":{"os":"darwin","architecture":"arm64"}}))
+            runner=root/"bin/run.py";runner.write_text("# synthetic archive launcher")
+            archive=root/"identity.tar.gz"
+            with tarfile.open(archive,"w:gz") as output:
+                for path in (binary,receipt,runner): output.add(path,arcname=str(path.relative_to(root)))
+            catalog={"profile":{"artifacts":{"studio":{"platform":{"os":"darwin","architecture":"arm64"}}},"services":{"postgres":{},"studio":{"artifact":"studio","environment":{}}}},"order":["postgres","studio"]}
+            value=assembler.assemble(catalog,archive,"http://localhost:18880",18883)
+            self.assertEqual(value["order"],["postgres","identity","studio"])
+            self.assertIn("--foreground",value["profile"]["services"]["identity"]["arguments"])
+            self.assertIn("SYSTEM_IDENTITY_CONFIG_FILE",value["profile"]["services"]["studio"]["environment"])
+            config=root/"backend.json"
+            config.write_text(json.dumps({"STUDIO_ZITADEL_API_URL":"http://127.0.0.1:18883","STUDIO_OIDC_ISSUER":"http://localhost:18883","STUDIO_OIDC_CLIENT_ID":"fixture-client","STUDIO_ZITADEL_ORG_ID":"fixture-org","STUDIO_IDENTITY_MODE":"local","STUDIO_ZITADEL_SERVICE_KEY_FILE":str(root/"fixture-key")}));config.chmod(0o600)
+            program=root/"original.py";program.write_text('import os,sys,json; print(json.dumps({"client":os.environ["STUDIO_OIDC_CLIENT_ID"],"arguments":sys.argv[1:],"cwd":os.getcwd(),"retained":os.environ["EXISTING_SETTING"]}))')
+            result=subprocess.check_output([sys.executable,"-I",str(Path(__file__).with_name("launch-studio.py")),sys.executable,str(program),"--existing-argument","value"],env=os.environ|{"SYSTEM_IDENTITY_CONFIG_FILE":str(config),"EXISTING_SETTING":"retained"},cwd=root,text=True)
+            observed=json.loads(result)
+            self.assertEqual(observed,{"client":"fixture-client","arguments":["--existing-argument","value"],"cwd":str(root.resolve()),"retained":"retained"})
+            config.chmod(0o644)
+            with self.assertRaises(ValueError): launcher.load(config)
+
+
+if __name__ == "__main__": unittest.main()

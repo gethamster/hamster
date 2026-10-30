@@ -2,7 +2,10 @@ use super::super::{InstallOptions, ReleaseSource};
 use super::*;
 fn candidate(root: &Path) -> PreparedInstall {
     let config = root.join("input.json");
-    private_json(&config,&json!({"FOUNDRY_GOOGLE_CLIENT_ID":"fixture-client","FOUNDRY_GOOGLE_CLIENT_SECRET":"fixture-secret","FOUNDRY_BOOTSTRAP_SUBJECT":"fixture-owner","OPENAI_API_KEY":"fixture-model"})).unwrap();
+    let key = root.join("fixture-identity-key.json");
+    fs::write(&key, "synthetic-key-fixture").unwrap();
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+    private_json(&config,&json!({"FOUNDRY_GOOGLE_CLIENT_ID":"fixture-client","FOUNDRY_GOOGLE_CLIENT_SECRET":"fixture-secret","FOUNDRY_BOOTSTRAP_SUBJECT":"fixture-owner","OPENAI_API_KEY":"fixture-model","STUDIO_ZITADEL_API_URL":"http://127.0.0.1:18881","STUDIO_OIDC_ISSUER":"http://localhost:18881","STUDIO_OIDC_CLIENT_ID":"fixture-client","STUDIO_ZITADEL_ORG_ID":"fixture-org","STUDIO_IDENTITY_MODE":"local","STUDIO_ZITADEL_SERVICE_KEY_FILE":key})).unwrap();
     private_json(&root.join("credentials.json"),&json!({"bridge":{"hello":"a","calculator":"b","notes":"c"},"release":"r","signals":"s","acceptance":"key"})).unwrap();
     PreparedInstall {
         options: InstallOptions {
@@ -788,43 +791,27 @@ fn historical_dns_capture_preserves_existing_optional_owner_field_recovery() {
 }
 
 #[test]
-fn standalone_local_install_does_not_request_google_and_retains_setup_capability() {
+fn dedicated_identity_is_retained_without_generating_native_password_capability() {
     let temp = tempfile::tempdir().unwrap();
     let p = candidate(temp.path());
-    let path = p.options.config.as_ref().unwrap();
-    private_json(
-        path,
-        &json!({"SYSTEM_CONFIG_INPUT_ONLY":"1", "OPENAI_API_KEY":"fixture-model"}),
-    )
-    .unwrap();
     configure(&p).unwrap();
-    let runtime = read(&p).unwrap();
-    assert_eq!(runtime.studio_env["FOUNDRY_LOCAL_AUTH"], "true");
-    for key in [
-        "FOUNDRY_GOOGLE_CLIENT_ID",
-        "FOUNDRY_GOOGLE_CLIENT_SECRET",
-        "FOUNDRY_BOOTSTRAP_SUBJECT",
-    ] {
-        assert!(!runtime.studio_env.contains_key(key));
-    }
-    let setup = PathBuf::from(&runtime.studio_env["FOUNDRY_LOCAL_SETUP_TOKEN_FILE"]);
-    let original = fs::read(&setup).unwrap();
+    let before = read(&p).unwrap();
+    let key = PathBuf::from(&before.studio_env["STUDIO_ZITADEL_SERVICE_KEY_FILE"]);
+    let bytes = fs::read(&key).unwrap();
+    assert!(!before.studio_env.contains_key("FOUNDRY_LOCAL_AUTH"));
+    assert!(!temp.path().join("config/studio-local-setup-token").exists());
+    configure(&p).unwrap();
+    let after = read(&p).unwrap();
     assert_eq!(
-        fs::metadata(&setup).unwrap().permissions().mode() & 0o777,
-        0o600
+        after.studio_env["STUDIO_OIDC_CLIENT_ID"],
+        before.studio_env["STUDIO_OIDC_CLIENT_ID"]
     );
-    assert!(
-        !runtime
-            .native_env
-            .contains_key("FOUNDRY_LOCAL_SETUP_TOKEN_FILE")
-    );
-    configure(&p).unwrap();
-    assert_eq!(fs::read(setup).unwrap(), original);
-    assert_eq!(read(&p).unwrap().organization_id, runtime.organization_id);
+    assert_eq!(after.organization_id, before.organization_id);
+    assert_eq!(fs::read(key).unwrap(), bytes);
 }
 
 #[test]
-fn explicit_local_auth_disable_keeps_external_auth_requirement() {
+fn missing_dedicated_identity_fails_closed_without_requesting_google_credentials() {
     let temp = tempfile::tempdir().unwrap();
     let p = candidate(temp.path());
     private_json(p.options.config.as_ref().unwrap(), &json!({"SYSTEM_CONFIG_INPUT_ONLY":"1", "FOUNDRY_LOCAL_AUTH":"false", "OPENAI_API_KEY":"fixture-model"})).unwrap();
@@ -832,40 +819,7 @@ fn explicit_local_auth_disable_keeps_external_auth_requirement() {
         configure(&p)
             .unwrap_err()
             .to_string()
-            .contains("FOUNDRY_GOOGLE_CLIENT_ID")
+            .contains("STUDIO_ZITADEL_API_URL")
     );
     assert!(!temp.path().join("config/studio-local-setup-token").exists());
-}
-
-#[test]
-fn explicit_local_disable_preserves_capability_and_identity_for_later_reenablement() {
-    let temp = tempfile::tempdir().unwrap();
-    let p = candidate(temp.path());
-    configure(&p).unwrap();
-    let before = read(&p).unwrap();
-    let capability = PathBuf::from(&before.studio_env["FOUNDRY_LOCAL_SETUP_TOKEN_FILE"]);
-    let bytes = fs::read(&capability).unwrap();
-    let path = p.options.config.as_ref().unwrap();
-    let mut values: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    values["FOUNDRY_LOCAL_AUTH"] = json!("false");
-    private_json(path, &values).unwrap();
-    configure(&p).unwrap();
-    let disabled = read(&p).unwrap();
-    assert_eq!(disabled.studio_env["FOUNDRY_LOCAL_AUTH"], "false");
-    assert!(
-        !disabled
-            .studio_env
-            .contains_key("FOUNDRY_LOCAL_SETUP_TOKEN_FILE")
-    );
-    assert_eq!(disabled.native_env, before.native_env);
-    assert_eq!(disabled.organization_id, before.organization_id);
-    assert_eq!(fs::read(&capability).unwrap(), bytes);
-    values["FOUNDRY_LOCAL_AUTH"] = json!("true");
-    private_json(path, &values).unwrap();
-    configure(&p).unwrap();
-    assert_eq!(
-        read(&p).unwrap().studio_env["FOUNDRY_LOCAL_SETUP_TOKEN_FILE"],
-        capability.to_string_lossy()
-    );
-    assert_eq!(fs::read(capability).unwrap(), bytes);
 }

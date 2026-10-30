@@ -182,12 +182,25 @@ pub(super) fn configure(
     } else {
         "0.0.0.0:8080"
     };
-    let local_settings: BTreeMap<String, String> = config
+    let mut local_settings: BTreeMap<String, String> = config
         .get("studio")
         .cloned()
         .map(serde_json::from_value)
         .transpose()?
         .unwrap_or_default();
+    if catalog.profile.services.contains_key("identity")
+        && !crate::install::apps::local_auth::KEYS
+            .iter()
+            .any(|key| local_settings.contains_key(*key))
+    {
+        local_settings.insert(
+            "SYSTEM_IDENTITY_CONFIG_FILE".into(),
+            state
+                .join("config/studio-identity/backend.json")
+                .display()
+                .to_string(),
+        );
+    }
     let local_auth =
         crate::install::apps::local_auth::configure(scope, state, &local_settings, &origin, bind)?;
     let mut studio = BTreeMap::from([
@@ -259,8 +272,10 @@ mod tests {
             json!({"schemaVersion":1,"profile":{"schemaVersion":1,"name":"test","artifacts":{"service":artifact},"services":services},"order":["postgres","studio","agent","runs","discovery","bridge","rustfs"]}),
         )?)
     }
-    fn input() -> Value {
-        json!({"host":{"enrollment":"deferred","installation_id":uuid::Uuid::new_v4().to_string(),"public_origin":"https://1h31c.tryhamster.dev"}})
+    fn input(state: &Path) -> Value {
+        let key = state.join("fixture-identity-key.json");
+        write_json(&key, &json!({"fixture":true})).unwrap();
+        json!({"host":{"enrollment":"deferred","installation_id":uuid::Uuid::new_v4().to_string(),"public_origin":"https://1h31c.tryhamster.dev"},"studio":{"STUDIO_ZITADEL_API_URL":"http://127.0.0.1:18883","STUDIO_OIDC_ISSUER":"https://1h31c.tryhamster.dev","STUDIO_OIDC_CLIENT_ID":"fixture-client","STUDIO_ZITADEL_ORG_ID":"fixture-org","STUDIO_ZITADEL_SERVICE_KEY_FILE":key,"STUDIO_IDENTITY_MODE":"hosted"}})
     }
     #[test]
     fn deferred_trust_is_private_unique_idempotent_and_has_no_fake_users() -> Result<()> {
@@ -270,7 +285,7 @@ mod tests {
         let second_dir = tempfile::tempdir()?;
         let second = second_dir.path().canonicalize()?;
         let mut catalog = catalog()?;
-        let mut config = input();
+        let mut config = input(&first);
         configure(&mut catalog, first.as_path(), &mut config, "foundry")?;
         assert!(
             first
@@ -299,7 +314,12 @@ mod tests {
             original,
             fs::read(first.as_path().join("host-postgres-secret.json"))?
         );
-        configure(&mut catalog, second.as_path(), &mut input(), "foundry")?;
+        configure(
+            &mut catalog,
+            second.as_path(),
+            &mut input(&second),
+            "foundry",
+        )?;
         assert_ne!(
             credentials,
             serde_json::from_slice::<Value>(&fs::read(second.as_path().join("credentials.json"))?)?
@@ -345,7 +365,7 @@ mod tests {
                 "retained-runtime-libraries".into(),
             );
         for state in [&first, &second] {
-            configure(&mut catalog, state, &mut input(), "foundry")?;
+            configure(&mut catalog, state, &mut input(state), "foundry")?;
             let agent = &catalog.profile.services["agent"].environment;
             assert_eq!(
                 agent,
@@ -380,38 +400,38 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn deferred_local_setup_is_private_and_never_enables_public_hosts() -> Result<()> {
+    fn deferred_identity_is_dedicated_in_local_and_hosted_modes() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
         let mut catalog = catalog()?;
-        let mut local = input();
+        let mut local = input(&root);
         local["host"]["public_origin"] = json!("http://localhost:8080");
         configure(&mut catalog, &root, &mut local, "local")?;
         let env = &catalog.profile.services["studio"].environment;
         assert_eq!(env["FOUNDRY_BIND"], "127.0.0.1:8080");
         assert_eq!(env["FOUNDRY_PUBLIC_ORIGIN"], "http://localhost:8080");
-        assert_eq!(env["FOUNDRY_LOCAL_AUTH"], "true");
-        let file = PathBuf::from(&env["FOUNDRY_LOCAL_SETUP_TOKEN_FILE"]);
+        assert!(!env.contains_key("FOUNDRY_LOCAL_AUTH"));
+        let file = PathBuf::from(&env["STUDIO_ZITADEL_SERVICE_KEY_FILE"]);
         let original = fs::read(&file)?;
-        assert_eq!(original.len(), 65);
         configure(&mut catalog, &root, &mut local, "local")?;
         assert_eq!(fs::read(file)?, original);
-        configure(&mut catalog, &root, &mut input(), "foundry")?;
+        configure(&mut catalog, &root, &mut input(&root), "foundry")?;
         let env = &catalog.profile.services["studio"].environment;
         assert_eq!(env["FOUNDRY_BIND"], "0.0.0.0:8080");
         assert!(!env.contains_key("FOUNDRY_LOCAL_AUTH"));
         assert!(!env.contains_key("FOUNDRY_LOCAL_SETUP_TOKEN_FILE"));
+        assert_eq!(env["STUDIO_OIDC_CLIENT_ID"], "fixture-client");
         Ok(())
     }
 
     #[test]
-    fn deferred_local_auth_can_be_explicitly_disabled() -> Result<()> {
+    fn legacy_local_auth_flag_cannot_disable_dedicated_identity() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
         let mut catalog = catalog()?;
-        let mut local = input();
+        let mut local = input(&root);
         local["host"]["public_origin"] = json!("http://localhost:8080");
-        local["studio"] = json!({"FOUNDRY_LOCAL_AUTH":"false"});
+        local["studio"]["FOUNDRY_LOCAL_AUTH"] = json!("false");
         configure(&mut catalog, &root, &mut local, "local")?;
         assert!(
             !catalog.profile.services["studio"]

@@ -19,7 +19,18 @@ impl Drop for Installation {
 fn archive(root: &Path) -> Result<Vec<u8>> {
     fs::write(
         root.join("service.rs"),
-        "fn main() { loop { std::thread::sleep(std::time::Duration::from_secs(1)); } }",
+        r#"fn main() {
+            if let Ok(port) = std::env::var("TEST_HTTP_PORT") {
+                use std::io::{Read, Write};
+                let listener = std::net::TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();
+                for stream in listener.incoming() {
+                    if let Ok(mut stream) = stream {
+                        let mut buffer = [0u8;1024]; let _ = stream.read(&mut buffer);
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    }
+                }
+            } else { loop { std::thread::sleep(std::time::Duration::from_secs(1)); } }
+        }"#,
     )?;
     ensure!(
         Command::new("rustc")
@@ -422,5 +433,117 @@ fn update_inputs_are_private_and_never_use_ambient_provider_credentials() -> Res
     let value: Value = serde_json::from_slice(&fs::read(input.path())?)?;
     assert_eq!(value["custom"]["token"], "kept");
     assert_eq!(value["SYSTEM_CONFIG_INPUT_ONLY"], "1");
+    Ok(())
+}
+
+#[test]
+fn historical_complete_receipt_can_stop_adopt_and_add_identity_without_replacing_state()
+-> Result<()> {
+    let installation = installation()?;
+    let receipt_path = installation.state.join("installation.json");
+    let mut receipt: Value = serde_json::from_slice(&fs::read(&receipt_path)?)?;
+    let mut old = installation.catalog.clone();
+    old["completeSystem"] = json!(true);
+    for name in [
+        "postgres",
+        "studio",
+        "agent",
+        "discovery",
+        "horde",
+        "bridge",
+        "releases",
+        "signals",
+        "clickstack",
+        "walgit",
+        "rustfs",
+        "clickhouse",
+    ] {
+        old["profile"]["services"][name] = old["profile"]["services"]["two"].clone();
+        old["order"].as_array_mut().unwrap().push(json!(name));
+    }
+    old["profile"]["services"]["studio"]["environment"] =
+        json!({"FOUNDRY_PUBLIC_ORIGIN":"http://localhost:18410"});
+    receipt["catalog"] = old.clone();
+    super::write_json(&receipt_path, &receipt)?;
+    fs::write(&installation.baseline, serde_json::to_vec(&old)?)?;
+    let parsed = super::read_receipt(&installation.state, "local")?;
+    assert!(
+        super::validate(&parsed.catalog).is_err(),
+        "new candidate admission must reject identityless catalogs"
+    );
+    validate_baseline(&installation.state, "local", &installation.baseline)?;
+    assert!(
+        installed(&installation.state, "local")?["profile"]["services"]
+            .get("identity")
+            .is_none()
+    );
+    let names: Vec<String> = parsed.catalog.order.clone();
+    runtime::start_selected(&parsed.catalog, &installation.state, &names)?;
+    assert_eq!(health(&installation.state, "local")?["healthy"], true);
+    let options = InstallOptions {
+        scope: "local".into(),
+        state: installation.state.clone(),
+        source: ReleaseSource::Directory(installation.root.path().canonicalize()?.join("release")),
+        port_offset: 1250,
+        config: None,
+    };
+    crate::native_install::run("stop", &options)?;
+    assert_eq!(health(&installation.state, "local")?["healthy"], false);
+    crate::native_install::run("start", &options)?;
+    let before: Value =
+        serde_json::from_slice(&fs::read(installation.state.join("processes.json"))?)?;
+    let credentials = fs::read(installation.state.join("native-generated.json"))?;
+    let private = fs::read(installation.state.join("config/private"))?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let actual_port = listener.local_addr()?.port();
+    ensure!(actual_port > 2274, "fixture ephemeral port is too low");
+    drop(listener);
+    let mut next = old;
+    next["profile"]["artifacts"]["zitadel"] = next["profile"]["artifacts"]["two"].clone();
+    next["profile"]["services"]["identity"] = json!({"artifact":"zitadel","role":"service","executable":"service","arguments":["--studio-origin","http://localhost:18410","--issuer","http://localhost:18883"],"ports":{"http":actual_port-1250},"stateDirectories":[],"environment":{"TEST_HTTP_PORT":"{port:http}"},"inheritEnvironment":[]});
+    let position = next["order"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|name| name == "studio")
+        .unwrap();
+    next["order"]
+        .as_array_mut()
+        .unwrap()
+        .insert(position, json!("identity"));
+    next["readiness"]["identity"] = json!({"tcpPort":"http"});
+    let candidate = installation
+        .root
+        .path()
+        .canonicalize()?
+        .join("release/identity-candidate.json");
+    fs::write(&candidate, serde_json::to_vec(&next)?)?;
+    assert_eq!(
+        apply(
+            &installation.state,
+            "local",
+            &candidate,
+            &["identity".into()],
+            None
+        )?["healthy"],
+        true
+    );
+    let after: Value =
+        serde_json::from_slice(&fs::read(installation.state.join("processes.json"))?)?;
+    for (name, process) in before.as_object().unwrap() {
+        assert_eq!(&after[name], process, "existing process changed: {name}");
+    }
+    assert!(after.get("identity").is_some());
+    assert_eq!(
+        fs::read(installation.state.join("native-generated.json"))?,
+        credentials
+    );
+    assert_eq!(
+        fs::read(installation.state.join("config/private"))?,
+        private
+    );
+    let adopted = super::read_receipt(&installation.state, "local")?;
+    assert_eq!(adopted.port_offset, Some(1250));
+    assert!(adopted.catalog.profile.services.contains_key("identity"));
     Ok(())
 }
