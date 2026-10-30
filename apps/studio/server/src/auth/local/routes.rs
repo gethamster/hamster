@@ -140,7 +140,7 @@ async fn login(
     sqlx::query("DELETE FROM local_auth_attempts WHERE window_start<now()-interval '10 minutes'")
         .execute(&state.pool)
         .await?;
-    let attempts: i64 = sqlx::query_scalar("INSERT INTO local_auth_attempts(username_hash) VALUES($1) ON CONFLICT(username_hash) DO UPDATE SET attempts=CASE WHEN local_auth_attempts.window_start<now()-interval '1 minute' THEN 1 ELSE local_auth_attempts.attempts+1 END,window_start=CASE WHEN local_auth_attempts.window_start<now()-interval '1 minute' THEN now() ELSE local_auth_attempts.window_start END RETURNING attempts")
+    let attempts: i32 = sqlx::query_scalar("INSERT INTO local_auth_attempts(username_hash) VALUES($1) ON CONFLICT(username_hash) DO UPDATE SET attempts=CASE WHEN local_auth_attempts.window_start<now()-interval '1 minute' THEN 1 ELSE local_auth_attempts.attempts+1 END,window_start=CASE WHEN local_auth_attempts.window_start<now()-interval '1 minute' THEN now() ELSE local_auth_attempts.window_start END RETURNING attempts")
         .bind(crate::auth::hash(&username)).fetch_one(&state.pool).await?;
     if attempts > 10 {
         return Ok(crate::auth::response(
