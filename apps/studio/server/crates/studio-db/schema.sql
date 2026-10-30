@@ -997,7 +997,7 @@ CREATE TABLE public.identity_enrollment_flows (
     kind text NOT NULL,
     provider_id text,
     expires_at timestamp with time zone DEFAULT (now() + '00:05:00'::interval) NOT NULL,
-    CONSTRAINT identity_enrollment_flows_kind_check CHECK ((kind = ANY (ARRAY['passkey'::text, 'totp'::text])))
+    CONSTRAINT identity_enrollment_flows_kind_check CHECK ((kind = ANY (ARRAY['passkey'::text, 'totp'::text, 'provider'::text])))
 );
 
 --

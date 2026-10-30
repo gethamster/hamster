@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Field } from '../admin/AdminControls';
-import { assertionOptions, bindingExpired, credentialJson, decode, expiry, loadConfiguration, send, type LoginConfig } from './identity-client';
+import { assertionOptions, bindingExpired, credentialJson, decode, expiry, loadConfiguration, loadPasswordPolicy, passwordRequirements, send, type LoginConfig, type PasswordPolicy } from './identity-client';
 
 type Recovery = { subject: string; code: string; emailCode?: string };
 type Flow = { id: string; token: string; enrollment: boolean; expiresAt: number; secret?: string };
@@ -26,15 +26,26 @@ function callbackFlow(): Flow | null {
 }
 export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated: () => Promise<void>; sessionError?: string }) {
   const [config, setConfig] = useState<LoginConfig | null>(null);
-  const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
-  const [loginName, setLoginName] = useState(''), [password, setPassword] = useState(''), [name, setName] = useState(''), [setupToken, setSetupToken] = useState('');
+  const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState(() => {
+    const code = new URLSearchParams(window.location.search).get('identityError');
+    return code === 'existingAccount' ? 'An account with this email already exists. Sign in, then connect the provider in Settings → Security.' : code ? 'Provider sign-in could not finish. Try again.' : '';
+  }), [notice, setNotice] = useState('');
+  const [loginName, setLoginName] = useState(''), [password, setPassword] = useState(''), [setupToken, setSetupToken] = useState('');
   const [screen, setScreen] = useState<'login' | 'setup' | 'recover'>('login');
+  const [passwordPolicy, setPasswordPolicy] = useState<PasswordPolicy | null>(null), [policyError, setPolicyError] = useState('');
+  const policyId = useId();
+  async function readPasswordPolicy() {
+    setPolicyError('');
+    try { const policy = await loadPasswordPolicy(); if (alive.current) setPasswordPolicy(policy); }
+    catch (e) { if (alive.current) setPolicyError(e instanceof Error ? e.message : 'Password requirements are unavailable.'); }
+  }
   const [recovery, setRecovery] = useState(recoveryLink);
   const [invalidRecovery] = useState(() => /(?:^#|&)(?:invite|reset)=/.test(window.location.hash) && !recoveryLink());
   const [flow, setFlow] = useState<Flow | null>(callbackFlow), [code, setCode] = useState('');
   const [passkeyPending, setPasskeyPending] = useState(false);
   const alive = useRef(true), operating = useRef(false), passkeyAbort = useRef<AbortController | null>(null);
   const authRequest = new URLSearchParams(window.location.search).get('authRequest');
+  useEffect(() => { if (screen === 'setup') void readPasswordPolicy(); }, [screen]);
   async function reload() {
     setLoading(true); setError('');
     try { const value = await loadConfiguration(); if (alive.current) { setConfig(value); setFlow(current => current && !current.token ? { ...current, token: value.loginToken } : current); } }
@@ -106,7 +117,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
         if (alive.current) setNotice(value.message || 'If this account can recover its password, a recovery link will be sent.');
       } else {
         await finish(await send(screen === 'setup' ? '/auth/signup' : '/auth/password', screen === 'setup'
-          ? { email: loginName, name, password, setupToken: setupToken || undefined, loginToken: binding.loginToken }
+          ? { email: loginName, password, setupToken: setupToken || undefined, loginToken: binding.loginToken }
           : { loginName, password, authRequest, loginToken: binding.loginToken }), binding);
       }
     });
@@ -130,7 +141,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   const normalLogin = !flow && !recovery && screen === 'login';
   function changeScreen(next: typeof screen) { restart(); setScreen(next); setError(''); }
   return <main className="flex min-h-screen items-center justify-center bg-background p-6"><div className="grid w-full max-w-sm gap-5">
-    <div><h1 className="text-2xl font-semibold">{config?.mode === 'dashboard' ? 'Your teams' : 'Studio'}</h1><p className="mt-2 text-sm text-muted-foreground">{flow ? flow.enrollment ? 'Set up your authenticator to finish signing in.' : 'Verify your authenticator code.' : recovery ? 'Choose your new password.' : screen === 'setup' ? 'Create the owner account for this installation.' : screen === 'recover' ? 'Request a password recovery link.' : 'Sign in to your workspace.'}</p></div>
+    <div><h1 className="text-2xl font-semibold">{config?.mode === 'dashboard' ? 'Your teams' : 'Studio'}</h1><p className="mt-2 text-sm text-muted-foreground">{flow ? flow.enrollment ? 'Set up your authenticator to finish signing in.' : 'Verify your authenticator code.' : recovery ? 'Choose your new password.' : screen === 'setup' ? 'Create your account.' : screen === 'recover' ? 'Request a password recovery link.' : 'Sign in to your workspace.'}</p></div>
     {(error || sessionError) && <p role="alert" className="text-sm text-destructive">{error || sessionError}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {invalidRecovery && <p role="alert" className="text-sm text-destructive">This recovery link is invalid. Request a new link to reset your password.</p>}
@@ -138,7 +149,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     {!loading && !config && <Button variant="secondary" onClick={() => void reload()}>Try again</Button>}
     {config && !loading && <>
       {!config.configured && <p role="status" className="text-sm">{config.local?.migrationRequired ? 'An administrator needs to migrate this installation’s accounts to its dedicated identity service.' : 'An administrator needs to configure this installation’s identity service.'}</p>}
-      {config.configured && <form className="grid gap-4" onSubmit={submit} aria-label={flow ? 'Verify sign-in' : recovery ? 'Reset password' : screen === 'setup' ? 'Set up installation' : screen === 'recover' ? 'Recover password' : 'Sign in'}>
+      {config.configured && <form className="grid gap-4" onSubmit={submit} aria-label={flow ? 'Verify sign-in' : recovery ? 'Reset password' : screen === 'setup' ? 'Sign up' : screen === 'recover' ? 'Recover password' : 'Sign in'}>
         <fieldset disabled={busy} className="grid min-w-0 gap-4">
           {flow ? <>
             {flow.secret && <><Field label="Authenticator setup secret"><Input readOnly value={flow.secret} autoComplete="off" /></Field><p className="text-xs text-muted-foreground">Add this secret to your authenticator. Verification expires after five minutes.</p></>}
@@ -150,11 +161,12 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
             <Field label="Authenticator code"><Input autoFocus autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={code} onChange={e => setCode(e.target.value)} required /></Field>
             <Button type="submit" disabled={flow.enrollment && !flow.secret}>{busy ? 'Verifying…' : 'Verify'}</Button>
           </> : <>
-            {screen === 'setup' && !recovery && <Field label="Name"><Input autoComplete="name" value={name} onChange={e => setName(e.target.value)} maxLength={200} required /></Field>}
-            {!recovery && <Field label={screen === 'setup' ? 'Email' : 'Username'}><Input type={screen === 'setup' ? 'email' : 'text'} autoComplete="username" autoCapitalize="none" spellCheck={false} value={loginName} onChange={e => setLoginName(e.target.value)} required /></Field>}
-            {screen !== 'recover' && <Field label={recovery ? 'New password' : 'Password'}><Input type="password" autoComplete={recovery || screen === 'setup' ? 'new-password' : 'current-password'} maxLength={1024} value={password} onChange={e => setPassword(e.target.value)} required /></Field>}
-            {screen === 'setup' && <Field label={config.setupTokenRequired ? "Setup token" : "Setup token (if provided by your administrator)"}><Input type="password" autoComplete="off" value={setupToken} onChange={e => setSetupToken(e.target.value)} required={config.setupTokenRequired} /></Field>}
-            <Button type="submit">{busy ? 'Please wait…' : recovery ? 'Set password and sign in' : screen === 'recover' ? 'Send recovery link' : screen === 'setup' ? 'Create owner account' : 'Sign in'}</Button>
+            {!recovery && <Field label="Email"><Input type="email" autoComplete="username" autoCapitalize="none" spellCheck={false} value={loginName} onChange={e => setLoginName(e.target.value)} required /></Field>}
+            {screen !== 'recover' && <Field label={recovery ? 'New password' : 'Password'}><Input type="password" autoComplete={recovery || screen === 'setup' ? 'new-password' : 'current-password'} minLength={screen === 'setup' ? passwordPolicy?.minLength : undefined} maxLength={1024} aria-describedby={screen === 'setup' ? policyId : undefined} value={password} onChange={e => setPassword(e.target.value)} required /></Field>}
+            {screen === 'setup' && <p id={policyId} role={policyError ? 'alert' : undefined} className="text-sm text-muted-foreground">{passwordPolicy ? passwordRequirements(passwordPolicy) : policyError || 'Loading password requirements…'}</p>}
+            {screen === 'setup' && policyError && <Button type="button" variant="ghost" onClick={() => void readPasswordPolicy()}>Try again</Button>}
+            {screen === 'setup' && config.setupTokenRequired && <Field label="Setup token"><Input type="password" autoComplete="off" value={setupToken} onChange={e => setSetupToken(e.target.value)} required /></Field>}
+            <Button type="submit" disabled={screen === 'setup' && !passwordPolicy}>{busy ? 'Please wait…' : recovery ? 'Set password and sign in' : screen === 'recover' ? 'Send recovery link' : screen === 'setup' ? 'Create account' : 'Sign in'}</Button>
           </>}
         </fieldset>
       </form>}
@@ -165,7 +177,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
       }}>Continue with {provider.name}</Button>)}
       {normalLogin && config.mode === 'tenant' && !config.providers.some(p => p.kind === 'federation') && <Button variant="secondary" disabled={busy} onClick={() => window.location.assign('/auth/login')}>Sign in with your authority</Button>}
       {config.configured && normalLogin && <Button variant="ghost" disabled={busy} onClick={() => changeScreen('recover')}>Forgot password?</Button>}
-      {config.configured && config.setupAvailable && normalLogin && <Button variant="ghost" disabled={busy} onClick={() => changeScreen('setup')}>Set up this installation</Button>}
+      {config.configured && config.signupAvailable && normalLogin && <Button variant="ghost" disabled={busy} onClick={() => changeScreen('setup')}>Sign up</Button>}
       {(flow || screen !== 'login') && <Button variant="ghost" disabled={busy} onClick={() => changeScreen('login')}>{flow ? 'Restart sign-in' : 'Back to sign in'}</Button>}
       {passkeyPending && <Button variant="ghost" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey sign-in</Button>}
     </>}

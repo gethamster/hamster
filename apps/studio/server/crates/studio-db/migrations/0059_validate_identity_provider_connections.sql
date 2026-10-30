@@ -1,0 +1,1 @@
+ALTER TABLE identity_enrollment_flows VALIDATE CONSTRAINT identity_enrollment_flows_kind_check;
