@@ -1331,7 +1331,7 @@ fn external_creation(intent: &Value, org: &str) -> AppResult<(&'static str, Valu
         .as_object_mut()
         .ok_or(AppError::Unauthorized)?;
     // OIDC permits name without given_name or family_name; Zitadel requires both.
-    // These display-only defaults never alter email verification or identity links.
+    // Display defaults leave email verification and the linked provider/subject IDs intact.
     let display = profile
         .get("displayName")
         .and_then(Value::as_str)
@@ -1348,6 +1348,18 @@ fn external_creation(intent: &Value, org: &str) -> AppResult<(&'static str, Valu
                 profile.insert(field.into(), json!(fallback));
             }
             _ => return Err(AppError::Unauthorized),
+        }
+    }
+    if let Some(links) = human.get_mut("idpLinks") {
+        for link in links.as_array_mut().ok_or(AppError::Unauthorized)? {
+            let link = link.as_object_mut().ok_or(AppError::Unauthorized)?;
+            match link.get("userName") {
+                Some(Value::String(value)) if !value.trim().is_empty() => {}
+                None | Some(Value::String(_)) => {
+                    link.insert("userName".into(), json!(display));
+                }
+                _ => return Err(AppError::Unauthorized),
+            }
         }
     }
     let path = if current {
@@ -1609,13 +1621,25 @@ mod creation_tests {
         assert_eq!(created["human"]["profile"]["givenName"], "External fixture");
         assert_eq!(created["human"]["profile"]["familyName"], "User");
         assert_eq!(created["human"]["email"], human["email"]);
-        assert_eq!(created["human"]["idpLinks"], human["idpLinks"]);
-        let original = json!({"profile":{"givenName":"Original","familyName":"Name"},"email":{"isVerified":false}});
+        assert_eq!(
+            created["human"]["idpLinks"][0]["idpId"],
+            human["idpLinks"][0]["idpId"]
+        );
+        assert_eq!(
+            created["human"]["idpLinks"][0]["userId"],
+            human["idpLinks"][0]["userId"]
+        );
+        assert_eq!(
+            created["human"]["idpLinks"][0]["userName"],
+            "External fixture"
+        );
+        let original = json!({"profile":{"givenName":"Original","familyName":"Name"},"email":{"isVerified":false},"idpLinks":[{"idpId":"provider","userId":"subject","userName":"Original link name"}]});
         let (path, legacy) =
             external_creation(&json!({"addHumanUser":original.clone()}), "configured-org").unwrap();
         assert_eq!(path, "/v2/users/human");
         assert_eq!(legacy["profile"], original["profile"]);
         assert_eq!(legacy["email"], original["email"]);
+        assert_eq!(legacy["idpLinks"], original["idpLinks"]);
         let (_, bounded) = external_creation(
             &json!({"createUser":{"human":{"profile":{"displayName":"界".repeat(250)}}}}),
             "configured-org",
@@ -1633,6 +1657,7 @@ mod creation_tests {
             json!({"createUser":{"machine":{}}}),
             json!({"createUser":{"human":{"profile":false}}}),
             json!({"addHumanUser":{"profile":{"givenName":7}}}),
+            json!({"addHumanUser":{"idpLinks":[{"userName":false}]}}),
         ] {
             assert!(matches!(
                 external_creation(&invalid, "configured-org"),
