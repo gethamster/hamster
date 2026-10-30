@@ -288,9 +288,7 @@ mod tests {
             crate::integration_config::var(TUARA_KEY_ENV).unwrap(),
             "synthetic-legacy-tuara-key"
         );
-        let resolver = adam::model::resolve::DefaultModelResolver::new(
-            adam::model::resolve::EnvCredentials::default(),
-        );
+        let resolver = adam::model::resolve::DefaultModelResolver::from_env();
         assert!(resolver.resolve_instance(&instance).is_ok());
     }
 
