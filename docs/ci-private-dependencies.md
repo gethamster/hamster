@@ -1,30 +1,31 @@
 # Private native dependency checks
 
-The dependency graph check uses the exact pinned Adam Git source, not a saved
-resolution result. System and Adam are private repositories; System's readers
-were verified to already have Adam read access before publishing the cache.
-GitHub disables deploy keys on Adam, and a System Actions token cannot read a
-separate private repository. No credential or repository-policy change is used.
+OSS CI uses one dedicated GitHub App with Contents read access to selected
+`gethamster/oss-*` repositories. It has no repository write permissions and is
+separate from product and runner administration identities.
 
-The private `ci-dependency-adam-f723b8a0ad77` prerelease in System contains a
-shallow bare Git snapshot of upstream commit
-`f723b8a0ad7799d4a6d7ecbc20c17ab7924cba23`. Earlier prereleases (for example
-`ci-dependency-adam-0.1.27` and `ci-dependency-adam-753b9ebafdd2`) are kept
-unchanged for their revisions. The reviewed
-`.github/adam-source-cache.json` pins the asset SHA-256 and Git tree. The snapshot
-contains the one source revision, no remotes, credentials, Git hooks, or external
-object alternates. It is a build dependency cache, not a System product release.
+The App private key is stored centrally in the encrypted organization Actions
+secret `OSS_CI_APP_PRIVATE_KEY`. Its App ID is the organization Actions variable
+`OSS_CI_APP_ID`. Restrict their selected consumer repositories to the OSS
+workflows that need dependency access; initially only `oss-system` needs them.
+Never commit the key or print credential values.
 
-CI downloads the asset with its existing System-only read token. Before Cargo
-runs, the wrapper verifies its checksum, safely extracts regular files within a
-bounded temporary directory, checks the exact commit/tree and shallow boundary,
-and runs Git fsck. It then redirects only the pinned Adam repository URL to that
-local snapshot. All Git network transports are disabled and the GitHub token is
-removed from Cargo's environment. A missing or invalid cache fails the check;
-it never falls back to accepting recorded dependency-graph evidence.
+System's dependency job uses the pinned official `actions/create-github-app-token`
+action to request a token restricted to `oss-adam` with Contents read permission.
+GitHub installation tokens expire after one hour; the action also revokes its
+token at job completion. Other OSS builds can use the same App and request only
+the repositories required by their locked dependencies.
 
-When updating Adam, prepare a new shallow snapshot from its verified upstream
-commit, strip hooks and remote configuration, and verify that all System readers
-still have access to the private source. Publish a new cache identity and update
-the checksum, source revision, and tree together under review. Do not replace
-existing cache assets. Keep GitHub's global Latest product release unchanged.
+Before checking the build graph, `release_check.py fetch-dependencies` runs
+`cargo fetch --locked` with the short-lived token. Its temporary Git credential
+helper admits only HTTPS on `github.com` for the canonical Adam repository and
+its existing legacy alias. The helper file contains no credential value and is
+removed afterward. Missing credentials fail closed. Checkout does not persist
+its repository credential.
+
+The subsequent dependency check receives no SDK token and runs Cargo offline
+against the prefetched sources. It still checks the actual dependency graphs
+for both hosted Linux targets against the current manifest and lockfile.
+Updating an Adam revision requires the normal locked source change; no source
+archive upload or manual dependency-cache release is needed. Existing historical
+cache release assets are retained and are no longer used by this workflow.

@@ -45,7 +45,7 @@ def sdk_environment():
         helper.write_text('''import os, sys
 fields = dict(line.rstrip("\\n").split("=", 1) for line in sys.stdin if "=" in line)
 if (sys.argv[-1] == "get" and fields.get("protocol") == "https"
-        and fields.get("host") == "github.com" and fields.get("path") == "gethamster/adam.git"):
+        and fields.get("host") == "github.com" and fields.get("path") in ("gethamster/adam.git", "gethamster/oss-adam.git")):
     print("username=x-access-token")
     print("password=" + os.environ["SDK_READ_TOKEN"])
 ''')
@@ -82,6 +82,7 @@ def credential_self_test():
             helper = env["GIT_CONFIG_VALUE_3"]
             assert fixture not in helper and "GH_TOKEN" not in env and "GITHUB_TOKEN" not in env
             for protocol, host, path, accepted in [("https", "github.com", "gethamster/adam.git", True),
+                                                    ("https", "github.com", "gethamster/oss-adam.git", True),
                                                     ("https", "github.com", "gethamster/system-agent.git", False),
                                                     ("https", "example.invalid", "gethamster/adam.git", False),
                                                     ("http", "github.com", "gethamster/adam.git", False)]:
