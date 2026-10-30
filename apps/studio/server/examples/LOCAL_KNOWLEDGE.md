@@ -33,7 +33,7 @@ Each service runs in a separate host terminal. Ports are 18780 (fixture), 18781
 (MCP), 18784 (TLS ingress), and 18785 (OpenShell forwarding to Adam). They bind
 host loopback. The TLS leaf must be signed by `mcp-tls/ca.pem`, be valid for
 `host.docker.internal`, and have its private key retained only on the host.
-`local_mcp_tls.py` forwards only `/eve/v1/mcp` to the fixed loopback MCP service.
+`local_mcp_tls.py` forwards only `/mcp` to the fixed loopback MCP service.
 No generic proxy, credentials in command arguments, or TLS verification bypass
 is required. On native Linux, explicitly qualify host-service reachability;
 the recorded proof uses OrbStack on macOS.

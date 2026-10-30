@@ -44,7 +44,7 @@ class Probe:
             '_meta': {'io.modelcontextprotocol/protocolVersion': '2026-07-28',
                       'io.modelcontextprotocol/clientCapabilities': {},
                       'io.modelcontextprotocol/clientInfo': {'name': 'foundation-eval', 'version': '1'}}}}
-        request = urllib.request.Request('http://127.0.0.1:18781/eve/v1/mcp',
+        request = urllib.request.Request('http://127.0.0.1:18781/mcp',
             data=json.dumps(payload).encode(), headers={'Authorization': 'Bearer ' + client['token'],
             'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream',
             'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/call', 'mcp-name': 'system_workflow'})

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 mod native_mcp;
-pub use native_mcp::guard_channel;
+pub use native_mcp::{front_door_only, guard_channel};
 
 #[derive(Clone)]
 pub struct FoundryAccess {
@@ -159,7 +159,8 @@ impl FoundryAccess {
             _ => anyhow::bail!("External-agent authorization required"),
         };
         anyhow::ensure!(
-            OPERATIONS.contains(&operation) && arguments.is_object(),
+            (OPERATIONS.contains(&operation) || CHIEF_OPERATIONS.contains(&operation))
+                && arguments.is_object(),
             "Unknown operation or invalid arguments"
         );
         let grant_id = match auth.attributes.get(grant_attribute) {
@@ -242,6 +243,10 @@ pub fn channel_auth() -> AuthFn {
     }
 }
 
+/// Studio operations behind the MCP `agent_*` tools: Chief in the team workspace.
+pub const CHIEF_OPERATIONS: &[&str] = &["chief.start", "chief.get", "chief.update", "chief.cancel"];
+
+/// Direct System operations exposed through `system_workflow`; none of them runs Chief.
 pub const OPERATIONS: &[&str] = &[
     "team.start",
     "team.get",
@@ -260,9 +265,6 @@ pub const OPERATIONS: &[&str] = &[
     "threads.get",
     "threads.create",
     "threads.command",
-    "conversations.get",
-    "conversations.create",
-    "conversations.message",
 ];
 
 /// Use the exact same scope as Foundry's authorization and token endpoints.

@@ -82,7 +82,7 @@ async fn main() -> anyhow::Result<()> {
             installation: "team-alignment".into(),
             smoke_token: Some(studio_core::env::var("STUDIO_SMOKE_TOKEN")?),
             local_container: false,
-            agent_mcp_url: Some(format!("{agent}/eve/v1/mcp")),
+            agent_mcp_url: Some(format!("{agent}/mcp")),
             agent_oauth_clients: vec![],
             harness_service_secret: Some(std::env::var("ADAM_FOUNDRY_SERVICE_SECRET")?),
         }),

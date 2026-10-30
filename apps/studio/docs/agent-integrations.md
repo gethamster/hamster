@@ -26,7 +26,7 @@ Configure these values privately; never put access tokens or service secrets in 
 
 | Setting | Purpose |
 | --- | --- |
-| `STUDIO_AGENT_MCP_URL` | Exact public Adam MCP resource URL, normally ending `/eve/v1/mcp`. |
+| `STUDIO_AGENT_MCP_URL` | Exact public Adam MCP resource URL, normally ending `/mcp`. |
 | `STUDIO_AGENT_OAUTH_CLIENTS_JSON` | Array of registered clients: `client_id`, `name`, `provider` (`claude`, `openai`, `grok`, `other`), and exact `redirect_uris`. |
 | `STUDIO_HARNESS_SERVICE_SECRET` | Private service authentication shared with Adam. |
 | `ADAM_FOUNDRY_SERVICE_SECRET` | Same private service secret. |

@@ -170,6 +170,9 @@ pub(crate) async fn execute(
             )
             .await
         }
+        "chief.start" | "chief.get" | "chief.update" | "chief.cancel" => {
+            chief::execute(state, grant, operation, args).await
+        }
         "projects.list" => {
             let projects = state.authz.accessible_projects(grant.actor_id).await?;
             Ok(json!(
@@ -279,5 +282,6 @@ pub(crate) async fn execute(
     }
 }
 
+mod chief;
 #[cfg(test)]
 mod smoke;

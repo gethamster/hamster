@@ -745,6 +745,26 @@ pub(crate) async fn channel_pending(state: &AppState, actor: Uuid, id: Uuid) -> 
     Ok(json!({"pending":pending,"sessionId":conversation.session}))
 }
 
+/// The harness's unresolved input requests for a conversation, exactly as it emitted them.
+pub(crate) async fn channel_requests(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+) -> AppResult<Vec<Value>> {
+    let conversation = conversations::load(state, actor, id, "read").await?;
+    let mut context = browser_context(
+        state,
+        actor,
+        conversation.org,
+        conversation.thread.or(Some(id)),
+    )
+    .await?;
+    context.conversation_id = Some(id);
+    capture_native_inputs(state, &context).await?;
+    Ok(sqlx::query_scalar("SELECT native_request FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND state!='resolved' ORDER BY input_request_id")
+        .bind(id).bind(&conversation.session).fetch_all(&state.pool).await?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -358,7 +358,7 @@ fn banner(layout: &Layout, secrets: &Secrets, model: bool) -> Result<String> {
          \n  Studio            {}\
          \n  Sign in (founder) {founder}\
          \n  Teammate          run `cargo dev login --teammate` (links last two minutes)\
-         \n  Chief MCP         http://127.0.0.1:{}/eve/v1/mcp  (grants: {})\
+         \n  Chief MCP         http://127.0.0.1:{}/mcp  (grants: {})\
          \n  Claude coding     CLAUDE_CODE_OAUTH_TOKEN in .env, or Studio Settings > Coding subscriptions\
          \n  Logs and state    {}\
          \n\n  Ctrl-C stops everything; data and sandboxes persist.\n",
