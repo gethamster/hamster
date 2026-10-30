@@ -8,11 +8,11 @@ publish = false
 
 [dependencies]
 system-agent = { path = "../agent" }
-adam = { git = "https://github.com/gethamster/adam.git", rev = "f723b8a0ad7799d4a6d7ecbc20c17ab7924cba23", default-features = false, features = ["channel-mcp"] }
+adam = { git = "https://github.com/gethamster/adam.git", rev = "b32af9f91c7ad585f83ca8d4266af0836ec2430e", default-features = false, features = ["channel-mcp"] }
 anyhow = "1"
 
 [build-dependencies]
-adam-build = { git = "https://github.com/gethamster/adam.git", rev = "f723b8a0ad7799d4a6d7ecbc20c17ab7924cba23" }
+adam-build = { git = "https://github.com/gethamster/adam.git", rev = "b32af9f91c7ad585f83ca8d4266af0836ec2430e" }
 
 [profile.dev]
 debug = 0
