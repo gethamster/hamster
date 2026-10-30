@@ -184,7 +184,7 @@ pub(in crate::intelligence) async fn stage(state: &AppState, args: Value) -> App
 
 async fn list(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Value>> {
     let mut tx = state.pool.begin().await?;
-    let rows=sqlx::query("SELECT * FROM email_confirmations WHERE actor_id=$1 AND state='pending' AND expires_at>now() ORDER BY created_at LIMIT 100")
+    let rows=sqlx::query("SELECT c.* FROM email_confirmations c JOIN intelligence_channel_bindings b ON b.id=c.binding_id AND b.email_confirmation_epoch=c.binding_epoch AND b.revoked_at IS NULL WHERE c.actor_id=$1 AND c.state='pending' AND c.expires_at>now() ORDER BY c.created_at LIMIT 100")
         .bind(user.user_id).fetch_all(&mut *tx).await?;
     let mut items = Vec::new();
     for row in rows {

@@ -526,6 +526,26 @@ pub(in crate::intelligence) async fn exercise(
         );
         last = uid;
     }
+    // Superseded pending rows cannot consume the list's LIMIT before filtering.
+    for _ in 0..5 {
+        for _ in 0..20 {
+            let staged = stage(
+                state,
+                stage_input(inbound(last + 1, "<old-pending@example.com>"), last),
+            )
+            .await?;
+            assert!(staged["confirmationId"].is_string());
+            last += 1;
+        }
+        super::super::execute(
+            state,
+            &context,
+            "channelbinding.revoke",
+            json!({"id":binding}),
+        )
+        .await?;
+        super::super::execute(state, &context, "channelbinding.create", rebind.clone()).await?;
+    }
     let final_pending = stage(
         state,
         stage_input(inbound(last + 1, "<still-available@example.com>"), last),
@@ -534,6 +554,39 @@ pub(in crate::intelligence) async fn exercise(
     assert!(
         final_pending["confirmationId"].is_string(),
         "superseded work releases the global quota"
+    );
+    let (status, listed) = browser(state, actor, "/api/v1/email-confirmations", None, false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed["emails"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        listed["emails"][0]["id"], final_pending["confirmationId"],
+        "new requests remain visible after superseded pending rows"
+    );
+    let current_id = c::id(&final_pending, "confirmationId")?;
+    let current_digest: String =
+        sqlx::query_scalar("SELECT digest FROM email_confirmations WHERE id=$1")
+            .bind(current_id)
+            .fetch_one(&state.pool)
+            .await?;
+    let _ = super::respond(
+        State(state.clone()),
+        CurrentUser {
+            user_id: actor,
+            session_id: Uuid::new_v4(),
+        },
+        Path(current_id),
+        Json(Decision {
+            digest: current_digest,
+            decision: "confirm".into(),
+        }),
+    )
+    .await?;
+    let current_ready = ready(state, &ready_args).await?;
+    assert_eq!(current_ready["emails"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        current_ready["emails"][0]["input"]["confirmationId"],
+        current_id.to_string(),
+        "superseded confirmed rows must not occupy the dispatch page"
     );
     // Superseded no-event records are terminal for retention even when SQL joins are NULL.
     let active: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM email_confirmations c LEFT JOIN intelligence_events e ON e.id=c.event_id LEFT JOIN intelligence_channel_bindings b ON b.id=c.binding_id WHERE c.connection_id=$1 AND {ACTIVE}"))
