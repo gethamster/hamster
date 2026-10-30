@@ -26,6 +26,8 @@ pub fn install() {
     adam::model::install_model_wrapper(Some(Arc::new(|inner| Arc::new(BudgetedModel { inner }))));
     crate::channels::prewarm::enable_budgeted_work_admission();
 }
+mod completion;
+
 struct BudgetedModel {
     inner: SharedModel,
 }
@@ -330,6 +332,9 @@ impl LanguageModel for BudgetedModel {
                 return Err(error("Native Vertex request headers are host-owned"));
             }
             let (client, auth) = scope()?;
+            if let Some(closed) = completion::accepted(&client, &request).await? {
+                return Ok(closed);
+            }
             let scope = client.broker_scope();
             if crate::model_broker::enabled() {
                 let bytes = request_bytes(&request, Some(&auth))?;

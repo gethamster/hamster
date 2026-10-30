@@ -22,6 +22,8 @@ const ORGANIZATION: &str = "11111111-1111-4111-8111-111111111111";
 const CONVERSATION: &str = "22222222-2222-4222-8222-222222222222";
 const ACTOR: &str = "33333333-3333-4333-8333-333333333333";
 const SECRET: &str = "synthetic-native-budget-boundary-secret-not-a-credential";
+#[path = "native_budget_boundary/completion.rs"]
+mod completion;
 
 struct Environment(Vec<(&'static str, Option<std::ffi::OsString>)>);
 impl Environment {
@@ -715,6 +717,10 @@ async fn installed_native_budget_boundary_fences_real_resolver_http_and_receipts
             post(move |headers, Json(body)| broker(broker_peer.clone(), headers, body)),
         )
         .route(
+            &format!("/internal/agent/conversations/{CONVERSATION}/operations"),
+            post(completion::operation),
+        )
+        .route(
             "/v1/chat/completions",
             post(move |headers, Json(body)| provider(provider_peer.clone(), headers, body)),
         );
@@ -760,6 +766,7 @@ async fn installed_native_budget_boundary_fences_real_resolver_http_and_receipts
     terminal_reconciliation(&model, &peer).await?;
     authenticated_harness_preserves_owning_safety_identifier(&origin, &peer).await?;
     foreign_or_malformed_safety_options_are_fenced(&model, &peer).await;
+    completion::accepted_finish_closes_without_another_reservation(&model, &peer).await?;
     serving.abort();
     Ok(())
 }
