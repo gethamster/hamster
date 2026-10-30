@@ -20,7 +20,8 @@ CREATE TABLE identity_invitations (
 );
 ALTER TABLE browser_sessions DROP CONSTRAINT browser_sessions_login_kind_check;
 ALTER TABLE browser_sessions ADD CONSTRAINT browser_sessions_login_kind_check CHECK(login_kind IN ('google','smoke','federation','tenant','local','oidc','recovery')) NOT VALID;
-ALTER TABLE browser_sessions ADD COLUMN identity_id UUID REFERENCES external_identities(id);
+ALTER TABLE browser_sessions ADD COLUMN identity_id UUID;
+ALTER TABLE browser_sessions ADD CONSTRAINT browser_sessions_identity_id_fkey FOREIGN KEY(identity_id) REFERENCES external_identities(id) NOT VALID;
 ALTER TABLE browser_sessions ADD COLUMN provider_session_id TEXT;
 ALTER TABLE browser_sessions ADD COLUMN provider_verified_at TIMESTAMPTZ;
 ALTER TABLE browser_sessions ADD COLUMN authentication_time TIMESTAMPTZ;
