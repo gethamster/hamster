@@ -1,7 +1,7 @@
 //! Adapt the existing user-owned native runtime to the shared update transaction.
 use super::{
     Catalog, Receipt, configure, native_profile, paths, read_receipt, recorded_offset, runtime,
-    validate, write_json,
+    validate, validate_historical, write_json,
 };
 use crate::install::{InstallOptions, ReleaseSource};
 use anyhow::{Context, Result, ensure};
@@ -14,14 +14,18 @@ use std::{
 
 const INPUT_FILE: &str = "native-install-input.json";
 
-fn catalog(path: &Path) -> Result<Catalog> {
+fn catalog(path: &Path, historical: bool) -> Result<Catalog> {
     let metadata = fs::symlink_metadata(path)?;
     ensure!(
         metadata.is_file() && metadata.len() <= 4 * 1024 * 1024,
         "invalid native update catalog"
     );
     let catalog: Catalog = serde_json::from_slice(&fs::read(path)?)?;
-    validate(&catalog)?;
+    if historical {
+        validate_historical(&catalog)?;
+    } else {
+        validate(&catalog)?;
+    }
     catalog.profile.validate()?;
     Ok(catalog)
 }
@@ -48,7 +52,7 @@ pub(crate) fn validate_baseline(state: &Path, scope: &str, path: &Path) -> Resul
     let state = paths::state(state, false)?;
     let receipt = read_receipt(&state, scope)?;
     recorded_offset(&receipt)?;
-    let baseline = catalog(path)?;
+    let baseline = catalog(path, true)?;
     ensure!(
         receipt.catalog.profile.artifacts == baseline.profile.artifacts,
         "installed artifacts differ from the signed baseline; adoption requires the exact installed release"
@@ -200,7 +204,7 @@ pub(crate) fn apply(
     let state = paths::state(state, false)?;
     let previous = read_receipt(&state, scope)?;
     let offset = recorded_offset(&previous)?;
-    let mut next = catalog(path)?;
+    let mut next = catalog(path, false)?;
     let selected: BTreeSet<_> = services.iter().collect();
     ensure!(
         selected.len() == services.len()

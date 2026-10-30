@@ -155,6 +155,13 @@ pub(crate) fn input(p: &PreparedInstall) -> Result<Environment> {
             values.insert(key.into(), value);
         }
     }
+    for key in local_auth::KEYS {
+        if !values.contains_key(*key)
+            && let Ok(value) = std::env::var(key)
+        {
+            values.insert((*key).into(), value);
+        }
+    }
     Ok(values)
 }
 fn required(values: &mut Environment, key: &str, label: &str, secret: bool) -> Result<String> {
@@ -337,6 +344,16 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
         return Ok(());
     }
     let mut values = input(p)?;
+    if native && !local_auth::KEYS.iter().any(|key| values.contains_key(*key)) {
+        values.insert(
+            "SYSTEM_IDENTITY_CONFIG_FILE".into(),
+            p.options
+                .state
+                .join("config/studio-identity/backend.json")
+                .display()
+                .to_string(),
+        );
+    }
     let base = base(p)?;
     let studio_url = values
         .get("FOUNDRY_PUBLIC_ORIGIN")
@@ -534,18 +551,27 @@ fn postgres_image(p: &PreparedInstall) -> Result<String> {
     Ok(image.into())
 }
 fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
-    let values = input(p)?;
+    let mut values = input(p)?;
+    if native
+        && !local_auth::KEYS.iter().any(|key| values.contains_key(*key))
+        && r.studio_env.contains_key("SYSTEM_IDENTITY_CONFIG_FILE")
+    {
+        values.insert(
+            "SYSTEM_IDENTITY_CONFIG_FILE".into(),
+            p.options
+                .state
+                .join("config/studio-identity/backend.json")
+                .display()
+                .to_string(),
+        );
+    }
     maintenance_authority(&values, &mut r.studio_env)?;
     let mut local_values = values.clone();
-    for key in [
-        "FOUNDRY_LOCAL_AUTH",
-        "FOUNDRY_LOCAL_SETUP_TOKEN_FILE",
-        "FOUNDRY_FEDERATION_MODE",
-    ] {
-        if !local_values.contains_key(key)
-            && let Some(value) = r.studio_env.get(key)
+    for key in local_auth::KEYS {
+        if !local_values.contains_key(*key)
+            && let Some(value) = r.studio_env.get(*key)
         {
-            local_values.insert(key.into(), value.clone());
+            local_values.insert((*key).into(), value.clone());
         }
     }
     let bind = r
@@ -559,16 +585,9 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
         &r.studio_url,
         bind,
     )?;
-    if local_values
-        .get("FOUNDRY_LOCAL_AUTH")
-        .is_some_and(|value| matches!(value.as_str(), "false" | "0"))
-    {
-        r.studio_env.remove("FOUNDRY_LOCAL_SETUP_TOKEN_FILE");
-        r.studio_env
-            .insert("FOUNDRY_LOCAL_AUTH".into(), "false".into());
-    } else {
-        r.studio_env.extend(local);
-    }
+    r.studio_env.remove("FOUNDRY_LOCAL_AUTH");
+    r.studio_env.remove("FOUNDRY_LOCAL_SETUP_TOKEN_FILE");
+    r.studio_env.extend(local);
     let selected = deployment_id(p)?;
     let revision = p.manifest["applications"]["agent"][&p.options.scope]["sourceRevision"]
         .as_str()

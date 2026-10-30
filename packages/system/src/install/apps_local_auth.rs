@@ -1,189 +1,158 @@
-//! Local-only enrollment capability provisioning for standalone Studio.
+//! Dedicated identity contract shared by standalone, Foundry and hosted native installs.
+//! Zitadel owns credentials; this module never creates a competing password store.
 use super::*;
-use std::{io::Read, os::unix::fs::MetadataExt};
+use std::os::unix::fs::MetadataExt;
 
-pub(super) fn enabled(scope: &str, values: &Environment, origin: &str, bind: &str) -> Result<bool> {
-    let selected = match values.get("FOUNDRY_LOCAL_AUTH").map(String::as_str) {
-        None | Some("") => None,
-        Some("true" | "1") => Some(true),
-        Some("false" | "0") => Some(false),
-        Some(_) => anyhow::bail!("FOUNDRY_LOCAL_AUTH must be true or false"),
-    };
-    if selected == Some(false) {
-        return Ok(false);
-    }
-    let eligible = scope == "local"
-        && values
-            .get("FOUNDRY_FEDERATION_MODE")
-            .is_none_or(|mode| mode.is_empty() || mode == "off")
-        && loopback(origin, bind);
-    ensure!(
-        selected != Some(true) || eligible,
-        "local authentication requires an independent loopback installation"
-    );
-    Ok(eligible)
+pub(crate) const KEYS: &[&str] = &[
+    "STUDIO_ZITADEL_API_URL",
+    "STUDIO_OIDC_ISSUER",
+    "STUDIO_ZITADEL_SERVICE_KEY_FILE",
+    "STUDIO_ZITADEL_SERVICE_TOKEN_FILE",
+    "STUDIO_OIDC_CLIENT_ID",
+    "STUDIO_ZITADEL_ORG_ID",
+    "STUDIO_ZITADEL_PROJECT_ID",
+    "STUDIO_IDENTITY_MODE",
+    "STUDIO_IDENTITY_SETUP_TOKEN_FILE",
+    "STUDIO_IDENTITY_ROLE_SYNC",
+];
+
+pub(super) fn enabled(
+    _scope: &str,
+    _values: &Environment,
+    _origin: &str,
+    _bind: &str,
+) -> Result<bool> {
+    // Kept as an installation call-site compatibility helper. Identity is mandatory in every mode.
+    Ok(true)
 }
 
-fn loopback(origin: &str, bind: &str) -> bool {
-    let Ok(url) = url::Url::parse(origin) else {
-        return false;
-    };
-    let local_host = match url.host() {
+fn origin(text: &str) -> Result<()> {
+    let url = url::Url::parse(text)?;
+    let local = match url.host() {
         Some(url::Host::Domain(host)) => host == "localhost",
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
     };
-    matches!(url.scheme(), "http" | "https")
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.origin().ascii_serialization() == origin
-        && local_host
-        && bind
-            .parse::<SocketAddr>()
-            .is_ok_and(|address| address.ip().is_loopback())
+    ensure!(
+        url.scheme() == "https" || (url.scheme() == "http" && local),
+        "identity URLs require HTTPS outside loopback"
+    );
+    ensure!(
+        url.origin().ascii_serialization() == text
+            && url.username().is_empty()
+            && url.password().is_none(),
+        "identity URLs must be canonical origins without user information"
+    );
+    Ok(())
 }
 
 pub(crate) fn configure(
-    scope: &str,
-    state: &Path,
+    _scope: &str,
+    _state: &Path,
     values: &Environment,
-    origin: &str,
-    bind: &str,
+    _origin: &str,
+    _bind: &str,
 ) -> Result<Environment> {
-    if !enabled(scope, values, origin, bind)? {
-        return Ok(Environment::new());
-    }
-    let path = if let Some(path) = values.get("FOUNDRY_LOCAL_SETUP_TOKEN_FILE") {
-        let path = PathBuf::from(path);
+    if let Some(path) = values.get("SYSTEM_IDENTITY_CONFIG_FILE") {
         ensure!(
-            path.is_absolute(),
-            "local setup capability path must be absolute"
+            Path::new(path) == _state.join("config/studio-identity/backend.json"),
+            "pending native identity configuration must belong to this installation"
         );
-        path
-    } else {
-        let state = state.canonicalize()?;
-        let directory = state.join("config");
-        crate::native_profile::paths::private_directory(&directory)?;
-        let path = crate::native_profile::paths::under(&state, "config/studio-local-setup-token")?;
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&path)
-        {
-            Ok(mut file) => {
-                writeln!(file, "{}", super::secret())?;
-                file.sync_all()?;
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
-        }
-        path
-    };
-    validate_capability(&path)?;
-    Ok(Environment::from([
-        ("FOUNDRY_LOCAL_AUTH".into(), "true".into()),
-        (
-            "FOUNDRY_LOCAL_SETUP_TOKEN_FILE".into(),
-            path.display().to_string(),
-        ),
-    ]))
-}
-
-pub(super) fn google_environment(
-    values: &mut Environment,
-    local_enabled: bool,
-) -> Result<Environment> {
-    let fields = [
-        ("FOUNDRY_GOOGLE_CLIENT_ID", "Google OAuth client ID", false),
-        (
-            "FOUNDRY_GOOGLE_CLIENT_SECRET",
-            "Google OAuth client secret",
-            true,
-        ),
-        (
-            "FOUNDRY_BOOTSTRAP_SUBJECT",
-            "Workspace administrator Google subject ID",
-            false,
-        ),
-    ];
-    if !local_enabled {
-        return fields
-            .into_iter()
-            .map(|(key, label, secret)| {
-                Ok((key.into(), super::required(values, key, label, secret)?))
-            })
-            .collect();
+        return Ok(Environment::from([(
+            "SYSTEM_IDENTITY_CONFIG_FILE".into(),
+            path.clone(),
+        )]));
     }
-    let id = values.get(fields[0].0);
-    let secret = values.get(fields[1].0);
-    ensure!(
-        id.is_some() == secret.is_some(),
-        "optional Google credentials must be configured together"
-    );
-    ensure!(
-        id.is_some() || !values.contains_key(fields[2].0),
-        "Google bootstrap subject requires its configured provider"
-    );
-    fields
-        .into_iter()
-        .filter_map(|(key, _, _)| values.get(key).map(|value| (key, value)))
-        .map(|(key, value)| {
+    let mut output = Environment::new();
+    for key in KEYS {
+        if let Some(value) = values.get(*key) {
             ensure!(
                 !value.trim().is_empty() && !value.chars().any(char::is_control),
                 "{key} must be nonempty and contain no control characters"
             );
-            Ok((key.into(), value.clone()))
-        })
-        .collect()
-}
-
-pub(crate) fn mount_metadata(
-    scope: &str,
-    environment: &Environment,
-    origin: &str,
-) -> Result<Option<Value>> {
-    if !environment
-        .get("FOUNDRY_LOCAL_AUTH")
-        .is_some_and(|value| matches!(value.as_str(), "true" | "1"))
-    {
-        return Ok(None);
+            output.insert((*key).into(), value.clone());
+        }
     }
+    for key in [
+        "STUDIO_ZITADEL_API_URL",
+        "STUDIO_OIDC_ISSUER",
+        "STUDIO_OIDC_CLIENT_ID",
+        "STUDIO_ZITADEL_ORG_ID",
+        "STUDIO_IDENTITY_MODE",
+    ] {
+        ensure!(
+            output.contains_key(key),
+            "dedicated Zitadel is required: provision the installation identity and configure {key}; see apps/studio/deploy/identity/README.md"
+        );
+    }
+    origin(&output["STUDIO_ZITADEL_API_URL"])?;
+    origin(&output["STUDIO_OIDC_ISSUER"])?;
     ensure!(
-        enabled(
-            scope,
-            environment,
-            origin,
-            environment
-                .get("FOUNDRY_BIND")
-                .context("Studio listener missing")?
-        )?,
-        "invalid local Studio configuration"
+        matches!(output["STUDIO_IDENTITY_MODE"].as_str(), "local" | "hosted"),
+        "invalid identity mode"
     );
-    let path = Path::new(
-        environment
-            .get("FOUNDRY_LOCAL_SETUP_TOKEN_FILE")
-            .context("local setup capability path missing")?,
-    );
+    let key = output.contains_key("STUDIO_ZITADEL_SERVICE_KEY_FILE");
+    let token = output.contains_key("STUDIO_ZITADEL_SERVICE_TOKEN_FILE");
     ensure!(
-        !fs::symlink_metadata(path)?.file_type().is_symlink(),
-        "local setup capability cannot be a symlink"
+        key != token,
+        "configure exactly one private Zitadel service key or token file"
     );
-    let path = path.canonicalize()?;
-    validate_capability(&path)?;
-    let metadata = fs::metadata(&path)?;
-    ensure!(
-        metadata.uid() != 0,
-        "local Studio container requires a non-root setup capability owner"
-    );
-    Ok(Some(
-        json!({"file":path,"uid":metadata.uid(),"gid":metadata.gid(),"origin":origin}),
-    ))
+    if let Some(value) = output.get("STUDIO_IDENTITY_ROLE_SYNC") {
+        ensure!(
+            matches!(value.as_str(), "true" | "false" | "1" | "0"),
+            "invalid identity role synchronization flag"
+        );
+        ensure!(
+            !matches!(value.as_str(), "true" | "1")
+                || output.contains_key("STUDIO_ZITADEL_PROJECT_ID"),
+            "identity role synchronization requires the installation's exact Zitadel project"
+        );
+    }
+    if let Some(value) = output.get_mut("STUDIO_IDENTITY_ROLE_SYNC") {
+        *value = if matches!(value.as_str(), "true" | "1") {
+            "true"
+        } else {
+            "false"
+        }
+        .into();
+    }
+    for key in [
+        "STUDIO_ZITADEL_SERVICE_KEY_FILE",
+        "STUDIO_ZITADEL_SERVICE_TOKEN_FILE",
+        "STUDIO_IDENTITY_SETUP_TOKEN_FILE",
+    ] {
+        if let Some(path) = output.get(key) {
+            validate_private(Path::new(path))?;
+        }
+    }
+    Ok(output)
 }
 
-pub(crate) fn validate_capability(path: &Path) -> Result<()> {
+pub(super) fn google_environment(
+    values: &mut Environment,
+    _local_enabled: bool,
+) -> Result<Environment> {
+    // Preserve explicit federation configuration during upgrade; native Google credentials are never required.
+    Ok(values
+        .iter()
+        .filter(|(key, _)| {
+            matches!(
+                key.as_str(),
+                "FOUNDRY_GOOGLE_CLIENT_ID"
+                    | "FOUNDRY_GOOGLE_CLIENT_SECRET"
+                    | "FOUNDRY_BOOTSTRAP_SUBJECT"
+            )
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect())
+}
+
+fn validate_private(path: &Path) -> Result<fs::Metadata> {
+    ensure!(
+        path.is_absolute(),
+        "identity credential path must be absolute"
+    );
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -193,186 +162,91 @@ pub(crate) fn validate_capability(path: &Path) -> Result<()> {
         metadata.is_file()
             && metadata.nlink() == 1
             && metadata.permissions().mode() & 0o077 == 0
-            && metadata.len() <= 256,
-        "local setup capability must be a bounded private regular file"
+            && (1..=65536).contains(&metadata.len()),
+        "identity credential must be a bounded private regular file"
     );
-    let mut content = String::new();
-    file.take(257).read_to_string(&mut content)?;
-    let token = content.trim();
-    ensure!(
-        (32..=128).contains(&token.len())
-            && token
-                .bytes()
-                .all(|value| value.is_ascii_alphanumeric() || matches!(value, b'-' | b'_')),
-        "local setup capability must contain a valid random token"
-    );
-    Ok(())
+    Ok(metadata)
+}
+
+pub(crate) fn mount_metadata(
+    scope: &str,
+    environment: &Environment,
+    origin: &str,
+) -> Result<Option<Value>> {
+    let checked = configure(scope, Path::new("/"), environment, origin, "")?;
+    let mut files = Vec::new();
+    let mut owner = None;
+    for (key, target) in [
+        (
+            "STUDIO_ZITADEL_SERVICE_KEY_FILE",
+            "/run/studio-identity/service-key.json",
+        ),
+        (
+            "STUDIO_ZITADEL_SERVICE_TOKEN_FILE",
+            "/run/studio-identity/service-token",
+        ),
+        (
+            "STUDIO_IDENTITY_SETUP_TOKEN_FILE",
+            "/run/studio-identity/setup-token",
+        ),
+    ] {
+        if let Some(path) = checked.get(key) {
+            let metadata = validate_private(Path::new(path))?;
+            ensure!(
+                metadata.uid() != 0,
+                "Studio identity container requires a non-root credential owner"
+            );
+            let selected = (metadata.uid(), metadata.gid());
+            ensure!(
+                owner.is_none_or(|owner| owner == selected),
+                "identity files must share one container owner"
+            );
+            owner = Some(selected);
+            files.push(json!({"key":key,"file":Path::new(path).canonicalize()?,"target":target}));
+        }
+    }
+    let (uid, gid) = owner.context("identity service credential missing")?;
+    Ok(Some(
+        json!({"files":files,"uid":uid,"gid":gid,"environment":checked}),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn defaults_only_explicit_local_loopback_installations_to_local_auth() -> Result<()> {
-        let values = Environment::new();
-        assert!(enabled(
-            "local",
-            &values,
-            "http://localhost:18410",
-            "127.0.0.1:18410"
-        )?);
-        assert!(enabled(
-            "local",
-            &values,
-            "https://[::1]:18410",
-            "[::1]:18410"
-        )?);
-        for (scope, origin, bind) in [
-            ("foundry", "http://localhost:18410", "127.0.0.1:18410"),
-            ("local", "https://studio.example", "127.0.0.1:18410"),
-            ("local", "http://localhost:18410", "0.0.0.0:18410"),
-        ] {
-            assert!(!enabled(scope, &values, origin, bind)?);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn honors_disabled_auth_and_rejects_explicit_remote_enablement() -> Result<()> {
-        let disabled = Environment::from([("FOUNDRY_LOCAL_AUTH".into(), "false".into())]);
-        assert!(!enabled(
-            "local",
-            &disabled,
-            "http://localhost:18410",
-            "127.0.0.1:18410"
-        )?);
-        let requested = Environment::from([("FOUNDRY_LOCAL_AUTH".into(), "true".into())]);
-        assert!(
-            enabled(
-                "foundry",
-                &requested,
-                "http://localhost:18410",
-                "127.0.0.1:18410"
-            )
-            .is_err()
-        );
-        assert!(
-            enabled(
-                "local",
-                &requested,
-                "https://studio.example",
-                "127.0.0.1:18410"
-            )
-            .is_err()
-        );
-        let federation = Environment::from([("FOUNDRY_FEDERATION_MODE".into(), "tenant".into())]);
-        assert!(!enabled(
-            "local",
-            &federation,
-            "http://localhost:18410",
-            "127.0.0.1:18410"
-        )?);
-        Ok(())
-    }
-
-    #[test]
-    fn generates_and_retains_a_private_setup_capability_without_human_enrollment() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path().canonicalize()?;
-        let env = configure(
-            "local",
-            &root,
-            &Environment::new(),
-            "http://localhost:18410",
-            "127.0.0.1:18410",
-        )?;
-        assert_eq!(
-            env.get("FOUNDRY_LOCAL_AUTH").map(String::as_str),
-            Some("true")
-        );
-        let path = Path::new(
-            env.get("FOUNDRY_LOCAL_SETUP_TOKEN_FILE")
-                .expect("setup file path"),
-        );
-        let contents = fs::read(path)?;
-        assert!(contents.len() >= 32);
-        assert_eq!(fs::metadata(path)?.permissions().mode() & 0o777, 0o600);
-        assert_eq!(
-            configure(
-                "local",
-                &root,
-                &Environment::new(),
-                "http://localhost:18410",
-                "127.0.0.1:18410"
-            )?,
-            env
-        );
-        assert_eq!(fs::read(path)?, contents);
-        assert_eq!(env.len(), 2);
-        Ok(())
-    }
-
-    #[test]
-    fn rejects_capabilities_outside_backend_bounds_and_alphabet() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let path = temp.path().join("setup-token");
-        for content in [
-            "a".repeat(129),
-            format!("{}:", "a".repeat(32)),
-            format!("{} b", "a".repeat(32)),
-            "a".repeat(257),
-        ] {
-            fs::write(&path, &content)?;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-            assert!(validate_capability(&path).is_err());
-            assert_eq!(fs::read_to_string(&path)?, content);
-        }
-        for content in ["a".repeat(32), format!("{}-_", "a".repeat(126))] {
-            fs::write(&path, content)?;
-            assert!(validate_capability(&path).is_ok());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn rejects_unsafe_retained_capabilities_without_replacing_them() -> Result<()> {
-        for permission in [0o644, 0o660] {
-            let temp = tempfile::tempdir()?;
-            let root = temp.path().canonicalize()?;
-            fs::create_dir(root.join("config"))?;
-            let path = root.join("config/studio-local-setup-token");
-            fs::write(&path, "a".repeat(64))?;
-            fs::set_permissions(&path, fs::Permissions::from_mode(permission))?;
+    fn every_mode_requires_dedicated_identity_and_preserves_missing_state() {
+        let temp = tempfile::tempdir().unwrap();
+        for scope in ["local", "foundry", "tenant", "production"] {
             assert!(
                 configure(
-                    "local",
-                    &root,
+                    scope,
+                    temp.path(),
                     &Environment::new(),
-                    "http://localhost:18410",
-                    "127.0.0.1:18410"
+                    "http://localhost:17410",
+                    "127.0.0.1:17410"
                 )
                 .is_err()
             );
-            assert_eq!(fs::read_to_string(path)?, "a".repeat(64));
         }
-        let temp = tempfile::tempdir()?;
-        let root = temp.path().canonicalize()?;
-        fs::create_dir(root.join("config"))?;
-        let target = root.join("target");
-        fs::write(&target, "a".repeat(64))?;
-        std::os::unix::fs::symlink(&target, root.join("config/studio-local-setup-token"))?;
-        assert!(
-            configure(
-                "local",
-                &root,
-                &Environment::new(),
-                "http://localhost:18410",
-                "127.0.0.1:18410"
-            )
-            .is_err()
-        );
-        assert_eq!(fs::read_to_string(target)?, "a".repeat(64));
-        Ok(())
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+    }
+    #[test]
+    fn rejects_public_http_and_noncanonical_identity_origins() {
+        for value in [
+            "http://identity.example",
+            "https://identity.example/",
+            "https://user:pass@identity.example",
+            "https://identity.example?x=1",
+        ] {
+            assert!(origin(value).is_err());
+        }
+        for value in [
+            "http://localhost:17881",
+            "http://[::1]:17881",
+            "https://identity.example",
+        ] {
+            assert!(origin(value).is_ok());
+        }
     }
 }

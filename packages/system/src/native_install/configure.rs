@@ -227,6 +227,51 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
             }
         }
     }
+    if let Some(identity) = catalog.profile.services.get("identity") {
+        ensure!(
+            identity.artifact == "zitadel",
+            "dedicated native identity must use its verified provisioning launcher"
+        );
+        let identity_port = *identity
+            .ports
+            .get("http")
+            .context("native identity port missing")?;
+        let studio_origin = catalog
+            .profile
+            .services
+            .get("studio")
+            .and_then(|service| {
+                service
+                    .environment
+                    .get("STUDIO_PUBLIC_ORIGIN")
+                    .or_else(|| service.environment.get("FOUNDRY_PUBLIC_ORIGIN"))
+            })
+            .context("Studio identity origin missing")?
+            .clone();
+        let parsed = url::Url::parse(&studio_origin)?;
+        let loopback = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        let issuer = if loopback {
+            format!("http://localhost:{identity_port}")
+        } else {
+            studio_origin.clone()
+        };
+        let identity = catalog
+            .profile
+            .services
+            .get_mut("identity")
+            .context("identity service missing")?;
+        for (flag, value) in [("--studio-origin", studio_origin), ("--issuer", issuer)] {
+            let position = identity
+                .arguments
+                .iter()
+                .position(|argument| argument == flag)
+                .context("native identity bootstrap argument missing")?;
+            *identity
+                .arguments
+                .get_mut(position + 1)
+                .context("native identity bootstrap value missing")? = value;
+        }
+    }
     let mut value = serde_json::to_value(&catalog)?;
     let generated_path = paths::under(state, "native-generated.json")?;
     let mut generated: Value = if generated_path.exists() {

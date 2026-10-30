@@ -21,8 +21,8 @@ HEX = re.compile(r'[0-9a-f]+\Z')
 MAX_MANIFEST = 2 * 1024 * 1024
 MAX_ARTIFACT = 2 * 1024 * 1024 * 1024
 APPLICATIONS = {'agent', 'bridge', 'clickstack', 'discovery', 'horde', 'releases', 'runs', 'signals', 'studio', 'system-helper', 'walgit'}
-DEPENDENCIES = {'clickhouse', 'codex', 'go', 'mongodb', 'native-tools', 'node', 'postgresql', 'rust', 'rustfs'}
-REQUIRED_SERVICES = {'admission', 'agent', 'bridge', 'clickhouse', 'clickstack', 'clickstack-api', 'discovery', 'horde', 'horde-setup', 'mongodb', 'postgres', 'releases', 'runs', 'rustfs', 'signals', 'studio', 'walgit'}
+DEPENDENCIES = {'clickhouse', 'codex', 'go', 'mongodb', 'native-tools', 'node', 'postgresql', 'rust', 'rustfs', 'zitadel'}
+REQUIRED_SERVICES = {'admission', 'agent', 'bridge', 'clickhouse', 'clickstack', 'clickstack-api', 'discovery', 'horde', 'horde-setup', 'mongodb', 'postgres', 'releases', 'runs', 'rustfs', 'signals', 'studio', 'walgit', 'identity'}
 
 
 def require(condition, message):
@@ -81,6 +81,9 @@ def validate_catalog(catalog):
     require(isinstance(artifacts, dict) and 0 < len(artifacts) <= 64, 'native artifacts required')
     require(isinstance(services, dict) and REQUIRED_SERVICES.issubset(services) and len(services) <= 64, 'complete native service catalog required')
     require(isinstance(catalog.get('order'), list) and len(catalog['order']) == len(services) and set(catalog['order']) == set(services), 'native service order must include each service once')
+    require('zitadel' in artifacts and services['identity'].get('artifact') == 'zitadel', 'dedicated native Zitadel artifact and identity service required')
+    require(catalog['order'].index('postgres') < catalog['order'].index('identity') < catalog['order'].index('studio'), 'identity must start after PostgreSQL and before Studio')
+    require('identity' in catalog.get('readiness', {}), 'identity readiness required')
     names = set()
     for name, artifact in artifacts.items():
         require(identifier(name) and isinstance(artifact, dict), 'invalid native artifact identity')

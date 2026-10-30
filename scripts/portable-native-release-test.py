@@ -15,14 +15,15 @@ from unittest.mock import patch
 SPEC = importlib.util.spec_from_file_location("portable_native_release", Path(__file__).with_name("portable-native-release.py"))
 producer = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(producer)
-SERVICES = ["admission", "agent", "bridge", "clickhouse", "clickstack", "clickstack-api", "discovery", "horde", "horde-setup", "mongodb", "postgres", "releases", "runs", "rustfs", "signals", "studio", "walgit"]
+SERVICES = ["admission", "agent", "bridge", "clickhouse", "clickstack", "clickstack-api", "discovery", "horde", "horde-setup", "mongodb", "postgres", "releases", "runs", "rustfs", "signals", "identity", "studio", "walgit"]
 
 
 def catalog():
     artifacts = {name: {"archive": f"{name}.tar.gz", "sha256": hashlib.sha256(name.encode()).hexdigest(), "bytes": len(name), "sourceCommit": "a" * 40, "platform": {"os": "darwin", "architecture": "arm64"}} for name in SERVICES}
     artifacts["postgresql"] = artifacts.pop("postgres")
-    services = {name: {"artifact": "postgresql" if name == "postgres" else name, "executable": "bin/service", "arguments": [], "environment": {}} for name in SERVICES}
-    return {"schemaVersion": 1, "completeSystem": True, "profile": {"schemaVersion": 1, "name": "system-native", "artifacts": artifacts, "services": services}, "order": SERVICES.copy(), "files": [], "initialise": [], "readiness": {}, "applications": {"manifest": {"applications": {"agent": {"local": {"sourceRevision": "source:original-owner"}}}}}}
+    artifacts["zitadel"] = artifacts.pop("identity")
+    services = {name: {"artifact": "postgresql" if name == "postgres" else "zitadel" if name == "identity" else name, "executable": "bin/service", "arguments": [], "environment": {}} for name in SERVICES}
+    return {"schemaVersion": 1, "completeSystem": True, "profile": {"schemaVersion": 1, "name": "system-native", "artifacts": artifacts, "services": services}, "order": SERVICES.copy(), "files": [], "initialise": [], "readiness": {"identity":{"http":"http://127.0.0.1:17881/debug/ready"}}, "applications": {"manifest": {"applications": {"agent": {"local": {"sourceRevision": "source:original-owner"}}}}}}
 
 
 def build(value=None, **extra):
@@ -86,7 +87,7 @@ class ProducerTests(unittest.TestCase):
             value = catalog()
             for name, artifact in value['profile']['artifacts'].items():
                 # postgres was renamed, but the fixture archive still contains postgres.
-                (root / artifact['archive']).write_bytes(('postgres' if name == 'postgresql' else name).encode())
+                (root / artifact['archive']).write_bytes(('postgres' if name == 'postgresql' else 'identity' if name == 'zitadel' else name).encode())
             build(value, artifacts=root)
             (root / 'studio.tar.gz').write_bytes(b'tampered')
             with self.assertRaisesRegex(ValueError, 'archive'):

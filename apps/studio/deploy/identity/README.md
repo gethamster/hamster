@@ -1,0 +1,172 @@
+# Dedicated Studio identity
+
+Every independent, local, Foundry and hosted Studio installation requires its own
+Zitadel instance and identity database. Zitadel owns passwords, passkeys, MFA,
+recovery and upstream identity providers. Studio owns the login/security screens,
+application identity mapping, opaque sessions and workspace authorization. The
+identity database is separate from Studio's database even when both use the same
+PostgreSQL server. Existing native credential rows remain preserved for explicit
+migration; the installer no longer creates a competing native password store.
+
+The pinned provider is Zitadel 4.20.0, upstream commit
+`8afa5dd37a8e723efb9eace8d09fd5c1cccef694`. The container image is pinned in
+[run.py](run.py). The installer never resets databases, replaces master keys,
+changes database-role passwords or silently adopts foreign resources.
+
+## Provision an existing container installation
+
+The helper prints a reviewable action manifest by default and creates no files,
+credentials, databases, clients, grants or processes until `--apply` is supplied.
+Use the installation owner's existing PostgreSQL container and network.
+
+```sh
+python3 apps/studio/deploy/identity/run.py \
+  --state-dir /private/installation/identity \
+  --postgres-container OWNED_POSTGRES_CONTAINER \
+  --postgres-admin-user OWNED_POSTGRES_ADMIN \
+  --network OWNED_NETWORK \
+  --studio-origin http://localhost:18880 \
+  --port 18883 --name studio-identity \
+  --database studio_identity --role studio_identity
+```
+
+After reviewing the credential and access changes, repeat the command with
+`--apply`. State must live outside the checkout in a private directory. Runtime
+credentials go to private regular files; none are printed. Database roles carry
+an ownership marker derived from that state directory. Repeating the same command
+retains the database, master key, service key, subjects, project and client ID.
+Conflicting ownership, callbacks, origins or provider images fail closed.
+Historical native receipts retain their original structural validation for status,
+stop and signed-baseline adoption; new installation/update catalogs require the
+dedicated identity service. Upgrading preserves prior processes and private
+configuration while adding the new service.
+
+The helper writes `backend.env` for the local launcher and `backend.json` for
+installation integration. These files contain `STUDIO_ZITADEL_API_URL` (the
+private API origin), `STUDIO_OIDC_ISSUER` (the public canonical issuer),
+`STUDIO_ZITADEL_SERVICE_KEY_FILE`, `STUDIO_OIDC_CLIENT_ID`,
+`STUDIO_ZITADEL_ORG_ID`, `STUDIO_ZITADEL_PROJECT_ID`, `STUDIO_IDENTITY_MODE`
+and the private first-owner `STUDIO_IDENTITY_SETUP_TOKEN_FILE`.
+`STUDIO_IDENTITY_ROLE_SYNC` defaults to `false` for independent administration.
+Explicit role synchronization requires the exact project and organization;
+account roles confer no workspace permissions by themselves.
+
+The service account has `IAM_OWNER` and `IAM_LOGIN_CLIENT` only in its dedicated
+instance. Keep its key server-side. The Studio browser client uses authorization
+code and PKCE with an exact `/auth/callback` URI and no client secret. The
+helper preserves the effective password policy, enables the Argon2 verifier for
+explicit legacy hash imports and sets access/ID-token lifetimes to five minutes.
+
+## Native installation
+
+Portable native profiles use a native provider archive. They do not acquire a
+Docker dependency. Upstream Zitadel 4.20.0 hardcodes a wildcard listener, so its
+unmodified binary cannot provide a private native administrative API.
+[build-native.py](build-native.py) verifies the exact upstream source archive,
+patches the listener to `127.0.0.1`, runs upstream's pinned API build and records
+the binary hash and patch provenance in `identity-build.json`.
+
+```sh
+python3 apps/studio/deploy/identity/build-native.py \
+  --work-dir /private/task-cache/zitadel-build \
+  --output /private/release-inputs/zitadel
+```
+
+The native runner accepts `--native-binary /verified/archive/bin/zitadel`,
+`--psql /verified/postgresql/bin/psql`, `--postgres-host 127.0.0.1`,
+`--postgres-port OWNED_POSTGRES_PORT` and
+`--postgres-admin-service-file /private/installation/identity-postgres.service`
+in place of `--postgres-container`. The libpq file must contain a
+`[studio_identity_admin]` connection, including its existing privileged database
+credentials. Neither PostgreSQL credentials nor the master key enter command
+arguments. The runner rejects a binary without the matching loopback build
+receipt. The existing native service owner must control launch, stop and restart.
+
+A complete native release must include the measured `zitadel` archive, a dedicated
+`identity` service, and readiness after PostgreSQL and before Studio. The source
+pin lives in `distribution/native/source-inputs.v1.json`; measured archive
+receipts belong to the release. Supplying environment settings alone does not
+qualify a complete native installation. [assemble-native.py](assemble-native.py) adds the measured archive, foreground
+identity service, private libpq service file and readiness to an existing catalog.
+The native installer renders ports/origins from the selected installation, starts
+PostgreSQL before the identity service and launches the original verified Studio
+binary through an embedded private-configuration wrapper. The wrapper waits for
+`backend.json`, validates its file owner/type/permissions/size and exact setting
+names, then preserves the binary's arguments, environment and working directory.
+Python 3 is the existing native profile interpreter, declared on the identity
+service. The provider process remains under that service's foreground lifecycle.
+
+```sh
+python3 apps/studio/deploy/identity/assemble-native.py \
+  --catalog /private/release-inputs/existing-native-catalog.json \
+  --identity-archive /private/release-inputs/system-zitadel-darwin-arm64.tar.gz \
+  --studio-origin http://localhost:17410 --identity-port 17481 \
+  --output /private/release-inputs/native-with-identity.json
+```
+
+## Verify and preserve state
+
+```sh
+python3 apps/studio/deploy/identity/smoke.py --state-dir /private/installation/identity
+python3 apps/studio/deploy/identity/backup.py \
+  --state-dir /private/installation/identity \
+  --output /private/backups/identity-before-upgrade.tar
+```
+
+The smoke uses real discovery, PKCE metadata, machine authentication, LoginV2,
+client callbacks, token lifetimes and invalid-token rejection. It does not enroll
+people. Browser qualification separately exercises Studio's actual login and
+security screens using approved disposable identities.
+
+The backup contains a PostgreSQL custom-format dump and the master/service/setup
+keys needed to recover it. It is private and never overwritten. Store a verified
+copy outside the host before an upgrade. Run setup once with the new pinned
+binary before runtime, then check discovery, login, existing factors, sessions
+and client IDs. Use `start-from-setup` for existing instances; do not rerun init
+as an upgrade strategy. Follow the provider's version-specific upgrade notes.
+
+A binary rollback is safe only when the signed release and identity schema permit
+it. Otherwise restore the backup into a separately approved replacement identity
+database and recover the matching master key before switching traffic. Never
+reset an existing identity store or overwrite the only recoverable copy.
+
+## Public and private routes
+
+Publish discovery, `/oauth/v2`, `/oidc/v1` and upstream-provider callbacks under
+`/idps` through the authenticated user-facing host. Administrative, management,
+user and session APIs remain reachable only over loopback or the installation's
+private network. Preserve the public issuer authority in the forwarded Host
+header. Studio calls the private API; the browser never receives the machine key.
+
+[deploy-single-identity.py](../../scripts/deploy-single-identity.py) attaches an
+already prepared identity sidecar to an existing Kubernetes Studio deployment.
+It does not provision the sidecar or database. It prints a plan before `--apply` and requires an explicit project,
+context, account, namespace, digest-pinned image and prepared private Secrets.
+Production changes and tenant provisioning use their owning release workflow.
+
+## Existing third-party integration: RustFS
+
+System already composes RustFS 1.0.1, whose pinned source supports confidential
+OIDC authorization code with S256 PKCE and `client_secret_post`. Use a separate
+project/client with `projectRoleCheck=true`, an explicit project grant and the
+exact callback `/rustfs/admin/v3/oidc/callback/default`. RustFS requires flat
+string/array policy claims; Zitadel's nested project-role object cannot be mapped
+directly. A project grant check plus fixed `readonly` policy is suitable for an
+isolated protocol fixture. A shipped integration needs its installation's scoped
+S3 policy mapping and must preserve existing knowledge-store credentials/data.
+
+For the fixture, configure `RUSTFS_IDENTITY_OPENID_ENABLE=on`,
+`RUSTFS_IDENTITY_OPENID_CONFIG_URL`, `RUSTFS_IDENTITY_OPENID_CLIENT_ID`,
+`RUSTFS_IDENTITY_OPENID_CLIENT_SECRET`,
+`RUSTFS_IDENTITY_OPENID_REDIRECT_URI`,
+`RUSTFS_IDENTITY_OPENID_REDIRECT_URI_DYNAMIC=off`,
+`RUSTFS_IDENTITY_OPENID_ROLE_POLICY=readonly`,
+`RUSTFS_BROWSER_REDIRECT_URL` and the exact issuer origin in
+`RUSTFS_OUTBOUND_ALLOW_ORIGINS`. Verify granted login, ungranted denial,
+wrong-audience rejection and fresh-login denial after grant revocation. Creating
+this extra client/grant and changing an existing service's access configuration
+are separate explicit actions from preparing the Studio client.
+
+Provider references: [Zitadel upgrade phases](https://zitadel.com/docs/self-hosting/manage/updating_scaling),
+[Zitadel database ownership](https://zitadel.com/docs/self-hosting/manage/database),
+[RustFS OIDC](https://docs.rustfs.com/en/security-compliance/oidc).

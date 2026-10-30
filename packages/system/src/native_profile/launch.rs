@@ -73,7 +73,23 @@ fn command_checked(
     if service.role == "agent" {
         environment.insert("ADAM_SANDBOX".to_owned(), "process".into());
     }
-    let mut command = if let Some(interpreter) = &service.interpreter {
+    let mut command = if service
+        .environment
+        .contains_key("SYSTEM_IDENTITY_CONFIG_FILE")
+    {
+        ensure!(
+            service.role == "studio" || name == "studio",
+            "late identity configuration is restricted to Studio"
+        );
+        let mut command = Command::new("python3");
+        command.args([
+            "-I",
+            "-c",
+            include_str!("../../../../apps/studio/deploy/identity/launch-studio.py"),
+        ]);
+        command.arg(&executable);
+        command
+    } else if let Some(interpreter) = &service.interpreter {
         let mut command = Command::new(interpreter);
         command.arg(&executable);
         command
@@ -100,4 +116,62 @@ pub(crate) fn command_for_host(
         archive::verify_host(root, artifact)?;
         archive::verify_host_executable(root, artifact, &service.executable)
     })
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn native_studio_launch_loads_private_identity_and_preserves_original_arguments() -> Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let state = temp.path().canonicalize()?;
+        let root = state.join("artifacts").join("a".repeat(64));
+        fs::create_dir_all(root.join("bin"))?;
+        let binary = root.join("bin/studio");
+        fs::write(
+            &binary,
+            "#!/bin/sh\nprintf '%s' \"$STUDIO_OIDC_CLIENT_ID:$1:$EXISTING_SETTING\"\n",
+        )?;
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))?;
+        let config = state.join("identity.json");
+        fs::write(
+            &config,
+            serde_json::to_vec(
+                &serde_json::json!({"STUDIO_ZITADEL_API_URL":"http://127.0.0.1:18883","STUDIO_OIDC_ISSUER":"http://localhost:18883","STUDIO_OIDC_CLIENT_ID":"fixture-client","STUDIO_ZITADEL_ORG_ID":"fixture-org","STUDIO_IDENTITY_MODE":"local","STUDIO_ZITADEL_SERVICE_KEY_FILE":"/synthetic/fixture/key"}),
+            )?,
+        )?;
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
+        let profile: Profile = serde_json::from_value(
+            serde_json::json!({"schemaVersion":1,"name":"identity-fixture","artifacts":{"studio":{"archive":"studio.tar.gz","sha256":"a".repeat(64),"bytes":1,"sourceCommit":"b".repeat(40),"platform":{"os":"darwin","architecture":"arm64"}}},"services":{"studio":{"artifact":"studio","role":"service","executable":"bin/studio","arguments":["--original"],"environment":{"SYSTEM_IDENTITY_CONFIG_FILE":config,"EXISTING_SETTING":"retained"},"ports":{},"stateDirectories":[],"inheritEnvironment":[]}}}),
+        )?;
+        let output = command_checked(
+            &profile,
+            "studio",
+            &state,
+            &state.join("artifacts"),
+            |_, _| Ok(()),
+        )?
+        .output()?;
+        ensure!(
+            output.status.success(),
+            "identity launch failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"fixture-client:--original:retained");
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o644))?;
+        let rejected = command_checked(
+            &profile,
+            "studio",
+            &state,
+            &state.join("artifacts"),
+            |_, _| Ok(()),
+        )?
+        .output()?;
+        assert!(!rejected.status.success());
+        Ok(())
+    }
 }

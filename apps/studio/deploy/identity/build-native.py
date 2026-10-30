@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Build the pinned headless Zitadel archive with a loopback-only listener.
+
+Uses upstream's pinned Nx build (including generated protobuf/static artifacts).
+No service is started, no database connection or credential creation is performed.
+"""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import urllib.request
+
+REVISION = "8afa5dd37a8e723efb9eace8d09fd5c1cccef694"
+VERSION = "4.20.0"
+SOURCE_SHA256 = "989ce17e16e2918edc0c3936ea59782cf155e28e7cc5c2602a2eb0783e2dedbe"
+BEFORE = 'lc.Listen(ctx, "tcp", fmt.Sprintf(":%d", port))'
+AFTER = 'lc.Listen(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", port))'
+
+
+def patch_listener(root: Path) -> None:
+    path = root / "cmd/start/start.go"
+    source = path.read_text()
+    if source.count(AFTER) == 1 and BEFORE not in source:
+        return
+    if source.count(BEFORE) != 1:
+        raise ValueError("pinned upstream listener changed; refusing an unverified patch")
+    path.write_text(source.replace(BEFORE, AFTER))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--work-dir", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    work = args.work_dir.resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    source = work / "source.tar.gz"
+    if not source.exists():
+        urllib.request.urlretrieve(f"https://codeload.github.com/zitadel/zitadel/tar.gz/{REVISION}", source)
+    if hashlib.sha256(source.read_bytes()).hexdigest() != SOURCE_SHA256:
+        raise ValueError("pinned Zitadel source archive checksum mismatch")
+    root = work / f"zitadel-{REVISION}"
+    if not root.exists():
+        with tarfile.open(source) as archive:
+            archive.extractall(work, filter="data")
+    patch_listener(root)
+    environment = os.environ | {"GOCACHE": str(work / "go-cache"), "GOMODCACHE": str(work / "go-modules"),
+        "npm_config_cache": str(work / "npm-cache"), "NX_DAEMON": "false", "NX_NO_CLOUD": "true"}
+    for command in (["pnpm", "install", "--frozen-lockfile", "--store-dir", str(work / "pnpm-store")], ["pnpm", "nx", "run", "@zitadel/api:build"]):
+        subprocess.run(command, cwd=root, env=environment, check=True)
+    system = subprocess.check_output(["go", "env", "GOOS"], text=True).strip()
+    architecture = subprocess.check_output(["go", "env", "GOARCH"], text=True).strip()
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    binary = output / "bin/zitadel"
+    binary.parent.mkdir(exist_ok=True)
+    shutil.copy2(root / f".artifacts/bin/{system}/{architecture}/zitadel.local", binary)
+    receipt = {"version": VERSION, "upstreamCommit": REVISION, "sourceSha256": SOURCE_SHA256,
+        "loopbackOnly": True, "listenerPatchSha256": hashlib.sha256((BEFORE + "\n" + AFTER).encode()).hexdigest(),
+        "binarySha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "platform": {"os": system, "architecture": architecture}}
+    (output / "identity-build.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    shutil.copy2(root / "LICENSE", output / "LICENSE")
+    shutil.copy2(Path(__file__).with_name("run.py"), output / "bin/run.py")
+    archive_path = output.parent / f"system-zitadel-{system}-{'x86_64' if architecture == 'amd64' else architecture}.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        for path in sorted(output.rglob("*")):
+            if path.is_file():
+                archive.add(path, arcname=str(path.relative_to(output)), recursive=False)
+    print(json.dumps({"archive": str(archive_path), "sha256": hashlib.sha256(archive_path.read_bytes()).hexdigest(),
+        "bytes": archive_path.stat().st_size, "sourceCommit": REVISION, "loopbackOnly": True}))
+
+
+if __name__ == "__main__":
+    main()
