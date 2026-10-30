@@ -179,14 +179,14 @@ def main():
             occupied = str(uuid.uuid4())
             sql(f"INSERT INTO users(id,name) VALUES('{occupied}','Other local account'); INSERT INTO local_credentials(user_id,username,password_hash) SELECT '{occupied}','occupied',password_hash FROM local_credentials WHERE user_id='{actor}'")
             request('/auth/local/account', {'username': 'occupied', 'password': password,
-                'currentPassword': password}, method='PUT', allowed=(409,))
+                'currentPassword': password}, method='PUT', allowed=(400,))
             new_password = secrets.token_urlsafe(24)
             request('/auth/local/account', {'username': 'owner', 'password': new_password,
                 'currentPassword': password}, method='PUT')
             password = new_password
             assert request('/auth/session')['user']['id'] == actor
             request('/auth/session', allowed=(401,), use_client=second)
-            checks.append('credential update checks current password, collision and other-session revocation')
+            checks.append('credential update checks current password, rejects handle changes, and revokes other sessions')
             # Optional identity linkage must never remove standalone authority.
             identity = str(uuid.uuid4())
             sql(f"INSERT INTO federation_identities(id,provider,issuer,subject,user_id,active) VALUES('{identity}','optional','https://offline.invalid','subject','{actor}',false)")
