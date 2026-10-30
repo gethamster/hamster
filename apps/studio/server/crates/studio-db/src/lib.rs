@@ -4,6 +4,7 @@
 //! SQLx history and apply its missing, additive migrations. Production verifies instead of
 //! migrating on startup; `studio migrate` is the explicit deploy step.
 
+use std::borrow::Cow;
 use std::str::FromStr;
 
 use sqlx::migrate::{MigrateError, Migrator};
@@ -16,6 +17,7 @@ pub mod test_util;
 pub static MIGRATOR: Migrator = sqlx::migrate!();
 
 static LEGACY_MIGRATOR: Migrator = sqlx::migrate!("./legacy_migrations");
+const LEGACY_LAST_VERSION: i64 = 52;
 
 type Applied = (i64, bool, Vec<u8>);
 
@@ -65,7 +67,7 @@ impl FromStr for MigrateMode {
 pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
     let history = applied(pool).await?;
     let migrator = migrator(&history)?;
-    validate(&history, migrator)?;
+    validate(&history, &migrator)?;
     let mut conn = pool.acquire().await?;
     // A cancelled migration must not return a connection with an advisory lock or a
     // partially executed transaction to the pool.
@@ -92,7 +94,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
 pub async fn pending(pool: &PgPool) -> Result<Vec<i64>, Error> {
     let applied = applied(pool).await?;
     let migrator = migrator(&applied)?;
-    validate(&applied, migrator)?;
+    validate(&applied, &migrator)?;
     Ok(migrator
         .iter()
         .filter(|migration| migration.migration_type.is_up_migration())
@@ -157,20 +159,38 @@ async fn applied(pool: &PgPool) -> Result<Vec<Applied>, Error> {
     Ok(versions)
 }
 
-fn migrator(applied: &[Applied]) -> Result<&'static Migrator, Error> {
-    let Some((_, _, checksum)) = applied.iter().find(|row| row.0 == 1) else {
-        return Ok(&MIGRATOR);
+fn migrator(applied: &[Applied]) -> Result<Migrator, Error> {
+    let checksum = applied
+        .iter()
+        .find(|row| row.0 == 1)
+        .map(|row| row.2.as_slice());
+    let prefix = match checksum {
+        None => &MIGRATOR,
+        Some(checksum) => [&MIGRATOR, &LEGACY_MIGRATOR]
+            .into_iter()
+            .find(|candidate| {
+                candidate
+                    .iter()
+                    .next()
+                    .is_some_and(|first| first.checksum.as_ref() == checksum)
+            })
+            .ok_or(MigrateError::VersionMismatch(1))?,
     };
-    for candidate in [&MIGRATOR, &LEGACY_MIGRATOR] {
-        if candidate
-            .iter()
-            .next()
-            .is_some_and(|first| first.checksum.as_ref() == checksum)
-        {
-            return Ok(candidate);
-        }
+    let mut migrations: Vec<_> = prefix.iter().cloned().collect();
+    if std::ptr::eq(prefix, &LEGACY_MIGRATOR) {
+        // Only the historical prefix differs. New migrations have one common source
+        // and use versions above both released histories.
+        migrations.extend(
+            MIGRATOR
+                .iter()
+                .filter(|m| m.version > LEGACY_LAST_VERSION)
+                .cloned(),
+        );
     }
-    Err(MigrateError::VersionMismatch(1).into())
+    Ok(Migrator {
+        migrations: Cow::Owned(migrations),
+        ..Migrator::DEFAULT
+    })
 }
 
 fn validate(applied: &[Applied], migrator: &Migrator) -> Result<(), Error> {
@@ -228,7 +248,10 @@ mod tests {
     fn existing_installations_receive_every_post_baseline_change() {
         let versions: BTreeSet<_> = LEGACY_MIGRATOR.iter().map(|m| m.version).collect();
         assert_eq!(versions.len(), LEGACY_MIGRATOR.iter().len());
-        for current in MIGRATOR.iter().filter(|m| ![1, 4].contains(&m.version)) {
+        for current in MIGRATOR
+            .iter()
+            .filter(|m| m.version <= 7 && ![1, 4].contains(&m.version))
+        {
             let legacy = LEGACY_MIGRATOR
                 .iter()
                 .find(|m| m.version == current.version + 45)

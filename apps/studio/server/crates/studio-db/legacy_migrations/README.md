@@ -10,11 +10,13 @@ append-only history. It never edits, deletes, or baselines migration ledger rows
 - 0034–0045 apply the knowledge/team changes squashed from the parallel history
   at `3e412b12bb1008fa49b2579c96a512a34044e692^` (its 0033–0044).
 - 0046 adds the current session column and copies retained identifiers without dropping or changing the legacy column.
-- Later files mirror the post-baseline migrations with version offset 45.
+- 0047–0052 apply the already released post-baseline changes at their historical
+  upgrade positions.
   Baseline 0004 is already present as historical 0033; it is not reapplied.
 
-Keep both histories immutable. Append each new common migration in `migrations/`
-and an identical file here numbered 45 higher. The guard and tests enforce this.
+Keep both historical prefixes immutable. Append each new migration once in
+`migrations/`, numbered above 0052. Both installation histories then apply that
+same common suffix through SQLx.
 Do not reintroduce old document-store deletion: legacy checkpoint/update/grant
 and accepted-head tables retain their contents for recovery. Equivalence tests
 compare every required current object while explicitly retaining those four

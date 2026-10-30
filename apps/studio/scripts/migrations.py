@@ -95,12 +95,9 @@ def guard(args):
     legacy_changes = {n: s for n, s in legacy_changes.items() if n.endswith('.sql')}
     legacy_problems, legacy_added = problems_for(legacy, legacy_changes, legacy_merged)
     problems += ["legacy history: " + p for p in legacy_problems]
-    for name in current:
-        version = int(name[:4]) if NAME.match(name) else 0
-        if version > 1 and version != 4:
-            counterpart = LEGACY_MIGRATIONS / (f"{version + 45:04}" + name[4:])
-            if not counterpart.is_file() or counterpart.read_bytes() != (MIGRATIONS / name).read_bytes():
-                problems.append(f"{name} must have an identical legacy-history migration at version {version + 45:04}")
+    if legacy_merged:
+        problems += [f"{n} must be numbered above historical version {max(legacy_merged):04}"
+                     for n in added if NAME.match(n) and int(n[:4]) <= max(legacy_merged)]
     lintable = [MIGRATIONS / n for n in added if NAME.match(n) and int(NAME.match(n)[1]) != BASELINE_VERSION]
     mirrored = {f"{int(n[:4]) + 45:04}" + n[4:] for n in current if NAME.match(n) and int(n[:4]) > 1}
     lintable += [LEGACY_MIGRATIONS / n for n in legacy_added
