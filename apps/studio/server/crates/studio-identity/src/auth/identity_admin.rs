@@ -24,7 +24,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/identity/{org}/providers", post(create_provider))
         .route("/api/v1/identity/me/passkeys", post(register_passkey))
         .route("/api/v1/identity/me/passkeys/{id}", post(verify_passkey))
-        .route("/api/v1/identity/me/password", post(change_password))
+        .route(
+            "/api/v1/identity/me/password",
+            get(password_status).post(change_password),
+        )
         .route("/api/v1/identity/me/password-policy", get(password_policy))
         .route("/api/v1/identity/me/totp", post(register_totp))
         .route("/api/v1/identity/me/totp/verify", post(verify_totp))
@@ -451,8 +454,14 @@ async fn verify_passkey(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Password {
-    current_password: String,
+    current_password: Option<String>,
     new_password: String,
+}
+async fn password_status(State(s): State<AppState>, u: CurrentUser) -> AppResult<Json<Value>> {
+    let (z, sub) = own_subject_read(&s, &u).await?;
+    Ok(Json(
+        json!({"configured":z.password_configured(&sub).await?}),
+    ))
 }
 async fn password_policy(State(s): State<AppState>, u: CurrentUser) -> AppResult<Json<Value>> {
     let (z, _) = own_subject_read(&s, &u).await?;
@@ -464,12 +473,21 @@ async fn change_password(
     Json(i): Json<Password>,
 ) -> AppResult<Json<Value>> {
     let (z, sub) = own_subject(&s, &u).await?;
-    if i.new_password.len() > 1024 {
+    if i.new_password.is_empty()
+        || i.new_password.len() > 1024
+        || i.current_password.as_ref().is_some_and(|p| p.len() > 1024)
+    {
         return Err(AppError::Invalid("Password exceeds limit.".into()));
     }
+    // Serialize this principal's password changes before checking whether an
+    // initial credential exists. Only the current authenticated subject is used.
+    let mut tx = s.pool.begin().await?;
+    sqlx::query("SELECT id FROM external_identities WHERE user_id=$1 AND issuer=$2 AND subject=$3 FOR UPDATE")
+        .bind(u.user_id).bind(&z.config.issuer).bind(&sub).fetch_one(&mut *tx).await?;
     let result = z
-        .change_password(&sub, &i.current_password, &i.new_password)
+        .change_password(&sub, i.current_password.as_deref(), &i.new_password)
         .await;
+    tx.commit().await?;
     security_result(&s, &u, "identity.password.change", result).await
 }
 

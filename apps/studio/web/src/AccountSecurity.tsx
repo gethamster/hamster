@@ -14,6 +14,7 @@ export function AccountSecurity() {
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [current, setCurrent] = useState(''), [next, setNext] = useState(''), [passwordError, setPasswordError] = useState(''), [passwordNotice, setPasswordNotice] = useState('');
   const [policy, setPolicy] = useState<PasswordPolicy | null>(null), [policyError, setPolicyError] = useState('');
+  const [passwordConfigured, setPasswordConfigured] = useState<boolean | null>(null);
   const [totp, setTotp] = useState<Enrollment | null>(null), [code, setCode] = useState(''), [passkeyPending, setPasskeyPending] = useState(false);
   const [passkeyName, setPasskeyName] = useState('Studio passkey');
   const alive = useRef(true), operating = useRef(false), passkeyAbort = useRef<AbortController | null>(null);
@@ -21,6 +22,10 @@ export function AccountSecurity() {
   useEffect(() => {
     alive.current = true;
     void request<PasswordPolicy>('/api/v1/identity/me/password-policy').then(value => { if (alive.current) setPolicy(value); }).catch(() => { if (alive.current) setPolicyError('Password requirements are currently unavailable.'); });
+    void request<{ configured: boolean }>('/api/v1/identity/me/password').then(value => {
+      if (typeof value.configured !== 'boolean') throw new Error('Password settings are unavailable.');
+      if (alive.current) setPasswordConfigured(value.configured);
+    }).catch(() => { if (alive.current) setPasswordError('Password settings are unavailable. Try reopening Security.'); });
     return () => { alive.current = false; passkeyAbort.current?.abort(); };
   }, []);
   function clearEnrollment() { setTotp(null); setCode(''); }
@@ -62,8 +67,8 @@ export function AccountSecurity() {
   function changePassword(event: FormEvent) {
     event.preventDefault(); if (operating.current) return;
     operating.current = true; setBusy(true); setPasswordError(''); setPasswordNotice('');
-    void request('/api/v1/identity/me/password', { method: 'POST', body: JSON.stringify({ currentPassword: current, newPassword: next }) })
-      .then(() => { if (alive.current) { setCurrent(''); setNext(''); setPasswordNotice('Password updated.'); } })
+    void request('/api/v1/identity/me/password', { method: 'POST', body: JSON.stringify({ ...(passwordConfigured ? { currentPassword: current } : {}), newPassword: next }) })
+      .then(() => { if (alive.current) { setCurrent(''); setNext(''); setPasswordConfigured(true); setPasswordNotice('Password saved.'); } })
       .catch(e => { if (alive.current) { setPasswordError(e instanceof Error ? e.message : 'Your password could not be updated. Try again.'); if (e instanceof ApiError && e.code === 'reauthentication_required') setReauthenticate(true); } })
       .finally(() => { operating.current = false; if (alive.current) setBusy(false); });
   }
@@ -104,16 +109,17 @@ export function AccountSecurity() {
       </form>}
     </section>
     <p className="text-sm text-muted-foreground">Listing and removing existing passkeys or authenticators is not yet available in Studio. Contact your installation administrator if you need to remove a factor.</p>
-    <form className="grid gap-3" aria-label="Change password" onSubmit={changePassword}>
+    {passwordConfigured === null && <p role={passwordError ? 'alert' : 'status'} className="text-sm">{passwordError || 'Loading password settings…'}</p>}
+    {passwordConfigured !== null && <form className="grid gap-3" aria-label={passwordConfigured ? 'Change password' : 'Add password'} onSubmit={changePassword}>
       <h3 className="text-sm font-medium">Password</h3>
       <fieldset disabled={busy} className="grid min-w-0 gap-3">
-        <Field label="Current password"><Input type="password" autoComplete="current-password" value={current} onChange={e => setCurrent(e.target.value)} maxLength={1024} aria-invalid={Boolean(passwordError)} aria-describedby={passwordError ? `${id}-password-error` : undefined} required /></Field>
-        <Field label="New password"><Input type="password" autoComplete="new-password" value={next} onChange={e => setNext(e.target.value)} minLength={policy?.minLength} maxLength={1024} aria-invalid={Boolean(passwordError)} aria-describedby={`${id}-password-policy${passwordError ? ` ${id}-password-error` : ''}`} required /></Field>
+        {passwordConfigured && <Field label="Current password"><Input type="password" autoComplete="current-password" value={current} onChange={e => setCurrent(e.target.value)} maxLength={1024} aria-invalid={Boolean(passwordError)} aria-describedby={passwordError ? `${id}-password-error` : undefined} required /></Field>}
+        <Field label={passwordConfigured ? 'New password' : 'Password'}><Input type="password" autoComplete="new-password" value={next} onChange={e => setNext(e.target.value)} minLength={policy?.minLength} maxLength={1024} aria-invalid={Boolean(passwordError)} aria-describedby={`${id}-password-policy${passwordError ? ` ${id}-password-error` : ''}`} required /></Field>
         <p id={`${id}-password-policy`} className="text-sm text-muted-foreground">{policyText}</p>
         {passwordError && <p id={`${id}-password-error`} role="alert" className="text-sm text-destructive">{passwordError}</p>}
         {passwordNotice && <p role="status" className="text-sm">{passwordNotice}</p>}
-        <Button type="submit" className="justify-self-start">{busy ? 'Please wait…' : 'Update password'}</Button>
+        <Button type="submit" className="justify-self-start">{busy ? 'Please wait…' : passwordConfigured ? 'Update password' : 'Add password'}</Button>
       </fieldset>
-    </form>
+    </form>}
   </section>;
 }

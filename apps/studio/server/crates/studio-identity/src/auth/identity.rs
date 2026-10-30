@@ -216,16 +216,42 @@ impl ZitadelClient {
     pub async fn change_password(
         &self,
         subject: &str,
-        current: &str,
+        current: Option<&str>,
         new: &str,
     ) -> AppResult<Value> {
+        if self.password_configured(subject).await? && current.is_none_or(str::is_empty) {
+            return Err(AppError::Invalid("Enter your current password.".into()));
+        }
+        let mut body = json!({"newPassword":{"password":new,"changeRequired":false}});
+        if let Some(current) = current {
+            body["currentPassword"] = json!(current);
+        }
         self.send_typed(
             HttpMethod::POST,
             &format!("/v2/users/{}/password", segment(subject)?),
-            Some(json!({"currentPassword":current,"newPassword":{"password":new,"changeRequired":false}})),
+            Some(body),
             true,
             IdentityRequestKind::PasswordChange,
-        ).await
+        )
+        .await
+    }
+    pub async fn password_configured(&self, subject: &str) -> AppResult<bool> {
+        let methods = self
+            .request(
+                HttpMethod::GET,
+                &format!("/v2/users/{}/authentication_methods", segment(subject)?),
+                None,
+            )
+            .await?;
+        match methods.get("authMethodTypes") {
+            None => Ok(false),
+            Some(Value::Array(methods)) => Ok(methods
+                .iter()
+                .any(|method| method.as_str() == Some("AUTHENTICATION_METHOD_TYPE_PASSWORD"))),
+            _ => Err(AppError::Unavailable(
+                "Password settings are unavailable.".into(),
+            )),
+        }
     }
     pub async fn authenticate_password(&self, login: &str, password: &str) -> AppResult<Value> {
         self.send_typed(
@@ -324,7 +350,7 @@ impl ZitadelClient {
             if matches!(kind, IdentityRequestKind::PasswordLogin) {
                 return Err(match status.as_u16() {
                     400 | 403 | 404 => {
-                        AppError::Invalid("The username or password is incorrect.".into())
+                        AppError::Invalid("The email or password is incorrect.".into())
                     }
                     _ => AppError::Unavailable(
                         "The identity service could not complete sign-in. Please try again.".into(),
@@ -338,7 +364,7 @@ impl ZitadelClient {
                 400 | 409 => AppError::Invalid(match kind {
                     IdentityRequestKind::PasswordChange => password_rejection(&bytes),
                     IdentityRequestKind::PasswordLogin => {
-                        "The username or password is incorrect.".into()
+                        "The email or password is incorrect.".into()
                     }
                     IdentityRequestKind::General => {
                         "Identity request was rejected. Check the supplied information.".into()
@@ -537,7 +563,7 @@ async fn configuration(State(s): State<AppState>, h: HeaderMap) -> AppResult<Res
     let local = super::local::options(&s).await?;
     let mut r = response(
         StatusCode::OK,
-        json!({"providers":providers,"configured":config.is_some(),"mode":s.config.federation.mode,"federationMode":s.config.federation.mode,"identityMode":config.as_ref().map(|c|if c.hosted{"hosted"}else{"local"}),"loginToken":token,"setupTokenRequired":config.as_ref().is_some_and(|c|c.setup_token_file.is_some()),"setupAvailable":first && config.as_ref().is_some_and(|c|!c.hosted),"issuer":config.as_ref().map(|c|&c.issuer),"local":local}),
+        json!({"providers":providers,"configured":config.is_some(),"mode":s.config.federation.mode,"federationMode":s.config.federation.mode,"identityMode":config.as_ref().map(|c|if c.hosted{"hosted"}else{"local"}),"loginToken":token,"setupTokenRequired":first && config.as_ref().is_some_and(|c|c.setup_token_file.is_some()),"setupAvailable":first && config.as_ref().is_some_and(|c|!c.hosted),"signupAvailable":config.as_ref().is_some_and(|c|!c.hosted),"issuer":config.as_ref().map(|c|&c.issuer),"local":local}),
     );
     set_cookie(&s, &mut r, "login", &token, 600)?;
     Ok(r)
@@ -560,7 +586,9 @@ async fn password_login(
         return Err(AppError::Invalid("Credentials exceed limits.".into()));
     }
     let z = ZitadelClient::for_state(&s)?;
-    let v = z.authenticate_password(&i.login_name, &i.password).await?;
+    let v = z
+        .authenticate_password(&email_address(&i.login_name)?, &i.password)
+        .await?;
     complete(
         &s,
         &z,
@@ -575,7 +603,7 @@ async fn password_login(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SignupInput {
     email: String,
-    name: String,
+    name: Option<String>,
     password: String,
     login_token: String,
     setup_token: Option<String>,
@@ -587,10 +615,46 @@ async fn signup(
 ) -> AppResult<Response> {
     preauth(&s, &h, &i.login_token)?;
     let z = ZitadelClient::for_state(&s)?;
+    register(&s, &z, i).await
+}
+fn email_address(value: &str) -> AppResult<String> {
+    let value = value.trim();
+    if value.len() > 320
+        || value.chars().any(char::is_whitespace)
+        || !value.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+        })
+    {
+        return Err(AppError::Invalid("Enter a valid email address.".into()));
+    }
+    Ok(value.to_lowercase())
+}
+async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<Response> {
     if z.config.hosted {
         return Err(AppError::Forbidden);
     }
-    if let Some(path) = &z.config.setup_token_file {
+    let email = email_address(&i.email)?;
+    let name = i
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| email.split('@').next().unwrap_or(&email));
+    if name.len() > 200 || i.password.is_empty() || i.password.len() > 1024 {
+        return Err(AppError::Invalid("Enter an email and password.".into()));
+    }
+    // Only the first owner receives installation authority. Later signups own
+    // separate workspaces and cannot claim an existing installation or team.
+    let mut tx = s.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(170329415)")
+        .execute(&mut *tx)
+        .await?;
+    let first: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT 1 FROM users) AND NOT EXISTS(SELECT 1 FROM organizations)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if first && let Some(path) = &z.config.setup_token_file {
         let secret = tokio::fs::read_to_string(path)
             .await
             .map_err(|_| AppError::Unavailable("Setup credential unavailable.".into()))?;
@@ -602,45 +666,26 @@ async fn signup(
         {
             return Err(AppError::Forbidden);
         }
-    } else if !s.config.bind.ip().is_loopback() && !s.config.local_container {
+    } else if first && !s.config.bind.ip().is_loopback() && !s.config.local_container {
         return Err(AppError::Forbidden);
     }
-    if i.email.len() > 320
-        || !i.email.contains('@')
-        || i.name.trim().is_empty()
-        || i.name.len() > 200
-        || i.password.len() > 1024
-    {
-        return Err(AppError::Invalid(
-            "Enter a name, email and password.".into(),
-        ));
-    }
-    // Keep the first-account reservation across provider creation and local bootstrap.
-    let mut tx = s.pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(170329415)")
-        .execute(&mut *tx)
-        .await?;
-    let first: bool = sqlx::query_scalar(
-        "SELECT NOT EXISTS(SELECT 1 FROM users) AND NOT EXISTS(SELECT 1 FROM organizations)",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
-    if !first {
-        return Err(AppError::Forbidden);
-    }
-    let created=z.request(HttpMethod::POST,"/v2/users/human",Some(json!({"username":i.email,"organization":{"orgId":z.config.org_id},"profile":{"givenName":i.name,"familyName":"Owner"},"email":{"email":i.email,"isVerified":true},"password":{"password":i.password,"changeRequired":false}}))).await?;
+    let created=z.request(HttpMethod::POST,"/v2/users/human",Some(json!({"username":email,"organization":{"orgId":z.config.org_id},"profile":{"givenName":name,"familyName":"Member"},"email":{"email":email,"isVerified":true},"password":{"password":i.password,"changeRequired":false}}))).await?;
     let subject = value_string(&created, "/userId")?;
     let user = ensure_identity(
         &mut tx,
         &z.config.issuer,
         subject,
-        &i.name,
-        Some(&i.email),
+        name,
+        Some(&email),
         false,
     )
     .await?;
-    sqlx::query("INSERT INTO identity_administrators(identity_id) SELECT id FROM external_identities WHERE user_id=$1 AND issuer=$2 ON CONFLICT DO NOTHING").bind(user).bind(&z.config.issuer).execute(&mut *tx).await?;
-    let org = s.authz.bootstrap_org_in_tx(&mut tx, user).await?;
+    let org = if first {
+        sqlx::query("INSERT INTO identity_administrators(identity_id) SELECT id FROM external_identities WHERE user_id=$1 AND issuer=$2 ON CONFLICT DO NOTHING").bind(user).bind(&z.config.issuer).execute(&mut *tx).await?;
+        s.authz.bootstrap_org_in_tx(&mut tx, user).await?
+    } else {
+        s.authz.personal_org_in_tx(&mut tx, user).await?
+    };
     sqlx::query("INSERT INTO browser_bootstraps(user_id,org_id) VALUES($1,$2)")
         .bind(user)
         .bind(org)
@@ -649,8 +694,8 @@ async fn signup(
     tx.commit().await?;
     let v=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":subject},"password":{"password":i.password}},"lifetime":"3600s"}))).await?;
     complete(
-        &s,
-        &z,
+        s,
+        z,
         value_string(&v, "/sessionId")?,
         value_string(&v, "/sessionToken")?,
         None,
@@ -870,7 +915,17 @@ pub(super) async fn complete(
     }
     let bootstrap = z.config.bootstrap_subject.as_deref() == Some(sub);
     let invitations=sqlx::query("SELECT org_id FROM identity_invitations WHERE issuer=$1 AND subject=$2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())").bind(&z.config.issuer).bind(sub).fetch_all(&mut *tx).await?;
-    if known.is_none() && !bootstrap && invitations.is_empty() && !tenant_role.grants_membership() {
+    let new_local_account = !z.config.hosted
+        && known.is_none()
+        && !bootstrap
+        && invitations.is_empty()
+        && !tenant_role.grants_membership();
+    if known.is_none()
+        && !bootstrap
+        && invitations.is_empty()
+        && !tenant_role.grants_membership()
+        && !new_local_account
+    {
         return Err(AppError::Forbidden);
     }
     let name = u
@@ -879,6 +934,14 @@ pub(super) async fn complete(
         .unwrap_or("Studio member");
     let email = u.pointer("/user/human/email/email").and_then(Value::as_str);
     let user = ensure_identity(&mut tx, &z.config.issuer, sub, name, email, recovery).await?;
+    if new_local_account {
+        let org = s.authz.personal_org_in_tx(&mut tx, user).await?;
+        sqlx::query("INSERT INTO browser_bootstraps(user_id,org_id) VALUES($1,$2)")
+            .bind(user)
+            .bind(org)
+            .execute(&mut *tx)
+            .await?;
+    }
     if bootstrap
         && !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM browser_bootstraps WHERE user_id=$1)",
@@ -1601,6 +1664,10 @@ async fn mfa_enroll(
         .await?;
     Ok(response(StatusCode::OK, result))
 }
+
+#[cfg(test)]
+#[path = "identity_local_tests.rs"]
+mod local_account_tests;
 
 #[cfg(test)]
 mod creation_tests {

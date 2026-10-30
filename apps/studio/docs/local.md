@@ -9,45 +9,27 @@ Studio owns its PostgreSQL data, browser sessions and resource policies. Runtime
 
 ## Independent local sign-in
 
-Studio can create and use a local account without the Dashboard, Google, or any
-external identity provider. The local launcher and local installation profiles
-enable this mode only on canonical loopback origins and listeners. A private
-setup-code file protects first-user enrollment; a random visitor cannot claim an
-existing store.
+Each local installation uses its own dedicated Zitadel service. Studio provides
+email/password signup and sign-in, with Hamster and Google shown only when those
+providers are configured. No Dashboard account is required.
 
-For a source checkout, build the backend and frontend, put `DATABASE_URL`,
-`STUDIO_BIND=127.0.0.1:17410`, `STUDIO_PUBLIC_ORIGIN=http://localhost:17410`, and
-`STUDIO_WEB_DIR` in a mode-0600 environment file inside a mode-0700 directory.
-Run `scripts/run-local.sh /private/path/backend.env`. The launcher generates or
-reuses `studio-local-setup-token` beside that file and prints its path, not its
-contents. Open the local URL and enter that setup code, a name, username and a
-password of at least 12 bytes. The code can initialize only an empty store.
+Follow [the identity deployment guide](../deploy/identity/README.md) to prepare
+the installation's identity service and its private configuration. The first
+owner uses a setup token when the installation requires one. Later local signups receive separate
+workspaces and do not gain installation administration or existing team access.
+Hosted installations keep their explicit invitation and SSO policies.
 
-For an existing installation, sign in with its existing account and open
-personal **Settings → Local sign-in** to add a local password to the same user. The form does not edit a username,
-email, or external identity. This preserves organizations, roles and history. With one enrolled local account, the login screen asks only for its password.
-Existing handle-based sign-in remains supported. Changing an existing
-local password requires the current password and revokes its other local sessions.
-There is no unauthenticated password-reset or existing-account takeover endpoint.
-
-Local passwords are stored as salted Argon2id hashes. Sessions and CSRF use the
-normal Studio controls. Local grants apply only to explicitly local ownership;
-adding or revoking an optional hosted identity does not grant unrelated
-organizations or remove independent local access. Revoked local memberships and
-credentials still revoke access.
-
-Connecting an external account is optional: configure a registered OIDC provider
-only when wanted. It appears beside local sign-in and is never selected
-implicitly. `STUDIO_LOCAL_AUTH=false` explicitly disables local authentication.
-Hosted or tenant-federated profiles retain their existing authentication policy.
-Model execution and external integrations still require their own configured
-providers; local account setup, editing and persistence do not.
+In **Settings → Security**, an authenticated user can add a password to their
+existing account. This changes no user identity, email, membership, or provider
+binding. Changing an existing password requires the current password. Passwords,
+passkeys, MFA, and recovery belong to the dedicated identity service; Studio's
+retired native-password endpoints are not used.
 
 ## Configuration
 
 Required: `DATABASE_URL`, canonical `STUDIO_PUBLIC_ORIGIN`. Optional listener and assets: `STUDIO_BIND`, `STUDIO_WEB_DIR`, `STUDIO_INSTALLATION`.
 
-Optional Google sign-in requires `STUDIO_GOOGLE_CLIENT_ID`, `STUDIO_GOOGLE_CLIENT_SECRET`, registered HTTPS callback `<public-origin>/auth/callback`, a trusted local TLS terminator, and explicit Google-subject invitations or `STUDIO_BOOTSTRAP_SUBJECT`. Email does not establish membership. Authenticated sessions remain bound to current organization invitations, active membership and current policy.
+Configure optional Google or Hamster sign-in through the dedicated identity service and Studio’s **Settings → Identity**. Register the provider’s exact callback with the upstream authority. Email equality does not link accounts or establish membership. Authenticated sessions remain bound to active membership and current policy.
 
 Backend URLs: `STUDIO_HARNESS_URL`, `STUDIO_HORDE_URL`, `STUDIO_RELEASES_URL`, `STUDIO_SIGNALS_URL`. Transport is HTTPS or explicitly supported private service/loopback HTTP. `STUDIO_HARNESS_SERVICE_SECRET` and `STUDIO_HARNESS_SERVICE_AUDIENCE` must match the configured Adam service adapter. `STUDIO_BACKEND_CREDENTIALS_JSON` maps installed backend project IDs to trusted `organizationId`, `tenantId`, optional `hordeToken`, `releasesToken`, `signalsToken` and server-owned `repo`. Organization administrators cannot bind another organization's backend scope.
 
@@ -70,20 +52,14 @@ Candidates use separate PostgreSQL, Adam, Releases and Signals data. Horde is qu
 
 `./scripts/check.sh` runs formatting, Rust type checking, Rust unit tests, frontend unit tests, and the production frontend build. Browser smoke uses `npm --prefix web run test:browser` with the private candidate environment. `web/src/documents/smoke.mjs` exercises real concurrent Yjs clients; its restore mode checks durable state after restarting the backend. Database policy tests are explicitly enabled with `TEST_DATABASE_URL`; fixtures roll back. Keep evidence honest: smoke identity, actual Google login, provider delivery, validated Run, accepted immutable preview and verified release are separate gates.
 
-The standalone regression uses a disposable database, real local authentication,
-workspace edits, restart, and revocation checks. It never calls `/auth/smoke`:
+The dedicated-identity browser check uses an isolated installation and disposable
+credentials supplied through a private file:
 
 ```sh
-python3 server/tests/local_standalone_smoke.py \
-  --binary server/target/debug/studio \
-  --postgres-container <test-postgres-container> --web-dir web/dist
+STUDIO_IDENTITY_BROWSER_ORIGIN=http://localhost:18880 \
+STUDIO_IDENTITY_TEST_USER_FILE=/private/path/test-user.json \
+node web/tests/dedicated-identity.browser.mjs
 ```
 
-Supply the test PostgreSQL control URL as `TEST_DATABASE_URL`. Add
-`--run-rust-regression` for the deterministic password-rotation test. For the
-browser check, start the same command with
-`--browser-fixture /private/tmp/studio-local-fixture.json`, then run
-`STUDIO_LOCAL_BROWSER_FIXTURE=/private/tmp/studio-local-fixture.json node web/tests/standalone-local.browser.mjs`.
-The browser test uses only that disposable loopback installation and rejects
-outside requests. Write `stop` to the fixture's `.control` file afterwards; the
-owner stops its process and removes its test database.
+Never supply a real user's password to automation. The installation owner controls
+the fixture lifecycle and cleanup.

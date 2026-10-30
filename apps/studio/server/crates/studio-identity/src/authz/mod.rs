@@ -693,6 +693,25 @@ impl Authorization {
             .await?;
             id
         };
+        self.initialize_owned_org(conn, user, org).await?;
+        Ok(org)
+    }
+    pub async fn personal_org_in_tx(&self, conn: &mut PgConnection, user: Uuid) -> AppResult<Uuid> {
+        let org = Uuid::new_v4();
+        sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Workspace',$2)")
+            .bind(org)
+            .bind(format!("workspace-{}", org.simple()))
+            .execute(&mut *conn)
+            .await?;
+        self.initialize_owned_org(conn, user, org).await?;
+        Ok(org)
+    }
+    async fn initialize_owned_org(
+        &self,
+        conn: &mut PgConnection,
+        user: Uuid,
+        org: Uuid,
+    ) -> AppResult<()> {
         sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT(org_id,user_id) DO NOTHING").bind(org).bind(user).execute(&mut *conn).await?;
         sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2) ON CONFLICT DO NOTHING").bind(org).bind(user).execute(&mut *conn).await?;
         seed_roles(&mut *conn, org).await?;
@@ -716,7 +735,7 @@ impl Authorization {
             true,
         )
         .await?;
-        Ok(org)
+        Ok(())
     }
     pub async fn accessible_organizations(&self, user: Uuid) -> AppResult<Vec<Value>> {
         let rows=sqlx::query("SELECT o.id,o.name,m.kind FROM organizations o JOIN memberships m ON m.org_id=o.id WHERE m.user_id=$1 AND m.active AND authz_member_valid(o.id,m.user_id) ORDER BY o.name").bind(user).fetch_all(&self.pool).await?;

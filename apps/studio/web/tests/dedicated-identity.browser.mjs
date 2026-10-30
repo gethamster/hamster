@@ -27,7 +27,7 @@ try {
   checks.push('dedicated identity configuration and Studio login');
   let passwordPosts = 0;
   page.on('request', request => { if (new URL(request.url()).pathname === '/auth/password' && request.method() === 'POST') passwordPosts++; });
-  await page.getByLabel('Username', { exact: true }).fill(user.email || user.username);
+  await page.getByLabel('Email', { exact: true }).fill(user.email || user.username);
   await page.getByLabel('Password', { exact: true }).fill(user.password);
   const loginResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/auth/password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();

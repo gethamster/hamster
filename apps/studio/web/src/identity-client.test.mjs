@@ -8,7 +8,7 @@ const client = await import(`data:text/javascript;base64,${Buffer.from(javascrip
 
 test('dedicated identity configuration preserves independent and federation choices', async () => {
   const original = globalThis.fetch;
-  const value = { configured: true, mode: 'off', identityMode: 'local', loginToken: 'binding', setupAvailable: true, providers: [] };
+  const value = { configured: true, mode: 'off', identityMode: 'local', loginToken: 'binding', setupAvailable: true, signupAvailable: true, providers: [] };
   try {
     globalThis.fetch = async (path, options) => { assert.equal(path, '/auth/config'); assert.equal(options.cache, 'no-store'); return Response.json(value); };
     assert.deepEqual(await client.loadConfiguration(), value);

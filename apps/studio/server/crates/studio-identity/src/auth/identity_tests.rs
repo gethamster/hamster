@@ -2,7 +2,7 @@ use super::*;
 use crate::{authz::Authorization, config::Config};
 use std::sync::Arc;
 
-async fn state(pool: sqlx::PgPool) -> AppResult<AppState> {
+pub(super) async fn state(pool: sqlx::PgPool) -> AppResult<AppState> {
     Ok(AppState {
         authz: Arc::new(Authorization::new(pool.clone()).await?),
         pool,
@@ -184,7 +184,7 @@ async fn postgres_third_party_login_does_not_grant_studio_authority() -> anyhow:
         let server=tokio::spawn(async move{axum::serve(listener,app).await});
         let mut credential=tempfile::NamedTempFile::new()?;use std::io::Write;
         writeln!(credential,"disposable-mock-service-token-no-provider-authority")?;
-        let z=identity::ZitadelClient::new(identity::IdentityConfig{api_url:format!("http://{address}"),issuer:format!("http://{address}"),service_token_file:credential.path().into(),service_key_file:None,client_id:"studio-client".into(),client_secret_file:None,org_id:"provider-org".into(),project_id:String::new(),hosted:false,bootstrap_subject:None,setup_token_file:None})?;
+        let z=identity::ZitadelClient::new(identity::IdentityConfig{api_url:format!("http://{address}"),issuer:format!("http://{address}"),service_token_file:credential.path().into(),service_key_file:None,client_id:"studio-client".into(),client_secret_file:None,org_id:"provider-org".into(),project_id:String::new(),hosted:true,bootstrap_subject:None,setup_token_file:None})?;
         let response=identity::complete(&state,&z,"provider-session","provider-session-proof",Some("third-party-request"),"browser-binding").await?;
         assert_eq!(response.status(),StatusCode::OK);assert!(!response.headers().contains_key(header::SET_COOKIE),"third-party completion must not issue a Studio cookie");
         assert_eq!(callbacks.load(Ordering::SeqCst),1);

@@ -5,6 +5,7 @@ export type LoginConfig = {
   issuer?: string;
   loginToken: string;
   setupAvailable: boolean;
+  signupAvailable: boolean;
   setupTokenRequired?: boolean;
   providers: { id: string; name: string; kind?: 'identity' | 'federation' }[];
   local?: { migrationRequired?: boolean };
@@ -21,6 +22,7 @@ export function loadConfiguration(): Promise<LoginConfig> {
     const value = await response.json();
     if (typeof value.configured !== 'boolean' || typeof value.loginToken !== 'string' || !Array.isArray(value.providers)
       || !['off', 'dashboard', 'tenant'].includes(value.mode) || typeof value.setupAvailable !== 'boolean'
+      || typeof value.signupAvailable !== 'boolean'
       || value.providers.some((provider: any) => typeof provider?.id !== 'string' || typeof provider?.name !== 'string')) {
       throw new Error('This installation’s identity service needs configuration.');
     }
