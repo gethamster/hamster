@@ -153,3 +153,57 @@ async fn postgres_identity_migration_cannot_reassign_provider_subject() -> anyho
         tx.commit().await?;Ok(())
     }).await
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema and loopback mock"]
+async fn postgres_third_party_login_does_not_grant_studio_authority() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("third_party_identity",|pool| async move {
+        use axum::{extract::Path,routing::{get,post}};
+        use std::sync::atomic::{AtomicBool,AtomicUsize,Ordering};
+        use tower::ServiceExt;
+        let state=state(pool.clone()).await?;
+        let callbacks=Arc::new(AtomicUsize::new(0));let completed=callbacks.clone();
+        let foreign_org=Arc::new(AtomicBool::new(false));let user_org=foreign_org.clone();
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await?;let address=listener.local_addr()?;
+        let app=axum::Router::new()
+            .route("/v2/sessions/provider-session",get(||async {Json(json!({"session":{"expirationDate":(chrono::Utc::now()+chrono::Duration::minutes(5)).to_rfc3339(),"factors":{"user":{"id":"provider-only-user"},"password":{"verifiedAt":chrono::Utc::now().to_rfc3339()}}}}))}))
+            .route("/v2/settings/login",get(||async {Json(json!({"settings":{"allowLocalAuthentication":true}}))}))
+            .route("/v2/users/provider-only-user/authentication_methods",get(||async {Json(json!({"authMethodTypes":[]}))}))
+            .route("/v2/users/provider-only-user",get(move|| {let foreign=user_org.load(Ordering::SeqCst);async move {Json(json!({"user":{"state":"USER_STATE_ACTIVE","details":{"resourceOwner":if foreign{"foreign-org"}else{"provider-org"}}}}))}}))
+            .route("/v2/oidc/auth_requests/{request}",get(|Path(request):Path<String>|async move {
+                if request=="unknown-request" {return (StatusCode::NOT_FOUND,Json(json!({})));}
+                (StatusCode::OK,Json(json!({"authRequest":{"clientId":if request=="studio-request"{"studio-client"}else{"rustfs-client"}}})))
+            }).merge(post(move|Path(request):Path<String>,Json(body):Json<Value>| {
+                let completed=completed.clone();async move {
+                    completed.fetch_add(1,Ordering::SeqCst);
+                    if request=="denied-request" { return (StatusCode::FORBIDDEN,Json(json!({"error":"project access denied"}))); }
+                    assert_eq!(body["session"]["sessionId"],"provider-session");assert_eq!(body["session"]["sessionToken"],"provider-session-proof");
+                    (StatusCode::OK,Json(json!({"callbackUrl":"http://localhost:18882/callback?code=disposable"})))
+                }
+            })));
+        let server=tokio::spawn(async move{axum::serve(listener,app).await});
+        let mut credential=tempfile::NamedTempFile::new()?;use std::io::Write;
+        writeln!(credential,"disposable-mock-service-token-no-provider-authority")?;
+        let z=identity::ZitadelClient::new(identity::IdentityConfig{api_url:format!("http://{address}"),issuer:format!("http://{address}"),service_token_file:credential.path().into(),service_key_file:None,client_id:"studio-client".into(),client_secret_file:None,org_id:"provider-org".into(),project_id:String::new(),hosted:false,bootstrap_subject:None,setup_token_file:None})?;
+        let response=identity::complete(&state,&z,"provider-session","provider-session-proof",Some("third-party-request"),"browser-binding").await?;
+        assert_eq!(response.status(),StatusCode::OK);assert!(!response.headers().contains_key(header::SET_COOKIE),"third-party completion must not issue a Studio cookie");
+        assert_eq!(callbacks.load(Ordering::SeqCst),1);
+        assert!(matches!(identity::complete(&state,&z,"provider-session","provider-session-proof",Some("studio-request"),"browser-binding").await,Err(AppError::Forbidden)),"the Studio client still needs workspace admission");
+        assert_eq!(callbacks.load(Ordering::SeqCst),1,"Studio denial must precede provider completion");
+        assert!(matches!(identity::complete(&state,&z,"provider-session","provider-session-proof",Some("denied-request"),"browser-binding").await,Err(AppError::Forbidden)),"provider project denial must remain authoritative");
+        assert!(matches!(identity::complete(&state,&z,"provider-session","provider-session-proof",None,"browser-binding").await,Err(AppError::Forbidden)),"direct Studio login still requires membership");
+        assert!(matches!(identity::complete(&state,&z,"provider-session","provider-session-proof",Some("unknown-request"),"browser-binding").await,Err(AppError::NotFound)),"unknown provider auth requests must fail closed");
+        let before_foreign=callbacks.load(Ordering::SeqCst);foreign_org.store(true,Ordering::SeqCst);
+        assert!(matches!(identity::complete(&state,&z,"provider-session","provider-session-proof",Some("third-party-request"),"browser-binding").await,Err(AppError::Unauthorized)),"third-party login cannot cross the configured identity organization");
+        assert_eq!(callbacks.load(Ordering::SeqCst),before_foreign,"foreign identities must not reach provider callback completion");
+        for table in ["users","external_identities","memberships","authz_grants","browser_sessions","identity_administrators"] {
+            let count:i64=sqlx::query_scalar(&format!("SELECT count(*) FROM {table}")).fetch_one(&pool).await?;
+            assert_eq!(count,0,"third-party login must leave {table} unchanged");
+        }
+        for path in ["/auth/session","/auth/tenants"] {
+            let response=super::router().with_state(state.clone()).oneshot(axum::http::Request::builder().uri(path).body(axum::body::Body::empty())?).await?;
+            assert_eq!(response.status(),StatusCode::UNAUTHORIZED,"provider login grants no Studio authority at {path}");
+        }
+        server.abort();Ok(())
+    }).await
+}

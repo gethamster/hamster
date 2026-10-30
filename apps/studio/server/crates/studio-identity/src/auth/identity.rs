@@ -749,7 +749,7 @@ pub(super) async fn ensure_identity(
     sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject,recovery) VALUES($1,$2,$3,$4,$5)").bind(Uuid::new_v4()).bind(id).bind(issuer).bind(subject).bind(recovery).execute(&mut *conn).await?;
     Ok(id)
 }
-async fn complete(
+pub(super) async fn complete(
     s: &AppState,
     z: &ZitadelClient,
     session_id: &str,
@@ -841,6 +841,21 @@ async fn complete(
     {
         return Err(AppError::Unauthorized);
     }
+    if let Some(request) = auth_request {
+        let details = z
+            .request(
+                HttpMethod::GET,
+                &format!("/v2/oidc/auth_requests/{}", segment(request)?),
+                None,
+            )
+            .await?;
+        let client = value_string(&details, "/authRequest/clientId")?;
+        if client != z.config.client_id {
+            // The dedicated provider owns this client's project/grant decision.
+            // Completing its login must not create Studio workspace authority.
+            return finish_auth_request(z, request, session_id, session_token).await;
+        }
+    }
     let tenant_role = super::tenant_roles::current(z, sub).await?;
 
     let mut tx = s.pool.begin().await?;
@@ -906,15 +921,7 @@ async fn complete(
     }
     tx.commit().await?;
     if let Some(request) = auth_request {
-        let v = z
-            .request(
-                HttpMethod::POST,
-                &format!("/v2/oidc/auth_requests/{}", segment(request)?),
-                Some(json!({"session":{"sessionId":session_id,"sessionToken":session_token}})),
-            )
-            .await?;
-        let redirect = value_string(&v, "/callbackUrl")?;
-        return Ok(response(StatusCode::OK, json!({"redirectUrl":redirect})));
+        return finish_auth_request(z, request, session_id, session_token).await;
     }
     sqlx::query("INSERT INTO audit_events(org_id,actor_id,action,data) SELECT org_id,$1,'identity.login',$2 FROM memberships WHERE user_id=$1 AND active")
         .bind(user).bind(json!({"issuer":z.config.issuer,"subject":sub,"recovery":recovery})).execute(&s.pool).await?;
@@ -932,6 +939,22 @@ async fn complete(
         expires - chrono::Utc::now().timestamp(),
     )?;
     Ok(r)
+}
+async fn finish_auth_request(
+    z: &ZitadelClient,
+    request: &str,
+    session_id: &str,
+    session_token: &str,
+) -> AppResult<Response> {
+    let result = z
+        .request(
+            HttpMethod::POST,
+            &format!("/v2/oidc/auth_requests/{}", segment(request)?),
+            Some(json!({"session":{"sessionId":session_id,"sessionToken":session_token}})),
+        )
+        .await?;
+    let redirect = value_string(&result, "/callbackUrl")?;
+    Ok(response(StatusCode::OK, json!({"redirectUrl":redirect})))
 }
 pub(super) async fn audit_identity(
     s: &AppState,
