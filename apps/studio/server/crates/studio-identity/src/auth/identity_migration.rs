@@ -95,6 +95,24 @@ async fn remote_subject(z: &ZitadelClient, subject: &str) -> AppResult<()> {
     }
     Ok(())
 }
+pub(super) async fn install_mapping(
+    conn: &mut sqlx::PgConnection,
+    user: Uuid,
+    issuer: &str,
+    subject: &str,
+    recovery: bool,
+) -> AppResult<()> {
+    let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM external_identities WHERE issuer=$1 AND (user_id=$2 OR subject=$3))").bind(issuer).bind(user).bind(subject).fetch_one(&mut *conn).await?;
+    if exists {
+        return Err(AppError::Conflict(
+            "The user or provider subject already has a dedicated identity mapping.".into(),
+        ));
+    }
+    sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject,recovery) VALUES($1,$2,$3,$4,$5)").bind(Uuid::new_v4()).bind(user).bind(issuer).bind(subject).bind(recovery).execute(&mut *conn).await.map_err(|error| {
+        if error.as_database_error().is_some_and(|db|db.code().as_deref()==Some("23505")) { AppError::Conflict("The identity binding changed. Preview the migration again.".into()) } else { AppError::Database(error) }
+    })?;
+    Ok(())
+}
 async fn execute(
     State(s): State<AppState>,
     u: CurrentUser,
@@ -121,19 +139,15 @@ async fn execute(
             "The source account changed. Preview the migration again.".into(),
         ));
     }
+    let subject: String = plan.get("subject");
     let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM external_identities WHERE user_id=$1 AND issuer=$2)",
-    )
-    .bind(user)
-    .bind(&z.config.issuer)
-    .fetch_one(&mut *tx)
-    .await?;
+        "SELECT EXISTS(SELECT 1 FROM external_identities WHERE issuer=$1 AND (user_id=$2 OR subject=$3))",
+    ).bind(&z.config.issuer).bind(user).bind(&subject).fetch_one(&mut *tx).await?;
     if exists {
         return Err(AppError::Conflict(
-            "This user already has a dedicated identity mapping.".into(),
+            "The user or provider subject already has a dedicated identity mapping.".into(),
         ));
     }
-    let subject: String = plan.get("subject");
     let action: String = plan.get("action");
     if action == "import" {
         if std::env::var("STUDIO_IDENTITY_HASH_IMPORT_ENABLED")
@@ -164,7 +178,14 @@ async fn execute(
         }
     }
     remote_subject(&z, &subject).await?;
-    sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject,recovery) VALUES($1,$2,$3,$4,$5)").bind(Uuid::new_v4()).bind(user).bind(&z.config.issuer).bind(&subject).bind(plan.get::<bool,_>("recovery")).execute(&mut *tx).await?;
+    install_mapping(
+        &mut tx,
+        user,
+        &z.config.issuer,
+        &subject,
+        plan.get::<bool, _>("recovery"),
+    )
+    .await?;
     sqlx::query("DELETE FROM identity_migration_plans WHERE id_hash=$1")
         .bind(hash(&i.plan_token))
         .execute(&mut *tx)

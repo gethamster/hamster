@@ -388,21 +388,19 @@ impl ZitadelClient {
         let jwks: JwkSet =
             serde_json::from_value(self.send(HttpMethod::GET, path, None, false).await?)
                 .map_err(|_| AppError::Unauthorized)?;
-        let key = jwks
-            .find(header.kid.as_deref().ok_or(AppError::Unauthorized)?)
-            .ok_or(AppError::Unauthorized)?;
+        let key = verification_key(
+            &jwks,
+            header.kid.as_deref().ok_or(AppError::Unauthorized)?,
+            header.alg,
+        )?;
         let mut validation = Validation::new(header.alg);
         validation.set_audience(&[audience]);
         validation.set_issuer(&[&self.config.issuer]);
         validation.validate_nbf = true;
         validation.leeway = 30;
-        let claims = decode::<Value>(
-            token,
-            &DecodingKey::from_jwk(key).map_err(|_| AppError::Unauthorized)?,
-            &validation,
-        )
-        .map_err(|_| AppError::Unauthorized)?
-        .claims;
+        let claims = decode::<Value>(token, &key, &validation)
+            .map_err(|_| AppError::Unauthorized)?
+            .claims;
         if claims["sub"].as_str().is_none_or(str::is_empty) {
             return Err(AppError::Unauthorized);
         }
@@ -416,6 +414,48 @@ impl ZitadelClient {
         )
         .await
     }
+}
+fn verification_key(jwks: &JwkSet, kid: &str, algorithm: Algorithm) -> AppResult<DecodingKey> {
+    use jsonwebtoken::jwk::{KeyAlgorithm, KeyOperations, PublicKeyUse};
+    if kid.is_empty() || kid.len() > 256 {
+        return Err(AppError::Unauthorized);
+    }
+    let mut matching = jwks
+        .keys
+        .iter()
+        .filter(|key| key.common.key_id.as_deref() == Some(kid));
+    let key = matching.next().ok_or(AppError::Unauthorized)?;
+    if matching.next().is_some() {
+        return Err(AppError::Unauthorized);
+    }
+    let expected = match algorithm {
+        Algorithm::RS256 => KeyAlgorithm::RS256,
+        Algorithm::RS384 => KeyAlgorithm::RS384,
+        Algorithm::RS512 => KeyAlgorithm::RS512,
+        Algorithm::ES256 => KeyAlgorithm::ES256,
+        Algorithm::ES384 => KeyAlgorithm::ES384,
+        Algorithm::EdDSA => KeyAlgorithm::EdDSA,
+        _ => return Err(AppError::Unauthorized),
+    };
+    if key
+        .common
+        .public_key_use
+        .as_ref()
+        .is_some_and(|purpose| *purpose != PublicKeyUse::Signature)
+        || key
+            .common
+            .key_operations
+            .as_ref()
+            .is_some_and(|ops| !ops.contains(&KeyOperations::Verify))
+        || key
+            .common
+            .key_algorithm
+            .as_ref()
+            .is_some_and(|alg| *alg != expected)
+    {
+        return Err(AppError::Unauthorized);
+    }
+    DecodingKey::from_jwk(key).map_err(|_| AppError::Unauthorized)
 }
 pub fn segment(s: &str) -> AppResult<String> {
     if s.is_empty()
@@ -1435,6 +1475,36 @@ async fn mfa_enroll(
 #[cfg(test)]
 mod creation_tests {
     use super::*;
+    #[test]
+    fn dedicated_jwks_rejects_conflicting_key_metadata_and_duplicate_ids() {
+        let key = json!({"kty":"RSA","kid":"test-key","n":"AQAB","e":"AQAB","alg":"RS256","use":"sig","key_ops":["verify"]});
+        let set =
+            |keys: Vec<Value>| serde_json::from_value::<JwkSet>(json!({"keys":keys})).unwrap();
+        assert!(verification_key(&set(vec![key.clone()]), "test-key", Algorithm::RS256).is_ok());
+        assert!(matches!(
+            verification_key(
+                &set(vec![key.clone(), key.clone()]),
+                "test-key",
+                Algorithm::RS256
+            ),
+            Err(AppError::Unauthorized)
+        ));
+        for (field, value) in [
+            ("use", json!("enc")),
+            ("key_ops", json!(["sign"])),
+            ("alg", json!("RS512")),
+        ] {
+            let mut invalid = key.clone();
+            invalid[field] = value;
+            assert!(
+                matches!(
+                    verification_key(&set(vec![invalid]), "test-key", Algorithm::RS256),
+                    Err(AppError::Unauthorized)
+                ),
+                "must reject conflicting {field}"
+            );
+        }
+    }
     #[test]
     fn federation_accepts_current_and_legacy_create_user_responses() {
         assert_eq!(
