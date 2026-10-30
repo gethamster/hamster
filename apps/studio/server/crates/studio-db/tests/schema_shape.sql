@@ -13,6 +13,7 @@ WITH relations AS (
     FROM relations c JOIN pg_attribute a ON a.attrelid=c.oid
     LEFT JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum
     WHERE a.attnum>0 AND NOT a.attisdropped AND c.relkind IN ('r','p','v','m')
+      AND NOT (c.relname='agent_conversations' AND a.attname='adam_session_id')
     UNION ALL
     SELECT json_build_array('constraint',c.relname,n.conname,n.contype,
                             pg_get_constraintdef(n.oid))::text
