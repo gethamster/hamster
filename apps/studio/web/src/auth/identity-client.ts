@@ -13,6 +13,18 @@ export type LoginConfig = {
 export class IdentityError extends Error {
   constructor(message: string, public status: number, public code?: string) { super(message); }
 }
+export type PasswordPolicy = { minLength: number; hasUppercase: boolean; hasLowercase: boolean; hasNumber: boolean; hasSymbol: boolean };
+export async function loadPasswordPolicy(): Promise<PasswordPolicy> {
+  const response = await fetch('/auth/password/policy', { credentials: 'same-origin', cache: 'no-store' });
+  if (!response.ok) throw new Error('Password requirements are unavailable. Try again.');
+  const policy = await response.json();
+  if (!Number.isSafeInteger(policy.minLength) || policy.minLength < 1 || ['hasUppercase', 'hasLowercase', 'hasNumber', 'hasSymbol'].some(field => typeof policy[field] !== 'boolean')) throw new Error('Password requirements are unavailable. Try again.');
+  return policy;
+}
+export function passwordRequirements(policy: PasswordPolicy): string {
+  const requirements = [policy.hasUppercase ? 'an uppercase letter' : '', policy.hasLowercase ? 'a lowercase letter' : '', policy.hasNumber ? 'a number' : '', policy.hasSymbol ? 'a symbol' : ''].filter(Boolean);
+  return `At least ${policy.minLength} characters${requirements.length ? `, including ${requirements.join(', ')}` : ''}.`;
+}
 let configuration: Promise<LoginConfig> | undefined;
 export function loadConfiguration(): Promise<LoginConfig> {
   // Coalesce StrictMode mounts so simultaneous config reads cannot race the binding cookie.

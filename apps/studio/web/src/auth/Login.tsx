@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Field } from '../admin/AdminControls';
-import { assertionOptions, bindingExpired, credentialJson, decode, expiry, loadConfiguration, send, type LoginConfig } from './identity-client';
+import { assertionOptions, bindingExpired, credentialJson, decode, expiry, loadConfiguration, loadPasswordPolicy, passwordRequirements, send, type LoginConfig, type PasswordPolicy } from './identity-client';
 
 type Recovery = { subject: string; code: string; emailCode?: string };
 type Flow = { id: string; token: string; enrollment: boolean; expiresAt: number; secret?: string };
@@ -29,12 +29,20 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [loginName, setLoginName] = useState(''), [password, setPassword] = useState(''), [setupToken, setSetupToken] = useState('');
   const [screen, setScreen] = useState<'login' | 'setup' | 'recover'>('login');
+  const [passwordPolicy, setPasswordPolicy] = useState<PasswordPolicy | null>(null), [policyError, setPolicyError] = useState('');
+  const policyId = useId();
+  async function readPasswordPolicy() {
+    setPolicyError('');
+    try { const policy = await loadPasswordPolicy(); if (alive.current) setPasswordPolicy(policy); }
+    catch (e) { if (alive.current) setPolicyError(e instanceof Error ? e.message : 'Password requirements are unavailable.'); }
+  }
   const [recovery, setRecovery] = useState(recoveryLink);
   const [invalidRecovery] = useState(() => /(?:^#|&)(?:invite|reset)=/.test(window.location.hash) && !recoveryLink());
   const [flow, setFlow] = useState<Flow | null>(callbackFlow), [code, setCode] = useState('');
   const [passkeyPending, setPasskeyPending] = useState(false);
   const alive = useRef(true), operating = useRef(false), passkeyAbort = useRef<AbortController | null>(null);
   const authRequest = new URLSearchParams(window.location.search).get('authRequest');
+  useEffect(() => { if (screen === 'setup') void readPasswordPolicy(); }, [screen]);
   async function reload() {
     setLoading(true); setError('');
     try { const value = await loadConfiguration(); if (alive.current) { setConfig(value); setFlow(current => current && !current.token ? { ...current, token: value.loginToken } : current); } }
@@ -151,9 +159,11 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
             <Button type="submit" disabled={flow.enrollment && !flow.secret}>{busy ? 'Verifying…' : 'Verify'}</Button>
           </> : <>
             {!recovery && <Field label="Email"><Input type="email" autoComplete="username" autoCapitalize="none" spellCheck={false} value={loginName} onChange={e => setLoginName(e.target.value)} required /></Field>}
-            {screen !== 'recover' && <Field label={recovery ? 'New password' : 'Password'}><Input type="password" autoComplete={recovery || screen === 'setup' ? 'new-password' : 'current-password'} maxLength={1024} value={password} onChange={e => setPassword(e.target.value)} required /></Field>}
+            {screen !== 'recover' && <Field label={recovery ? 'New password' : 'Password'}><Input type="password" autoComplete={recovery || screen === 'setup' ? 'new-password' : 'current-password'} minLength={screen === 'setup' ? passwordPolicy?.minLength : undefined} maxLength={1024} aria-describedby={screen === 'setup' ? policyId : undefined} value={password} onChange={e => setPassword(e.target.value)} required /></Field>}
+            {screen === 'setup' && <p id={policyId} role={policyError ? 'alert' : undefined} className="text-sm text-muted-foreground">{passwordPolicy ? passwordRequirements(passwordPolicy) : policyError || 'Loading password requirements…'}</p>}
+            {screen === 'setup' && policyError && <Button type="button" variant="ghost" onClick={() => void readPasswordPolicy()}>Try again</Button>}
             {screen === 'setup' && config.setupTokenRequired && <Field label="Setup token"><Input type="password" autoComplete="off" value={setupToken} onChange={e => setSetupToken(e.target.value)} required /></Field>}
-            <Button type="submit">{busy ? 'Please wait…' : recovery ? 'Set password and sign in' : screen === 'recover' ? 'Send recovery link' : screen === 'setup' ? 'Create account' : 'Sign in'}</Button>
+            <Button type="submit" disabled={screen === 'setup' && !passwordPolicy}>{busy ? 'Please wait…' : recovery ? 'Set password and sign in' : screen === 'recover' ? 'Send recovery link' : screen === 'setup' ? 'Create account' : 'Sign in'}</Button>
           </>}
         </fieldset>
       </form>}

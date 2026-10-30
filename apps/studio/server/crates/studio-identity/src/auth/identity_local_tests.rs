@@ -134,3 +134,12 @@ async fn postgres_local_signup_keeps_workspaces_and_installation_authority_separ
         Ok(())
     }).await
 }
+
+#[test]
+fn signup_password_policy_rejection_is_actionable() {
+    let bytes = br#"{"code":3,"message":"Password must contain upper case (COMMA-VoaRj)"}"#;
+    assert_eq!(
+        password_rejection(bytes),
+        "The new password must contain an uppercase letter."
+    );
+}

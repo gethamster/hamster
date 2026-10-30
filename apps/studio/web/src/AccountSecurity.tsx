@@ -5,9 +5,8 @@ import { Field, formClass } from './admin/AdminControls';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
-import { creationOptions, credentialJson, expiry } from './auth/identity-client';
+import { creationOptions, credentialJson, expiry, passwordRequirements, type PasswordPolicy } from './auth/identity-client';
 
-type PasswordPolicy = { minLength: number; hasUppercase: boolean; hasLowercase: boolean; hasNumber: boolean; hasSymbol: boolean };
 type Enrollment = { flowId: string; secret: string; expiresAt: number };
 export function AccountSecurity() {
   const [reauthenticate, setReauthenticate] = useState(false);
@@ -72,8 +71,7 @@ export function AccountSecurity() {
       .catch(e => { if (alive.current) { setPasswordError(e instanceof Error ? e.message : 'Your password could not be updated. Try again.'); if (e instanceof ApiError && e.code === 'reauthentication_required') setReauthenticate(true); } })
       .finally(() => { operating.current = false; if (alive.current) setBusy(false); });
   }
-  const requirements = policy ? [policy.hasUppercase ? 'an uppercase letter' : '', policy.hasLowercase ? 'a lowercase letter' : '', policy.hasNumber ? 'a number' : '', policy.hasSymbol ? 'a symbol' : ''].filter(Boolean) : [];
-  const policyText = policy ? `At least ${policy.minLength} characters${requirements.length ? `, including ${requirements.join(', ')}` : ''}.` : policyError || 'Loading password requirements…';
+  const policyText = policy ? passwordRequirements(policy) : policyError || 'Loading password requirements…';
   return <section className="grid w-full min-w-0 gap-6">
     <PanelContentHeader title="Security" />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

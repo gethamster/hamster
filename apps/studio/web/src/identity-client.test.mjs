@@ -48,3 +48,14 @@ test('challenge expiry never exceeds the server binding window', () => {
   assert.ok(client.expiry(3600) <= now + 300_001);
   assert.ok(client.expiry(1) >= now + 1000);
 });
+test('signup exposes the actual provider password policy and rejects malformed policy', async () => {
+  const original = globalThis.fetch;
+  const policy = { minLength: 8, hasUppercase: true, hasLowercase: true, hasNumber: true, hasSymbol: true };
+  try {
+    globalThis.fetch = async path => { assert.equal(path, '/auth/password/policy'); return Response.json(policy); };
+    assert.deepEqual(await client.loadPasswordPolicy(), policy);
+    assert.equal(client.passwordRequirements(policy), 'At least 8 characters, including an uppercase letter, a lowercase letter, a number, a symbol.');
+    globalThis.fetch = async () => Response.json({ minLength: 8 });
+    await assert.rejects(client.loadPasswordPolicy(), /Password requirements are unavailable/);
+  } finally { globalThis.fetch = original; }
+});

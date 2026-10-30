@@ -81,6 +81,7 @@ enum IdentityRequestKind {
     General,
     PasswordChange,
     PasswordLogin,
+    PasswordSignup,
 }
 
 fn password_rejection(bytes: &[u8]) -> String {
@@ -291,6 +292,16 @@ impl ZitadelClient {
         }
         Ok(result)
     }
+    async fn create_password_account(&self, body: Value) -> AppResult<Value> {
+        self.send_typed(
+            HttpMethod::POST,
+            "/v2/users/human",
+            Some(body),
+            true,
+            IdentityRequestKind::PasswordSignup,
+        )
+        .await
+    }
     async fn send(
         &self,
         method: HttpMethod,
@@ -363,6 +374,14 @@ impl ZitadelClient {
                 404 => AppError::NotFound,
                 400 | 409 => AppError::Invalid(match kind {
                     IdentityRequestKind::PasswordChange => password_rejection(&bytes),
+                    IdentityRequestKind::PasswordSignup => {
+                        let reason = password_rejection(&bytes);
+                        if reason.starts_with("The new password ") {
+                            reason
+                        } else {
+                            "Could not create this account. Check your email and the password requirements.".into()
+                        }
+                    }
                     IdentityRequestKind::PasswordLogin => {
                         "The email or password is incorrect.".into()
                     }
@@ -527,6 +546,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/auth/config", get(configuration))
         .route("/auth/password", post(password_login))
+        .route("/auth/password/policy", get(signup_password_policy))
         .route("/auth/signup", post(signup))
         .route("/auth/passkeys/begin", post(passkey_begin))
         .route("/auth/passkeys/finish", post(passkey_finish))
@@ -537,6 +557,12 @@ pub fn router() -> Router<AppState> {
         .route("/auth/recovery/finish", post(recovery_finish))
         .route("/auth/providers/{id}", post(provider_begin))
         .route("/auth/providers/callback", get(provider_callback))
+}
+async fn signup_password_policy(State(s): State<AppState>) -> AppResult<Json<Value>> {
+    ZitadelClient::for_state(&s)?
+        .password_policy()
+        .await
+        .map(Json)
 }
 async fn configuration(State(s): State<AppState>, h: HeaderMap) -> AppResult<Response> {
     let config = IdentityConfig::from_env()?;
@@ -669,7 +695,7 @@ async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<
     } else if first && !s.config.bind.ip().is_loopback() && !s.config.local_container {
         return Err(AppError::Forbidden);
     }
-    let created=z.request(HttpMethod::POST,"/v2/users/human",Some(json!({"username":email,"organization":{"orgId":z.config.org_id},"profile":{"givenName":name,"familyName":"Member"},"email":{"email":email,"isVerified":true},"password":{"password":i.password,"changeRequired":false}}))).await?;
+    let created=z.create_password_account(json!({"username":email,"organization":{"orgId":z.config.org_id},"profile":{"givenName":name,"familyName":"Member"},"email":{"email":email,"isVerified":true},"password":{"password":i.password,"changeRequired":false}})).await?;
     let subject = value_string(&created, "/userId")?;
     let user = ensure_identity(
         &mut tx,
