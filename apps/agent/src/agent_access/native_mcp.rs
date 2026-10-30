@@ -1,7 +1,6 @@
-//! "Ask Chief" over System MCP (ADR 0007/0008). The front door never runs Chief: the
-//! `agent_*` invocation tools are answered by Studio, which runs each invocation as a
-//! Chief conversation in the team workspace sandbox (with its on-disk knowledge) and
-//! reads state from its stored transcript. Every other MCP call is left to the SDK.
+//! System MCP front door (ADR 0007/0008). It never runs an agent: `tools/list` offers
+//! only the named System tools, the SDK's generic `agent_*` tools are refused, and
+//! `discovery_ask` reaches the Discovery agent through Studio in the team workspace.
 use super::FoundryAccess;
 use adam::channel::ChannelMethod;
 use adam::channel::{
