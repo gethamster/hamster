@@ -666,6 +666,7 @@ fn prepare_real_fixture(state: &Path) {
         environment,
     };
     let runtime = Runtime {
+        rustfs_oidc_config: None,
         organization_id: "synthetic-fixture".into(),
         studio_url: String::new(),
         native_url: String::new(),
@@ -760,6 +761,7 @@ fn linux_retained_owner_never_executes_its_launcher_on_darwin() {
         resources_root: state,
     };
     let mut runtime = Runtime {
+        rustfs_oidc_config: None,
         organization_id: "fixture".into(),
         studio_url: String::new(),
         native_url: String::new(),

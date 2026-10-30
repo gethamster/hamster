@@ -170,3 +170,42 @@ are separate explicit actions from preparing the Studio client.
 Provider references: [Zitadel upgrade phases](https://zitadel.com/docs/self-hosting/manage/updating_scaling),
 [Zitadel database ownership](https://zitadel.com/docs/self-hosting/manage/database),
 [RustFS OIDC](https://docs.rustfs.com/en/security-compliance/oidc).
+
+
+The approved isolated qualifier is `rustfs-oidc.py`. Its default prints a plan;
+`--apply` prepares only its new fixture, and `--apply --verify` exercises the
+actual RustFS → Studio LoginV2 → Zitadel → RustFS code/PKCE path, S3 read/write
+policy and fresh-login denial after revoking its own fixture project grant.
+It writes `service-oidc.json` and a separate private `client-secret` file for the
+installer. Supply the absolute contract path as
+`SYSTEM_RUSTFS_OIDC_CONFIG_FILE` in the existing private installation JSON.
+The contract has these fields:
+
+```json
+{
+  "issuer": "https://identity.example",
+  "project_id": "EXACT_RUSTFS_PROJECT_ID",
+  "client_id": "EXACT_RUSTFS_CLIENT_ID",
+  "client_secret_file": "/private/installation/rustfs-client-secret",
+  "public_origin": "https://rustfs.example"
+}
+```
+
+The installer validates private regular-file ownership and projects the binding
+only into the existing RustFS service. Native profiles receive its OIDC environment;
+container compositions receive a private raw env file, which requires Compose
+2.30 or later to preserve literal secret characters. Both paths preserve machine
+S3 access keys, existing data mounts and other explicit egress origins. An absent
+contract creates no service client, provider grant or OIDC configuration. This
+representative binding uses the exact dedicated project's audience because the
+pinned provider emits that audience in its ID token. Other projects remain outside
+the trusted audience list.
+
+The pinned RustFS callback issues STS credentials with a one-hour lifetime.
+Revoking the identity project grant denies a fresh login; already-issued read-only
+STS credentials remain usable until their expiration. The live fixture confirmed
+that distinction. The supported callback currently hardcodes this duration;
+no unsupported TTL setting or immediate issued-token revocation is claimed.
+Production integration must account for that residual access bound and provide
+its intended scoped S3 policies. WALGIT and sandbox service trust remain under
+their existing separate protocols.

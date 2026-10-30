@@ -26,8 +26,12 @@ pub(crate) mod local_auth;
 mod owner_compat;
 #[path = "apps_retained_docker.rs"]
 mod retained_docker;
+#[path = "apps_service_identity.rs"]
+pub(crate) mod service_identity;
 #[derive(Serialize, Deserialize)]
 struct Runtime {
+    #[serde(default)]
+    rustfs_oidc_config: Option<PathBuf>,
     organization_id: String,
     studio_url: String,
     native_url: String,
@@ -138,6 +142,7 @@ pub(crate) fn input(p: &PreparedInstall) -> Result<Environment> {
         return Ok(values);
     }
     for key in [
+        service_identity::INPUT,
         "FOUNDRY_GOOGLE_CLIENT_ID",
         "FOUNDRY_GOOGLE_CLIENT_SECRET",
         "FOUNDRY_BOOTSTRAP_SUBJECT",
@@ -512,6 +517,7 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
     write(
         p,
         &Runtime {
+            rustfs_oidc_config: service_identity::selected(&values)?,
             organization_id: org,
             studio_url,
             native_url,
@@ -566,6 +572,9 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
                 .display()
                 .to_string(),
         );
+    }
+    if let Some(path) = service_identity::selected(&values)? {
+        r.rustfs_oidc_config = Some(path);
     }
     maintenance_authority(&values, &mut r.studio_env)?;
     let mut local_values = values.clone();
@@ -840,6 +849,9 @@ pub fn composition(p: &PreparedInstall) -> Result<Value> {
         "native_state_root":r.native_env["SYSTEM_AGENT_STATE_DIR"],
         "native_observation_root":r.native_env["SYSTEM_OBSERVATION_SPOOL"],
     });
+    if let Some(path) = &r.rustfs_oidc_config {
+        result["rustfs_oidc"] = service_identity::composition(path, &p.options.state)?;
+    }
     if let Some(local) = local_auth::mount_metadata(&p.options.scope, &r.studio_env, &r.studio_url)?
     {
         result["studio_local_auth"] = local;

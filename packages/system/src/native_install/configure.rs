@@ -227,6 +227,15 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
             }
         }
     }
+    if let Some(path) = config[crate::install::apps::service_identity::INPUT].as_str() {
+        let environment = crate::install::apps::service_identity::environment(Path::new(path))?;
+        let service = catalog
+            .profile
+            .services
+            .get_mut("rustfs")
+            .context("explicit RustFS identity binding requires the owning RustFS service")?;
+        crate::install::apps::service_identity::merge(&mut service.environment, environment);
+    }
     if let Some(identity) = catalog.profile.services.get("identity") {
         ensure!(
             identity.artifact == "zitadel",
@@ -399,4 +408,53 @@ pub(super) fn git_proxy(catalog: &mut Catalog, scope: &str, state: &Path) -> Res
             target.to_string_lossy().into_owned(),
         );
     Ok(())
+}
+
+#[cfg(test)]
+mod service_identity_projection_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn private_contract_configures_only_native_rustfs_human_oidc() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let state = temp.path().canonicalize()?;
+        let write = |name: &str, value: &str| -> Result<PathBuf> {
+            let path = state.join(name);
+            fs::write(&path, value)?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+            Ok(path)
+        };
+        let secret = write("client-secret", "synthetic-native-client-secret")?;
+        let contract=write("service-oidc.json",&json!({"issuer":"http://localhost:18883","project_id":"rustfs-only-project","client_id":"rustfs-only-client","client_secret_file":secret,"public_origin":"http://localhost:18882"}).to_string())?;
+        let input = write(
+            "input.json",
+            &json!({crate::install::apps::service_identity::INPUT:contract}).to_string(),
+        )?;
+        let artifact = json!({"archive":"fixture.tar.gz","sha256":"a".repeat(64),"bytes":1,"sourceCommit":"b".repeat(40),"platform":{"os":"darwin","architecture":"arm64"}});
+        let service = json!({"artifact":"fixture","role":"service","executable":"bin/fixture","arguments":[],"environment":{},"ports":{},"stateDirectories":[],"inheritEnvironment":[]});
+        let mut value = json!({"schemaVersion":1,"profile":{"schemaVersion":1,"name":"service-binding-fixture","artifacts":{"fixture":artifact},"services":{"rustfs":service,"studio":service}},"order":["rustfs","studio"],"files":[],"initialise":[],"readiness":{}});
+        value["profile"]["services"]["rustfs"]["environment"] = json!({"RUSTFS_ACCESS_KEY":"existing-machine-access","RUSTFS_SECRET_KEY":"existing-machine-secret"});
+        let mut catalog: Catalog = serde_json::from_value(value)?;
+        let options = InstallOptions {
+            scope: "foundry".into(),
+            state: state.clone(),
+            source: ReleaseSource::Directory(state.clone()),
+            port_offset: 0,
+            config: Some(input),
+        };
+        render(&mut catalog, &options, &state)?;
+        let projected = &catalog.profile.services["rustfs"].environment;
+        assert_eq!(projected["RUSTFS_ACCESS_KEY"], "existing-machine-access");
+        assert_eq!(projected["RUSTFS_SECRET_KEY"], "existing-machine-secret");
+        assert_eq!(
+            projected["RUSTFS_IDENTITY_OPENID_CLIENT_SECRET"],
+            "synthetic-native-client-secret"
+        );
+        assert_eq!(
+            projected["RUSTFS_IDENTITY_OPENID_OTHER_AUDIENCES"],
+            "rustfs-only-project"
+        );
+        assert!(catalog.profile.services["studio"].environment.is_empty());
+        Ok(())
+    }
 }
