@@ -57,7 +57,9 @@ fn local_selectors_reuse_the_shared_update_parser() -> Result<()> {
 
 // These are real native processes exercising the updater/runtime boundary, not
 // the System applications or a claim that the complete product is qualified.
-const SERVICES: [&str; 12] = [
+const SERVICES: [&str; 13] = [
+    "postgres",
+    "identity",
     "studio",
     "agent",
     "discovery",
@@ -68,7 +70,6 @@ const SERVICES: [&str; 12] = [
     "clickstack",
     "walgit",
     "rustfs",
-    "postgresql",
     "clickhouse",
 ];
 
@@ -123,7 +124,7 @@ fn native_binary(root: &Path, revision: u8) -> Result<Vec<u8>> {
     fs::write(
         &source,
         format!(
-            "fn main() {{ println!(\"fixture revision {revision}\"); loop {{ std::thread::sleep(std::time::Duration::from_secs(1)); }} }}"
+            "fn main() {{ println!(\"fixture revision {revision}\"); if let Ok(port) = std::env::var(\"PORTABLE_HTTP_PORT\") {{ let listener = std::net::TcpListener::bind(format!(\"127.0.0.1:{{port}}\")).unwrap(); std::thread::spawn(move || {{ for stream in listener.incoming() {{ drop(stream.unwrap()); }} }}); }} loop {{ std::thread::sleep(std::time::Duration::from_secs(1)); }} }}"
         ),
     )?;
     ensure!(
@@ -175,6 +176,7 @@ fn release(
     id: &str,
     generation: u64,
     archives: &BTreeMap<String, Vec<u8>>,
+    identity_port: u16,
 ) -> Result<(Value, BTreeMap<String, Vec<u8>>)> {
     let mut artifacts = serde_json::Map::new();
     let mut pins = serde_json::Map::new();
@@ -210,16 +212,27 @@ fn release(
         });
         if name == "studio" {
             environment["PORTABLE_DEPENDENCY"] = json!("{artifact:go}");
+            environment["STUDIO_PUBLIC_ORIGIN"] = json!("http://localhost:18410");
+        }
+        if name == "identity" {
+            environment["PORTABLE_HTTP_PORT"] = json!("{port:http}");
         }
         services.insert(
             name.into(),
             json!({
-                "artifact": name, "role": "service", "executable": "service",
+                "artifact": if name == "identity" { "zitadel" } else { name }, "role": "service", "executable": "service",
                 "arguments": [], "ports": {}, "stateDirectories": [],
                 "environment": environment, "inheritEnvironment": [],
             }),
         );
     }
+    services["identity"]["ports"] = json!({"http": identity_port});
+    services["identity"]["arguments"] = json!([
+        "--studio-origin",
+        "http://localhost:18410",
+        "--issuer",
+        "http://localhost:{port:identity/http}"
+    ]);
     let catalog = json!({
         "schemaVersion": 1, "completeSystem": true,
         "profile": {
@@ -228,7 +241,7 @@ fn release(
         },
         "order": SERVICES,
         "files": [{"path": "config/private", "content": "{secret:credential}:{config:custom.token}", "overwrite": false}],
-        "initialise": [], "readiness": {},
+        "initialise": [], "readiness": {"identity": {"tcpPort": "http"}},
     });
     let bytes = serde_json::to_vec(&catalog)?;
     let manifest = json!({
@@ -259,22 +272,30 @@ fn installation() -> Result<Installation> {
     fs::create_dir(&image)?;
     let initial = native_binary(&directory, 1)?;
     let updated = native_binary(&directory, 2)?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let identity_port = listener
+        .local_addr()?
+        .port()
+        .checked_sub(1420)
+        .context("fixture ephemeral port is too low")?;
+    drop(listener);
     let baseline = SERVICES
         .into_iter()
+        .map(|name| if name == "identity" { "zitadel" } else { name })
         .chain(["go"])
         .map(|name| Ok((name.into(), archive(&initial, name)?)))
         .collect::<Result<BTreeMap<_, _>>>()?;
     let key = SigningKey::from_bytes((&[23u8; 32]).into())?;
-    let (catalog, mut objects) = release(&key, "portable-r1", 1, &baseline)?;
+    let (catalog, mut objects) = release(&key, "portable-r1", 1, &baseline, identity_port)?;
     objects.insert(
         "releases/wrong-release/manifest.json".into(),
         objects["releases/portable-r1/manifest.json"].clone(),
     );
     let mut next = baseline.clone();
     next.insert("studio".into(), archive(&updated, "studio-r2")?);
-    objects.extend(release(&key, "portable-r2", 2, &next)?.1);
+    objects.extend(release(&key, "portable-r2", 2, &next, identity_port)?.1);
     next.insert("go".into(), archive(&updated, "go-r3")?);
-    objects.extend(release(&key, "portable-r3", 3, &next)?.1);
+    objects.extend(release(&key, "portable-r3", 3, &next, identity_port)?.1);
     for (name, bytes) in &baseline {
         fs::write(image.join(format!("{name}.tar.gz")), bytes)?;
     }
