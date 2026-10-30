@@ -81,7 +81,46 @@ async fn rotation_case(pool: PgPool) -> anyhow::Result<()> {
             .await
             .is_ok()
     );
+    for payload in [
+        serde_json::json!({"password":"isolated-new-password"}),
+        serde_json::json!({"username":"owner","password":"isolated-new-password"}),
+    ] {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/auth/local/login")
+            .header("host", "localhost:18410")
+            .header("origin", "http://localhost:18410")
+            .header("content-type", "application/json")
+            .body(Body::from(payload.to_string()))?;
+        assert_eq!(
+            crate::auth::router()
+                .with_state(state.clone())
+                .oneshot(req)
+                .await?
+                .status(),
+            200,
+            "one account accepts password-only and existing handle sign-in"
+        );
+    }
     retained_enrollment_case(&state).await?;
+    let req = Request::builder()
+        .method("POST")
+        .uri("/auth/local/login")
+        .header("host", "localhost:18410")
+        .header("origin", "http://localhost:18410")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::json!({"password":"isolated-new-password"}).to_string(),
+        ))?;
+    assert_eq!(
+        crate::auth::router()
+            .with_state(state)
+            .oneshot(req)
+            .await?
+            .status(),
+        400,
+        "multiple accounts must not guess which password to check"
+    );
     Ok(())
 }
 
@@ -117,6 +156,14 @@ async fn retained_enrollment_case(initial: &AppState) -> anyhow::Result<()> {
         .await?;
     sqlx::query("INSERT INTO browser_invitations(id,google_subject,org_id) VALUES($1,'retained-fixture-subject',$2)")
         .bind(Uuid::new_v4()).bind(other_org).execute(pool).await?;
+    sqlx::query("INSERT INTO federation_identities(id,provider,issuer,subject,user_id) VALUES($1,'google','https://accounts.google.com','retained-fixture-subject',$2)").bind(Uuid::new_v4()).bind(user).execute(pool).await?;
+    let principal_before: serde_json::Value =
+        sqlx::query_scalar("SELECT to_jsonb(u) FROM users u WHERE id=$1")
+            .bind(user)
+            .fetch_one(pool)
+            .await?;
+    let identities_before: serde_json::Value = sqlx::query_scalar("SELECT coalesce(jsonb_agg(to_jsonb(i) ORDER BY i.id), '[]'::jsonb) FROM federation_identities i WHERE user_id=$1").bind(user).fetch_one(pool).await?;
+    let grants_before: serde_json::Value = sqlx::query_scalar("SELECT coalesce(jsonb_agg(to_jsonb(g) ORDER BY g.id), '[]'::jsonb) FROM authz_grants g WHERE subject_id=$1").bind(user).fetch_one(pool).await?;
     let before: Vec<(Uuid, String, bool)> = sqlx::query_as(
         "SELECT org_id,kind,active FROM memberships WHERE user_id=$1 ORDER BY org_id",
     )
@@ -148,12 +195,11 @@ async fn retained_enrollment_case(initial: &AppState) -> anyhow::Result<()> {
         .uri("/auth/local/account")
         .header("host", "localhost:18410")
         .header("origin", "http://localhost:18410")
-        .header("cookie", cookies)
-        .header("x-foundry-csrf", csrf)
+        .header("cookie", cookies.clone())
+        .header("x-foundry-csrf", csrf.clone())
         .header("content-type", "application/json")
         .body(Body::from(
-            serde_json::json!({"username":"retained","password":"retained-fixture-password"})
-                .to_string(),
+            serde_json::json!({"password":"retained-fixture-password"}).to_string(),
         ))?;
     let enrolled = crate::auth::router()
         .with_state(state.clone())
@@ -165,12 +211,107 @@ async fn retained_enrollment_case(initial: &AppState) -> anyhow::Result<()> {
         "retained user can add local credentials"
     );
     let credential_user: Uuid =
-        sqlx::query_scalar("SELECT user_id FROM local_credentials WHERE username='retained'")
+        sqlx::query_scalar("SELECT user_id FROM local_credentials WHERE user_id=$1")
+            .bind(user)
             .fetch_one(pool)
             .await?;
     assert_eq!(
         credential_user, user,
         "enrollment preserves the existing identity"
+    );
+    let handle: String =
+        sqlx::query_scalar("SELECT username FROM local_credentials WHERE user_id=$1")
+            .bind(user)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(
+        handle,
+        user.to_string(),
+        "storage handle reuses the existing principal ID"
+    );
+    let principal_after: serde_json::Value =
+        sqlx::query_scalar("SELECT to_jsonb(u) FROM users u WHERE id=$1")
+            .bind(user)
+            .fetch_one(pool)
+            .await?;
+    let identities_after: serde_json::Value = sqlx::query_scalar("SELECT coalesce(jsonb_agg(to_jsonb(i) ORDER BY i.id), '[]'::jsonb) FROM federation_identities i WHERE user_id=$1").bind(user).fetch_one(pool).await?;
+    let grants_after: serde_json::Value = sqlx::query_scalar("SELECT coalesce(jsonb_agg(to_jsonb(g) ORDER BY g.id), '[]'::jsonb) FROM authz_grants g WHERE subject_id=$1").bind(user).fetch_one(pool).await?;
+    assert_eq!(
+        principal_before, principal_after,
+        "principal fields are unchanged"
+    );
+    assert_eq!(
+        identities_before, identities_after,
+        "external identity mappings are unchanged"
+    );
+    assert_eq!(grants_before, grants_after, "resource grants are unchanged");
+    for (payload, status) in [
+        (
+            serde_json::json!({"username":"different","password":"replacement-fixture-password","currentPassword":"retained-fixture-password"}),
+            400,
+        ),
+        (
+            serde_json::json!({"password":"replacement-fixture-password","currentPassword":"retained-fixture-password"}),
+            200,
+        ),
+    ] {
+        let req = Request::builder()
+            .method("PUT")
+            .uri("/auth/local/account")
+            .header("host", "localhost:18410")
+            .header("origin", "http://localhost:18410")
+            .header("cookie", cookies.clone())
+            .header("x-foundry-csrf", csrf.clone())
+            .header("content-type", "application/json")
+            .body(Body::from(payload.to_string()))?;
+        assert_eq!(
+            crate::auth::router()
+                .with_state(state.clone())
+                .oneshot(req)
+                .await?
+                .status()
+                .as_u16(),
+            status
+        );
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT username FROM local_credentials WHERE user_id=$1")
+            .bind(user)
+            .fetch_one(pool)
+            .await?,
+        handle
+    );
+    let req = Request::builder()
+        .method("POST")
+        .uri("/auth/local/login")
+        .header("host", "localhost:18410")
+        .header("origin", "http://localhost:18410")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::json!({"username":handle,"password":"replacement-fixture-password"})
+                .to_string(),
+        ))?;
+    assert_eq!(
+        crate::auth::router()
+            .with_state(state.clone())
+            .oneshot(req)
+            .await?
+            .status(),
+        200,
+        "existing credential handle remains usable"
+    );
+    let req = Request::builder()
+        .uri("/auth/session")
+        .header("cookie", cookies.clone())
+        .body(Body::empty())?;
+    assert_eq!(
+        crate::auth::router()
+            .with_state(state.clone())
+            .oneshot(req)
+            .await?
+            .status(),
+        200,
+        "existing signed-in session remains valid"
     );
     let grants: Vec<Uuid> =
         sqlx::query_scalar("SELECT org_id FROM local_auth_grants WHERE user_id=$1")

@@ -8,7 +8,7 @@ export type { Session } from '../api'
 type LoginConfiguration = {
   mode: string
   providers: { id: string; name: string }[]
-  local: { enabled: boolean; setupRequired: boolean }
+  local: { enabled: boolean; setupRequired: boolean; singleAccount: boolean }
 }
 type AuthContextValue = { session: Session; localEnabled: boolean; refresh: () => Promise<void>; logout: () => Promise<void> }
 const AuthContext = createContext<AuthContextValue | null>(null)
@@ -19,7 +19,7 @@ export function useAuth(): AuthContextValue {
 }
 
 export function AuthBoundary({ children }: { children: ReactNode }) {
-  const [login, setLogin] = useState<LoginConfiguration>({ mode: 'off', providers: [], local: { enabled: false, setupRequired: false } })
+  const [login, setLogin] = useState<LoginConfiguration>({ mode: 'off', providers: [], local: { enabled: false, setupRequired: false, singleAccount: false } })
   const [session, setSession] = useState<Session | null>(null)
   const [loading, setLoading] = useState(true)
   const [settingsLoading, setSettingsLoading] = useState(true)
@@ -90,7 +90,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
     <div className="flex w-full max-w-sm flex-col items-center gap-5">
       <h1 className="text-2xl font-semibold">{login.mode === 'dashboard' ? 'Your teams' : 'Studio'}</h1>
       {(error || settingsError) && <p role="alert" className="text-sm text-destructive">{error || settingsError}</p>}
-      {!settingsError && login.local.enabled && <LocalSignIn key={String(login.local.setupRequired)} setupRequired={login.local.setupRequired} onAuthenticated={refreshAll} />}
+      {!settingsError && login.local.enabled && <LocalSignIn key={String(login.local.setupRequired)} setupRequired={login.local.setupRequired} singleAccount={login.local.singleAccount} onAuthenticated={refreshAll} />}
       {!settingsError && (login.mode === 'tenant' || login.providers.length > 0) && <div className={`grid w-full gap-2${login.local.enabled ? ' border-t border-border pt-5' : ''}`}>
         {login.mode === 'tenant' ? <Button onClick={() => window.location.assign('/auth/login')}>Sign in</Button> : login.providers.map(provider => <Button variant={login.local.enabled ? 'outline' : 'default'} key={provider.id} onClick={() => window.location.assign(`/auth/login?provider=${encodeURIComponent(provider.id)}`)}>Sign in with {provider.name}</Button>)}
       </div>}
@@ -98,5 +98,5 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
       {(error || settingsError) && <Button variant="ghost" onClick={() => void refreshAll()}>Try again</Button>}
     </div>
   </main>
-  return <AuthContext.Provider value={{ session, localEnabled: login.local.enabled, refresh, logout }}><Fragment key={session.user.id}>{children}</Fragment></AuthContext.Provider>
+  return <AuthContext.Provider value={{ session, localEnabled: login.local.enabled, refresh: refreshAll, logout }}><Fragment key={session.user.id}>{children}</Fragment></AuthContext.Provider>
 }
