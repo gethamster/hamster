@@ -1,0 +1,138 @@
+use super::*;
+use crate::{authz::Authorization, config::Config};
+use std::sync::Arc;
+
+async fn state(pool: sqlx::PgPool) -> AppResult<AppState> {
+    Ok(AppState {
+        authz: Arc::new(Authorization::new(pool.clone()).await?),
+        pool,
+        config: Arc::new(Config {
+            local_auth: Default::default(),
+            federation: Default::default(),
+            bind: "127.0.0.1:18410".parse().unwrap(),
+            database_url: "isolated".into(),
+            public_origin: "http://localhost:18410".into(),
+            web_dir: "/nonexistent".into(),
+            google_client_id: None,
+            google_client_secret: None,
+            bootstrap_subject: None,
+            installation: "identity-regression".into(),
+            smoke_token: None,
+            local_container: false,
+            agent_mcp_url: None,
+            agent_oauth_clients: vec![],
+            harness_service_secret: None,
+        }),
+    })
+}
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
+async fn postgres_identity_role_projection_preserves_local_authority() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("identity_roles",|pool| async move {
+        let s=state(pool.clone()).await?;
+        let owner=Uuid::new_v4();let user=Uuid::new_v4();
+        for id in [owner,user] { sqlx::query("INSERT INTO users(id,name) VALUES($1,'Identity test')").bind(id).execute(&pool).await?; }
+        let org=s.authz.bootstrap_org(owner).await?;
+        let mut tx=pool.begin().await?;
+        s.authz.synchronize_identity_role_in_tx(&mut tx,org,user,Some("admin")).await?;tx.commit().await?;
+        s.authz.check(user,org,org,"manage_org").await?;
+        sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2").bind(org).bind(user).execute(&pool).await?;
+        let mut tx=pool.begin().await?;
+        s.authz.synchronize_identity_role_in_tx(&mut tx,org,user,Some("admin")).await?;tx.commit().await?;
+        let active:bool=sqlx::query_scalar("SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2").bind(org).bind(user).fetch_one(&pool).await?;
+        assert!(!active,"provider role must not reactivate a locally suspended membership");
+        assert!(s.authz.check(user,org,org,"manage_org").await.is_err());
+        sqlx::query("UPDATE memberships SET active=true WHERE org_id=$1 AND user_id=$2").bind(org).bind(user).execute(&pool).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$2,'user',$3,id,'allow','manual' FROM authz_roles WHERE org_id=$2 AND name='Viewer'").bind(Uuid::new_v4()).bind(org).bind(user).execute(&pool).await?;
+        let mut tx=pool.begin().await?;
+        s.authz.synchronize_identity_role_in_tx(&mut tx,org,user,Some("admin")).await?;
+        s.authz.synchronize_identity_role_in_tx(&mut tx,org,user,None).await?;tx.commit().await?;
+        s.authz.check(user,org,org,"read").await?;
+        assert!(s.authz.check(user,org,org,"manage_org").await.is_err(),"provider-owned admin grant must be revoked");
+        let provider:i64=sqlx::query_scalar("SELECT count(*) FROM authz_grants WHERE org_id=$1 AND subject_id=$2 AND source='tenant_identity'").bind(org).bind(user).fetch_one(&pool).await?;
+        assert_eq!(provider,0);Ok(())
+    }).await
+}
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
+async fn postgres_identity_enrollment_is_session_bound_and_single_use() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("identity_enrollment",|pool| async move {
+        let s=state(pool.clone()).await?;let user=Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Identity test')").bind(user).execute(&pool).await?;
+        let first=CurrentUser{user_id:user,session_id:Uuid::new_v4()};let other=CurrentUser{user_id:user,session_id:Uuid::new_v4()};
+        for current in [first,other] { sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'test','oidc',now()+interval '1 hour')").bind(current.session_id).bind(user).bind(current.session_id.to_string()).execute(&pool).await?; }
+        let flow=identity_admin::enroll_flow(&s,&first,"subject","passkey",Some("passkey-id")).await?;
+        assert!(matches!(identity_admin::consume_enrollment(&s,&other,"subject","passkey",&flow,Some("passkey-id")).await,Err(AppError::LoginExpired)));
+        assert!(matches!(identity_admin::consume_enrollment(&s,&first,"another-subject","passkey",&flow,Some("passkey-id")).await,Err(AppError::LoginExpired)));
+        identity_admin::consume_enrollment(&s,&first,"subject","passkey",&flow,Some("passkey-id")).await?;
+        assert!(matches!(identity_admin::consume_enrollment(&s,&first,"subject","passkey",&flow,Some("passkey-id")).await,Err(AppError::LoginExpired)));
+        let flow=identity_admin::enroll_flow(&s,&first,"subject","totp",None).await?;
+        sqlx::query("UPDATE identity_enrollment_flows SET expires_at=now()-interval '1 second'").execute(&pool).await?;
+        assert!(matches!(identity_admin::consume_enrollment(&s,&first,"subject","totp",&flow,None).await,Err(AppError::LoginExpired)));Ok(())
+    }).await
+}
+#[tokio::test]
+async fn retired_native_login_never_verifies_credentials() -> anyhow::Result<()> {
+    use tower::ServiceExt;
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+    let s = state(pool).await?;
+    let response = super::router()
+        .with_state(s)
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/auth/local/login")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    r#"{"username":"legacy","password":"anything"}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    Ok(())
+}
+
+#[tokio::test]
+async fn dedicated_provider_session_revocation_invalidates_authority() -> anyhow::Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let revoked = Arc::new(AtomicBool::new(false));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let status = revoked.clone();
+    let app=axum::Router::new().route("/v2/sessions/session-id",axum::routing::get(move|| {
+        let revoked=status.load(Ordering::SeqCst);
+        async move {
+            if revoked { return (StatusCode::NOT_FOUND,Json(json!({}))); }
+            (StatusCode::OK,Json(json!({"session":{"expirationDate":(chrono::Utc::now()+chrono::Duration::minutes(5)).to_rfc3339(),"factors":{"user":{"id":"subject"}}}})))
+        }
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let mut credential = tempfile::NamedTempFile::new()?;
+    use std::io::Write;
+    writeln!(
+        credential,
+        "disposable-mock-service-token-no-provider-authority"
+    )?;
+    let z = identity::ZitadelClient::new(identity::IdentityConfig {
+        api_url: format!("http://{address}"),
+        issuer: format!("http://{address}"),
+        service_token_file: credential.path().into(),
+        service_key_file: None,
+        client_id: "mock-client".into(),
+        client_secret_file: None,
+        org_id: "mock-org".into(),
+        project_id: String::new(),
+        hosted: false,
+        bootstrap_subject: None,
+        setup_token_file: None,
+    })?;
+    assert!(identity::provider_session_valid(&z, "session-id", "subject").await?);
+    assert!(!identity::provider_session_valid(&z, "session-id", "another-user").await?);
+    revoked.store(true, Ordering::SeqCst);
+    assert!(
+        !identity::provider_session_valid(&z, "session-id", "subject").await?,
+        "central session termination must revoke Studio's provider authority"
+    );
+    server.abort();
+    Ok(())
+}
