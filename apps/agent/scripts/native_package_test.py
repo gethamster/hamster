@@ -19,7 +19,7 @@ FIXTURE = "evals/fixtures/synthetic_oauth_provider.py"
 
 class VertexExecutionIdentityTests(unittest.TestCase):
     def execution(self, **changes):
-        return {"sandboxBackend": "openshell", "profile": "foundry",
+        return {"sandboxBackend": "openshell", "profile": "studio",
                 "modelProvider": "vertex", "modelId": "gemini-4-argon",
                 "contextWindowTokens": 32000, **changes}
 
@@ -35,6 +35,16 @@ class VertexExecutionIdentityTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertFalse(package.valid_execution(self.execution(**change)))
 
+    def test_persisted_foundry_profile_and_owner_config_remain_readable(self):
+        import json
+        self.assertTrue(package.valid_execution(self.execution(profile="foundry")))
+        manifest = {"application": {"revision": "source:test"}}
+        old = json.dumps({"tenant": {"applicationId": package.APPLICATION, "revision": "source:test"}})
+        package.validate_owner_routes(manifest, {"ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON": old})
+        with self.assertRaises(ValueError):
+            package.validate_owner_routes(manifest, {"ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON": old,
+                                                    "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON": "{}"})
+
     def test_legacy_package_execution_identity_is_unchanged(self):
         for provider in ["openai", "anthropic", "chatgpt", "tuara"]:
             self.assertTrue(package.valid_execution(self.execution(
@@ -46,7 +56,7 @@ class VertexExecutionIdentityTests(unittest.TestCase):
             package.main()
         args = build.call_args.args[0]
         self.assertEqual(args.model_id, "gemini-4-argon")
-        self.assertEqual(args.execution_profile, "foundry")
+        self.assertEqual(args.execution_profile, "studio")
 
     def test_vertex_startup_smoke_uses_public_binding_without_credential_fixtures(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -61,7 +71,7 @@ class VertexExecutionIdentityTests(unittest.TestCase):
                              "native-smoke@native-smoke.iam.gserviceaccount.com")
             self.assertFalse(list(state.iterdir()))
             for key in ("SYSTEM_AGENT_CHATGPT_ACCESS_FILE", "GOOGLE_APPLICATION_CREDENTIALS",
-                        "GOOGLE_VERTEX_ACCESS_TOKEN", "FOUNDRY_TUARA_API_KEY"):
+                        "GOOGLE_VERTEX_ACCESS_TOKEN", "STUDIO_TUARA_API_KEY"):
                 self.assertNotIn(key, env)
 
 
@@ -174,7 +184,7 @@ class IsolatedSnapshotCompileTests(unittest.TestCase):
             self.assertFalse((snapshot / ".git").exists())
             self.assertFalse((snapshot.parent / "packages").exists())
             env = {**package.clean_environment(), "CARGO_INCREMENTAL": "0",
-                   **package.execution_environment({"sandboxBackend": "openshell", "profile": "foundry",
+                   **package.execution_environment({"sandboxBackend": "openshell", "profile": "studio",
                         "modelProvider": "anthropic", "modelId": "claude-haiku-5-5", "contextWindowTokens": 32768})}
             result = subprocess.run(["cargo", "build", "--locked", "--offline", "--bin", package.APPLICATION,
                                      "--manifest-path", str(snapshot / "Cargo.toml"),
@@ -236,8 +246,8 @@ class NativeDeploymentIdentityTests(unittest.TestCase):
                        {"tenant": {"applicationId": package.APPLICATION, "revision": "source:other"}}):
             with self.subTest(routes=routes), self.assertRaises(ValueError):
                 package.validate_owner_routes(manifest, {"SYSTEM_SETUP_ONLY": "1",
-                    "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON": json.dumps(routes)})
-        package.validate_owner_routes(manifest, {"ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON": json.dumps({
+                    "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON": json.dumps(routes)})
+        package.validate_owner_routes(manifest, {"ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON": json.dumps({
             "tenant": {"applicationId": package.APPLICATION, "revision": "source:test"}})})
 
     def test_anthropic_cli_accepts_the_native_api_provider(self):
@@ -268,12 +278,12 @@ class NativeDeploymentIdentityTests(unittest.TestCase):
             env = package_smoke.launch_environment(pathlib.Path(temporary), {
                 "application":{"revision":"source:fixture"},
                 "build":{"execution":{"modelProvider":"tuara"}}})
-            self.assertIn("FOUNDRY_TUARA_API_KEY", env)
+            self.assertIn("STUDIO_TUARA_API_KEY", env)
             self.assertNotIn("OPENAI_API_KEY", env)
             self.assertNotIn("SYSTEM_AGENT_CHATGPT_ACCESS_FILE", env)
 
     def test_compiled_backend_is_frozen_and_legacy_packages_remain_docker(self):
-        execution = {"profile":"foundry", "modelProvider":"chatgpt", "modelId":"gpt-5.4", "contextWindowTokens":128000}
+        execution = {"profile":"studio", "modelProvider":"chatgpt", "modelId":"gpt-5.4", "contextWindowTokens":128000}
         self.assertEqual(package.execution_environment(execution)["SYSTEM_AGENT_SANDBOX_BACKEND"], "docker")
         self.assertEqual(package.execution_environment({**execution, "sandboxBackend":"process"})["SYSTEM_AGENT_SANDBOX_BACKEND"], "process")
         self.assertEqual(package.execution_environment({**execution, "sandboxBackend":"ax"})["SYSTEM_AGENT_SANDBOX_BACKEND"], "ax")

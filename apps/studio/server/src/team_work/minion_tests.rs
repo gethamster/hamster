@@ -25,7 +25,7 @@ fn assertion(key: &str, org: Uuid, conversation: Uuid, actor: Uuid, grant: Uuid)
     let now = chrono::Utc::now().timestamp() as u64;
     jsonwebtoken::encode(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-        &json!({"iss":"adam","aud":"foundry-tools","sub":format!("foundry:{org}:{conversation}"),
+        &json!({"iss":"adam","aud":"studio-tools","sub":format!("studio:{org}:{conversation}"),
             "iat":now,"exp":now+60,"organization_id":org,"conversation_id":conversation,
             "actor_id":actor,"session_id":"minion-session","external_grant_id":grant}),
         &jsonwebtoken::EncodingKey::from_secret(key.as_bytes()),
@@ -436,7 +436,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         let now = chrono::Utc::now().timestamp() as u64;
         jsonwebtoken::encode(
             &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-            &json!({"iss":"adam","aud":"foundry-tools","sub":format!("foundry:{org}:{chief}"),"iat":now,"exp":now+60,
+            &json!({"iss":"adam","aud":"studio-tools","sub":format!("studio:{org}:{chief}"),"iat":now,"exp":now+60,
                 "organization_id":org,"conversation_id":chief,"actor_id":actor,"session_id":"chief-session"}),
             &jsonwebtoken::EncodingKey::from_secret(key.as_bytes()),
         )

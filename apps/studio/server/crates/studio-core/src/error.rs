@@ -11,6 +11,10 @@ pub type AppResult<T> = Result<T, AppError>;
 pub enum AppError {
     #[error("Sign in to continue.")]
     Unauthorized,
+    #[error("Your sign-in attempt expired. Start again.")]
+    LoginExpired,
+    #[error("Sign in again to manage identity security.")]
+    ReauthenticationRequired,
     #[error("You do not have access to this action.")]
     Forbidden,
     #[error("The requested item was not found.")]
@@ -32,7 +36,9 @@ pub enum AppError {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, message) = match &self {
+            Self::LoginExpired => (StatusCode::CONFLICT, self.to_string()),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, self.to_string()),
+            Self::ReauthenticationRequired => (StatusCode::FORBIDDEN, self.to_string()),
             Self::Forbidden => (StatusCode::FORBIDDEN, self.to_string()),
             Self::NotFound => (StatusCode::NOT_FOUND, self.to_string()),
             Self::Invalid(message) => (StatusCode::BAD_REQUEST, message.clone()),
@@ -48,6 +54,12 @@ impl IntoResponse for AppError {
             }
         };
         let mut body = json!({"error":message});
+        if matches!(self, Self::ReauthenticationRequired) {
+            body["code"] = json!("reauthentication_required");
+        }
+        if matches!(self, Self::LoginExpired) {
+            body["code"] = json!("login_expired");
+        }
         if matches!(self, Self::AgentSessionEnded) {
             body["code"] = json!("agent_session_ended");
         }

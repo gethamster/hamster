@@ -207,10 +207,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 async move {
                     let mut validation =
                         jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-                    validation.set_audience(&["adam-foundry"]);
-                    validation.set_issuer(&["foundry"]);
+                    validation.set_audience(&["adam-studio"]);
+                    validation.set_issuer(&["studio"]);
                     let claims = jsonwebtoken::decode::<Value>(
-                        headers["x-foundry-assertion"].to_str().unwrap(),
+                        headers["x-studio-assertion"].to_str().unwrap(),
                         &jsonwebtoken::DecodingKey::from_secret(secret.as_bytes()),
                         &validation,
                     )
@@ -496,7 +496,7 @@ async fn native_operation(
     let now = Utc::now().timestamp();
     let token = jsonwebtoken::encode(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-        &json!({"iss":"adam","aud":"foundry-tools","iat":now,"exp":now+60,"sub":format!("foundry:{}:{conversation}",context.organization_id),"organization_id":context.organization_id,"actor_id":context.actor_id,"conversation_id":conversation,"session_id":"original-outreach-session"}),
+        &json!({"iss":"adam","aud":"studio-tools","iat":now,"exp":now+60,"sub":format!("studio:{}:{conversation}",context.organization_id),"organization_id":context.organization_id,"actor_id":context.actor_id,"conversation_id":conversation,"session_id":"original-outreach-session"}),
         &jsonwebtoken::EncodingKey::from_secret(
             studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
         ),

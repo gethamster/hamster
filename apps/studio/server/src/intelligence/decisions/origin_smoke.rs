@@ -29,7 +29,7 @@ async fn signed(
     let now = Utc::now().timestamp();
     let token = jsonwebtoken::encode(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-        &json!({"iss":"adam","aud":"foundry-tools","iat":now,"exp":now+60,"sub":format!("foundry:{}:{id}",ctx.organization_id),"organization_id":ctx.organization_id,"actor_id":ctx.actor_id,"conversation_id":id,"session_id":"origin-decision-native"}),
+        &json!({"iss":"adam","aud":"studio-tools","iat":now,"exp":now+60,"sub":format!("studio:{}:{id}",ctx.organization_id),"organization_id":ctx.organization_id,"actor_id":ctx.actor_id,"conversation_id":id,"session_id":"origin-decision-native"}),
         &jsonwebtoken::EncodingKey::from_secret(
             studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
         ),

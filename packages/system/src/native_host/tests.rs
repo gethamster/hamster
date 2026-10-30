@@ -139,6 +139,7 @@ fn complete_catalog_helpers_are_retained_and_services_do_not_own_updater() -> Re
         "bridge",
         "runs",
         "discovery",
+        "identity",
         "studio",
         "agent",
     ];
@@ -148,7 +149,7 @@ fn complete_catalog_helpers_are_retained_and_services_do_not_own_updater() -> Re
             .keys()
             .filter(|n| n.starts_with("system-native-") && n.ends_with(".service"))
             .count(),
-        19
+        20
     );
     assert!(rendered["system-native.target"].contains("system-native-horde-setup.service"));
     let updater = &rendered["system-native-update.service"];
@@ -212,6 +213,7 @@ fn host_fixture() -> Result<(tempfile::TempDir, PathBuf, Config)> {
         "bridge",
         "runs",
         "discovery",
+        "identity",
         "studio",
         "agent",
     ];
@@ -220,7 +222,15 @@ fn host_fixture() -> Result<(tempfile::TempDir, PathBuf, Config)> {
         services.insert(name.into(),json!({"artifact":"service","role":if name=="agent"{"agent"}else{"service"},"executable":"bin/service","arguments":[],"ports":{},"stateDirectories":[format!("data/{name}")],"environment":{},"inheritEnvironment":[]}));
     }
     services["postgres"]["ports"] = json!({"http":17432});
-    let catalog = json!({"schemaVersion":1,"completeSystem":true,"profile":{"schemaVersion":1,"name":"host-test","artifacts":{"service":artifact},"services":services},"order":names});
+    services["identity"]["artifact"] = json!("zitadel");
+    services["identity"]["ports"] = json!({"http":18883});
+    services["identity"]["arguments"] = json!([
+        "--studio-origin",
+        "https://1h31c.tryhamster.dev",
+        "--issuer",
+        "https://1h31c.tryhamster.dev"
+    ]);
+    let catalog = json!({"schemaVersion":1,"completeSystem":true,"profile":{"schemaVersion":1,"name":"host-test","artifacts":{"service":artifact,"zitadel":artifact},"services":services},"order":names,"readiness":{"identity":{"tcpPort":"http"}}});
     let mut config = config();
     config.state_dir = data;
     config.release_dir = release;
@@ -241,7 +251,7 @@ fn bootstrap_and_reboot_preserve_identity_and_persistent_quiescence() -> Result<
     let (_temp, path, config) = host_fixture()?;
     let report = lifecycle::bootstrap(&path)?;
     assert_eq!(report["healthy"], true);
-    assert_eq!(report["services"].as_object().unwrap().len(), 17);
+    assert_eq!(report["services"].as_object().unwrap().len(), 18);
     let identity = Config::read(&path)?.installation_id;
     assert!(uuid::Uuid::parse_str(&identity).is_ok());
     assert_eq!(lifecycle::bootstrap(&path)?["installation_id"], identity);
@@ -442,7 +452,7 @@ fn immutable_image_preparation_verifies_signed_seed_without_tenant_state() -> Re
     let pem = key.verifying_key().to_public_key_pem(LineEnding::LF)?;
     fs::write(&config.trusted_public_key, pem)?;
     let payload = serde_json::to_vec(
-        &json!({"schema_version":1,"generation":1,"release_id":"r1","system_version":"1","platform":"linux-x86_64","catalog":{"uri":"gs://oss-foundry-system-artifacts/r1/catalog.json","sha256":format!("{:x}",Sha256::digest(&catalog_bytes)),"bytes":catalog_bytes.len()},"artifacts":{"service":{"kind":"dependency","version":"1","uri":"gs://oss-foundry-system-artifacts/r1/service.tar.gz","sha256":artifact["sha256"],"bytes":artifact["bytes"],"source_commit":artifact["sourceCommit"]}},"compatibility":{"host_protocol_min":1,"host_protocol_max":1,"backward_compatible":true,"store_schema_ranges":{}}}),
+        &json!({"schema_version":1,"generation":1,"release_id":"r1","system_version":"1","platform":"linux-x86_64","catalog":{"uri":"gs://oss-foundry-system-artifacts/r1/catalog.json","sha256":format!("{:x}",Sha256::digest(&catalog_bytes)),"bytes":catalog_bytes.len()},"artifacts":{"service":{"kind":"dependency","version":"1","uri":"gs://oss-foundry-system-artifacts/r1/service.tar.gz","sha256":artifact["sha256"],"bytes":artifact["bytes"],"source_commit":artifact["sourceCommit"]},"zitadel":{"kind":"dependency","version":"1","uri":"gs://oss-foundry-system-artifacts/r1/service.tar.gz","sha256":artifact["sha256"],"bytes":artifact["bytes"],"source_commit":artifact["sourceCommit"]}},"compatibility":{"host_protocol_min":1,"host_protocol_max":1,"backward_compatible":true,"store_schema_ranges":{}}}),
     )?;
     let signature: Signature = key.sign(&payload);
     let envelope = json!({"schema_version":1,"key_id":"test","payload":STANDARD.encode(payload),"signature":STANDARD.encode(signature.to_der().as_bytes())});

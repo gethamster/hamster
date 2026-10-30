@@ -1,218 +1,193 @@
-//! Bind only a validated local setup capability into the local Studio container.
+//! Mount dedicated identity API credentials into Studio for every composition scope.
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use std::{
-    fs,
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-    path::Path,
-};
 
-pub(super) fn apply(scope: &str, lock: &Value, composition: &mut Value) -> Result<()> {
-    let Some(local) = lock.pointer("/application_runtime/studio_local_auth") else {
+pub(super) fn apply(_scope: &str, lock: &Value, composition: &mut Value) -> Result<()> {
+    apply_rustfs(lock, composition)?;
+    let Some(identity) = lock.pointer("/application_runtime/studio_local_auth") else {
         return Ok(());
     };
     let Some(service) = composition.pointer_mut("/services/studio") else {
         return Ok(());
     };
-    ensure!(
-        scope == "local",
-        "local Studio authentication cannot be mounted in another scope"
-    );
-    let origin_text = local["origin"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("local Studio origin missing"))?;
-    let origin = url::Url::parse(origin_text)?;
-    let loopback = match origin.host() {
-        Some(url::Host::Domain(host)) => host == "localhost",
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    };
-    ensure!(
-        loopback
-            && matches!(origin.scheme(), "http" | "https")
-            && origin.origin().ascii_serialization() == origin_text
-            && origin.username().is_empty()
-            && origin.password().is_none(),
-        "local Studio origin must be canonical loopback"
-    );
-    ensure!(
-        private_publication(service, &origin),
-        "local Studio authentication requires an explicit loopback port publication"
-    );
-    let uid = local["uid"]
+    let uid = identity["uid"]
         .as_u64()
-        .and_then(|value| u32::try_from(value).ok())
-        .filter(|uid| *uid != 0)
-        .ok_or_else(|| anyhow::anyhow!("local Studio container requires a non-root owner"))?;
-    let gid = local["gid"]
+        .filter(|uid| *uid > 0 && *uid <= u32::MAX as u64)
+        .ok_or_else(|| anyhow::anyhow!("non-root identity owner missing"))?;
+    let gid = identity["gid"]
         .as_u64()
-        .and_then(|value| u32::try_from(value).ok())
-        .ok_or_else(|| anyhow::anyhow!("local Studio group is invalid"))?;
-    let path = Path::new(
-        local["file"]
-            .as_str()
-            .ok_or_else(|| anyhow::anyhow!("local setup capability file missing"))?,
-    );
-    ensure!(
-        path.is_absolute() && path.canonicalize()? == path,
-        "local setup capability path must be canonical"
-    );
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    let metadata = file.metadata()?;
-    ensure!(
-        metadata.is_file()
-            && metadata.nlink() == 1
-            && metadata.permissions().mode() & 0o077 == 0
-            && (32..=256).contains(&metadata.len())
-            && metadata.uid() == uid
-            && metadata.gid() == gid,
-        "local setup capability ownership or permissions differ"
-    );
-    crate::install::apps::local_auth::validate_capability(path)?;
+        .filter(|gid| *gid <= u32::MAX as u64)
+        .ok_or_else(|| anyhow::anyhow!("identity group missing"))?;
     let user = format!("{uid}:{gid}");
     ensure!(
         service.get("user").is_none_or(|existing| existing == &user),
-        "local Studio container user conflicts with capability owner"
+        "Studio container user conflicts with identity credential owner"
     );
     if service.get("volumes").is_none() {
         service["volumes"] = json!([]);
     }
-    let volumes = service["volumes"]
-        .as_array_mut()
-        .ok_or_else(|| anyhow::anyhow!("Studio volume declarations must be an array"))?;
-    ensure!(
-        !volumes
-            .iter()
-            .any(|mount| mount["target"] == "/run/studio-local-setup-token"),
-        "local setup capability target is already mounted"
-    );
-    volumes.push(json!({"type":"bind","source":path,"target":"/run/studio-local-setup-token","read_only":true,"bind":{"create_host_path":false}}));
-    service["user"] = json!(user);
     if service.get("environment").is_none() {
         service["environment"] = json!({});
     }
-    service["environment"]["FOUNDRY_LOCAL_AUTH"] = json!("true");
-    service["environment"]["FOUNDRY_LOCAL_SETUP_TOKEN_FILE"] =
-        json!("/run/studio-local-setup-token");
+    let environment = identity["environment"]
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("identity configuration missing"))?;
+    for (key, value) in environment {
+        service["environment"][key] = value.clone();
+    }
+    for file in identity["files"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("identity credential mounts missing"))?
+    {
+        let source = file["file"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("identity credential source missing"))?;
+        let path = std::path::Path::new(source);
+        let metadata = std::fs::symlink_metadata(path)?;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        ensure!(
+            path.is_absolute()
+                && path.canonicalize()? == path
+                && metadata.is_file()
+                && metadata.nlink() == 1
+                && metadata.permissions().mode() & 0o077 == 0
+                && metadata.uid() as u64 == uid
+                && metadata.gid() as u64 == gid,
+            "identity credential ownership or permissions differ"
+        );
+        let target = file["target"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("identity credential target missing"))?;
+        let key = file["key"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("identity credential setting missing"))?;
+        ensure!(
+            matches!(
+                (key, target),
+                (
+                    "STUDIO_ZITADEL_SERVICE_KEY_FILE",
+                    "/run/studio-identity/service-key.json"
+                ) | (
+                    "STUDIO_ZITADEL_SERVICE_TOKEN_FILE",
+                    "/run/studio-identity/service-token"
+                ) | (
+                    "STUDIO_IDENTITY_SETUP_TOKEN_FILE",
+                    "/run/studio-identity/setup-token"
+                )
+            ),
+            "invalid identity mount target"
+        );
+        let volumes = service["volumes"]
+            .as_array_mut()
+            .ok_or_else(|| anyhow::anyhow!("Studio volumes must be an array"))?;
+        ensure!(
+            !volumes.iter().any(|mount| mount["target"] == target),
+            "identity credential target already mounted"
+        );
+        volumes.push(json!({"type":"bind","source":source,"target":target,"read_only":true,"bind":{"create_host_path":false}}));
+        service["environment"][key] = json!(target);
+    }
+    service["user"] = json!(user);
     Ok(())
 }
 
-fn private_publication(service: &Value, origin: &url::Url) -> bool {
-    if service.get("network_mode").is_some() {
-        return false;
-    }
-    let Some(ports) = service["ports"]
-        .as_array()
-        .filter(|ports| !ports.is_empty())
-    else {
-        return false;
+fn apply_rustfs(lock: &Value, composition: &mut Value) -> Result<()> {
+    let Some(identity) = lock.pointer("/application_runtime/rustfs_oidc") else {
+        return Ok(());
     };
-    ports.iter().all(|port| {
-        let Some(port) = port.as_str() else {
-            return false;
-        };
-        let mut fields = port.strip_suffix("/tcp").unwrap_or(port).rsplitn(3, ':');
-        let target = fields.next();
-        let published = fields.next().and_then(|value| value.parse::<u16>().ok());
-        let host = fields.next().and_then(|value| {
-            value
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .parse::<std::net::IpAddr>()
-                .ok()
+    let service = composition.pointer_mut("/services/rustfs").ok_or_else(|| {
+        anyhow::anyhow!("explicit RustFS identity binding requires the owning service")
+    })?;
+    let path = std::path::Path::new(
+        identity["env_file"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("private RustFS OIDC environment missing"))?,
+    );
+    let metadata = std::fs::symlink_metadata(path)?;
+    use std::os::unix::fs::PermissionsExt;
+    ensure!(
+        path.is_absolute()
+            && path.canonicalize()? == path
+            && metadata.is_file()
+            && metadata.permissions().mode() & 0o077 == 0
+            && metadata.len() <= 16384,
+        "RustFS OIDC environment must be a bounded private regular file"
+    );
+    if service.get("env_file").is_none() {
+        service["env_file"] = json!([]);
+    }
+    let files = service["env_file"]
+        .as_array_mut()
+        .ok_or_else(|| anyhow::anyhow!("RustFS environment files must be an array"))?;
+    ensure!(
+        !files
+            .iter()
+            .any(|file| file["path"] == path.display().to_string()),
+        "RustFS OIDC environment already projected"
+    );
+    files.push(json!({"path":path,"format":"raw"}));
+    if let Some(environment) = service
+        .get_mut("environment")
+        .and_then(Value::as_object_mut)
+    {
+        environment.retain(|key, _| {
+            !key.starts_with("RUSTFS_IDENTITY_OPENID_") && key != "RUSTFS_BROWSER_REDIRECT_URL"
         });
-        target == Some("8080")
-            && published == origin.port_or_known_default()
-            && host.is_some_and(|host| host.is_loopback())
-    })
+        if let Some(existing) = environment
+            .get("RUSTFS_OUTBOUND_ALLOW_ORIGINS")
+            .and_then(Value::as_str)
+        {
+            let issuer = identity["issuer"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("RustFS issuer missing"))?;
+            let origins = if existing.trim().is_empty() {
+                issuer.to_owned()
+            } else if existing.split(',').any(|value| value.trim() == issuer) {
+                existing.to_owned()
+            } else {
+                format!("{existing},{issuer}")
+            };
+            environment.insert("RUSTFS_OUTBOUND_ALLOW_ORIGINS".into(), json!(origins));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
-mod tests {
+mod service_identity_tests {
     use super::*;
-
-    fn fixture() -> (tempfile::TempDir, Value, Value) {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().canonicalize().unwrap().join("setup-token");
-        fs::write(&path, "a".repeat(64)).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        if fs::metadata(&path).unwrap().uid() == 0 {
-            std::os::unix::fs::chown(&path, Some(10001), Some(10001)).unwrap();
-        }
-        let m = fs::metadata(&path).unwrap();
-        let lock = json!({"application_runtime":{"studio_local_auth":{"file":path,"uid":m.uid(),"gid":m.gid(),"origin":"http://localhost:17410"}}});
-        (
-            temp,
-            lock,
-            json!({"services":{"studio":{"environment":{},"ports":["127.0.0.1:17410:8080"]}}}),
-        )
-    }
-
+    use std::os::unix::fs::PermissionsExt;
     #[test]
-    fn local_profile_binds_only_its_private_file_as_its_nonroot_owner() {
-        let (_temp, lock, mut composition) = fixture();
-        apply("local", &lock, &mut composition).unwrap();
-        let expected = &lock["application_runtime"]["studio_local_auth"];
-        let service = &composition["services"]["studio"];
+    fn projects_private_oidc_environment_only_into_rustfs_preserving_machine_auth() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().canonicalize()?.join("rustfs-oidc.env");
+        std::fs::write(
+            &path,
+            "RUSTFS_IDENTITY_OPENID_CLIENT_SECRET=synthetic
+",
+        )?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        let lock = json!({"application_runtime":{"rustfs_oidc":{"env_file":path,"issuer":"http://localhost:18883"}}});
+        let mut composition = json!({"services":{"rustfs":{"environment":{"RUSTFS_ACCESS_KEY":"existing-machine-access","RUSTFS_SECRET_KEY":"existing-machine-secret","RUSTFS_OUTBOUND_ALLOW_ORIGINS":"https://existing.example"},"volumes":["existing-data:/data"]},"studio":{"environment":{}}}});
+        apply("foundry", &lock, &mut composition)?;
+        let service = &composition["services"]["rustfs"];
         assert_eq!(
-            service["user"],
-            format!("{}:{}", expected["uid"], expected["gid"])
+            service["environment"]["RUSTFS_ACCESS_KEY"],
+            "existing-machine-access"
         );
         assert_eq!(
-            service["volumes"],
-            json!([{"type":"bind","source":expected["file"],"target":"/run/studio-local-setup-token","read_only":true,"bind":{"create_host_path":false}}])
+            service["environment"]["RUSTFS_SECRET_KEY"],
+            "existing-machine-secret"
         );
-        assert_eq!(service["ports"], json!(["127.0.0.1:17410:8080"]));
-    }
-
-    #[test]
-    fn disabled_and_remote_profiles_never_receive_local_mounts() {
-        let (_temp, lock, mut composition) = fixture();
+        assert_eq!(service["volumes"], json!(["existing-data:/data"]));
+        assert_eq!(
+            service["environment"]["RUSTFS_OUTBOUND_ALLOW_ORIGINS"],
+            "https://existing.example,http://localhost:18883"
+        );
+        assert_eq!(service["env_file"], json!([{"path":path,"format":"raw"}]));
+        assert_eq!(composition["services"]["studio"]["environment"], json!({}));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
         assert!(apply("foundry", &lock, &mut composition).is_err());
-        let before = composition.clone();
-        apply("foundry", &json!({}), &mut composition).unwrap();
-        assert_eq!(composition, before);
-    }
-
-    #[test]
-    fn public_or_implicit_network_publication_cannot_enable_local_auth() {
-        let (_temp, lock, composition) = fixture();
-        for ports in [
-            json!(["17410:8080"]),
-            json!(["0.0.0.0:17410:8080"]),
-            json!(["127.0.0.1:17411:8080"]),
-            json!([]),
-        ] {
-            let mut invalid = composition.clone();
-            invalid["services"]["studio"]["ports"] = ports;
-            assert!(apply("local", &lock, &mut invalid).is_err());
-            assert!(invalid["services"]["studio"].get("user").is_none());
-        }
-        let mut invalid = composition;
-        invalid["services"]["studio"]["network_mode"] = json!("host");
-        assert!(apply("local", &lock, &mut invalid).is_err());
-    }
-
-    #[test]
-    fn root_owner_or_loose_permissions_cannot_be_rendered() {
-        let (_temp, mut lock, mut composition) = fixture();
-        let proper = lock.clone();
-        lock["application_runtime"]["studio_local_auth"]["uid"] = json!(0);
-        assert!(apply("local", &lock, &mut composition).is_err());
-        lock = proper;
-        fs::set_permissions(
-            Path::new(
-                lock["application_runtime"]["studio_local_auth"]["file"]
-                    .as_str()
-                    .unwrap(),
-            ),
-            fs::Permissions::from_mode(0o644),
-        )
-        .unwrap();
-        assert!(apply("local", &lock, &mut composition).is_err());
+        Ok(())
     }
 }

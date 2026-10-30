@@ -1,4 +1,4 @@
-use crate::client::FoundryClient;
+use crate::client::StudioClient;
 use adam_protocol::SessionAuthContext;
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
@@ -62,25 +62,25 @@ pub async fn admit(input: Inbound) -> anyhow::Result<Admission> {
 /// Only the owning broker can resolve this opaque confirmation to a verified envelope.
 pub async fn admit_stored(input: Value) -> anyhow::Result<Admission> {
     let admission: Admission =
-        serde_json::from_value(FoundryClient::broker_execute("channel.admit", input).await?)?;
+        serde_json::from_value(StudioClient::broker_execute("channel.admit", input).await?)?;
     if admission.accepted {
         let auth = admission
             .auth
             .as_ref()
-            .context("Foundry admission has no scoped identity")?;
-        FoundryClient::from_session(auth, "native-channel-admission")?;
+            .context("Studio admission has no scoped identity")?;
+        StudioClient::from_session(auth, "native-channel-admission")?;
         ensure!(
             admission.conversation_id.is_some()
                 && admission.event_id.is_some()
                 && admission.lease_id.is_some(),
-            "Foundry admission has no durable receipt"
+            "Studio admission has no durable receipt"
         );
     }
     Ok(admission)
 }
 
 pub async fn finish_inbound(admission: &Admission, session_id: &str) -> anyhow::Result<()> {
-    FoundryClient::broker_execute("event.complete", json!({"id":admission.event_id,"leaseId":admission.lease_id,"state":"complete","receipt":{"sessionId":session_id,"conversationId":admission.conversation_id}})).await?;
+    StudioClient::broker_execute("event.complete", json!({"id":admission.event_id,"leaseId":admission.lease_id,"state":"complete","receipt":{"sessionId":session_id,"conversationId":admission.conversation_id}})).await?;
     Ok(())
 }
 
@@ -95,7 +95,7 @@ pub struct OutboundLease {
 
 /// Immutable envelope and lease commit before touching a provider.
 pub async fn reserve(
-    client: FoundryClient,
+    client: StudioClient,
     operation: &str,
     connection: &str,
     thread: &str,
@@ -107,7 +107,7 @@ pub async fn reserve(
         "Outbound audience is unavailable"
     );
     let scope = client.broker_scope();
-    let envelope = FoundryClient::broker_execute("event.enqueue", json!({
+    let envelope = StudioClient::broker_execute("event.enqueue", json!({
         "scope":scope,
         "resourceId":context.resource_id.or(context.conversation_id), "producer":"system-agent:human-channel",
         "operationId":operation, "direction":"outbox", "kind":"channel.message", "connectionId":connection,
@@ -124,7 +124,7 @@ pub async fn reserve(
     ) {
         return Ok(None);
     }
-    let lease = FoundryClient::broker_execute(
+    let lease = StudioClient::broker_execute(
         "event.lease",
         json!({"id":id,"leaseSeconds":120,"scope":scope}),
     )
@@ -134,7 +134,7 @@ pub async fn reserve(
     }
     // Quiet/audience policy is server-owned and evaluated when a lease is granted.
     if lease.get("suppressed").and_then(Value::as_bool) == Some(true) {
-        FoundryClient::broker_execute("event.complete",json!({"scope":scope,"id":id,"leaseId":lease["leaseId"],"state":"suppressed","receipt":{"reason":"audience-or-quiet-policy"}})).await?;
+        StudioClient::broker_execute("event.complete",json!({"scope":scope,"id":id,"leaseId":lease["leaseId"],"state":"suppressed","receipt":{"reason":"audience-or-quiet-policy"}})).await?;
         return Ok(None);
     }
     Ok(Some(OutboundLease {
@@ -156,7 +156,7 @@ pub async fn reserve(
 
 impl OutboundLease {
     pub async fn complete(&self, state: &str, receipt: Value) -> anyhow::Result<()> {
-        FoundryClient::broker_execute(
+        StudioClient::broker_execute(
                 "event.complete",
                 json!({"scope":self.scope,"id":self.id,"leaseId":self.lease_id,"state":state,"receipt":receipt}),
             )
@@ -187,7 +187,7 @@ pub async fn native_receive(
         .get("binding")
         .cloned()
         .context("Durable dispatch binding required")?;
-    let client = FoundryClient::from_session(&auth, "native-receive-admission")?;
+    let client = StudioClient::from_session(&auth, "native-receive-admission")?;
     let scope = client.broker_scope();
     let mut preflight = binding.clone();
     let object = preflight
@@ -201,7 +201,7 @@ pub async fn native_receive(
     }
     object.insert("conversationId".into(), json!(address));
     object.insert("actorId".into(), scope["actorId"].clone());
-    FoundryClient::broker_execute("channel.context", preflight).await?;
+    StudioClient::broker_execute("channel.context", preflight).await?;
     let state = input
         .target
         .as_object()

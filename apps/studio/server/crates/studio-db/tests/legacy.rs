@@ -8,6 +8,53 @@ use uuid::Uuid;
 
 static LEGACY: Migrator = sqlx::migrate!("./legacy_migrations");
 
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops isolated schemas"]
+async fn dedicated_identity_extends_released_history_without_replacing_credentials()
+-> anyhow::Result<()> {
+    let schema = TestSchema::empty("studio_db_legacy_identity", 2).await?;
+    let pool = schema.pool();
+    let outcome = async {
+        through(52).run(&pool).await?;
+        let user = Uuid::new_v4();
+        let org = Uuid::new_v4();
+        let hash = "$argon2id$retained-upgrade-fixture";
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Retained identity')")
+            .bind(user).execute(&pool).await?;
+        sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Retained identity org','identity-upgrade')")
+            .bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org).bind(user).execute(&pool).await?;
+        sqlx::query("INSERT INTO local_credentials(user_id,username,password_hash) VALUES($1,'retained.identity',$2)")
+            .bind(user).bind(hash).execute(&pool).await?;
+        sqlx::query("INSERT INTO local_auth_grants(user_id,org_id) VALUES($1,$2)")
+            .bind(user).bind(org).execute(&pool).await?;
+        let before: Vec<(i64, Vec<u8>)> = sqlx::query_as("SELECT version,checksum FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(&pool).await?;
+        studio_db::migrate(&pool).await?;
+        studio_db::migrate(&pool).await?;
+        studio_db::prepare(&pool, studio_db::MigrateMode::Verify).await?;
+        let after: Vec<(i64, Vec<u8>)> = sqlx::query_as("SELECT version,checksum FROM _sqlx_migrations WHERE version<=52 ORDER BY version")
+            .fetch_all(&pool).await?;
+        assert_eq!(before, after, "released SQLx receipts must remain unchanged");
+        let retained: (Uuid, String, bool, bool) = sqlx::query_as("SELECT c.user_id,c.password_hash,c.active,g.active FROM local_credentials c JOIN local_auth_grants g USING(user_id) WHERE c.user_id=$1 AND g.org_id=$2")
+            .bind(user).bind(org).fetch_one(&pool).await?;
+        assert_eq!(retained, (user, hash.into(), true, true));
+        let identity_tables: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM external_identities),(SELECT count(*) FROM identity_administrators)")
+            .fetch_one(&pool).await?;
+        assert_eq!(identity_tables, (0, 0), "migration must not silently link accounts or grant installation authority");
+        let common: i64 = sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version IN (56,57) AND success")
+            .fetch_one(&pool).await?;
+        assert_eq!(common, 2, "legacy installations need both common identity migrations");
+        let authorized: bool = sqlx::query_scalar("SELECT authz_member_valid($1,$2)")
+            .bind(org).bind(user).fetch_one(&pool).await?;
+        assert!(authorized, "retained membership and grants must remain valid");
+        anyhow::Ok(())
+    }.await;
+    schema.drop().await?;
+    outcome
+}
+
 fn through(version: i64) -> Migrator {
     Migrator {
         migrations: Cow::Owned(

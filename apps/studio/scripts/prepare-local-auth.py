@@ -5,7 +5,6 @@ from __future__ import annotations
 import ipaddress
 import os
 from pathlib import Path
-import secrets
 import stat
 import sys
 from urllib.parse import urlsplit
@@ -49,49 +48,36 @@ def setting(environment: dict[str, str], suffix: str, default: str | None = None
 
 
 def prepare(config_path: str, environment: dict[str, str]) -> Path | None:
-    selected = setting(environment, "LOCAL_AUTH", "")
-    if selected not in ("", "true", "1", "false", "0"):
-        raise ValueError("STUDIO_LOCAL_AUTH must be true or false.")
-    if selected in ("false", "0"):
-        return None
-    eligible = setting(environment, "FEDERATION_MODE", "off") in ("", "off") and loopback(
-        setting(environment, "PUBLIC_ORIGIN", ""), setting(environment, "BIND", "127.0.0.1:17310")
-    )
-    if not eligible:
-        if selected in ("true", "1"):
-            raise ValueError("Local authentication requires an independent loopback installation.")
-        return None
     config = Path(config_path)
     private_regular(config)
-    directory = config.resolve().parent
-    if directory.stat().st_mode & 0o077:
-        raise ValueError("Local configuration must be stored in a private directory (0700).")
-    supplied = setting(environment, "LOCAL_SETUP_TOKEN_FILE")
-    path = Path(supplied) if supplied else directory / "studio-local-setup-token"
-    if not path.is_absolute():
-        raise ValueError("Local setup capability path must be absolute.")
-    if supplied:
-        private_regular(path)
-    else:
+    required = ("ZITADEL_API_URL", "OIDC_ISSUER", "OIDC_CLIENT_ID", "ZITADEL_ORG_ID", "IDENTITY_MODE")
+    for suffix in required:
+        if not setting(environment, suffix):
+            raise ValueError(f"Dedicated Zitadel is required: configure STUDIO_{suffix}; see deploy/identity/README.md.")
+    from urllib.parse import urlsplit
+    for suffix in ("ZITADEL_API_URL", "OIDC_ISSUER"):
+        text = setting(environment, suffix)
+        origin = urlsplit(text)
+        local = origin.hostname == "localhost"
         try:
-            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        except FileExistsError:
+            local = local or ipaddress.ip_address(origin.hostname).is_loopback
+        except ValueError:
             pass
-        else:
-            with os.fdopen(descriptor, "w") as output:
-                output.write(secrets.token_hex(32) + "\n")
-                output.flush()
-                os.fsync(output.fileno())
-    private_regular(path)
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(descriptor, "r") as source:
-        metadata = os.fstat(source.fileno())
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o077 or metadata.st_size > 256 or metadata.st_uid != os.geteuid() or metadata.st_nlink != 1:
-            raise ValueError("Local setup capability must be a bounded private regular file.")
-        token = source.read(257).strip()
-    if not 32 <= len(token) <= 128 or not all(value.isascii() and (value.isalnum() or value in "-_") for value in token):
-        raise ValueError("Local setup capability must contain a valid random token.")
-    return path
+        if origin.scheme not in ("http", "https") or not origin.hostname or (origin.scheme == "http" and not local) or origin.port == {"http":80,"https":443}.get(origin.scheme) or any((origin.username, origin.password, origin.path, origin.query, origin.fragment)):
+            raise ValueError("Identity URLs require canonical HTTPS origins, or HTTP loopback.")
+    key = setting(environment, "ZITADEL_SERVICE_KEY_FILE")
+    token = setting(environment, "ZITADEL_SERVICE_TOKEN_FILE")
+    if bool(key) == bool(token):
+        raise ValueError("Configure exactly one private Zitadel service key or token file.")
+    for value in (key, token, setting(environment, "IDENTITY_SETUP_TOKEN_FILE")):
+        if value:
+            path = Path(value)
+            if not path.is_absolute():
+                raise ValueError("Identity credential paths must be absolute.")
+            private_regular(path)
+    if setting(environment, "IDENTITY_MODE") not in ("local", "hosted"):
+        raise ValueError("STUDIO_IDENTITY_MODE must be local or hosted.")
+    return None
 
 
 def main() -> None:

@@ -1,4 +1,4 @@
-//! The actor and audience are issued by Foundry, never supplied as tool arguments.
+//! The actor and audience are issued by Studio, never supplied as tool arguments.
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

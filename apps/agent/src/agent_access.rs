@@ -1,4 +1,4 @@
-//! External-agent transport. Foundry owns identity, live policy, and all workspace operations.
+//! External-agent transport. Studio owns identity, live policy, and all workspace operations.
 use adam::channel::http::ChannelRequest;
 use adam::channels::auth::{
     AuthError, AuthErrorOptions, AuthFn, UnauthorizedChallenge, extract_bearer_token,
@@ -12,13 +12,13 @@ mod native_mcp;
 pub use native_mcp::{front_door_only, guard_channel};
 
 #[derive(Clone)]
-pub struct FoundryAccess {
+pub struct StudioAccess {
     base: url::Url,
     secret: String,
     client: reqwest::Client,
 }
 
-impl FoundryAccess {
+impl StudioAccess {
     pub fn new(base: &str, secret: &str, local: bool) -> anyhow::Result<Self> {
         let base = url::Url::parse(base)?;
         let private = base.scheme() == "http"
@@ -34,11 +34,11 @@ impl FoundryAccess {
                 && base.path() == "/"
                 && base.query().is_none()
                 && base.fragment().is_none(),
-            "Invalid Foundry access transport"
+            "Invalid Studio access transport"
         );
         anyhow::ensure!(
             secret.len() >= 32 && secret.is_ascii() && !secret.chars().any(char::is_control),
-            "Foundry service authorization unavailable"
+            "Studio service authorization unavailable"
         );
         Ok(Self {
             base,
@@ -59,11 +59,11 @@ impl FoundryAccess {
         // presents its binding and derived key, scoped by System to its project.
         anyhow::ensure!(
             !crate::minion::thread_minion(),
-            "Private Foundry operations are unavailable to thread minions"
+            "Private Studio operations are unavailable to thread minions"
         );
         Self::new(
-            &std::env::var("ADAM_FOUNDRY_TOOLS_URL")?,
-            &std::env::var("ADAM_FOUNDRY_SERVICE_SECRET")?,
+            &crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?,
+            &crate::integration_config::var("ADAM_STUDIO_SERVICE_SECRET")?,
             std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose"),
         )
     }
@@ -81,7 +81,7 @@ impl FoundryAccess {
         }
         let response = request.json(&body).send().await.map_err(|_| {
             anyhow::anyhow!(
-                "Foundry unavailable; reconcile with the original operationId before retrying"
+                "Studio unavailable; reconcile with the original operationId before retrying"
             )
         })?;
         let status = response.status().as_u16();
@@ -89,13 +89,13 @@ impl FoundryAccess {
         if status >= 500 || (300..400).contains(&status) {
             return Ok((
                 status,
-                json!({"error":"Foundry unavailable; reconcile with the original operationId before retrying"}),
+                json!({"error":"Studio unavailable; reconcile with the original operationId before retrying"}),
             ));
         }
         let body = response
             .json()
             .await
-            .map_err(|_| anyhow::anyhow!("Invalid Foundry response"))?;
+            .map_err(|_| anyhow::anyhow!("Invalid Studio response"))?;
         Ok((status, body))
     }
 
@@ -152,9 +152,10 @@ impl FoundryAccess {
         operation: &str,
         arguments: Value,
     ) -> anyhow::Result<(u16, Value)> {
+        let auth = crate::conversation_auth::canonical_studio_auth(auth)?;
         let grant_attribute = match (auth.authenticator.as_str(), auth.principal_type.as_str()) {
             ("external-agent", "user") => "agent_connection_id",
-            ("foundry-service", "service") => "foundry_external_grant_id",
+            ("studio-service", "service") => "studio_external_grant_id",
             _ => anyhow::bail!("External-agent authorization required"),
         };
         anyhow::ensure!(
@@ -224,7 +225,7 @@ pub fn channel_auth() -> AuthFn {
         if extract_bearer_token(request.header("authorization")).is_none() {
             return Err(unauthenticated());
         }
-        FoundryAccess::configured()
+        StudioAccess::configured()
             .map_err(|_| unavailable())?
             .authenticate(&request)
             .await

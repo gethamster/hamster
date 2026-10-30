@@ -159,7 +159,7 @@ fn read_receipt(state: &Path, scope: &str) -> Result<Receipt> {
         receipt.schema_version == 1 && receipt.profile == "native" && receipt.scope == scope,
         "installation profile or scope mismatch"
     );
-    validate(&receipt.catalog)?;
+    validate_historical(&receipt.catalog)?;
     Ok(receipt)
 }
 
@@ -360,6 +360,33 @@ fn download(version: &str, asset: &str, root: &Path) -> Result<()> {
     Ok(())
 }
 fn validate(c: &Catalog) -> Result<()> {
+    validate_historical(c)?;
+    if c.complete_system {
+        let identity = c
+            .profile
+            .services
+            .get("identity")
+            .context("dedicated native identity service missing")?;
+        ensure!(
+            identity.artifact == "zitadel" && c.readiness.contains_key("identity"),
+            "dedicated native identity artifact and readiness required"
+        );
+        let position = |name: &str| {
+            c.order
+                .iter()
+                .position(|service| service == name)
+                .context("native identity service order missing")
+        };
+        ensure!(
+            position("postgres")? < position("identity")?
+                && position("identity")? < position("studio")?,
+            "native identity must start after PostgreSQL and before Studio"
+        );
+    }
+    Ok(())
+}
+
+fn validate_historical(c: &Catalog) -> Result<()> {
     ensure!(
         c.schema_version == 1,
         "unsupported native installation catalog"

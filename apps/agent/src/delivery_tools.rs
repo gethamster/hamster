@@ -1,4 +1,4 @@
-//! Explicit native entry points into Foundry's existing owning delivery commands.
+//! Explicit native entry points into Studio's existing owning delivery commands.
 use crate::{
     capabilities::Effect,
     workflows::{ContextQuery, WorkspaceAction, WorkspaceCommand},
@@ -76,11 +76,18 @@ pub(crate) fn catalog_admitted(
     match capabilities {
         Some(capabilities) => admitted(name, capabilities),
         None => {
-            auth.authenticator == "foundry-service"
-                && auth.principal_type == "service"
-                && !["foundry_automation_grant_id", "foundry_external_grant_id"]
-                    .iter()
-                    .any(|key| auth.attributes.contains_key(*key))
+            matches!(
+                auth.authenticator.as_str(),
+                "studio-service" | "foundry-service"
+            ) && auth.principal_type == "service"
+                && ![
+                    "studio_automation_grant_id",
+                    "studio_external_grant_id",
+                    "foundry_automation_grant_id",
+                    "foundry_external_grant_id",
+                ]
+                .iter()
+                .any(|key| auth.attributes.contains_key(*key))
         }
     }
 }
@@ -157,7 +164,7 @@ fn pick(value: &Value, keys: &[&str]) -> Value {
 }
 
 /// Metadata projection only. It cannot manufacture confirmation of a command;
-/// callers retain their submitted operation identity and reconcile with Foundry.
+/// callers retain their submitted operation identity and reconcile with Studio.
 fn compact_workspace_result(result: &Value) -> Value {
     // Preserve unexpected non-projection responses (including errors) verbatim.
     if !result["id"].is_string() || !result["version"].is_number() || result["success"] == false {
@@ -648,7 +655,7 @@ mod tests {
         assert_eq!(effect("system_work_inspect"), Some(Effect::Read));
         assert_eq!(effect("system_checkpoint_evidence"), Some(Effect::Read));
         let mut auth = SessionAuthContext {
-            authenticator: "foundry-service".into(),
+            authenticator: "studio-service".into(),
             principal_type: "service".into(),
             principal_id: "trusted-fixture".into(),
             attributes: Default::default(),
@@ -657,7 +664,7 @@ mod tests {
         };
         assert!(catalog_admitted("system_work_start", None, &auth));
         auth.attributes.insert(
-            "foundry_automation_grant_id".into(),
+            "studio_automation_grant_id".into(),
             AuthAttributeValue::One("grant".into()),
         );
         assert!(!catalog_admitted("system_work_start", None, &auth));

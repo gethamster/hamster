@@ -359,6 +359,26 @@
         "ADAM_SANDBOX": "process"
       },
       "packaging": "Retain the owning authored Cargo project marker, build.rs, src, agent, ui and exact compiled .adam snapshot. Frozen production serving preserves the compiled deployment identity when relocated; do not compile or rewrite snapshots during install."
+    },
+    "zitadel": {
+      "repository": "https://github.com/zitadel/zitadel",
+      "revision": "8afa5dd37a8e723efb9eace8d09fd5c1cccef694",
+      "version": "4.20.0",
+      "sourceArchive": {
+        "url": "https://codeload.github.com/zitadel/zitadel/tar.gz/8afa5dd37a8e723efb9eace8d09fd5c1cccef694",
+        "sha256": "989ce17e16e2918edc0c3936ea59782cf155e28e7cc5c2602a2eb0783e2dedbe"
+      },
+      "build": [
+        "python3",
+        "apps/studio/deploy/identity/build-native.py",
+        "--work-dir",
+        "<task-owned-build-cache>",
+        "--output",
+        "<archive-root>"
+      ],
+      "executable": "bin/zitadel",
+      "packaging": "Use the pinned upstream API build with the exact loopback-only listener patch in build-native.py. Preserve identity-build.json and LICENSE. Official upstream binaries listen on all interfaces and cannot be used as a private native identity service. Archive digests and platform qualification belong to the distribution release.",
+      "healthPath": "/debug/ready"
     }
   },
   "buildTools": {

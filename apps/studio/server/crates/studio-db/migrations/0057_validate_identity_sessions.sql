@@ -1,0 +1,2 @@
+ALTER TABLE browser_sessions VALIDATE CONSTRAINT browser_sessions_login_kind_check;
+ALTER TABLE browser_sessions VALIDATE CONSTRAINT browser_sessions_identity_id_fkey;

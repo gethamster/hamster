@@ -30,28 +30,28 @@ impl Drop for Environment {
         }
     }
 }
-fn scoped_client(org: &str, actor: &str, conversation: &str) -> anyhow::Result<FoundryClient> {
+fn scoped_client(org: &str, actor: &str, conversation: &str) -> anyhow::Result<StudioClient> {
     let attributes = [
-        ("foundry_organization_id", org),
-        ("foundry_actor_id", actor),
-        ("foundry_conversation_id", conversation),
+        ("studio_organization_id", org),
+        ("studio_actor_id", actor),
+        ("studio_conversation_id", conversation),
     ]
     .into_iter()
     .map(|(k, v)| (k.into(), AuthAttributeValue::One(v.into())))
     .collect();
-    FoundryClient::from_session(
+    StudioClient::from_session(
         &SessionAuthContext {
             principal_type: "service".into(),
-            principal_id: format!("foundry:{org}:{conversation}"),
-            authenticator: "foundry-service".into(),
-            issuer: Some("foundry".into()),
+            principal_id: format!("studio:{org}:{conversation}"),
+            authenticator: "studio-service".into(),
+            issuer: Some("studio".into()),
             subject: None,
             attributes,
         },
         "synthetic-org-chief-session",
     )
 }
-fn gated(client: FoundryClient, binding: &str, org: &str, scope: &str) -> provider::GatedProvider {
+fn gated(client: StudioClient, binding: &str, org: &str, scope: &str) -> provider::GatedProvider {
     provider::GatedProvider {
         client,
         binding_id: binding.into(),
@@ -137,7 +137,7 @@ async fn actual_sdk_organization_vault_fresh_guard_and_original_hook() -> anyhow
                     let mut validation =
                         jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
                     validation.set_issuer(&["adam"]);
-                    validation.set_audience(&["foundry-tools"]);
+                    validation.set_audience(&["studio-tools"]);
                     let claims = jsonwebtoken::decode::<Value>(
                         headers["x-adam-tool-assertion"].to_str().unwrap(),
                         &jsonwebtoken::DecodingKey::from_secret(
@@ -191,15 +191,15 @@ async fn actual_sdk_organization_vault_fresh_guard_and_original_hook() -> anyhow
     let address = listener.local_addr()?;
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let _environment = Environment(
-        ["ADAM_FOUNDRY_TOOLS_URL", "ADAM_FOUNDRY_SERVICE_SECRET"]
+        ["ADAM_STUDIO_TOOLS_URL", "ADAM_STUDIO_SERVICE_SECRET"]
             .into_iter()
             .map(|key| (key, std::env::var(key).ok()))
             .collect(),
     );
     unsafe {
-        std::env::set_var("ADAM_FOUNDRY_TOOLS_URL", format!("http://{address}/"));
+        std::env::set_var("ADAM_STUDIO_TOOLS_URL", format!("http://{address}/"));
         std::env::set_var(
-            "ADAM_FOUNDRY_SERVICE_SECRET",
+            "ADAM_STUDIO_SERVICE_SECRET",
             "synthetic-org-service-key-32-bytes-only",
         );
     }
@@ -215,7 +215,7 @@ async fn actual_sdk_organization_vault_fresh_guard_and_original_hook() -> anyhow
     let wrong_user = TokenRequest {
         principal: adam::ConnectionPrincipal::User {
             id: actor.clone(),
-            issuer: Some("foundry".into()),
+            issuer: Some("studio".into()),
             attributes: None,
         },
         ..request.clone()
@@ -321,7 +321,7 @@ async fn actual_sdk_organization_vault_fresh_guard_and_original_hook() -> anyhow
                 &credential_scope,
                 &adam_connections::principal::principal_key(&adam::ConnectionPrincipal::User {
                     id: actor.clone(),
-                    issuer: Some("foundry".into()),
+                    issuer: Some("studio".into()),
                     attributes: None,
                 }),
             )

@@ -180,7 +180,7 @@ fn connect(config: &EmailConfig) -> anyhow::Result<ImapSession> {
         .map_err(|_| anyhow::anyhow!("Email IMAP authentication failed"))
 }
 
-/// UID cursor belongs in Foundry. Never mark messages read or delete provider data.
+/// UID cursor belongs in Studio. Never mark messages read or delete provider data.
 pub async fn poll(
     config: EmailConfig,
     previous_validity: Option<u32>,
@@ -266,7 +266,7 @@ fn parse(
         })
         .collect();
     // The configured receiving MTA MUST strip forged Authentication-Results for its own ID.
-    // Ambiguous evidence fails closed. The authority still comes from Foundry's member mapping.
+    // Ambiguous evidence fails closed. The authority still comes from Studio's member mapping.
     let authenticated_sender = trusted.len() == 1
         && trusted[0].split(';').any(|clause| {
             let parts: Vec<_> = clause.split_whitespace().collect();

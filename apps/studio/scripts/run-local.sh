@@ -7,10 +7,7 @@ set -a
 # Runtime configuration is trusted operator-owned shell syntax, never browser input.
 source "$config_path"
 set +a
-setup_token_path="$(python3 scripts/prepare-local-auth.py "$config_path")"
-if [[ -n "$setup_token_path" ]]; then
-  export STUDIO_LOCAL_AUTH=true
-  export STUDIO_LOCAL_SETUP_TOKEN_FILE="$setup_token_path"
-  printf 'Local setup code file: %s\n' "$setup_token_path" >&2
-fi
+# Identity provisioning is separate and reviewed because it creates persistent credentials.
+# This launcher consumes its private backend.env; it never creates a native password store.
+python3 scripts/prepare-local-auth.py "$config_path"
 exec "${CARGO_TARGET_DIR:-$PWD/server/target}/debug/studio"

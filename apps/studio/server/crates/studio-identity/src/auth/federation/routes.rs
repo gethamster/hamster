@@ -31,7 +31,6 @@ pub struct LoginQuery {
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/auth/config", get(public_config))
         .route("/auth/tenants", get(tenants))
         .route("/auth/continue", get(continue_handoff))
         .route("/auth/consume", get(handoff::consume))
@@ -62,14 +61,8 @@ pub fn providers(state: &AppState) -> Vec<Provider> {
     }
 }
 
-async fn public_config(State(state): State<AppState>) -> AppResult<Json<Value>> {
-    let local = super::super::local::options(&state).await?;
-    Ok(Json(
-        json!({"mode":state.config.federation.mode,"providers":providers(&state).iter().map(|p|json!({"id":p.id,"name":p.name})).collect::<Vec<_>>(),"local":local}),
-    ))
-}
-
 pub async fn login(state: AppState, headers: HeaderMap, input: LoginQuery) -> AppResult<Response> {
+    super::super::reject_legacy_login()?;
     if state.config.federation.mode == Mode::Tenant {
         return handoff::start(&state, &headers).await;
     }
@@ -142,6 +135,7 @@ pub async fn callback(
     token: Option<String>,
     error: Option<String>,
 ) -> AppResult<Response> {
+    super::super::reject_legacy_login()?;
     if state.config.federation.mode == Mode::Tenant || error.is_some() {
         return Err(AppError::Unauthorized);
     }

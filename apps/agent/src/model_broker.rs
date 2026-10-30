@@ -89,7 +89,7 @@ pub(crate) fn configure() -> Result<(), String> {
     };
     if config.is_some() {
         // Resolve authored provider identities without granting direct provider transport.
-        // The budget wrapper replaces these clients only after Foundry issues a call permit.
+        // The budget wrapper replaces these clients only after Studio issues a call permit.
         adam::model::model_auth::host_source::install_host_credential_factory(Some(Arc::new(
             |provider| {
                 matches!(provider, "openai" | "anthropic")
@@ -235,7 +235,7 @@ fn validate_receipt(receipt: &Receipt, call: &str, input: usize) -> ModelResult<
     }
     Ok(())
 }
-/// Reserve even interactive calls; Foundry denies absent finite policies and unsupported strict modes.
+/// Reserve even interactive calls; Studio denies absent finite policies and unsupported strict modes.
 pub(crate) async fn stream(
     model: SharedModel,
     mut request: ModelRequest,
@@ -256,7 +256,7 @@ pub(crate) async fn stream(
     let call = uuid::Uuid::new_v4().to_string();
     let args = json!({"scope":scope,"hostedBroker":true,"callId":call,"requestHash":format!("{:x}",Sha256::digest(&bytes)),"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":null,"requestedOutputTokens":request.max_output_tokens.unwrap_or(4096).min(64_000)});
     let receipt: Receipt = serde_json::from_value(
-        crate::client::FoundryClient::broker_execute("budget.reserve", args)
+        crate::client::StudioClient::broker_execute("budget.reserve", args)
             .await
             .map_err(|_| ModelError::config("Hosted model reservation denied."))?,
     )

@@ -1,4 +1,4 @@
-//! Metadata-only retry journal for committed Adam events. Foundry remains the durable consumer.
+//! Metadata-only retry journal for committed Adam events. Studio remains the durable consumer.
 use anyhow::{Context, ensure};
 use serde_json::Value;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -132,7 +132,7 @@ where
 }
 
 async fn owner_enqueue(envelope: Value) -> anyhow::Result<Value> {
-    crate::client::FoundryClient::broker_execute("event.enqueue", envelope).await
+    crate::client::StudioClient::broker_execute("event.enqueue", envelope).await
 }
 
 /// Persistence errors propagate; an unavailable owner leaves the durable journal for retry.

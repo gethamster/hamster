@@ -6,7 +6,7 @@ use adam::{AgentDefinition, Export, Limit, Limits};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExecutionProfile {
-    Foundry,
+    Studio,
     Local,
 }
 
@@ -20,7 +20,7 @@ pub enum ModelProvider {
 }
 
 pub const TUARA_BASE_URL: &str = "https://tuara.com/router/v1";
-pub const TUARA_KEY_ENV: &str = "FOUNDRY_TUARA_API_KEY";
+pub const TUARA_KEY_ENV: &str = "STUDIO_TUARA_API_KEY";
 pub const TUARA_DEFAULT_MODEL: &str = "google/gemini-4-argon";
 pub const VERTEX_MODEL: &str = "gemini-4-argon";
 
@@ -36,9 +36,9 @@ pub struct ExecutionConfig {
 impl ExecutionConfig {
     pub fn parse(profile: &str, provider: &str, model_id: Option<&str>) -> anyhow::Result<Self> {
         let profile = match profile {
-            "foundry" => ExecutionProfile::Foundry,
+            "studio" | "foundry" => ExecutionProfile::Studio,
             "local" => ExecutionProfile::Local,
-            _ => anyhow::bail!("SYSTEM_AGENT_PROFILE must be foundry or local"),
+            _ => anyhow::bail!("SYSTEM_AGENT_PROFILE must be studio or local"),
         };
         let (provider, default_model) = match provider {
             "anthropic" => (ModelProvider::Anthropic, "claude-sonnet-5"),
@@ -53,8 +53,8 @@ impl ExecutionConfig {
         let model_id = model_id.unwrap_or(default_model);
         anyhow::ensure!(
             provider != ModelProvider::Vertex
-                || (profile == ExecutionProfile::Foundry && model_id == VERTEX_MODEL),
-            "Vertex requires the Foundry profile and its qualified Gemini model"
+                || (profile == ExecutionProfile::Studio && model_id == VERTEX_MODEL),
+            "Vertex requires the Studio profile and its qualified Gemini model"
         );
         anyhow::ensure!(
             valid_model_id(model_id, provider),
@@ -76,7 +76,7 @@ impl ExecutionConfig {
                 .is_none_or(|backend| matches!(backend, "docker" | "process" | "ax" | "openshell")),
             "SYSTEM_AGENT_SANDBOX_BACKEND must be docker, process, ax or openshell"
         );
-        let profile = read_env("SYSTEM_AGENT_PROFILE")?.unwrap_or_else(|| "foundry".into());
+        let profile = read_env("SYSTEM_AGENT_PROFILE")?.unwrap_or_else(|| "studio".into());
         let provider =
             read_env("SYSTEM_AGENT_MODEL_PROVIDER")?.unwrap_or_else(|| "anthropic".into());
         let model = read_env("SYSTEM_AGENT_MODEL_ID")?;
@@ -137,7 +137,7 @@ impl ExecutionConfig {
                 provider: "openai".into(),
                 model_id: self.model_id.clone(),
                 base_url: Some(TUARA_BASE_URL.into()),
-                api_key_env: Some(TUARA_KEY_ENV.into()),
+                api_key_env: Some(crate::integration_config::tuara_key_name().into()),
                 api: Some(adam::ModelApi::ChatCompletions),
                 provider_options: None,
             }),
@@ -232,7 +232,7 @@ pub fn sandbox() -> Export {
             }
         },
         description: Some(
-            "Isolated skill resources; System actions use authorized Foundry tools.".into(),
+            "Isolated skill resources; System actions use authorized Studio tools.".into(),
         ),
         on_session: Some(Arc::new(|ctx: adam::SandboxSessionContext| {
             Box::pin(async move {
@@ -258,8 +258,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn persisted_foundry_profile_retains_the_same_execution() {
+        let canonical = ExecutionConfig::parse("studio", "tuara", None).unwrap();
+        let legacy = ExecutionConfig::parse("foundry", "tuara", None).unwrap();
+        assert_eq!(canonical.profile, legacy.profile);
+        assert_eq!(canonical.provider, legacy.provider);
+        assert_eq!(canonical.model_id, legacy.model_id);
+    }
+
+    #[test]
+    #[ignore = "requires isolated synthetic legacy Tuara environment"]
+    fn legacy_tuara_environment_resolves_the_configured_model() {
+        assert!(std::env::var_os("STUDIO_TUARA_API_KEY").is_none());
+        assert_eq!(
+            std::env::var("FOUNDRY_TUARA_API_KEY").unwrap(),
+            "synthetic-legacy-tuara-key"
+        );
+        let config = ExecutionConfig::parse("foundry", "tuara", None).unwrap();
+        let adam::AgentModel::Static(adam::StaticModel::Instance(instance)) =
+            config.definition("supervisor", false).model
+        else {
+            panic!("Tuara requires an explicit model instance");
+        };
+        assert_eq!(
+            instance.api_key_env.as_deref(),
+            Some("FOUNDRY_TUARA_API_KEY")
+        );
+        assert_eq!(
+            crate::integration_config::var(TUARA_KEY_ENV).unwrap(),
+            "synthetic-legacy-tuara-key"
+        );
+        let resolver = adam::model::resolve::DefaultModelResolver::from_env();
+        assert!(resolver.resolve_instance(&instance).is_ok());
+    }
+
+    #[test]
     fn vertex_uses_the_native_pinned_google_model_without_a_key_environment() {
-        let config = ExecutionConfig::parse("foundry", "vertex", None).unwrap();
+        let config = ExecutionConfig::parse("studio", "vertex", None).unwrap();
         assert_eq!(config.provider, ModelProvider::Vertex);
         assert_eq!(config.model_id, "gemini-4-argon");
         let adam::AgentModel::Static(adam::StaticModel::Instance(instance)) =
@@ -277,13 +312,13 @@ mod tests {
             "gemini-4-argon?key=private",
             "gemini-other",
         ] {
-            assert!(ExecutionConfig::parse("foundry", "vertex", Some(model)).is_err());
+            assert!(ExecutionConfig::parse("studio", "vertex", Some(model)).is_err());
         }
     }
 
     #[test]
     fn tuara_routes_the_exact_google_model_over_chat_with_an_owning_key() {
-        let config = ExecutionConfig::parse("foundry", "tuara", None).unwrap();
+        let config = ExecutionConfig::parse("studio", "tuara", None).unwrap();
         assert_eq!(config.model_id, "google/gemini-4-argon");
         let adam::AgentModel::Static(adam::StaticModel::Instance(instance)) =
             config.definition("supervisor", false).model
@@ -299,7 +334,7 @@ mod tests {
         assert_eq!(instance.api, Some(adam::ModelApi::ChatCompletions));
         assert_eq!(
             instance.api_key_env.as_deref(),
-            Some("FOUNDRY_TUARA_API_KEY")
+            Some(crate::integration_config::tuara_key_name())
         );
         let resolver =
             adam::model::resolve::DefaultModelResolver::new(adam::model::resolve::EnvCredentials {
@@ -312,7 +347,11 @@ mod tests {
         );
         let resolver =
             adam::model::resolve::DefaultModelResolver::new(adam::model::resolve::EnvCredentials {
-                extra: [("FOUNDRY_TUARA_API_KEY".into(), "synthetic-tuara-key".into())].into(),
+                extra: [(
+                    crate::integration_config::tuara_key_name().into(),
+                    "synthetic-tuara-key".into(),
+                )]
+                .into(),
                 ..Default::default()
             });
         let model = resolver.resolve_instance(&instance).unwrap();
@@ -349,18 +388,16 @@ mod tests {
             "model\nsecret",
         ] {
             assert!(
-                ExecutionConfig::parse("foundry", "tuara", Some(id)).is_err(),
+                ExecutionConfig::parse("studio", "tuara", Some(id)).is_err(),
                 "{id:?}"
             );
         }
-        assert!(
-            ExecutionConfig::parse("foundry", "openai", Some("google/gemini-4-argon")).is_err()
-        );
+        assert!(ExecutionConfig::parse("studio", "openai", Some("google/gemini-4-argon")).is_err());
     }
 
     #[test]
     fn conversations_have_no_expiry_and_specialists_keep_bounded_lifetimes() {
-        for profile in ["foundry", "local"] {
+        for profile in ["studio", "local"] {
             let config = ExecutionConfig::parse(profile, "chatgpt", None).unwrap();
             for (specialist, timeout) in [
                 (false, serde_json::json!(false)),
@@ -404,13 +441,13 @@ mod tests {
         assert!(ExecutionConfig::parse("production", "anthropic", None).is_err());
         assert!(ExecutionConfig::parse("local", "unknown", None).is_err());
         for invalid in ["", "openai/gpt-6.1-sol", " model", "model\nsecret"] {
-            assert!(ExecutionConfig::parse("foundry", "openai", Some(invalid)).is_err());
+            assert!(ExecutionConfig::parse("studio", "openai", Some(invalid)).is_err());
         }
     }
 
     #[test]
     fn all_profiles_remove_ambient_tools_and_only_expose_declared_specialists() {
-        for profile in ["foundry", "local"] {
+        for profile in ["studio", "local"] {
             for provider in ["anthropic", "openai", "chatgpt", "tuara"] {
                 let config = ExecutionConfig::parse(profile, provider, None).unwrap();
                 let root = config.definition("root", false);

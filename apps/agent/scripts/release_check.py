@@ -45,7 +45,7 @@ def sdk_environment():
         helper.write_text('''import os, sys
 fields = dict(line.rstrip("\\n").split("=", 1) for line in sys.stdin if "=" in line)
 if (sys.argv[-1] == "get" and fields.get("protocol") == "https"
-        and fields.get("host") == "github.com" and fields.get("path") == "gethamster/adam.git"):
+        and fields.get("host") == "github.com" and fields.get("path") in ("gethamster/adam.git", "gethamster/oss-adam.git")):
     print("username=x-access-token")
     print("password=" + os.environ["SDK_READ_TOKEN"])
 ''')
@@ -82,6 +82,7 @@ def credential_self_test():
             helper = env["GIT_CONFIG_VALUE_3"]
             assert fixture not in helper and "GH_TOKEN" not in env and "GITHUB_TOKEN" not in env
             for protocol, host, path, accepted in [("https", "github.com", "gethamster/adam.git", True),
+                                                    ("https", "github.com", "gethamster/oss-adam.git", True),
                                                     ("https", "github.com", "gethamster/system-agent.git", False),
                                                     ("https", "example.invalid", "gethamster/adam.git", False),
                                                     ("http", "github.com", "gethamster/adam.git", False)]:
@@ -239,7 +240,7 @@ def manifest_gate(manifest, identity, target):
             and manifest["adamSdk"]["gitRevision"] == identity["sdkRevision"], "Package SDK mismatch")
     require(manifest["platform"] == {"rustTarget": target, "os": TARGETS[target][0],
                                     "architecture": TARGETS[target][1]}, "Package platform mismatch")
-    require(manifest["build"]["execution"] == {"profile": "foundry", "modelProvider": "chatgpt",
+    require(manifest["build"]["execution"] == {"profile": "studio", "modelProvider": "chatgpt",
                                                "modelId": "gpt-6.1-sol", "contextWindowTokens": 32768},
             "Package execution profile disagrees with the qualified release recipe")
 
@@ -382,7 +383,7 @@ def self_test():
         package = {"application": {"version": "0.1.0"}, "source": {"gitCommit": identity["commit"], "dirty": False, "sha256": identity["sourceSha256"]},
                    "adamSdk": {"version": "0.1.26", "gitRevision": revision},
                    "platform": {"rustTarget": "aarch64-apple-darwin", "os": "Darwin", "architecture": "arm64"},
-                   "build": {"profile": "release", "execution": {"profile": "foundry", "modelProvider": "chatgpt", "modelId": "gpt-6.1-sol", "contextWindowTokens": 32768}}}
+                   "build": {"profile": "release", "execution": {"profile": "studio", "modelProvider": "chatgpt", "modelId": "gpt-6.1-sol", "contextWindowTokens": 32768}}}
         manifest_gate(package, identity, "aarch64-apple-darwin")
         for parent, key, value in [("source", "dirty", True), ("build", "profile", "dev"),
                                    ("source", "gitCommit", "c" * 40), ("adamSdk", "version", "0.1.23"),

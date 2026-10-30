@@ -30,9 +30,9 @@ def launch_environment(state, manifest):
                 "SYSTEM_OBSERVATION_SPOOL": str(state / "observations"),
                 "ADAM_OAUTH_SECRET": secrets.token_hex(32),
                 "ADAM_LOCAL_MODE": "loopback-compose",
-                "ADAM_FOUNDRY_TOOLS_URL": "http://127.0.0.1:1/",
-                "ADAM_FOUNDRY_SERVICE_SECRET": secrets.token_hex(32),
-                "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON": json.dumps({
+                "ADAM_STUDIO_TOOLS_URL": "http://127.0.0.1:1/",
+                "ADAM_STUDIO_SERVICE_SECRET": secrets.token_hex(32),
+                "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON": json.dumps({
                     "11111111-1111-4111-8111-111111111111": {
                         "applicationId": "system-agent", "revision": manifest["application"]["revision"]}})})
     provider = manifest["build"]["execution"]["modelProvider"]
@@ -44,7 +44,7 @@ def launch_environment(state, manifest):
                     "SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT":
                         "native-smoke@native-smoke.iam.gserviceaccount.com"})
     elif provider == "tuara":
-        env["FOUNDRY_TUARA_API_KEY"] = "synthetic-package-smoke-only"
+        env["STUDIO_TUARA_API_KEY"] = "synthetic-package-smoke-only"
     elif provider == "chatgpt":
         # Synthetic parser fixture, never an owner credential or provider request.
         account = "package-smoke-only"
@@ -88,7 +88,7 @@ def smoke(root, launch=True, evidence=None):
         command = [sys.executable, str(helper), "launch", "--package", str(root)]
         # This is an actual owning-revision admission failure, before native serve.
         denied = dict(env)
-        denied["ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"] = json.dumps({
+        denied["ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON"] = json.dumps({
             "11111111-1111-4111-8111-111111111111": {"applicationId": "system-agent", "revision": "wrong"}})
         result = subprocess.run(command, env=denied, capture_output=True, timeout=15)
         assert result.returncode == 2 and not (state / "applications").exists()

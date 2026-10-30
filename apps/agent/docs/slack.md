@@ -9,9 +9,9 @@ Events cannot deliver to localhost directly. This runbook creates no remote app.
 Install the app with an organization administrator. Keep `SLACK_BOT_TOKEN` and
 `SLACK_SIGNING_SECRET` in private local configuration, never in chat, Git, or
 Studio exports. Set native `SYSTEM_SLACK_CONNECTION_ID` to the owning connection
-UUID. Set Foundry `FOUNDRY_CHANNEL_CONNECTIONS_JSON` with that UUID, organization,
+UUID. Set Studio `STUDIO_CHANNEL_CONNECTIONS_JSON` with that UUID, organization,
 Slack workspace ID, authorized resource, and quiet interval. Register verified
-Slack human IDs against existing authorized Foundry actors through the owning
+Slack human IDs against existing authorized Studio actors through the owning
 `channelbinding.create` operation; a display name or bot mention grants no access.
 
 The manifest includes the scopes used to inspect private destinations, verify
@@ -28,15 +28,15 @@ readers are not covered by a membership list. A conversational DM therefore
 requires a work resource visible only to that one person.
 
 Proactive teammate questions use a separate, server-issued route for a singleton
-IM. Foundry validates that recipient against the original work and every frozen
+IM. Studio validates that recipient against the original work and every frozen
 source before any question body enters the provider. The native question retains
 its original session and request ID. Slack replies must use the exact server-
 generated `answer <request ID>: <answer>` reference in the confirmed notification
 thread. Approvals, connection authorization, and release acceptance remain on
-Foundry's authenticated surfaces.
+Studio's authenticated surfaces.
 
 For local qualification, ask an existing authorized teammate a contextual
-question from Foundry, observe the actual System DM receipt, stop and restart the
+question from Studio, observe the actual System DM receipt, stop and restart the
 native agent, and answer in the same Slack thread. Confirm the exact original
 native question resolves and dependent work resumes once. Replay the callback,
 lose a provider receipt, revoke the mapping, and try another thread or person.

@@ -67,15 +67,15 @@ fn policy(kind: &str) -> Value {
 }
 fn auth() -> SessionAuthContext {
     SessionAuthContext {
-        authenticator: "foundry-service".into(),
-        issuer: Some("foundry".into()),
+        authenticator: "studio-service".into(),
+        issuer: Some("studio".into()),
         principal_type: "service".into(),
-        principal_id: format!("foundry:{ORGANIZATION}:{CONVERSATION}"),
+        principal_id: format!("studio:{ORGANIZATION}:{CONVERSATION}"),
         subject: None,
         attributes: [
-            ("foundry_organization_id", ORGANIZATION),
-            ("foundry_conversation_id", CONVERSATION),
-            ("foundry_actor_id", ACTOR),
+            ("studio_organization_id", ORGANIZATION),
+            ("studio_conversation_id", CONVERSATION),
+            ("studio_actor_id", ACTOR),
         ]
         .into_iter()
         .map(|(k, v)| (k.into(), AuthAttributeValue::One(v.into())))
@@ -244,7 +244,7 @@ async fn broker(
 ) -> impl IntoResponse {
     let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
     validation.set_issuer(&["system-agent"]);
-    validation.set_audience(&["foundry-broker"]);
+    validation.set_audience(&["studio-broker"]);
     let claims = jsonwebtoken::decode::<Value>(
         headers["x-system-broker-assertion"].to_str().unwrap(),
         &jsonwebtoken::DecodingKey::from_secret(SECRET.as_bytes()),
@@ -705,9 +705,9 @@ async fn installed_native_budget_boundary_fences_real_resolver_http_and_receipts
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
     let _environment=Environment::set(&[
-        ("ADAM_FOUNDRY_TOOLS_URL",origin.clone()),("ADAM_FOUNDRY_SERVICE_SECRET",SECRET.into()),
+        ("ADAM_STUDIO_TOOLS_URL",origin.clone()),("ADAM_STUDIO_SERVICE_SECRET",SECRET.into()),
         ("ADAM_PUBLIC_URL","http://localhost:17521/".into()),
-        ("ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON",json!({ORGANIZATION:{"applicationId":"system-agent","revision":"native-budget-boundary"}}).to_string()),
+        ("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON",json!({ORGANIZATION:{"applicationId":"system-agent","revision":"native-budget-boundary"}}).to_string()),
     ]);
     let broker_peer = peer.clone();
     let provider_peer = peer.clone();

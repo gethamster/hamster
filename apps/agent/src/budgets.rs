@@ -1,7 +1,7 @@
-//! Enforced native call policy. Foundry owns durable reservations; this process never refunds unknown calls.
+//! Enforced native call policy. Studio owns durable reservations; this process never refunds unknown calls.
 // Match Adam’s public model boundary without changing its structured provider error.
 #![allow(clippy::result_large_err)]
-use crate::client::FoundryClient;
+use crate::client::StudioClient;
 use adam::model::{
     LanguageModel, ModelError, ModelRequest, ModelResult, ModelStream, ModelStreamPart, SharedModel,
 };
@@ -98,7 +98,7 @@ fn same_policy_identity(current: &Policy, original: &Policy) -> bool {
                 && current.max_output_bytes == original.max_output_bytes
                 && current.max_tokens == original.max_tokens))
 }
-fn scope() -> ModelResult<(FoundryClient, adam_protocol::SessionAuthContext)> {
+fn scope() -> ModelResult<(StudioClient, adam_protocol::SessionAuthContext)> {
     let ctx = adam::context::load_context().map_err(error)?;
     let guard = ctx.lock();
     let session = guard.require(&SESSION_KEY).map_err(error)?;
@@ -126,12 +126,12 @@ fn scope() -> ModelResult<(FoundryClient, adam_protocol::SessionAuthContext)> {
         .or(info.auth.initiator.as_ref())
         .ok_or_else(|| error("Missing native model authority"))?
         .clone();
-    let client = FoundryClient::from_callback_session(&info, specialist).map_err(error)?;
+    let client = StudioClient::from_callback_session(&info, specialist).map_err(error)?;
     Ok((client, auth))
 }
 async fn policy(scope: &Value) -> ModelResult<Policy> {
     serde_json::from_value(
-        FoundryClient::broker_execute("budget.policy", json!({"scope":scope}))
+        StudioClient::broker_execute("budget.policy", json!({"scope":scope}))
             .await
             .map_err(error)?,
     )
@@ -390,7 +390,7 @@ async fn metered_stream(
     };
     let call_id = uuid::Uuid::new_v4().to_string();
     let request_hash = format!("{:x}", Sha256::digest(&bytes));
-    let receipt=FoundryClient::broker_execute("budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(error)?;
+    let receipt=StudioClient::broker_execute("budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(error)?;
     let max_bytes = reserved_output_bytes(&receipt, &call_id, &original)?;
     if model.provider() == "google.vertex.chat" {
         request.max_output_tokens = Some(
@@ -536,9 +536,9 @@ fn reserved_output_bytes(receipt: &Value, call_id: &str, original: &Policy) -> M
 async fn settle_receipt(receipt: Value) -> anyhow::Result<Value> {
     // This retries only the identical accounting receipt, never the provider send.
     // The server compares both accounting dimensions before applying any change.
-    match FoundryClient::broker_execute("budget.settle", receipt.clone()).await {
+    match StudioClient::broker_execute("budget.settle", receipt.clone()).await {
         Ok(value) => Ok(value),
-        Err(_) => FoundryClient::broker_execute("budget.settle", receipt).await,
+        Err(_) => StudioClient::broker_execute("budget.settle", receipt).await,
     }
 }
 

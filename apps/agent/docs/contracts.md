@@ -1,10 +1,10 @@
 # Native intelligence integration contract
 
-The native application uses Foundry's private owning-operation adapter:
+The native application uses Studio's private owning-operation adapter:
 `POST /internal/agent/conversations/{id}/operations` with `capability` and
 `arguments`. A short-lived HS256 assertion from the verified Adam session binds
 organization, conversation, acting user, session and optional external grant.
-The model cannot supply those claims. Foundry derives the current project,
+The model cannot supply those claims. Studio derives the current project,
 audience and policy revision and rechecks authorization on every operation.
 
 `context` returns that execution context and the authored capability catalog.
@@ -17,7 +17,7 @@ existing receipt rather than dispatching replacement work. A native tool
 approval cannot stand in for an assigned person's review of an immutable version.
 
 Browser clients use the same operations through
-`POST /api/v1/intelligence/operations`, authenticated by Foundry's existing
+`POST /api/v1/intelligence/operations`, authenticated by Studio's existing
 session and CSRF checks. Background/channel brokers use a separate signed
 service admission surface. This surface is not registered as a conversational
 tool. Verified channel membership and revocable automation grants determine its
@@ -44,8 +44,8 @@ wrapping and route metadata require the coordinated Adam candidate currently
 pinned by this application's Cargo lockfile.
 
 Native MCP lifecycle calls, including keyed start replay, require the original
-Foundry binding's application revision to match this runtime's installation-supplied
-`ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON` entry for the verified organization.
+Studio binding's application revision to match this runtime's installation-supplied
+`ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON` entry for the verified organization.
 The same mapping authorizes native admission and signed conversation requests.
 Missing or changed revisions fail closed before SDK execution and publication;
 existing roots continue through their originating runtime and configuration.
@@ -63,7 +63,7 @@ Adam's transport command identity and channel stream delivery identity are
 distinct. Keep both when the owning receipt supplies them; do not infer one
 from the other. A retained terminal session may have released its continuation
 hook. Its exact SDK ownership and terminal status can be observed without
-reclaiming the address or sending input. Foundry accepts that witness only for
+reclaiming the address or sending input. Studio accepts that witness only for
 the original, already confirmed dispatch after revalidating its authority.
 Runtime termination alone leaves abstract work uncertain until its explicit
 completion evidence is verified.
@@ -72,13 +72,13 @@ completion evidence is verified.
 
 A human proposal may request `trigger: {kind: "signals.finding.created.v1"}` with
 routine intent and `agent.invoke`. It supplies no calendar fields, event cursor,
-release identity, or execution principal. Foundry freezes the owning work, Run,
+release identity, or execution principal. Studio freezes the owning work, Run,
 verified release, sources and initial cursor before human authorization. Calendar
 proposals retain their existing contract.
 
 The native minute handler calls private `signals.ingest {limit:20}` before normal
 work claims. Its response contains only scanned, queued, suppressed and deferred
-counts. A ten-second ingestion timeout leaves ordinary claims available. Foundry
+counts. A ten-second ingestion timeout leaves ordinary claims available. Studio
 reconciles committed owning events through its durable inbox and existing routine
 occurrences; retries retain the original event, occurrence and invocation identities.
 Signals' exact finding read and resolution read revalidate the owning record without
@@ -94,7 +94,7 @@ After an exact committed feedback operation changes the target version, the owni
 application may allow only that invocation's bounded closing round and completion.
 The original grant, audience, permission, expiry and budgets remain authoritative.
 That phase admits no new sources or business tools. Native memory skips recall only
-after fresh Foundry context returns a grant and the exact finish/get capability
+after fresh Studio context returns a grant and the exact finish/get capability
 ceiling. It does not refresh the routine's original baseline for another event.
 
 These interfaces require source and assembled-candidate qualification. A mock
@@ -111,12 +111,12 @@ workspace response that obtains them.
 `protected_sources` lists only operator-configured sources currently readable by the
 private root Chief. `protected_read {operationId, providerId}` binds the original
 conversation/session, credential owner, resource versions, source closure and any
-automation grant/invocation in Foundry. It accepts no URL, credential-owner claim,
+automation grant/invocation in Studio. It accepts no URL, credential-owner claim,
 OAuth state, destination or service-principal override. Personal connectors currently
 require a private audience containing only the credential owner; shared personal
 credential delegation is intentionally unavailable.
 
-The executing session retains its Foundry service identity. Adam's scoped
+The executing session retains its Studio service identity. Adam's scoped
 `AuthorizationContext::new(..., Some(credential_owner))` supplies a separate user
 principal to `broker_authorization`, whose encrypted vault is opened by `adam serve`.
 The native SDK journals the original pending attempt and resumes its exact hook.
@@ -127,8 +127,8 @@ original authorization result. Regenerated model operation IDs cannot create a
 replacement connection during this continuation. A refused resumed read consumes
 that exact callback without exchanging tokens or creating a replacement binding,
 so a later explicit read is not pinned to stale denied/revoked metadata.
-Foundry privately captures the provider URL and hook, then substitutes an owner-only
-Foundry action URL. Generic history/stream events redact authorization URLs and hook
+Studio privately captures the provider URL and hook, then substitutes an owner-only
+Studio action URL. Generic history/stream events redact authorization URLs and hook
 capabilities, including nested child events; broker errors never publish provider
 bodies, OAuth state/codes or exchange URLs.
 
@@ -138,7 +138,7 @@ and page reloads. Decline and unverified revocation settle the original native h
 with `access_denied`; completed protected access is revoked without creating new work.
 `authorization.completed` records callback consumption and **does not prove token
 exchange or protected access**. Only an approved, freshly authorized protected read
-can create Foundry's verified receipt. Source/policy/config changes, cancellation,
+can create Studio's verified receipt. Source/policy/config changes, cancellation,
 expired/revoked grants and changed session/audience deny cached access. The final
 receipt repeats these checks before protected content reaches the model.
 
@@ -146,7 +146,7 @@ Synthetic qualification uses `evals/fixtures/synthetic_oauth_provider.py` only o
 loopback. Its consent page, one-use code, S256 PKCE exchange and protected API are
 real HTTP, but its identity/data are synthetic; it proves no GitHub, Slack, Google,
 email or customer access. `cargo test --lib outbound_connections` checks this
-transport and encrypted-vault owner isolation. Foundry's ignored
+transport and encrypted-vault owner isolation. Studio's ignored
 `postgres_native_connection_owner_replay_source_and_revocation` uses an isolated
 PostgreSQL schema, signed native requests, authenticated browser/CSRF requests and
 explicitly mocked native history/callback transport. A real candidate browser/native
@@ -154,14 +154,14 @@ park-resume journey remains a separate acceptance gate.
 
 For that gate, the installation owner starts the fixture with a private state path,
 `--port 17525 --native-origin http://localhost:17511`, then configures one synthetic
-source resource under the authorized private work. `FOUNDRY_OUTBOUND_PROVIDERS_JSON`
+source resource under the authorized private work. `STUDIO_OUTBOUND_PROVIDERS_JSON`
 contains `id`, `label`, `organizationId`, `resourceId`, `resourceUrl` (`/resource`),
 `authorizationOrigin` (fixture origin), `readUrl` (`/read`) and `synthetic:true`.
-The owner assembles migration0024 and the coherent native/Foundry/UI candidate;
+The owner assembles migration0024 and the coherent native/Studio/UI candidate;
 existing running candidates must not be mutated by the fixture test. Ask the Chief
 to read the configured source, observe the original `authorization.required`, click
 Connect and allow synthetic read. Verify the same native session resumes, its
-original tool call yields the marker, Foundry first reports `verified:true`, and
+original tool call yields the marker, Studio first reports `verified:true`, and
 provider metrics count one exchange/read. Repeat exact responses and callback,
 then revoke and prove a cached read cannot increment the read count. Also decline
 an independent pending attempt and confirm the original work settles without a
@@ -172,27 +172,27 @@ save tokens, OAuth URLs, hooks or worker transcripts in the repository.
 
 An application upgrade keeps the retained runtime's URL, state and execution
 profile available. Install the new package at a separate runtime URL and state
-directory, then change Foundry's default for new conversations. Existing
+directory, then change Studio's default for new conversations. Existing
 conversations continue using their stored URL and application revision. Do not
 replace the retained runtime's revision map or replay messages into the new one.
 
-Foundry freezes each native invocation and routine's execution owner: runtime URL,
+Studio freezes each native invocation and routine's execution owner: runtime URL,
 application ID/revision and execution namespace. An associated conversation
 supplies its actual persisted owner. A legacy row without that association can
 use only an explicit per-organization retained profile; it cannot inherit a
 changed default. Routine occurrences copy the approved routine's owner.
 
 Private broker assertions carry the listener's fixed runtime URL, application ID
-and revision. Foundry filters claims and direct lifecycle operations against the
+and revision. Studio filters claims and direct lifecycle operations against the
 stored owner before leases, dispatch, cancellation or budget effects. Returned
 claims carry that owner; the native dispatcher verifies it before using its local
 session endpoint. These fields are private transport metadata and are not model
 arguments. Old broker binaries lacking these fields require explicit retained
-profiles on Foundry. Missing or foreign ownership fails closed.
+profiles on Studio. Missing or foreign ownership fails closed.
 
 The native listener needs an explicit public origin through `--public-url` or
 `ADAM_PUBLIC_URL`, and a single package revision across its configured
-organizations. SDK deployment compatibility alone does not establish Foundry
+organizations. SDK deployment compatibility alone does not establish Studio
 application or runtime ownership. Parallel-runtime source/HTTP fixtures and a
 live retained/new conversation canary are separate qualification gates.
 
@@ -232,3 +232,26 @@ it does not fabricate a new human approval or native authorization event.
 Personal bindings retain their prior owner and per-binding approval requirements.
 Slack and email are separate organization-channel connections and are deferred
 until October4 by Andrew; this source-access contract does not configure them.
+
+## Studio integration identity rollout
+
+New assertions use issuer `studio`, audience `adam-studio`, header
+`x-studio-assertion`, and principal `studio:<organization>:<conversation>`.
+The agent uses `studio-service` and `studio_*` attributes, tools audience
+`studio-tools`, broker audience `studio-broker`, `ADAM_STUDIO_*` configuration,
+`STUDIO_TUARA_API_KEY`, and execution profile `studio`.
+
+Upgrade the Studio service, agent package, and installation configuration together.
+Legacy network assertions are rejected. Canonical environment names take precedence;
+when absent, their `ADAM_FOUNDRY_*` and `FOUNDRY_TUARA_API_KEY` counterparts
+remain readable. Persisted `foundry` execution profiles map to the same Studio
+execution configuration. New packages default to `studio`. Existing
+persisted `foundry-service` contexts remain readable: the agent normalizes their
+identity and attributes in a copy, preserving actor, organization, conversation,
+application revision, project scope, and every external/automation grant value.
+Conflicting aliases fail closed. The SDK keeps an active external turn's original
+authority. Settle an active legacy external turn before sending canonical Studio
+steering; a namespace switch during that turn is rejected. A new turn must obtain
+a fresh Studio assertion. Do not rewrite stored active-turn identities to bypass
+that boundary. Public infrastructure project and service-account names remain
+unchanged.

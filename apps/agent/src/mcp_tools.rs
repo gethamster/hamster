@@ -1,7 +1,7 @@
 //! System's public MCP tools. Each tool is one Studio operation under the caller's
 //! verified grant: Discovery agent asks run in the team workspace sandbox, knowledge
 //! reads come from the published files, and thread tools steer delivery minions.
-use crate::agent_access::FoundryAccess;
+use crate::agent_access::StudioAccess;
 use adam::channels::mcp::{McpServerTool, define_mcp_tool};
 use serde_json::{Value, json};
 
@@ -203,7 +203,7 @@ pub fn result(status: u16, body: Value) -> Value {
 }
 
 /// The tools, each calling its Studio operation with the caller's verified grant.
-pub fn tools(client: Option<FoundryAccess>) -> Vec<McpServerTool> {
+pub fn tools(client: Option<StudioAccess>) -> Vec<McpServerTool> {
     specs()
         .into_iter()
         .zip(definitions())
@@ -217,7 +217,7 @@ pub fn tools(client: Option<FoundryAccess>) -> Vec<McpServerTool> {
                     async move {
                         let client = match configured {
                             Some(client) => client,
-                            None => FoundryAccess::configured()?,
+                            None => StudioAccess::configured()?,
                         };
                         let auth = context
                             .auth

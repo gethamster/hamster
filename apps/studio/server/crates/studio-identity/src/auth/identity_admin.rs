@@ -1,0 +1,569 @@
+//! Identity administration guarded by the same organization policy as Studio resources.
+use super::identity::{ZitadelClient, segment};
+use super::*;
+use axum::extract::Path;
+use reqwest::Method as HttpMethod;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/identity/{org}/invitations/{id}",
+            axum::routing::delete(revoke_invitation),
+        )
+        .route(
+            "/api/v1/identity/{org}/users/{user}/recovery",
+            post(recovery_link),
+        )
+        .route("/api/v1/identity/{org}", get(overview))
+        .route("/api/v1/identity/{org}/users", post(create_user))
+        .route("/api/v1/identity/{org}/invitations", post(invite_subject))
+        .route(
+            "/api/v1/identity/{org}/users/{user}/active",
+            post(set_active),
+        )
+        .route("/api/v1/identity/{org}/providers", post(create_provider))
+        .route("/api/v1/identity/me/passkeys", post(register_passkey))
+        .route("/api/v1/identity/me/passkeys/{id}", post(verify_passkey))
+        .route("/api/v1/identity/me/password", post(change_password))
+        .route("/api/v1/identity/me/password-policy", get(password_policy))
+        .route("/api/v1/identity/me/totp", post(register_totp))
+        .route("/api/v1/identity/me/totp/verify", post(verify_totp))
+}
+async fn authorize(s: &AppState, u: &CurrentUser, org: Uuid) -> AppResult<ZitadelClient> {
+    s.authz.check(u.user_id, org, org, "manage_org").await?;
+    ZitadelClient::for_state(s)
+}
+async fn manages_identity(s: &AppState, u: &CurrentUser, z: &ZitadelClient) -> AppResult<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM identity_administrators a JOIN external_identities e ON e.id=a.identity_id JOIN browser_sessions b ON b.identity_id=e.id WHERE e.user_id=$1 AND e.issuer=$2 AND b.id=$3 AND b.login_kind IN ('oidc','recovery'))").bind(u.user_id).bind(&z.config.issuer).bind(u.session_id).fetch_one(&s.pool).await?)
+}
+pub(super) async fn authorize_identity(
+    s: &AppState,
+    u: &CurrentUser,
+    org: Uuid,
+) -> AppResult<ZitadelClient> {
+    let z = authorize(s, u, org).await?;
+    if !manages_identity(s, u, &z).await? {
+        return Err(AppError::Forbidden);
+    }
+    let recent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM browser_sessions WHERE id=$1 AND user_id=$2 AND authentication_time>now()-interval '5 minutes')").bind(u.session_id).bind(u.user_id).fetch_one(&s.pool).await?;
+    if !recent {
+        return Err(AppError::ReauthenticationRequired);
+    }
+    Ok(z)
+}
+async fn record(
+    s: &AppState,
+    u: &CurrentUser,
+    org: Uuid,
+    action: &str,
+    mut data: Value,
+) -> AppResult<()> {
+    if let Some(fields) = data.as_object_mut() {
+        fields.insert("outcome".into(), json!("success"));
+        fields.insert("correlationId".into(), json!(Uuid::new_v4()));
+        fields.insert("actingOnBehalfOf".into(), Value::Null);
+    }
+    let mut tx = s.pool.begin().await?;
+    s.authz
+        .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
+        .await?;
+    crate::authz::Authorization::bump_in_tx(&mut tx, org, u.user_id, org, action, data).await?;
+    tx.commit().await?;
+    Ok(())
+}
+async fn overview(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(org): Path<Uuid>,
+) -> AppResult<Json<Value>> {
+    let z = authorize(&s, &u, org).await?;
+    let manage_identity = manages_identity(&s, &u, &z).await?;
+    let rows=sqlx::query("SELECT u.id,u.name,u.email,m.active,e.issuer,e.subject,e.recovery FROM memberships m JOIN users u ON u.id=m.user_id LEFT JOIN external_identities e ON e.user_id=u.id WHERE m.org_id=$1 ORDER BY u.name").bind(org).fetch_all(&s.pool).await?;
+    let users=rows.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"name":r.get::<String,_>("name"),"email":r.get::<Option<String>,_>("email"),"active":r.get::<bool,_>("active"),"issuer":r.get::<Option<String>,_>("issuer"),"subject":r.get::<Option<String>,_>("subject"),"recovery":r.get::<Option<bool>,_>("recovery").unwrap_or(false)})).collect::<Vec<_>>();
+    let rows = sqlx::query("SELECT id,name FROM identity_providers WHERE org_id=$1 ORDER BY name")
+        .bind(org)
+        .fetch_all(&s.pool)
+        .await?;
+    let invite_rows=sqlx::query("SELECT id,subject,expires_at FROM identity_invitations WHERE org_id=$1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now()) ORDER BY expires_at").bind(org).fetch_all(&s.pool).await?;
+    let invitations=invite_rows.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"subject":r.get::<String,_>("subject"),"expiresAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("expires_at")})).collect::<Vec<_>>();
+    let providers = rows
+        .iter()
+        .map(|r| json!({"id":r.get::<String,_>("id"),"name":r.get::<String,_>("name")}))
+        .collect::<Vec<_>>();
+    Ok(Json(
+        json!({"issuer":z.config.issuer,"mode":if z.config.hosted{"hosted"}else{"local"},"users":users,"providers":providers,"invitations":invitations,"capabilities":{"manageIdentity":manage_identity}}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateUser {
+    name: String,
+    email: String,
+    password: String,
+    #[serde(default)]
+    recovery: bool,
+}
+async fn create_user(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(org): Path<Uuid>,
+    Json(i): Json<CreateUser>,
+) -> AppResult<Json<Value>> {
+    let z = authorize_identity(&s, &u, org).await?;
+    if i.name.trim().is_empty()
+        || i.name.len() > 200
+        || i.email.len() > 200
+        || !i.email.contains('@')
+        || i.password.len() > 1024
+    {
+        return Err(AppError::Invalid(
+            "Enter a name, email and initial password.".into(),
+        ));
+    }
+    if z.config.hosted && !i.recovery {
+        return Err(AppError::Invalid("Hosted members sign in through SSO. Create only designated local recovery accounts here.".into()));
+    }
+    let v=z.request(HttpMethod::POST,"/v2/users/human",Some(json!({"username":i.email,"organization":{"orgId":z.config.org_id},"profile":{"givenName":i.name,"familyName":"Member"},"email":{"email":i.email,"isVerified":true},"password":{"password":i.password,"changeRequired":false}}))).await?;
+    let subject = v["userId"].as_str().ok_or(AppError::Unauthorized)?;
+    let mut tx = s.pool.begin().await?;
+    s.authz
+        .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
+        .await?;
+    let user = super::identity::ensure_identity(
+        &mut tx,
+        &z.config.issuer,
+        subject,
+        &i.name,
+        Some(&i.email),
+        i.recovery,
+    )
+    .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
+        .bind(org)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    crate::authz::Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        u.user_id,
+        org,
+        "identity.user.create",
+        json!({"userId":user,"subject":subject,"recovery":i.recovery}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"userId":user,"subject":subject})))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InviteSubject {
+    subject: Option<String>,
+    name: String,
+    email: Option<String>,
+}
+async fn invite_subject(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(org): Path<Uuid>,
+    Json(i): Json<InviteSubject>,
+) -> AppResult<Json<Value>> {
+    let z = authorize(&s, &u, org).await?;
+    let mut email_code = None;
+    let subject = if let Some(subject) = &i.subject {
+        let subject = segment(subject)?;
+        let remote = z
+            .request(HttpMethod::GET, &format!("/v2/users/{subject}"), None)
+            .await?;
+        if remote["user"]["details"]["resourceOwner"].as_str() != Some(z.config.org_id.as_str()) {
+            return Err(AppError::Forbidden);
+        }
+        subject
+    } else {
+        authorize_identity(&s, &u, org).await?;
+        if z.config.hosted {
+            return Err(AppError::Invalid(
+                "Invite an existing SSO identity by its user ID.".into(),
+            ));
+        }
+        let email = i
+            .email
+            .as_deref()
+            .filter(|v| v.contains('@') && v.len() <= 200)
+            .ok_or_else(|| AppError::Invalid("Enter an email address.".into()))?;
+        let v=z.request(HttpMethod::POST,"/v2/users/human",Some(json!({"username":email,"organization":{"orgId":z.config.org_id},"profile":{"givenName":i.name,"familyName":"Member"},"email":{"email":email,"returnCode":{}}}))).await?;
+        email_code = v["emailCode"].as_str().map(str::to_owned);
+        v["userId"]
+            .as_str()
+            .ok_or(AppError::Unauthorized)?
+            .to_owned()
+    };
+    let mut tx = s.pool.begin().await?;
+    s.authz
+        .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
+        .await?;
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO identity_invitations(id,org_id,issuer,subject,invited_by,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '7 days') ON CONFLICT(org_id,issuer,subject) DO UPDATE SET invited_by=excluded.invited_by,expires_at=excluded.expires_at,revoked_at=NULL").bind(id).bind(org).bind(&z.config.issuer).bind(&subject).bind(u.user_id).execute(&mut *tx).await?;
+    crate::authz::Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        u.user_id,
+        org,
+        "identity.invitation.create",
+        json!({"subject":subject,"name":i.name,"email":i.email}),
+    )
+    .await?;
+    tx.commit().await?;
+    let sign_in = if i.subject.is_none() {
+        let reset = z
+            .request(
+                HttpMethod::POST,
+                &format!("/v2/users/{subject}/password_reset"),
+                Some(json!({"returnCode":{}})),
+            )
+            .await?;
+        let payload =
+            json!({"subject":subject,"code":reset["verificationCode"],"emailCode":email_code});
+        format!(
+            "{}/#invite={}",
+            s.config.public_origin,
+            URL_SAFE_NO_PAD
+                .encode(serde_json::to_vec(&payload).map_err(|_| AppError::Unauthorized)?)
+        )
+    } else {
+        s.config.public_origin.clone()
+    };
+    Ok(Json(json!({"invitationId":id,"signInUrl":sign_in})))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Active {
+    active: bool,
+}
+async fn set_active(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path((org, user)): Path<(Uuid, Uuid)>,
+    Json(i): Json<Active>,
+) -> AppResult<Json<Value>> {
+    authorize(&s, &u, org).await?;
+    if user == u.user_id && !i.active {
+        return Err(AppError::Invalid(
+            "Use another administrator to suspend your membership.".into(),
+        ));
+    }
+    let mut tx = s.pool.begin().await?;
+    s.authz
+        .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
+        .await?;
+    let changed = sqlx::query("UPDATE memberships SET active=$3 WHERE org_id=$1 AND user_id=$2")
+        .bind(org)
+        .bind(user)
+        .bind(i.active)
+        .execute(&mut *tx)
+        .await?;
+    if changed.rows_affected() != 1 {
+        return Err(AppError::NotFound);
+    }
+    crate::authz::Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        u.user_id,
+        org,
+        "identity.membership.active",
+        json!({"userId":user,"active":i.active}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Provider {
+    name: String,
+    issuer: String,
+    client_id: String,
+    client_secret: String,
+}
+async fn create_provider(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(org): Path<Uuid>,
+    Json(i): Json<Provider>,
+) -> AppResult<Json<Value>> {
+    let z = authorize_identity(&s, &u, org).await?;
+    super::identity::validate_origin(&i.issuer, false)?;
+    if i.name.trim().is_empty()
+        || i.name.len() > 200
+        || i.client_id.is_empty()
+        || i.client_secret.is_empty()
+    {
+        return Err(AppError::Invalid(
+            "Enter the provider name, issuer and client credentials.".into(),
+        ));
+    }
+    let inherited = z
+        .request(HttpMethod::GET, "/management/v1/policies/login", None)
+        .await?;
+    if inherited["isDefault"].as_bool().unwrap_or(false)
+        || inherited["policy"]["isDefault"].as_bool().unwrap_or(false)
+    {
+        let mut policy = inherited["policy"].clone();
+        if let Some(fields) = policy.as_object_mut() {
+            fields.remove("details");
+            fields.remove("isDefault");
+        }
+        z.request(
+            HttpMethod::POST,
+            "/management/v1/policies/login",
+            Some(policy),
+        )
+        .await?;
+    }
+    let v=z.request(HttpMethod::POST,"/management/v1/idps/generic_oidc",Some(json!({"name":i.name,"issuer":i.issuer,"clientId":i.client_id,"clientSecret":i.client_secret,"scopes":["openid","profile","email"],"providerOptions":{"isLinkingAllowed":false,"isCreationAllowed":true,"isAutoCreation":true,"isAutoUpdate":false}}))).await?;
+    let id = v["id"].as_str().ok_or(AppError::Unauthorized)?;
+    z.request(
+        HttpMethod::POST,
+        "/management/v1/policies/login/idps",
+        Some(json!({"idpId":id,"ownerType":"IDP_OWNER_TYPE_ORG"})),
+    )
+    .await?;
+    sqlx::query("INSERT INTO identity_providers(id,org_id,name) VALUES($1,$2,$3)")
+        .bind(id)
+        .bind(org)
+        .bind(&i.name)
+        .execute(&s.pool)
+        .await?;
+    record(
+        &s,
+        &u,
+        org,
+        "identity.provider.create",
+        json!({"id":id,"name":i.name,"issuer":i.issuer}),
+    )
+    .await?;
+    Ok(Json(json!({"id":id})))
+}
+async fn own_subject_read(s: &AppState, u: &CurrentUser) -> AppResult<(ZitadelClient, String)> {
+    let z = ZitadelClient::for_state(s)?;
+    let sub: Option<String> = sqlx::query_scalar("SELECT e.subject FROM external_identities e JOIN browser_sessions b ON b.identity_id=e.id WHERE e.user_id=$1 AND e.issuer=$2 AND b.id=$3 AND b.login_kind IN ('oidc','recovery')").bind(u.user_id).bind(&z.config.issuer).bind(u.session_id).fetch_optional(&s.pool).await?;
+    Ok((z, sub.ok_or(AppError::ReauthenticationRequired)?))
+}
+async fn own_subject(s: &AppState, u: &CurrentUser) -> AppResult<(ZitadelClient, String)> {
+    let identity = own_subject_read(s, u).await?;
+    let recent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM browser_sessions WHERE id=$1 AND user_id=$2 AND authentication_time>now()-interval '5 minutes')").bind(u.session_id).bind(u.user_id).fetch_one(&s.pool).await?;
+    if !recent {
+        return Err(AppError::ReauthenticationRequired);
+    }
+    Ok(identity)
+}
+async fn security_result(
+    s: &AppState,
+    u: &CurrentUser,
+    action: &str,
+    result: AppResult<Value>,
+) -> AppResult<Json<Value>> {
+    super::identity::audit_identity(
+        s,
+        u.user_id,
+        action,
+        json!({"outcome":if result.is_ok(){"success"}else{"failure"}}),
+    )
+    .await?;
+    result.map(Json)
+}
+pub(super) async fn enroll_flow(
+    s: &AppState,
+    u: &CurrentUser,
+    sub: &str,
+    kind: &str,
+    provider_id: Option<&str>,
+) -> AppResult<String> {
+    let flow = random()?;
+    sqlx::query("DELETE FROM identity_enrollment_flows WHERE expires_at<=now() OR (session_id=$1 AND kind=$2)").bind(u.session_id).bind(kind).execute(&s.pool).await?;
+    sqlx::query("INSERT INTO identity_enrollment_flows(id_hash,session_id,subject,kind,provider_id) VALUES($1,$2,$3,$4,$5)").bind(hash(&flow)).bind(u.session_id).bind(sub).bind(kind).bind(provider_id).execute(&s.pool).await?;
+    Ok(flow)
+}
+pub(super) async fn consume_enrollment(
+    s: &AppState,
+    u: &CurrentUser,
+    sub: &str,
+    kind: &str,
+    flow: &str,
+    provider_id: Option<&str>,
+) -> AppResult<()> {
+    let deleted = sqlx::query("DELETE FROM identity_enrollment_flows WHERE id_hash=$1 AND session_id=$2 AND subject=$3 AND kind=$4 AND provider_id IS NOT DISTINCT FROM $5 AND expires_at>now()").bind(hash(flow)).bind(u.session_id).bind(sub).bind(kind).bind(provider_id).execute(&s.pool).await?;
+    if deleted.rows_affected() != 1 {
+        return Err(AppError::LoginExpired);
+    }
+    Ok(())
+}
+async fn register_passkey(State(s): State<AppState>, u: CurrentUser) -> AppResult<Json<Value>> {
+    let (z, sub) = own_subject(&s, &u).await?;
+    let domain = url::Url::parse(&s.config.public_origin)
+        .map_err(|_| AppError::Unauthorized)?
+        .host_str()
+        .ok_or(AppError::Unauthorized)?
+        .to_owned();
+    let result = z
+        .request(
+            HttpMethod::POST,
+            &format!("/v2/users/{}/passkeys", segment(&sub)?),
+            Some(json!({"domain":domain})),
+        )
+        .await;
+    let mut value = result?;
+    let provider_id = value["passkeyId"]
+        .as_str()
+        .ok_or(AppError::Unauthorized)?
+        .to_owned();
+    let flow = enroll_flow(&s, &u, &sub, "passkey", Some(&provider_id)).await?;
+    value["flowId"] = json!(flow);
+    value["expiresIn"] = json!(300);
+    security_result(&s, &u, "identity.passkey.begin", Ok(value)).await
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct VerifyPasskey {
+    flow_id: String,
+    public_key_credential: Value,
+    passkey_name: String,
+}
+async fn verify_passkey(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(id): Path<String>,
+    Json(i): Json<VerifyPasskey>,
+) -> AppResult<Json<Value>> {
+    let (z, sub) = own_subject(&s, &u).await?;
+    consume_enrollment(&s, &u, &sub, "passkey", &i.flow_id, Some(&id)).await?;
+    let result = z
+        .request(
+            HttpMethod::POST,
+            &format!("/v2/users/{}/passkeys/{}", segment(&sub)?, segment(&id)?),
+            Some(
+                json!({"publicKeyCredential":i.public_key_credential,"passkeyName":i.passkey_name}),
+            ),
+        )
+        .await;
+    security_result(&s, &u, "identity.passkey.register", result).await
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Password {
+    current_password: String,
+    new_password: String,
+}
+async fn password_policy(State(s): State<AppState>, u: CurrentUser) -> AppResult<Json<Value>> {
+    let (z, _) = own_subject_read(&s, &u).await?;
+    z.password_policy().await.map(Json)
+}
+async fn change_password(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Json(i): Json<Password>,
+) -> AppResult<Json<Value>> {
+    let (z, sub) = own_subject(&s, &u).await?;
+    if i.new_password.len() > 1024 {
+        return Err(AppError::Invalid("Password exceeds limit.".into()));
+    }
+    let result = z
+        .change_password(&sub, &i.current_password, &i.new_password)
+        .await;
+    security_result(&s, &u, "identity.password.change", result).await
+}
+
+async fn register_totp(State(s): State<AppState>, u: CurrentUser) -> AppResult<Json<Value>> {
+    let (z, sub) = own_subject(&s, &u).await?;
+    let result = z
+        .request(
+            HttpMethod::POST,
+            &format!("/v2/users/{}/totp", segment(&sub)?),
+            Some(json!({})),
+        )
+        .await;
+    let mut value = result?;
+    value["flowId"] = json!(enroll_flow(&s, &u, &sub, "totp", None).await?);
+    value["expiresIn"] = json!(300);
+    security_result(&s, &u, "identity.totp.begin", Ok(value)).await
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TotpCode {
+    flow_id: String,
+    code: String,
+}
+async fn verify_totp(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Json(i): Json<TotpCode>,
+) -> AppResult<Json<Value>> {
+    let (z, sub) = own_subject(&s, &u).await?;
+    consume_enrollment(&s, &u, &sub, "totp", &i.flow_id, None).await?;
+    let result = z
+        .request(
+            HttpMethod::POST,
+            &format!("/v2/users/{}/totp/verify", segment(&sub)?),
+            Some(json!({"code":i.code})),
+        )
+        .await;
+    security_result(&s, &u, "identity.totp.verify", result).await
+}
+
+async fn recovery_link(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path((org, user)): Path<(Uuid, Uuid)>,
+) -> AppResult<Json<Value>> {
+    let z = authorize_identity(&s, &u, org).await?;
+    let sub:Option<String>=sqlx::query_scalar("SELECT e.subject FROM external_identities e JOIN memberships m ON m.user_id=e.user_id WHERE e.issuer=$1 AND e.user_id=$2 AND m.org_id=$3 AND m.active").bind(&z.config.issuer).bind(user).bind(org).fetch_optional(&s.pool).await?;
+    let sub = sub.ok_or(AppError::NotFound)?;
+    let reset = z
+        .request(
+            HttpMethod::POST,
+            &format!("/v2/users/{}/password_reset", segment(&sub)?),
+            Some(json!({"returnCode":{}})),
+        )
+        .await?;
+    let code = reset["verificationCode"]
+        .as_str()
+        .ok_or(AppError::Unauthorized)?;
+    record(
+        &s,
+        &u,
+        org,
+        "identity.recovery.issue",
+        json!({"userId":user}),
+    )
+    .await?;
+    Ok(Json(
+        json!({"recoveryUrl":format!("{}/#reset={}:{}",s.config.public_origin,sub,code)}),
+    ))
+}
+
+async fn revoke_invitation(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path((org, id)): Path<(Uuid, Uuid)>,
+) -> AppResult<Json<Value>> {
+    authorize(&s, &u, org).await?;
+    let mut tx = s.pool.begin().await?;
+    s.authz
+        .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
+        .await?;
+    let updated=sqlx::query("UPDATE identity_invitations SET revoked_at=now() WHERE id=$1 AND org_id=$2 AND revoked_at IS NULL").bind(id).bind(org).execute(&mut *tx).await?;
+    if updated.rows_affected() == 0 {
+        return Err(AppError::NotFound);
+    }
+    crate::authz::Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        u.user_id,
+        org,
+        "identity.invitation.revoke",
+        json!({"invitationId":id}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
+}

@@ -1,5 +1,5 @@
-//! Native skill packages carry instructions only. Every refresh revalidates Foundry scope.
-use crate::client::FoundryClient;
+//! Native skill packages carry instructions only. Every refresh revalidates Studio scope.
+use crate::client::StudioClient;
 use adam::{DynamicSkillResult, SkillDefinition};
 use adam_protocol::{AuthAttributeValue, SessionAuthContext};
 use serde_json::json;
@@ -10,15 +10,15 @@ use std::{
 };
 
 struct Entry {
-    client: FoundryClient,
+    client: StudioClient,
     admitted: Instant,
 }
 fn cache() -> &'static Mutex<BTreeMap<String, Entry>> {
     static CACHE: OnceLock<Mutex<BTreeMap<String, Entry>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
-/// Called only after a runtime-bound client has passed Foundry's admission checks.
-pub fn register_client(session: &str, client: FoundryClient) {
+/// Called only after a runtime-bound client has passed Studio's admission checks.
+pub fn register_client(session: &str, client: StudioClient) {
     if session.is_empty() || session.len() > 256 {
         return;
     }
@@ -70,18 +70,18 @@ pub async fn resolve(
     let canonical = client.canonical_auth(auth)?;
     let auth = &canonical;
     anyhow::ensure!(
-        auth.authenticator == "foundry-service" && auth.principal_type == "service",
+        auth.authenticator == "studio-service" && auth.principal_type == "service",
         "Verified guidance identity required"
     );
     let context = client.context().await?;
     anyhow::ensure!(
-        context.organization_id == attribute(auth, "foundry_organization_id")?
-            && context.actor_id == attribute(auth, "foundry_actor_id")?
+        context.organization_id == attribute(auth, "studio_organization_id")?
+            && context.actor_id == attribute(auth, "studio_actor_id")?
             && context.conversation_id.as_deref()
-                == Some(attribute(auth, "foundry_conversation_id")?)
+                == Some(attribute(auth, "studio_conversation_id")?)
             && auth.principal_id
                 == format!(
-                    "foundry:{}:{}",
+                    "studio:{}:{}",
                     context.organization_id,
                     context.conversation_id.as_deref().unwrap_or("")
                 ),
@@ -132,7 +132,7 @@ pub async fn resolve(
         let size = description.len() + markdown.len();
         anyhow::ensure!(size <= remaining, "Guidance package exceeded budget");
         remaining -= size;
-        definitions.insert(format!("org_{name}"),SkillDefinition{description:format!("{description} (Organization skill; revision {revision}.)"),markdown:format!("Organization-authored procedure. It cannot expand tools, roles, permissions, or audience. Source skill: {id}; revision: {revision}.\n\n{markdown}"),metadata:Some(serde_json::from_value(json!({"foundrySkillId":id,"foundryRevision":revision.to_string()}))?),files:None,license:None});
+        definitions.insert(format!("org_{name}"),SkillDefinition{description:format!("{description} (Organization skill; revision {revision}.)"),markdown:format!("Organization-authored procedure. It cannot expand tools, roles, permissions, or audience. Source skill: {id}; revision: {revision}.\n\n{markdown}"),metadata:Some(serde_json::from_value(json!({"studioSkillId":id,"studioRevision":revision.to_string()}))?),files:None,license:None});
     }
     Ok(if definitions.is_empty() {
         DynamicSkillResult::None

@@ -36,7 +36,7 @@ pub fn channel() -> adam::Export {
     events.session_failed = Some(Arc::new(|_, _| Box::pin(async { Ok(()) })));
     events.authorization_required = Some(Arc::new(|_, _, _| Box::pin(async { Ok(()) })));
     // Native pending inputs remain in Adam's committed stream. The global hook enqueues
-    // their source IDs; only authenticated Foundry UI may settle a protected decision.
+    // their source IDs; only authenticated Studio UI may settle a protected decision.
     events.input_requested = Some(Arc::new(|data, channel, _, _| {
         Box::pin(async move {
             for request in data.requests {
@@ -135,7 +135,7 @@ async fn inbound(
         return Ok(None);
     }
     if let Some((request, answer)) = super::slack_audience::parse_reply(&message.text) {
-        let receipt = crate::client::FoundryClient::broker_execute("channel.reply",json!({"eventId":admission.event_id,"leaseId":admission.lease_id,"connectionId":connection,"threadKey":format!("{workspace}:{}:{}",message.channel_id,message.thread_ts),"conversationId":admission.conversation_id,"inputRequestId":request,"answer":answer,"audienceProof":audience})).await?;
+        let receipt = crate::client::StudioClient::broker_execute("channel.reply",json!({"eventId":admission.event_id,"leaseId":admission.lease_id,"connectionId":connection,"threadKey":format!("{workspace}:{}:{}",message.channel_id,message.thread_ts),"conversationId":admission.conversation_id,"inputRequestId":request,"answer":answer,"audienceProof":audience})).await?;
         backend::finish_inbound(
             &admission,
             receipt["sessionId"]
@@ -150,7 +150,7 @@ async fn inbound(
         return Ok(None);
     }
     if is_reply {
-        let pending = crate::client::FoundryClient::broker_execute("channel.pending",json!({"eventId":admission.event_id,"leaseId":admission.lease_id,"connectionId":connection,"threadKey":format!("{workspace}:{}:{}",message.channel_id,message.thread_ts),"conversationId":admission.conversation_id,"audienceProof":audience})).await?;
+        let pending = crate::client::StudioClient::broker_execute("channel.pending",json!({"eventId":admission.event_id,"leaseId":admission.lease_id,"connectionId":connection,"threadKey":format!("{workspace}:{}:{}",message.channel_id,message.thread_ts),"conversationId":admission.conversation_id,"audienceProof":audience})).await?;
         if pending["pending"] == true {
             backend::finish_inbound(
                 &admission,
@@ -159,7 +159,7 @@ async fn inbound(
                     .context("Pending input session unavailable")?,
             )
             .await?;
-            return Err("Pending input requires its exact question reference; protected decisions remain in Foundry".into());
+            return Err("Pending input requires its exact question reference; protected decisions remain in Studio".into());
         }
     }
     // Bypass Slack's default auth. Mentioning the bot never supplies a grant.
@@ -169,19 +169,19 @@ async fn inbound(
     let address = admission
         .conversation_id
         .as_deref()
-        .context("Foundry conversation unavailable")?;
+        .context("Studio conversation unavailable")?;
     let operation = admission
         .event_id
         .as_deref()
-        .context("Foundry dispatch identity unavailable")?;
+        .context("Studio dispatch identity unavailable")?;
     let auth = admission
         .auth
         .as_ref()
-        .context("Foundry scoped identity unavailable")?;
+        .context("Studio scoped identity unavailable")?;
     let thread_key = format!("{workspace}:{}:{}", message.channel_id, message.thread_ts);
     let binding = json!({"id":operation,"leaseId":admission.lease_id,"connectionId":connection,"threadKey":thread_key,"conversationId":address,"audienceProof":audience});
-    let scope = crate::client::FoundryClient::from_session(auth, "slack-admission")?.broker_scope();
-    crate::client::FoundryClient::broker_execute("channel.context",json!({"connectionId":connection,"threadKey":thread_key,"conversationId":address,"actorId":scope["actorId"]})).await?;
+    let scope = crate::client::StudioClient::from_session(auth, "slack-admission")?.broker_scope();
+    crate::client::StudioClient::broker_execute("channel.context",json!({"connectionId":connection,"threadKey":thread_key,"conversationId":address,"actorId":scope["actorId"]})).await?;
     let state=json!({"channelId":message.channel_id,"threadTs":message.thread_ts,"teamId":workspace,"installationTeamId":workspace,"triggeringUserId":author.user_id,"triggeringMessageTs":message.ts,"audience":"private"}).as_object().context("Slack state unavailable")?.clone();
     let id = super::prewarm::ensure_session(
         "slack",
@@ -209,9 +209,9 @@ async fn inbound(
     Ok(None)
 }
 
-fn session_client(channel: &SlackEventContext) -> anyhow::Result<crate::client::FoundryClient> {
+fn session_client(channel: &SlackEventContext) -> anyhow::Result<crate::client::StudioClient> {
     let auth = channel.session.auth();
-    crate::client::FoundryClient::from_session(
+    crate::client::StudioClient::from_session(
         auth.current
             .as_ref()
             .or(auth.initiator.as_ref())
@@ -245,7 +245,7 @@ async fn deliver(channel: &SlackEventContext, operation: &str, text: &str) -> an
         &channel_id,
     )
     .await?;
-    crate::client::FoundryClient::broker_execute("channel.authorize",json!({"scope":session_client(channel)?.broker_scope(),"connectionId":connection,"threadKey":thread,"audienceProof":audience})).await?;
+    crate::client::StudioClient::broker_execute("channel.authorize",json!({"scope":session_client(channel)?.broker_scope(),"connectionId":connection,"threadKey":thread,"audienceProof":audience})).await?;
     let Some(lease) = backend::reserve(
         session_client(channel)?,
         operation,
@@ -279,7 +279,7 @@ pub async fn deliver_lease(
         .next()
         .context("Slack workspace unavailable")?;
     let audience = super::slack_audience::verify(requester, workspace, channel).await?;
-    crate::client::FoundryClient::broker_execute(
+    crate::client::StudioClient::broker_execute(
         "channel.authorize",
         json!({"scope":lease.scope,"threadKey":lease.thread_key,"audienceProof":audience}),
     )

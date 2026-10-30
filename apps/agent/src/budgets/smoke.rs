@@ -104,8 +104,8 @@ fn settlements(peer: &Peer) -> Vec<Value> {
 }
 fn auth() -> adam_protocol::SessionAuthContext {
     adam_protocol::SessionAuthContext {
-        authenticator: "foundry-service".into(),
-        issuer: Some("foundry".into()),
+        authenticator: "studio-service".into(),
+        issuer: Some("studio".into()),
         principal_type: "service".into(),
         principal_id: "fixture".into(),
         subject: None,
@@ -149,11 +149,11 @@ async fn native_byte_receipts_bound_streams_and_reconcile_lost_replies() -> anyh
     let origin = format!("http://{}", listener.local_addr()?);
     let key = uuid::Uuid::new_v4().to_string().repeat(2);
     let _env = Env::set(&[
-        ("ADAM_FOUNDRY_SERVICE_SECRET", key.clone()),
-        ("ADAM_FOUNDRY_TOOLS_URL", origin),
+        ("ADAM_STUDIO_SERVICE_SECRET", key.clone()),
+        ("ADAM_STUDIO_TOOLS_URL", origin),
         ("ADAM_PUBLIC_URL", "http://localhost:17521/".into()),
         (
-            "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON",
+            "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON",
             json!({"fixture":{"applicationId":"system-agent","revision":"budget-fixture"}})
                 .to_string(),
         ),
@@ -165,7 +165,7 @@ async fn native_byte_receipts_bound_streams_and_reconcile_lost_replies() -> anyh
         let peer=checked.clone(); let key=key.clone();
         async move {
             let mut validation=jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-            validation.set_issuer(&["system-agent"]); validation.set_audience(&["foundry-broker"]);
+            validation.set_issuer(&["system-agent"]); validation.set_audience(&["studio-broker"]);
             let claims=jsonwebtoken::decode::<Value>(headers.get("x-system-broker-assertion").unwrap().to_str().unwrap(),&jsonwebtoken::DecodingKey::from_secret(key.as_bytes()),&validation).unwrap().claims;
             assert_eq!(claims["capability"],body["capability"]);
             assert_eq!(claims["application_revision"],"budget-fixture");

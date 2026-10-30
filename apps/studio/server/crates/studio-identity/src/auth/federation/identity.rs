@@ -160,6 +160,7 @@ pub async fn session_response(
     expires: i64,
     destination: &str,
 ) -> AppResult<axum::response::Response> {
+    super::super::reject_legacy_login()?;
     let token = super::super::random()?;
     let csrf = super::super::random()?;
     let age = expires - chrono::Utc::now().timestamp();

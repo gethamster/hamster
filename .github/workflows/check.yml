@@ -264,6 +264,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -272,11 +274,26 @@ jobs:
           components: rustfmt
       - run: python3 -B scripts/native_package_test.py
         working-directory: apps/agent
-      - run: python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
+      - name: Check dependency credential isolation
+        run: python3 -B -c 'import release_check; release_check.credential_self_test(); release_check.token_isolation_self_test()'
+        working-directory: apps/agent/scripts
+      - name: Create read-only Adam dependency token
+        id: sdk-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.OSS_CI_APP_ID }}
+          private-key: ${{ secrets.OSS_CI_APP_PRIVATE_KEY }}
+          owner: gethamster
+          repositories: oss-adam
+          permission-contents: read
+      - name: Fetch locked Adam dependencies
+        env:
+          SDK_READ_TOKEN: ${{ steps.sdk-token.outputs.token }}
+        run: python3 -B apps/agent/scripts/release_check.py fetch-dependencies
       - name: Verify private hosted dependency graph
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -B .github/scripts/check-private-dependencies.py
+          CARGO_NET_OFFLINE: 'true'
+        run: python3 -B apps/agent/scripts/dependency_security_test.py
       - run: cargo fmt --all --check
         working-directory: apps/agent
   sandbox-access:

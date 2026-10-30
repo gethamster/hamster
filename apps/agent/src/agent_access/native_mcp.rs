@@ -1,7 +1,7 @@
 //! System MCP front door (ADR 0007/0008). It never runs an agent: `tools/list` offers
 //! only the named System tools, the SDK's generic `agent_*` tools are refused, and
 //! `discovery_ask` reaches the Discovery agent through Studio in the team workspace.
-use super::FoundryAccess;
+use super::StudioAccess;
 use adam::channel::ChannelMethod;
 use adam::channel::{
     compiled_channel::{Channel, CompiledChannel},
@@ -211,7 +211,7 @@ fn with_instructions(mut message: Value) -> Value {
 
 /// Only a caller with a live grant gets the list from here.
 async fn authenticated(request: &ChannelRequest) -> bool {
-    match FoundryAccess::configured() {
+    match StudioAccess::configured() {
         Ok(access) => matches!(access.authenticate(request).await, Ok(Some(_))),
         Err(_) => false,
     }

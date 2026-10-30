@@ -13,7 +13,7 @@ pub(super) async fn operation(
 ) -> impl IntoResponse {
     let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
     validation.set_issuer(&["adam"]);
-    validation.set_audience(&["foundry-tools"]);
+    validation.set_audience(&["studio-tools"]);
     let claims = jsonwebtoken::decode::<Value>(
         headers["x-adam-tool-assertion"].to_str().unwrap(),
         &jsonwebtoken::DecodingKey::from_secret(SECRET.as_bytes()),

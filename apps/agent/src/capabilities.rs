@@ -1,4 +1,4 @@
-//! Tool visibility is a closed allowlist; authorization stays with Foundry.
+//! Tool visibility is a closed allowlist; authorization stays with Studio.
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -82,15 +82,15 @@ pub enum Effect {
     HumanDecision,
 }
 
-use crate::{client::FoundryClient, organization::*, research::*, workflows::*};
+use crate::{client::StudioClient, organization::*, research::*, workflows::*};
 use adam::{DynamicToolResult, JsonValue, ToolContext, ToolDefinition, ToolOutcome};
 use adam_protocol::SessionAuthContext;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
 
-fn client(ctx: &dyn ToolContext, specialist: Option<&str>) -> anyhow::Result<FoundryClient> {
-    FoundryClient::from_callback_session(ctx.session(), specialist)
+fn client(ctx: &dyn ToolContext, specialist: Option<&str>) -> anyhow::Result<StudioClient> {
+    StudioClient::from_callback_session(ctx.session(), specialist)
 }
 
 pub fn capability_effect(capability: &str) -> Effect {
@@ -256,7 +256,7 @@ fn object_root(schema: JsonValue) -> JsonValue {
     root
 }
 
-/// Native shims provide their specialist's fixed group ceiling. Foundry supplies
+/// Native shims provide their specialist's fixed group ceiling. Studio supplies
 /// current operation authority, and handlers re-fetch it before every dispatch.
 pub async fn native_tools(
     auth: &SessionAuthContext,
@@ -269,7 +269,7 @@ pub async fn native_tools(
     // The handler has SessionInfo and registers/revalidates lineage before use.
     let permitted = if specialist.is_none() {
         crate::external_native::admit_root(auth, session).await?;
-        let client = FoundryClient::from_session(auth, session)?;
+        let client = StudioClient::from_session(auth, session)?;
         let context = client.context().await?;
         crate::guidance::register_client(session, client.clone());
         Some(context.capabilities)
@@ -278,7 +278,7 @@ pub async fn native_tools(
     };
     let mut out = BTreeMap::new();
     // Public time is a read-only native aid after root admission, independent
-    // of Foundry's business capability catalog and unavailable to specialists.
+    // of Studio's business capability catalog and unavailable to specialists.
     if specialist.is_none() && groups.allows_effect(ToolGroup::Orientation, Effect::Read) {
         out.insert("system_clock".into(), crate::clock::definition());
     }
@@ -374,7 +374,7 @@ pub async fn native_tools(
         "system_teammate_prepare",
         "outreach.prepare",
         Collaboration,
-        "Prepare a verified Slack route for an existing authorized teammate in this shared work. Use a stable operation ID. Only after verification, call native ask_question with the returned teammateRouteId; protected approvals remain in Foundry."
+        "Prepare a verified Slack route for an existing authorized teammate in this shared work. Use a stable operation ID. Only after verification, call native ask_question with the returned teammateRouteId; protected approvals remain in Studio."
     );
     tool!(
         Empty,
@@ -416,7 +416,7 @@ pub async fn native_tools(
         "system_work_start",
         "workspace.command",
         Delivery,
-        "Start Delivery for this exact existing work thread using Foundry's owning Build command and the owning service's configured execution profile; model/provider are not selectable arguments. First inspect the current work version and exact artifact review receipts. Preserve operationId and expectedVersion on an uncertain reply; the owning runId establishes the Run binding. This tool cannot approve artifacts, accept or release work."
+        "Start Delivery for this exact existing work thread using Studio's owning Build command and the owning service's configured execution profile; model/provider are not selectable arguments. First inspect the current work version and exact artifact review receipts. Preserve operationId and expectedVersion on an uncertain reply; the owning runId establishes the Run binding. This tool cannot approve artifacts, accept or release work."
     );
     tool!(
         crate::delivery_tools::WorkInspect,
@@ -437,7 +437,7 @@ pub async fn native_tools(
         "system_work_answer_question",
         "workspace.command",
         Delivery,
-        "Answer an actual assigned non-human-only Delivery worker question using the exact Foundry questionId and current work expectedVersion returned by inspection. Preserve operationId and exact answer on uncertainty. Foundry validates the same owning Run/question route and responder; this tool never attests a human or answers protected approvals."
+        "Answer an actual assigned non-human-only Delivery worker question using the exact Studio questionId and current work expectedVersion returned by inspection. Preserve operationId and exact answer on uncertainty. Studio validates the same owning Run/question route and responder; this tool never attests a human or answers protected approvals."
     );
     tool!(
         DocumentRead,
@@ -486,7 +486,7 @@ pub async fn native_tools(
         "system_automation_request",
         "automation.request",
         Routines,
-        "Propose continuing work or a routine for the authenticated human to authorize. Bind the exact target/version, action, expiry and call/byte limits. Calendar routines specify cadence. A Signals finding trigger uses routine intent and agent.invoke without calendar fields; Foundry binds the existing work and event source. Approval remains pending until the assigned human approves on Foundry. Limits bound calls and observed bytes, not provider billing or hidden generation. Never claim that a proposal granted permission or started execution."
+        "Propose continuing work or a routine for the authenticated human to authorize. Bind the exact target/version, action, expiry and call/byte limits. Calendar routines specify cadence. A Signals finding trigger uses routine intent and agent.invoke without calendar fields; Studio binds the existing work and event source. Approval remains pending until the assigned human approves on Studio. Limits bound calls and observed bytes, not provider billing or hidden generation. Never claim that a proposal granted permission or started execution."
     );
     tool!(
         Lookup,
@@ -591,7 +591,7 @@ pub async fn native_tools(
         "system_invocation_finish",
         "invocation.finish",
         Delivery,
-        "Submit the current invocation's result with actual persisted source versions and owning operation receipts. This requests completion; Foundry verifies evidence and settled runtime usage before recording completion. Never invent receipts or token counts."
+        "Submit the current invocation's result with actual persisted source versions and owning operation receipts. This requests completion; Studio verifies evidence and settled runtime usage before recording completion. Never invent receipts or token counts."
     );
     tool!(
         DecisionCreate,
@@ -612,7 +612,7 @@ pub async fn native_tools(
         "system_routine_create",
         "routine.create",
         Routines,
-        "Schedule bounded work under an existing authorized grant with explicit timezone, local time, weekdays and stable operation ID. Foundry computes actual due occurrences."
+        "Schedule bounded work under an existing authorized grant with explicit timezone, local time, weekdays and stable operation ID. Studio computes actual due occurrences."
     );
     tool!(
         RoutinePause,

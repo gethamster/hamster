@@ -1,6 +1,6 @@
 //! An accepted work report closes the native turn without buying another model call.
 use super::{Policy, error, now_ms, policy};
-use crate::{client::FoundryClient, contracts::ExecutionContext, workflows::InvocationFinish};
+use crate::{client::StudioClient, contracts::ExecutionContext, workflows::InvocationFinish};
 use adam::model::{
     FinishReason, ModelError, ModelRequest, ModelResult, ModelStream, ModelStreamPart,
 };
@@ -118,7 +118,7 @@ fn confirmed(
 }
 
 pub(super) async fn accepted(
-    client: &FoundryClient,
+    client: &StudioClient,
     request: &ModelRequest,
 ) -> ModelResult<Option<ModelStream>> {
     let Some(finish) = candidate(request) else {

@@ -70,7 +70,8 @@ CREATE FUNCTION public.authz_member_valid(org uuid, actor uuid) RETURNS boolean
  SELECT EXISTS(
  SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id
  WHERE m.org_id=org AND m.user_id=actor AND m.active AND u.active AND (
-   EXISTS(SELECT 1 FROM local_credentials c JOIN local_auth_grants g ON g.user_id=c.user_id WHERE c.user_id=u.id AND c.active AND g.org_id=org AND g.active)
+   EXISTS(SELECT 1 FROM external_identities e WHERE e.user_id=u.id)
+   OR EXISTS(SELECT 1 FROM local_credentials c JOIN local_auth_grants g ON g.user_id=c.user_id WHERE c.user_id=u.id AND c.active AND g.org_id=org AND g.active)
    OR (NOT EXISTS(SELECT 1 FROM federation_identities i WHERE i.user_id=u.id) AND (
      (NOT EXISTS(SELECT 1 FROM local_credentials c WHERE c.user_id=u.id)
        AND (u.google_subject IS NULL OR u.google_subject LIKE 'smoke:%'))
@@ -704,7 +705,11 @@ CREATE TABLE public.browser_sessions (
     expires_at timestamp with time zone NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     federation_identity uuid,
-    CONSTRAINT browser_sessions_login_kind_check CHECK ((login_kind = ANY (ARRAY['google'::text, 'smoke'::text, 'federation'::text, 'tenant'::text, 'local'::text])))
+    identity_id uuid,
+    provider_session_id text,
+    provider_verified_at timestamp with time zone,
+    authentication_time timestamp with time zone,
+    CONSTRAINT browser_sessions_login_kind_check CHECK ((login_kind = ANY (ARRAY['google'::text, 'smoke'::text, 'federation'::text, 'tenant'::text, 'local'::text, 'oidc'::text, 'recovery'::text])))
 );
 
 --
@@ -870,6 +875,19 @@ CREATE TABLE public.external_decision_challenges (
 );
 
 --
+-- Name: external_identities; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.external_identities (
+    id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    issuer text NOT NULL,
+    subject text NOT NULL,
+    recovery boolean DEFAULT false NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: federation_grants; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -957,6 +975,85 @@ CREATE TABLE public.federation_tenants (
     origin text NOT NULL,
     token_hash text NOT NULL,
     active boolean DEFAULT true NOT NULL
+);
+
+--
+-- Name: identity_administrators; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.identity_administrators (
+    identity_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: identity_enrollment_flows; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.identity_enrollment_flows (
+    id_hash text NOT NULL,
+    session_id uuid NOT NULL,
+    subject text NOT NULL,
+    kind text NOT NULL,
+    provider_id text,
+    expires_at timestamp with time zone DEFAULT (now() + '00:05:00'::interval) NOT NULL,
+    CONSTRAINT identity_enrollment_flows_kind_check CHECK ((kind = ANY (ARRAY['passkey'::text, 'totp'::text])))
+);
+
+--
+-- Name: identity_invitations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.identity_invitations (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    issuer text NOT NULL,
+    subject text NOT NULL,
+    invited_by uuid NOT NULL,
+    expires_at timestamp with time zone,
+    revoked_at timestamp with time zone
+);
+
+--
+-- Name: identity_login_flows; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.identity_login_flows (
+    id_hash text NOT NULL,
+    binding_hash text NOT NULL,
+    provider_session_id text NOT NULL,
+    provider_session_token text NOT NULL,
+    auth_request text,
+    expires_at timestamp with time zone DEFAULT (now() + '00:05:00'::interval) NOT NULL
+);
+
+--
+-- Name: identity_migration_plans; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.identity_migration_plans (
+    id_hash text NOT NULL,
+    session_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    credential_fingerprint text NOT NULL,
+    issuer text NOT NULL,
+    action text NOT NULL,
+    subject text NOT NULL,
+    recovery boolean DEFAULT false NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '00:05:00'::interval) NOT NULL,
+    CONSTRAINT identity_migration_plans_action_check CHECK ((action = ANY (ARRAY['import'::text, 'bind'::text])))
+);
+
+--
+-- Name: identity_providers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.identity_providers (
+    id text NOT NULL,
+    org_id uuid NOT NULL,
+    name text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 --
@@ -2597,6 +2694,27 @@ ALTER TABLE ONLY public.external_decision_challenges
     ADD CONSTRAINT external_decision_challenges_pkey PRIMARY KEY (id);
 
 --
+-- Name: external_identities external_identities_issuer_subject_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.external_identities
+    ADD CONSTRAINT external_identities_issuer_subject_key UNIQUE (issuer, subject);
+
+--
+-- Name: external_identities external_identities_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.external_identities
+    ADD CONSTRAINT external_identities_pkey PRIMARY KEY (id);
+
+--
+-- Name: external_identities external_identities_user_id_issuer_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.external_identities
+    ADD CONSTRAINT external_identities_user_id_issuer_key UNIQUE (user_id, issuer);
+
+--
 -- Name: federation_grants federation_grants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2672,6 +2790,55 @@ ALTER TABLE ONLY public.federation_tenants
 
 ALTER TABLE ONLY public.federation_tenants
     ADD CONSTRAINT federation_tenants_token_hash_key UNIQUE (token_hash);
+
+--
+-- Name: identity_administrators identity_administrators_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_administrators
+    ADD CONSTRAINT identity_administrators_pkey PRIMARY KEY (identity_id);
+
+--
+-- Name: identity_enrollment_flows identity_enrollment_flows_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_enrollment_flows
+    ADD CONSTRAINT identity_enrollment_flows_pkey PRIMARY KEY (id_hash);
+
+--
+-- Name: identity_invitations identity_invitations_org_id_issuer_subject_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_invitations
+    ADD CONSTRAINT identity_invitations_org_id_issuer_subject_key UNIQUE (org_id, issuer, subject);
+
+--
+-- Name: identity_invitations identity_invitations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_invitations
+    ADD CONSTRAINT identity_invitations_pkey PRIMARY KEY (id);
+
+--
+-- Name: identity_login_flows identity_login_flows_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_login_flows
+    ADD CONSTRAINT identity_login_flows_pkey PRIMARY KEY (id_hash);
+
+--
+-- Name: identity_migration_plans identity_migration_plans_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_migration_plans
+    ADD CONSTRAINT identity_migration_plans_pkey PRIMARY KEY (id_hash);
+
+--
+-- Name: identity_providers identity_providers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_providers
+    ADD CONSTRAINT identity_providers_pkey PRIMARY KEY (id);
 
 --
 -- Name: intelligence_automation_grants intelligence_automation_grant_org_id_issuer_id_operation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4055,6 +4222,13 @@ ALTER TABLE ONLY public.browser_sessions
     ADD CONSTRAINT browser_sessions_federation_identity_fkey FOREIGN KEY (federation_identity) REFERENCES public.federation_identities(id);
 
 --
+-- Name: browser_sessions browser_sessions_identity_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.browser_sessions
+    ADD CONSTRAINT browser_sessions_identity_id_fkey FOREIGN KEY (identity_id) REFERENCES public.external_identities(id);
+
+--
 -- Name: browser_sessions browser_sessions_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4195,6 +4369,13 @@ ALTER TABLE ONLY public.external_decision_challenges
     ADD CONSTRAINT external_decision_challenges_respondent_id_fkey FOREIGN KEY (respondent_id) REFERENCES public.users(id);
 
 --
+-- Name: external_identities external_identities_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.external_identities
+    ADD CONSTRAINT external_identities_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+--
 -- Name: federation_grants federation_grants_identity_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4263,6 +4444,62 @@ ALTER TABLE ONLY public.federation_tenant_sessions
 
 ALTER TABLE ONLY public.federation_tenants
     ADD CONSTRAINT federation_tenants_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: identity_administrators identity_administrators_identity_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_administrators
+    ADD CONSTRAINT identity_administrators_identity_id_fkey FOREIGN KEY (identity_id) REFERENCES public.external_identities(id);
+
+--
+-- Name: identity_enrollment_flows identity_enrollment_flows_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_enrollment_flows
+    ADD CONSTRAINT identity_enrollment_flows_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.browser_sessions(id) ON DELETE CASCADE;
+
+--
+-- Name: identity_invitations identity_invitations_invited_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_invitations
+    ADD CONSTRAINT identity_invitations_invited_by_fkey FOREIGN KEY (invited_by) REFERENCES public.users(id);
+
+--
+-- Name: identity_invitations identity_invitations_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_invitations
+    ADD CONSTRAINT identity_invitations_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: identity_migration_plans identity_migration_plans_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_migration_plans
+    ADD CONSTRAINT identity_migration_plans_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: identity_migration_plans identity_migration_plans_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_migration_plans
+    ADD CONSTRAINT identity_migration_plans_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.browser_sessions(id) ON DELETE CASCADE;
+
+--
+-- Name: identity_migration_plans identity_migration_plans_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_migration_plans
+    ADD CONSTRAINT identity_migration_plans_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+--
+-- Name: identity_providers identity_providers_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_providers
+    ADD CONSTRAINT identity_providers_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
 
 --
 -- Name: intelligence_automation_grants intelligence_automation_grants_executor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

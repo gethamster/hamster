@@ -1,4 +1,4 @@
-//! Private service transport. Every call revalidates its conversation in Foundry.
+//! Private service transport. Every call revalidates its conversation in Studio.
 use crate::contracts::ExecutionContext;
 use adam_protocol::{AuthAttributeValue, SessionAuthContext};
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ impl std::fmt::Display for CapabilityError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Foundry {} {}: {}. Preserve the original operation ID when reconciling.",
+            "Studio {} {}: {}. Preserve the original operation ID when reconciling.",
             self.capability, self.status, self.message
         )
     }
@@ -51,7 +51,7 @@ impl RuntimeOwner {
             .ok_or_else(|| anyhow::anyhow!("Native runtime owner origin is not configured"))?;
         Self::from_config(
             &origin,
-            &std::env::var("ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON")?,
+            &crate::integration_config::var("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON")?,
         )
     }
 
@@ -117,7 +117,7 @@ impl RuntimeOwner {
     }
 
     fn broker_claims(&self, capability: &str, now: u64) -> Value {
-        json!({"iss":"system-agent","aud":"foundry-broker","sub":"system-agent-channel-broker",
+        json!({"iss":"system-agent","aud":"studio-broker","sub":"system-agent-channel-broker",
             "iat":now,"exp":now+60,"capability":capability,"runtime_url":self.runtime_url,
             "application_id":self.application_id,"application_revision":self.application_revision})
     }
@@ -184,7 +184,7 @@ impl SessionLineage {
 
 #[cfg(test)]
 mod lineage_tests {
-    use super::{FoundryClient, SessionLineage};
+    use super::{SessionLineage, StudioClient};
     fn parent() -> adam_protocol::SessionParent {
         adam_protocol::SessionParent {
             call_id: "call-1".into(),
@@ -221,30 +221,30 @@ mod lineage_tests {
     fn callback_cannot_replace_the_runtime_session_or_actor() {
         let auth = adam_protocol::SessionAuthContext {
             attributes: Default::default(),
-            authenticator: "foundry-service".into(),
+            authenticator: "studio-service".into(),
             issuer: None,
             principal_id: "runtime-actor".into(),
             principal_type: "service".into(),
             subject: None,
         };
-        assert!(FoundryClient::from_managed_session(&auth, "actual", None).is_err());
+        assert!(StudioClient::from_managed_session(&auth, "actual", None).is_err());
         let mut context = adam::context::ContextContainer::new();
         context.set(&adam::context::SESSION_ID_KEY, "actual".to_string());
         context.set(&adam::context::AUTH_KEY, Some(auth.clone()));
         let context = adam::context::share(context);
         adam::context::with_context(&context, || {
-            assert!(FoundryClient::from_managed_session(&auth, "forged", None).is_err());
+            assert!(StudioClient::from_managed_session(&auth, "forged", None).is_err());
             let forged = adam_protocol::SessionAuthContext {
                 principal_id: "forged-actor".into(),
                 ..auth.clone()
             };
-            assert!(FoundryClient::from_managed_session(&forged, "actual", None).is_err());
+            assert!(StudioClient::from_managed_session(&forged, "actual", None).is_err());
         });
     }
 }
 
 #[derive(Clone)]
-pub struct FoundryClient {
+pub struct StudioClient {
     http: reqwest::Client,
     base: url::Url,
     organization: String,
@@ -277,7 +277,7 @@ struct Assertion<'a> {
     external_grant_id: Option<&'a str>,
 }
 
-impl FoundryClient {
+impl StudioClient {
     /// Trusted transport metadata for private broker calls, never a model tool input.
     pub fn broker_scope(&self) -> Value {
         #[derive(Serialize)]
@@ -325,7 +325,7 @@ impl FoundryClient {
             .auth
             .current
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Verified Foundry callback identity is required"))?;
+            .ok_or_else(|| anyhow::anyhow!("Verified Studio callback identity is required"))?;
         let lineage = SessionLineage::derive(&session.id, session.parent.as_ref(), specialist)?;
         let canonical = Self::canonical_auth_for_root(auth, &lineage.root_session_id)?;
         Ok(Self {
@@ -410,12 +410,12 @@ impl FoundryClient {
             ),
             "Unknown broker capability"
         );
-        let secret = std::env::var("ADAM_FOUNDRY_SERVICE_SECRET")?;
+        let secret = crate::integration_config::var("ADAM_STUDIO_SERVICE_SECRET")?;
         anyhow::ensure!(
             secret.len() >= 32,
-            "Foundry broker authentication unavailable"
+            "Studio broker authentication unavailable"
         );
-        let mut base = url::Url::parse(&std::env::var("ADAM_FOUNDRY_TOOLS_URL")?)?;
+        let mut base = url::Url::parse(&crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?)?;
         let local = std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose");
         let private = base.scheme() == "http"
             && base.host_str().is_some_and(|h| {
@@ -459,7 +459,7 @@ impl FoundryClient {
         let result: Value = response.json().await?;
         anyhow::ensure!(
             status.is_success(),
-            "Foundry broker denied or unavailable ({status}); reconcile the original event identity"
+            "Studio broker denied or unavailable ({status}); reconcile the original event identity"
         );
         owner.require_broker_result(capability, &result)?;
         Ok(result)
@@ -472,7 +472,7 @@ impl FoundryClient {
         if auth.authenticator == "external-agent" {
             crate::external_native::canonical_auth(auth, root)
         } else {
-            Ok(auth.clone())
+            crate::conversation_auth::canonical_studio_auth(auth)
         }
     }
     pub(crate) fn canonical_auth(
@@ -485,8 +485,8 @@ impl FoundryClient {
         let canonical = Self::canonical_auth_for_root(auth, session_id)?;
         let auth = &canonical;
         anyhow::ensure!(
-            auth.authenticator == "foundry-service" && auth.principal_type == "service",
-            "Verified Foundry identity is required"
+            auth.authenticator == "studio-service" && auth.principal_type == "service",
+            "Verified Studio identity is required"
         );
         let attribute = |name: &str| match auth.attributes.get(name) {
             Some(AuthAttributeValue::One(value)) if !value.is_empty() => Ok(value.clone()),
@@ -494,21 +494,21 @@ impl FoundryClient {
                 "Verified conversation scope is unavailable"
             )),
         };
-        let organization = attribute("foundry_organization_id")?;
-        let conversation = attribute("foundry_conversation_id")?;
-        let actor = attribute("foundry_actor_id")?;
+        let organization = attribute("studio_organization_id")?;
+        let conversation = attribute("studio_conversation_id")?;
+        let actor = attribute("studio_actor_id")?;
         for value in [&organization, &conversation, &actor] {
             uuid::Uuid::parse_str(value)?;
         }
         anyhow::ensure!(
-            auth.principal_id == format!("foundry:{organization}:{conversation}"),
+            auth.principal_id == format!("studio:{organization}:{conversation}"),
             "Invalid conversation principal"
         );
         anyhow::ensure!(
             !session_id.is_empty() && session_id.len() <= 256,
             "Invalid session identity"
         );
-        let base = url::Url::parse(&std::env::var("ADAM_FOUNDRY_TOOLS_URL")?)?;
+        let base = url::Url::parse(&crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?)?;
         let local = std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose");
         let private = base.scheme() == "http"
             && base.host_str().is_some_and(|host| {
@@ -523,9 +523,9 @@ impl FoundryClient {
                 && base.path() == "/"
                 && base.query().is_none()
                 && base.fragment().is_none(),
-            "Invalid Foundry service URL"
+            "Invalid Studio service URL"
         );
-        let external_grant = match auth.attributes.get("foundry_external_grant_id") {
+        let external_grant = match auth.attributes.get("studio_external_grant_id") {
             Some(AuthAttributeValue::One(value)) => {
                 uuid::Uuid::parse_str(value)?;
                 Some(value.clone())
@@ -555,7 +555,7 @@ impl FoundryClient {
     pub async fn context(&self) -> anyhow::Result<ExecutionContext> {
         if self.lineage.specialist.is_some() {
             // Registration is idempotent for this exact native parent call.
-            // Foundry must reject retired handles rather than recreating them.
+            // Studio must reject retired handles rather than recreating them.
             self.execute("specialist.register", json!({})).await?;
         }
         Ok(serde_json::from_value(
@@ -568,18 +568,18 @@ impl FoundryClient {
             !capability.is_empty() && capability.len() <= 100,
             "Invalid capability"
         );
-        let secret = std::env::var("ADAM_FOUNDRY_SERVICE_SECRET")?;
+        let secret = crate::integration_config::var("ADAM_STUDIO_SERVICE_SECRET")?;
         anyhow::ensure!(
             secret.len() >= 32,
-            "Foundry service authentication unavailable"
+            "Studio service authentication unavailable"
         );
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
         let assertion = Assertion {
             iss: "adam",
-            aud: "foundry-tools",
-            sub: format!("foundry:{}:{}", self.organization, self.conversation),
+            aud: "studio-tools",
+            sub: format!("studio:{}:{}", self.organization, self.conversation),
             iat: now,
             exp: now + 60,
             organization_id: &self.organization,
@@ -749,7 +749,7 @@ mod runtime_affinity_tests {
         .unwrap();
         let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
         validation.set_issuer(&["system-agent"]);
-        validation.set_audience(&["foundry-broker"]);
+        validation.set_audience(&["studio-broker"]);
         validation.validate_exp = false;
         let decoded = jsonwebtoken::decode::<serde_json::Value>(
             &token,

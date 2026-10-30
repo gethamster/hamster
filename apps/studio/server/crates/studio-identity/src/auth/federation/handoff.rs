@@ -443,6 +443,7 @@ pub async fn consume(
     headers: HeaderMap,
     Query(input): Query<Consume>,
 ) -> AppResult<Response> {
+    super::super::reject_legacy_login()?;
     let binding = super::super::cookie(&headers, &super::super::cookie_name(&state, "handoff"))?;
     let info: SessionInfo = remote(
         &state,
