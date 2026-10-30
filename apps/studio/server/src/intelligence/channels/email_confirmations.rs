@@ -9,7 +9,7 @@ use axum::{
 use sqlx::{PgConnection, postgres::PgRow};
 
 // Keep unresolved work bounded without counting successfully processed mail against admission.
-const ACTIVE: &str = "((c.state='pending' AND c.expires_at>now()) OR (c.state='confirmed' AND (c.event_id IS NULL OR e.state IN ('queued','leased','unknown'))))";
+const ACTIVE: &str = "((b.email_confirmation_epoch=c.binding_epoch AND b.revoked_at IS NULL AND c.state='pending' AND c.expires_at>now()) OR (c.state='confirmed' AND ((b.email_confirmation_epoch=c.binding_epoch AND b.revoked_at IS NULL AND (c.event_id IS NULL OR e.state='queued')) OR COALESCE(e.state IN ('leased','unknown'),false))))";
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -38,10 +38,10 @@ async fn live(state: &AppState, tx: &mut PgConnection, row: &PgRow) -> AppResult
             "comment",
         )
         .await?;
-    let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_channel_bindings b JOIN memberships m ON m.org_id=b.org_id AND m.user_id=b.actor_id JOIN users u ON u.id=b.actor_id WHERE b.id=$1 AND b.org_id=$2 AND b.connection_id=$3 AND b.actor_id=$4 AND b.resource_id=$5 AND b.provider='email' AND b.provider_workspace=$6 AND b.external_member_id=$7 AND b.revoked_at IS NULL AND m.active AND u.active)")
+    let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_channel_bindings b JOIN memberships m ON m.org_id=b.org_id AND m.user_id=b.actor_id JOIN users u ON u.id=b.actor_id WHERE b.id=$1 AND b.org_id=$2 AND b.connection_id=$3 AND b.actor_id=$4 AND b.resource_id=$5 AND b.provider='email' AND b.provider_workspace=$6 AND b.external_member_id=$7 AND b.revoked_at IS NULL AND b.email_confirmation_epoch=$8 AND m.active AND u.active)")
         .bind(row.get::<Uuid,_>("binding_id")).bind(config.organization_id).bind(config.connection_id)
         .bind(row.get::<Uuid,_>("actor_id")).bind(config.resource_id).bind(&config.provider_workspace)
-        .bind(c::text(input,"externalMemberId",300)?).fetch_one(&mut *tx).await?;
+        .bind(c::text(input,"externalMemberId",300)?).bind(row.get::<i64, _>("binding_epoch")).fetch_one(&mut *tx).await?;
     if !valid {
         return Err(AppError::Forbidden);
     }
@@ -90,11 +90,11 @@ pub(in crate::intelligence) async fn stage(state: &AppState, args: Value) -> App
         .bind(format!("email-confirmations:{}", config.connection_id))
         .execute(&mut *tx)
         .await?;
-    sqlx::query(&format!("DELETE FROM email_confirmations WHERE id IN (SELECT c.id FROM email_confirmations c LEFT JOIN intelligence_events e ON e.id=c.event_id WHERE c.connection_id=$1 AND NOT {ACTIVE} AND c.created_at<now()-interval '2 days')"))
+    sqlx::query(&format!("DELETE FROM email_confirmations WHERE id IN (SELECT c.id FROM email_confirmations c LEFT JOIN intelligence_events e ON e.id=c.event_id LEFT JOIN intelligence_channel_bindings b ON b.id=c.binding_id WHERE c.connection_id=$1 AND NOT {ACTIVE} AND c.created_at<now()-interval '2 days')"))
         .bind(config.connection_id).execute(&mut *tx).await?;
-    sqlx::query(&format!("DELETE FROM email_confirmations WHERE id IN (SELECT c.id FROM email_confirmations c LEFT JOIN intelligence_events e ON e.id=c.event_id WHERE c.connection_id=$1 AND NOT {ACTIVE} ORDER BY c.created_at DESC,c.id DESC OFFSET 1000)"))
+    sqlx::query(&format!("DELETE FROM email_confirmations WHERE id IN (SELECT c.id FROM email_confirmations c LEFT JOIN intelligence_events e ON e.id=c.event_id LEFT JOIN intelligence_channel_bindings b ON b.id=c.binding_id WHERE c.connection_id=$1 AND NOT {ACTIVE} ORDER BY c.created_at DESC,c.id DESC OFFSET 1000)"))
         .bind(config.connection_id).execute(&mut *tx).await?;
-    let binding = sqlx::query("SELECT id,actor_id FROM intelligence_channel_bindings WHERE org_id=$1 AND connection_id=$2 AND provider='email' AND provider_workspace=$3 AND external_member_id=$4 AND resource_id=$5 AND revoked_at IS NULL")
+    let binding = sqlx::query("SELECT id,actor_id,email_confirmation_epoch FROM intelligence_channel_bindings WHERE org_id=$1 AND connection_id=$2 AND provider='email' AND provider_workspace=$3 AND external_member_id=$4 AND resource_id=$5 AND revoked_at IS NULL")
         .bind(config.organization_id).bind(config.connection_id).bind(&config.provider_workspace).bind(&input.external_member_id).bind(config.resource_id)
         .fetch_optional(&mut *tx).await?;
     let Some(binding) = binding else {
@@ -103,14 +103,18 @@ pub(in crate::intelligence) async fn stage(state: &AppState, args: Value) -> App
     let actor: Uuid = binding.get("actor_id");
     // Correlate replies only through an actual outbound receipt in a confirmed thread for
     // this exact binding. Raw Message-ID knowledge never grants sender authority.
-    let alias: Option<String> = sqlx::query_scalar("SELECT e.thread_key FROM intelligence_events e WHERE e.org_id=$1 AND e.connection_id=$2 AND e.direction='outbox' AND e.kind='channel.message' AND e.state IN ('complete','unknown') AND e.receipt->>'messageId'=$3 AND e.payload->>'recipient'=$4 AND EXISTS(SELECT 1 FROM intelligence_events i WHERE i.connection_id=e.connection_id AND i.thread_key=e.thread_key AND i.direction='inbox' AND i.producer='system-agent:channel:email' AND i.payload->>'confirmedActorId'=$5 AND i.payload->>'confirmedBindingId'=$6) ORDER BY e.created_at DESC LIMIT 1")
-        .bind(config.organization_id).bind(config.connection_id).bind(&input.thread_key).bind(&input.external_member_id).bind(actor.to_string()).bind(binding.get::<Uuid,_>("id").to_string()).fetch_optional(&mut *tx).await?.flatten();
+    let alias: Option<String> = sqlx::query_scalar("SELECT e.thread_key FROM intelligence_events e WHERE e.org_id=$1 AND e.connection_id=$2 AND e.direction='outbox' AND e.kind='channel.message' AND e.state IN ('complete','unknown') AND e.receipt->>'messageId'=$3 AND e.payload->>'recipient'=$4 AND EXISTS(SELECT 1 FROM intelligence_events i WHERE i.connection_id=e.connection_id AND i.thread_key=e.thread_key AND i.direction='inbox' AND i.producer='system-agent:channel:email' AND i.payload->>'confirmedActorId'=$5 AND i.payload->>'confirmedBindingId'=$6 AND i.payload->>'confirmedBindingEpoch'=$7) ORDER BY e.created_at DESC LIMIT 1")
+        .bind(config.organization_id).bind(config.connection_id).bind(&input.thread_key).bind(&input.external_member_id).bind(actor.to_string()).bind(binding.get::<Uuid,_>("id").to_string()).bind(binding.get::<i64, _>("email_confirmation_epoch").to_string()).fetch_optional(&mut *tx).await?.flatten();
     // New conversations cannot inherit an unconfirmed legacy email session.
     input.thread_key = match alias {
         Some(key) => key,
         None => format!(
             "confirmed-email:{}",
-            c::digest(&json!([binding.get::<Uuid, _>("id"), input.thread_key]))?
+            c::digest(&json!([
+                binding.get::<Uuid, _>("id"),
+                binding.get::<i64, _>("email_confirmation_epoch"),
+                input.thread_key
+            ]))?
         ),
     };
     let envelope = json!({"input":input,"subject":subject,"replyTo":reply});
@@ -149,9 +153,9 @@ pub(in crate::intelligence) async fn stage(state: &AppState, args: Value) -> App
         tx.commit().await?;
         return Ok(json!({"accepted":false,"alreadyProcessed":true,"afterUid":uid}));
     }
-    let pending: i64=sqlx::query_scalar(&format!("SELECT count(*) FROM email_confirmations c LEFT JOIN intelligence_events e ON e.id=c.event_id WHERE c.connection_id=$1 AND {ACTIVE}"))
+    let pending: i64=sqlx::query_scalar(&format!("SELECT count(*) FROM email_confirmations c LEFT JOIN intelligence_events e ON e.id=c.event_id LEFT JOIN intelligence_channel_bindings b ON b.id=c.binding_id WHERE c.connection_id=$1 AND {ACTIVE}"))
         .bind(config.connection_id).fetch_one(&mut *tx).await?;
-    let personal: i64 = sqlx::query_scalar("SELECT count(*) FROM email_confirmations WHERE connection_id=$1 AND actor_id=$2 AND state='pending' AND expires_at>now()")
+    let personal: i64 = sqlx::query_scalar("SELECT count(*) FROM email_confirmations c JOIN intelligence_channel_bindings b ON b.id=c.binding_id WHERE c.connection_id=$1 AND c.actor_id=$2 AND c.state='pending' AND c.expires_at>now() AND c.binding_epoch=b.email_confirmation_epoch AND b.revoked_at IS NULL")
         .bind(config.connection_id).bind(actor).fetch_one(&mut *tx).await?;
     if pending >= 100 || personal >= 20 {
         return Ok(json!({"accepted":false,"rejection":"confirmation-limit"}));
@@ -164,8 +168,8 @@ pub(in crate::intelligence) async fn stage(state: &AppState, args: Value) -> App
         ));
     }
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO email_confirmations(id,org_id,connection_id,binding_id,actor_id,resource_id,uid_validity,uid,envelope,digest) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
-        .bind(id).bind(config.organization_id).bind(config.connection_id).bind(binding.get::<Uuid,_>("id")).bind(actor).bind(config.resource_id).bind(validity).bind(uid).bind(envelope).bind(digest).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO email_confirmations(id,org_id,connection_id,binding_id,actor_id,resource_id,uid_validity,uid,envelope,digest,binding_epoch) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
+        .bind(id).bind(config.organization_id).bind(config.connection_id).bind(binding.get::<Uuid,_>("id")).bind(actor).bind(config.resource_id).bind(validity).bind(uid).bind(envelope).bind(digest).bind(binding.get::<i64, _>("email_confirmation_epoch")).execute(&mut *tx).await?;
     sqlx::query(
         "UPDATE intelligence_channel_cursors SET after_uid=$3 WHERE org_id=$1 AND connection_id=$2",
     )
@@ -253,7 +257,7 @@ pub(in crate::intelligence) async fn ready(state: &AppState, args: &Value) -> Ap
         return Err(AppError::Forbidden);
     }
     let mut tx = state.pool.begin().await?;
-    let rows=sqlx::query("SELECT c.* FROM email_confirmations c LEFT JOIN intelligence_events e ON e.id=c.event_id WHERE c.connection_id=$1 AND c.state='confirmed' AND (c.event_id IS NULL OR e.state='queued') ORDER BY c.created_at LIMIT 20")
+    let rows=sqlx::query("SELECT c.* FROM email_confirmations c LEFT JOIN intelligence_events e ON e.id=c.event_id LEFT JOIN intelligence_channel_bindings b ON b.id=c.binding_id WHERE c.connection_id=$1 AND c.state='confirmed' AND b.email_confirmation_epoch=c.binding_epoch AND b.revoked_at IS NULL AND (c.event_id IS NULL OR e.state='queued') ORDER BY c.created_at LIMIT 20")
         .bind(config.connection_id).fetch_all(&mut *tx).await?;
     let mut items = Vec::new();
     for row in rows {
@@ -273,7 +277,7 @@ pub(super) async fn validate(
     state: &AppState,
     tx: &mut PgConnection,
     input: &Inbound,
-) -> AppResult<(Uuid, Uuid)> {
+) -> AppResult<(Uuid, Uuid, i64)> {
     let id = input.confirmation_id.ok_or(AppError::Forbidden)?;
     let row = sqlx::query(
         "SELECT * FROM email_confirmations WHERE id=$1 AND state='confirmed' FOR UPDATE",
@@ -291,7 +295,11 @@ pub(super) async fn validate(
     if row.get::<Value, _>("envelope")["input"] != original {
         return Err(AppError::Forbidden);
     }
-    Ok((row.get("actor_id"), row.get("binding_id")))
+    Ok((
+        row.get("actor_id"),
+        row.get("binding_id"),
+        row.get("binding_epoch"),
+    ))
 }
 
 pub(super) async fn consume(tx: &mut PgConnection, input: &Inbound, event: Uuid) -> AppResult<()> {
@@ -310,7 +318,7 @@ pub(super) async fn require_context(
     actor: Uuid,
 ) -> AppResult<()> {
     // Only Studio's confirmed admission path can stamp an inbox event with this proof.
-    let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_events e JOIN intelligence_channel_bindings b ON b.id::text=e.payload->>'confirmedBindingId' AND b.org_id=e.org_id AND b.connection_id=e.connection_id AND b.resource_id=e.resource_id AND b.actor_id::text=e.payload->>'confirmedActorId' AND b.provider='email' AND b.external_member_id=e.payload->>'externalMemberId' AND b.revoked_at IS NULL WHERE e.connection_id=$1 AND e.direction='inbox' AND e.kind='channel.message' AND e.producer='system-agent:channel:email' AND e.payload->>'confirmedActorId'=$2 AND e.payload->>'conversationId'=$3)")
+    let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_events e JOIN intelligence_channel_bindings b ON b.id::text=e.payload->>'confirmedBindingId' AND b.org_id=e.org_id AND b.connection_id=e.connection_id AND b.resource_id=e.resource_id AND b.actor_id::text=e.payload->>'confirmedActorId' AND b.provider='email' AND b.external_member_id=e.payload->>'externalMemberId' AND b.revoked_at IS NULL AND b.email_confirmation_epoch::text=e.payload->>'confirmedBindingEpoch' WHERE e.connection_id=$1 AND e.direction='inbox' AND e.kind='channel.message' AND e.producer='system-agent:channel:email' AND e.payload->>'confirmedActorId'=$2 AND e.payload->>'conversationId'=$3)")
         .bind(connection).bind(actor.to_string()).bind(conversation.to_string()).fetch_one(&state.pool).await?;
     if !valid {
         return Err(AppError::Forbidden);

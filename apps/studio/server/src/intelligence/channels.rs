@@ -259,7 +259,7 @@ pub async fn admit(state: &AppState, args: Value) -> AppResult<Value> {
         }
     }
     let actor = c::id(&admitted, "actorId")?;
-    if confirmed_actor.is_some_and(|(expected, _)| expected != actor) {
+    if confirmed_actor.is_some_and(|(expected, _, _)| expected != actor) {
         return Err(AppError::Forbidden);
     }
     let operation = format!(
@@ -330,9 +330,10 @@ pub async fn admit(state: &AppState, args: Value) -> AppResult<Value> {
     context.conversation_id = Some(conversation);
     context.initiating_actor_id = c::id(&live, "initiatingActorId")?;
     let mut payload = json!({"conversationId":conversation,"actorId":actor,"externalMemberId":input.external_member_id,"providerWorkspace":input.provider_workspace,"text":input.text,"authenticationEvidence":input.authentication_evidence});
-    if let Some((actor, binding)) = confirmed_actor {
+    if let Some((actor, binding, epoch)) = confirmed_actor {
         payload["confirmedActorId"] = json!(actor);
         payload["confirmedBindingId"] = json!(binding);
+        payload["confirmedBindingEpoch"] = json!(epoch);
     }
     let event = events::enqueue_in_tx(
         &mut tx,

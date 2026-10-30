@@ -150,6 +150,25 @@ BEGIN
 END $$;
 
 --
+-- Name: email_binding_epoch(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.email_binding_epoch() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    NEW.email_confirmation_epoch := OLD.email_confirmation_epoch;
+    IF (NEW.org_id,NEW.connection_id,NEW.provider,NEW.provider_workspace,NEW.external_member_id,
+        NEW.actor_id,NEW.resource_id,NEW.revoked_at) IS DISTINCT FROM
+       (OLD.org_id,OLD.connection_id,OLD.provider,OLD.provider_workspace,OLD.external_member_id,
+        OLD.actor_id,OLD.resource_id,OLD.revoked_at)
+       AND (OLD.provider='email' OR NEW.provider='email')
+    THEN NEW.email_confirmation_epoch := OLD.email_confirmation_epoch + 1; END IF;
+    RETURN NEW;
+END;
+$$;
+
+--
 -- Name: email_confirmation_immutable(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -158,10 +177,10 @@ CREATE FUNCTION public.email_confirmation_immutable() RETURNS trigger
     AS $$
 BEGIN
     IF (NEW.id,NEW.org_id,NEW.connection_id,NEW.binding_id,NEW.actor_id,NEW.resource_id,
-        NEW.uid_validity,NEW.uid,NEW.envelope,NEW.digest,NEW.created_at,NEW.expires_at)
+        NEW.binding_epoch,NEW.uid_validity,NEW.uid,NEW.envelope,NEW.digest,NEW.created_at,NEW.expires_at)
        IS DISTINCT FROM
        (OLD.id,OLD.org_id,OLD.connection_id,OLD.binding_id,OLD.actor_id,OLD.resource_id,
-        OLD.uid_validity,OLD.uid,OLD.envelope,OLD.digest,OLD.created_at,OLD.expires_at)
+        OLD.binding_epoch,OLD.uid_validity,OLD.uid,OLD.envelope,OLD.digest,OLD.created_at,OLD.expires_at)
        OR (OLD.state <> 'pending' AND NEW.state <> OLD.state)
        OR (OLD.event_id IS NOT NULL AND NEW.event_id IS DISTINCT FROM OLD.event_id)
        OR (OLD.confirmed_at IS NOT NULL AND NEW.confirmed_at IS DISTINCT FROM OLD.confirmed_at)
@@ -773,6 +792,7 @@ CREATE TABLE public.email_confirmations (
     org_id uuid NOT NULL,
     connection_id uuid NOT NULL,
     binding_id uuid NOT NULL,
+    binding_epoch bigint NOT NULL,
     actor_id uuid NOT NULL,
     resource_id uuid NOT NULL,
     uid_validity bigint NOT NULL,
@@ -1031,6 +1051,7 @@ CREATE TABLE public.intelligence_channel_bindings (
     created_by uuid NOT NULL,
     revoked_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    email_confirmation_epoch bigint DEFAULT 1 NOT NULL,
     CONSTRAINT intelligence_channel_bindings_provider_check CHECK ((provider = ANY (ARRAY['slack'::text, 'email'::text])))
 );
 
@@ -3694,6 +3715,12 @@ CREATE INDEX workspace_thread_parents_parent ON public.workspace_thread_parents 
 --
 
 CREATE TRIGGER business_units_security_parent_guard BEFORE INSERT OR UPDATE OF parent_id ON public.business_units FOR EACH ROW EXECUTE FUNCTION public.foundry_security_parent_guard();
+
+--
+-- Name: intelligence_channel_bindings email_binding_epoch; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER email_binding_epoch BEFORE UPDATE ON public.intelligence_channel_bindings FOR EACH ROW EXECUTE FUNCTION public.email_binding_epoch();
 
 --
 -- Name: email_confirmations email_confirmation_immutable; Type: TRIGGER; Schema: public; Owner: -

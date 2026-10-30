@@ -8,13 +8,12 @@ the member's current Studio session and its CSRF token.
 
 The agent drains confirmed work separately from IMAP polling. Studio rechecks the
 original member binding and live permissions before admission, and consumes the
-confirmation together with the original ingress event. Replies retain the stored
+confirmation together with the original ingress event. Revoking or rebinding an email mapping changes its authorization version; older pending work and native contexts never regain authority when the same address is enrolled again. Replies retain the stored
 subject and Message-ID correlation. A reply to a successfully sent message resolves
 through its outbound receipt to the same confirmed conversation.
 
 The decision deadline is 15 minutes. Once confirmed, queued work survives that deadline and scheduler downtime until dispatch or loss of authorization. There are at most 20 active requests
-per member/connection and 100 unresolved requests per connection. Completed, declined
-and expired receipts do not count toward those budgets; only the latest 1,000 terminal
+per member/connection and 100 unresolved requests per connection. Completed, declined, expired and superseded unclaimed receipts do not count toward those budgets; only the latest 1,000 terminal
 receipts are retained for at most two days. The IMAP cursor still fences older retries
 after receipt pruning and never claims that they were delivered. Claimed or uncertain
 dispatch is not automatically sent again: use its existing durable ingress receipt to

@@ -243,16 +243,8 @@ pub(in crate::intelligence) async fn exercise(
     wrong["text"] = json!("different command");
     wrong["bodyDigest"] = json!(hex::encode(Sha256::digest(b"different command")));
     assert!(super::super::admit(state, wrong).await.is_err());
-    sqlx::query("UPDATE intelligence_channel_bindings SET actor_id=$2 WHERE id=(SELECT binding_id FROM email_confirmations WHERE id=$1)").bind(id).bind(stranger).execute(&state.pool).await?;
-    assert!(
-        super::super::admit(state, envelope["input"].clone())
-            .await
-            .is_err(),
-        "rebinding cannot transfer a prior actor's confirmation"
-    );
-    sqlx::query("UPDATE intelligence_channel_bindings SET actor_id=$2 WHERE id=(SELECT binding_id FROM email_confirmations WHERE id=$1)").bind(id).bind(actor).execute(&state.pool).await?;
     let expired = Uuid::new_v4();
-    sqlx::query("INSERT INTO email_confirmations(id,org_id,connection_id,binding_id,actor_id,resource_id,uid_validity,uid,envelope,digest,created_at,expires_at) SELECT $2,org_id,connection_id,binding_id,actor_id,resource_id,uid_validity,uid+10000,envelope,digest,now()-interval '1 hour',now()-interval '45 minutes' FROM email_confirmations WHERE id=$1")
+    sqlx::query("INSERT INTO email_confirmations(id,org_id,connection_id,binding_id,actor_id,resource_id,uid_validity,uid,envelope,digest,binding_epoch,created_at,expires_at) SELECT $2,org_id,connection_id,binding_id,actor_id,resource_id,uid_validity,uid+10000,envelope,digest,binding_epoch,now()-interval '1 hour',now()-interval '45 minutes' FROM email_confirmations WHERE id=$1")
             .bind(id).bind(expired).execute(&state.pool).await?;
     let digest: String = sqlx::query_scalar("SELECT digest FROM email_confirmations WHERE id=$1")
         .bind(expired)
@@ -301,7 +293,7 @@ pub(in crate::intelligence) async fn exercise(
     delayed_input["authenticationEvidence"]["uid"] = json!(after + 10002);
     let delayed_envelope =
         json!({"input":delayed_input,"subject":"Delayed dispatch","replyTo":envelope["replyTo"]});
-    sqlx::query("INSERT INTO email_confirmations(id,org_id,connection_id,binding_id,actor_id,resource_id,uid_validity,uid,envelope,digest,created_at,expires_at,state,confirmed_at) SELECT $2,org_id,connection_id,binding_id,actor_id,resource_id,uid_validity,$3,$4,$5,now()-interval '1 hour',now()-interval '45 minutes','confirmed',now()-interval '46 minutes' FROM email_confirmations WHERE id=$1")
+    sqlx::query("INSERT INTO email_confirmations(id,org_id,connection_id,binding_id,actor_id,resource_id,uid_validity,uid,envelope,digest,binding_epoch,created_at,expires_at,state,confirmed_at) SELECT $2,org_id,connection_id,binding_id,actor_id,resource_id,uid_validity,$3,$4,$5,binding_epoch,now()-interval '1 hour',now()-interval '45 minutes','confirmed',now()-interval '46 minutes' FROM email_confirmations WHERE id=$1")
         .bind(id).bind(delayed_id).bind(after+10002).bind(&delayed_envelope).bind(c::digest(&delayed_envelope)?).execute(&state.pool).await?;
     let delayed = ready(state, &ready_args).await?["emails"]
         .as_array()
@@ -455,14 +447,109 @@ pub(in crate::intelligence) async fn exercise(
         .await?["rejection"],
         "confirmation-limit"
     );
-    // A legacy context with the same mapped From is still unproven.
-    // Revoking or remapping the original binding invalidates even confirmed work.
-    sqlx::query("UPDATE intelligence_channel_bindings SET revoked_at=now() WHERE id=(SELECT binding_id FROM email_confirmations WHERE id=$1)").bind(id).execute(&state.pool).await?;
+    // Revocation/re-enrollment deliberately reuses the binding ID. Its epoch must not.
+    let context = crate::intelligence::browser_context(state, actor, org, Some(resource)).await?;
+    let binding: Uuid =
+        sqlx::query_scalar("SELECT binding_id FROM email_confirmations WHERE id=$1")
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await?;
+    let rebind = json!({"connectionId":connection,"provider":"email","providerWorkspace":"inbox@example.com","externalMemberId":"owner@example.com","actorId":actor,"resourceId":resource});
+    super::super::execute(
+        state,
+        &context,
+        "channelbinding.revoke",
+        json!({"id":binding}),
+    )
+    .await?;
+    let rebound =
+        super::super::execute(state, &context, "channelbinding.create", rebind.clone()).await?;
+    assert_eq!(rebound["id"], binding.to_string());
     assert!(
         super::super::admit(state, envelope["input"].clone())
             .await
             .is_err()
     );
+    assert!(super::super::channel_context(state,&json!({"connectionId":connection,"threadKey":envelope["input"]["threadKey"],"conversationId":conversation,"actorId":actor})).await.is_err(),"native authority cannot revive across a binding epoch");
+    // More than the global quota of abandoned confirmations must not permanently fill it.
+    for _ in 0..101 {
+        let uid = last + 1;
+        let staged = stage(
+            state,
+            stage_input(inbound(uid, "<abandoned@example.com>"), last),
+        )
+        .await?;
+        let pending_id = c::id(&staged, "confirmationId")?;
+        let digest: String =
+            sqlx::query_scalar("SELECT digest FROM email_confirmations WHERE id=$1")
+                .bind(pending_id)
+                .fetch_one(&state.pool)
+                .await?;
+        let _ = super::respond(
+            State(state.clone()),
+            CurrentUser {
+                user_id: actor,
+                session_id: Uuid::new_v4(),
+            },
+            Path(pending_id),
+            Json(Decision {
+                digest,
+                decision: "confirm".into(),
+            }),
+        )
+        .await?;
+        let mut prior: Value =
+            sqlx::query_scalar("SELECT envelope FROM email_confirmations WHERE id=$1")
+                .bind(pending_id)
+                .fetch_one(&state.pool)
+                .await?;
+        prior["input"]["confirmationId"] = json!(pending_id);
+        super::super::execute(
+            state,
+            &context,
+            "channelbinding.revoke",
+            json!({"id":binding}),
+        )
+        .await?;
+        super::super::execute(state, &context, "channelbinding.create", rebind.clone()).await?;
+        assert!(
+            super::super::admit(state, prior["input"].clone())
+                .await
+                .is_err(),
+            "superseded confirmation never revives"
+        );
+        assert!(
+            ready(state, &ready_args).await?["emails"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        last = uid;
+    }
+    let final_pending = stage(
+        state,
+        stage_input(inbound(last + 1, "<still-available@example.com>"), last),
+    )
+    .await?;
+    assert!(
+        final_pending["confirmationId"].is_string(),
+        "superseded work releases the global quota"
+    );
+    // Superseded no-event records are terminal for retention even when SQL joins are NULL.
+    let active: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM email_confirmations c LEFT JOIN intelligence_events e ON e.id=c.event_id LEFT JOIN intelligence_channel_bindings b ON b.id=c.binding_id WHERE c.connection_id=$1 AND {ACTIVE}"))
+        .bind(connection).fetch_one(&state.pool).await?;
+    assert_eq!(
+        active, 2,
+        "only current pending and the original uncertain lease consume active capacity"
+    );
+
+    let terminal: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM email_confirmations c LEFT JOIN intelligence_events e ON e.id=c.event_id LEFT JOIN intelligence_channel_bindings b ON b.id=c.binding_id WHERE c.connection_id=$1 AND NOT {ACTIVE}"))
+        .bind(connection).fetch_one(&state.pool).await?;
+    assert!(
+        terminal >= 101,
+        "superseded rows remain eligible for bounded receipt cleanup"
+    );
+
     Ok(())
 }
 
