@@ -41,6 +41,7 @@ const CAPABILITIES: &[&str] = &[
     "channel.pending",
     "channel.context",
     "channel.cursor",
+    "channel.reject",
     "channel.bind",
     "channel.deliveries",
     "invocation.completions",
@@ -563,6 +564,7 @@ async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> A
         && !matches!(
             operation,
             "channel.admit"
+                | "channel.reject"
                 | "channel.bind"
                 | "channel.reconcile"
                 | "signals.ingest"
@@ -614,6 +616,12 @@ async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> A
                 .ok_or(AppError::Forbidden)?
                 .remove("_runtimeOwner");
             let mut result = channels::admit(state, args).await?;
+            if matches!(
+                result["rejection"].as_str(),
+                Some("sender-authorization" | "channel-context")
+            ) {
+                return Ok(result);
+            }
             let profile = super::runtime_affinity::require_conversation(
                 state,
                 &owner,
@@ -643,6 +651,10 @@ async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> A
         "channel.pending" => {
             args["pendingOnly"] = json!(true);
             channels::reply_slack(state, &args).await
+        }
+        "channel.reject" => {
+            super::runtime_affinity::require_channel_admission(state, &args).await?;
+            channels::reject_email(state, &args).await
         }
         "channel.cursor" => channels::cursor(state, &args).await,
         "channel.deliveries" => deliveries(state, &args).await,

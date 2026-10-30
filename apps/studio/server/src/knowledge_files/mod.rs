@@ -232,6 +232,81 @@ fn empty_read(operation: &str) -> AppResult<Value> {
     })
 }
 
+/// Linked files retain their document resource's live policy, including private ancestry.
+async fn authorize_file(
+    state: &AppState,
+    authority: &Authority<'_>,
+    id: Uuid,
+    action: &str,
+) -> AppResult<()> {
+    let resource = sqlx::query("SELECT org_id,project_id,kind,data FROM resources WHERE id=$1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some(resource) = resource else {
+        return Ok(());
+    };
+    if resource.get::<Uuid, _>("org_id") != authority.org_id
+        || resource.get::<Option<Uuid>, _>("project_id") != Some(authority.project_id)
+        || resource.get::<String, _>("kind") != "document"
+        || resource.get::<Value, _>("data")["format"] != "okf"
+    {
+        return Err(AppError::Forbidden);
+    }
+    state
+        .authz
+        .check(authority.actor_id, authority.org_id, id, action)
+        .await?;
+    if let Some(context) = authority.native {
+        for member in &context.audience {
+            state
+                .authz
+                .check(*member, authority.org_id, id, "read")
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn filter_snapshot(
+    state: &AppState,
+    authority: &Authority<'_>,
+    snapshot: &mut Snapshot,
+) -> AppResult<()> {
+    let mut visible = Vec::with_capacity(snapshot.files.len());
+    for file in std::mem::take(&mut snapshot.files) {
+        match authorize_file(state, authority, file.0, "read").await {
+            Ok(()) => visible.push(file),
+            Err(AppError::Forbidden | AppError::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    snapshot.files = visible;
+    Ok(())
+}
+
+async fn authorize_changes(
+    state: &AppState,
+    authority: &Authority<'_>,
+    base: &[(Uuid, String, String, ObjectRef)],
+    files: &[File],
+) -> AppResult<()> {
+    for (id, path, content, _) in base {
+        if !files
+            .iter()
+            .any(|file| file.id == *id && file.path == *path && file.content == *content)
+        {
+            authorize_file(state, authority, *id, "edit").await?;
+        }
+    }
+    for file in files {
+        if !base.iter().any(|old| old.0 == file.id) {
+            authorize_file(state, authority, file.id, "edit").await?;
+        }
+    }
+    Ok(())
+}
+
 /// Native Chief operations retain their verified conversation and audience authority.
 pub async fn execute_native(
     state: &AppState,
@@ -325,6 +400,8 @@ async fn execute_authorized(
             authorize(state, grant, "read").await?;
             let accepted = acceptance::current(
                 state,
+                grant.actor_id,
+                grant.org_id,
                 grant.project_id,
                 args["appliesTo"]
                     .as_str()
@@ -338,8 +415,8 @@ async fn execute_authorized(
                 let snapshot = read(state, grant, Some(revision), storage).await?;
                 let file = snapshot["files"]
                     .as_array()
-                    .and_then(|files| files.iter().find(|f| f["id"] == reference["fileId"]))
-                    .ok_or(AppError::NotFound)?;
+                    .and_then(|files| files.iter().find(|f| f["id"] == reference["fileId"]));
+                let Some(file) = file else { continue };
                 decisions.push(json!({"acceptance":reference,"file":file}));
             }
             authorize(state, grant, "read").await?;
@@ -403,12 +480,18 @@ async fn publish(
             "Published knowledge changed; read the current revision before editing.".into(),
         ));
     }
-    if let Some(head) = head {
-        let base = load_unchecked(state, grant.project_id, Some(head), storage).await?;
-        lifecycle_guard(&base.files, &input.files)?;
-    } else {
-        lifecycle_guard(&[], &input.files)?;
-    }
+    let base = match head {
+        Some(head) => {
+            load_unchecked(state, grant.project_id, Some(head), storage)
+                .await?
+                .files
+        }
+        None => Vec::new(),
+    };
+    authorize_changes(state, grant, &base, &input.files).await?;
+    lifecycle_guard(&base, &input.files)?;
+    // Retain the exact proposed bytes for the live-policy recheck after storage I/O.
+    let proposed = input.files.clone();
     let titles: std::collections::HashMap<Uuid, String> = input
         .files
         .iter()
@@ -439,6 +522,7 @@ async fn publish(
     let (revision, reference) = write_manifest(storage, &commit, files.as_slice()).await?;
     // Upload success does not publish. Recheck live authority before changing the shared head.
     authorize(state, grant, "edit").await?;
+    authorize_changes(state, grant, &base, &proposed).await?;
     commit_head(&mut tx, &commit, revision, &reference, &files, &titles).await?;
     tx.commit().await?;
     Ok(json!({"revision":revision,"manifest":reference}))
@@ -666,7 +750,8 @@ async fn load(
     storage: &Storage,
 ) -> AppResult<Snapshot> {
     authorize(state, grant, "read").await?;
-    let snapshot = load_unchecked(state, grant.project_id, revision, storage).await?;
+    let mut snapshot = load_unchecked(state, grant.project_id, revision, storage).await?;
+    filter_snapshot(state, grant, &mut snapshot).await?;
     authorize(state, grant, "read").await?;
     Ok(snapshot)
 }

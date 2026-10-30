@@ -372,6 +372,7 @@ impl FoundryClient {
                     | "channel.context"
                     | "channel.bind"
                     | "channel.cursor"
+                    | "channel.reject"
                     | "channel.deliveries"
                     | "channel.authorize"
                     | "channel.reply"
