@@ -220,6 +220,18 @@ async fn authorize(state: &AppState, authority: &Authority<'_>, action: &str) ->
         .await
 }
 
+fn empty_read(operation: &str) -> AppResult<Value> {
+    Ok(match operation {
+        "knowledge.search" => json!({"revision":null,"results":[]}),
+        "knowledge.list" => json!({"revision":null,"documents":[]}),
+        "knowledge.read" => json!({"revision":null,"files":[]}),
+        "knowledge.accepted" => json!({"decisions":[]}),
+        "knowledge.context" => json!({"revision":null,"applicableDecisions":[],"method":[],
+            "openProposals":[],"documents":[],"historical":[],"openQuestions":[],"relatedWork":[]}),
+        _ => return Err(invalid("Select a project for filesystem knowledge.")),
+    })
+}
+
 /// Linked files retain their document resource's live policy, including private ancestry.
 async fn authorize_file(
     state: &AppState,
@@ -302,9 +314,29 @@ pub async fn execute_native(
     operation: &str,
     args: &Value,
 ) -> AppResult<Value> {
-    let project = context
-        .project_id
-        .ok_or_else(|| invalid("Select a project for filesystem knowledge."))?;
+    let Some(project) = context.project_id else {
+        // Organization conversations have no project corpus to search or preload.
+        if !args["revision"].is_null() {
+            return Err(invalid("Select a project for filesystem knowledge."));
+        }
+        let empty = empty_read(operation)?;
+        if context.external_grant_id.is_some() {
+            return Err(AppError::Forbidden);
+        }
+        crate::intelligence::coordination::validate_automation_context(state, context).await?;
+        let mut tx = state.pool.begin().await?;
+        crate::intelligence::knowledge::guard(
+            state,
+            &mut tx,
+            context,
+            context.organization_id,
+            "read",
+            true,
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(empty);
+    };
     let authority = Authority {
         actor_id: context.actor_id,
         org_id: context.organization_id,
@@ -395,14 +427,7 @@ async fn execute_authorized(
             if args["revision"].is_null() && head(state, grant.project_id).await?.is_none() =>
         {
             authorize(state, grant, "read").await?;
-            Ok(match operation {
-                "knowledge.search" => json!({"revision":null,"results":[]}),
-                "knowledge.list" => json!({"revision":null,"documents":[]}),
-                _ => {
-                    json!({"revision":null,"applicableDecisions":[],"method":[],"openProposals":[],
-                    "documents":[],"historical":[],"openQuestions":[],"relatedWork":[]})
-                }
-            })
+            empty_read(operation)
         }
         "knowledge.search" | "knowledge.list" | "knowledge.get" | "knowledge.neighbors" => {
             retrieval::execute(state, grant, operation, args, storage).await
