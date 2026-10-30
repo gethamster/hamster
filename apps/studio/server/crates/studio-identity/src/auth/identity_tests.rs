@@ -66,6 +66,11 @@ async fn postgres_identity_enrollment_is_session_bound_and_single_use() -> anyho
         assert!(matches!(identity_admin::consume_enrollment(&s,&first,"another-subject","passkey",&flow,Some("passkey-id")).await,Err(AppError::LoginExpired)));
         identity_admin::consume_enrollment(&s,&first,"subject","passkey",&flow,Some("passkey-id")).await?;
         assert!(matches!(identity_admin::consume_enrollment(&s,&first,"subject","passkey",&flow,Some("passkey-id")).await,Err(AppError::LoginExpired)));
+        let provider_flow=identity_admin::enroll_flow(&s,&first,"subject","provider",Some("hamster")).await?;
+        assert!(matches!(identity_admin::consume_enrollment(&s,&other,"subject","provider",&provider_flow,Some("hamster")).await,Err(AppError::LoginExpired)));
+        assert!(matches!(identity_admin::consume_enrollment(&s,&first,"subject","provider",&provider_flow,Some("another-provider")).await,Err(AppError::LoginExpired)));
+        identity_admin::consume_enrollment(&s,&first,"subject","provider",&provider_flow,Some("hamster")).await?;
+        assert!(matches!(identity_admin::consume_enrollment(&s,&first,"subject","provider",&provider_flow,Some("hamster")).await,Err(AppError::LoginExpired)));
         let flow=identity_admin::enroll_flow(&s,&first,"subject","totp",None).await?;
         sqlx::query("UPDATE identity_enrollment_flows SET expires_at=now()-interval '1 second'").execute(&pool).await?;
         assert!(matches!(identity_admin::consume_enrollment(&s,&first,"subject","totp",&flow,None).await,Err(AppError::LoginExpired)));Ok(())

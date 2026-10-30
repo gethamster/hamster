@@ -26,7 +26,10 @@ function callbackFlow(): Flow | null {
 }
 export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated: () => Promise<void>; sessionError?: string }) {
   const [config, setConfig] = useState<LoginConfig | null>(null);
-  const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState(() => {
+    const code = new URLSearchParams(window.location.search).get('identityError');
+    return code === 'existingAccount' ? 'An account with this email already exists. Sign in, then connect the provider in Settings → Security.' : code ? 'Provider sign-in could not finish. Try again.' : '';
+  }), [notice, setNotice] = useState('');
   const [loginName, setLoginName] = useState(''), [password, setPassword] = useState(''), [setupToken, setSetupToken] = useState('');
   const [screen, setScreen] = useState<'login' | 'setup' | 'recover'>('login');
   const [passwordPolicy, setPasswordPolicy] = useState<PasswordPolicy | null>(null), [policyError, setPolicyError] = useState('');

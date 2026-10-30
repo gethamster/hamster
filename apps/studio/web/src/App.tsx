@@ -72,8 +72,8 @@ export default function App() {
 
 function WorkspaceApp() {
   const { session } = useAuth();
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>();
+  const [settingsOpen, setSettingsOpen] = useState(() => new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError'));
+  const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>(() => new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') ? 'security' : undefined);
   const [section,setSection] = useState<Section | "System">(window.location.hash === "#system" ? "System" : "Threads");
   const [orgId,setOrgId] = useState(session?.organizations[0]?.id || "");
   const organizationGeneration = useRef(0);

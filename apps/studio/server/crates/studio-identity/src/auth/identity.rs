@@ -82,6 +82,7 @@ enum IdentityRequestKind {
     PasswordChange,
     PasswordLogin,
     PasswordSignup,
+    ExternalCreation,
 }
 
 fn password_rejection(bytes: &[u8]) -> String {
@@ -302,6 +303,16 @@ impl ZitadelClient {
         )
         .await
     }
+    async fn create_external_account(&self, path: &str, body: Value) -> AppResult<Value> {
+        self.send_typed(
+            HttpMethod::POST,
+            path,
+            Some(body),
+            true,
+            IdentityRequestKind::ExternalCreation,
+        )
+        .await
+    }
     async fn send(
         &self,
         method: HttpMethod,
@@ -358,6 +369,21 @@ impl ZitadelClient {
             bytes.extend_from_slice(&chunk);
         }
         if !status.is_success() {
+            if matches!(kind, IdentityRequestKind::ExternalCreation)
+                && matches!(status.as_u16(), 400 | 409)
+                && serde_json::from_slice::<Value>(&bytes)
+                    .ok()
+                    .and_then(|v| {
+                        v["message"]
+                            .as_str()
+                            .map(|m| m.to_lowercase().contains("already exists"))
+                    })
+                    .unwrap_or(false)
+            {
+                return Err(AppError::Conflict(
+                    "Sign in to your existing account to connect this provider.".into(),
+                ));
+            }
             if matches!(kind, IdentityRequestKind::PasswordLogin) {
                 return Err(match status.as_u16() {
                     400 | 403 | 404 => {
@@ -385,7 +411,7 @@ impl ZitadelClient {
                     IdentityRequestKind::PasswordLogin => {
                         "The email or password is incorrect.".into()
                     }
-                    IdentityRequestKind::General => {
+                    IdentityRequestKind::General | IdentityRequestKind::ExternalCreation => {
                         "Identity request was rejected. Check the supplied information.".into()
                     }
                 }),
@@ -1348,16 +1374,32 @@ struct ProviderCallback {
     idp_intent_id: Option<String>,
     idp_intent_token: Option<String>,
     error: Option<String>,
+    user_id: Option<String>,
 }
 async fn provider_callback(
     State(s): State<AppState>,
     h: HeaderMap,
     Query(i): Query<ProviderCallback>,
 ) -> AppResult<Response> {
+    match provider_callback_inner(&s, h, i).await {
+        Ok(response) => Ok(response),
+        Err(AppError::Conflict(_)) => {
+            Ok(axum::response::Redirect::to("/?identityError=existingAccount").into_response())
+        }
+        Err(_) => {
+            Ok(axum::response::Redirect::to("/?identityError=providerSignIn").into_response())
+        }
+    }
+}
+async fn provider_callback_inner(
+    s: &AppState,
+    h: HeaderMap,
+    i: ProviderCallback,
+) -> AppResult<Response> {
     if i.error.is_some() {
         return Err(AppError::Unauthorized);
     }
-    let binding = cookie(&h, &cookie_name(&s, "login"))?;
+    let binding = cookie(&h, &cookie_name(s, "login"))?;
     let row=sqlx::query("DELETE FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING auth_request").bind(hash(&i.flow)).bind(hash(&binding)).fetch_optional(&s.pool).await?.ok_or(AppError::LoginExpired)?;
     let id =
         i.id.as_deref()
@@ -1368,7 +1410,7 @@ async fn provider_callback(
         .as_deref()
         .or(i.idp_intent_token.as_deref())
         .ok_or(AppError::Unauthorized)?;
-    let z = ZitadelClient::for_state(&s)?;
+    let z = ZitadelClient::for_state(s)?;
     let intent = z
         .request(
             HttpMethod::POST,
@@ -1376,17 +1418,20 @@ async fn provider_callback(
             Some(json!({"idpIntentToken":token})),
         )
         .await?;
-    let (subject, newly_created) =
-        if let Some(subject) = intent["userId"].as_str().filter(|s| !s.is_empty()) {
-            (subject.to_owned(), false)
-        } else {
-            let (path, create) = external_creation(&intent, &z.config.org_id)?;
-            let created = z.request(HttpMethod::POST, path, Some(create)).await?;
-            (created_subject(&created)?.to_owned(), true)
-        };
+    let (subject, newly_created) = if let Some(subject) = intent["userId"]
+        .as_str()
+        .or(i.user_id.as_deref())
+        .filter(|s| !s.is_empty())
+    {
+        (subject.to_owned(), false)
+    } else {
+        let (path, create) = external_creation(&intent, &z.config.org_id)?;
+        let created = z.create_external_account(path, create).await?;
+        (created_subject(&created)?.to_owned(), true)
+    };
     let session = external_session(&z, &subject, id, token, newly_created).await?;
     let r = complete(
-        &s,
+        s,
         &z,
         value_string(&session, "/sessionId")?,
         value_string(&session, "/sessionToken")?,

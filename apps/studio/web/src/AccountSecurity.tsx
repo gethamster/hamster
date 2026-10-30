@@ -10,7 +10,11 @@ import { creationOptions, credentialJson, expiry, passwordRequirements, type Pas
 type Enrollment = { flowId: string; secret: string; expiresAt: number };
 export function AccountSecurity() {
   const [reauthenticate, setReauthenticate] = useState(false);
-  const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false), [error, setError] = useState(() => {
+    const value = new URLSearchParams(window.location.search).get('identityConnectionError');
+    return value === 'conflict' ? 'This provider is already connected to another account.' : value === 'reauthenticate' ? 'Sign in again before connecting an account.' : value ? 'The account could not be connected. Try again.' : '';
+  }), [notice, setNotice] = useState(() => new URLSearchParams(window.location.search).has('identityConnected') ? 'Account connected.' : '');
+  const [providers, setProviders] = useState<{id: string; name: string; connected: boolean}[]>([]);
   const [current, setCurrent] = useState(''), [next, setNext] = useState(''), [passwordError, setPasswordError] = useState(''), [passwordNotice, setPasswordNotice] = useState('');
   const [policy, setPolicy] = useState<PasswordPolicy | null>(null), [policyError, setPolicyError] = useState('');
   const [passwordConfigured, setPasswordConfigured] = useState<boolean | null>(null);
@@ -20,6 +24,7 @@ export function AccountSecurity() {
   const id = useId();
   useEffect(() => {
     alive.current = true;
+    void request<{providers: {id: string; name: string; connected: boolean}[]}>('/api/v1/identity/me/providers').then(value => { if (alive.current) setProviders(value.providers); }).catch(() => { if (alive.current) setError('Connected accounts are unavailable. Try reopening Security.'); });
     void request<PasswordPolicy>('/api/v1/identity/me/password-policy').then(value => { if (alive.current) setPolicy(value); }).catch(() => { if (alive.current) setPolicyError('Password requirements are currently unavailable.'); });
     void request<{ configured: boolean }>('/api/v1/identity/me/password').then(value => {
       if (typeof value.configured !== 'boolean') throw new Error('Password settings are unavailable.');
@@ -77,6 +82,13 @@ export function AccountSecurity() {
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {reauthenticate && <Reauthenticate />}
+    {providers.length > 0 && <section className="grid gap-3" aria-label="Connected accounts">
+      <h3 className="text-sm font-medium">Connected accounts</h3>
+      {providers.map(provider => <Button key={provider.id} variant="secondary" className="justify-self-start" disabled={busy || provider.connected} onClick={() => void act(async () => {
+        const result = await request<{redirectUrl: string}>(`/api/v1/identity/me/providers/${encodeURIComponent(provider.id)}`, { method: 'POST', body: '{}' });
+        window.location.assign(result.redirectUrl);
+      })}>{provider.connected ? `${provider.name} connected` : `Connect ${provider.name}`}</Button>)}
+    </section>}
     <section className="grid gap-3" aria-labelledby={`${id}-passkey-heading`}>
       <h3 id={`${id}-passkey-heading`} className="text-sm font-medium">Passkeys</h3>
       <Field label="Passkey name"><Input value={passkeyName} onChange={e => setPasskeyName(e.target.value)} maxLength={100} disabled={busy} /></Field>

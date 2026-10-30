@@ -347,12 +347,18 @@ async fn create_provider(
     .await?;
     Ok(Json(json!({"id":id})))
 }
-async fn own_subject_read(s: &AppState, u: &CurrentUser) -> AppResult<(ZitadelClient, String)> {
+pub(super) async fn own_subject_read(
+    s: &AppState,
+    u: &CurrentUser,
+) -> AppResult<(ZitadelClient, String)> {
     let z = ZitadelClient::for_state(s)?;
     let sub: Option<String> = sqlx::query_scalar("SELECT e.subject FROM external_identities e JOIN browser_sessions b ON b.identity_id=e.id WHERE e.user_id=$1 AND e.issuer=$2 AND b.id=$3 AND b.login_kind IN ('oidc','recovery')").bind(u.user_id).bind(&z.config.issuer).bind(u.session_id).fetch_optional(&s.pool).await?;
     Ok((z, sub.ok_or(AppError::ReauthenticationRequired)?))
 }
-async fn own_subject(s: &AppState, u: &CurrentUser) -> AppResult<(ZitadelClient, String)> {
+pub(super) async fn own_subject(
+    s: &AppState,
+    u: &CurrentUser,
+) -> AppResult<(ZitadelClient, String)> {
     let identity = own_subject_read(s, u).await?;
     let recent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM browser_sessions WHERE id=$1 AND user_id=$2 AND authentication_time>now()-interval '5 minutes')").bind(u.session_id).bind(u.user_id).fetch_one(&s.pool).await?;
     if !recent {

@@ -25,6 +25,11 @@ binding. Changing an existing password requires the current password. Passwords,
 passkeys, MFA, and recovery belong to the dedicated identity service; Studio's
 retired native-password endpoints are not used.
 
+Use **Settings → Security → Connect Hamster** (or another configured provider)
+to add that sign-in method to an existing account. Connection requires a recent
+local sign-in and successful authentication with the external provider. Matching
+email addresses alone never link accounts or create workspace access.
+
 ## Configuration
 
 Required: `DATABASE_URL`, canonical `STUDIO_PUBLIC_ORIGIN`. Optional listener and assets: `STUDIO_BIND`, `STUDIO_WEB_DIR`, `STUDIO_INSTALLATION`.
