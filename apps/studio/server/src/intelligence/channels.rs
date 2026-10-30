@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use uuid::Uuid;
+pub mod email_confirmations;
 pub(super) mod ingress_recovery;
 mod slack;
 pub use slack::{authorize as authorize_slack, reply as reply_slack};
@@ -85,9 +86,11 @@ pub async fn auth(
         json!({"attributes":attrs,"authenticator":"foundry-service","issuer":"foundry","principalId":format!("foundry:{}:{conversation}",context.organization_id),"principalType":"service","subject":context.actor_id.to_string()}),
     )
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Inbound {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confirmation_id: Option<Uuid>,
     connection_id: Uuid,
     provider: String,
     provider_workspace: String,
@@ -200,6 +203,11 @@ pub async fn admit(state: &AppState, args: Value) -> AppResult<Value> {
     let connection = configured(input.connection_id)?;
     evidence(&input, &connection)?;
     let mut tx = state.pool.begin().await?;
+    let confirmed_actor = if input.provider == "email" {
+        Some(email_confirmations::validate(state, &mut tx, &input).await?)
+    } else {
+        None
+    };
     if input.provider == "slack" {
         if !input.authentication_evidence["audienceProof"]["members"]
             .as_array()
@@ -251,6 +259,9 @@ pub async fn admit(state: &AppState, args: Value) -> AppResult<Value> {
         }
     }
     let actor = c::id(&admitted, "actorId")?;
+    if confirmed_actor.is_some_and(|(expected, _)| expected != actor) {
+        return Err(AppError::Forbidden);
+    }
     let operation = format!(
         "channel:{}",
         c::digest(&json!([
@@ -285,6 +296,9 @@ pub async fn admit(state: &AppState, args: Value) -> AppResult<Value> {
         .await?
     };
     let mut tx = state.pool.begin().await?;
+    if input.provider == "email" {
+        email_confirmations::validate(state, &mut tx, &input).await?;
+    }
     let live = events::admit_channel_in_tx(
         state,
         &mut tx,
@@ -315,8 +329,35 @@ pub async fn admit(state: &AppState, args: Value) -> AppResult<Value> {
     .await?;
     context.conversation_id = Some(conversation);
     context.initiating_actor_id = c::id(&live, "initiatingActorId")?;
-    let event=events::enqueue_in_tx(&mut tx,connection.organization_id,&events::Envelope{resource_id:connection.resource_id,producer:format!("system-agent:channel:{}",input.provider),operation_id:format!("ingress:{}",c::digest(&json!([input.connection_id,input.provider_message_id]))?),direction:"inbox".into(),kind:"channel.message".into(),connection_id:Some(input.connection_id),provider_message_id:Some(input.provider_message_id),thread_key:Some(input.thread_key.clone()),body_digest:Some(input.body_digest),payload:json!({"conversationId":conversation,"actorId":actor,"externalMemberId":input.external_member_id,"providerWorkspace":input.provider_workspace,"text":input.text,"authenticationEvidence":input.authentication_evidence})}).await?;
+    let mut payload = json!({"conversationId":conversation,"actorId":actor,"externalMemberId":input.external_member_id,"providerWorkspace":input.provider_workspace,"text":input.text,"authenticationEvidence":input.authentication_evidence});
+    if let Some((actor, binding)) = confirmed_actor {
+        payload["confirmedActorId"] = json!(actor);
+        payload["confirmedBindingId"] = json!(binding);
+    }
+    let event = events::enqueue_in_tx(
+        &mut tx,
+        connection.organization_id,
+        &events::Envelope {
+            resource_id: connection.resource_id,
+            producer: format!("system-agent:channel:{}", input.provider),
+            operation_id: format!(
+                "ingress:{}",
+                c::digest(&json!([input.connection_id, input.provider_message_id]))?
+            ),
+            direction: "inbox".into(),
+            kind: "channel.message".into(),
+            connection_id: Some(input.connection_id),
+            provider_message_id: Some(input.provider_message_id.clone()),
+            thread_key: Some(input.thread_key.clone()),
+            body_digest: Some(input.body_digest.clone()),
+            payload,
+        },
+    )
+    .await?;
     let id = c::id(&event, "id")?;
+    if input.provider == "email" {
+        email_confirmations::consume(&mut tx, &input, id).await?;
+    }
     let row = sqlx::query("SELECT * FROM intelligence_events WHERE id=$1 FOR UPDATE")
         .bind(id)
         .fetch_one(&mut *tx)
@@ -355,6 +396,10 @@ pub async fn channel_context(state: &AppState, args: &Value) -> AppResult<Execut
     let conversation = c::id(args, "conversationId")?;
     let actor = c::id(args, "actorId")?;
     let row=sqlx::query("SELECT t.resource_id,t.initiating_actor_id,t.audience FROM intelligence_channel_threads t WHERE org_id=$1 AND connection_id=$2 AND provider_workspace=$3 AND thread_key=$4 AND conversation_id=$5 AND EXISTS(SELECT 1 FROM intelligence_channel_bindings b WHERE b.org_id=t.org_id AND b.connection_id=t.connection_id AND b.resource_id=t.resource_id AND b.provider_workspace=t.provider_workspace AND b.provider=$7 AND b.actor_id=$6 AND b.revoked_at IS NULL)").bind(connection.organization_id).bind(connection.connection_id).bind(&connection.provider_workspace).bind(key).bind(conversation).bind(actor).bind(&connection.provider).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
+    if connection.provider == "email" {
+        email_confirmations::require_context(state, connection.connection_id, conversation, actor)
+            .await?;
+    }
     let mut context = super::browser_context(
         state,
         actor,
@@ -409,6 +454,7 @@ pub(super) async fn reject_email(state: &AppState, args: &Value) -> AppResult<Va
             "sender-authentication",
             "sender-authorization",
             "channel-context",
+            "confirmation-limit",
         ]
         .contains(&reason)
     {
@@ -452,7 +498,7 @@ pub(super) async fn reject_email(state: &AppState, args: &Value) -> AppResult<Va
         ));
     }
     // Never conceal a possibly dispatched message under a rejection, or skip a pending earlier UID.
-    let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_events WHERE org_id=$1 AND connection_id=$2 AND direction='inbox' AND (payload->'authenticationEvidence'->>'uidValidity')::bigint=$3 AND (payload->'authenticationEvidence'->>'uid')::bigint>$4 AND (payload->'authenticationEvidence'->>'uid')::bigint<=$5 AND (state!='complete' OR (payload->'authenticationEvidence'->>'uid')::bigint=$5))")
+    let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_events WHERE org_id=$1 AND connection_id=$2 AND direction='inbox' AND (payload->'authenticationEvidence'->>'uidValidity')::bigint=$3 AND (payload->'authenticationEvidence'->>'uid')::bigint>$4 AND (payload->'authenticationEvidence'->>'uid')::bigint<=$5 AND state!='suppressed' AND (state!='complete' OR (payload->'authenticationEvidence'->>'uid')::bigint=$5))")
         .bind(config.organization_id).bind(config.connection_id).bind(validity).bind(after).bind(uid).fetch_one(&mut *tx).await?;
     if pending {
         return Err(AppError::Conflict(

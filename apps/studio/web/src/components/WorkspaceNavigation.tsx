@@ -5,6 +5,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   Layers2,
   Library,
+  Mail,
   Menu,
   X,
   MessagesSquare,
@@ -37,6 +38,7 @@ export function WorkspaceNavigation({
   onUnpin,
   onSettings,
   onKnowledge,
+  onEmail,
   orgId,
   onOrganizationChange,
 }: {
@@ -51,6 +53,7 @@ export function WorkspaceNavigation({
   }[];
   onSettings: () => void;
   onKnowledge?: () => void;
+  onEmail?: () => void;
   orgId: string;
   onOrganizationChange: (id: string) => void;
   onNewThread: () => void;
@@ -136,6 +139,7 @@ export function WorkspaceNavigation({
           <MessageCircle size={17} />
           {!compact && "Chief"}
         </Button>
+        {onEmail && <Button aria-label="Email requests" title={compact ? "Email requests" : undefined} variant="ghost" onClick={() => navigate(onEmail)}><Mail size={18} aria-hidden="true" />{!compact && <span>Email requests</span>}</Button>}
       </nav>
       <nav aria-label="Threads" className="nav-title-row" data-active={threadsActive || undefined}>
         <Button

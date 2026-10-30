@@ -59,6 +59,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .merge(upstream_maintenance::router())
         .merge(broker::router())
+        .merge(channels::email_confirmations::router())
         .merge(external_native::router())
         .merge(presentation::router())
         .merge(outbound_connections::router())

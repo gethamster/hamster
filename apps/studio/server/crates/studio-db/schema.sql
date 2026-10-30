@@ -150,6 +150,27 @@ BEGIN
 END $$;
 
 --
+-- Name: email_confirmation_immutable(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.email_confirmation_immutable() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF (NEW.id,NEW.org_id,NEW.connection_id,NEW.binding_id,NEW.actor_id,NEW.resource_id,
+        NEW.uid_validity,NEW.uid,NEW.envelope,NEW.digest,NEW.created_at,NEW.expires_at)
+       IS DISTINCT FROM
+       (OLD.id,OLD.org_id,OLD.connection_id,OLD.binding_id,OLD.actor_id,OLD.resource_id,
+        OLD.uid_validity,OLD.uid,OLD.envelope,OLD.digest,OLD.created_at,OLD.expires_at)
+       OR (OLD.state <> 'pending' AND NEW.state <> OLD.state)
+       OR (OLD.event_id IS NOT NULL AND NEW.event_id IS DISTINCT FROM OLD.event_id)
+       OR (OLD.confirmed_at IS NOT NULL AND NEW.confirmed_at IS DISTINCT FROM OLD.confirmed_at)
+    THEN RAISE EXCEPTION 'email confirmation envelope and decision are immutable'; END IF;
+    RETURN NEW;
+END;
+$$;
+
+--
 -- Name: external_decision_challenge_immutable(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -741,6 +762,36 @@ CREATE TABLE public.documents (
     sequence bigint DEFAULT 0 NOT NULL,
     initial_document jsonb NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: email_confirmations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.email_confirmations (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    connection_id uuid NOT NULL,
+    binding_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    resource_id uuid NOT NULL,
+    uid_validity bigint NOT NULL,
+    uid bigint NOT NULL,
+    envelope jsonb NOT NULL,
+    digest text NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '00:15:00'::interval) NOT NULL,
+    confirmed_at timestamp with time zone,
+    event_id uuid,
+    CONSTRAINT email_confirmations_check CHECK (((state = 'confirmed'::text) = (confirmed_at IS NOT NULL))),
+    CONSTRAINT email_confirmations_check1 CHECK (((event_id IS NULL) OR (state = 'confirmed'::text))),
+    CONSTRAINT email_confirmations_check2 CHECK ((expires_at = (created_at + '00:15:00'::interval))),
+    CONSTRAINT email_confirmations_digest_check CHECK ((length(digest) = 64)),
+    CONSTRAINT email_confirmations_envelope_check CHECK ((octet_length((envelope)::text) <= 128000)),
+    CONSTRAINT email_confirmations_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'confirmed'::text, 'declined'::text]))),
+    CONSTRAINT email_confirmations_uid_check CHECK (((uid >= 1) AND (uid <= '4294967295'::bigint))),
+    CONSTRAINT email_confirmations_uid_validity_check CHECK (((uid_validity >= 1) AND (uid_validity <= '4294967295'::bigint)))
 );
 
 --
@@ -2497,6 +2548,20 @@ ALTER TABLE ONLY public.documents
     ADD CONSTRAINT documents_pkey PRIMARY KEY (document_id);
 
 --
+-- Name: email_confirmations email_confirmations_connection_id_uid_validity_uid_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_confirmations
+    ADD CONSTRAINT email_confirmations_connection_id_uid_validity_uid_key UNIQUE (connection_id, uid_validity, uid);
+
+--
+-- Name: email_confirmations email_confirmations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_confirmations
+    ADD CONSTRAINT email_confirmations_pkey PRIMARY KEY (id);
+
+--
 -- Name: external_decision_challenges external_decision_challenges_org_id_project_id_requester_ac_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3415,6 +3480,18 @@ CREATE INDEX conversation_sessions_due ON public.conversation_sessions USING btr
 CREATE UNIQUE INDEX conversation_sessions_one_active ON public.conversation_sessions USING btree (conversation_id) WHERE (state = 'active'::text);
 
 --
+-- Name: email_confirmations_actor; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX email_confirmations_actor ON public.email_confirmations USING btree (actor_id, state, created_at);
+
+--
+-- Name: email_confirmations_connection; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX email_confirmations_connection ON public.email_confirmations USING btree (connection_id, state, created_at);
+
+--
 -- Name: external_decision_challenges_respondent; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -3617,6 +3694,12 @@ CREATE INDEX workspace_thread_parents_parent ON public.workspace_thread_parents 
 --
 
 CREATE TRIGGER business_units_security_parent_guard BEFORE INSERT OR UPDATE OF parent_id ON public.business_units FOR EACH ROW EXECUTE FUNCTION public.foundry_security_parent_guard();
+
+--
+-- Name: email_confirmations email_confirmation_immutable; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER email_confirmation_immutable BEFORE UPDATE ON public.email_confirmations FOR EACH ROW EXECUTE FUNCTION public.email_confirmation_immutable();
 
 --
 -- Name: external_decision_challenges external_decision_challenge_immutable; Type: TRIGGER; Schema: public; Owner: -
@@ -3999,6 +4082,41 @@ ALTER TABLE ONLY public.conversation_sessions
 
 ALTER TABLE ONLY public.documents
     ADD CONSTRAINT documents_document_id_fkey FOREIGN KEY (document_id) REFERENCES public.resources(id);
+
+--
+-- Name: email_confirmations email_confirmations_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_confirmations
+    ADD CONSTRAINT email_confirmations_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id);
+
+--
+-- Name: email_confirmations email_confirmations_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_confirmations
+    ADD CONSTRAINT email_confirmations_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES public.intelligence_channel_bindings(id);
+
+--
+-- Name: email_confirmations email_confirmations_event_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_confirmations
+    ADD CONSTRAINT email_confirmations_event_id_fkey FOREIGN KEY (event_id) REFERENCES public.intelligence_events(id);
+
+--
+-- Name: email_confirmations email_confirmations_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_confirmations
+    ADD CONSTRAINT email_confirmations_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: email_confirmations email_confirmations_resource_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_confirmations
+    ADD CONSTRAINT email_confirmations_resource_id_fkey FOREIGN KEY (resource_id) REFERENCES public.resources(id);
 
 --
 -- Name: external_decision_challenges external_decision_challenges_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
