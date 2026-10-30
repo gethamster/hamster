@@ -2,7 +2,7 @@
 use crate::error::{AppError, AppResult};
 use std::collections::HashMap;
 
-pub(super) fn configured() -> AppResult<HashMap<String, url::Url>> {
+pub(crate) fn configured() -> AppResult<HashMap<String, url::Url>> {
     parse(
         &studio_core::env::var("STUDIO_RETAINED_RUNTIME_TRANSPORT_JSON")
             .unwrap_or_else(|_| "{}".into()),

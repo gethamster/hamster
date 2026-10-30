@@ -103,6 +103,11 @@ pub(super) async fn execute(
                 serde_json::from_value(body["files"].clone()).map_err(anyhow::Error::from)?;
             let mut files = Vec::new();
             for entry in entries {
+                match authorize_file(state, &authority, entry.id, "read").await {
+                    Ok(()) => {}
+                    Err(AppError::Forbidden | AppError::NotFound) => continue,
+                    Err(error) => return Err(error),
+                }
                 let content = String::from_utf8(storage.read(&entry.object).await?)
                     .map_err(|_| invalid("Draft checkpoint is not UTF-8."))?;
                 files.push(json!({"id":entry.id,"path":entry.path,"content":content}));

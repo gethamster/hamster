@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashMap, time::Duration};
 use uuid::Uuid;
-mod retained_transport;
+pub(crate) mod retained_transport;
 #[cfg(test)]
 mod tests;
 
@@ -438,7 +438,7 @@ fn optional_base(key: &str) -> AppResult<Option<url::Url>> {
         .map(|v| base(&v))
         .transpose()
 }
-fn base(value: &str) -> AppResult<url::Url> {
+pub(crate) fn base(value: &str) -> AppResult<url::Url> {
     let url =
         url::Url::parse(value).map_err(|_| AppError::Unavailable("Invalid backend URL.".into()))?;
     let private = url.scheme() == "http"

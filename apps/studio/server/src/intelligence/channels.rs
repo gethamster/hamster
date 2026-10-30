@@ -227,7 +227,19 @@ pub async fn admit(state: &AppState, args: Value) -> AppResult<Value> {
         connection.resource_id,
         &input.thread_key,
     )
-    .await?;
+    .await;
+    let admitted = match admitted {
+        Err(AppError::Forbidden) if input.provider == "email" => {
+            // No event or native dispatch exists at this initial admission boundary.
+            return Ok(json!({"accepted":false,"rejection":"sender-authorization"}));
+        }
+        Err(AppError::Conflict(_)) if input.provider == "email" => {
+            // A retained thread's audience no longer matches. This UID has not dispatched.
+            return Ok(json!({"accepted":false,"rejection":"channel-context"}));
+        }
+        other => other?,
+    };
+
     if input.provider == "slack" {
         let evidence = &input.authentication_evidence;
         let starting = evidence["explicitMention"] == true || evidence["isDirectMessage"] == true;
@@ -374,6 +386,99 @@ pub async fn cursor(state: &AppState, args: &Value) -> AppResult<Value> {
     let row=sqlx::query("SELECT uid_validity,after_uid FROM intelligence_channel_cursors WHERE org_id=$1 AND connection_id=$2").bind(config.organization_id).bind(config.connection_id).fetch_optional(&state.pool).await?;
     Ok(row.map(|r|json!({"uidValidity":r.get::<i64,_>("uid_validity"),"afterUid":r.get::<i64,_>("after_uid")})).unwrap_or_else(||json!({"uidValidity":null,"afterUid":0})))
 }
+/// A terminal transport rejection records only the UID and bounded reason, never mail content.
+/// The signed owning runtime supplies this outcome before advancing to the next polled UID.
+pub(super) async fn reject_email(state: &AppState, args: &Value) -> AppResult<Value> {
+    let config = configured(c::id(args, "connectionId")?)?;
+    let reason = c::text(args, "reason", 40)?;
+    let number = |key| args[key].as_u64().filter(|n| *n <= u32::MAX as u64);
+    let validity = number("uidValidity")
+        .filter(|n| *n > 0)
+        .ok_or(AppError::Forbidden)? as i64;
+    let uid = number("uid")
+        .filter(|n| *n > 0)
+        .ok_or(AppError::Forbidden)? as i64;
+    let after = number("afterUid").ok_or(AppError::Forbidden)? as i64;
+    if config.provider != "email"
+        || args["provider"] != "email"
+        || args["providerWorkspace"] != config.provider_workspace
+        || uid <= after
+        || ![
+            "message-too-large",
+            "invalid-message",
+            "sender-authentication",
+            "sender-authorization",
+            "channel-context",
+        ]
+        .contains(&reason)
+    {
+        return Err(AppError::Forbidden);
+    }
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("INSERT INTO intelligence_channel_cursors(org_id,connection_id,uid_validity,after_uid) VALUES($1,$2,$3,0) ON CONFLICT DO NOTHING")
+        .bind(config.organization_id).bind(config.connection_id).bind(validity).execute(&mut *tx).await?;
+    let cursor = sqlx::query("SELECT uid_validity,after_uid FROM intelligence_channel_cursors WHERE org_id=$1 AND connection_id=$2 FOR UPDATE")
+        .bind(config.organization_id).bind(config.connection_id).fetch_one(&mut *tx).await?;
+    if cursor.get::<i64, _>("uid_validity") != validity {
+        return Err(AppError::Conflict(
+            "Mailbox UID validity changed; reconcile its cursor.".into(),
+        ));
+    }
+    let input = events::Envelope {
+        resource_id: config.resource_id,
+        producer: "system-agent:email-rejections".into(),
+        operation_id: format!("email-rejected:{}:{validity}:{uid}", config.connection_id),
+        direction: "inbox".into(),
+        kind: "channel.rejected".into(),
+        payload: json!({"authenticationEvidence":{"uidValidity":validity,"uid":uid},"reason":reason}),
+        connection_id: Some(config.connection_id),
+        provider_message_id: Some(format!("{validity}:{uid}")),
+        thread_key: None,
+        body_digest: None,
+    };
+    let current = cursor.get::<i64, _>("after_uid");
+    if current >= uid {
+        let replay: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_events WHERE org_id=$1 AND producer=$2 AND operation_id=$3 AND state='complete' AND payload=$4)")
+            .bind(config.organization_id).bind(&input.producer).bind(&input.operation_id).bind(&input.payload).fetch_one(&mut *tx).await?;
+        if !replay {
+            return Err(AppError::Conflict("Email rejection cursor changed.".into()));
+        }
+        tx.commit().await?;
+        return Ok(json!({"afterUid":current,"rejected":true}));
+    }
+    if current != after {
+        return Err(AppError::Conflict(
+            "Email cursor changed; poll again.".into(),
+        ));
+    }
+    // Never conceal a possibly dispatched message under a rejection, or skip a pending earlier UID.
+    let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_events WHERE org_id=$1 AND connection_id=$2 AND direction='inbox' AND (payload->'authenticationEvidence'->>'uidValidity')::bigint=$3 AND (payload->'authenticationEvidence'->>'uid')::bigint>$4 AND (payload->'authenticationEvidence'->>'uid')::bigint<=$5 AND (state!='complete' OR (payload->'authenticationEvidence'->>'uid')::bigint=$5))")
+        .bind(config.organization_id).bind(config.connection_id).bind(validity).bind(after).bind(uid).fetch_one(&mut *tx).await?;
+    if pending {
+        return Err(AppError::Conflict(
+            "Email dispatch requires reconciliation before cursor advancement.".into(),
+        ));
+    }
+    let event = events::enqueue_in_tx(&mut tx, config.organization_id, &input).await?;
+    sqlx::query(
+        "UPDATE intelligence_events SET state='complete',receipt=$2,updated_at=now() WHERE id=$1",
+    )
+    .bind(c::id(&event, "id")?)
+    .bind(json!({"rejected":true,"reason":reason}))
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE intelligence_channel_cursors SET after_uid=$3 WHERE org_id=$1 AND connection_id=$2",
+    )
+    .bind(config.organization_id)
+    .bind(config.connection_id)
+    .bind(uid)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(json!({"afterUid":uid,"rejected":true}))
+}
+
 pub async fn bind_session(state: &AppState, conversation: Uuid, session: &str) -> AppResult<()> {
     if session.is_empty() || session.len() > 256 || session.chars().any(char::is_control) {
         return Err(AppError::Invalid(

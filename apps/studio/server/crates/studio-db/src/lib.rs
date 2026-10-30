@@ -1,10 +1,10 @@
 //! Studio's PostgreSQL schema (ADR 0008).
 //!
-//! `migrations/0001_baseline.sql` is the frozen squash of the original chain; every later
-//! change is an additive, immutable migration. Production verifies instead of migrating on
-//! startup; `studio migrate` is the explicit deploy step.
+//! Fresh installations use the frozen baseline. Existing installations retain the original
+//! SQLx history and apply its missing, additive migrations. Production verifies instead of
+//! migrating on startup; `studio migrate` is the explicit deploy step.
 
-use std::collections::BTreeSet;
+use std::borrow::Cow;
 use std::str::FromStr;
 
 use sqlx::migrate::{MigrateError, Migrator};
@@ -16,16 +16,17 @@ pub mod test_util;
 /// Every Studio migration, embedded at build time.
 pub static MIGRATOR: Migrator = sqlx::migrate!();
 
+static LEGACY_MIGRATOR: Migrator = sqlx::migrate!("./legacy_migrations");
+const LEGACY_LAST_VERSION: i64 = 52;
+
+type Applied = (i64, bool, Vec<u8>);
+
 /// Bounds how long a migration waits for a table lock before failing instead of queueing
 /// behind live traffic.
 const MIGRATION_LOCK_TIMEOUT: &str = "10s";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error(
-        "database has migrations {0:?} that predate the Studio baseline; reset it with `studio db reset`"
-    )]
-    PredatesBaseline(Vec<i64>),
     #[error("database has pending migrations {0:?}; run `studio migrate` before starting")]
     Pending(Vec<i64>),
     #[error("STUDIO_MIGRATE must be `auto` or `verify`, not `{0}`")]
@@ -64,28 +65,41 @@ impl FromStr for MigrateMode {
 
 /// Applies pending migrations under a bounded lock timeout.
 pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
-    reject_predating(pool).await?;
+    let history = applied(pool).await?;
+    let migrator = migrator(&history)?;
+    validate(&history, &migrator)?;
     let mut conn = pool.acquire().await?;
+    // A cancelled migration must not return a connection with an advisory lock or a
+    // partially executed transaction to the pool.
+    conn.close_on_drop();
     sqlx::query(&format!("SET lock_timeout = '{MIGRATION_LOCK_TIMEOUT}'"))
         .execute(&mut *conn)
         .await?;
     // `run_direct` keeps the future `Send` for callers inside `tokio::spawn`; `run` with an
     // `Acquire` borrow does not.
-    let result = MIGRATOR.run_direct(&mut *conn).await;
+    let result = migrator.run_direct(&mut *conn).await;
+    if let Err(error) = result {
+        // SQLx returns early on failure while holding its session advisory lock. Closing
+        // this connection releases the lock before another attempt uses the pool.
+        conn.close().await?;
+        return Err(error.into());
+    }
     sqlx::query("RESET lock_timeout")
         .execute(&mut *conn)
         .await?;
-    Ok(result?)
+    Ok(())
 }
 
 /// Versions embedded in this build that the database has not applied.
 pub async fn pending(pool: &PgPool) -> Result<Vec<i64>, Error> {
     let applied = applied(pool).await?;
-    Ok(MIGRATOR
+    let migrator = migrator(&applied)?;
+    validate(&applied, &migrator)?;
+    Ok(migrator
         .iter()
         .filter(|migration| migration.migration_type.is_up_migration())
         .map(|migration| migration.version)
-        .filter(|version| !applied.contains(version))
+        .filter(|version| !applied.iter().any(|row| row.0 == *version))
         .collect())
 }
 
@@ -94,7 +108,6 @@ pub async fn prepare(pool: &PgPool, mode: MigrateMode) -> Result<(), Error> {
     match mode {
         MigrateMode::Auto => migrate(pool).await,
         MigrateMode::Verify => {
-            reject_predating(pool).await?;
             let pending = pending(pool).await?;
             if pending.is_empty() {
                 Ok(())
@@ -132,37 +145,74 @@ pub async fn reset_local(database_url: &str, confirm: &str) -> Result<(), Error>
     result
 }
 
-async fn applied(pool: &PgPool) -> Result<BTreeSet<i64>, Error> {
+async fn applied(pool: &PgPool) -> Result<Vec<Applied>, Error> {
     let exists: bool = sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations') IS NOT NULL")
         .fetch_one(pool)
         .await?;
     if !exists {
-        return Ok(BTreeSet::new());
+        return Ok(Vec::new());
     }
-    let versions: Vec<i64> =
-        sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success")
+    let versions =
+        sqlx::query_as("SELECT version,success,checksum FROM _sqlx_migrations ORDER BY version")
             .fetch_all(pool)
             .await?;
-    Ok(versions.into_iter().collect())
+    Ok(versions)
 }
 
-async fn reject_predating(pool: &PgPool) -> Result<(), Error> {
-    let known: BTreeSet<i64> = MIGRATOR.iter().map(|migration| migration.version).collect();
-    let unknown: Vec<i64> = applied(pool)
-        .await?
-        .into_iter()
-        .filter(|version| !known.contains(version))
-        .collect();
-    if unknown.is_empty() {
-        Ok(())
-    } else {
-        tracing::error!(?unknown, "database predates the Studio baseline");
-        Err(Error::PredatesBaseline(unknown))
+fn migrator(applied: &[Applied]) -> Result<Migrator, Error> {
+    let checksum = applied
+        .iter()
+        .find(|row| row.0 == 1)
+        .map(|row| row.2.as_slice());
+    let prefix = match checksum {
+        None => &MIGRATOR,
+        Some(checksum) => [&MIGRATOR, &LEGACY_MIGRATOR]
+            .into_iter()
+            .find(|candidate| {
+                candidate
+                    .iter()
+                    .next()
+                    .is_some_and(|first| first.checksum.as_ref() == checksum)
+            })
+            .ok_or(MigrateError::VersionMismatch(1))?,
+    };
+    let mut migrations: Vec<_> = prefix.iter().cloned().collect();
+    if std::ptr::eq(prefix, &LEGACY_MIGRATOR) {
+        // Only the historical prefix differs. New migrations have one common source
+        // and use versions above both released histories.
+        migrations.extend(
+            MIGRATOR
+                .iter()
+                .filter(|m| m.version > LEGACY_LAST_VERSION)
+                .cloned(),
+        );
     }
+    Ok(Migrator {
+        migrations: Cow::Owned(migrations),
+        ..Migrator::DEFAULT
+    })
+}
+
+fn validate(applied: &[Applied], migrator: &Migrator) -> Result<(), Error> {
+    for (version, success, checksum) in applied {
+        if !success {
+            return Err(MigrateError::Dirty(*version).into());
+        }
+        let migration = migrator
+            .iter()
+            .find(|migration| migration.version == *version)
+            .ok_or(MigrateError::VersionMissing(*version))?;
+        if migration.checksum.as_ref() != checksum {
+            return Err(MigrateError::VersionMismatch(*version).into());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     #[test]
@@ -192,6 +242,27 @@ mod tests {
             versions.len(),
             "duplicate migration versions: {versions:?}"
         );
+    }
+
+    #[test]
+    fn existing_installations_receive_every_post_baseline_change() {
+        let versions: BTreeSet<_> = LEGACY_MIGRATOR.iter().map(|m| m.version).collect();
+        assert_eq!(versions.len(), LEGACY_MIGRATOR.iter().len());
+        for current in MIGRATOR
+            .iter()
+            .filter(|m| m.version <= 7 && ![1, 4].contains(&m.version))
+        {
+            let legacy = LEGACY_MIGRATOR
+                .iter()
+                .find(|m| m.version == current.version + 45)
+                .expect("every common migration must also extend the historical chain");
+            assert_eq!(
+                legacy.sql, current.sql,
+                "different SQL for migration {}",
+                current.version
+            );
+            assert_eq!(legacy.checksum, current.checksum);
+        }
     }
 
     #[tokio::test]

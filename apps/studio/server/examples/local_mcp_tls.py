@@ -15,7 +15,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass  # No credentials, request bodies, or transcripts in access logs.
 
     def do_POST(self):
-        if self.path != '/eve/v1/mcp' or self.headers.get('Origin'):
+        if self.path != '/mcp' or self.headers.get('Origin'):
             self.send_error(403)
             return
         try:

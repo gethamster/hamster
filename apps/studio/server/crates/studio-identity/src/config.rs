@@ -33,15 +33,22 @@ impl Config {
     }
 
     pub fn from_env() -> anyhow::Result<Self> {
+        let public_origin = studio_core::env::var("STUDIO_PUBLIC_ORIGIN")
+            .unwrap_or_else(|_| "https://foundry.horde.sh:17310".into());
+        let harness_service_secret = studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok();
         let config = Self {
+            agent_mcp_url: agent_mcp_url(
+                studio_core::env::var("STUDIO_AGENT_MCP_URL").ok(),
+                &public_origin,
+                studio_core::env::var("STUDIO_SYSTEM_AGENT_URL").is_ok(),
+            ),
             federation: crate::auth::federation::FederationConfig::from_env()?,
             local_auth: crate::auth::local::LocalAuthConfig::from_env()?,
             bind: studio_core::env::var("STUDIO_BIND")
                 .unwrap_or_else(|_| "127.0.0.1:17310".into())
                 .parse()?,
             database_url: env::var("DATABASE_URL")?,
-            public_origin: studio_core::env::var("STUDIO_PUBLIC_ORIGIN")
-                .unwrap_or_else(|_| "https://foundry.horde.sh:17310".into()),
+            public_origin,
             web_dir: studio_core::env::var_os("STUDIO_WEB_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("web/dist")),
@@ -58,12 +65,11 @@ impl Config {
                     anyhow::bail!("unsupported Studio local mode")
                 }
             },
-            agent_mcp_url: studio_core::env::var("STUDIO_AGENT_MCP_URL").ok(),
             agent_oauth_clients: serde_json::from_str(
                 &studio_core::env::var("STUDIO_AGENT_OAUTH_CLIENTS_JSON")
                     .unwrap_or_else(|_| "[]".into()),
             )?,
-            harness_service_secret: studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok(),
+            harness_service_secret,
         };
         anyhow::ensure!(
             config.smoke_token.is_none()
@@ -174,6 +180,17 @@ fn origin_policy_with_container(
     Ok(OriginPolicy::SmokeHttp)
 }
 
+/// Studio serves System MCP at `{public_origin}/mcp`, forwarding to the System agent at
+/// `STUDIO_SYSTEM_AGENT_URL`. `STUDIO_AGENT_MCP_URL` overrides the advertised URL.
+fn agent_mcp_url(
+    explicit: Option<String>,
+    public_origin: &str,
+    system_agent: bool,
+) -> Option<String> {
+    explicit
+        .or_else(|| system_agent.then(|| format!("{}/mcp", public_origin.trim_end_matches('/'))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +257,27 @@ mod tests {
                 true
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn mcp_url_follows_the_public_origin_when_studio_reaches_the_system_agent() {
+        assert_eq!(
+            agent_mcp_url(None, "https://acme.tryhamster.dev/", true).as_deref(),
+            Some("https://acme.tryhamster.dev/mcp")
+        );
+        assert_eq!(
+            agent_mcp_url(None, "https://acme.tryhamster.dev", false),
+            None
+        );
+        assert_eq!(
+            agent_mcp_url(
+                Some("http://127.0.0.1:28801/mcp".into()),
+                "http://localhost:28800",
+                true
+            )
+            .as_deref(),
+            Some("http://127.0.0.1:28801/mcp")
         );
     }
 }

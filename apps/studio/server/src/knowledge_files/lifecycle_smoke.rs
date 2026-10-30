@@ -505,6 +505,8 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .await;
     assert!(matches!(lost, Err(AppError::Conflict(_))), "{lost:?}");
 
+    linked_document_permissions(&w, &conversations[0], &conversations[2]).await?;
+
     // Revocation: B loses project access; drafts and publication stop at once.
     let mut tx = pool.begin().await?;
     w.state
@@ -537,5 +539,201 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         "LIFECYCLE_PROOF {}",
         json!({"decision":decision,"replacement":replacement,"control":control,"binding":binding})
     );
+    Ok(())
+}
+
+async fn linked_document_permissions(
+    w: &World,
+    owner_context: &crate::intelligence::ExecutionContext,
+    member_context: &crate::intelligence::ExecutionContext,
+) -> anyhow::Result<()> {
+    let secret = Uuid::new_v4();
+    let public = Uuid::new_v4();
+    w.publish(&w.a, "private-document-fixture", vec![
+        json!({"id":secret,"path":"private/proposal.md","content":okf("Feature","Confidential proposal","  status: proposed\n","uniqueconfidentialneedle")}),
+        json!({"id":public,"path":"public/reference.md","content":okf("Feature","Public reference",&format!("  links:\n    - rel: references\n      target: {secret}\n"),"publicneedle")}),
+    ]).await?;
+    // Warm the shared graph before a narrower resource policy is installed.
+    assert!(
+        w.agent(&w.b, "knowledge.get", json!({"id":secret}))
+            .await
+            .is_ok()
+    );
+    execute_native(&w.state, member_context, "knowledge.draft", &json!({"action":"save","operationId":"before-private","baseRevision":w.head().await?,"files":[{"id":secret,"path":"private/proposal.md","content":okf("Feature","Confidential proposal","  status: proposed\n","uniqueconfidentialneedle")}]})).await?;
+    let private_thread = Uuid::new_v4();
+    let public_thread = Uuid::new_v4();
+    let mut tx = w.state.pool.begin().await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
+        .bind(public_thread).bind(w.org).bind(w.project).bind(w.owner).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Public review','Review fixture')")
+        .bind(public_thread).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'thread',true,$4)")
+        .bind(private_thread).bind(w.org).bind(w.project).bind(w.owner).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$4,'document',$5,$6)")
+        .bind(secret).bind(w.org).bind(w.project).bind(private_thread).bind(w.owner)
+        .bind(json!({"format":"okf","fileId":secret,"projectId":w.project})).execute(&mut *tx).await?;
+    w.state
+        .authz
+        .grant_owner_in_tx(&mut tx, w.org, private_thread, w.owner)
+        .await?;
+    tx.commit().await?;
+    assert!(
+        w.state
+            .authz
+            .check(w.b.actor_id, w.org, secret, "read")
+            .await
+            .is_err()
+    );
+    for args in [json!({"id":secret}), json!({"path":"private/proposal.md"})] {
+        assert!(matches!(
+            w.agent(&w.b, "knowledge.get", args).await,
+            Err(AppError::NotFound)
+        ));
+    }
+    for (operation, args) in [
+        ("knowledge.list", json!({})),
+        (
+            "knowledge.search",
+            json!({"query":"uniqueconfidentialneedle"}),
+        ),
+        (
+            "knowledge.context",
+            json!({"request":"uniqueconfidentialneedle"}),
+        ),
+        ("knowledge.read", json!({})),
+        ("knowledge.neighbors", json!({"id":public})),
+    ] {
+        let mut result = w.agent(&w.b, operation, args).await?;
+        // Context echoes caller input; inspect only returned corpus data.
+        result.as_object_mut().unwrap().remove("request");
+        assert!(
+            !result.to_string().contains("uniqueconfidentialneedle"),
+            "{operation}: {result}"
+        );
+        // The public document may contain its original explicit reference, but no linked node is returned.
+        if operation == "knowledge.neighbors" {
+            assert_eq!(result["neighbors"], json!([]));
+        }
+    }
+    let proposal = json!({"fileId":secret,"revision":w.head().await?});
+    let mut tx = w.state.pool.begin().await?;
+    assert!(matches!(
+        acceptance::propose(
+            &w.state,
+            &mut tx,
+            w.b.actor_id,
+            w.org,
+            public_thread,
+            &proposal
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+    tx.rollback().await?;
+    let mut tx = w.state.pool.begin().await?;
+    acceptance::propose(&w.state, &mut tx, w.owner, w.org, public_thread, &proposal).await?;
+    tx.commit().await?;
+    assert_eq!(
+        acceptance::proposals(&w.state, w.b.actor_id, w.org, public_thread).await?,
+        json!([])
+    );
+    assert_eq!(
+        acceptance::proposals(&w.state, w.owner, w.org, public_thread)
+            .await?
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let owner = w.agent(&w.a, "knowledge.get", json!({"id":secret})).await?;
+    assert!(owner.to_string().contains("uniqueconfidentialneedle"));
+    let mut audience = owner_context.clone();
+    audience.audience = vec![w.owner, w.b.actor_id];
+    let shared = execute_native(&w.state, &audience, "knowledge.get", &json!({"id":secret})).await;
+    assert!(matches!(shared, Err(AppError::NotFound)), "{shared:?}");
+    let restored = execute_native(
+        &w.state,
+        member_context,
+        "knowledge.draft",
+        &json!({"action":"restore"}),
+    )
+    .await?;
+    assert_eq!(
+        restored["files"],
+        json!([]),
+        "revoked linked content survived in draft"
+    );
+    let mut tx = w.state.pool.begin().await?;
+    w.state
+        .authz
+        .grant_participant_role_in_tx(&mut tx, w.org, w.project, w.owner, w.b.actor_id, "Reviewer")
+        .await?;
+    tx.commit().await?;
+    let mut tx = w.state.pool.begin().await?;
+    let decision = acceptance::decide_tx(
+        &w.state,
+        &mut tx,
+        w.b.actor_id,
+        w.org,
+        w.project,
+        None,
+        "approve-private",
+        acceptance::Decide {
+            file_id: secret,
+            revision: w.head().await?,
+            action: "accept".into(),
+            rationale: String::new(),
+        },
+    )
+    .await;
+    assert!(matches!(decision, Err(AppError::Forbidden)), "{decision:?}");
+    tx.rollback().await?;
+    let (head, files) = w.files().await?;
+    for (op, change) in [
+        ("edit-private", 0),
+        ("remove-private", 1),
+        ("rename-private", 2),
+    ] {
+        let mut candidate = files.clone();
+        if change == 1 {
+            candidate.retain(|f| f["id"] != json!(secret));
+        } else {
+            for file in &mut candidate {
+                if file["id"] == json!(secret) {
+                    if change == 0 {
+                        file["content"] = json!(okf(
+                            "Feature",
+                            "Confidential proposal",
+                            "  status: proposed\n",
+                            "changed"
+                        ));
+                    } else {
+                        file["path"] = json!("renamed.md");
+                    }
+                }
+            }
+        }
+        assert!(matches!(
+            w.agent(
+                &w.b,
+                "knowledge.publish",
+                json!({"operationId":op,"expectedRevision":head,"files":candidate})
+            )
+            .await,
+            Err(AppError::Forbidden)
+        ));
+    }
+    w.agent(
+        &w.b,
+        "knowledge.publish",
+        json!({"operationId":"preserve-private","expectedRevision":head,"files":files}),
+    )
+    .await?;
+    w.decide("accept-private", secret, w.head().await?, "accept")
+        .await?;
+    let accepted = acceptance::current(&w.state, w.b.actor_id, w.org, w.project, None).await?;
+    assert!(!accepted.to_string().contains("Confidential proposal"));
+    let accepted = acceptance::current(&w.state, w.owner, w.org, w.project, None).await?;
+    assert!(accepted.to_string().contains("Confidential proposal"));
     Ok(())
 }

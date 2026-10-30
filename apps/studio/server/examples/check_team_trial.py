@@ -41,7 +41,7 @@ def main():
 
     def mcp(client, operation, arguments):
         request = urllib.request.Request(
-            'http://127.0.0.1:18791/eve/v1/mcp',
+            'http://127.0.0.1:18791/mcp',
             data=json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
                              'params': {'name': 'system_workflow', 'arguments': {
                                  'operation': operation, 'arguments': arguments}}}).encode(),
