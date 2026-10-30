@@ -8,7 +8,7 @@ const client = await import(`data:text/javascript;base64,${Buffer.from(javascrip
 
 test('dedicated identity configuration preserves independent and federation choices', async () => {
   const original = globalThis.fetch;
-  const value = { configured: true, mode: 'off', identityMode: 'local', loginToken: 'binding', setupAvailable: true, providers: [] };
+  const value = { configured: true, mode: 'off', identityMode: 'local', loginToken: 'binding', setupAvailable: true, signupAvailable: true, providers: [] };
   try {
     globalThis.fetch = async (path, options) => { assert.equal(path, '/auth/config'); assert.equal(options.cache, 'no-store'); return Response.json(value); };
     assert.deepEqual(await client.loadConfiguration(), value);
@@ -47,4 +47,15 @@ test('challenge expiry never exceeds the server binding window', () => {
   const now = Date.now();
   assert.ok(client.expiry(3600) <= now + 300_001);
   assert.ok(client.expiry(1) >= now + 1000);
+});
+test('signup exposes the actual provider password policy and rejects malformed policy', async () => {
+  const original = globalThis.fetch;
+  const policy = { minLength: 8, hasUppercase: true, hasLowercase: true, hasNumber: true, hasSymbol: true };
+  try {
+    globalThis.fetch = async path => { assert.equal(path, '/auth/password/policy'); return Response.json(policy); };
+    assert.deepEqual(await client.loadPasswordPolicy(), policy);
+    assert.equal(client.passwordRequirements(policy), 'At least 8 characters, including an uppercase letter, a lowercase letter, a number, a symbol.');
+    globalThis.fetch = async () => Response.json({ minLength: 8 });
+    await assert.rejects(client.loadPasswordPolicy(), /Password requirements are unavailable/);
+  } finally { globalThis.fetch = original; }
 });

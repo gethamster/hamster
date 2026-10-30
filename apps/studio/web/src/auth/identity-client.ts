@@ -5,12 +5,26 @@ export type LoginConfig = {
   issuer?: string;
   loginToken: string;
   setupAvailable: boolean;
+  signupAvailable: boolean;
   setupTokenRequired?: boolean;
   providers: { id: string; name: string; kind?: 'identity' | 'federation' }[];
   local?: { migrationRequired?: boolean };
 };
+export const pendingProviderConnectionKey = 'studio.pendingProviderConnection';
 export class IdentityError extends Error {
   constructor(message: string, public status: number, public code?: string) { super(message); }
+}
+export type PasswordPolicy = { minLength: number; hasUppercase: boolean; hasLowercase: boolean; hasNumber: boolean; hasSymbol: boolean };
+export async function loadPasswordPolicy(): Promise<PasswordPolicy> {
+  const response = await fetch('/auth/password/policy', { credentials: 'same-origin', cache: 'no-store' });
+  if (!response.ok) throw new Error('Password requirements are unavailable. Try again.');
+  const policy = await response.json();
+  if (!Number.isSafeInteger(policy.minLength) || policy.minLength < 1 || ['hasUppercase', 'hasLowercase', 'hasNumber', 'hasSymbol'].some(field => typeof policy[field] !== 'boolean')) throw new Error('Password requirements are unavailable. Try again.');
+  return policy;
+}
+export function passwordRequirements(policy: PasswordPolicy): string {
+  const requirements = [policy.hasUppercase ? 'an uppercase letter' : '', policy.hasLowercase ? 'a lowercase letter' : '', policy.hasNumber ? 'a number' : '', policy.hasSymbol ? 'a symbol' : ''].filter(Boolean);
+  return `At least ${policy.minLength} characters${requirements.length ? `, including ${requirements.join(', ')}` : ''}.`;
 }
 let configuration: Promise<LoginConfig> | undefined;
 export function loadConfiguration(): Promise<LoginConfig> {
@@ -21,6 +35,7 @@ export function loadConfiguration(): Promise<LoginConfig> {
     const value = await response.json();
     if (typeof value.configured !== 'boolean' || typeof value.loginToken !== 'string' || !Array.isArray(value.providers)
       || !['off', 'dashboard', 'tenant'].includes(value.mode) || typeof value.setupAvailable !== 'boolean'
+      || typeof value.signupAvailable !== 'boolean'
       || value.providers.some((provider: any) => typeof provider?.id !== 'string' || typeof provider?.name !== 'string')) {
       throw new Error('This installation’s identity service needs configuration.');
     }

@@ -5,6 +5,7 @@ import { parseThreadCommand } from "./thread-command.mjs";
 import { projectThreadList, readThreadListPreference, saveThreadListPreference } from "./thread-list-view.mjs";
 import { PillPicker } from "./components/PillPicker";
 import { SettingsPanel, type SettingsPage } from "./SettingsPanel";
+import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { threadListPresentation } from "./thread-list-presentation.mjs";
 import { ListRow } from "./components/ListRow";
@@ -72,8 +73,8 @@ export default function App() {
 
 function WorkspaceApp() {
   const { session } = useAuth();
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>();
+  const [settingsOpen, setSettingsOpen] = useState(() => new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || Boolean(sessionStorage.getItem(pendingProviderConnectionKey)));
+  const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>(() => new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || sessionStorage.getItem(pendingProviderConnectionKey) ? 'security' : undefined);
   const [section,setSection] = useState<Section | "System">(window.location.hash === "#system" ? "System" : "Threads");
   const [orgId,setOrgId] = useState(session?.organizations[0]?.id || "");
   const organizationGeneration = useRef(0);
