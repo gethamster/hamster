@@ -1,0 +1,119 @@
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { ApiError, request } from './api';
+import { Reauthenticate } from './auth/Reauthenticate';
+import { Field, formClass } from './admin/AdminControls';
+import { Button } from './components/ui/button';
+import { Input } from './components/ui/input';
+import { PanelContentHeader } from './components/PanelContentHeader';
+import { creationOptions, credentialJson, expiry } from './auth/identity-client';
+
+type PasswordPolicy = { minLength: number; hasUppercase: boolean; hasLowercase: boolean; hasNumber: boolean; hasSymbol: boolean };
+type Enrollment = { flowId: string; secret: string; expiresAt: number };
+export function AccountSecurity() {
+  const [reauthenticate, setReauthenticate] = useState(false);
+  const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [current, setCurrent] = useState(''), [next, setNext] = useState(''), [passwordError, setPasswordError] = useState(''), [passwordNotice, setPasswordNotice] = useState('');
+  const [policy, setPolicy] = useState<PasswordPolicy | null>(null), [policyError, setPolicyError] = useState('');
+  const [totp, setTotp] = useState<Enrollment | null>(null), [code, setCode] = useState(''), [passkeyPending, setPasskeyPending] = useState(false);
+  const [passkeyName, setPasskeyName] = useState('Studio passkey');
+  const alive = useRef(true), operating = useRef(false), passkeyAbort = useRef<AbortController | null>(null);
+  const id = useId();
+  useEffect(() => {
+    alive.current = true;
+    void request<PasswordPolicy>('/api/v1/identity/me/password-policy').then(value => { if (alive.current) setPolicy(value); }).catch(() => { if (alive.current) setPolicyError('Password requirements are currently unavailable.'); });
+    return () => { alive.current = false; passkeyAbort.current?.abort(); };
+  }, []);
+  function clearEnrollment() { setTotp(null); setCode(''); }
+  useEffect(() => {
+    if (!totp) return;
+    const timer = window.setTimeout(() => { clearEnrollment(); setError('Authenticator setup expired. Start setup again.'); }, Math.max(0, totp.expiresAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [totp]);
+  async function act(work: () => Promise<void>) {
+    if (operating.current) return;
+    operating.current = true; setBusy(true); setError(''); setNotice('');
+    try { await work(); }
+    catch (e) {
+      if (!alive.current) return;
+      if (e instanceof ApiError && e.code === 'reauthentication_required') setReauthenticate(true);
+      const expired = e instanceof ApiError && (e.code === 'flow_expired' || e.code === 'login_expired');
+      if (expired) clearEnrollment();
+      setError(expired ? 'Security verification expired. Start setup again.' : e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError') ? 'Passkey registration was cancelled or timed out. Start again when you are ready.' : e instanceof Error ? e.message : 'The change could not be completed.');
+    } finally { operating.current = false; if (alive.current) setBusy(false); }
+  }
+  async function addPasskey() {
+    await act(async () => {
+      if (!window.PublicKeyCredential || !navigator.credentials) throw new Error('Passkeys are unavailable in this browser.');
+      const value = await request('/api/v1/identity/me/passkeys', { method: 'POST', body: '{}' });
+      if (!alive.current) return;
+      const expiresAt = expiry(value.expiresIn);
+      if (!value.flowId || !value.passkeyId) throw new Error('Passkey registration could not start. Try again.');
+      const options = typeof value.publicKeyCredentialCreationOptions === 'string' ? JSON.parse(value.publicKeyCredentialCreationOptions) : value.publicKeyCredentialCreationOptions;
+      const controller = new AbortController(); passkeyAbort.current = controller; setPasskeyPending(true);
+      const credential = await navigator.credentials.create({ publicKey: creationOptions(options), signal: controller.signal }) as PublicKeyCredential | null;
+      if (!credential) throw new Error('Passkey registration cancelled.');
+      if (!alive.current) return;
+      if (Date.now() >= expiresAt) throw new Error('Passkey registration expired. Start registration again.');
+      await request(`/api/v1/identity/me/passkeys/${encodeURIComponent(value.passkeyId)}`, { method: 'POST', body: JSON.stringify({ flowId: value.flowId, publicKeyCredential: credentialJson(credential), passkeyName: passkeyName.trim() || 'Studio passkey' }) });
+      if (alive.current) setNotice('Passkey registered.');
+    });
+    passkeyAbort.current = null; if (alive.current) setPasskeyPending(false);
+  }
+  function changePassword(event: FormEvent) {
+    event.preventDefault(); if (operating.current) return;
+    operating.current = true; setBusy(true); setPasswordError(''); setPasswordNotice('');
+    void request('/api/v1/identity/me/password', { method: 'POST', body: JSON.stringify({ currentPassword: current, newPassword: next }) })
+      .then(() => { if (alive.current) { setCurrent(''); setNext(''); setPasswordNotice('Password updated.'); } })
+      .catch(e => { if (alive.current) { setPasswordError(e instanceof Error ? e.message : 'Your password could not be updated. Try again.'); if (e instanceof ApiError && e.code === 'reauthentication_required') setReauthenticate(true); } })
+      .finally(() => { operating.current = false; if (alive.current) setBusy(false); });
+  }
+  const requirements = policy ? [policy.hasUppercase ? 'an uppercase letter' : '', policy.hasLowercase ? 'a lowercase letter' : '', policy.hasNumber ? 'a number' : '', policy.hasSymbol ? 'a symbol' : ''].filter(Boolean) : [];
+  const policyText = policy ? `At least ${policy.minLength} characters${requirements.length ? `, including ${requirements.join(', ')}` : ''}.` : policyError || 'Loading password requirements…';
+  return <section className="grid w-full min-w-0 gap-6">
+    <PanelContentHeader title="Security" />
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {notice && <p role="status" className="text-sm">{notice}</p>}
+    {reauthenticate && <Reauthenticate />}
+    <section className="grid gap-3" aria-labelledby={`${id}-passkey-heading`}>
+      <h3 id={`${id}-passkey-heading`} className="text-sm font-medium">Passkeys</h3>
+      <Field label="Passkey name"><Input value={passkeyName} onChange={e => setPasskeyName(e.target.value)} maxLength={100} disabled={busy} /></Field>
+      <Button variant="secondary" className="justify-self-start" disabled={busy} onClick={() => void addPasskey()}>Register a passkey</Button>
+      {passkeyPending && <><p role="status" className="text-sm">Complete the passkey prompt in your browser. Registration expires after five minutes.</p><Button variant="ghost" className="justify-self-start" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey registration</Button></>}
+    </section>
+    <section className="grid gap-3" aria-labelledby={`${id}-authenticator-heading`}>
+      <h3 id={`${id}-authenticator-heading`} className="text-sm font-medium">Authenticator</h3>
+      {!totp && <Button variant="secondary" className="justify-self-start" disabled={busy} onClick={() => void act(async () => {
+        const value = await request('/api/v1/identity/me/totp', { method: 'POST', body: '{}' });
+        if (!value.flowId || !value.secret) throw new Error('Authenticator setup could not start. Try again.');
+        if (alive.current) setTotp({ flowId: value.flowId, secret: value.secret, expiresAt: expiry(value.expiresIn) });
+      })}>Set up an authenticator</Button>}
+      {totp && <form className={formClass} aria-label="Set up authenticator" onSubmit={e => {
+        e.preventDefault(); void act(async () => {
+          if (Date.now() >= totp.expiresAt) { clearEnrollment(); throw new Error('Authenticator setup expired. Start setup again.'); }
+          try { await request('/api/v1/identity/me/totp/verify', { method: 'POST', body: JSON.stringify({ code, flowId: totp.flowId }) }); }
+          finally { if (alive.current) clearEnrollment(); }
+          if (alive.current) { clearEnrollment(); setNotice('Authenticator registered.'); }
+        });
+      }}>
+        <p className="text-sm">Add this secret to your authenticator, then enter its code. Setup expires after five minutes.</p>
+        <fieldset className="grid min-w-0 gap-3" disabled={busy}>
+          <Field label="Authenticator setup secret"><Input readOnly value={totp.secret} autoComplete="off" /></Field>
+          <Field label="Authenticator verification code"><Input inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} onChange={e => setCode(e.target.value)} required /></Field>
+          <div className="flex flex-wrap gap-2"><Button type="submit">Verify authenticator</Button><Button type="button" variant="ghost" onClick={clearEnrollment}>Cancel setup</Button></div>
+        </fieldset>
+      </form>}
+    </section>
+    <p className="text-sm text-muted-foreground">Listing and removing existing passkeys or authenticators is not yet available in Studio. Contact your installation administrator if you need to remove a factor.</p>
+    <form className="grid gap-3" aria-label="Change password" onSubmit={changePassword}>
+      <h3 className="text-sm font-medium">Password</h3>
+      <fieldset disabled={busy} className="grid min-w-0 gap-3">
+        <Field label="Current password"><Input type="password" autoComplete="current-password" value={current} onChange={e => setCurrent(e.target.value)} maxLength={1024} aria-invalid={Boolean(passwordError)} aria-describedby={passwordError ? `${id}-password-error` : undefined} required /></Field>
+        <Field label="New password"><Input type="password" autoComplete="new-password" value={next} onChange={e => setNext(e.target.value)} minLength={policy?.minLength} maxLength={1024} aria-invalid={Boolean(passwordError)} aria-describedby={`${id}-password-policy${passwordError ? ` ${id}-password-error` : ''}`} required /></Field>
+        <p id={`${id}-password-policy`} className="text-sm text-muted-foreground">{policyText}</p>
+        {passwordError && <p id={`${id}-password-error`} role="alert" className="text-sm text-destructive">{passwordError}</p>}
+        {passwordNotice && <p role="status" className="text-sm">{passwordNotice}</p>}
+        <Button type="submit" className="justify-self-start">{busy ? 'Please wait…' : 'Update password'}</Button>
+      </fieldset>
+    </form>
+  </section>;
+}
