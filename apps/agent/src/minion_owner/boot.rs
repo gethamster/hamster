@@ -159,14 +159,14 @@ pub fn prepare(
     let execution = std::fs::read(config.root.join("execution.json")).context("execution.json")?;
     let execution: Value = serde_json::from_slice(&execution)?;
     let environment = [
-        ("ADAM_FOUNDRY_SERVICE_SECRET", key.to_owned()),
-        ("ADAM_FOUNDRY_TOOLS_URL", config.ingress_url.clone()),
+        ("ADAM_STUDIO_SERVICE_SECRET", key.to_owned()),
+        ("ADAM_STUDIO_TOOLS_URL", config.ingress_url.clone()),
         (
             "ADAM_PUBLIC_URL",
             format!("http://127.0.0.1:{}", super::AGENT_PORT),
         ),
         (
-            "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON",
+            "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON",
             execution.to_string(),
         ),
         // The OAuth vault stays on the host (ADR 0008): no token, vault or secret in the sandbox.

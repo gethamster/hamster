@@ -15,7 +15,7 @@ const PROHIBITED_ENV: &[&str] = &[
     "SYSTEM_OPENSHELL_CONFIG_HOME",
     "SYSTEM_OPENSHELL_STATE_HOME",
     "SYSTEM_OPENSHELL_TLS_DIR",
-    "FOUNDRY_ADAM_SERVICE_SECRET",
+    "STUDIO_ADAM_SERVICE_SECRET",
     "SYSTEM_ANTHROPIC_TRANSPORT_TOKEN",
     "SYSTEM_AGENT_ANTHROPIC_LOCAL_ENDPOINT",
 ];
@@ -116,7 +116,7 @@ pub fn validate_startup() -> anyhow::Result<()> {
         std::env::var("SYSTEM_AGENT_SANDBOX_BACKEND").as_deref() == Ok("process"),
         "Thread minions use their own prepared environment as the working copy"
     );
-    let tools = url::Url::parse(&std::env::var("ADAM_FOUNDRY_TOOLS_URL")?)?;
+    let tools = url::Url::parse(&crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?)?;
     ensure!(
         tools.scheme() == "https",
         "Thread minions reach System through the authenticated ingress"

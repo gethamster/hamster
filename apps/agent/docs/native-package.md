@@ -4,7 +4,7 @@
 snapshot, runs that executable's `adam-compile`, and packages both in a tarball.
 It uses direct Cargo commands and an allowlisted environment; it does not load
 development env files or copy an existing `.adam` directory. Provider access,
-Foundry credentials, runtime databases and private configuration are excluded.
+Studio credentials, runtime databases and private configuration are excluded.
 Python 3.9 or later and the native Rust toolchain are required to build; Python
 3.9 or later is also required by the verification and launch helper.
 
@@ -14,14 +14,14 @@ Build from the reviewed clean commit after repository checks pass:
 ./scripts/package.sh --output /absolute/release-output
 ```
 
-The default package uses the release profile, Foundry execution profile, ChatGPT
+The default package uses the release profile, Studio execution profile, ChatGPT
 provider, exact `gpt-6.1-sol` model and 32,768-token context window. Select the
 reviewed `--execution-profile`, `--model-provider`, `--model-id` and `--context-window` when
 producing a different installation profile. The model identifier has no fallback.
 `--model-provider tuara` selects the native Chat Completions client at
 `https://tuara.com/router/v1`, using the exact default `google/gemini-4-argon`.
 Tuara also accepts an explicit model ticker or `provider/model` identifier via
-`--model-id`. Supply only `FOUNDRY_TUARA_API_KEY` through private runtime
+`--model-id`. Supply only `STUDIO_TUARA_API_KEY` through private runtime
 configuration; an OpenAI key or ChatGPT login cannot substitute for it. The key
 is excluded from the authored and compiled package. Tuara's configured Google
 Cloud connection owns upstream token exchange and renewal, as documented by
@@ -36,12 +36,12 @@ Package startup with synthetic credentials does not establish Argon capacity,
 real model execution, or tool-signature replay; qualify those against the exact
 published Adam dependency and assembled application before activation.
 
-Foundry's OpenShell deployment uses `--sandbox-backend openshell
---execution-profile foundry --model-provider vertex`, which freezes
+Studio's OpenShell deployment uses `--sandbox-backend openshell
+--execution-profile studio --model-provider vertex`, which freezes
 `gemini-4-argon` and the native Google Vertex transport. Runtime startup requires
 `SYSTEM_AGENT_NATIVE_BUDGETS=1` and the public operator settings
 `SYSTEM_AGENT_VERTEX_PROJECT`, `SYSTEM_AGENT_VERTEX_LOCATION`, and
-`SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT`. Foundry sets these to `oss-foundry`,
+`SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT`. Studio sets these to `oss-foundry`,
 `global`, and `foundry-vertex@oss-foundry.iam.gserviceaccount.com`.
 Every provider send obtains a short-lived OAuth access token from GCE metadata
 for that named attached account, after checking its identity and cloud-platform
@@ -115,7 +115,7 @@ Load private runtime configuration into the environment through the operator's
 existing mechanism. Do not pass credentials on the command line or put an env
 file in the install. Set `SYSTEM_AGENT_STATE_DIR` to an absolute private directory
 outside the install (0700). Set the owning
-`ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON` application revision to the exact
+`ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON` application revision to the exact
 manifest application revision. Its application ID must be `system-agent`; the
 helper fails before serving if any configured organization disagrees.
 

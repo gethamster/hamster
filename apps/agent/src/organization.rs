@@ -1,4 +1,4 @@
-//! Organization arguments contain user intent; identity and authority come from Foundry.
+//! Organization arguments contain user intent; identity and authority come from Studio.
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

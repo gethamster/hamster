@@ -1,10 +1,76 @@
-//! Only Foundry's signed organization/conversation principal can enter this Eve
+//! Only Studio's signed organization/conversation principal can enter this Eve
 //! host. A configured execution namespace is independent of repository access.
 use adam::channel::http::ChannelRequest;
 use adam::channels::auth::{AuthError, AuthErrorOptions};
 use adam_protocol::{AuthAttributeValue, SessionAuthContext};
 use serde::Deserialize;
 use std::collections::BTreeMap;
+
+/// Read persisted integration contexts using Studio names without changing their scope.
+/// Wire assertions are verified separately and accept only canonical Studio identities.
+pub(crate) fn canonical_studio_auth(
+    auth: &SessionAuthContext,
+) -> anyhow::Result<SessionAuthContext> {
+    let mut canonical = auth.clone();
+    if auth.authenticator == "foundry-service" {
+        anyhow::ensure!(
+            auth.principal_type == "service"
+                && auth
+                    .issuer
+                    .as_deref()
+                    .is_none_or(|issuer| issuer == "foundry")
+                && auth.principal_id.starts_with("foundry:")
+                && auth
+                    .subject
+                    .as_ref()
+                    .is_none_or(|subject| subject == &auth.principal_id),
+            "Inconsistent legacy Studio identity"
+        );
+        canonical.authenticator = "studio-service".into();
+        canonical.issuer = auth.issuer.as_ref().map(|_| "studio".into());
+        canonical.principal_id = auth.principal_id.replacen("foundry:", "studio:", 1);
+        canonical.subject = auth
+            .subject
+            .as_ref()
+            .map(|_| canonical.principal_id.clone());
+    }
+    if canonical.authenticator == "studio-service" {
+        anyhow::ensure!(
+            canonical
+                .issuer
+                .as_deref()
+                .is_none_or(|issuer| issuer == "studio")
+                && !canonical.principal_id.starts_with("foundry:"),
+            "Inconsistent Studio identity"
+        );
+        for suffix in [
+            "actor_id",
+            "organization_id",
+            "conversation_id",
+            "application_id",
+            "application_revision",
+            "external_grant_id",
+            "native_external_session",
+            "automation_grant_id",
+            "invocation_id",
+            "initiating_actor_id",
+        ] {
+            let legacy = format!("foundry_{suffix}");
+            let current = format!("studio_{suffix}");
+            if let Some(value) = canonical.attributes.remove(&legacy) {
+                anyhow::ensure!(
+                    canonical
+                        .attributes
+                        .get(&current)
+                        .is_none_or(|existing| existing == &value),
+                    "Conflicting Studio identity attribute: {current}"
+                );
+                canonical.attributes.insert(current, value);
+            }
+        }
+    }
+    Ok(canonical)
+}
 
 #[derive(Debug, Clone, Deserialize)]
 struct Claims {
@@ -56,7 +122,7 @@ fn verify(
         return Err(unauthenticated());
     }
     let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-    validation.set_issuer(&["foundry"]);
+    validation.set_issuer(&["studio"]);
     validation.set_audience(&[audience]);
     validation.leeway = 0;
     let claims = jsonwebtoken::decode::<Claims>(
@@ -83,7 +149,7 @@ fn verify(
             .is_some_and(|v| uuid::Uuid::parse_str(v).is_err())
         || claims.sub
             != format!(
-                "foundry:{}:{}",
+                "studio:{}:{}",
                 claims.organization_id, claims.conversation_id
             )
     {
@@ -127,9 +193,9 @@ fn verify(
     }
     let mut attributes = BTreeMap::new();
     for (key, value) in [
-        ("foundry_automation_grant_id", claims.automation_grant_id),
-        ("foundry_invocation_id", claims.invocation_id),
-        ("foundry_initiating_actor_id", claims.initiating_actor_id),
+        ("studio_automation_grant_id", claims.automation_grant_id),
+        ("studio_invocation_id", claims.invocation_id),
+        ("studio_initiating_actor_id", claims.initiating_actor_id),
     ] {
         if let Some(value) = value {
             attributes.insert(key.into(), AuthAttributeValue::One(value));
@@ -137,16 +203,16 @@ fn verify(
     }
     if let Some(root) = claims.native_external_session {
         attributes.insert(
-            "foundry_native_external_session".into(),
+            "studio_native_external_session".into(),
             AuthAttributeValue::One(root),
         );
     }
     for (key, value) in [
-        ("foundry_actor_id", claims.actor_id),
-        ("foundry_organization_id", claims.organization_id),
-        ("foundry_conversation_id", claims.conversation_id),
-        ("foundry_application_id", claims.application_id),
-        ("foundry_application_revision", claims.application_revision),
+        ("studio_actor_id", claims.actor_id),
+        ("studio_organization_id", claims.organization_id),
+        ("studio_conversation_id", claims.conversation_id),
+        ("studio_application_id", claims.application_id),
+        ("studio_application_revision", claims.application_revision),
         ("browser_tenant_id", claims.tenant_id),
         ("browser_project_id", claims.project_id),
     ] {
@@ -154,13 +220,13 @@ fn verify(
     }
     if let Some(grant) = claims.external_grant_id {
         attributes.insert(
-            "foundry_external_grant_id".into(),
+            "studio_external_grant_id".into(),
             AuthAttributeValue::One(grant),
         );
     }
     Ok(SessionAuthContext {
         attributes,
-        authenticator: "foundry-service".into(),
+        authenticator: "studio-service".into(),
         issuer: Some(claims.iss),
         principal_id: claims.sub.clone(),
         principal_type: "service".into(),
@@ -186,12 +252,14 @@ fn authenticate_signed_for(
         return Err(denied());
     }
     let token = request
-        .header("x-foundry-assertion")
+        .header("x-studio-assertion")
         .ok_or_else(unauthenticated)?;
-    let secret = std::env::var("ADAM_FOUNDRY_SERVICE_SECRET").map_err(|_| denied())?;
-    let audience =
-        std::env::var("ADAM_FOUNDRY_SERVICE_AUDIENCE").unwrap_or_else(|_| "adam-foundry".into());
-    let grants = std::env::var("ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON").map_err(|_| denied())?;
+    let secret =
+        crate::integration_config::var("ADAM_STUDIO_SERVICE_SECRET").map_err(|_| denied())?;
+    let audience = crate::integration_config::var("ADAM_STUDIO_SERVICE_AUDIENCE")
+        .unwrap_or_else(|_| "adam-studio".into());
+    let grants = crate::integration_config::var("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON")
+        .map_err(|_| denied())?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| denied())?
@@ -211,7 +279,7 @@ fn authenticate_signed_for(
     Ok(auth)
 }
 
-/// Static callers may authenticate ordinary Foundry sessions only.
+/// Static callers may authenticate ordinary Studio sessions only.
 fn authenticate_signed(request: &ChannelRequest) -> Result<SessionAuthContext, AuthError> {
     authenticate_signed_for(request, false)
 }
@@ -220,13 +288,13 @@ fn authenticate_signed(request: &ChannelRequest) -> Result<SessionAuthContext, A
 pub fn authenticate_work(request: &ChannelRequest) -> Result<SessionAuthContext, AuthError> {
     let auth = authenticate_signed_for(request, true)?;
     for key in [
-        "foundry_automation_grant_id",
-        "foundry_invocation_id",
-        "foundry_initiating_actor_id",
+        "studio_automation_grant_id",
+        "studio_invocation_id",
+        "studio_initiating_actor_id",
     ] {
         scope(&auth, key)?;
     }
-    if auth.attributes.contains_key("foundry_external_grant_id") {
+    if auth.attributes.contains_key("studio_external_grant_id") {
         return Err(denied());
     }
     Ok(auth)
@@ -236,7 +304,7 @@ pub fn authenticate(request: &ChannelRequest) -> Result<SessionAuthContext, Auth
     let auth = authenticate_signed(request)?;
     if auth
         .attributes
-        .contains_key("foundry_native_external_session")
+        .contains_key("studio_native_external_session")
     {
         return Err(denied());
     }
@@ -270,8 +338,7 @@ struct NativeGrant {
 /// Eve still applies its unchanged session-owner guard to this exact identity.
 pub async fn authenticate_live(request: &ChannelRequest) -> Result<SessionAuthContext, AuthError> {
     let auth = authenticate_signed(request)?;
-    let Some(AuthAttributeValue::One(root)) =
-        auth.attributes.get("foundry_native_external_session")
+    let Some(AuthAttributeValue::One(root)) = auth.attributes.get("studio_native_external_session")
     else {
         return Ok(auth);
     };
@@ -279,9 +346,9 @@ pub async fn authenticate_live(request: &ChannelRequest) -> Result<SessionAuthCo
     if request.path() != expected && !request.path().starts_with(&format!("{expected}/")) {
         return Err(denied());
     }
-    let grant = scope(&auth, "foundry_external_grant_id")?;
-    let conversation = scope(&auth, "foundry_conversation_id")?;
-    let (status, value) = crate::agent_access::FoundryAccess::configured()
+    let grant = scope(&auth, "studio_external_grant_id")?;
+    let conversation = scope(&auth, "studio_conversation_id")?;
+    let (status, value) = crate::agent_access::StudioAccess::configured()
         .map_err(|_| denied())?
         .private_operation(
             "internal/agent/external-native/owner",
@@ -294,12 +361,12 @@ pub async fn authenticate_live(request: &ChannelRequest) -> Result<SessionAuthCo
     }
     let owner: NativeOwner = serde_json::from_value(value).map_err(|_| denied())?;
     if owner.grant.id != grant
-        || owner.grant.actor_id != scope(&auth, "foundry_actor_id")?
-        || owner.grant.org_id != scope(&auth, "foundry_organization_id")?
+        || owner.grant.actor_id != scope(&auth, "studio_actor_id")?
+        || owner.grant.org_id != scope(&auth, "studio_organization_id")?
         || owner.conversation_id != conversation
         || owner.root_session_id != *root
         || owner.application_revision.as_deref()
-            != Some(scope(&auth, "foundry_application_revision")?.as_str())
+            != Some(scope(&auth, "studio_application_revision")?.as_str())
         || uuid::Uuid::parse_str(&owner.grant.project_id).is_err()
         || owner.grant.client_id.trim().is_empty()
     {
@@ -336,7 +403,7 @@ mod tests {
         let conversation = uuid::Uuid::new_v4().to_string();
         let actor = uuid::Uuid::new_v4().to_string();
         let external = uuid::Uuid::new_v4().to_string();
-        let claims = json!({"iss":"foundry","aud":"adam-foundry","sub":format!("foundry:{org}:{conversation}"),"iat":now,"exp":now+60,"organization_id":org,"conversation_id":conversation,"actor_id":actor,"tenant_id":"organization-execution","project_id":"chief","application_id":"system-agent","application_revision":"qualified-revision","external_grant_id":external});
+        let claims = json!({"iss":"studio","aud":"adam-studio","sub":format!("studio:{org}:{conversation}"),"iat":now,"exp":now+60,"organization_id":org,"conversation_id":conversation,"actor_id":actor,"tenant_id":"organization-execution","project_id":"chief","application_id":"system-agent","application_revision":"qualified-revision","external_grant_id":external});
         let grants=json!({org:{"tenantId":"organization-execution","projectId":"chief","applicationId":"system-agent","revision":"qualified-revision"}}).to_string();
         (
             claims,
@@ -354,6 +421,138 @@ mod tests {
         .unwrap()
     }
     #[test]
+    fn persisted_legacy_identity_preserves_every_authority_attribute() {
+        let (claims, grants, secret, now) = fixture();
+        let expected = verify(
+            &token(&claims, &secret),
+            &secret,
+            "adam-studio",
+            &grants,
+            now,
+        )
+        .unwrap();
+        let serialized = serde_json::to_value(&expected)
+            .unwrap()
+            .to_string()
+            .replace("studio", "foundry");
+        let legacy: SessionAuthContext = serde_json::from_str(&serialized).unwrap();
+        let canonical = canonical_studio_auth(&legacy).unwrap();
+        assert_eq!(canonical, expected);
+        assert_eq!(
+            scope(&canonical, "studio_external_grant_id").unwrap(),
+            claims["external_grant_id"]
+        );
+        assert_eq!(legacy.authenticator, "foundry-service");
+        // Normalization never mutates the stored active turn's original grant.
+        assert!(legacy.attributes.contains_key("foundry_external_grant_id"));
+    }
+
+    #[test]
+    fn persisted_legacy_automation_keeps_executor_grant_and_invocation() {
+        let (mut claims, grants, secret, now) = fixture();
+        claims.as_object_mut().unwrap().remove("external_grant_id");
+        for key in [
+            "automation_grant_id",
+            "invocation_id",
+            "initiating_actor_id",
+        ] {
+            claims[key] = json!(uuid::Uuid::new_v4().to_string());
+        }
+        let expected = verify(
+            &token(&claims, &secret),
+            &secret,
+            "adam-studio",
+            &grants,
+            now,
+        )
+        .unwrap();
+        let serialized = serde_json::to_string(&expected)
+            .unwrap()
+            .replace("studio", "foundry");
+        let legacy: SessionAuthContext = serde_json::from_str(&serialized).unwrap();
+        let canonical = canonical_studio_auth(&legacy).unwrap();
+        assert_eq!(canonical, expected);
+        for key in [
+            "automation_grant_id",
+            "invocation_id",
+            "initiating_actor_id",
+            "actor_id",
+        ] {
+            assert_eq!(
+                scope(&canonical, &format!("studio_{key}")).unwrap(),
+                claims[key]
+            );
+        }
+    }
+
+    #[test]
+    fn conflicting_aliases_and_mixed_principals_fail_closed() {
+        let (claims, grants, secret, now) = fixture();
+        let expected = verify(
+            &token(&claims, &secret),
+            &secret,
+            "adam-studio",
+            &grants,
+            now,
+        )
+        .unwrap();
+        for suffix in [
+            "actor_id",
+            "organization_id",
+            "conversation_id",
+            "external_grant_id",
+            "automation_grant_id",
+        ] {
+            let mut mixed = expected.clone();
+            mixed.attributes.insert(
+                format!("foundry_{suffix}"),
+                AuthAttributeValue::One("different".into()),
+            );
+            // A missing canonical grant must retain the legacy narrowing attribute.
+            if expected
+                .attributes
+                .contains_key(&format!("studio_{suffix}"))
+            {
+                assert!(canonical_studio_auth(&mixed).is_err());
+            } else {
+                assert_eq!(
+                    scope(
+                        &canonical_studio_auth(&mixed).unwrap(),
+                        &format!("studio_{suffix}")
+                    )
+                    .unwrap(),
+                    "different"
+                );
+            }
+        }
+        let mut mixed = expected;
+        mixed.authenticator = "foundry-service".into();
+        assert!(canonical_studio_auth(&mixed).is_err());
+    }
+
+    #[test]
+    fn legacy_wire_assertions_are_rejected() {
+        let (mut claims, grants, secret, now) = fixture();
+        claims["iss"] = json!("foundry");
+        claims["sub"] = json!(
+            claims["sub"]
+                .as_str()
+                .unwrap()
+                .replace("studio:", "foundry:")
+        );
+        assert!(
+            verify(
+                &token(&claims, &secret),
+                &secret,
+                "adam-studio",
+                &grants,
+                now
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn signed_automation_continuation_preserves_executor_and_rejects_partial_authority() {
         let (mut claims, grants, secret, now) = fixture();
         claims.as_object_mut().unwrap().remove("external_grant_id");
@@ -366,19 +565,16 @@ mod tests {
         let auth = verify(
             &token(&claims, &secret),
             &secret,
-            "adam-foundry",
+            "adam-studio",
             &grants,
             now,
         )
         .unwrap();
+        assert_eq!(scope(&auth, "studio_actor_id").unwrap(), claims["actor_id"]);
+        assert_eq!(scope(&auth, "studio_automation_grant_id").unwrap(), grant);
+        assert_eq!(scope(&auth, "studio_invocation_id").unwrap(), invocation);
         assert_eq!(
-            scope(&auth, "foundry_actor_id").unwrap(),
-            claims["actor_id"]
-        );
-        assert_eq!(scope(&auth, "foundry_automation_grant_id").unwrap(), grant);
-        assert_eq!(scope(&auth, "foundry_invocation_id").unwrap(), invocation);
-        assert_eq!(
-            scope(&auth, "foundry_initiating_actor_id").unwrap(),
+            scope(&auth, "studio_initiating_actor_id").unwrap(),
             initiating_actor
         );
         for invalid in ["partial", "invalid", "noncanonical", "external"] {
@@ -392,7 +588,7 @@ mod tests {
                 _ => bad["external_grant_id"] = json!(uuid::Uuid::new_v4().to_string()),
             }
             assert!(
-                verify(&token(&bad, &secret), &secret, "adam-foundry", &grants, now).is_err(),
+                verify(&token(&bad, &secret), &secret, "adam-studio", &grants, now).is_err(),
                 "{invalid}"
             );
         }
@@ -404,13 +600,13 @@ mod tests {
         let verified = verify(
             &token(&claims, &secret),
             &secret,
-            "adam-foundry",
+            "adam-studio",
             &grants,
             now,
         )
         .unwrap();
         assert_eq!(
-            scope(&verified, "foundry_native_external_session").unwrap(),
+            scope(&verified, "studio_native_external_session").unwrap(),
             "actual-native-root"
         );
         claims.as_object_mut().unwrap().remove("external_grant_id");
@@ -418,7 +614,7 @@ mod tests {
             verify(
                 &token(&claims, &secret),
                 &secret,
-                "adam-foundry",
+                "adam-studio",
                 &grants,
                 now
             )
@@ -431,7 +627,7 @@ mod tests {
         let auth = verify(
             &token(&claims, &secret),
             &secret,
-            "adam-foundry",
+            "adam-studio",
             &grants,
             now,
         )
@@ -439,13 +635,13 @@ mod tests {
         assert_eq!(auth.principal_type, "service");
         assert_eq!(auth.principal_id, claims["sub"].as_str().unwrap());
         assert_eq!(
-            auth.attributes.get("foundry_actor_id"),
+            auth.attributes.get("studio_actor_id"),
             Some(&AuthAttributeValue::One(
                 claims["actor_id"].as_str().unwrap().into()
             ))
         );
         assert_eq!(
-            auth.attributes.get("foundry_external_grant_id"),
+            auth.attributes.get("studio_external_grant_id"),
             Some(&AuthAttributeValue::One(
                 claims["external_grant_id"].as_str().unwrap().into()
             ))
@@ -454,14 +650,14 @@ mod tests {
     #[test]
     fn unconfigured_organization_wrong_revision_and_future_identity_are_denied() {
         let (claims, grants, secret, now) = fixture();
-        assert!(verify(&token(&claims, &secret), &secret, "adam-foundry", "{}", now).is_err());
+        assert!(verify(&token(&claims, &secret), &secret, "adam-studio", "{}", now).is_err());
         let mut revision = claims.clone();
         revision["application_revision"] = json!("other-revision");
         assert!(
             verify(
                 &token(&revision, &secret),
                 &secret,
-                "adam-foundry",
+                "adam-studio",
                 &grants,
                 now
             )
@@ -474,7 +670,7 @@ mod tests {
             verify(
                 &token(&future, &secret),
                 &secret,
-                "adam-foundry",
+                "adam-studio",
                 &grants,
                 now
             )

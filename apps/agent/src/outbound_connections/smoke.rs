@@ -5,7 +5,7 @@ fn owner_identity_is_separate_from_service_executor() {
     let auth = credential_identity(&owner).unwrap();
     assert_eq!(auth.principal_type, "user");
     assert_eq!(auth.principal_id, owner);
-    assert_eq!(auth.authenticator, "foundry-credential-owner");
+    assert_eq!(auth.authenticator, "studio-credential-owner");
     assert!(auth.attributes.is_empty());
     assert!(credential_identity("forged-owner").is_err());
 }

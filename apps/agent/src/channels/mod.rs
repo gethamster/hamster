@@ -1,4 +1,4 @@
-//! Human transports keep authority and delivery receipts in Foundry.
+//! Human transports keep authority and delivery receipts in Studio.
 pub mod backend;
 pub mod deliveries;
 pub mod email;
@@ -42,7 +42,7 @@ async fn observe(event: StreamEvent, ctx: HookContext) -> anyhow::Result<()> {
         _ => anyhow::bail!("Unknown committed observation node"),
     };
     // HookContext owns this immutable admitted-step snapshot; it is not the original turn author.
-    let client = crate::client::FoundryClient::from_callback_session(session, specialist)?;
+    let client = crate::client::StudioClient::from_callback_session(session, specialist)?;
     if event.event_type() == "turn.started" {
         client.context().await?;
         crate::guidance::register_client(&session.id, client.clone());
@@ -74,7 +74,7 @@ async fn observe(event: StreamEvent, ctx: HookContext) -> anyhow::Result<()> {
     if result.is_err() {
         tracing::warn!(
             event_id,
-            "Foundry observation enqueue unavailable; metadata persisted for retry"
+            "Studio observation enqueue unavailable; metadata persisted for retry"
         );
     }
     Ok(())

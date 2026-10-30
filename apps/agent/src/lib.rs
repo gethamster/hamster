@@ -6,6 +6,7 @@ pub mod contracts;
 
 pub mod client;
 pub mod conversation_auth;
+mod integration_config;
 
 pub mod capabilities;
 pub mod clock;

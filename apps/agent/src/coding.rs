@@ -5,7 +5,7 @@
 //! their original receipt, and changed arguments conflict. Claude Code sessions
 //! get a pre-assigned native ID so an uncertain launch is reconciled, never
 //! blindly repeated. Subscription credentials reach only the coding process.
-use crate::client::FoundryClient;
+use crate::client::StudioClient;
 use anyhow::{Context, bail, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -660,7 +660,7 @@ fn summarize(path: &Path) -> anyhow::Result<Summary> {
 }
 
 /// Tool entry: execute, then record the attempt's observable state in System.
-pub async fn execute(client: FoundryClient, input: Input) -> anyhow::Result<Value> {
+pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value> {
     let supervisor = Supervisor::in_sandbox()?;
     let (operation, result) = match &input {
         Input::Start {

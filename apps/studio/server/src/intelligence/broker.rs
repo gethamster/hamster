@@ -101,7 +101,7 @@ fn verify(
         .ok_or(AppError::Unauthorized)?;
     let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
     validation.set_issuer(&["system-agent"]);
-    validation.set_audience(&["foundry-broker"]);
+    validation.set_audience(&["studio-broker"]);
     validation.leeway = 0;
     let claims = jsonwebtoken::decode::<Claims>(
         token,

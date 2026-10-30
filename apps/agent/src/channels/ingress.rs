@@ -1,5 +1,5 @@
 //! Slack ingress recovery observes the original SDK delivery; it never resends input.
-use crate::client::FoundryClient;
+use crate::client::StudioClient;
 use adam::channel::{
     delivery_metadata::{ChannelDeliverySource, create_channel_delivery_metadata},
     runtime::RuntimeExt,
@@ -35,7 +35,7 @@ pub(super) async fn dispatch(
     object.insert("inputHash".into(), json!(hash));
     object.insert("input".into(), input);
     object.insert("delivery".into(), serde_json::to_value(&metadata)?);
-    let fence = FoundryClient::broker_execute("channel.dispatching", binding).await?;
+    let fence = StudioClient::broker_execute("channel.dispatching", binding).await?;
     ensure!(
         fence["sendAllowed"] == true
             && fence["sessionId"] == session.id
@@ -72,7 +72,7 @@ pub(super) async fn dispatch(
 }
 
 pub(super) async fn reconcile(arguments: Value) -> anyhow::Result<()> {
-    FoundryClient::broker_execute("channel.reconcile", arguments).await?;
+    StudioClient::broker_execute("channel.reconcile", arguments).await?;
     Ok(())
 }
 
@@ -81,7 +81,7 @@ pub async fn flush() -> anyhow::Result<()> {
         return Ok(());
     };
     uuid::Uuid::parse_str(&connection)?;
-    let claims = FoundryClient::broker_execute(
+    let claims = StudioClient::broker_execute(
         "channel.ingress",
         json!({"connectionId":connection,"limit":20}),
     )

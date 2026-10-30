@@ -1,4 +1,4 @@
-//! Read-only Researcher request contracts; Foundry owns source configuration and authorization.
+//! Read-only Researcher request contracts; Studio owns source configuration and authorization.
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

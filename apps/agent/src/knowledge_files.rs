@@ -1,5 +1,5 @@
 //! A session-owned filesystem working copy; System alone publishes shared revisions.
-use crate::client::FoundryClient;
+use crate::client::StudioClient;
 use adam::{RuntimeSandboxSession, ToolContext};
 use anyhow::{Context, ensure};
 use schemars::JsonSchema;
@@ -284,7 +284,7 @@ async fn rescan(sandbox: &dyn RuntimeSandboxSession, copy: &mut Copy) -> anyhow:
 /// Durable checkpoint of the whole draft tree after each change (ADR 0007), so an
 /// idle workspace can stop at any time. The operation ID is the content digest:
 /// an identical retry replays, and nothing is published.
-async fn autosave(client: &FoundryClient, drafts: bool, copy: &Copy) -> anyhow::Result<Value> {
+async fn autosave(client: &StudioClient, drafts: bool, copy: &Copy) -> anyhow::Result<Value> {
     if !drafts {
         return Ok(Value::Null);
     }
@@ -300,7 +300,7 @@ async fn autosave(client: &FoundryClient, drafts: bool, copy: &Copy) -> anyhow::
 
 /// Every call checks current native authority before returning retained workspace bytes.
 pub async fn execute(
-    client: FoundryClient,
+    client: StudioClient,
     context: &dyn ToolContext,
     input: Input,
 ) -> anyhow::Result<Value> {
@@ -810,7 +810,7 @@ pub async fn execute(
 }
 
 async fn observe(
-    client: &FoundryClient,
+    client: &StudioClient,
     sandbox: &dyn RuntimeSandboxSession,
     phase: &str,
 ) -> anyhow::Result<()> {
@@ -821,7 +821,7 @@ async fn observe(
     observe_saved(client, sandbox, phase, saved.as_deref()).await
 }
 async fn observe_saved(
-    client: &FoundryClient,
+    client: &StudioClient,
     sandbox: &dyn RuntimeSandboxSession,
     phase: &str,
     saved: Option<&[u8]>,

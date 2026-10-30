@@ -273,9 +273,10 @@ fn verify(
 }
 
 fn verified_conversation(auth: &SessionAuthContext) -> anyhow::Result<String> {
+    let auth = crate::conversation_auth::canonical_studio_auth(auth)?;
     ensure!(
-        auth.authenticator == "foundry-service" && auth.principal_type == "service",
-        "Verified Foundry identity is required"
+        auth.authenticator == "studio-service" && auth.principal_type == "service",
+        "Verified Studio identity is required"
     );
     let attribute = |key: &str| -> anyhow::Result<&str> {
         match auth.attributes.get(key) {
@@ -283,15 +284,15 @@ fn verified_conversation(auth: &SessionAuthContext) -> anyhow::Result<String> {
                 uuid::Uuid::parse_str(value)?;
                 Ok(value)
             }
-            _ => anyhow::bail!("Verified Foundry scope is missing"),
+            _ => anyhow::bail!("Verified Studio scope is missing"),
         }
     };
-    let organization = attribute("foundry_organization_id")?;
-    let conversation = attribute("foundry_conversation_id")?;
-    attribute("foundry_actor_id")?;
+    let organization = attribute("studio_organization_id")?;
+    let conversation = attribute("studio_conversation_id")?;
+    attribute("studio_actor_id")?;
     ensure!(
-        auth.principal_id == format!("foundry:{organization}:{conversation}"),
-        "Foundry principal mismatch"
+        auth.principal_id == format!("studio:{organization}:{conversation}"),
+        "Studio principal mismatch"
     );
     Ok(conversation.into())
 }
@@ -404,7 +405,7 @@ async fn handle(
             .then(|| ("dispatchStage".into(), json!("prewarmed"))),
         )
         .collect();
-    crate::client::FoundryClient::broker_execute(
+    crate::client::StudioClient::broker_execute(
         &input.bind_capability,
         Value::Object(binding.clone()),
     )
@@ -430,7 +431,7 @@ async fn handle(
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .chain([("operationId".into(), json!(input.operation_id))])
                 .collect();
-            crate::client::FoundryClient::broker_execute(
+            crate::client::StudioClient::broker_execute(
                 "invocation.dispatching",
                 Value::Object(fence),
             )

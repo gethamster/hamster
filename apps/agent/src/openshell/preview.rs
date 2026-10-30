@@ -17,7 +17,7 @@ pub struct Preview {
     pub port: u16,
 }
 
-/// Opens a preview through OpenShell after binding it to the current Foundry identity.
+/// Opens a preview through OpenShell after binding it to the current Studio identity.
 /// Callers must drop the returned stream if their local input transport fails.
 ///
 /// # Errors

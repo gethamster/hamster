@@ -128,7 +128,7 @@ impl WorkspaceAction {
     }
 }
 impl WorkspaceCommand {
-    /// The exact Foundry command body, with no replacement operation ID generated.
+    /// The exact Studio command body, with no replacement operation ID generated.
     pub fn body(&self) -> Value {
         let action = serde_json::to_value(&self.command).expect("closed serializable command");
         json!({"operationId":self.operation_id,"expectedVersion":self.expected_version,"action":action["action"],"payload":action["payload"]})

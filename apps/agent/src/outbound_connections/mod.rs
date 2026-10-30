@@ -1,6 +1,6 @@
 //! Bounded protected reads use Adam's native personal or app-owned OAuth interruption.
-//! The Foundry executor remains service-authenticated throughout the parked session.
-use crate::client::FoundryClient;
+//! The Studio executor remains service-authenticated throughout the parked session.
+use crate::client::StudioClient;
 use adam::{
     Authorization, ConnectionAuthError, ConnectionAuthorizationContext, CredentialOwner,
     TokenRequest, TokenResult, ToolError, ToolOutcome,
@@ -89,8 +89,8 @@ fn credential_identity(owner: &str) -> anyhow::Result<SessionAuthContext> {
     Ok(SessionAuthContext {
         principal_type: "user".into(),
         principal_id: owner.into(),
-        authenticator: "foundry-credential-owner".into(),
-        issuer: Some("foundry".into()),
+        authenticator: "studio-credential-owner".into(),
+        issuer: Some("studio".into()),
         subject: Some(owner.into()),
         attributes: BTreeMap::<String, AuthAttributeValue>::new(),
     })
@@ -201,7 +201,7 @@ async fn execute_inner(
         session.parent.is_none(),
         "Protected connection reads are admitted only in the original Chief session"
     );
-    let client = FoundryClient::from_callback_session(session, None)?;
+    let client = StudioClient::from_callback_session(session, None)?;
     let execution = client.context().await?;
     // SDK inline authorization retries are regenerated model calls. Runtime callback
     // identity, rather than regenerated business arguments, selects the original binding.
@@ -312,7 +312,7 @@ pub fn sources_definition() -> adam::ToolDefinition {
                         "Protected sources require the original Chief session.",
                     ));
                 }
-                let client = FoundryClient::from_callback_session(ctx.session(), None)
+                let client = StudioClient::from_callback_session(ctx.session(), None)
                     .map_err(|e| ToolError::message(e.to_string()))?;
                 let context = client
                     .context()

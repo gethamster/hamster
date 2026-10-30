@@ -217,7 +217,7 @@ fn native_assertion(headers: &HeaderMap, id: Uuid, secret: &str) -> AppResult<Cl
         .ok_or(AppError::Unauthorized)?;
     let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
     validation.set_issuer(&["adam"]);
-    validation.set_audience(&["foundry-tools"]);
+    validation.set_audience(&["studio-tools"]);
     validation.leeway = 0;
     let claims = jsonwebtoken::decode::<Claims>(
         token,
@@ -228,7 +228,7 @@ fn native_assertion(headers: &HeaderMap, id: Uuid, secret: &str) -> AppResult<Cl
     .claims;
     let now = chrono::Utc::now().timestamp().max(0) as u64;
     if claims.conversation_id != id
-        || claims.sub != format!("foundry:{}:{id}", claims.organization_id)
+        || claims.sub != format!("studio:{}:{id}", claims.organization_id)
         || claims.iat > now
         || claims.exp <= claims.iat
         || claims.exp - claims.iat > 90

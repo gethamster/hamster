@@ -17,7 +17,7 @@ pub fn channel() -> Channel {
             let config = email_transport::EmailConfig::from_env()?.context("Email connection unavailable")?;
             if state.get("connectionId").and_then(Value::as_str) != Some(&config.connection_id) { return Err("Email connection correlation mismatch".into()); }
             let auth = channel.session.auth();
-            let client = crate::client::FoundryClient::from_session(auth.current.as_ref().or(auth.initiator.as_ref()).context("Email session identity unavailable")?, &channel.session.id())?;
+            let client = crate::client::StudioClient::from_session(auth.current.as_ref().or(auth.initiator.as_ref()).context("Email session identity unavailable")?, &channel.session.id())?;
             let target = state.get("recipient").and_then(Value::as_str).context("Email recipient correlation unavailable")?;
             let subject = state.get("subject").and_then(Value::as_str).unwrap_or("System");
             let reply = state.get("replyTo").and_then(Value::as_str);
@@ -49,7 +49,7 @@ pub async fn poll(args: &dyn adam::ScheduleHandlerArgs) -> anyhow::Result<()> {
     let Some(config) = email_transport::EmailConfig::from_env()? else {
         return Ok(());
     };
-    let cursor = crate::client::FoundryClient::broker_execute(
+    let cursor = crate::client::StudioClient::broker_execute(
         "channel.cursor",
         json!({"connectionId":config.connection_id,"provider":"email"}),
     )
@@ -103,7 +103,7 @@ pub async fn poll(args: &dyn adam::ScheduleHandlerArgs) -> anyhow::Result<()> {
                     "Email session outcome unknown; preserve ingress lease for reconciliation"
                 )
             })?;
-        crate::client::FoundryClient::broker_execute("event.complete",json!({"id":admission.event_id,"leaseId":admission.lease_id,"state":"complete","receipt":{"sessionId":session.session_id,"uidValidity":mail.uid_validity,"uid":mail.uid,"connectionId":config.connection_id,"threadKey":thread}})).await?;
+        crate::client::StudioClient::broker_execute("event.complete",json!({"id":admission.event_id,"leaseId":admission.lease_id,"state":"complete","receipt":{"sessionId":session.session_id,"uidValidity":mail.uid_validity,"uid":mail.uid,"connectionId":config.connection_id,"threadKey":thread}})).await?;
     }
     Ok(())
 }

@@ -191,7 +191,7 @@ impl tonic::server::UnaryService<wire::UpdatePolicy> for Update {
         assert_eq!(
             request
                 .metadata()
-                .get("x-foundry-operation-id")
+                .get("x-studio-operation-id")
                 .and_then(|value| value.to_str().ok()),
             Some(request.get_ref().request_id.as_str())
         );

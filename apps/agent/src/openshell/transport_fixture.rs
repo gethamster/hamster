@@ -98,10 +98,10 @@ impl tonic::server::StreamingService<wire::Input> for ExecFixture {
                 return Err(Status::unauthenticated("denied"));
             }
             for key in [
-                "x-foundry-actor-id",
-                "x-foundry-organization-id",
-                "x-foundry-conversation-id",
-                "x-foundry-operation-id",
+                "x-studio-actor-id",
+                "x-studio-organization-id",
+                "x-studio-conversation-id",
+                "x-studio-operation-id",
             ] {
                 if !request
                     .metadata()

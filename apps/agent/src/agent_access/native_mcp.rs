@@ -1,5 +1,5 @@
 //! Guard public SDK invocation operations before its persisted-output reads.
-use super::FoundryAccess;
+use super::StudioAccess;
 use adam::channel::ChannelMethod;
 use adam::channel::{
     compiled_channel::{Channel, CompiledChannel},
@@ -75,7 +75,7 @@ struct Authority {
     root: String,
     grant: String,
     revision: String,
-    access: FoundryAccess,
+    access: StudioAccess,
 }
 
 /// SDK80c executes MCP calls lazily in the SSE body, after the route returns.
@@ -129,7 +129,7 @@ impl Authority {
 }
 
 async fn authenticate(
-    access: &FoundryAccess,
+    access: &StudioAccess,
     request: &ChannelRequest,
 ) -> anyhow::Result<SessionAuthContext> {
     access
@@ -147,7 +147,7 @@ fn grant(auth: &SessionAuthContext) -> anyhow::Result<&str> {
 }
 
 /// This process's installation-supplied mapping is the same authority used by
-/// external_native::admit_root and signed Foundry conversation authentication.
+/// external_native::admit_root and signed Studio conversation authentication.
 /// Neither MCP arguments nor a lifecycle result may choose this revision.
 #[allow(clippy::disallowed_methods)] // Installation configuration, outside durable workflow bodies.
 fn configured_revision(auth: &SessionAuthContext) -> anyhow::Result<String> {
@@ -156,7 +156,7 @@ fn configured_revision(auth: &SessionAuthContext) -> anyhow::Result<String> {
         _ => anyhow::bail!("Verified native organization unavailable"),
     };
     revision_from_config(
-        &std::env::var("ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON")?,
+        &crate::integration_config::var("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON")?,
         organization,
     )
 }
@@ -185,7 +185,7 @@ fn revision_from_config(config: &str, organization: &str) -> anyhow::Result<Stri
 }
 
 async fn check_existing(
-    access: &FoundryAccess,
+    access: &StudioAccess,
     grant: &str,
     root: &str,
     revision: &str,
@@ -212,7 +212,7 @@ fn validate_existing(
             && response["rootSessionId"] == root
             && response["applicationRevision"] == revision
             && response["conversationId"].as_str().is_some(),
-        "Foundry denied exact native root authority"
+        "Studio denied exact native root authority"
     );
     Ok(())
 }
@@ -323,7 +323,7 @@ async fn preflight(
     let Some(call) = lifecycle_call(request)? else {
         return Ok(None);
     };
-    let access = FoundryAccess::configured()?;
+    let access = StudioAccess::configured()?;
     let auth = authenticate(&access, request).await?;
     let revision = configured_revision(&auth)?;
     let channel = args
@@ -345,7 +345,7 @@ async fn preflight(
         match runs.0.get(&root).await {
             Err(InvocationRunError::NotFound(_)) => {}
             // Existing or expired generic roots are never retroactively admitted.
-            _ => anyhow::bail!("Existing native root lacks its exact Foundry binding"),
+            _ => anyhow::bail!("Existing native root lacks its exact Studio binding"),
         }
         crate::external_native::admit_root(&auth, &root).await?;
         check_existing(&access, grant, &root, &revision).await?;
