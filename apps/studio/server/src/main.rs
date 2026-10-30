@@ -4,8 +4,7 @@ use studio::{AppState, authz::Authorization, config::Config};
 use studio_db::MigrateMode;
 use tracing_subscriber::EnvFilter;
 
-const USAGE: &str =
-    "usage: studio [migrate | db reset --confirm <database> | transcripts backfill]";
+const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | identity bind --user UUID --subject ID --plan FILE [--installation-admin] [--recovery] [--confirm UUID]]";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -38,8 +37,101 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         ["transcripts", "backfill"] => backfill().await,
+        ["identity", "bind", rest @ ..] => identity_bind(rest).await,
         _ => anyhow::bail!(USAGE),
     }
+}
+
+/// Offline recovery never creates provider credentials; preview and execution use the same flags.
+async fn identity_bind(args: &[&str]) -> anyhow::Result<()> {
+    use studio::auth::identity_operator::{self, BindingPlan};
+    let mut user = None;
+    let mut subject = None;
+    let mut path = None;
+    let mut confirmation = None;
+    let mut installation_admin = false;
+    let mut recovery = false;
+    let mut position = 0;
+    while position < args.len() {
+        match args[position] {
+            "--installation-admin" => installation_admin = true,
+            "--recovery" => recovery = true,
+            flag @ ("--user" | "--subject" | "--plan" | "--confirm") => {
+                position += 1;
+                let value = args.get(position).ok_or_else(|| anyhow::anyhow!(USAGE))?;
+                match flag {
+                    "--user" => user = Some(value.parse::<uuid::Uuid>()?),
+                    "--subject" => subject = Some(*value),
+                    "--plan" => path = Some(std::path::PathBuf::from(value)),
+                    "--confirm" => confirmation = Some(value.parse::<uuid::Uuid>()?),
+                    _ => unreachable!(),
+                }
+            }
+            _ => anyhow::bail!(USAGE),
+        }
+        position += 1;
+    }
+    let user = user.ok_or_else(|| anyhow::anyhow!(USAGE))?;
+    let subject = subject.ok_or_else(|| anyhow::anyhow!(USAGE))?;
+    let path = path.ok_or_else(|| anyhow::anyhow!(USAGE))?;
+    let config = Arc::new(Config::from_env()?);
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&config.database_url)
+        .await?;
+    studio_db::prepare(&pool, MigrateMode::Verify).await?;
+    let state = AppState {
+        authz: Arc::new(Authorization::new(pool.clone()).await?),
+        pool,
+        config,
+    };
+    if let Some(confirmation) = confirmation {
+        let metadata = std::fs::symlink_metadata(&path)?;
+        anyhow::ensure!(
+            metadata.is_file() && metadata.len() < 16384,
+            "binding plan must be a bounded regular file"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            anyhow::ensure!(
+                metadata.permissions().mode() & 0o077 == 0 && metadata.nlink() == 1,
+                "binding plan must be private and not linked"
+            );
+        }
+        let plan: BindingPlan = serde_json::from_slice(&std::fs::read(&path)?)?;
+        anyhow::ensure!(
+            plan.user_id == user
+                && plan.subject == subject
+                && plan.installation_admin == installation_admin
+                && plan.recovery == recovery,
+            "binding flags differ from reviewed plan"
+        );
+        identity_operator::execute(&state, &plan, confirmation).await?;
+        println!(
+            "{}",
+            serde_json::json!({"userId":user,"subject":subject,"installationAdmin":installation_admin,"recovery":recovery,"outcome":"bound","legacyCredentialsPreserved":true})
+        );
+    } else {
+        let plan =
+            identity_operator::preview(&state, user, subject, installation_admin, recovery).await?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        use std::io::Write;
+        let mut file = options.open(&path)?;
+        file.write_all(serde_json::to_string_pretty(&plan)?.as_bytes())?;
+        file.sync_all()?;
+        println!("{}", serde_json::to_string_pretty(&plan)?);
+        tracing::info!(
+            "Binding preview saved; review the exact user, issuer, subject and installation-admin flag, then repeat with --confirm <user UUID>"
+        );
+    }
+    Ok(())
 }
 
 /// Copies every live harness session into Studio once (ADR 0008), reporting the conversations

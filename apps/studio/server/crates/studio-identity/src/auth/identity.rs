@@ -1,0 +1,1428 @@
+//! Headless identity-provider transport and provider-independent session authority.
+use super::*;
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
+use reqwest::Method as HttpMethod;
+use std::{env, path::PathBuf, time::Duration};
+
+#[derive(Clone)]
+pub struct IdentityConfig {
+    pub api_url: String,
+    pub issuer: String,
+    pub service_token_file: PathBuf,
+    pub service_key_file: Option<PathBuf>,
+    pub client_id: String,
+    pub client_secret_file: Option<PathBuf>,
+    pub org_id: String,
+    pub project_id: String,
+    pub hosted: bool,
+    pub bootstrap_subject: Option<String>,
+    pub setup_token_file: Option<PathBuf>,
+}
+impl IdentityConfig {
+    pub fn from_env() -> AppResult<Option<Self>> {
+        let Some(issuer) = env::var("STUDIO_OIDC_ISSUER").ok() else {
+            return Ok(None);
+        };
+        fn required(name: &str) -> AppResult<String> {
+            env::var(name)
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| AppError::Unavailable(format!("{name} is not configured.")))
+        }
+        let api_url = required("STUDIO_ZITADEL_API_URL")?;
+        validate_origin(&issuer, false)?;
+        validate_origin(&api_url, true)?;
+        let mode = env::var("STUDIO_IDENTITY_MODE").unwrap_or_else(|_| "local".into());
+        if !["local", "hosted"].contains(&mode.as_str()) {
+            return Err(AppError::Invalid("Unsupported identity mode.".into()));
+        }
+        Ok(Some(Self {
+            api_url: api_url.trim_end_matches('/').into(),
+            issuer: issuer.trim_end_matches('/').into(),
+            service_token_file: env::var_os("STUDIO_ZITADEL_SERVICE_TOKEN_FILE")
+                .map(PathBuf::from)
+                .unwrap_or_default(),
+            service_key_file: env::var_os("STUDIO_ZITADEL_SERVICE_KEY_FILE").map(Into::into),
+            client_id: required("STUDIO_OIDC_CLIENT_ID")?,
+            client_secret_file: env::var_os("STUDIO_OIDC_CLIENT_SECRET_FILE").map(Into::into),
+            org_id: required("STUDIO_ZITADEL_ORG_ID")?,
+            project_id: env::var("STUDIO_ZITADEL_PROJECT_ID").unwrap_or_default(),
+            hosted: mode == "hosted",
+            bootstrap_subject: env::var("STUDIO_IDENTITY_BOOTSTRAP_SUBJECT").ok(),
+            setup_token_file: env::var_os("STUDIO_IDENTITY_SETUP_TOKEN_FILE").map(Into::into),
+        }))
+    }
+}
+pub(super) fn validate_origin(value: &str, private: bool) -> AppResult<()> {
+    let u =
+        url::Url::parse(value).map_err(|_| AppError::Invalid("Invalid identity origin.".into()))?;
+    let loopback = u.host_str().is_some_and(|s| {
+        s == "localhost" || s.parse::<std::net::IpAddr>().is_ok_and(|v| v.is_loopback())
+    });
+    if !u.username().is_empty()
+        || u.password().is_some()
+        || u.query().is_some()
+        || u.fragment().is_some()
+        || !(u.scheme() == "https" || u.scheme() == "http" && (private || loopback))
+    {
+        return Err(AppError::Invalid(
+            "Identity origin must be HTTPS or private HTTP.".into(),
+        ));
+    }
+    Ok(())
+}
+#[derive(Clone)]
+pub struct ZitadelClient {
+    pub config: IdentityConfig,
+    client: reqwest::Client,
+}
+#[derive(Clone, Copy)]
+enum IdentityRequestKind {
+    General,
+    PasswordChange,
+    PasswordLogin,
+}
+
+fn password_rejection(bytes: &[u8]) -> String {
+    let error: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
+    let details = error["details"].as_array();
+    if details.is_some_and(|items| {
+        items
+            .iter()
+            .any(|item| item["@type"] == "type.googleapis.com/zitadel.v1.CredentialsCheckError")
+    }) {
+        return "Your current password is incorrect.".into();
+    }
+    let message = error["message"].as_str().unwrap_or("");
+    let safe = [
+        (
+            "Password is too short",
+            "The new password is too short. Follow the password requirements below.",
+        ),
+        (
+            "Password must contain upper case",
+            "The new password must contain an uppercase letter.",
+        ),
+        (
+            "Password must contain lower case",
+            "The new password must contain a lowercase letter.",
+        ),
+        (
+            "Password must contain number",
+            "The new password must contain a number.",
+        ),
+        (
+            "Password must contain symbol",
+            "The new password must contain a symbol.",
+        ),
+    ];
+    safe.iter().find(|(prefix, _)| message.starts_with(prefix))
+        .map(|(_, display)| (*display).to_owned())
+        .unwrap_or_else(|| "The password could not be changed. Check your current password and the password requirements below.".into())
+}
+impl ZitadelClient {
+    pub fn for_state(_state: &AppState) -> AppResult<Self> {
+        Self::new(
+            IdentityConfig::from_env()?.ok_or_else(|| {
+                AppError::Unavailable("Identity service is not configured.".into())
+            })?,
+        )
+    }
+    pub fn new(config: IdentityConfig) -> AppResult<Self> {
+        Ok(Self {
+            config,
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(15))
+                .build()
+                .map_err(|_| AppError::Unavailable("Identity transport unavailable.".into()))?,
+        })
+    }
+    pub async fn service_token(&self) -> AppResult<String> {
+        if let Some(path) = &self.config.service_key_file {
+            use std::{collections::HashMap, sync::OnceLock};
+            static TOKENS: OnceLock<tokio::sync::RwLock<HashMap<String, (String, i64)>>> =
+                OnceLock::new();
+            let key = tokio::fs::read_to_string(path)
+                .await
+                .map_err(|_| AppError::Unavailable("Identity signing key unavailable.".into()))?;
+            let key: Value = serde_json::from_str(&key)
+                .map_err(|_| AppError::Unavailable("Invalid identity signing key.".into()))?;
+            let user = value_string(&key, "/userId")?;
+            let kid = value_string(&key, "/keyId")?;
+            let cache_key = format!("{}:{}:{}", self.config.issuer, user, kid);
+            let now = chrono::Utc::now().timestamp();
+            let cache = TOKENS.get_or_init(Default::default);
+            if let Some((token, expires)) = cache.read().await.get(&cache_key)
+                && *expires > now + 60
+            {
+                return Ok(token.clone());
+            }
+            let mut header = jsonwebtoken::Header::new(Algorithm::RS256);
+            header.kid = Some(kid.into());
+            let assertion = jsonwebtoken::encode(
+                &header,
+                &json!({"iss":user,"sub":user,"aud":self.config.issuer,"iat":now,"exp":now+60}),
+                &jsonwebtoken::EncodingKey::from_rsa_pem(value_string(&key, "/key")?.as_bytes())
+                    .map_err(|_| AppError::Unavailable("Invalid identity signing key.".into()))?,
+            )
+            .map_err(|_| AppError::Unavailable("Identity signing failed.".into()))?;
+            let issuer =
+                url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
+            let r = self
+                .client
+                .post(format!("{}/oauth/v2/token", self.config.api_url))
+                .header(
+                    "Host",
+                    issuer[url::Position::BeforeHost..url::Position::AfterPort].to_owned(),
+                )
+                .form(&[
+                    ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
+                    ("assertion", assertion.as_str()),
+                    ("scope", "openid urn:zitadel:iam:org:project:id:zitadel:aud"),
+                ])
+                .send()
+                .await
+                .map_err(|_| AppError::Unavailable("Identity token service unavailable.".into()))?;
+            if !r.status().is_success() {
+                return Err(AppError::Unauthorized);
+            }
+            let response: Value = r.json().await.map_err(|_| AppError::Unauthorized)?;
+            let token = value_string(&response, "/access_token")?.to_owned();
+            let expires = now + response["expires_in"].as_i64().unwrap_or(300);
+            cache
+                .write()
+                .await
+                .insert(cache_key, (token.clone(), expires));
+            return Ok(token);
+        }
+        let t = tokio::fs::read_to_string(&self.config.service_token_file)
+            .await
+            .map_err(|_| AppError::Unavailable("Identity credential unavailable.".into()))?;
+        let t = t.trim();
+        if t.len() < 20 || t.bytes().any(|b| b.is_ascii_whitespace()) {
+            return Err(AppError::Unavailable("Identity credential invalid.".into()));
+        }
+        Ok(t.into())
+    }
+    pub async fn request(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Option<Value>,
+    ) -> AppResult<Value> {
+        self.send(method, path, body, true).await
+    }
+    pub async fn change_password(
+        &self,
+        subject: &str,
+        current: &str,
+        new: &str,
+    ) -> AppResult<Value> {
+        self.send_typed(
+            HttpMethod::POST,
+            &format!("/v2/users/{}/password", segment(subject)?),
+            Some(json!({"currentPassword":current,"newPassword":{"password":new,"changeRequired":false}})),
+            true,
+            IdentityRequestKind::PasswordChange,
+        ).await
+    }
+    pub async fn authenticate_password(&self, login: &str, password: &str) -> AppResult<Value> {
+        self.send_typed(
+            HttpMethod::POST,
+            "/v2/sessions",
+            Some(json!({"checks":{"user":{"loginName":login},"password":{"password":password}},"lifetime":"3600s"})),
+            true,
+            IdentityRequestKind::PasswordLogin,
+        ).await
+    }
+    pub async fn password_policy(&self) -> AppResult<Value> {
+        let value = self
+            .request(
+                HttpMethod::GET,
+                "/management/v1/policies/password/complexity",
+                None,
+            )
+            .await?;
+        let policy = &value["policy"];
+        let min_length = policy["minLength"]
+            .as_u64()
+            .or_else(|| policy["minLength"].as_str()?.parse().ok())
+            .ok_or_else(|| {
+                AppError::Unavailable("Password requirements are unavailable.".into())
+            })?;
+        let mut result = json!({"minLength":min_length});
+        for field in ["hasUppercase", "hasLowercase", "hasNumber", "hasSymbol"] {
+            // Protobuf JSON omits boolean fields when they are false.
+            result[field] = json!(match policy.get(field) {
+                None => false,
+                Some(Value::Bool(required)) => *required,
+                _ =>
+                    return Err(AppError::Unavailable(
+                        "Password requirements are unavailable.".into()
+                    )),
+            });
+        }
+        Ok(result)
+    }
+    async fn send(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Option<Value>,
+        authorized: bool,
+    ) -> AppResult<Value> {
+        self.send_typed(method, path, body, authorized, IdentityRequestKind::General)
+            .await
+    }
+    async fn send_typed(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Option<Value>,
+        authorized: bool,
+        kind: IdentityRequestKind,
+    ) -> AppResult<Value> {
+        if !path.starts_with('/') || path.starts_with("//") || path.contains("..") {
+            return Err(AppError::Invalid("Invalid identity resource.".into()));
+        }
+        let issuer = url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
+        let mut req = self
+            .client
+            .request(method, format!("{}{}", self.config.api_url, path))
+            .header(
+                "Host",
+                issuer[url::Position::BeforeHost..url::Position::AfterPort].to_owned(),
+            );
+        if authorized {
+            req = req
+                .bearer_auth(self.service_token().await?)
+                .header("x-zitadel-orgid", &self.config.org_id);
+        }
+        if let Some(b) = body {
+            req = req.json(&b);
+        }
+        let mut r = req
+            .send()
+            .await
+            .map_err(|_| AppError::Unavailable("Identity service is unavailable.".into()))?;
+        let status = r.status();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = r
+            .chunk()
+            .await
+            .map_err(|_| AppError::Unavailable("Identity response unavailable.".into()))?
+        {
+            if bytes.len() + chunk.len() > 524288 {
+                return Err(AppError::Unavailable(
+                    "Identity response exceeds limit.".into(),
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if !status.is_success() {
+            if matches!(kind, IdentityRequestKind::PasswordLogin) {
+                return Err(match status.as_u16() {
+                    400 | 403 | 404 => {
+                        AppError::Invalid("The username or password is incorrect.".into())
+                    }
+                    _ => AppError::Unavailable(
+                        "The identity service could not complete sign-in. Please try again.".into(),
+                    ),
+                });
+            }
+            return Err(match status.as_u16() {
+                401 => AppError::Unauthorized,
+                403 => AppError::Forbidden,
+                404 => AppError::NotFound,
+                400 | 409 => AppError::Invalid(match kind {
+                    IdentityRequestKind::PasswordChange => password_rejection(&bytes),
+                    IdentityRequestKind::PasswordLogin => {
+                        "The username or password is incorrect.".into()
+                    }
+                    IdentityRequestKind::General => {
+                        "Identity request was rejected. Check the supplied information.".into()
+                    }
+                }),
+                _ => AppError::Unavailable("Identity service is unavailable.".into()),
+            });
+        }
+        if bytes.is_empty() {
+            Ok(json!({}))
+        } else {
+            serde_json::from_slice(&bytes)
+                .map_err(|_| AppError::Unavailable("Invalid identity response.".into()))
+        }
+    }
+    pub async fn verify_jwt(&self, token: &str, audience: &str) -> AppResult<Value> {
+        let header = decode_header(token).map_err(|_| AppError::Unauthorized)?;
+        if !matches!(
+            header.alg,
+            Algorithm::RS256
+                | Algorithm::RS384
+                | Algorithm::RS512
+                | Algorithm::ES256
+                | Algorithm::ES384
+                | Algorithm::EdDSA
+        ) {
+            return Err(AppError::Unauthorized);
+        }
+        let discovery = self
+            .send(
+                HttpMethod::GET,
+                "/.well-known/openid-configuration",
+                None,
+                false,
+            )
+            .await?;
+        if discovery["issuer"].as_str() != Some(self.config.issuer.as_str()) {
+            return Err(AppError::Unauthorized);
+        }
+        let jwks_url = discovery["jwks_uri"]
+            .as_str()
+            .ok_or(AppError::Unauthorized)?;
+        let path = jwks_url
+            .strip_prefix(&self.config.issuer)
+            .filter(|v| v.starts_with('/'))
+            .ok_or(AppError::Unauthorized)?;
+        let jwks: JwkSet =
+            serde_json::from_value(self.send(HttpMethod::GET, path, None, false).await?)
+                .map_err(|_| AppError::Unauthorized)?;
+        let key = jwks
+            .find(header.kid.as_deref().ok_or(AppError::Unauthorized)?)
+            .ok_or(AppError::Unauthorized)?;
+        let mut validation = Validation::new(header.alg);
+        validation.set_audience(&[audience]);
+        validation.set_issuer(&[&self.config.issuer]);
+        validation.validate_nbf = true;
+        validation.leeway = 30;
+        let claims = decode::<Value>(
+            token,
+            &DecodingKey::from_jwk(key).map_err(|_| AppError::Unauthorized)?,
+            &validation,
+        )
+        .map_err(|_| AppError::Unauthorized)?
+        .claims;
+        if claims["sub"].as_str().is_none_or(str::is_empty) {
+            return Err(AppError::Unauthorized);
+        }
+        Ok(claims)
+    }
+    pub async fn get_session(&self, id: &str) -> AppResult<Value> {
+        self.request(
+            HttpMethod::GET,
+            &format!("/v2/sessions/{}", segment(id)?),
+            None,
+        )
+        .await
+    }
+}
+pub fn segment(s: &str) -> AppResult<String> {
+    if s.is_empty()
+        || s.len() > 256
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    {
+        Err(AppError::Invalid("Invalid identity identifier.".into()))
+    } else {
+        Ok(s.into())
+    }
+}
+fn value_string<'a>(v: &'a Value, pointer: &str) -> AppResult<&'a str> {
+    v.pointer(pointer)
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
+        .ok_or(AppError::Unauthorized)
+}
+fn ensure_origin(s: &AppState, h: &HeaderMap) -> AppResult<()> {
+    if h.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(s.config.public_origin.as_str())
+    {
+        Err(AppError::Forbidden)
+    } else {
+        Ok(())
+    }
+}
+fn preauth(s: &AppState, h: &HeaderMap, token: &str) -> AppResult<()> {
+    ensure_origin(s, h)?;
+    let expected = cookie(h, &cookie_name(s, "login")).map_err(|_| AppError::LoginExpired)?;
+    if hash(&expected)
+        .as_bytes()
+        .ct_eq(hash(token).as_bytes())
+        .unwrap_u8()
+        != 1
+    {
+        return Err(AppError::LoginExpired);
+    }
+    Ok(())
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/auth/config", get(configuration))
+        .route("/auth/password", post(password_login))
+        .route("/auth/signup", post(signup))
+        .route("/auth/passkeys/begin", post(passkey_begin))
+        .route("/auth/passkeys/finish", post(passkey_finish))
+        .route("/auth/session/end", post(end_provider_session))
+        .route("/auth/mfa/finish", post(mfa_finish))
+        .route("/auth/mfa/enroll", post(mfa_enroll))
+        .route("/auth/recovery/start", post(recovery_start))
+        .route("/auth/recovery/finish", post(recovery_finish))
+        .route("/auth/providers/{id}", post(provider_begin))
+        .route("/auth/providers/callback", get(provider_callback))
+}
+async fn configuration(State(s): State<AppState>, h: HeaderMap) -> AppResult<Response> {
+    let config = IdentityConfig::from_env()?;
+    let token = cookie(&h, &cookie_name(&s, "login")).unwrap_or(random()?);
+    let first: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT 1 FROM users) AND NOT EXISTS(SELECT 1 FROM organizations)",
+    )
+    .fetch_one(&s.pool)
+    .await?;
+    let mut providers = sqlx::query("SELECT id,name FROM identity_providers ORDER BY name").fetch_all(&s.pool).await?.iter()
+        .map(|r| json!({"id":r.get::<String,_>("id"),"name":r.get::<String,_>("name"),"kind":"identity"})).collect::<Vec<_>>();
+    if let Ok(id) = env::var("STUDIO_ZITADEL_UPSTREAM_IDP_ID")
+        && !providers.iter().any(|p| p["id"] == id)
+    {
+        providers.push(json!({"id":id,"name":"Hamster","kind":"identity"}));
+    }
+    if config.is_none()
+        || env::var("STUDIO_IDENTITY_LEGACY_FEDERATION")
+            .ok()
+            .as_deref()
+            == Some("true")
+    {
+        providers.extend(
+            super::federation::routes::providers(&s)
+                .into_iter()
+                .map(|p| json!({"id":p.id,"name":p.name,"kind":"federation"})),
+        );
+    }
+    let local = super::local::options(&s).await?;
+    let mut r = response(
+        StatusCode::OK,
+        json!({"providers":providers,"configured":config.is_some(),"mode":s.config.federation.mode,"federationMode":s.config.federation.mode,"identityMode":config.as_ref().map(|c|if c.hosted{"hosted"}else{"local"}),"loginToken":token,"setupTokenRequired":config.as_ref().is_some_and(|c|c.setup_token_file.is_some()),"setupAvailable":first && config.as_ref().is_some_and(|c|!c.hosted),"issuer":config.as_ref().map(|c|&c.issuer),"local":local}),
+    );
+    set_cookie(&s, &mut r, "login", &token, 600)?;
+    Ok(r)
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LoginInput {
+    login_name: String,
+    password: String,
+    login_token: String,
+    auth_request: Option<String>,
+}
+async fn password_login(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Json(i): Json<LoginInput>,
+) -> AppResult<Response> {
+    preauth(&s, &h, &i.login_token)?;
+    if i.login_name.len() > 320 || i.password.len() > 1024 {
+        return Err(AppError::Invalid("Credentials exceed limits.".into()));
+    }
+    let z = ZitadelClient::for_state(&s)?;
+    let v = z.authenticate_password(&i.login_name, &i.password).await?;
+    complete(
+        &s,
+        &z,
+        value_string(&v, "/sessionId")?,
+        value_string(&v, "/sessionToken")?,
+        i.auth_request.as_deref(),
+        &i.login_token,
+    )
+    .await
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SignupInput {
+    email: String,
+    name: String,
+    password: String,
+    login_token: String,
+    setup_token: Option<String>,
+}
+async fn signup(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Json(i): Json<SignupInput>,
+) -> AppResult<Response> {
+    preauth(&s, &h, &i.login_token)?;
+    let z = ZitadelClient::for_state(&s)?;
+    if z.config.hosted {
+        return Err(AppError::Forbidden);
+    }
+    if let Some(path) = &z.config.setup_token_file {
+        let secret = tokio::fs::read_to_string(path)
+            .await
+            .map_err(|_| AppError::Unavailable("Setup credential unavailable.".into()))?;
+        if hash(secret.trim())
+            .as_bytes()
+            .ct_eq(hash(i.setup_token.as_deref().unwrap_or("")).as_bytes())
+            .unwrap_u8()
+            != 1
+        {
+            return Err(AppError::Forbidden);
+        }
+    } else if !s.config.bind.ip().is_loopback() && !s.config.local_container {
+        return Err(AppError::Forbidden);
+    }
+    if i.email.len() > 320
+        || !i.email.contains('@')
+        || i.name.trim().is_empty()
+        || i.name.len() > 200
+        || i.password.len() > 1024
+    {
+        return Err(AppError::Invalid(
+            "Enter a name, email and password.".into(),
+        ));
+    }
+    // Keep the first-account reservation across provider creation and local bootstrap.
+    let mut tx = s.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(170329415)")
+        .execute(&mut *tx)
+        .await?;
+    let first: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT 1 FROM users) AND NOT EXISTS(SELECT 1 FROM organizations)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !first {
+        return Err(AppError::Forbidden);
+    }
+    let created=z.request(HttpMethod::POST,"/v2/users/human",Some(json!({"username":i.email,"organization":{"orgId":z.config.org_id},"profile":{"givenName":i.name,"familyName":"Owner"},"email":{"email":i.email,"isVerified":true},"password":{"password":i.password,"changeRequired":false}}))).await?;
+    let subject = value_string(&created, "/userId")?;
+    let user = ensure_identity(
+        &mut tx,
+        &z.config.issuer,
+        subject,
+        &i.name,
+        Some(&i.email),
+        false,
+    )
+    .await?;
+    sqlx::query("INSERT INTO identity_administrators(identity_id) SELECT id FROM external_identities WHERE user_id=$1 AND issuer=$2 ON CONFLICT DO NOTHING").bind(user).bind(&z.config.issuer).execute(&mut *tx).await?;
+    let org = s.authz.bootstrap_org_in_tx(&mut tx, user).await?;
+    sqlx::query("INSERT INTO browser_bootstraps(user_id,org_id) VALUES($1,$2)")
+        .bind(user)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let v=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":subject},"password":{"password":i.password}},"lifetime":"3600s"}))).await?;
+    complete(
+        &s,
+        &z,
+        value_string(&v, "/sessionId")?,
+        value_string(&v, "/sessionToken")?,
+        None,
+        &i.login_token,
+    )
+    .await
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PasskeyBegin {
+    login_name: String,
+    login_token: String,
+    auth_request: Option<String>,
+}
+async fn passkey_begin(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Json(i): Json<PasskeyBegin>,
+) -> AppResult<Response> {
+    preauth(&s, &h, &i.login_token)?;
+    let z = ZitadelClient::for_state(&s)?;
+    let domain = url::Url::parse(&s.config.public_origin)
+        .map_err(|_| AppError::Unauthorized)?
+        .host_str()
+        .ok_or(AppError::Unauthorized)?
+        .to_owned();
+    let v=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"loginName":i.login_name}},"challenges":{"webAuthN":{"domain":domain,"userVerificationRequirement":"USER_VERIFICATION_REQUIREMENT_REQUIRED"}},"lifetime":"300s"}))).await?;
+    let flow = random()?;
+    sqlx::query("DELETE FROM identity_login_flows WHERE expires_at<=now()")
+        .execute(&s.pool)
+        .await?;
+    sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,auth_request) VALUES($1,$2,$3,$4,$5)").bind(hash(&flow)).bind(hash(&i.login_token)).bind(value_string(&v,"/sessionId")?).bind(value_string(&v,"/sessionToken")?).bind(i.auth_request).execute(&s.pool).await?;
+    Ok(response(
+        StatusCode::OK,
+        json!({"flowId":flow,"expiresIn":300,"publicKey":v.pointer("/challenges/webAuthN/publicKeyCredentialRequestOptions").cloned().unwrap_or_else(||v["challenges"]["webAuthN"].clone())}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PasskeyFinish {
+    flow_id: String,
+    login_token: String,
+    credential: Value,
+}
+async fn passkey_finish(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Json(i): Json<PasskeyFinish>,
+) -> AppResult<Response> {
+    preauth(&s, &h, &i.login_token)?;
+    let z = ZitadelClient::for_state(&s)?;
+    let flow=sqlx::query("DELETE FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING *").bind(hash(&i.flow_id)).bind(hash(&i.login_token)).fetch_optional(&s.pool).await?.ok_or(AppError::LoginExpired)?;
+    let id: String = flow.get("provider_session_id");
+    let v=z.request(HttpMethod::PATCH,&format!("/v2/sessions/{}",segment(&id)?),Some(json!({"checks":{"webAuthN":{"credentialAssertionData":i.credential}},"lifetime":"3600s"}))).await?;
+    complete(
+        &s,
+        &z,
+        &id,
+        value_string(&v, "/sessionToken")?,
+        flow.get::<Option<String>, _>("auth_request").as_deref(),
+        &i.login_token,
+    )
+    .await
+}
+pub(super) async fn ensure_identity(
+    conn: &mut sqlx::PgConnection,
+    issuer: &str,
+    subject: &str,
+    name: &str,
+    email: Option<&str>,
+    recovery: bool,
+) -> AppResult<Uuid> {
+    if let Some(id)=sqlx::query_scalar::<_,Uuid>("SELECT e.user_id FROM external_identities e JOIN users u ON u.id=e.user_id WHERE e.issuer=$1 AND e.subject=$2 AND u.active").bind(issuer).bind(subject).fetch_optional(&mut *conn).await?{return Ok(id);}
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM external_identities WHERE issuer=$1 AND subject=$2)",
+    )
+    .bind(issuer)
+    .bind(subject)
+    .fetch_one(&mut *conn)
+    .await?
+    {
+        return Err(AppError::Forbidden);
+    }
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name,email) VALUES($1,$2,$3)")
+        .bind(id)
+        .bind(name.chars().take(200).collect::<String>())
+        .bind(email)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject,recovery) VALUES($1,$2,$3,$4,$5)").bind(Uuid::new_v4()).bind(id).bind(issuer).bind(subject).bind(recovery).execute(&mut *conn).await?;
+    Ok(id)
+}
+async fn complete(
+    s: &AppState,
+    z: &ZitadelClient,
+    session_id: &str,
+    session_token: &str,
+    auth_request: Option<&str>,
+    login_token: &str,
+) -> AppResult<Response> {
+    let result = z.get_session(session_id).await?;
+    let session = &result["session"];
+    if session["expirationDate"]
+        .as_str()
+        .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+        .is_none_or(|v| v.timestamp() <= chrono::Utc::now().timestamp())
+    {
+        return Err(AppError::Unauthorized);
+    }
+    let expires = session["expirationDate"]
+        .as_str()
+        .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+        .ok_or(AppError::Unauthorized)?
+        .timestamp()
+        .min(chrono::Utc::now().timestamp() + 3600);
+    let sub = value_string(session, "/factors/user/id")?;
+    let password = session.pointer("/factors/password").is_some();
+    let passkey = session.pointer("/factors/webAuthN").is_some();
+    let external = session.pointer("/factors/intent").is_some();
+    if !password && !passkey && !external {
+        return Err(AppError::Unauthorized);
+    }
+    let designated_recovery:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM external_identities WHERE issuer=$1 AND subject=$2 AND recovery)").bind(&z.config.issuer).bind(sub).fetch_one(&s.pool).await?;
+    let policy = z
+        .request(
+            HttpMethod::GET,
+            &format!(
+                "/v2/settings/login?ctx.orgId={}",
+                segment(&z.config.org_id)?
+            ),
+            None,
+        )
+        .await?;
+    let policy = &policy["settings"];
+    if !external
+        && !designated_recovery
+        && !policy["allowLocalAuthentication"]
+            .as_bool()
+            .or_else(|| policy["allowUsernamePassword"].as_bool())
+            .unwrap_or(false)
+    {
+        return Err(AppError::Forbidden);
+    }
+    if external && !policy["allowExternalIdp"].as_bool().unwrap_or(false) {
+        return Err(AppError::Forbidden);
+    }
+    if passkey && policy["passkeysType"].as_str() == Some("PASSKEYS_TYPE_NOT_ALLOWED") {
+        return Err(AppError::Forbidden);
+    }
+    let methods = z
+        .request(
+            HttpMethod::GET,
+            &format!("/v2/users/{}/authentication_methods", segment(sub)?),
+            None,
+        )
+        .await?;
+    let enrolled_totp = methods["authMethodTypes"].as_array().is_some_and(|types| {
+        types
+            .iter()
+            .any(|v| v.as_str() == Some("AUTHENTICATION_METHOD_TYPE_TOTP"))
+    });
+    if (policy["forceMfa"].as_bool().unwrap_or(false) || enrolled_totp)
+        && !passkey
+        && session.pointer("/factors/totp").is_none()
+    {
+        let flow = random()?;
+        sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,auth_request) VALUES($1,$2,$3,$4,$5)").bind(hash(&flow)).bind(hash(login_token)).bind(session_id).bind(session_token).bind(auth_request).execute(&s.pool).await?;
+        return Ok(response(
+            StatusCode::ACCEPTED,
+            json!({"mfaRequired":true,"mfaEnrollmentRequired":!enrolled_totp,"flowId":flow,"expiresIn":300}),
+        ));
+    }
+    let u = z
+        .request(
+            HttpMethod::GET,
+            &format!("/v2/users/{}", segment(sub)?),
+            None,
+        )
+        .await?;
+    if u["user"]["state"].as_str() != Some("USER_STATE_ACTIVE")
+        || u["user"]["details"]["resourceOwner"].as_str() != Some(z.config.org_id.as_str())
+    {
+        return Err(AppError::Unauthorized);
+    }
+    let tenant_role = super::tenant_roles::current(z, sub).await?;
+
+    let mut tx = s.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(170329416)")
+        .execute(&mut *tx)
+        .await?;
+    let known = sqlx::query(
+        "SELECT e.user_id,e.recovery FROM external_identities e WHERE e.issuer=$1 AND e.subject=$2",
+    )
+    .bind(&z.config.issuer)
+    .bind(sub)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let recovery = known.as_ref().is_some_and(|r| r.get::<bool, _>("recovery"));
+    if z.config.hosted && !external && !recovery {
+        return Err(AppError::Forbidden);
+    }
+    let bootstrap = z.config.bootstrap_subject.as_deref() == Some(sub);
+    let invitations=sqlx::query("SELECT org_id FROM identity_invitations WHERE issuer=$1 AND subject=$2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())").bind(&z.config.issuer).bind(sub).fetch_all(&mut *tx).await?;
+    if known.is_none() && !bootstrap && invitations.is_empty() && !tenant_role.grants_membership() {
+        return Err(AppError::Forbidden);
+    }
+    let name = u
+        .pointer("/user/human/profile/displayName")
+        .and_then(Value::as_str)
+        .unwrap_or("Studio member");
+    let email = u.pointer("/user/human/email/email").and_then(Value::as_str);
+    let user = ensure_identity(&mut tx, &z.config.issuer, sub, name, email, recovery).await?;
+    if bootstrap
+        && !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM browser_bootstraps WHERE user_id=$1)",
+        )
+        .bind(user)
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        let org = s.authz.bootstrap_org_in_tx(&mut tx, user).await?;
+        sqlx::query("INSERT INTO browser_bootstraps(user_id,org_id) VALUES($1,$2)")
+            .bind(user)
+            .bind(org)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if bootstrap {
+        sqlx::query("INSERT INTO identity_administrators(identity_id) SELECT id FROM external_identities WHERE user_id=$1 AND issuer=$2 ON CONFLICT DO NOTHING").bind(user).bind(&z.config.issuer).execute(&mut *tx).await?;
+    }
+    super::tenant_roles::synchronize(s, &mut tx, user, tenant_role).await?;
+    for inv in invitations {
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
+            .bind(inv.get::<Uuid, _>("org_id"))
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("DELETE FROM identity_invitations WHERE issuer=$1 AND subject=$2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())").bind(&z.config.issuer).bind(sub).execute(&mut *tx).await?;
+    let active: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memberships WHERE user_id=$1 AND active)")
+            .bind(user)
+            .fetch_one(&mut *tx)
+            .await?;
+    if !active {
+        return Err(AppError::Forbidden);
+    }
+    tx.commit().await?;
+    if let Some(request) = auth_request {
+        let v = z
+            .request(
+                HttpMethod::POST,
+                &format!("/v2/oidc/auth_requests/{}", segment(request)?),
+                Some(json!({"session":{"sessionId":session_id,"sessionToken":session_token}})),
+            )
+            .await?;
+        let redirect = value_string(&v, "/callbackUrl")?;
+        return Ok(response(StatusCode::OK, json!({"redirectUrl":redirect})));
+    }
+    sqlx::query("INSERT INTO audit_events(org_id,actor_id,action,data) SELECT org_id,$1,'identity.login',$2 FROM memberships WHERE user_id=$1 AND active")
+        .bind(user).bind(json!({"issuer":z.config.issuer,"subject":sub,"recovery":recovery})).execute(&s.pool).await?;
+    let token = random()?;
+    let csrf = random()?;
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at,identity_id,provider_session_id,provider_verified_at,authentication_time) SELECT $1,$2,$3,$4,$5,to_timestamp($9),id,$6,now(),now() FROM external_identities WHERE user_id=$2 AND issuer=$7 AND subject=$8")
+      .bind(id).bind(user).bind(hash(&token)).bind(csrf).bind(if recovery{"recovery"}else{"oidc"}).bind(session_id).bind(&z.config.issuer).bind(sub).bind(expires as f64).execute(&s.pool).await?;
+    let mut r = response(StatusCode::OK, json!({"userId":user}));
+    set_cookie(
+        s,
+        &mut r,
+        "session",
+        &token,
+        expires - chrono::Utc::now().timestamp(),
+    )?;
+    Ok(r)
+}
+pub(super) async fn audit_identity(
+    s: &AppState,
+    user: Uuid,
+    action: &str,
+    mut data: Value,
+) -> AppResult<()> {
+    if let Some(fields) = data.as_object_mut() {
+        fields.entry("outcome").or_insert(json!("success"));
+        fields.insert("correlationId".into(), json!(Uuid::new_v4()));
+        fields.insert("actingOnBehalfOf".into(), Value::Null);
+    }
+    sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) SELECT org_id,$1,$1,$2,$3 FROM memberships WHERE user_id=$1 AND active")
+        .bind(user).bind(action).bind(data).execute(&s.pool).await?;
+    Ok(())
+}
+pub async fn active(s: &AppState, id: Uuid, user: Uuid) -> AppResult<bool> {
+    let row=sqlx::query("SELECT b.provider_session_id,b.provider_verified_at,b.authentication_time,e.subject,e.issuer,e.recovery FROM browser_sessions b JOIN external_identities e ON e.id=b.identity_id JOIN users u ON u.id=e.user_id WHERE b.id=$1 AND b.user_id=$2 AND b.expires_at>now() AND u.active AND EXISTS(SELECT 1 FROM memberships WHERE user_id=u.id AND active)").bind(id).bind(user).fetch_optional(&s.pool).await?;
+    let Some(row) = row else { return Ok(false) };
+    let z = ZitadelClient::for_state(s)?;
+    if row.get::<String, _>("issuer") != z.config.issuer {
+        return Ok(false);
+    }
+    let tenant_role = super::tenant_roles::current(&z, &row.get::<String, _>("subject")).await?;
+    if tenant_role != super::tenant_roles::CurrentRole::Unmanaged {
+        let mut tx = s.pool.begin().await?;
+        super::tenant_roles::synchronize(s, &mut tx, user, tenant_role).await?;
+        tx.commit().await?;
+    }
+    let verified: Option<chrono::DateTime<chrono::Utc>> = row.get("provider_verified_at");
+    if verified.is_some_and(|t| chrono::Utc::now().signed_duration_since(t).num_seconds() < 30) {
+        return Ok(true);
+    }
+    let provider_session: Option<String> = row.get("provider_session_id");
+    let Some(provider_session) = provider_session else {
+        return Ok(false);
+    };
+    if !provider_session_valid(&z, &provider_session, &row.get::<String, _>("subject")).await? {
+        return Ok(false);
+    }
+    let u = z
+        .request(
+            HttpMethod::GET,
+            &format!("/v2/users/{}", segment(&row.get::<String, _>("subject"))?),
+            None,
+        )
+        .await?;
+    if u["user"]["state"].as_str() != Some("USER_STATE_ACTIVE") {
+        return Ok(false);
+    }
+    sqlx::query("UPDATE browser_sessions SET provider_verified_at=now() WHERE id=$1")
+        .bind(id)
+        .execute(&s.pool)
+        .await?;
+    Ok(true)
+}
+pub(super) async fn provider_session_valid(
+    z: &ZitadelClient,
+    id: &str,
+    subject: &str,
+) -> AppResult<bool> {
+    let result = match z.get_session(id).await {
+        Ok(result) => result,
+        Err(AppError::NotFound | AppError::Unauthorized | AppError::Forbidden) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    Ok(result
+        .pointer("/session/expirationDate")
+        .and_then(Value::as_str)
+        .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+        .is_some_and(|v| v.timestamp() > chrono::Utc::now().timestamp())
+        && result
+            .pointer("/session/factors/user/id")
+            .and_then(Value::as_str)
+            == Some(subject))
+}
+async fn end_provider_session(State(s): State<AppState>, u: CurrentUser) -> AppResult<Response> {
+    let id: Option<String> = sqlx::query_scalar(
+        "SELECT provider_session_id FROM browser_sessions WHERE id=$1 AND user_id=$2",
+    )
+    .bind(u.session_id)
+    .bind(u.user_id)
+    .fetch_optional(&s.pool)
+    .await?
+    .flatten();
+    let response = super::logout(State(s.clone()), u).await?;
+    if let Some(id) = id
+        && let Ok(z) = ZitadelClient::for_state(&s)
+        && z.request(
+            HttpMethod::DELETE,
+            &format!("/v2/sessions/{}", segment(&id)?),
+            None,
+        )
+        .await
+        .is_err()
+    {
+        tracing::warn!("Upstream session termination unavailable; local session revoked");
+    }
+    Ok(response)
+}
+
+pub async fn oidc_login(s: &AppState, h: &HeaderMap) -> AppResult<Response> {
+    if h.get(header::ORIGIN)
+        .is_some_and(|v| v.to_str().ok() != Some(&s.config.public_origin))
+    {
+        return Err(AppError::Forbidden);
+    }
+    let z = ZitadelClient::for_state(s)?;
+    let d = z
+        .send(
+            HttpMethod::GET,
+            "/.well-known/openid-configuration",
+            None,
+            false,
+        )
+        .await?;
+    if d["issuer"].as_str() != Some(&z.config.issuer) {
+        return Err(AppError::Unauthorized);
+    }
+    let mut url = url::Url::parse(value_string(&d, "/authorization_endpoint")?)
+        .map_err(|_| AppError::Unauthorized)?;
+    if !url.as_str().starts_with(&format!("{}/", z.config.issuer)) {
+        return Err(AppError::Unauthorized);
+    }
+    let state = random()?;
+    let binding = random()?;
+    let nonce = random()?;
+    let verifier = random()?;
+    sqlx::query("INSERT INTO browser_logins(state_hash,binding_hash,nonce,verifier,expires_at) VALUES($1,$2,$3,$4,now()+interval '10 minutes')").bind(hash(&state)).bind(hash(&binding)).bind(&nonce).bind(&verifier).execute(&s.pool).await?;
+    url.query_pairs_mut().extend_pairs([
+        ("client_id", z.config.client_id.as_str()),
+        (
+            "redirect_uri",
+            &format!("{}/auth/callback", s.config.public_origin),
+        ),
+        ("response_type", "code"),
+        ("scope", "openid profile email"),
+        ("state", &state),
+        ("nonce", &nonce),
+        (
+            "code_challenge",
+            &URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())),
+        ),
+        ("code_challenge_method", "S256"),
+        ("max_age", "300"),
+    ]);
+    let mut r = response(StatusCode::SEE_OTHER, json!({}));
+    r.headers_mut().insert(
+        header::LOCATION,
+        url.as_str().parse().map_err(|_| AppError::Unauthorized)?,
+    );
+    set_cookie(s, &mut r, "login", &binding, 600)?;
+    Ok(r)
+}
+pub async fn oidc_callback(
+    s: &AppState,
+    h: &HeaderMap,
+    code: &str,
+    state: &str,
+) -> AppResult<Response> {
+    let binding = cookie(h, &cookie_name(s, "login"))?;
+    let row=sqlx::query("DELETE FROM browser_logins WHERE state_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING nonce,verifier").bind(hash(state)).bind(hash(&binding)).fetch_optional(&s.pool).await?.ok_or(AppError::Unauthorized)?;
+    let z = ZitadelClient::for_state(s)?;
+    let mut form = vec![
+        ("client_id".to_owned(), z.config.client_id.clone()),
+        ("grant_type".into(), "authorization_code".into()),
+        ("code".into(), code.into()),
+        (
+            "redirect_uri".into(),
+            format!("{}/auth/callback", s.config.public_origin),
+        ),
+        ("code_verifier".into(), row.get("verifier")),
+    ];
+    if let Some(path) = &z.config.client_secret_file {
+        form.push((
+            "client_secret".into(),
+            tokio::fs::read_to_string(path)
+                .await
+                .map_err(|_| AppError::Unavailable("OIDC client credential unavailable.".into()))?
+                .trim()
+                .into(),
+        ));
+    }
+    let issuer = url::Url::parse(&z.config.issuer).map_err(|_| AppError::Unauthorized)?;
+    let r = z
+        .client
+        .post(format!("{}/oauth/v2/token", z.config.api_url))
+        .header(
+            "Host",
+            issuer[url::Position::BeforeHost..url::Position::AfterPort].to_owned(),
+        )
+        .form(&form)
+        .send()
+        .await
+        .map_err(|_| AppError::Unavailable("Identity service unavailable.".into()))?;
+    if !r.status().is_success() {
+        return Err(AppError::Unauthorized);
+    }
+    let v: Value = r.json().await.map_err(|_| AppError::Unauthorized)?;
+    let claims = z
+        .verify_jwt(value_string(&v, "/id_token")?, &z.config.client_id)
+        .await?;
+    if claims["nonce"].as_str() != Some(row.get::<String, _>("nonce").as_str()) {
+        return Err(AppError::Unauthorized);
+    }
+    let subject = value_string(&claims, "/sub")?;
+    let auth_time = claims["auth_time"].as_i64().ok_or(AppError::Unauthorized)?;
+    if chrono::Utc::now().timestamp() - auth_time > 300 {
+        return Err(AppError::Unauthorized);
+    }
+    // ZITADEL v4.20's v2 OIDC sid is the SessionService session ID. Legacy
+    // V1 sessions do not have the same revocation authority and are not admitted.
+    let provider_session = value_string(&claims, "/sid")?;
+    if provider_session.starts_with("V1_") {
+        return Err(AppError::Unauthorized);
+    }
+    let verified = z.get_session(provider_session).await?;
+    if verified
+        .pointer("/session/factors/user/id")
+        .and_then(Value::as_str)
+        != Some(subject)
+    {
+        return Err(AppError::Unauthorized);
+    }
+    let completed = complete(s, &z, provider_session, "", None, &binding).await?;
+    redirect_completion(completed).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProviderBegin {
+    login_token: String,
+    auth_request: Option<String>,
+}
+async fn provider_begin(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(i): Json<ProviderBegin>,
+) -> AppResult<Response> {
+    preauth(&s, &h, &i.login_token)?;
+    let z = ZitadelClient::for_state(&s)?;
+    segment(&id)?;
+    let known: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM identity_providers WHERE id=$1)")
+            .bind(&id)
+            .fetch_one(&s.pool)
+            .await?;
+    if !known && env::var("STUDIO_ZITADEL_UPSTREAM_IDP_ID").ok().as_deref() != Some(&id) {
+        return Err(AppError::Forbidden);
+    }
+    let flow = random()?;
+    let success = format!(
+        "{}/auth/providers/callback?flow={flow}",
+        s.config.public_origin
+    );
+    let v = z
+        .request(
+            HttpMethod::POST,
+            "/v2/idp_intents",
+            Some(json!({"idpId":id,"urls":{"successUrl":success,"failureUrl":success}})),
+        )
+        .await?;
+    sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,auth_request) VALUES($1,$2,'','',$3)").bind(hash(&flow)).bind(hash(&i.login_token)).bind(i.auth_request).execute(&s.pool).await?;
+    Ok(response(
+        StatusCode::OK,
+        json!({"redirectUrl":value_string(&v,"/authUrl")?}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderCallback {
+    flow: String,
+    id: Option<String>,
+    token: Option<String>,
+    idp_intent_id: Option<String>,
+    idp_intent_token: Option<String>,
+    error: Option<String>,
+}
+async fn provider_callback(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(i): Query<ProviderCallback>,
+) -> AppResult<Response> {
+    if i.error.is_some() {
+        return Err(AppError::Unauthorized);
+    }
+    let binding = cookie(&h, &cookie_name(&s, "login"))?;
+    let row=sqlx::query("DELETE FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING auth_request").bind(hash(&i.flow)).bind(hash(&binding)).fetch_optional(&s.pool).await?.ok_or(AppError::LoginExpired)?;
+    let id =
+        i.id.as_deref()
+            .or(i.idp_intent_id.as_deref())
+            .ok_or(AppError::Unauthorized)?;
+    let token = i
+        .token
+        .as_deref()
+        .or(i.idp_intent_token.as_deref())
+        .ok_or(AppError::Unauthorized)?;
+    let z = ZitadelClient::for_state(&s)?;
+    let intent = z
+        .request(
+            HttpMethod::POST,
+            &format!("/v2/idp_intents/{}", segment(id)?),
+            Some(json!({"idpIntentToken":token})),
+        )
+        .await?;
+    let subject = if let Some(subject) = intent["userId"].as_str().filter(|s| !s.is_empty()) {
+        subject.to_owned()
+    } else {
+        let mut create = intent
+            .get("createUser")
+            .or_else(|| intent.get("addHumanUser"))
+            .cloned()
+            .ok_or(AppError::Unauthorized)?;
+        let path = if intent.get("createUser").is_some() {
+            create["organizationId"] = json!(z.config.org_id);
+            "/v2/users/new"
+        } else {
+            create["organization"] = json!({"orgId":z.config.org_id});
+            "/v2/users/human"
+        };
+        z.request(HttpMethod::POST, path, Some(create)).await?["userId"]
+            .as_str()
+            .ok_or(AppError::Unauthorized)?
+            .to_owned()
+    };
+    let session=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":subject},"idpIntent":{"idpIntentId":id,"idpIntentToken":token}},"lifetime":"3600s"}))).await?;
+    let r = complete(
+        &s,
+        &z,
+        value_string(&session, "/sessionId")?,
+        value_string(&session, "/sessionToken")?,
+        row.get::<Option<String>, _>("auth_request").as_deref(),
+        &binding,
+    )
+    .await?;
+    redirect_completion(r).await
+}
+async fn redirect_completion(r: Response) -> AppResult<Response> {
+    let status = r.status();
+    let (mut parts, body) = r.into_parts();
+    let bytes = axum::body::to_bytes(body, 16384)
+        .await
+        .map_err(|_| AppError::Unauthorized)?;
+    let result: Value = serde_json::from_slice(&bytes).map_err(|_| AppError::Unauthorized)?;
+    let target = if let Some(url) = result["redirectUrl"].as_str() {
+        url.to_owned()
+    } else if status == StatusCode::ACCEPTED {
+        format!(
+            "/?mfa={}{}",
+            result["flowId"].as_str().ok_or(AppError::Unauthorized)?,
+            if result["mfaEnrollmentRequired"] == true {
+                "&enroll=1"
+            } else {
+                ""
+            }
+        )
+    } else {
+        "/".into()
+    };
+    parts.status = StatusCode::SEE_OTHER;
+    parts.headers.insert(
+        header::LOCATION,
+        target.parse().map_err(|_| AppError::Unauthorized)?,
+    );
+    Ok(Response::from_parts(parts, axum::body::Body::empty()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MfaFinish {
+    flow_id: String,
+    login_token: String,
+    code: String,
+    #[serde(default)]
+    enroll: bool,
+}
+async fn mfa_finish(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Json(i): Json<MfaFinish>,
+) -> AppResult<Response> {
+    preauth(&s, &h, &i.login_token)?;
+    if i.code.len() != 6 || !i.code.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(AppError::Invalid(
+            "Enter the six-digit authenticator code.".into(),
+        ));
+    }
+    let z = ZitadelClient::for_state(&s)?;
+    let row=sqlx::query("SELECT * FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2 AND expires_at>now()").bind(hash(&i.flow_id)).bind(hash(&i.login_token)).fetch_optional(&s.pool).await?.ok_or(AppError::LoginExpired)?;
+    let id: String = row.get("provider_session_id");
+    if i.enroll {
+        let session = z.get_session(&id).await?;
+        let sub = value_string(&session, "/session/factors/user/id")?;
+        z.request(
+            HttpMethod::POST,
+            &format!("/v2/users/{}/totp/verify", segment(sub)?),
+            Some(json!({"code":i.code})),
+        )
+        .await?;
+    }
+    let v = z
+        .request(
+            HttpMethod::PATCH,
+            &format!("/v2/sessions/{}", segment(&id)?),
+            Some(json!({"checks":{"totp":{"code":i.code}}})),
+        )
+        .await?;
+    sqlx::query("DELETE FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2")
+        .bind(hash(&i.flow_id))
+        .bind(hash(&i.login_token))
+        .execute(&s.pool)
+        .await?;
+    complete(
+        &s,
+        &z,
+        &id,
+        value_string(&v, "/sessionToken")?,
+        row.get::<Option<String>, _>("auth_request").as_deref(),
+        &i.login_token,
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RecoveryStart {
+    login_name: String,
+    login_token: String,
+}
+async fn recovery_start(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Json(i): Json<RecoveryStart>,
+) -> AppResult<Response> {
+    preauth(&s, &h, &i.login_token)?;
+    let z = ZitadelClient::for_state(&s)?;
+    let users=z.request(HttpMethod::POST,"/v2/users",Some(json!({"queries":[{"userNameQuery":{"userName":i.login_name,"method":"TEXT_QUERY_METHOD_EQUALS_IGNORE_CASE"}},{"organizationIdQuery":{"organizationId":z.config.org_id}}],"query":{"limit":2}}))).await?;
+    let rows = users["result"].as_array().cloned().unwrap_or_default();
+    if rows.len() == 1
+        && let Some(id) = rows[0]["userId"].as_str().or(rows[0]["id"].as_str())
+    {
+        z.request(HttpMethod::POST,&format!("/v2/users/{}/password_reset",segment(id)?),Some(json!({"sendLink":{"urlTemplate":format!("{}/#reset={{{{.UserID}}}}:{{{{.Code}}}}",s.config.public_origin)}}))).await?;
+    }
+    Ok(response(
+        StatusCode::OK,
+        json!({"message":"If the account exists, a recovery link has been sent."}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RecoveryFinish {
+    subject: String,
+    code: String,
+    password: String,
+    login_token: String,
+    email_code: Option<String>,
+}
+async fn recovery_finish(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Json(i): Json<RecoveryFinish>,
+) -> AppResult<Response> {
+    preauth(&s, &h, &i.login_token)?;
+    let z = ZitadelClient::for_state(&s)?;
+    let id = segment(&i.subject)?;
+    z.request(HttpMethod::POST,&format!("/v2/users/{id}/password"),Some(json!({"newPassword":{"password":i.password,"changeRequired":false},"verificationCode":i.code}))).await?;
+    if let Some(code) = i.email_code {
+        z.request(
+            HttpMethod::POST,
+            &format!("/v2/users/{id}/email/verify"),
+            Some(json!({"verificationCode":code})),
+        )
+        .await?;
+    }
+    let session=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":id},"password":{"password":i.password}},"lifetime":"3600s"}))).await?;
+    let result = complete(
+        &s,
+        &z,
+        value_string(&session, "/sessionId")?,
+        value_string(&session, "/sessionToken")?,
+        None,
+        &i.login_token,
+    )
+    .await;
+    if let Some(user) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT user_id FROM external_identities WHERE issuer=$1 AND subject=$2",
+    )
+    .bind(&z.config.issuer)
+    .bind(&i.subject)
+    .fetch_optional(&s.pool)
+    .await?
+    {
+        audit_identity(
+            &s,
+            user,
+            "identity.recovery.complete",
+            json!({"outcome":if result.is_ok(){"success"}else{"failure"}}),
+        )
+        .await?;
+    }
+    result
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MfaEnroll {
+    flow_id: String,
+    login_token: String,
+}
+async fn mfa_enroll(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Json(i): Json<MfaEnroll>,
+) -> AppResult<Response> {
+    preauth(&s, &h, &i.login_token)?;
+    let z = ZitadelClient::for_state(&s)?;
+    let id:Option<String>=sqlx::query_scalar("SELECT provider_session_id FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2 AND expires_at>now()").bind(hash(&i.flow_id)).bind(hash(&i.login_token)).fetch_optional(&s.pool).await?;
+    let session = z.get_session(&id.ok_or(AppError::LoginExpired)?).await?;
+    let sub = value_string(&session, "/session/factors/user/id")?;
+    if session.pointer("/session/factors/password").is_none()
+        && session.pointer("/session/factors/intent").is_none()
+    {
+        return Err(AppError::Unauthorized);
+    }
+    let result = z
+        .request(
+            HttpMethod::POST,
+            &format!("/v2/users/{}/totp", segment(sub)?),
+            Some(json!({})),
+        )
+        .await?;
+    Ok(response(StatusCode::OK, result))
+}

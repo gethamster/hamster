@@ -1,0 +1,1 @@
+ALTER TABLE browser_sessions VALIDATE CONSTRAINT browser_sessions_login_kind_check;

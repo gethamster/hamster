@@ -1,6 +1,7 @@
 //! Fresh, transaction-bound policy snapshots. No long-lived authorization cache.
 mod admin;
 mod admin_policy;
+mod identity_roles;
 use crate::error::{AppError, AppResult};
 pub use admin::router;
 pub use admin::{
@@ -692,7 +693,7 @@ impl Authorization {
             .await?;
             id
         };
-        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT(org_id,user_id) DO UPDATE SET active=true").bind(org).bind(user).execute(&mut *conn).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT(org_id,user_id) DO NOTHING").bind(org).bind(user).execute(&mut *conn).await?;
         sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2) ON CONFLICT DO NOTHING").bind(org).bind(user).execute(&mut *conn).await?;
         seed_roles(&mut *conn, org).await?;
         self.internal_grant(

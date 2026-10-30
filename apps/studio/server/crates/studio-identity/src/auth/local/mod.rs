@@ -1,77 +1,30 @@
-//! Standalone local accounts share Studio's opaque sessions and resource policies.
+//! Compatibility metadata for retired Studio-native password credentials.
 mod config;
-mod password;
-mod routes;
-pub use config::LocalAuthConfig;
-pub(super) fn router() -> axum::Router<AppState> {
-    routes::router()
-}
 use crate::{
     AppState,
     error::{AppError, AppResult},
 };
-use axum::http::{HeaderMap, header};
+pub use config::LocalAuthConfig;
 use serde_json::{Value, json};
 use uuid::Uuid;
-
-fn guard(state: &AppState, headers: &HeaderMap, write: bool) -> AppResult<()> {
-    if !state.config.local_auth.enabled()
-        || state
-            .config
-            .local_auth
-            .validate(
-                &state.config.public_origin,
-                state.config.bind,
-                state.config.local_container,
-                &state.config.federation.mode,
-            )
-            .is_err()
-    {
-        return Err(AppError::NotFound);
-    }
-    let url = url::Url::parse(&state.config.public_origin).map_err(|_| AppError::Forbidden)?;
-    let authority = &url[url::Position::BeforeHost..url::Position::AfterPort];
-    if headers.get(header::HOST).and_then(|v| v.to_str().ok()) != Some(authority)
-        || (write
-            && headers.get(header::ORIGIN).and_then(|v| v.to_str().ok())
-                != Some(state.config.public_origin.as_str()))
-    {
-        return Err(AppError::Forbidden);
-    }
-    Ok(())
+pub(super) fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/auth/local/setup", axum::routing::post(retired))
+        .route("/auth/local/login", axum::routing::post(retired))
+        .route(
+            "/auth/local/account",
+            axum::routing::get(retired).put(retired),
+        )
 }
-fn username(value: &str) -> AppResult<String> {
-    let name = value.trim().to_ascii_lowercase();
-    if !(3..=64).contains(&name.len())
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        || !name.as_bytes()[0].is_ascii_alphanumeric()
-    {
-        return Err(AppError::Invalid(
-            "Use a username of 3–64 letters, numbers, dots, hyphens or underscores.".into(),
-        ));
-    }
-    Ok(name)
+async fn retired() -> AppError {
+    AppError::Conflict("Studio now uses the dedicated identity service. Ask the installation administrator to migrate or recover your account; existing data is preserved.".into())
 }
 pub(super) async fn options(state: &AppState) -> AppResult<Value> {
-    if !state.config.local_auth.enabled() {
-        return Ok(json!({"enabled":false,"setupRequired":false}));
-    }
-    let existing: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM users) OR EXISTS(SELECT 1 FROM organizations)",
-    )
-    .fetch_one(&state.pool)
-    .await?;
-    Ok(json!({"enabled":true,"setupRequired":!existing}))
+    let legacy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM local_credentials)")
+        .fetch_one(&state.pool)
+        .await?;
+    Ok(json!({"enabled":false,"setupRequired":false,"migrationRequired":legacy}))
 }
-pub(super) async fn session_active(state: &AppState, user: Uuid) -> AppResult<bool> {
-    if !state.config.local_auth.enabled() {
-        return Ok(false);
-    }
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM local_credentials c JOIN users u ON u.id=c.user_id WHERE c.user_id=$1 AND c.active AND u.active)")
-        .bind(user).fetch_one(&state.pool).await?)
+pub(super) async fn session_active(_state: &AppState, _user: Uuid) -> AppResult<bool> {
+    Ok(false)
 }
-
-#[cfg(test)]
-mod tests;
