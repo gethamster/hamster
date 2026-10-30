@@ -43,7 +43,7 @@ Source consolidation does not cut over a running installation. Preserve its
 settings, shared work, preview/release records, and accumulated state when
 qualifying an imported candidate.
 
-Adam remains headless agent execution and history. Its authenticated MCP channel exposes `agent_start`, `agent_get`, `agent_update`, and `agent_cancel`; accepted work survives a disconnected client. Private invocations remain owned by their authenticated principal. Generic durable submission and MCP presentation improvements belong in Adam; organization identity, grants, shared objects, and review authority do not move there.
+Adam remains headless agent execution and history. System's MCP surface (`/mcp`) hides Adam's generic invocation tools and exposes named System tools instead; the Discovery agent runs in the team workspace sandbox (see `apps/studio/docs/agent-workflow-protocol.md`). Accepted work survives a disconnected client. Private invocations remain owned by their authenticated principal. Generic durable submission and MCP presentation improvements belong in Adam; organization identity, grants, shared objects, and review authority do not move there.
 
 External-agent consent and credential records belong to Studio's existing identity and PostgreSQL authority. Every delegated operation must use current Casbin checks and the same owning commands, Yjs edits/checkpoints, and v2 acceptance path that its frontend uses. Do not create parallel shared-thread/document stores or a replacement login in Adam Runs or the old System dashboard.
 

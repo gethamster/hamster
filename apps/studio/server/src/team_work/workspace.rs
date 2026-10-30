@@ -315,13 +315,13 @@ pub(crate) fn require_project(
     }
 }
 
-/// Seconds without Chief traffic before an active workspace is stopped.
-fn idle_after() -> i64 {
+/// Seconds without Chief traffic before an active workspace is stopped. The team
+/// workspace is always on unless an installation opts into idle pausing.
+fn idle_after() -> Option<i64> {
     studio_core::env::var("STUDIO_WORKSPACE_IDLE_SECONDS")
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|v: &i64| *v >= 5)
-        .unwrap_or(900)
 }
 
 /// Mark one quiet active workspace idle. Every workspace callback during a turn
@@ -330,7 +330,10 @@ fn idle_after() -> i64 {
 /// Conversation transcripts are copied into Studio first (ADR 0008), so stopping compute
 /// loses no history. A harness that cannot be read delays sleep for up to three idle periods.
 pub async fn idle_one(state: &AppState) -> AppResult<bool> {
-    let quiet = idle_after() as f64;
+    let Some(quiet) = idle_after() else {
+        return Ok(false);
+    };
+    let quiet = quiet as f64;
     let candidate: Option<(Uuid, bool)> = sqlx::query_as("SELECT project_id,last_activity_at<now()-make_interval(secs=>$1*3) FROM team_workspaces WHERE phase='active' AND last_activity_at<now()-make_interval(secs=>$1) ORDER BY last_activity_at LIMIT 1")
         .bind(quiet)
         .fetch_optional(&state.pool)

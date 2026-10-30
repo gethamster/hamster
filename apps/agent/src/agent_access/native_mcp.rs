@@ -1,14 +1,13 @@
-//! Guard public SDK invocation operations before its persisted-output reads.
+//! System MCP front door (ADR 0007/0008). It never runs an agent: `tools/list` offers
+//! only the named System tools, the SDK's generic `agent_*` tools are refused, and
+//! `discovery_ask` reaches the Discovery agent through Studio in the team workspace.
 use super::StudioAccess;
 use adam::channel::ChannelMethod;
 use adam::channel::{
     compiled_channel::{Channel, CompiledChannel},
     http::{ChannelRequest, ChannelResponse, ResponseBody},
-    invocation::{InvocationRunError, idempotent_invocation_run_id, prepare_invocation_metadata},
-    route_context::{RouteChannelName, RouteInvocationRuns},
-    routes::{HttpRouteDefinition, RouteDefinition, RouteHandlerArgs, route_handler},
+    routes::{HttpRouteDefinition, RouteDefinition, route_handler},
 };
-use adam_protocol::{AuthAttributeValue, SessionAuthContext, UserContent};
 use futures::StreamExt;
 use serde::{
     Deserialize,
@@ -17,8 +16,10 @@ use serde::{
 use serde_json::{Value, json};
 use std::{collections::HashSet, fmt, sync::Arc};
 
-/// Keep SDK routing, OAuth metadata, schemas and owning execution unchanged.
-/// The authored wrapper adds only a live owner check before native tool calls.
+/// Keep SDK routing, OAuth metadata and the named System tools. The SDK always mounts
+/// its generic `agent_*` invocation tools, which would run an agent in this front door;
+/// they are hidden from `tools/list` and refused, so the Discovery agent only ever runs
+/// in the team workspace (through `discovery_ask`).
 pub fn guard_channel(channel: Channel) -> Channel {
     let routes = channel
         .routes
@@ -32,17 +33,15 @@ pub fn guard_channel(channel: Channel) -> Channel {
                     handler: route_handler(move |request, args| {
                         let original = original.clone();
                         async move {
-                            let authority = match preflight(&request, &args).await {
-                                Ok(authority) => authority,
-                                Err(error) => return Ok(denied(error)),
-                            };
-                            let publication_request = request.clone();
-                            let response = original(request, args).await?;
-                            match authority {
-                                Some(authority) => {
-                                    publish(response, publication_request, authority).await
+                            match screen(&request).await {
+                                Ok(Screen::Pass) => original(request, args).await,
+                                Ok(Screen::Instruct) => {
+                                    Ok(instruct(original(request, args).await?).await)
                                 }
-                                None => Ok(response),
+                                Ok(Screen::Answer(body)) => {
+                                    Ok(ChannelResponse::json(http::StatusCode::OK, &body))
+                                }
+                                Err(error) => Ok(denied(error)),
                             }
                         }
                     }),
@@ -64,6 +63,42 @@ pub fn guard_channel(channel: Channel) -> Channel {
     Arc::new(guarded)
 }
 
+/// One public MCP surface: inside a workspace or thread sandbox the channel answers
+/// nothing, so only the host front door serves `/mcp`.
+pub fn front_door_only(channel: Channel) -> Channel {
+    if !crate::minion::active() {
+        return channel;
+    }
+    let routes = channel
+        .routes
+        .iter()
+        .map(|route| match route {
+            RouteDefinition::Http(route) => RouteDefinition::Http(HttpRouteDefinition {
+                method: route.method,
+                path: route.path.clone(),
+                handler: route_handler(|_, _| async {
+                    Ok(ChannelResponse::json(
+                        http::StatusCode::NOT_FOUND,
+                        &json!({"error":"MCP is served by the System front door, not inside a sandbox."}),
+                    ))
+                }),
+            }),
+            _ => route.clone(),
+        })
+        .collect();
+    let mut closed = CompiledChannel::new(
+        routes,
+        channel.adapter.clone(),
+        channel.cors.clone(),
+        channel.receive.clone(),
+        channel.turn_policy,
+    )
+    .with_metadata(channel.metadata.clone());
+    closed.has_state = channel.has_state;
+    closed.event_names = channel.event_names.clone();
+    Arc::new(closed)
+}
+
 fn denied(error: anyhow::Error) -> ChannelResponse {
     ChannelResponse::json(
         http::StatusCode::FORBIDDEN,
@@ -71,293 +106,115 @@ fn denied(error: anyhow::Error) -> ChannelResponse {
     )
 }
 
-struct Authority {
-    root: String,
-    grant: String,
-    revision: String,
-    access: StudioAccess,
+enum Screen {
+    Pass,
+    Answer(Value),
+    Instruct,
 }
 
-/// SDK80c executes MCP calls lazily in the SSE body, after the route returns.
-/// Revalidate after each awaited chunk and before exposing any of its bytes.
-async fn publish(
-    mut response: ChannelResponse,
-    request: ChannelRequest,
-    authority: Authority,
-) -> Result<ChannelResponse, adam::channel::BoxError> {
-    match response.body {
-        ResponseBody::Bytes(_) => {
-            if let Err(error) = authority.revalidate(&request).await {
-                return Ok(denied(error));
-            }
-        }
-        ResponseBody::Stream(stream) => {
-            response.body = ResponseBody::Stream(Box::pin(futures::stream::try_unfold(
-                (stream, authority, request),
-                |(mut stream, authority, request)| async move {
-                    // The owning SDK invocation is lazy: do not poll it with
-                    // authority that expired after the route was constructed.
-                    authority.revalidate(&request).await?;
-                    match stream.next().await {
-                        Some(chunk) => {
-                            let chunk = chunk?;
-                            authority.revalidate(&request).await?;
-                            Ok(Some((chunk, (stream, authority, request))))
-                        }
-                        None => Ok(None),
-                    }
-                },
-            )));
-        }
-    }
-    Ok(response)
-}
-impl Authority {
-    async fn revalidate(&self, request: &ChannelRequest) -> anyhow::Result<()> {
-        let auth = authenticate(&self.access, request).await?;
-        anyhow::ensure!(
-            grant(&auth)? == self.grant,
-            "Native grant changed before publication"
-        );
-        let revision = configured_revision(&auth)?;
-        anyhow::ensure!(
-            revision == self.revision,
-            "Native runtime changed before publication"
-        );
-        check_existing(&self.access, &self.grant, &self.root, &revision).await
-    }
-}
+/// Sent once per connection in place of the SDK's generic `agent_*` guidance.
+const INSTRUCTIONS: &str = concat!(
+    "Your team's System. Ask the Discovery agent with discovery_ask: it researches, drafts and publishes team knowledge and starts delivery threads. ",
+    "Keep the returned invocationId and poll discovery_status, waiting pollAfterMs, until status is completed or failed. ",
+    "If status is input_required, answer every request with discovery_reply. ",
+    "Reuse the same idempotencyKey to recover a lost response without asking twice. ",
+    "Read published knowledge directly with knowledge_search, knowledge_list, knowledge_get, knowledge_links and knowledge_context. ",
+    "Follow and steer delivery threads with threads_list and thread_status, thread_steer, thread_answer and thread_retry.",
+);
+const INSTRUCTED_MAX_BYTES: usize = 64 * 1024;
 
-async fn authenticate(
-    access: &StudioAccess,
-    request: &ChannelRequest,
-) -> anyhow::Result<SessionAuthContext> {
-    access
-        .authenticate(request)
-        .await
-        .map_err(|_| anyhow::anyhow!("Native lifecycle authorization unavailable"))?
-        .ok_or_else(|| anyhow::anyhow!("Native lifecycle authorization required"))
-}
+const HIDDEN: [&str; 4] = ["agent_start", "agent_get", "agent_update", "agent_cancel"];
 
-fn grant(auth: &SessionAuthContext) -> anyhow::Result<&str> {
-    match auth.attributes.get("agent_connection_id") {
-        Some(AuthAttributeValue::One(grant)) => Ok(grant),
-        _ => anyhow::bail!("Exact native grant unavailable"),
-    }
-}
-
-/// This process's installation-supplied mapping is the same authority used by
-/// external_native::admit_root and signed Studio conversation authentication.
-/// Neither MCP arguments nor a lifecycle result may choose this revision.
-#[allow(clippy::disallowed_methods)] // Installation configuration, outside durable workflow bodies.
-fn configured_revision(auth: &SessionAuthContext) -> anyhow::Result<String> {
-    let organization = match auth.attributes.get("browser_tenant_id") {
-        Some(AuthAttributeValue::One(organization)) => organization,
-        _ => anyhow::bail!("Verified native organization unavailable"),
-    };
-    revision_from_config(
-        &crate::integration_config::var("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON")?,
-        organization,
-    )
-}
-
-fn revision_from_config(config: &str, organization: &str) -> anyhow::Result<String> {
-    anyhow::ensure!(
-        config.len() <= adam::channels::mcp::MCP_REQUEST_BODY_MAX_BYTES,
-        "Native runtime configuration exceeds its bound"
-    );
-    let StrictValue(config) = serde_json::from_str::<StrictValue>(config)?;
-    let runtime = &config[organization];
-    anyhow::ensure!(
-        runtime["applicationId"] == "system-agent",
-        "Native organization runtime is not configured"
-    );
-    let revision = runtime["revision"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("Native organization revision unavailable"))?;
-    anyhow::ensure!(
-        !revision.trim().is_empty()
-            && revision.len() <= 256
-            && !revision.chars().any(char::is_control),
-        "Invalid native organization revision"
-    );
-    Ok(revision.into())
-}
-
-async fn check_existing(
-    access: &StudioAccess,
-    grant: &str,
-    root: &str,
-    revision: &str,
-) -> anyhow::Result<()> {
-    let (status, response) = access
-        .private_operation(
-            "internal/agent/external-native/lifecycle",
-            json!({"grantId":grant,"rootSessionId":root}),
-        )
-        .await?;
-    validate_existing(status, &response, grant, root, revision)
-}
-
-fn validate_existing(
-    status: u16,
-    response: &Value,
-    grant: &str,
-    root: &str,
-    revision: &str,
-) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        status == 200
-            && response["grant"]["id"] == grant
-            && response["rootSessionId"] == root
-            && response["applicationRevision"] == revision
-            && response["conversationId"].as_str().is_some(),
-        "Studio denied exact native root authority"
-    );
-    Ok(())
-}
-
-struct Call {
-    name: String,
-    arguments: serde_json::Map<String, Value>,
-}
-
-fn lifecycle_call(request: &ChannelRequest) -> anyhow::Result<Option<Call>> {
+/// Unambiguous JSON only; `tools/list` is answered here and hidden tools are refused.
+/// Authentication still applies: a list without verified access falls through to the SDK,
+/// which answers it with its usual challenge.
+async fn screen(request: &ChannelRequest) -> anyhow::Result<Screen> {
     anyhow::ensure!(
         request.body.len() <= adam::channels::mcp::MCP_REQUEST_BODY_MAX_BYTES,
         "MCP request exceeds its bound"
     );
     let StrictValue(body) = serde_json::from_slice::<StrictValue>(&request.body)?;
     anyhow::ensure!(body.is_object(), "MCP batch requests are unsupported");
-    if body["method"] != "tools/call" {
-        return Ok(None);
-    }
-    let name = body["params"]["name"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("Missing MCP tool name"))?;
-    if !["agent_start", "agent_get", "agent_update", "agent_cancel"].contains(&name) {
-        return Ok(None);
-    }
-    // A lifecycle notification is unverifiable and cannot admit a native root.
-    anyhow::ensure!(
-        body.get("id").is_some() && body["jsonrpc"] == "2.0",
-        "Native lifecycle requires an exact JSON-RPC request"
-    );
-    let arguments = body["params"]["arguments"]
-        .as_object()
-        .ok_or_else(|| anyhow::anyhow!("Native lifecycle requires typed arguments"))?
-        .clone();
-    Ok(Some(Call {
-        name: name.into(),
-        arguments,
-    }))
-}
-
-fn root(call: &Call, auth: &SessionAuthContext, channel: &str) -> anyhow::Result<String> {
-    if call.name == "agent_start" {
-        anyhow::ensure!(
-            call.arguments
-                .keys()
-                .all(|key| ["message", "outputSchema", "idempotencyKey"].contains(&key.as_str())),
-            "Unknown native start arguments"
-        );
-        let message = call
-            .arguments
-            .get("message")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow::anyhow!("Native start requires a message"))?;
-        let key = call
-            .arguments
-            .get("idempotencyKey")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow::anyhow!("Native start requires a stable idempotencyKey"))?;
-        let schema = call
-            .arguments
-            .get("outputSchema")
-            .map(|schema| {
-                schema
-                    .as_object()
-                    .ok_or_else(|| anyhow::anyhow!("Invalid output schema"))
-            })
-            .transpose()?;
-        let metadata = prepare_invocation_metadata(
-            Some(auth),
-            &UserContent::text(message),
-            schema,
-            Some(key),
-        )?;
-        let token = adam::channel::channel_address::namespace_continuation_token(
-            channel,
-            &metadata.continuation_token,
-        );
-        Ok(idempotent_invocation_run_id(&token))
-    } else {
-        let allowed = if call.name == "agent_update" {
-            &["invocationId", "responses"][..]
-        } else {
-            &["invocationId"][..]
-        };
-        anyhow::ensure!(
-            call.arguments
-                .keys()
-                .all(|key| allowed.contains(&key.as_str())),
-            "Unknown native lifecycle arguments"
-        );
-        let id = call
-            .arguments
-            .get("invocationId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow::anyhow!("Missing native invocation identity"))?;
-        anyhow::ensure!(
-            !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control),
-            "Invalid native invocation identity"
-        );
-        Ok(id.into())
-    }
-}
-
-async fn preflight(
-    request: &ChannelRequest,
-    args: &RouteHandlerArgs,
-) -> anyhow::Result<Option<Authority>> {
-    let Some(call) = lifecycle_call(request)? else {
-        return Ok(None);
-    };
-    let access = StudioAccess::configured()?;
-    let auth = authenticate(&access, request).await?;
-    let revision = configured_revision(&auth)?;
-    let channel = args
-        .extensions
-        .get::<RouteChannelName>()
-        .ok_or_else(|| anyhow::anyhow!("Host route identity unavailable"))?;
-    anyhow::ensure!(channel.0 == "mcp", "Native route channel mismatch");
-    let root = root(&call, &auth, &channel.0)?;
-    let grant = grant(&auth)?;
-    let body = json!({"grantId":grant,"rootSessionId":root});
-    let (status, response) = access
-        .private_operation("internal/agent/external-native/lifecycle", body.clone())
-        .await?;
-    if status == 404 && call.name == "agent_start" {
-        let runs = args
-            .extensions
-            .get::<RouteInvocationRuns>()
-            .ok_or_else(|| anyhow::anyhow!("Owning native run metadata unavailable"))?;
-        match runs.0.get(&root).await {
-            Err(InvocationRunError::NotFound(_)) => {}
-            // Existing or expired generic roots are never retroactively admitted.
-            _ => anyhow::bail!("Existing native root lacks its exact Studio binding"),
+    let id = body.get("id").cloned().unwrap_or(Value::Null);
+    match body["method"].as_str() {
+        Some("tools/call")
+            if body["params"]["name"]
+                .as_str()
+                .is_some_and(|name| HIDDEN.contains(&name)) =>
+        {
+            Ok(Screen::Answer(
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Unknown tool. Ask the Discovery agent with discovery_ask."}}),
+            ))
         }
-        crate::external_native::admit_root(&auth, &root).await?;
-        check_existing(&access, grant, &root, &revision).await?;
-    } else {
-        validate_existing(status, &response, grant, &root, &revision)?;
+        Some("initialize" | "server/discover") => Ok(Screen::Instruct),
+        Some("tools/list") if authenticated(request).await => Ok(Screen::Answer(
+            json!({"jsonrpc":"2.0","id":id,"result":{"tools":crate::mcp_tools::definitions()}}),
+        )),
+        _ => Ok(Screen::Pass),
     }
-    Ok(Some(Authority {
-        root,
-        grant: grant.into(),
-        revision,
-        access,
-    }))
+}
+
+/// Replace the instructions in the SDK's handshake answer, a short JSON or SSE body.
+async fn instruct(response: ChannelResponse) -> ChannelResponse {
+    let ChannelResponse {
+        status,
+        mut headers,
+        body,
+        extensions,
+    } = response;
+    let bytes = match body {
+        ResponseBody::Bytes(bytes) => bytes.to_vec(),
+        ResponseBody::Stream(mut stream) => {
+            let mut collected = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                match chunk {
+                    Ok(chunk) if collected.len() + chunk.len() <= INSTRUCTED_MAX_BYTES => {
+                        collected.extend_from_slice(&chunk)
+                    }
+                    _ => return denied(anyhow::anyhow!("MCP handshake unavailable")),
+                }
+            }
+            collected
+        }
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let rewritten = match serde_json::from_str::<Value>(&text) {
+        Ok(message) => with_instructions(message).to_string(),
+        Err(_) => text
+            .split('\n')
+            .map(
+                |line| match line.strip_prefix("data: ").map(serde_json::from_str) {
+                    Some(Ok(message)) => format!("data: {}", with_instructions(message)),
+                    _ => line.to_owned(),
+                },
+            )
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    headers.remove(http::header::CONTENT_LENGTH);
+    ChannelResponse {
+        status,
+        headers,
+        body: ResponseBody::Bytes(rewritten.into_bytes().into()),
+        extensions,
+    }
+}
+
+fn with_instructions(mut message: Value) -> Value {
+    if let Some(result) = message["result"].as_object_mut()
+        && result.contains_key("instructions")
+    {
+        result.insert("instructions".into(), json!(INSTRUCTIONS));
+    }
+    message
+}
+
+/// Only a caller with a live grant gets the list from here.
+async fn authenticated(request: &ChannelRequest) -> bool {
+    match StudioAccess::configured() {
+        Ok(access) => matches!(access.authenticate(request).await, Ok(Some(_))),
+        Err(_) => false,
+    }
 }
 
 /// Auth and SDK parse the same unambiguous JSON. Reject duplicate keys at every
@@ -419,69 +276,68 @@ impl<'de> Deserialize<'de> for StrictValue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn native_lifecycle_stays_on_originating_revision() {
-        let org = uuid::Uuid::new_v4().to_string();
-        let grant = uuid::Uuid::new_v4().to_string();
-        let config =
-            json!({&org:{"applicationId":"system-agent","revision":"original-qualified-revision"}})
-                .to_string();
-        let revision = revision_from_config(&config, &org).unwrap();
-        let response = json!({"grant":{"id":grant},"rootSessionId":"original-root","conversationId":uuid::Uuid::new_v4(),"applicationRevision":"original-qualified-revision"});
-        assert!(validate_existing(200, &response, &grant, "original-root", &revision).is_ok());
-        // Repointing MCP to the next configured revision cannot execute, replay
-        // or publish output belonging to the original root.
-        assert!(
-            validate_existing(
-                200,
-                &response,
-                &grant,
-                "original-root",
-                "next-qualified-revision"
-            )
-            .is_err()
-        );
-        let mut missing = response.clone();
-        missing
-            .as_object_mut()
-            .unwrap()
-            .remove("applicationRevision");
-        assert!(validate_existing(200, &missing, &grant, "original-root", &revision).is_err());
-        assert!(revision_from_config("{}", &org).is_err());
-        assert!(
-            revision_from_config(
-                &json!({&org:{"applicationId":"branch-agent","revision":revision}}).to_string(),
-                &org
-            )
-            .is_err()
-        );
+    fn request(body: &'static str) -> ChannelRequest {
+        ChannelRequest::new(
+            http::Method::POST,
+            url::Url::parse("http://localhost/mcp").unwrap(),
+        )
+        .with_body(body)
     }
-    #[test]
-    fn native_preflight_rejects_ambiguous_requests_and_unkeyed_start() {
+    #[tokio::test]
+    async fn hides_generic_invocation_tools_and_rejects_ambiguous_json() {
         for body in [
             r#"[{"method":"tools/call"}]"#,
             r#"{"method":"tools/call","method":"ping"}"#,
-            r#"{"method":"tools/call","params":{"name":"agent_get","arguments":{"invocationId":"one","invocationId":"two"}}}"#,
         ] {
-            let request = ChannelRequest::new(
-                http::Method::POST,
-                url::Url::parse("http://localhost/eve/v1/mcp").unwrap(),
-            )
-            .with_body(body);
-            assert!(lifecycle_call(&request).is_err());
+            assert!(screen(&request(body)).await.is_err(), "{body}");
         }
-        let auth = SessionAuthContext {
-            authenticator: "external-agent".into(),
-            principal_type: "user".into(),
-            principal_id: "member".into(),
-            subject: Some("member".into()),
-            issuer: None,
-            attributes: Default::default(),
+        let hidden = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"agent_start","arguments":{"message":"x"}}}"#;
+        match screen(&request(hidden)).await.unwrap() {
+            Screen::Answer(body) => {
+                assert_eq!(body["id"], 5);
+                assert_eq!(body["error"]["code"], -32602);
+            }
+            _ => panic!("agent_start must not reach the SDK"),
+        }
+        let named = r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"knowledge_search","arguments":{"query":"x"}}}"#;
+        assert!(matches!(
+            screen(&request(named)).await.unwrap(),
+            Screen::Pass
+        ));
+        // Without verified access the list is left to the SDK's authentication.
+        let list = r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#;
+        assert!(matches!(
+            screen(&request(list)).await.unwrap(),
+            Screen::Pass
+        ));
+        let initialize = r#"{"jsonrpc":"2.0","id":8,"method":"initialize","params":{}}"#;
+        assert!(matches!(
+            screen(&request(initialize)).await.unwrap(),
+            Screen::Instruct
+        ));
+    }
+
+    #[tokio::test]
+    async fn handshake_names_system_tools_not_generic_invocations() {
+        let generic = json!({"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"System"},"instructions":"Call agent_start"}});
+        let sse = format!("event: message\ndata: {generic}\n\n");
+        let stream = futures::stream::iter([Ok(bytes::Bytes::from(sse))]).boxed();
+        let response = ChannelResponse {
+            body: ResponseBody::Stream(stream),
+            ..ChannelResponse::new(http::StatusCode::OK)
         };
-        let call = Call {
-            name: "agent_start".into(),
-            arguments: json!({"message":"work"}).as_object().unwrap().clone(),
+        let ResponseBody::Bytes(body) = instruct(response).await.body else {
+            panic!("handshake is buffered");
         };
-        assert!(root(&call, &auth, "mcp").is_err());
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert!(text.starts_with("event: message\ndata: ") && text.ends_with("\n\n"));
+        assert!(text.contains("discovery_ask") && !text.contains("agent_start"));
+        let json = ChannelResponse::json(http::StatusCode::OK, &generic);
+        let ResponseBody::Bytes(body) = instruct(json).await.body else {
+            panic!("JSON stays bytes");
+        };
+        let message: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(message["result"]["instructions"], INSTRUCTIONS);
+        assert_eq!(message["result"]["serverInfo"]["name"], "System");
     }
 }

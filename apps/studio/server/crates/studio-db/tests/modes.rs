@@ -58,11 +58,11 @@ async fn verify_refuses_pending_then_accepts_after_migrate() -> anyhow::Result<(
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops isolated schemas"]
-async fn rejects_databases_from_before_the_baseline() -> anyhow::Result<()> {
+async fn rejects_unrecognized_migration_history() -> anyhow::Result<()> {
     let schema = TestSchema::create("studio_db_predating", 2).await?;
     let pool = schema.pool();
     let outcome = async {
-        // A database migrated by the pre-squash chain records versions the baseline lacks.
+        // An invented row is not evidence of a recognized historical installation.
         sqlx::query(
             "INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) \
              VALUES (44,'team workspace idle',true,'\\x00'::bytea,0)",
@@ -74,8 +74,13 @@ async fn rejects_databases_from_before_the_baseline() -> anyhow::Result<()> {
             studio_db::prepare(&pool, MigrateMode::Verify).await,
         ] {
             assert!(
-                matches!(&result, Err(Error::PredatesBaseline(versions)) if *versions == [44]),
-                "expected a reset instruction, got {result:?}"
+                matches!(
+                    &result,
+                    Err(Error::Migrate(sqlx::migrate::MigrateError::VersionMissing(
+                        44
+                    )))
+                ),
+                "expected an unsupported history error, got {result:?}"
             );
         }
         anyhow::Ok(())

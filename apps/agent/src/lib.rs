@@ -28,7 +28,7 @@ mod vertex;
 pub mod guidance;
 
 pub mod agent_access;
-pub mod agent_workflow;
+pub mod mcp_tools;
 
 pub mod budgets;
 
