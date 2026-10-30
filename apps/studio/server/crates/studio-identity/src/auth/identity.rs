@@ -1213,8 +1213,10 @@ async fn provider_callback(
             create["organization"] = json!({"orgId":z.config.org_id});
             "/v2/users/human"
         };
-        z.request(HttpMethod::POST, path, Some(create)).await?["userId"]
+        let created = z.request(HttpMethod::POST, path, Some(create)).await?;
+        created["userId"]
             .as_str()
+            .or(created["id"].as_str())
             .ok_or(AppError::Unauthorized)?
             .to_owned()
     };
