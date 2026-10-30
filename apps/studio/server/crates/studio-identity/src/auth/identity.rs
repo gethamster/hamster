@@ -1287,14 +1287,15 @@ async fn provider_callback(
             Some(json!({"idpIntentToken":token})),
         )
         .await?;
-    let subject = if let Some(subject) = intent["userId"].as_str().filter(|s| !s.is_empty()) {
-        subject.to_owned()
-    } else {
-        let (path, create) = external_creation(&intent, &z.config.org_id)?;
-        let created = z.request(HttpMethod::POST, path, Some(create)).await?;
-        created_subject(&created)?.to_owned()
-    };
-    let session=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":subject},"idpIntent":{"idpIntentId":id,"idpIntentToken":token}},"lifetime":"3600s"}))).await?;
+    let (subject, newly_created) =
+        if let Some(subject) = intent["userId"].as_str().filter(|s| !s.is_empty()) {
+            (subject.to_owned(), false)
+        } else {
+            let (path, create) = external_creation(&intent, &z.config.org_id)?;
+            let created = z.request(HttpMethod::POST, path, Some(create)).await?;
+            (created_subject(&created)?.to_owned(), true)
+        };
+    let session = external_session(&z, &subject, id, token, newly_created).await?;
     let r = complete(
         &s,
         &z,
@@ -1305,6 +1306,32 @@ async fn provider_callback(
     )
     .await?;
     redirect_completion(r).await
+}
+async fn external_session(
+    z: &ZitadelClient,
+    subject: &str,
+    intent: &str,
+    token: &str,
+    newly_created: bool,
+) -> AppResult<Value> {
+    let checks = json!({"checks":{"user":{"userId":subject},"idpIntent":{"idpIntentId":intent,"idpIntentToken":token}},"lifetime":"3600s"});
+    // CreateUser may precede the provider's user read projection. Retry only its
+    // explicit not-found response; creation, other subjects and other errors stay final.
+    let mut remaining = if newly_created { 4 } else { 0 };
+    let mut delay = Duration::from_millis(100);
+    loop {
+        match z
+            .request(HttpMethod::POST, "/v2/sessions", Some(checks.clone()))
+            .await
+        {
+            Err(AppError::NotFound) if remaining > 0 => {
+                remaining -= 1;
+                tokio::time::sleep(delay).await;
+                delay *= 2;
+            }
+            result => return result,
+        }
+    }
 }
 fn external_creation(intent: &Value, org: &str) -> AppResult<(&'static str, Value)> {
     let current = intent.get("createUser").is_some();
@@ -1607,6 +1634,139 @@ mod creation_tests {
                 "must reject conflicting {field}"
             );
         }
+    }
+    #[tokio::test]
+    async fn federation_retries_only_new_user_session_projection_not_found() -> anyhow::Result<()> {
+        use std::{
+            io::Write,
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let failures = Arc::new(AtomicUsize::new(2));
+        let status = Arc::new(AtomicUsize::new(404));
+        let count = calls.clone();
+        let fail = failures.clone();
+        let code = status.clone();
+        let app = Router::new().route(
+            "/v2/sessions",
+            axum::routing::post(move |Json(body): Json<Value>| {
+                let count = count.clone();
+                let fail = fail.clone();
+                let code = code.clone();
+                async move {
+                    assert_eq!(body["checks"]["user"]["userId"], "exact-created-subject");
+                    assert_eq!(body["checks"]["idpIntent"]["idpIntentId"], "exact-intent");
+                    assert_eq!(
+                        body["checks"]["idpIntent"]["idpIntentToken"],
+                        "disposable-proof"
+                    );
+                    let call = count.fetch_add(1, Ordering::SeqCst);
+                    if call < fail.load(Ordering::SeqCst) {
+                        return (
+                            StatusCode::from_u16(code.load(Ordering::SeqCst) as u16).unwrap(),
+                            Json(json!({})),
+                        );
+                    }
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({"sessionId":"created-session"})),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let mut credential = tempfile::NamedTempFile::new()?;
+        writeln!(credential, "disposable-mock-token-no-provider-authority")?;
+        let z = ZitadelClient::new(IdentityConfig {
+            api_url: format!("http://{address}"),
+            issuer: format!("http://{address}"),
+            service_token_file: credential.path().into(),
+            service_key_file: None,
+            client_id: "fixture".into(),
+            client_secret_file: None,
+            org_id: "fixture".into(),
+            project_id: String::new(),
+            hosted: false,
+            bootstrap_subject: None,
+            setup_token_file: None,
+        })?;
+        assert_eq!(
+            external_session(
+                &z,
+                "exact-created-subject",
+                "exact-intent",
+                "disposable-proof",
+                true
+            )
+            .await?["sessionId"],
+            "created-session"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            3,
+            "new subject can wait for its provider read projection"
+        );
+        calls.store(0, Ordering::SeqCst);
+        assert!(matches!(
+            external_session(
+                &z,
+                "exact-created-subject",
+                "exact-intent",
+                "disposable-proof",
+                false
+            )
+            .await,
+            Err(AppError::NotFound)
+        ));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "existing-user denial is final"
+        );
+        calls.store(0, Ordering::SeqCst);
+        status.store(403, Ordering::SeqCst);
+        assert!(matches!(
+            external_session(
+                &z,
+                "exact-created-subject",
+                "exact-intent",
+                "disposable-proof",
+                true
+            )
+            .await,
+            Err(AppError::Forbidden)
+        ));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "provider authorization denial is final even after creation"
+        );
+        calls.store(0, Ordering::SeqCst);
+        status.store(404, Ordering::SeqCst);
+        failures.store(usize::MAX, Ordering::SeqCst);
+        assert!(matches!(
+            external_session(
+                &z,
+                "exact-created-subject",
+                "exact-intent",
+                "disposable-proof",
+                true
+            )
+            .await,
+            Err(AppError::NotFound)
+        ));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            5,
+            "read-projection retries have a fixed bound"
+        );
+        server.abort();
+        Ok(())
     }
     #[test]
     fn federation_fills_missing_display_names_without_changing_identity_authority() {
