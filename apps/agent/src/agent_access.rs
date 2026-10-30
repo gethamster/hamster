@@ -1,8 +1,7 @@
 //! External-agent transport. Foundry owns identity, live policy, and all workspace operations.
 use adam::channel::http::ChannelRequest;
 use adam::channels::auth::{
-    AuthError, AuthErrorOptions, AuthFn, OAuthResourceOptions, UnauthorizedChallenge,
-    extract_bearer_token, oauth_resource,
+    AuthError, AuthErrorOptions, AuthFn, UnauthorizedChallenge, extract_bearer_token,
 };
 use adam_protocol::{AuthAttributeValue, SessionAuthContext};
 use serde::Deserialize;
@@ -10,7 +9,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 mod native_mcp;
-pub use native_mcp::guard_channel;
+pub use native_mcp::{front_door_only, guard_channel};
 
 #[derive(Clone)]
 pub struct FoundryAccess {
@@ -159,7 +158,7 @@ impl FoundryAccess {
             _ => anyhow::bail!("External-agent authorization required"),
         };
         anyhow::ensure!(
-            OPERATIONS.contains(&operation) && arguments.is_object(),
+            crate::mcp_tools::operations().contains(&operation) && arguments.is_object(),
             "Unknown operation or invalid arguments"
         );
         let grant_id = match auth.attributes.get(grant_attribute) {
@@ -218,10 +217,10 @@ fn unavailable() -> AuthError {
     AuthError::Other("Agent authorization unavailable".into())
 }
 
-/// Explicit resource URL prevents proxy host headers from defining the OAuth audience.
-#[allow(clippy::disallowed_methods)]
+/// Bearer access for System MCP. Clients reach it through Studio's public `/mcp`, which
+/// adds the OAuth discovery challenge and metadata for the installation's origin.
 pub fn channel_auth() -> AuthFn {
-    let auth = AuthFn::new(|request| async move {
+    AuthFn::new(|request| async move {
         if extract_bearer_token(request.header("authorization")).is_none() {
             return Err(unauthenticated());
         }
@@ -229,55 +228,5 @@ pub fn channel_auth() -> AuthFn {
             .map_err(|_| unavailable())?
             .authenticate(&request)
             .await
-    });
-    let resource = std::env::var("ADAM_EXTERNAL_MCP_RESOURCE");
-    let issuer = std::env::var("ADAM_FOUNDRY_PUBLIC_ORIGIN");
-    match (resource, issuer) {
-        (Err(_), Err(_)) => auth,
-        (Ok(resource), Ok(issuer)) => with_resource_metadata(auth, &resource, &issuer)
-            .expect("Valid external MCP resource and Foundry authorization origin"),
-        _ => panic!(
-            "ADAM_EXTERNAL_MCP_RESOURCE and ADAM_FOUNDRY_PUBLIC_ORIGIN must be configured together"
-        ),
-    }
-}
-
-pub const OPERATIONS: &[&str] = &[
-    "team.start",
-    "team.get",
-    "team.answer",
-    "team.message",
-    "team.retry",
-    "knowledge.publish",
-    "knowledge.read",
-    "knowledge.accepted",
-    "knowledge.search",
-    "knowledge.list",
-    "knowledge.get",
-    "knowledge.neighbors",
-    "projects.list",
-    "threads.list",
-    "threads.get",
-    "threads.create",
-    "threads.command",
-    "conversations.get",
-    "conversations.create",
-    "conversations.message",
-];
-
-/// Use the exact same scope as Foundry's authorization and token endpoints.
-pub fn with_resource_metadata(
-    auth: AuthFn,
-    resource: &str,
-    issuer: &str,
-) -> Result<AuthFn, adam::channels::mcp::BoxError> {
-    oauth_resource(
-        vec![auth],
-        OAuthResourceOptions {
-            metadata_path: None,
-            resource: Some(resource.into()),
-            scopes: Some(vec!["system:access".into()]),
-            authorization_servers: vec![issuer.into()],
-        },
-    )
+    })
 }

@@ -560,6 +560,14 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         sqlx::query("UPDATE team_workspaces SET last_activity_at=now()-interval '1 day' WHERE project_id=$1").bind(project)
     };
     quiet().execute(pool).await?;
+    assert!(
+        !crate::team_work::workspace::idle_one(&state).await?,
+        "always on: a quiet workspace keeps running unless idle pausing is configured"
+    );
+    // Idle pausing is opt-in (the team workspace is always on by default).
+    // SAFETY: this contract test runs alone against its own schema.
+    unsafe { std::env::set_var("STUDIO_WORKSPACE_IDLE_SECONDS", "900") };
+    quiet().execute(pool).await?;
     assert!(crate::team_work::workspace::idle_one(&state).await?);
     assert_eq!(phase(pool.clone()).await, "idle");
     let gen2 = crate::team_work::workspace::route(&state, chief)

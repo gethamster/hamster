@@ -17,7 +17,7 @@ def history():
  q=urllib.request.Request('http://127.0.0.1:18790/internal/agent-access/operations',data=json.dumps({'grant_id':c['clients'][1]['grant'],'operation':'conversations.get','arguments':{'conversationId':conversation}}).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+secret})
  with urllib.request.urlopen(q,timeout=30) as f:return json.load(f)
 def mcp(i,op,args):
- q=urllib.request.Request('http://127.0.0.1:18791/eve/v1/mcp',data=json.dumps({'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'system_workflow','arguments':{'operation':op,'arguments':args}}}).encode(),headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream','Authorization':'Bearer '+c['clients'][i]['token']})
+ q=urllib.request.Request('http://127.0.0.1:18791/mcp',data=json.dumps({'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'system_workflow','arguments':{'operation':op,'arguments':args}}}).encode(),headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream','Authorization':'Bearer '+c['clients'][i]['token']})
  t=time.monotonic()
  with urllib.request.urlopen(q,timeout=30) as f:
   x=next(json.loads(line[6:]) for line in f.read().decode().splitlines() if line.startswith('data: '))['result'];v=x.get('structuredContent') or json.loads(x['content'][0]['text'])

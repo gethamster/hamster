@@ -395,6 +395,8 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
         ("FOUNDRY_INSTALLATION".into(), p.options.scope.clone()),
         ("FOUNDRY_BOOTSTRAP_ORGANIZATION_ID".into(), org.clone()),
         ("FOUNDRY_ADAM_URL".into(), format!("{}/", origin(base, 0)?)),
+        // Studio serves System MCP at its public origin and forwards it here.
+        ("STUDIO_SYSTEM_AGENT_URL".into(), format!("{native_url}/")),
         ("FOUNDRY_ADAM_SERVICE_SECRET".into(), service_secret.clone()),
         (
             "FOUNDRY_ADAM_SERVICE_AUDIENCE".into(),
@@ -789,6 +791,10 @@ fn retain_owner(p: &PreparedInstall, r: &mut Runtime, route: Value, revision: &s
     r.native_env.insert(
         "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(),
         next.to_string(),
+    );
+    r.studio_env.insert(
+        "STUDIO_SYSTEM_AGENT_URL".into(),
+        format!("{}/", r.native_url),
     );
     r.native_env
         .insert("ADAM_PUBLIC_URL".into(), r.native_url.clone());

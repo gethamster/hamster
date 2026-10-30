@@ -26,13 +26,12 @@ Configure these values privately; never put access tokens or service secrets in 
 
 | Setting | Purpose |
 | --- | --- |
-| `STUDIO_AGENT_MCP_URL` | Exact public Adam MCP resource URL, normally ending `/eve/v1/mcp`. |
+| `STUDIO_SYSTEM_AGENT_URL` | Private URL of the System agent. Studio serves System MCP at `{STUDIO_PUBLIC_ORIGIN}/mcp`, forwards it there, and answers OAuth discovery itself. Installers set it; the MCP URL needs no setting of its own. |
+| `STUDIO_AGENT_MCP_URL` | Optional override of the advertised MCP URL. |
 | `STUDIO_AGENT_OAUTH_CLIENTS_JSON` | Array of registered clients: `client_id`, `name`, `provider` (`claude`, `openai`, `grok`, `other`), and exact `redirect_uris`. |
 | `STUDIO_HARNESS_SERVICE_SECRET` | Private service authentication shared with Adam. |
 | `ADAM_FOUNDRY_SERVICE_SECRET` | Same private service secret. |
 | `ADAM_FOUNDRY_TOOLS_URL` | Private Foundry origin accessible only by trusted services. |
-| `ADAM_FOUNDRY_PUBLIC_ORIGIN` | Foundry authorization-server issuer used by MCP discovery. |
-| `ADAM_EXTERNAL_MCP_RESOURCE` | Same canonical resource as `STUDIO_AGENT_MCP_URL`. |
 
 The authorization server publishes `/.well-known/oauth-authorization-server`, `/oauth/authorize`, and `/oauth/token`. This implementation requires registered clients; it does not offer dynamic registration or refresh tokens. A compatible client may instead use a manually issued access token. Settings display native OAuth as unconfigured when that provider has no registered client.
 
@@ -40,7 +39,7 @@ Public installation routing must preserve the authenticated Adam ingress and kee
 
 ## Shared workflow
 
-Adam’s `system_workflow` tool calls Foundry’s owning operations directly. It can discover its authorized project, read shared threads and documents, create/refine work, apply conflict-checked document edits, inspect checkpoints, and invoke existing review/build/feedback/accept/release/finding commands. These commands retain Foundry’s existing durable receipts, expected versions, exact acceptance proofs, and backend service checks. The four durable `agent_start`, `agent_get`, `agent_update`, and `agent_cancel` tools remain available for headless delegation.
+System's MCP tools (see [agent-workflow-protocol.md](agent-workflow-protocol.md)) call Studio's owning operations under the member's grant: `discovery_*` asks the Discovery agent, which runs in the team workspace sandbox; `knowledge_*` reads published knowledge; `thread_*` follows and steers delivery threads. The front door never runs an agent itself.
 
 The branch-agent example qualifies the adapter locally while the native System agent owns the application runtime. Its model tool set disables ambient shell, filesystem, web, and subagent tools. Connector discovery also rejects; document operations and delegated workflow calls use the existing Foundry authorization boundary. Publish reusable Adam transport/protocol changes and Foundry integration changes through their owning repositories, then coordinate native-agent adoption before changing an installed runtime.
 
