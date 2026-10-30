@@ -32,6 +32,16 @@ def patch_listener(root: Path) -> None:
     path.write_text(source.replace(BEFORE, AFTER))
 
 
+def build_environments(environment: dict, host_os: str, host_arch: str) -> tuple[dict, dict, str, str]:
+    target_os = environment.get("GOOS", host_os)
+    target_arch = environment.get("GOARCH", host_arch)
+    if target_os not in ("darwin", "linux") or target_arch not in ("arm64", "amd64"):
+        raise ValueError("native identity supports Darwin/Linux arm64/amd64 targets")
+    host = {key: value for key, value in environment.items() if key not in ("GOOS", "GOARCH")}
+    target = host | {"GOOS": target_os, "GOARCH": target_arch, "CGO_ENABLED": "0"}
+    return host, target, target_os, target_arch
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-dir", type=Path, required=True)
@@ -51,10 +61,18 @@ def main() -> None:
     patch_listener(root)
     environment = os.environ | {"GOCACHE": str(work / "go-cache"), "GOMODCACHE": str(work / "go-modules"),
         "npm_config_cache": str(work / "npm-cache"), "NX_DAEMON": "false", "NX_NO_CLOUD": "true"}
+    probe = {key: value for key, value in environment.items() if key not in ("GOOS", "GOARCH")}
+    host_os = subprocess.check_output(["go", "env", "GOOS"], text=True, env=probe).strip()
+    host_arch = subprocess.check_output(["go", "env", "GOARCH"], text=True, env=probe).strip()
+    host_environment, target_environment, system, architecture = build_environments(environment, host_os, host_arch)
+    # Protobuf plugins and Nx generators execute on the build host. Target GOOS/
+    # GOARCH must reach only the final compiler, never those executable generators.
     for command in (["pnpm", "install", "--frozen-lockfile", "--store-dir", str(work / "pnpm-store")], ["pnpm", "nx", "run", "@zitadel/api:build"]):
-        subprocess.run(command, cwd=root, env=environment, check=True)
-    system = subprocess.check_output(["go", "env", "GOOS"], text=True).strip()
-    architecture = subprocess.check_output(["go", "env", "GOARCH"], text=True).strip()
+        subprocess.run(command, cwd=root, env=host_environment, check=True)
+    if (system, architecture) != (host_os, host_arch):
+        target_binary = root / f".artifacts/bin/{system}/{architecture}/zitadel.local"
+        target_binary.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["go", "build", "-o", str(target_binary), "-ldflags=-s -w"], cwd=root, env=target_environment, check=True)
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     binary = output / "bin/zitadel"

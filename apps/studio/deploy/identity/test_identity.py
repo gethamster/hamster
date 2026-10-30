@@ -107,5 +107,15 @@ class IdentityInstaller(unittest.TestCase):
             config.chmod(0o644)
             with self.assertRaises(ValueError): launcher.load(config)
 
+    def test_cross_build_keeps_generators_on_host_and_targets_only_final_compiler(self):
+        host,target,system,architecture=builder.build_environments({"GOOS":"linux","GOARCH":"amd64","GOCACHE":"/synthetic/cache"},"darwin","arm64")
+        self.assertNotIn("GOOS",host)
+        self.assertNotIn("GOARCH",host)
+        self.assertEqual((system,architecture),("linux","amd64"))
+        self.assertEqual(target["GOOS"],"linux")
+        self.assertEqual(target["GOARCH"],"amd64")
+        self.assertEqual(target["CGO_ENABLED"],"0")
+        self.assertEqual(host["GOCACHE"],target["GOCACHE"])
+
 
 if __name__ == "__main__": unittest.main()
