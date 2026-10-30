@@ -10,6 +10,7 @@ export type LoginConfig = {
   providers: { id: string; name: string; kind?: 'identity' | 'federation' }[];
   local?: { migrationRequired?: boolean };
 };
+export const pendingProviderConnectionKey = 'studio.pendingProviderConnection';
 export class IdentityError extends Error {
   constructor(message: string, public status: number, public code?: string) { super(message); }
 }

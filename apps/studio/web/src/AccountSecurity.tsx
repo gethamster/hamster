@@ -5,11 +5,12 @@ import { Field, formClass } from './admin/AdminControls';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
-import { creationOptions, credentialJson, expiry, passwordRequirements, type PasswordPolicy } from './auth/identity-client';
+import { creationOptions, credentialJson, expiry, passwordRequirements, pendingProviderConnectionKey, type PasswordPolicy } from './auth/identity-client';
 
 type Enrollment = { flowId: string; secret: string; expiresAt: number };
 export function AccountSecurity() {
   const [reauthenticate, setReauthenticate] = useState(false);
+  const [reauthenticateMessage, setReauthenticateMessage] = useState<string>();
   const [busy, setBusy] = useState(false), [error, setError] = useState(() => {
     const value = new URLSearchParams(window.location.search).get('identityConnectionError');
     return value === 'conflict' ? 'This provider is already connected to another account.' : value === 'reauthenticate' ? 'Sign in again before connecting an account.' : value ? 'The account could not be connected. Try again.' : '';
@@ -24,7 +25,21 @@ export function AccountSecurity() {
   const id = useId();
   useEffect(() => {
     alive.current = true;
-    void request<{providers: {id: string; name: string; connected: boolean}[]}>('/api/v1/identity/me/providers').then(value => { if (alive.current) setProviders(value.providers); }).catch(() => { if (alive.current) setError('Connected accounts are unavailable. Try reopening Security.'); });
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('identityConnected') || url.searchParams.has('identityConnectionError')) {
+      url.searchParams.delete('identityConnected'); url.searchParams.delete('identityConnectionError');
+      window.history.replaceState(null, '', url);
+    }
+    void request<{providers: {id: string; name: string; connected: boolean}[]}>('/api/v1/identity/me/providers').then(value => {
+      if (!alive.current) return;
+      setProviders(value.providers);
+      const pending = sessionStorage.getItem(pendingProviderConnectionKey);
+      if (pending) {
+        sessionStorage.removeItem(pendingProviderConnectionKey);
+        const provider = value.providers.find(p => p.id === pending);
+        if (provider && !provider.connected) void connectProvider(provider);
+      }
+    }).catch(() => { if (alive.current) setError('Connected accounts are unavailable. Try reopening Security.'); });
     void request<PasswordPolicy>('/api/v1/identity/me/password-policy').then(value => { if (alive.current) setPolicy(value); }).catch(() => { if (alive.current) setPolicyError('Password requirements are currently unavailable.'); });
     void request<{ configured: boolean }>('/api/v1/identity/me/password').then(value => {
       if (typeof value.configured !== 'boolean') throw new Error('Password settings are unavailable.');
@@ -49,6 +64,20 @@ export function AccountSecurity() {
       if (expired) clearEnrollment();
       setError(expired ? 'Security verification expired. Start setup again.' : e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError') ? 'Passkey registration was cancelled or timed out. Start again when you are ready.' : e instanceof Error ? e.message : 'The change could not be completed.');
     } finally { operating.current = false; if (alive.current) setBusy(false); }
+  }
+  async function connectProvider(provider: {id: string; name: string}) {
+    await act(async () => {
+      try {
+        const result = await request<{redirectUrl: string}>(`/api/v1/identity/me/providers/${encodeURIComponent(provider.id)}`, { method: 'POST', body: '{}' });
+        window.location.assign(result.redirectUrl);
+      } catch (e) {
+        if (e instanceof ApiError && e.code === 'reauthentication_required') {
+          sessionStorage.setItem(pendingProviderConnectionKey, provider.id);
+          setReauthenticateMessage(`Sign in again to finish connecting ${provider.name}. The connection will resume automatically.`);
+        }
+        throw e;
+      }
+    });
   }
   async function addPasskey() {
     await act(async () => {
@@ -81,13 +110,10 @@ export function AccountSecurity() {
     <PanelContentHeader title="Security" />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
-    {reauthenticate && <Reauthenticate />}
+    {reauthenticate && <Reauthenticate message={reauthenticateMessage} />}
     {providers.length > 0 && <section className="grid gap-3" aria-label="Connected accounts">
       <h3 className="text-sm font-medium">Connected accounts</h3>
-      {providers.map(provider => <Button key={provider.id} variant="secondary" className="justify-self-start" disabled={busy || provider.connected} onClick={() => void act(async () => {
-        const result = await request<{redirectUrl: string}>(`/api/v1/identity/me/providers/${encodeURIComponent(provider.id)}`, { method: 'POST', body: '{}' });
-        window.location.assign(result.redirectUrl);
-      })}>{provider.connected ? `${provider.name} connected` : `Connect ${provider.name}`}</Button>)}
+      {providers.map(provider => <Button key={provider.id} variant="secondary" className="justify-self-start" disabled={busy || provider.connected} onClick={() => void connectProvider(provider)}>{provider.connected ? `${provider.name} connected` : `Connect ${provider.name}`}</Button>)}
     </section>}
     <section className="grid gap-3" aria-labelledby={`${id}-passkey-heading`}>
       <h3 id={`${id}-passkey-heading`} className="text-sm font-medium">Passkeys</h3>

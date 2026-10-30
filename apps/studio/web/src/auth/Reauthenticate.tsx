@@ -2,11 +2,11 @@ import { useState } from 'react';
 import { Button } from '../components/ui/button';
 import { useAuth } from './AuthBoundary';
 
-export function Reauthenticate() {
+export function Reauthenticate({ message = 'Sign in again to continue managing identity security.' }: { message?: string }) {
   const { logout } = useAuth();
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   return <div className="grid gap-2">
-    <p className="text-sm">Sign in again to continue managing identity security.</p>
+    <p className="text-sm">{message}</p>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     <Button variant="secondary" className="justify-self-start" disabled={busy} onClick={() => {
       setBusy(true); setError('');
