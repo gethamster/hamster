@@ -213,10 +213,23 @@ async fn postgres_third_party_login_does_not_grant_studio_authority() -> anyhow:
 async fn postgres_dedicated_authority_denies_legacy_sessions_without_data_changes()
 -> anyhow::Result<()> {
     use tower::ServiceExt;
-    assert!(
-        identity::IdentityConfig::from_env()?.is_some(),
-        "run with a configured dedicated issuer"
-    );
+    if identity::IdentityConfig::from_env()?.is_none() {
+        // Keep ordinary database CI independent of a running identity provider.
+        // Per-child settings avoid process-global environment mutation in parallel tests.
+        let result=std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact","auth::identity_tests::postgres_dedicated_authority_denies_legacy_sessions_without_data_changes","--ignored"])
+            .env("STUDIO_OIDC_ISSUER","http://localhost:9")
+            .env("STUDIO_ZITADEL_API_URL","http://127.0.0.1:9")
+            .env("STUDIO_OIDC_CLIENT_ID","fixture")
+            .env("STUDIO_ZITADEL_ORG_ID","fixture")
+            .env("STUDIO_IDENTITY_MODE","local")
+            .status()?;
+        anyhow::ensure!(
+            result.success(),
+            "isolated dedicated-authority regression failed"
+        );
+        return Ok(());
+    }
     studio_db::test_util::isolated("dedicated_authority",|pool| async move {
         let mut s=state(pool.clone()).await?;
         let config=Arc::make_mut(&mut s.config);config.smoke_token=Some("legacy-smoke-test-token-long-enough-for-validation".into());config.bootstrap_subject=Some("legacy-google-subject".into());config.google_client_id=Some("retained-google-client".into());
