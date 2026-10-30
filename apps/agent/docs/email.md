@@ -21,7 +21,7 @@ reconcile the outcome.
 
 ## Upgrade
 
-Quiesce old email pollers before applying migration `0053_email_confirmations.sql`,
+Quiesce old email pollers before applying migration `0055_email_confirmations.sql`,
 then start the matching Studio and agent versions. The migration suppresses previously
 queued, leased or uncertain email input and output, preserving existing receipts and
 recording `email-confirmation-required`; it never labels them delivered. Existing

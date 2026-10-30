@@ -629,7 +629,7 @@ async fn postgres_email_confirmation_upgrade_suppresses_legacy_work() -> anyhow:
     let schema = studio_db::test_util::TestSchema::empty("email_upgrade", 2).await?;
     let pool = schema.pool();
     let result = async {
-        for migration in studio_db::MIGRATOR.iter().filter(|m| m.version < 53) {
+        for migration in studio_db::MIGRATOR.iter().filter(|m| m.version < 55) {
             sqlx::raw_sql(&migration.sql).execute(&pool).await?;
         }
         let actor = Uuid::new_v4();
@@ -654,7 +654,7 @@ async fn postgres_email_confirmation_upgrade_suppresses_legacy_work() -> anyhow:
                 .bind(json!({"provider":provider})).bind(status)
                 .bind(json!({"priorEvidence":"preserved"})).execute(&pool).await?;
         }
-        let migration = studio_db::MIGRATOR.iter().find(|m| m.version == 53).unwrap();
+        let migration = studio_db::MIGRATOR.iter().find(|m| m.version == 55).unwrap();
         sqlx::raw_sql(&migration.sql).execute(&pool).await?;
         let rows = sqlx::query("SELECT state,receipt,payload FROM intelligence_events").fetch_all(&pool).await?;
         let mut suppressed = 0;
