@@ -472,7 +472,7 @@ impl StudioClient {
         if auth.authenticator == "external-agent" {
             crate::external_native::canonical_auth(auth, root)
         } else {
-            crate::conversation_auth::canonical_studio_auth(auth)
+            Ok(auth.clone())
         }
     }
     pub(crate) fn canonical_auth(
@@ -485,7 +485,9 @@ impl StudioClient {
         let canonical = Self::canonical_auth_for_root(auth, session_id)?;
         let auth = &canonical;
         anyhow::ensure!(
-            auth.authenticator == "studio-service" && auth.principal_type == "service",
+            auth.authenticator == "studio-service"
+                && auth.principal_type == "service"
+                && auth.issuer.as_deref() == Some("studio"),
             "Verified Studio identity is required"
         );
         let attribute = |name: &str| match auth.attributes.get(name) {

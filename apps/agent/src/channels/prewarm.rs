@@ -273,9 +273,10 @@ fn verify(
 }
 
 fn verified_conversation(auth: &SessionAuthContext) -> anyhow::Result<String> {
-    let auth = crate::conversation_auth::canonical_studio_auth(auth)?;
     ensure!(
-        auth.authenticator == "studio-service" && auth.principal_type == "service",
+        auth.authenticator == "studio-service"
+            && auth.principal_type == "service"
+            && auth.issuer.as_deref() == Some("studio"),
         "Verified Studio identity is required"
     );
     let attribute = |key: &str| -> anyhow::Result<&str> {

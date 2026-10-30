@@ -152,10 +152,11 @@ impl StudioAccess {
         operation: &str,
         arguments: Value,
     ) -> anyhow::Result<(u16, Value)> {
-        let auth = crate::conversation_auth::canonical_studio_auth(auth)?;
         let grant_attribute = match (auth.authenticator.as_str(), auth.principal_type.as_str()) {
             ("external-agent", "user") => "agent_connection_id",
-            ("studio-service", "service") => "studio_external_grant_id",
+            ("studio-service", "service") if auth.issuer.as_deref() == Some("studio") => {
+                "studio_external_grant_id"
+            }
             _ => anyhow::bail!("External-agent authorization required"),
         };
         anyhow::ensure!(

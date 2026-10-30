@@ -10,8 +10,8 @@ source = "extension"
 dist = "extension"
 
 [dependencies]
-adam = { git = "https://github.com/gethamster/adam.git", rev = "7234e229e00ecc59bef949e382c21169409554cf", default-features = false }
+adam = { git = "https://github.com/gethamster/adam.git", rev = "af8fdd2333b80ba72ce580fd36a807516cd636b8", default-features = false }
 
 [build-dependencies]
-adam-build = { git = "https://github.com/gethamster/adam.git", rev = "7234e229e00ecc59bef949e382c21169409554cf" }
-adam-extension = { git = "https://github.com/gethamster/adam.git", rev = "7234e229e00ecc59bef949e382c21169409554cf" }
+adam-build = { git = "https://github.com/gethamster/adam.git", rev = "af8fdd2333b80ba72ce580fd36a807516cd636b8" }
+adam-extension = { git = "https://github.com/gethamster/adam.git", rev = "af8fdd2333b80ba72ce580fd36a807516cd636b8" }
