@@ -57,7 +57,15 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await dialog.getByRole('combobox', { name: 'Settings page', exact: true }).selectOption('security');
   await dialog.getByRole('form', { name: 'Change password', exact: true }).waitFor();
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  // Check the changed Settings surface; the workspace behind this modal has its
+  // own responsive layout and must not turn this identity smoke into an app-wide gate.
+  assert.ok(await dialog.evaluate(element => {
+    const bounds = element.getBoundingClientRect();
+    const content = element.querySelector('.settings-content');
+    return bounds.left >= 0 && bounds.right <= window.innerWidth
+      && element.scrollWidth <= element.clientWidth
+      && content && content.scrollWidth <= content.clientWidth;
+  }), 'Security settings must fit the narrow dialog without horizontal overflow.');
   checks.push('narrow security settings navigation');
   const output = process.env.STUDIO_IDENTITY_SCREENSHOT_DIR;
   if (output) {
@@ -74,4 +82,19 @@ try {
   checks.push('upstream and Studio session logout');
   assert.deepEqual(failures, [], 'Browser exceptions occurred.');
   console.log(JSON.stringify({ ok: true, checks }));
-} finally { await context.close(); await browser.close(); }
+} finally {
+  try {
+    // This context owns its cookies, so cleanup can only end this test's session.
+    // Fetch the token here too: an earlier assertion may fail before session is read.
+    const response = await context.request.get('/auth/session');
+    if (response.status() === 200) {
+      const session = await response.json();
+      const logout = await context.request.post('/auth/session/end', {
+        headers: { Origin: origin, 'X-Foundry-CSRF': session.csrfToken }, data: {},
+      });
+      assert.equal(logout.status(), 200, 'The test could not end its own browser session.');
+    } else {
+      assert.equal(response.status(), 401, 'The test could not verify its session cleanup.');
+    }
+  } finally { await context.close(); await browser.close(); }
+}
