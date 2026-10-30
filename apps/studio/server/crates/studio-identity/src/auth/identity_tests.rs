@@ -136,3 +136,20 @@ async fn dedicated_provider_session_revocation_invalidates_authority() -> anyhow
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
+async fn postgres_identity_migration_cannot_reassign_provider_subject() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("identity_mapping",|pool| async move {
+        let owner=Uuid::new_v4();let legacy=Uuid::new_v4();
+        for user in [owner,legacy] {sqlx::query("INSERT INTO users(id,name) VALUES($1,'Identity fixture')").bind(user).execute(&pool).await?;}
+        let mut tx=pool.begin().await?;
+        super::identity_migration::install_mapping(&mut tx,owner,"http://localhost:18883","provider-subject",false).await?;
+        assert!(matches!(super::identity_migration::install_mapping(&mut tx,legacy,"http://localhost:18883","provider-subject",false).await,Err(AppError::Conflict(_))));
+        let owner_after:Uuid=sqlx::query_scalar("SELECT user_id FROM external_identities WHERE issuer='http://localhost:18883' AND subject='provider-subject'").fetch_one(&mut *tx).await?;
+        assert_eq!(owner_after,owner,"a conflict must preserve the original subject owner");
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM external_identities WHERE user_id=$1").bind(legacy).fetch_one(&mut *tx).await?;
+        assert_eq!(count,0,"a rejected binding must not partially migrate the legacy user");
+        tx.commit().await?;Ok(())
+    }).await
+}
