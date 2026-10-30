@@ -1290,18 +1290,7 @@ async fn provider_callback(
     let subject = if let Some(subject) = intent["userId"].as_str().filter(|s| !s.is_empty()) {
         subject.to_owned()
     } else {
-        let mut create = intent
-            .get("createUser")
-            .or_else(|| intent.get("addHumanUser"))
-            .cloned()
-            .ok_or(AppError::Unauthorized)?;
-        let path = if intent.get("createUser").is_some() {
-            create["organizationId"] = json!(z.config.org_id);
-            "/v2/users/new"
-        } else {
-            create["organization"] = json!({"orgId":z.config.org_id});
-            "/v2/users/human"
-        };
+        let (path, create) = external_creation(&intent, &z.config.org_id)?;
         let created = z.request(HttpMethod::POST, path, Some(create)).await?;
         created_subject(&created)?.to_owned()
     };
@@ -1316,6 +1305,59 @@ async fn provider_callback(
     )
     .await?;
     redirect_completion(r).await
+}
+fn external_creation(intent: &Value, org: &str) -> AppResult<(&'static str, Value)> {
+    let current = intent.get("createUser").is_some();
+    let mut create = intent
+        .get(if current {
+            "createUser"
+        } else {
+            "addHumanUser"
+        })
+        .filter(|value| value.is_object())
+        .cloned()
+        .ok_or(AppError::Unauthorized)?;
+    let human = if current {
+        create
+            .get_mut("human")
+            .and_then(Value::as_object_mut)
+            .ok_or(AppError::Unauthorized)?
+    } else {
+        create.as_object_mut().ok_or(AppError::Unauthorized)?
+    };
+    let profile = human
+        .entry("profile")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or(AppError::Unauthorized)?;
+    // OIDC permits name without given_name or family_name; Zitadel requires both.
+    // These display-only defaults never alter email verification or identity links.
+    let display = profile
+        .get("displayName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("External user")
+        .chars()
+        .take(200)
+        .collect::<String>();
+    for (field, fallback) in [("givenName", display.as_str()), ("familyName", "User")] {
+        match profile.get(field) {
+            Some(Value::String(value)) if !value.trim().is_empty() => {}
+            None | Some(Value::String(_)) => {
+                profile.insert(field.into(), json!(fallback));
+            }
+            _ => return Err(AppError::Unauthorized),
+        }
+    }
+    let path = if current {
+        create["organizationId"] = json!(org);
+        "/v2/users/new"
+    } else {
+        create["organization"] = json!({"orgId":org});
+        "/v2/users/human"
+    };
+    Ok((path, create))
 }
 fn created_subject(value: &Value) -> AppResult<&str> {
     value["userId"]
@@ -1552,6 +1594,50 @@ mod creation_tests {
                 ),
                 "must reject conflicting {field}"
             );
+        }
+    }
+    #[test]
+    fn federation_fills_missing_display_names_without_changing_identity_authority() {
+        let human = json!({"profile":{"displayName":"External fixture"},"email":{"email":"fixture@example.test","isVerified":false},"idpLinks":[{"idpId":"exact-provider","userId":"exact-subject"}]});
+        let (path, created) = external_creation(
+            &json!({"createUser":{"organizationId":"foreign","human":human.clone()}}),
+            "configured-org",
+        )
+        .unwrap();
+        assert_eq!(path, "/v2/users/new");
+        assert_eq!(created["organizationId"], "configured-org");
+        assert_eq!(created["human"]["profile"]["givenName"], "External fixture");
+        assert_eq!(created["human"]["profile"]["familyName"], "User");
+        assert_eq!(created["human"]["email"], human["email"]);
+        assert_eq!(created["human"]["idpLinks"], human["idpLinks"]);
+        let original = json!({"profile":{"givenName":"Original","familyName":"Name"},"email":{"isVerified":false}});
+        let (path, legacy) =
+            external_creation(&json!({"addHumanUser":original.clone()}), "configured-org").unwrap();
+        assert_eq!(path, "/v2/users/human");
+        assert_eq!(legacy["profile"], original["profile"]);
+        assert_eq!(legacy["email"], original["email"]);
+        let (_, bounded) = external_creation(
+            &json!({"createUser":{"human":{"profile":{"displayName":"界".repeat(250)}}}}),
+            "configured-org",
+        )
+        .unwrap();
+        assert_eq!(
+            bounded["human"]["profile"]["givenName"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            200
+        );
+        for invalid in [
+            json!({"createUser":{"machine":{}}}),
+            json!({"createUser":{"human":{"profile":false}}}),
+            json!({"addHumanUser":{"profile":{"givenName":7}}}),
+        ] {
+            assert!(matches!(
+                external_creation(&invalid, "configured-org"),
+                Err(AppError::Unauthorized)
+            ));
         }
     }
     #[test]
