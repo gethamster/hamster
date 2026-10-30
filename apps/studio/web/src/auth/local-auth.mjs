@@ -15,6 +15,7 @@ export function loginConfiguration(value) {
     local: {
       enabled: value.local?.enabled === true,
       setupRequired: value.local?.enabled === true && value.local?.setupRequired === true,
+      singleAccount: value.local?.enabled === true && value.local?.singleAccount === true,
     },
   }
 }
@@ -41,8 +42,14 @@ export function localSetup(form) {
   return { ...credentials, setupToken, name }
 }
 
+export function localPassword(form) {
+  const password = String(form.get('password') ?? '')
+  if (password.length < 12 || password.length > 1024) throw new Error('Use a password with 12–1024 characters.')
+  return { password }
+}
+
 export function localAccountUpdate(form, configured) {
-  const credentials = localCredentials(form)
+  const credentials = localPassword(form)
   if (!configured) return credentials
   const currentPassword = String(form.get('currentPassword') ?? '')
   if (!currentPassword || currentPassword.length > 1024) throw new Error('Enter your current local password.')

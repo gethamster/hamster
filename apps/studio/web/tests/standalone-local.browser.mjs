@@ -68,7 +68,7 @@ try {
   assert.equal(logout.status(), 200);
   await page.reload();
   await page.getByRole('form', { name: 'Local sign-in' }).waitFor();
-  await page.getByLabel('Username', { exact: true }).fill('browser-owner');
+  assert.equal(await page.getByLabel('Username', { exact: true }).count(), 0, 'single-account login needs no hidden handle');
   await page.getByLabel('Password', { exact: true }).fill(fixture.password);
   await page.getByRole('button', { name: 'Sign in locally', exact: true }).click();
   await page.getByRole('heading', { name: title, exact: true }).waitFor();

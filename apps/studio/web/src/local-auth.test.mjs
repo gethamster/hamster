@@ -11,7 +11,7 @@ const credentials = { username: 'Local.Owner', password: '  twelve characters  '
 
 test('a standalone installation has no invented Google or Hamster choice', () => {
   assert.deepEqual(loginConfiguration({ mode: 'off', providers: [], local: { enabled: true, setupRequired: true } }), {
-    mode: 'off', providers: [], local: { enabled: true, setupRequired: true },
+    mode: 'off', providers: [], local: { enabled: true, setupRequired: true, singleAccount: false },
   })
   assert.equal(loginConfiguration({ mode: 'off', providers: [] }).local.enabled, false)
   assert.throws(() => loginConfiguration({ mode: 'off' }), /sign-in settings/)
@@ -42,8 +42,16 @@ test('first setup includes only the local enrollment code and named account', ()
 
 test('only existing local credentials require current-password confirmation', () => {
   assert.deepEqual(localAccountUpdate(form({ ...credentials, currentPassword: 'ignore-on-enrollment' }), false), {
-    username: 'local.owner', password: credentials.password,
+    password: credentials.password,
   })
   assert.throws(() => localAccountUpdate(form(credentials), true), /current local password/)
   assert.equal(localAccountUpdate(form({ ...credentials, currentPassword: ' exact old value ' }), true).currentPassword, ' exact old value ')
+})
+
+test('password attachment never submits username, email or identity edits', () => {
+  assert.deepEqual(localAccountUpdate(form({ password: credentials.password, username: 'changed', email: 'changed@example.invalid' }), false), { password: credentials.password })
+})
+
+test('a single existing local account supports password-only sign-in', () => {
+ assert.equal(loginConfiguration({mode:'off',providers:[],local:{enabled:true,singleAccount:true}}).local.singleAccount,true)
 })
