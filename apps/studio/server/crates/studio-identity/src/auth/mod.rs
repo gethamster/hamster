@@ -4,8 +4,6 @@ pub mod federation;
 mod google;
 pub mod identity;
 pub mod identity_admin;
-mod identity_migration;
-pub mod identity_operator;
 mod limits;
 pub mod local;
 mod local_link;
@@ -202,7 +200,6 @@ pub fn router() -> Router<AppState> {
         .merge(local::router())
         .merge(identity::router())
         .merge(identity_admin::router())
-        .merge(identity_migration::router())
         .route("/auth/login", get(login))
         .route("/auth/callback", get(callback))
         .route("/auth/session", get(session))

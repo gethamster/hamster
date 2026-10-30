@@ -179,7 +179,6 @@ pub fn session_options(context: &SandboxSessionContext) -> Result<Value> {
         context.session.auth.current.as_ref().ok_or_else(|| {
             anyhow::anyhow!("authenticated Studio session required for OpenShell")
         })?;
-    let auth = crate::conversation_auth::canonical_studio_auth(auth)?;
     ensure!(
         auth.authenticator == "studio-service" && auth.issuer.as_deref() == Some("studio"),
         "Studio authentication required for OpenShell"

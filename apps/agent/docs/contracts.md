@@ -245,13 +245,10 @@ Upgrade the Studio service, agent package, and installation configuration togeth
 Legacy network assertions are rejected. Canonical environment names take precedence;
 when absent, their `ADAM_FOUNDRY_*` and `FOUNDRY_TUARA_API_KEY` counterparts
 remain readable. Persisted `foundry` execution profiles map to the same Studio
-execution configuration. New packages default to `studio`. Existing
-persisted `foundry-service` contexts remain readable: the agent normalizes their
-identity and attributes in a copy, preserving actor, organization, conversation,
-application revision, project scope, and every external/automation grant value.
-Conflicting aliases fail closed. The SDK keeps an active external turn's original
-authority. Settle an active legacy external turn before sending canonical Studio
-steering; a namespace switch during that turn is rejected. A new turn must obtain
-a fresh Studio assertion. Do not rewrite stored active-turn identities to bypass
+execution configuration. New packages default to `studio`. Persisted authentication
+contexts are used as stored; current code does not rewrite Foundry identities into Studio identities.
+An active turn's original authority remains unchanged. Settle active turns before
+a coordinated identity namespace cutover and obtain fresh canonical Studio
+assertions for new turns. Do not rewrite stored active-turn identities to bypass
 that boundary. Public infrastructure project and service-account names remain
 unchanged.
