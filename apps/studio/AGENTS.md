@@ -1,7 +1,22 @@
 # Studio
-Own the human workspace, Google authentication, PostgreSQL state and Casbin authorization. The harness (Adam) runs agent sessions inside sandboxes and keeps no server database; Studio owns durable state; Horde, Releases and Signals own their domains. Use existing React components and quiet-product-ui. Never commit secrets or private runtime state. Use only Google Cloud CLI, explicit project/context; user performs expired login.
 
-Andrew's task-specific instruction: prioritize real local smoke tests and browser end-to-end flows. Coverage expansion and exhaustive unit tests are deferred. Do not add simulated success or bypass authorization to make a smoke pass. Work in parallel with bounded file ownership. Do not revert others' work. Parent owns shared manifests, migration numbering, public contracts and assembly. Commit/PR after local behavior is proven.
+Follow the [root contributor instructions](../../AGENTS.md) and their shared
+oss-delivery policy. These notes add ownership and database constraints, not
+another contributor review, test suite, or approval round.
+
+Studio owns the human workspace, Google authentication, PostgreSQL state, and
+Casbin authorization. The Adam harness runs sessions inside sandboxes; Studio
+owns durable state. Horde, Releases, and Signals own their respective domains.
+Reuse existing React components and
+[interface-design](../../.agents/skills/interface-design/SKILL.md).
+
+Use relevant local smoke and browser flows for changed behavior. Do not expand
+coverage or exhaustively retest unaffected states. Never simulate success or
+bypass authorization to make a check pass. Delegate only when useful, with
+bounded ownership; preserve other contributors' work. Coordinate shared manifests,
+migration numbering, public contracts, and integration through their owner.
+Keep secrets and private runtime state out of Git. Google Cloud uses CLI tools
+with explicit project/context; the user performs expired authentication.
 
 ## Database (ADR 0008)
 - Studio is the only PostgreSQL schema owner. Migrations live in `server/crates/studio-db/migrations`; `0001_baseline.sql` is the frozen squash of the original chain.

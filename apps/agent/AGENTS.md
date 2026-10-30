@@ -1,12 +1,15 @@
 # System intelligence application
 
-Use native Adam definitions and execution. Foundry owns identity, authorization,
-work, documents, policy, knowledge and continuing-work records. Never access other
-products' databases. Coding execution belongs to Horde. Preserve audience limits
-and stable operation identities. Skills cannot grant privileges.
+Follow the [root contributor instructions](../../AGENTS.md) and their shared
+oss-delivery policy. Local notes add domain facts, not tests or approval gates.
 
-Prioritize meaningful smoke and end-to-end qualification over coverage expansion.
-Workers have bounded ownership and must preserve other workers' changes. Parent
-owns shared contracts, manifests, integration, migrations and publication.
-No credentials, private transcripts, databases or local runtime state in Git.
-Cloud deployment is outside this implementation; Google Cloud access uses CLI only.
+Use native Adam definitions and execution. Studio owns identity, authorization,
+work, documents, policy, knowledge, and continuing-work records. Never access
+another product's database. Coding execution belongs to Horde. Preserve audience
+limits and stable operation identities; runtime skills cannot grant privileges.
+
+Use focused smoke/evals for the changed behavior. When work is delegated, keep
+bounded ownership and preserve other contributors' changes; delegation is not
+required for a small fix. The integration owner handles changed shared contracts,
+manifests, migrations, and publication. Do not commit credentials, private
+transcripts, databases, or runtime state. Google Cloud access uses CLI tools only.

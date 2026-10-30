@@ -1,34 +1,58 @@
 # System repository
 
-This repository composes Discovery (Adam), Delivery (Horde), Releases, and
-Signals. Use the module names for product responsibilities; retain existing
-repository and runtime identifiers unless a migration explicitly changes them. Product code and
-authoritative product data stay in their own repositories. Keep installation
-configuration declarative and pin every deployable image by digest. Do not add a
-GitHub-triggered promotion path; Releases promotes verified commits and image
-digests through its own API.
+Read and apply the [shared contributor guide](.agents/oss-delivery/AGENTS.md)
+from [oss-delivery](https://github.com/gethamster/oss-delivery), pinned at
+`4b515bf38dc40b1d4228226b4eac6b0ebfe21e5e` in [.agents/oss-delivery/lock.json](.agents/oss-delivery/lock.json).
+The complete pack is available locally in `.agents/skills/`; `.claude/skills/`
+contains regular-file entrypoints to the same instructions.
+
+Always apply [verified-delivery](.agents/skills/verified-delivery/SKILL.md) and
+[workspace-cleanup](.agents/skills/workspace-cleanup/SKILL.md). Solve the requested
+problem, use proportionate proof, run relevant existing staging smoke/evals,
+and ship once the outcome and actual repository gates pass. Reuse valid evidence.
+Temporary repro tests may be removed when they add no continuing value. Do not
+add coverage quotas, mandatory test-first work, independent review, full-suite
+reruns, or another approval round by default. Carry existing user authorization
+through delivery; ask only for a genuinely missing decision or permission.
+
+These notes and nested contributor files add repository facts and affected
+commands, not extra process gates. Product authorization and data boundaries
+remain part of correct behavior. Runtime-agent instructions describe agents
+running inside the product and do not override this contributor workflow.
+Update shared guidance in oss-delivery, then sync the pinned copy; do not fork
+its managed files locally.
+
+## Repository scope
+
+This repository composes Studio, the Adam harness, Horde delivery, Releases,
+Signals, and their installation resources. Product code and authoritative data
+stay in their owning components. Keep installation configuration declarative
+and pin deployable images by digest. Releases owns promotion of validated source
+and artifacts; do not add a GitHub-triggered promotion bypass.
 
 Never commit credentials, Kubernetes Secrets, local image locks, tfvars, state,
-SQLite databases, or worker transcripts. Use only the Google Cloud CLI for GCP
-inspection and changes. Always pass an explicit GCP project and exact kube
-context; never use the default project. If CLI auth expires, ask Andrew to run
-`gcloud auth login` himself, and continue local work.
+SQLite databases, or worker transcripts. Google Cloud access uses CLI tools with
+an explicit project and exact Kubernetes context. If authentication expires, the
+user or operator runs `gcloud auth login`; continue independent work.
 
-Run `./scripts/check.sh` before a PR. Keep public ingress limited to the full
-OIDC-protected Adam host. Keep Horde, the bridge, Releases, Signals, AX,
-ClickStack, and WALGIT private. Do not treat a green Helm rollout as a live
-tenant canary. Production install remains blocked
-until the gates in `docs/readiness.md` pass.
+Keep public ingress restricted to the configured authenticated user-facing host.
+Keep internal services private. A green rollout is not a tenant canary;
+[readiness requirements](docs/readiness.md) apply to production installation,
+not every contributor edit.
 
-## Rust skills
+## Relevant checks and local guidance
 
-Use the repository-local BeautifulRust skills for Rust work:
+Use the affected component's existing check commands; `scripts/check.sh` is the
+aggregate check, and [.github/workflows/check.yml](.github/workflows/check.yml)
+defines CI. Do not run all components locally for an unrelated bounded fix or
+guidance-only change. Preserve required CI and use its results without duplicate
+qualification. A merged guidance change does not require an application release.
 
-- [rust-best-practices](.agents/skills/rust-best-practices/SKILL.md) for implementation.
-- [rust-review](.agents/skills/rust-review/SKILL.md) before a Rust PR.
-- [rust-port](.agents/skills/rust-port/SKILL.md) when porting code to Rust.
+[Studio notes](apps/studio/AGENTS.md) and
+[agent application notes](apps/agent/AGENTS.md) retain local ownership details.
+Skills under `apps/agent/agent/skills/` are runtime product behavior, not this
+contributor pack. The former BeautifulRust-only copy is superseded by the pinned
+oss-delivery pack, including its adapted Rust skills and preserved MIT licenses.
 
-The upstream revision and file hashes are pinned in
-`.agents/skills/beautiful-rust.lock.json`; preserve the bundled MIT licenses.
-Canonical skills are regular files in `.agents/skills`; `.claude/skills` contains
-regular-file entrypoints. Existing repository policies and task scope still apply.
+Contributor-only changes use the lightweight CI path. The required check names
+remain available; application or mixed changes run the existing build/test jobs.
