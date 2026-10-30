@@ -9,7 +9,109 @@ concurrency:
   group: check-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      application: ${{ steps.scope.outputs.application }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Classify changes and check contributor files
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          from pathlib import Path
+          import subprocess
+
+          base, head = os.environ['BASE_SHA'], os.environ['HEAD_SHA']
+          if not base or set(base) == {'0'}:
+              application = True
+          else:
+              paths = subprocess.check_output([
+                  'git', 'diff', '--no-renames', '--name-only', '-z', base, head
+              ]).decode().split('\0')
+              def contributor_file(path):
+                  return (path in {
+                      'AGENTS.md', 'CLAUDE.md',
+                      'apps/agent/AGENTS.md', 'apps/studio/AGENTS.md',
+                      '.github/workflows/check.yml',
+                  } or path.startswith(('.agents/', '.claude/skills/')))
+              application = any(path and not contributor_file(path) for path in paths)
+              subprocess.run(['git', 'diff', '--check', base, head], check=True)
+              for path in paths:
+                  file = Path(path)
+                  if file.name == 'SKILL.md' and file.is_file() and path.startswith('.agents/'):
+                      text = file.read_text()
+                      assert text.startswith('---\n') and '\nname:' in text, path
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f'application={str(application).lower()}\n')
+          print('Application checks required' if application else 'Contributor guidance and CI routing only; no application build')
+          PYTHON
+  system:
+    needs: [changes, system-runtime]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report relevant verification
+        env:
+          CLASSIFICATION: ${{ needs.changes.result }}
+          APPLICATION: ${{ needs.changes.outputs.application }}
+          BUILD: ${{ needs['system-runtime'].result }}
+        run: |
+          set -eu
+          test "$CLASSIFICATION" = success
+          if [ "$APPLICATION" = true ]; then
+            test "$BUILD" = success
+          else
+            test "$APPLICATION" = false
+            echo 'Contributor-only change: whitespace and skill metadata checked; application build not needed.'
+          fi
+  studio:
+    needs: [changes, studio-runtime]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report relevant verification
+        env:
+          CLASSIFICATION: ${{ needs.changes.result }}
+          APPLICATION: ${{ needs.changes.outputs.application }}
+          BUILD: ${{ needs['studio-runtime'].result }}
+        run: |
+          set -eu
+          test "$CLASSIFICATION" = success
+          if [ "$APPLICATION" = true ]; then
+            test "$BUILD" = success
+          else
+            test "$APPLICATION" = false
+            echo 'Contributor-only change: whitespace and skill metadata checked; application build not needed.'
+          fi
+  agent:
+    needs: [changes, agent-runtime]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report relevant verification
+        env:
+          CLASSIFICATION: ${{ needs.changes.result }}
+          APPLICATION: ${{ needs.changes.outputs.application }}
+          BUILD: ${{ needs['agent-runtime'].result }}
+        run: |
+          set -eu
+          test "$CLASSIFICATION" = success
+          if [ "$APPLICATION" = true ]; then
+            test "$BUILD" = success
+          else
+            test "$APPLICATION" = false
+            echo 'Contributor-only change: whitespace and skill metadata checked; application build not needed.'
+          fi
   native-macos:
+    needs: changes
+    if: needs.changes.outputs.application == 'true'
     runs-on: macos-14
     timeout-minutes: 15
     steps:
@@ -19,7 +121,9 @@ jobs:
       - run: cargo test --locked --lib host_update
       - run: cargo test --locked --lib native_install
       - run: python3 scripts/portable-native-release-test.py
-  system:
+  system-runtime:
+    needs: changes
+    if: needs.changes.outputs.application == 'true'
     runs-on: gethamster-arc
     timeout-minutes: 20
     env:
@@ -64,7 +168,9 @@ jobs:
       - run: python3 -W error distribution/runtime/test_runtime.py
       - run: go test -mod=readonly ./...
         working-directory: delivery/bridge
-  studio:
+  studio-runtime:
+    needs: changes
+    if: needs.changes.outputs.application == 'true'
     runs-on: gethamster-arc
     timeout-minutes: 20
     steps:
@@ -89,6 +195,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./apps/studio/scripts/check.sh
   studio-database:
+    needs: changes
+    if: needs.changes.outputs.application == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
@@ -148,7 +256,9 @@ jobs:
           done
           exit 1
       - run: ./apps/studio/scripts/check.sh --database
-  agent:
+  agent-runtime:
+    needs: changes
+    if: needs.changes.outputs.application == 'true'
     runs-on: gethamster-arc-small
     timeout-minutes: 10
     steps:
@@ -169,6 +279,8 @@ jobs:
       - run: cargo fmt --all --check
         working-directory: apps/agent
   sandbox-access:
+    needs: changes
+    if: needs.changes.outputs.application == 'true'
     runs-on: gethamster-arc
     timeout-minutes: 20
     env:
@@ -186,6 +298,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./packages/sandbox-access/scripts/check.sh
   model-broker:
+    needs: changes
+    if: needs.changes.outputs.application == 'true'
     runs-on: gethamster-arc
     timeout-minutes: 20
     env:

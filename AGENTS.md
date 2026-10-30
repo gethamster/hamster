@@ -2,7 +2,7 @@
 
 Read and apply the [shared contributor guide](.agents/oss-delivery/AGENTS.md)
 from [oss-delivery](https://github.com/gethamster/oss-delivery), pinned at
-`1fa9eb4630de5885ae521d6af3b080245a3e9965` in [.agents/oss-delivery/lock.json](.agents/oss-delivery/lock.json).
+`4b515bf38dc40b1d4228226b4eac6b0ebfe21e5e` in [.agents/oss-delivery/lock.json](.agents/oss-delivery/lock.json).
 The complete pack is available locally in `.agents/skills/`; `.claude/skills/`
 contains regular-file entrypoints to the same instructions.
 
@@ -53,3 +53,6 @@ qualification. A merged guidance change does not require an application release.
 Skills under `apps/agent/agent/skills/` are runtime product behavior, not this
 contributor pack. The former BeautifulRust-only copy is superseded by the pinned
 oss-delivery pack, including its adapted Rust skills and preserved MIT licenses.
+
+Contributor-only changes use the lightweight CI path. The required check names
+remain available; application or mixed changes run the existing build/test jobs.
