@@ -2,6 +2,8 @@
 use super::*;
 #[path = "broker/completion_smoke.rs"]
 mod completion_smoke;
+#[path = "channels/email_smoke.rs"]
+mod email_smoke;
 #[path = "channels/ingress_recovery_smoke.rs"]
 mod ingress_recovery_smoke;
 #[path = "broker/invocation_recovery_smoke.rs"]
@@ -506,6 +508,9 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     shared_creation_smoke::exercise(&state, actor, org).await?;
     crate::intelligence::presentation::runtime_limit_smoke::exercise(&state, actor, org).await?;
     upstream_maintenance_smoke::exercise(&state, actor, org, resource).await?;
+    email_smoke::exercise(&state, actor, org, resource)
+        .await
+        .map_err(|e| anyhow::anyhow!("email regression: {e:#}"))?;
     crate::intelligence::runtime_affinity::smoke::exercise(&state, org, actor)
         .await
         .map_err(|e| anyhow::anyhow!("affinity regression: {e}"))?;

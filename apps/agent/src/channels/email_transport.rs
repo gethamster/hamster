@@ -8,6 +8,8 @@ use mailparse::{MailHeaderMap, ParsedMail};
 use serde::{Deserialize, Serialize};
 
 const MAX_BODY: usize = 256 * 1024;
+// Match the owning broker admission limit, including whitespace-only input.
+const MAX_TEXT: usize = 64000;
 
 #[derive(Clone)]
 pub struct EmailConfig {
@@ -120,6 +122,32 @@ pub struct InboundEmail {
     pub authenticated_sender: bool,
 }
 
+#[derive(Debug)]
+pub enum PolledEmail {
+    Message(InboundEmail),
+    Rejected {
+        uid_validity: u32,
+        uid: u32,
+        reason: &'static str,
+    },
+}
+
+fn parsed_outcome(bytes: &[u8], validity: u32, uid: u32, trusted_mta: &str) -> PolledEmail {
+    match parse(bytes, validity, uid, trusted_mta) {
+        Ok(mail) if mail.authenticated_sender => PolledEmail::Message(mail),
+        Ok(_) => PolledEmail::Rejected {
+            uid_validity: validity,
+            uid,
+            reason: "sender-authentication",
+        },
+        Err(_) => PolledEmail::Rejected {
+            uid_validity: validity,
+            uid,
+            reason: "invalid-message",
+        },
+    }
+}
+
 type ImapSession = imap::Session<native_tls::TlsStream<std::net::TcpStream>>;
 fn connect(config: &EmailConfig) -> anyhow::Result<ImapSession> {
     use std::net::{TcpStream, ToSocketAddrs};
@@ -157,25 +185,51 @@ pub async fn poll(
     config: EmailConfig,
     previous_validity: Option<u32>,
     after_uid: u32,
-) -> anyhow::Result<Vec<InboundEmail>> {
+) -> anyhow::Result<Vec<PolledEmail>> {
     tokio::task::spawn_blocking(move || {
         let mut session = connect(&config)?;
         let mailbox = session.examine(&config.inbox)?;
-        let validity = mailbox.uid_validity.context("IMAP mailbox has no UIDVALIDITY")?;
-        ensure!(previous_validity.is_none_or(|v| v == validity), "IMAP UIDVALIDITY changed; reconcile the persisted cursor before polling");
-        let mut uids: Vec<_> = session.uid_search(format!("UID {}:*", after_uid.saturating_add(1)))?.into_iter().filter(|uid| *uid > after_uid).collect();
+        let validity = mailbox
+            .uid_validity
+            .context("IMAP mailbox has no UIDVALIDITY")?;
+        ensure!(
+            previous_validity.is_none_or(|v| v == validity),
+            "IMAP UIDVALIDITY changed; reconcile the persisted cursor before polling"
+        );
+        let mut uids: Vec<_> = session
+            .uid_search(format!("UID {}:*", after_uid.saturating_add(1)))?
+            .into_iter()
+            .filter(|uid| *uid > after_uid)
+            .collect();
         uids.sort_unstable();
         let mut messages = Vec::new();
         for uid in uids.into_iter().take(50) {
-            let size = session.uid_fetch(uid.to_string(), "RFC822.SIZE")?.iter().next().and_then(|f| f.size).context("Missing email size")?;
-            ensure!(size as usize <= MAX_BODY, "Email exceeds configured inbound bound; operator review required before advancing cursor");
+            let size = session
+                .uid_fetch(uid.to_string(), "RFC822.SIZE")?
+                .iter()
+                .next()
+                .and_then(|f| f.size)
+                .context("Missing email size")?;
+            if size as usize > MAX_BODY {
+                messages.push(PolledEmail::Rejected {
+                    uid_validity: validity,
+                    uid,
+                    reason: "message-too-large",
+                });
+                continue;
+            }
             let fetches = session.uid_fetch(uid.to_string(), "BODY.PEEK[]")?;
-            let bytes = fetches.iter().next().and_then(|f| f.body()).context("Missing email body")?;
-            messages.push(parse(bytes, validity, uid, &config.trusted_mta)?);
+            let bytes = fetches
+                .iter()
+                .next()
+                .and_then(|f| f.body())
+                .context("Missing email body")?;
+            messages.push(parsed_outcome(bytes, validity, uid, &config.trusted_mta));
         }
         session.logout()?;
         Ok(messages)
-    }).await?
+    })
+    .await?
 }
 
 fn parse(
@@ -196,6 +250,10 @@ fn parse(
         [mailparse::MailAddr::Single(address)] => address.addr.to_ascii_lowercase(),
         _ => anyhow::bail!("Email sender must be one mailbox"),
     };
+    ensure!(
+        from.len() <= 300 && !from.chars().any(char::is_control),
+        "Invalid email sender"
+    );
     let domain = from.rsplit_once('@').context("Invalid email sender")?.1;
     validate_host(domain)?;
     let results = mail.headers.get_all_values("Authentication-Results");
@@ -234,6 +292,16 @@ fn parse(
         subject.len() <= 1024 && !subject.chars().any(char::is_control),
         "Invalid email subject"
     );
+    let body = plain_text(&mail, 0)?.context("Plain text email required")?;
+    ensure!(
+        !body.trim().is_empty() && body.len() <= MAX_TEXT,
+        "Email text exceeds admission bounds"
+    );
+    // JSON escaping must also fit the broker's 128KB immutable event envelope.
+    ensure!(
+        serde_json::to_vec(&body)?.len() <= 120000,
+        "Encoded email exceeds admission bounds"
+    );
     Ok(InboundEmail {
         uid_validity,
         uid,
@@ -241,7 +309,7 @@ fn parse(
         in_reply_to,
         from,
         subject,
-        body: plain_text(&mail, 0)?.context("Plain text email required")?,
+        body,
         authenticated_sender,
     })
 }
@@ -333,6 +401,54 @@ pub async fn reconcile(config: EmailConfig, operation: String) -> anyhow::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejected_messages_remain_individual_terminal_poll_outcomes() {
+        let valid = b"From: owner@example.com\r\nMessage-ID: <a@example.com>\r\nAuthentication-Results: mx.example.com; dmarc=pass header.from=example.com\r\nContent-Type: text/plain\r\n\r\nHello";
+        let html = std::str::from_utf8(valid)
+            .unwrap()
+            .replace("text/plain", "text/html");
+        let untrusted = std::str::from_utf8(valid)
+            .unwrap()
+            .replace("mx.example.com", "untrusted.example.com");
+        let outcomes = [
+            parsed_outcome(&vec![b'x'; MAX_BODY + 1], 42, 1, "mx.example.com"),
+            parsed_outcome(html.as_bytes(), 42, 2, "mx.example.com"),
+            parsed_outcome(untrusted.as_bytes(), 42, 3, "mx.example.com"),
+            parsed_outcome(valid, 42, 4, "mx.example.com"),
+        ];
+        for (index, outcome) in outcomes[..3].iter().enumerate() {
+            assert!(
+                matches!(outcome, PolledEmail::Rejected { uid_validity:42, uid, .. } if *uid==index as u32+1)
+            );
+        }
+        assert!(
+            matches!(&outcomes[3], PolledEmail::Message(mail) if mail.uid==4 && mail.body=="Hello")
+        );
+    }
+
+    #[test]
+    fn broker_rejected_text_shapes_are_terminal_before_admission() {
+        let headers = "From: owner@example.com\r\nMessage-ID: <a@example.com>\r\nAuthentication-Results: mx.example.com; dmarc=pass header.from=example.com\r\nContent-Type: text/plain\r\n\r\n";
+        for body in [
+            "x".repeat(MAX_TEXT + 1),
+            " ".repeat(10),
+            "\\".repeat(MAX_TEXT),
+        ] {
+            assert!(matches!(
+                parsed_outcome(
+                    format!("{headers}{body}").as_bytes(),
+                    42,
+                    9,
+                    "mx.example.com"
+                ),
+                PolledEmail::Rejected {
+                    reason: "invalid-message",
+                    ..
+                }
+            ));
+        }
+    }
+
     #[test]
     fn mail_identity_needs_trusted_receiving_mta_evidence_and_preserves_reply_identity() {
         let message = b"From: Owner <owner@example.com>\r\nMessage-ID: <a@example.com>\r\nIn-Reply-To: <thread@example.com>\r\nSubject: Review\r\nAuthentication-Results: mx.example.com; dmarc=pass header.from=example.com\r\nContent-Type: text/plain\r\n\r\nPlease review.";

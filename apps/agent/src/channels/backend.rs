@@ -23,6 +23,8 @@ pub struct Inbound {
 #[serde(rename_all = "camelCase")]
 pub struct Admission {
     pub accepted: bool,
+    #[serde(default)]
+    pub rejection: Option<String>,
     pub auth: Option<SessionAuthContext>,
     pub conversation_id: Option<String>,
     pub event_id: Option<String>,
