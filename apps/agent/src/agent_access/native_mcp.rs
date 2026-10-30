@@ -5,9 +5,10 @@ use super::FoundryAccess;
 use adam::channel::ChannelMethod;
 use adam::channel::{
     compiled_channel::{Channel, CompiledChannel},
-    http::{ChannelRequest, ChannelResponse},
+    http::{ChannelRequest, ChannelResponse, ResponseBody},
     routes::{HttpRouteDefinition, RouteDefinition, route_handler},
 };
+use futures::StreamExt;
 use serde::{
     Deserialize,
     de::{self, MapAccess, SeqAccess, Visitor},
@@ -34,6 +35,9 @@ pub fn guard_channel(channel: Channel) -> Channel {
                         async move {
                             match screen(&request).await {
                                 Ok(Screen::Pass) => original(request, args).await,
+                                Ok(Screen::Instruct) => {
+                                    Ok(instruct(original(request, args).await?).await)
+                                }
                                 Ok(Screen::Answer(body)) => {
                                     Ok(ChannelResponse::json(http::StatusCode::OK, &body))
                                 }
@@ -105,7 +109,19 @@ fn denied(error: anyhow::Error) -> ChannelResponse {
 enum Screen {
     Pass,
     Answer(Value),
+    Instruct,
 }
+
+/// Sent once per connection in place of the SDK's generic `agent_*` guidance.
+const INSTRUCTIONS: &str = concat!(
+    "Your team's System. Ask the Discovery agent with discovery_ask: it researches, drafts and publishes team knowledge and starts delivery threads. ",
+    "Keep the returned invocationId and poll discovery_status, waiting pollAfterMs, until status is completed or failed. ",
+    "If status is input_required, answer every request with discovery_reply. ",
+    "Reuse the same idempotencyKey to recover a lost response without asking twice. ",
+    "Read published knowledge directly with knowledge_search, knowledge_list, knowledge_get, knowledge_links and knowledge_context. ",
+    "Follow and steer delivery threads with threads_list and thread_status, thread_steer, thread_answer and thread_retry.",
+);
+const INSTRUCTED_MAX_BYTES: usize = 64 * 1024;
 
 const HIDDEN: [&str; 4] = ["agent_start", "agent_get", "agent_update", "agent_cancel"];
 
@@ -130,11 +146,67 @@ async fn screen(request: &ChannelRequest) -> anyhow::Result<Screen> {
                 json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Unknown tool. Ask the Discovery agent with discovery_ask."}}),
             ))
         }
+        Some("initialize" | "server/discover") => Ok(Screen::Instruct),
         Some("tools/list") if authenticated(request).await => Ok(Screen::Answer(
             json!({"jsonrpc":"2.0","id":id,"result":{"tools":crate::mcp_tools::definitions()}}),
         )),
         _ => Ok(Screen::Pass),
     }
+}
+
+/// Replace the instructions in the SDK's handshake answer, a short JSON or SSE body.
+async fn instruct(response: ChannelResponse) -> ChannelResponse {
+    let ChannelResponse {
+        status,
+        mut headers,
+        body,
+        extensions,
+    } = response;
+    let bytes = match body {
+        ResponseBody::Bytes(bytes) => bytes.to_vec(),
+        ResponseBody::Stream(mut stream) => {
+            let mut collected = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                match chunk {
+                    Ok(chunk) if collected.len() + chunk.len() <= INSTRUCTED_MAX_BYTES => {
+                        collected.extend_from_slice(&chunk)
+                    }
+                    _ => return denied(anyhow::anyhow!("MCP handshake unavailable")),
+                }
+            }
+            collected
+        }
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let rewritten = match serde_json::from_str::<Value>(&text) {
+        Ok(message) => with_instructions(message).to_string(),
+        Err(_) => text
+            .split('\n')
+            .map(
+                |line| match line.strip_prefix("data: ").map(serde_json::from_str) {
+                    Some(Ok(message)) => format!("data: {}", with_instructions(message)),
+                    _ => line.to_owned(),
+                },
+            )
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    headers.remove(http::header::CONTENT_LENGTH);
+    ChannelResponse {
+        status,
+        headers,
+        body: ResponseBody::Bytes(rewritten.into_bytes().into()),
+        extensions,
+    }
+}
+
+fn with_instructions(mut message: Value) -> Value {
+    if let Some(result) = message["result"].as_object_mut()
+        && result.contains_key("instructions")
+    {
+        result.insert("instructions".into(), json!(INSTRUCTIONS));
+    }
+    message
 }
 
 /// Only a caller with a live grant gets the list from here.
@@ -225,7 +297,7 @@ mod tests {
                 assert_eq!(body["id"], 5);
                 assert_eq!(body["error"]["code"], -32602);
             }
-            Screen::Pass => panic!("agent_start must not reach the SDK"),
+            _ => panic!("agent_start must not reach the SDK"),
         }
         let named = r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"knowledge_search","arguments":{"query":"x"}}}"#;
         assert!(matches!(
@@ -238,5 +310,34 @@ mod tests {
             screen(&request(list)).await.unwrap(),
             Screen::Pass
         ));
+        let initialize = r#"{"jsonrpc":"2.0","id":8,"method":"initialize","params":{}}"#;
+        assert!(matches!(
+            screen(&request(initialize)).await.unwrap(),
+            Screen::Instruct
+        ));
+    }
+
+    #[tokio::test]
+    async fn handshake_names_system_tools_not_generic_invocations() {
+        let generic = json!({"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"System"},"instructions":"Call agent_start"}});
+        let sse = format!("event: message\ndata: {generic}\n\n");
+        let stream = futures::stream::iter([Ok(bytes::Bytes::from(sse))]).boxed();
+        let response = ChannelResponse {
+            body: ResponseBody::Stream(stream),
+            ..ChannelResponse::new(http::StatusCode::OK)
+        };
+        let ResponseBody::Bytes(body) = instruct(response).await.body else {
+            panic!("handshake is buffered");
+        };
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert!(text.starts_with("event: message\ndata: ") && text.ends_with("\n\n"));
+        assert!(text.contains("discovery_ask") && !text.contains("agent_start"));
+        let json = ChannelResponse::json(http::StatusCode::OK, &generic);
+        let ResponseBody::Bytes(body) = instruct(json).await.body else {
+            panic!("JSON stays bytes");
+        };
+        let message: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(message["result"]["instructions"], INSTRUCTIONS);
+        assert_eq!(message["result"]["serverInfo"]["name"], "System");
     }
 }
