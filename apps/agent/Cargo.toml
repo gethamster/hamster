@@ -17,6 +17,7 @@ axum = "0.8"
 system-shared = { path = "extensions/system-shared" }
 system-model-federation = { path = "extensions/model-federation" }
 system-sandbox-network-profile = { path = "extensions/sandbox-network-profile" }
+adam-tasks = { git = "https://github.com/gethamster/adam.git", rev = "7234e229e00ecc59bef949e382c21169409554cf" }
 adam-harness = { git = "https://github.com/gethamster/adam.git", rev = "7234e229e00ecc59bef949e382c21169409554cf" }
 adam-connections = { git = "https://github.com/gethamster/adam.git", rev = "7234e229e00ecc59bef949e382c21169409554cf" }
 adam-channel-slack = { git = "https://github.com/gethamster/adam.git", rev = "7234e229e00ecc59bef949e382c21169409554cf" }
