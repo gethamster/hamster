@@ -3,6 +3,7 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
 pub(super) fn apply(_scope: &str, lock: &Value, composition: &mut Value) -> Result<()> {
+    apply_rustfs(lock, composition)?;
     let Some(identity) = lock.pointer("/application_runtime/studio_local_auth") else {
         return Ok(());
     };
@@ -88,4 +89,105 @@ pub(super) fn apply(_scope: &str, lock: &Value, composition: &mut Value) -> Resu
     }
     service["user"] = json!(user);
     Ok(())
+}
+
+fn apply_rustfs(lock: &Value, composition: &mut Value) -> Result<()> {
+    let Some(identity) = lock.pointer("/application_runtime/rustfs_oidc") else {
+        return Ok(());
+    };
+    let service = composition.pointer_mut("/services/rustfs").ok_or_else(|| {
+        anyhow::anyhow!("explicit RustFS identity binding requires the owning service")
+    })?;
+    let path = std::path::Path::new(
+        identity["env_file"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("private RustFS OIDC environment missing"))?,
+    );
+    let metadata = std::fs::symlink_metadata(path)?;
+    use std::os::unix::fs::PermissionsExt;
+    ensure!(
+        path.is_absolute()
+            && path.canonicalize()? == path
+            && metadata.is_file()
+            && metadata.permissions().mode() & 0o077 == 0
+            && metadata.len() <= 16384,
+        "RustFS OIDC environment must be a bounded private regular file"
+    );
+    if service.get("env_file").is_none() {
+        service["env_file"] = json!([]);
+    }
+    let files = service["env_file"]
+        .as_array_mut()
+        .ok_or_else(|| anyhow::anyhow!("RustFS environment files must be an array"))?;
+    ensure!(
+        !files
+            .iter()
+            .any(|file| file["path"] == path.display().to_string()),
+        "RustFS OIDC environment already projected"
+    );
+    files.push(json!({"path":path,"format":"raw"}));
+    if let Some(environment) = service
+        .get_mut("environment")
+        .and_then(Value::as_object_mut)
+    {
+        environment.retain(|key, _| {
+            !key.starts_with("RUSTFS_IDENTITY_OPENID_") && key != "RUSTFS_BROWSER_REDIRECT_URL"
+        });
+        if let Some(existing) = environment
+            .get("RUSTFS_OUTBOUND_ALLOW_ORIGINS")
+            .and_then(Value::as_str)
+        {
+            let issuer = identity["issuer"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("RustFS issuer missing"))?;
+            let origins = if existing.trim().is_empty() {
+                issuer.to_owned()
+            } else if existing.split(',').any(|value| value.trim() == issuer) {
+                existing.to_owned()
+            } else {
+                format!("{existing},{issuer}")
+            };
+            environment.insert("RUSTFS_OUTBOUND_ALLOW_ORIGINS".into(), json!(origins));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod service_identity_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn projects_private_oidc_environment_only_into_rustfs_preserving_machine_auth() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().canonicalize()?.join("rustfs-oidc.env");
+        std::fs::write(
+            &path,
+            "RUSTFS_IDENTITY_OPENID_CLIENT_SECRET=synthetic
+",
+        )?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        let lock = json!({"application_runtime":{"rustfs_oidc":{"env_file":path,"issuer":"http://localhost:18883"}}});
+        let mut composition = json!({"services":{"rustfs":{"environment":{"RUSTFS_ACCESS_KEY":"existing-machine-access","RUSTFS_SECRET_KEY":"existing-machine-secret","RUSTFS_OUTBOUND_ALLOW_ORIGINS":"https://existing.example"},"volumes":["existing-data:/data"]},"studio":{"environment":{}}}});
+        apply("foundry", &lock, &mut composition)?;
+        let service = &composition["services"]["rustfs"];
+        assert_eq!(
+            service["environment"]["RUSTFS_ACCESS_KEY"],
+            "existing-machine-access"
+        );
+        assert_eq!(
+            service["environment"]["RUSTFS_SECRET_KEY"],
+            "existing-machine-secret"
+        );
+        assert_eq!(service["volumes"], json!(["existing-data:/data"]));
+        assert_eq!(
+            service["environment"]["RUSTFS_OUTBOUND_ALLOW_ORIGINS"],
+            "https://existing.example,http://localhost:18883"
+        );
+        assert_eq!(service["env_file"], json!([{"path":path,"format":"raw"}]));
+        assert_eq!(composition["services"]["studio"]["environment"], json!({}));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+        assert!(apply("foundry", &lock, &mut composition).is_err());
+        Ok(())
+    }
 }
