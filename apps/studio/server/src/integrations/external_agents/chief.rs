@@ -1,4 +1,4 @@
-//! "Ask Chief" over System MCP. Each `agent_start` is one Chief conversation in the
+//! The Discovery agent (Chief) over System MCP. Each `discovery_ask` is one Chief conversation in the
 //! team workspace sandbox, keyed by the caller's idempotency key; the MCP front door
 //! never runs Chief itself. State is read from Studio's stored transcript (ADR 0008),
 //! in the invocation shape MCP clients already understand.
@@ -62,7 +62,7 @@ pub(super) fn status(events: &[Value], requests: &[Value]) -> (&'static str, Opt
         let text = failed["data"]["error"]["message"]
             .as_str()
             .or(failed["data"]["message"].as_str())
-            .unwrap_or("Chief's turn failed.");
+            .unwrap_or("The Discovery agent's turn failed.");
         return ("failed", Some(json!({"code":-32000,"message":text})));
     }
     if !requests.is_empty() {
@@ -121,8 +121,9 @@ async fn invocation(state: &AppState, grant: &Grant, id: Uuid) -> AppResult<Valu
     match status(&events, &requests) {
         ("failed", error) => {
             value["status"] = json!("failed");
-            value["error"] =
-                error.unwrap_or_else(|| json!({"code":-32000,"message":"Chief's turn failed."}));
+            value["error"] = error.unwrap_or_else(
+                || json!({"code":-32000,"message":"The Discovery agent's turn failed."}),
+            );
         }
         ("input_required", _) => {
             value["status"] = json!("input_required");
@@ -217,7 +218,7 @@ pub(super) async fn execute(
                 return Ok(current);
             }
             Err(AppError::Conflict(
-                "Cancelling a running Chief turn is not supported yet; poll agent_get until it finishes.".into(),
+                "Cancelling a running Discovery agent turn is not supported yet; poll discovery_status until it finishes.".into(),
             ))
         }
         _ => Err(AppError::Invalid("Unsupported Chief operation.".into())),
