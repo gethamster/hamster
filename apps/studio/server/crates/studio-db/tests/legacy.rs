@@ -43,7 +43,7 @@ async fn dedicated_identity_extends_released_history_without_replacing_credentia
         let identity_tables: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM external_identities),(SELECT count(*) FROM identity_administrators)")
             .fetch_one(&pool).await?;
         assert_eq!(identity_tables, (0, 0), "migration must not silently link accounts or grant installation authority");
-        let common: i64 = sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version IN (53,54) AND success")
+        let common: i64 = sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version IN (56,57) AND success")
             .fetch_one(&pool).await?;
         assert_eq!(common, 2, "legacy installations need both common identity migrations");
         let authorized: bool = sqlx::query_scalar("SELECT authz_member_valid($1,$2)")
