@@ -77,7 +77,7 @@ impl Clients {
             signals: optional_base("STUDIO_SIGNALS_URL")?,
             secret,
             audience: studio_core::env::var("STUDIO_HARNESS_SERVICE_AUDIENCE")
-                .unwrap_or_else(|_| "adam-foundry".into()),
+                .unwrap_or_else(|_| "adam-studio".into()),
             credentials,
             retained_transport: retained_transport::configured()?,
             owner_aliases: super::runtime_owners::Aliases::configured()?,
@@ -163,9 +163,9 @@ impl Clients {
         }
         let now = chrono::Utc::now().timestamp().max(0) as u64;
         let claim = Assertion {
-            iss: "foundry",
+            iss: "studio",
             aud: self.audience.clone(),
-            sub: format!("foundry:{}:{}", conversation.org, conversation.id),
+            sub: format!("studio:{}:{}", conversation.org, conversation.id),
             iat: now,
             exp: now + 60,
             organization_id: conversation.org.to_string(),
@@ -198,7 +198,7 @@ impl Clients {
             return Ok(self
                 .http
                 .request(method, endpoint(&base(&route.url)?, segments)?)
-                .header("x-foundry-assertion", assertion)
+                .header("x-studio-assertion", assertion)
                 .header("x-adam-tenant", &conversation.tenant)
                 .header("x-adam-project", &conversation.backend_project));
         }
@@ -227,7 +227,7 @@ impl Clients {
         Ok(self
             .http
             .request(method, endpoint(transport, segments)?)
-            .header("x-foundry-assertion", assertion)
+            .header("x-studio-assertion", assertion)
             .header("x-adam-tenant", &conversation.tenant)
             .header("x-adam-project", &conversation.backend_project))
     }

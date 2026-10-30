@@ -1,4 +1,4 @@
-//! One native handler cadence; Foundry owns due times, timezone, leases and revocable grants.
+//! One native handler cadence; Studio owns due times, timezone, leases and revocable grants.
 use adam::channel::{
     compiled_channel::Channel,
     define_channel::{ChannelDefinition, define_channel},
@@ -118,7 +118,7 @@ struct Claim {
 
 async fn dispatch_claims(capability: &str) -> anyhow::Result<()> {
     let allow_model = crate::channels::prewarm::budgeted_work_admission_enabled();
-    let response = crate::client::FoundryClient::broker_execute(
+    let response = crate::client::StudioClient::broker_execute(
         capability,
         json!({"limit":20,"leaseSeconds":120,"allowModel":allow_model}),
     )
@@ -149,7 +149,7 @@ async fn dispatch_claims(capability: &str) -> anyhow::Result<()> {
         } else {
             "invocation.execute"
         };
-        let result = crate::client::FoundryClient::broker_execute(
+        let result = crate::client::StudioClient::broker_execute(
             operation,
             json!({"invocationId":claim.invocation_id,"leaseId":claim.lease_id}),
         )
@@ -178,7 +178,7 @@ async fn recover_model_claim(claim: &Claim) -> anyhow::Result<Option<Claim>> {
     )
     .await?;
     if claim.recovery_candidate && observation["nativeInputObserved"] == false {
-        let recovered = crate::client::FoundryClient::broker_execute("invocation.recover", json!({
+        let recovered = crate::client::StudioClient::broker_execute("invocation.recover", json!({
             "invocationId":claim.invocation_id,"conversationId":conversation,"operationId":claim.invocation_id,
             "leaseId":claim.lease_id,"observation":observation,
         })).await?;
@@ -194,7 +194,7 @@ async fn recover_model_claim(claim: &Claim) -> anyhow::Result<Option<Claim>> {
     }
     // A committed input fence is uncertain even when the stream has not projected a message yet.
     if let Some(session) = &claim.session_id {
-        crate::client::FoundryClient::broker_execute(
+        crate::client::StudioClient::broker_execute(
             "invocation.observe",
             json!({"invocationId":claim.invocation_id,"sessionId":session,"observation":observation}),
         )
@@ -271,7 +271,7 @@ async fn dispatch_model(claim: &Claim) -> anyhow::Result<()> {
     .await?;
     let mut receipt = binding;
     receipt["sessionId"] = json!(session);
-    crate::client::FoundryClient::broker_execute(
+    crate::client::StudioClient::broker_execute(
         if claim.routine_id.is_some() {
             "routine.complete"
         } else {
@@ -286,7 +286,7 @@ async fn cancel_inactive() -> anyhow::Result<()> {
     let mut cursor: Option<String> = None;
     // A bounded paged scan rotates through durable identities; an early page cannot starve later rows.
     for _ in 0..100 {
-        let response = crate::client::FoundryClient::broker_execute(
+        let response = crate::client::StudioClient::broker_execute(
             "invocation.cancellations",
             json!({"afterId":cursor}),
         )
@@ -322,7 +322,7 @@ async fn cancel_inactive() -> anyhow::Result<()> {
             .await
             {
                 Ok(()) => {
-                    if let Err(error) = crate::client::FoundryClient::broker_execute(
+                    if let Err(error) = crate::client::StudioClient::broker_execute(
                         "invocation.cancelled",
                         json!({"invocationId":id,"conversationId":address,"sessionId":session}),
                     )
@@ -345,13 +345,13 @@ async fn cancel_inactive() -> anyhow::Result<()> {
 }
 pub async fn dispatch(args: Box<dyn adam::ScheduleHandlerArgs>) -> anyhow::Result<()> {
     cancel_inactive().await?;
-    crate::client::FoundryClient::broker_execute("invocation.completions", json!({})).await?;
+    crate::client::StudioClient::broker_execute("invocation.completions", json!({})).await?;
     crate::channels::observations::flush().await?;
     crate::channels::ingress::flush().await?;
     crate::channels::deliveries::flush().await?;
     crate::channels::outreach::flush().await?;
     dispatch_due_work(
-        crate::client::FoundryClient::broker_execute,
+        crate::client::StudioClient::broker_execute,
         dispatch_claims,
         Duration::from_secs(10),
     )

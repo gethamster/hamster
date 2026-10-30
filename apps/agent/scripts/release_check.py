@@ -239,7 +239,7 @@ def manifest_gate(manifest, identity, target):
             and manifest["adamSdk"]["gitRevision"] == identity["sdkRevision"], "Package SDK mismatch")
     require(manifest["platform"] == {"rustTarget": target, "os": TARGETS[target][0],
                                     "architecture": TARGETS[target][1]}, "Package platform mismatch")
-    require(manifest["build"]["execution"] == {"profile": "foundry", "modelProvider": "chatgpt",
+    require(manifest["build"]["execution"] == {"profile": "studio", "modelProvider": "chatgpt",
                                                "modelId": "gpt-6.1-sol", "contextWindowTokens": 32768},
             "Package execution profile disagrees with the qualified release recipe")
 
@@ -382,7 +382,7 @@ def self_test():
         package = {"application": {"version": "0.1.0"}, "source": {"gitCommit": identity["commit"], "dirty": False, "sha256": identity["sourceSha256"]},
                    "adamSdk": {"version": "0.1.26", "gitRevision": revision},
                    "platform": {"rustTarget": "aarch64-apple-darwin", "os": "Darwin", "architecture": "arm64"},
-                   "build": {"profile": "release", "execution": {"profile": "foundry", "modelProvider": "chatgpt", "modelId": "gpt-6.1-sol", "contextWindowTokens": 32768}}}
+                   "build": {"profile": "release", "execution": {"profile": "studio", "modelProvider": "chatgpt", "modelId": "gpt-6.1-sol", "contextWindowTokens": 32768}}}
         manifest_gate(package, identity, "aarch64-apple-darwin")
         for parent, key, value in [("source", "dirty", True), ("build", "profile", "dev"),
                                    ("source", "gitCommit", "c" * 40), ("adamSdk", "version", "0.1.23"),

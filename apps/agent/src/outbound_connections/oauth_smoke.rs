@@ -56,7 +56,7 @@ async fn actual_synthetic_pkce_exchange_and_owner_vault_isolation() -> anyhow::R
     .with_http_client(http.clone());
     let owner = adam::ConnectionPrincipal::User {
         id: uuid::Uuid::new_v4().to_string(),
-        issuer: Some("foundry".into()),
+        issuer: Some("studio".into()),
         attributes: None,
     };
     let hook = format!(
@@ -124,7 +124,7 @@ async fn actual_synthetic_pkce_exchange_and_owner_vault_isolation() -> anyhow::R
     );
     let other = adam::ConnectionPrincipal::User {
         id: uuid::Uuid::new_v4().to_string(),
-        issuer: Some("foundry".into()),
+        issuer: Some("studio".into()),
         attributes: None,
     };
     assert!(

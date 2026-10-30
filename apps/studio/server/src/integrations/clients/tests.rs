@@ -93,7 +93,7 @@ fn legacy_dns_transport_retains_original_signed_conversation_identity() {
         signals: None,
         secret: "synthetic-owner-secret-with-at-least-32-bytes".into(),
         harness: url::Url::parse("http://127.0.0.1:17000/").unwrap(),
-        audience: "adam-foundry".into(),
+        audience: "adam-studio".into(),
         credentials: HashMap::new(),
         retained_transport: HashMap::new(),
         owner_aliases: aliases,
@@ -132,9 +132,9 @@ fn legacy_dns_transport_retains_original_signed_conversation_identity() {
         assert_eq!(request.headers()["x-adam-tenant"], "saved-tenant");
         assert_eq!(request.headers()["x-adam-project"], "saved-project");
         let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-        validation.set_audience(&["adam-foundry"]);
+        validation.set_audience(&["adam-studio"]);
         let claims = jsonwebtoken::decode::<Value>(
-            request.headers()["x-foundry-assertion"].to_str().unwrap(),
+            request.headers()["x-studio-assertion"].to_str().unwrap(),
             &jsonwebtoken::DecodingKey::from_secret(clients.secret.as_bytes()),
             &validation,
         )

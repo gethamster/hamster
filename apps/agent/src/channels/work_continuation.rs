@@ -83,15 +83,15 @@ async fn handle(
     );
     let signed = crate::conversation_auth::authenticate_work(&request)
         .map_err(|_| anyhow::anyhow!("Work authentication refused"))?;
-    let conversation = attr(&signed, "foundry_conversation_id")?;
+    let conversation = attr(&signed, "studio_conversation_id")?;
     let session_id = args
         .params
         .get("session")
         .context("Missing original session")?;
-    let attributes = json!({"automationGrantId":attr(&signed,"foundry_automation_grant_id")?,"invocationId":attr(&signed,"foundry_invocation_id")?,"initiatingActorId":attr(&signed,"foundry_initiating_actor_id")?});
-    let mut scope = json!({"mode":if history{"history"}else{"context"},"organizationId":attr(&signed,"foundry_organization_id")?,"actorId":attr(&signed,"foundry_actor_id")?,"conversationId":conversation,"sessionId":session_id,"attributes":attributes});
+    let attributes = json!({"automationGrantId":attr(&signed,"studio_automation_grant_id")?,"invocationId":attr(&signed,"studio_invocation_id")?,"initiatingActorId":attr(&signed,"studio_initiating_actor_id")?});
+    let mut scope = json!({"mode":if history{"history"}else{"context"},"organizationId":attr(&signed,"studio_organization_id")?,"actorId":attr(&signed,"studio_actor_id")?,"conversationId":conversation,"sessionId":session_id,"attributes":attributes});
     let admitted =
-        crate::client::FoundryClient::broker_execute("conversation.work", scope.clone()).await?;
+        crate::client::StudioClient::broker_execute("conversation.work", scope.clone()).await?;
     let auth: SessionAuthContext = serde_json::from_value(admitted["auth"].clone())?;
     let runs = args
         .extensions
@@ -131,7 +131,7 @@ async fn handle(
                 "Work history exceeds byte bound"
             );
         }
-        crate::client::FoundryClient::broker_execute("conversation.work", scope).await?;
+        crate::client::StudioClient::broker_execute("conversation.work", scope).await?;
         return Ok(ChannelResponse::new(http::StatusCode::OK).with_body(body));
     }
     ensure!(
@@ -168,7 +168,7 @@ async fn handle(
     scope["input"] = content.clone();
     scope["delivery"] = serde_json::to_value(&metadata)?;
     let fence =
-        crate::client::FoundryClient::broker_execute("conversation.work", scope.clone()).await?;
+        crate::client::StudioClient::broker_execute("conversation.work", scope.clone()).await?;
     let original = &fence["fence"];
     ensure!(
         original["sessionId"] == *session_id
@@ -195,7 +195,7 @@ async fn handle(
                 .map_err(anyhow::Error::from_boxed)?;
             if accepted_delivery(&event, delivery_id) {
                 scope["mode"] = json!("validate");
-                crate::client::FoundryClient::broker_execute("conversation.work", scope.clone())
+                crate::client::StudioClient::broker_execute("conversation.work", scope.clone())
                     .await?;
                 return Ok(ChannelResponse::ok_json(
                     &json!({"sessionId":session_id,"deliveryId":delivery_id,"reconciled":true}),
@@ -225,7 +225,7 @@ async fn handle(
         "Work is not waiting for continuation"
     );
     scope["mode"] = json!("validate");
-    crate::client::FoundryClient::broker_execute("conversation.work", scope.clone()).await?;
+    crate::client::StudioClient::broker_execute("conversation.work", scope.clone()).await?;
     let sent = session
         .runtime()
         .send_to_session(
@@ -249,7 +249,7 @@ async fn handle(
         matches!(sent,SessionSendCommandResult::Accepted{ref session_id,ref delivery_id} if session_id==&session.id&&delivery_id.as_deref()==Some(metadata.delivery_id.as_str())),
         "Work acceptance is uncertain"
     );
-    crate::client::FoundryClient::broker_execute("conversation.work", scope).await?;
+    crate::client::StudioClient::broker_execute("conversation.work", scope).await?;
     Ok(ChannelResponse::ok_json(
         &json!({"sessionId":session_id,"deliveryId":metadata.delivery_id}),
     ))
@@ -322,7 +322,7 @@ mod tests {
                         let mut validation =
                             jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
                         validation.set_issuer(&["system-agent"]);
-                        validation.set_audience(&["foundry-broker"]);
+                        validation.set_audience(&["studio-broker"]);
                         let claims = jsonwebtoken::decode::<serde_json::Value>(
                             headers
                                 .get("x-system-broker-assertion")
@@ -350,18 +350,18 @@ mod tests {
         );
         let serving = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
         unsafe {
-            std::env::set_var("ADAM_FOUNDRY_SERVICE_SECRET", secret);
-            std::env::set_var("ADAM_FOUNDRY_TOOLS_URL", origin);
+            std::env::set_var("ADAM_STUDIO_SERVICE_SECRET", secret);
+            std::env::set_var("ADAM_STUDIO_TOOLS_URL", origin);
             std::env::set_var("ADAM_PUBLIC_URL", "http://localhost:17521/");
-            std::env::set_var("ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON", json!({
+            std::env::set_var("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON", json!({
                 "synthetic-org":{"applicationId":"system-agent","revision":"synthetic-package-b"},
             }).to_string());
         }
         let response =
-            crate::client::FoundryClient::broker_execute("conversation.work", expected).await?;
+            crate::client::StudioClient::broker_execute("conversation.work", expected).await?;
         assert_eq!(response["admittedOriginal"], "existing-work");
         assert!(
-            crate::client::FoundryClient::broker_execute(
+            crate::client::StudioClient::broker_execute(
                 "conversation.work.unrestricted",
                 json!({})
             )
@@ -374,10 +374,10 @@ mod tests {
     #[test]
     fn owner_and_channel_are_exact_for_retained_history_and_live_continuation() {
         let auth = SessionAuthContext {
-            authenticator: "foundry-service".into(),
-            issuer: Some("foundry".into()),
+            authenticator: "studio-service".into(),
+            issuer: Some("studio".into()),
             principal_type: "service".into(),
-            principal_id: "foundry:org:conversation".into(),
+            principal_id: "studio:org:conversation".into(),
             subject: Some("actor".into()),
             attributes: Default::default(),
         };

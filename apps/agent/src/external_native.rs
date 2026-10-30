@@ -67,7 +67,7 @@ pub fn canonical_auth(auth: &SessionAuthContext, root: &str) -> anyhow::Result<S
         .map_err(|_| anyhow::anyhow!("Native admission cache unavailable"))?;
     let binding = bindings
         .get(root)
-        .ok_or_else(|| anyhow::anyhow!("Native root has not been admitted by Foundry"))?;
+        .ok_or_else(|| anyhow::anyhow!("Native root has not been admitted by Studio"))?;
     anyhow::ensure!(
         binding.original == original,
         "Native root has a different external owner"
@@ -116,15 +116,16 @@ pub async fn admit_root(auth: &SessionAuthContext, root: &str) -> anyhow::Result
     );
     // Always re-admit, including after process restart; the owner rechecks the
     // live grant and returns the same binding without replaying any message.
-    let grants: serde_json::Value =
-        serde_json::from_str(&std::env::var("ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON")?)?;
+    let grants: serde_json::Value = serde_json::from_str(&crate::integration_config::var(
+        "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON",
+    )?)?;
     let revision = grants[&original.organization]["revision"]
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("Native organization runtime is not configured"))?;
-    let (status,value)=crate::agent_access::FoundryAccess::configured()?.private_operation("internal/agent/external-native/admit",json!({"grantId":original.grant,"sessionId":root,"applicationId":"system-agent","applicationRevision":revision})).await?;
+    let (status,value)=crate::agent_access::StudioAccess::configured()?.private_operation("internal/agent/external-native/admit",json!({"grantId":original.grant,"sessionId":root,"applicationId":"system-agent","applicationRevision":revision})).await?;
     anyhow::ensure!(
         status == 200,
-        "Foundry denied native admission; reconcile the original root"
+        "Studio denied native admission; reconcile the original root"
     );
     let admitted: Admission = serde_json::from_value(value)?;
     uuid::Uuid::parse_str(&admitted.conversation_id)?;
@@ -136,17 +137,17 @@ pub async fn admit_root(auth: &SessionAuthContext, root: &str) -> anyhow::Result
             && admitted.external_grant_id == original.grant
             && admitted.principal_id
                 == format!(
-                    "foundry:{}:{}",
+                    "studio:{}:{}",
                     original.organization, admitted.conversation_id
                 ),
-        "Foundry returned a different native scope"
+        "Studio returned a different native scope"
     );
     let canonical = SessionAuthContext {
-        authenticator: "foundry-service".into(),
+        authenticator: "studio-service".into(),
         principal_type: "service".into(),
         principal_id: admitted.principal_id.clone(),
         subject: Some(admitted.principal_id),
-        issuer: Some("foundry".into()),
+        issuer: Some("studio".into()),
         attributes: admitted
             .attributes
             .into_iter()
@@ -154,10 +155,10 @@ pub async fn admit_root(auth: &SessionAuthContext, root: &str) -> anyhow::Result
             .collect(),
     };
     for (key, expected) in [
-        ("foundry_actor_id", &original.actor),
-        ("foundry_organization_id", &original.organization),
-        ("foundry_conversation_id", &admitted.conversation_id),
-        ("foundry_external_grant_id", &original.grant),
+        ("studio_actor_id", &original.actor),
+        ("studio_organization_id", &original.organization),
+        ("studio_conversation_id", &admitted.conversation_id),
+        ("studio_external_grant_id", &original.grant),
         ("browser_project_id", &original.project),
         ("browser_tenant_id", &original.organization),
     ] {
@@ -199,7 +200,7 @@ mod tests {
         };
         assert!(canonical_auth(&auth, "unadmitted").is_err());
         let fake = SessionAuthContext {
-            authenticator: "foundry-service".into(),
+            authenticator: "studio-service".into(),
             ..auth
         };
         assert!(canonical_auth(&fake, "unadmitted").is_err());

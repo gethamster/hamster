@@ -110,7 +110,7 @@ pub(super) async fn validate_terminal_owner(
         .as_deref()
         .context("Original native session required")?;
     let run = runs.get(expected).await?;
-    let actor = match input.auth.attributes.get("foundry_actor_id") {
+    let actor = match input.auth.attributes.get("studio_actor_id") {
         Some(adam_protocol::AuthAttributeValue::One(actor)) => Some(actor.as_str()),
         _ => None,
     };
@@ -124,7 +124,7 @@ pub(super) async fn validate_terminal_owner(
             && run.attributes.get("$eve.type").map(String::as_str) == Some("session")
             && run.attributes.get("$eve.trigger").map(String::as_str) == Some("channel:work")
             && input.channel == "work"
-            && input.auth.issuer.as_deref() == Some("foundry")
+            && input.auth.issuer.as_deref() == Some("studio")
             && actor.is_some()
             && input.auth.subject.as_deref() == actor
             && verified_conversation(&input.auth)? == input.address
@@ -240,11 +240,11 @@ mod tests {
         let input: PrewarmRequest = serde_json::from_value(json!({
             "action":"observe","channel":"work","address":"00000000-0000-0000-0000-000000000002",
             "operationId":"original-invocation","auth":{
-                "attributes":{"foundry_organization_id":"00000000-0000-0000-0000-000000000001",
-                    "foundry_actor_id":"00000000-0000-0000-0000-000000000003",
-                    "foundry_conversation_id":"00000000-0000-0000-0000-000000000002"},
-                "authenticator":"foundry-service","issuer":"foundry","principalType":"service",
-                "principalId":"foundry:00000000-0000-0000-0000-000000000001:00000000-0000-0000-0000-000000000002",
+                "attributes":{"studio_organization_id":"00000000-0000-0000-0000-000000000001",
+                    "studio_actor_id":"00000000-0000-0000-0000-000000000003",
+                    "studio_conversation_id":"00000000-0000-0000-0000-000000000002"},
+                "authenticator":"studio-service","issuer":"studio","principalType":"service",
+                "principalId":"studio:00000000-0000-0000-0000-000000000001:00000000-0000-0000-0000-000000000002",
                 "subject":"00000000-0000-0000-0000-000000000003"},
             "state":{},"bindCapability":"","binding":{},"sessionId":"original-session","context":[]
         })).unwrap();
@@ -324,7 +324,7 @@ mod tests {
         assert!(validate_terminal_owner(&store, &wrong_actor).await.is_err());
         let mut wrong_actor_attribute = input.clone();
         wrong_actor_attribute.auth.attributes.insert(
-            "foundry_actor_id".into(),
+            "studio_actor_id".into(),
             adam_protocol::AuthAttributeValue::One("00000000-0000-0000-0000-000000000004".into()),
         );
         assert!(

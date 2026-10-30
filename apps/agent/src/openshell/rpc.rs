@@ -50,17 +50,17 @@ impl Rpc {
         let mut request = Request::new(value);
         for (name, value) in [
             ("authorization", format!("Bearer {}", self.config.token)),
-            ("x-foundry-actor-id", self.context.actor_id.clone()),
+            ("x-studio-actor-id", self.context.actor_id.clone()),
             (
-                "x-foundry-organization-id",
+                "x-studio-organization-id",
                 self.context.organization_id.clone(),
             ),
             (
-                "x-foundry-conversation-id",
+                "x-studio-conversation-id",
                 self.context.conversation_id.clone(),
             ),
-            ("x-foundry-project-id", self.context.project_id.clone()),
-            ("x-foundry-operation-id", operation.to_owned()),
+            ("x-studio-project-id", self.context.project_id.clone()),
+            ("x-studio-operation-id", operation.to_owned()),
         ] {
             let mut value = value.parse::<tonic::metadata::MetadataValue<_>>()?;
             value.set_sensitive(true);
@@ -71,7 +71,7 @@ impl Rpc {
             value.set_sensitive(true);
             request
                 .metadata_mut()
-                .insert("x-foundry-external-grant-id", value);
+                .insert("x-studio-external-grant-id", value);
         }
         if let Some(id) = &self.sandbox_id {
             request

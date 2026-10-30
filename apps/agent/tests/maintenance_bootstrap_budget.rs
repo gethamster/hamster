@@ -89,10 +89,10 @@ impl Drop for Environment {
     }
 }
 fn identity(context: &ExecutionContext) -> SessionAuthContext {
-    serde_json::from_value(json!({"authenticator":"foundry-service","issuer":"foundry",
-        "principalType":"service","principalId":format!("foundry:{}:{}",context.organization_id,context.conversation_id.as_deref().unwrap()),
-        "attributes":{"foundry_organization_id":context.organization_id,
-            "foundry_conversation_id":context.conversation_id,"foundry_actor_id":context.actor_id}})).unwrap()
+    serde_json::from_value(json!({"authenticator":"studio-service","issuer":"studio",
+        "principalType":"service","principalId":format!("studio:{}:{}",context.organization_id,context.conversation_id.as_deref().unwrap()),
+        "attributes":{"studio_organization_id":context.organization_id,
+            "studio_conversation_id":context.conversation_id,"studio_actor_id":context.actor_id}})).unwrap()
 }
 fn bundle(node_id: Option<&str>) -> Arc<CompiledRuntimeAgentBundle> {
     let sandbox = runtime::ResolvedSandboxDefinition {
@@ -223,7 +223,7 @@ async fn broker(
 ) -> impl IntoResponse {
     let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
     validation.set_issuer(&["system-agent"]);
-    validation.set_audience(&["foundry-broker"]);
+    validation.set_audience(&["studio-broker"]);
     let claims = jsonwebtoken::decode::<Value>(
         headers["x-system-broker-assertion"].to_str().unwrap(),
         &jsonwebtoken::DecodingKey::from_secret(SECRET.as_bytes()),
@@ -622,11 +622,11 @@ async fn pg_bootstrap_full_native_catalog_fits_original_aggregate_input_budget()
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
     let _environment = Environment::set(&[
-        ("ADAM_FOUNDRY_TOOLS_URL", origin.clone()),
-        ("ADAM_FOUNDRY_SERVICE_SECRET", SECRET.into()),
+        ("ADAM_STUDIO_TOOLS_URL", origin.clone()),
+        ("ADAM_STUDIO_SERVICE_SECRET", SECRET.into()),
         ("ADAM_PUBLIC_URL", "http://localhost:17521/".into()),
         (
-            "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON",
+            "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON",
             json!({projected.organization_id.clone():
             {"applicationId":"system-agent", "revision":"maintenance-budget-proof"}})
             .to_string(),

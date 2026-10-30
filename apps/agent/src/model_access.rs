@@ -23,7 +23,7 @@ fn validate_tuara_key(key: Option<&str>) -> ModelAuthResult<()> {
         return Ok(());
     }
     Err(ModelAuthError::message(
-        "Set FOUNDRY_TUARA_API_KEY to the explicitly supplied private Tuara key.",
+        "Set STUDIO_TUARA_API_KEY to the explicitly supplied private Tuara key.",
     ))
 }
 
@@ -43,7 +43,7 @@ pub fn install_from_env() -> ModelAuthResult<()> {
     if provider == crate::execution::ModelProvider::Tuara {
         // The explicit ModelInstance names only this key; no OpenAI/dev-login fallback.
         return validate_tuara_key(
-            std::env::var(crate::execution::TUARA_KEY_ENV)
+            crate::integration_config::var(crate::execution::TUARA_KEY_ENV)
                 .ok()
                 .as_deref(),
         );
@@ -209,7 +209,7 @@ mod tests {
             Some("bad\u{7f}key"),
         ] {
             let error = validate_tuara_key(key).unwrap_err().to_string();
-            assert!(error.contains("FOUNDRY_TUARA_API_KEY"));
+            assert!(error.contains("STUDIO_TUARA_API_KEY"));
             assert!(!error.contains("secret\nvalue"));
         }
         assert!(validate_tuara_key(Some(&"x".repeat(MAX_AUTH_BYTES as usize + 1))).is_err());

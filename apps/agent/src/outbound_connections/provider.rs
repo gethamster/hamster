@@ -4,7 +4,7 @@ use adam::{
 };
 
 pub(super) struct GatedProvider {
-    pub client: FoundryClient,
+    pub client: StudioClient,
     pub binding_id: String,
     pub scope: String,
     pub owner: String,
@@ -39,7 +39,7 @@ impl GatedProvider {
     fn principal(&self, principal: &adam::ConnectionPrincipal) -> Result<(), ConnectionAuthError> {
         match (self.ownership, principal) {
             (Ownership::Personal, adam::ConnectionPrincipal::User { id, issuer, .. })
-                if id == &self.owner && issuer.as_deref() == Some("foundry") =>
+                if id == &self.owner && issuer.as_deref() == Some("studio") =>
             {
                 Ok(())
             }

@@ -1,5 +1,5 @@
-//! Provider transport for an owning Foundry question; never creates an agent session.
-use crate::client::FoundryClient;
+//! Provider transport for an owning Studio question; never creates an agent session.
+use crate::client::StudioClient;
 use adam_channel_slack::api::{SlackBotTokenContext, SlackRequestFn, create_slack_requester};
 use anyhow::{Context, ensure};
 use schemars::JsonSchema;
@@ -76,7 +76,7 @@ pub async fn verify_dm(
     Ok(proof)
 }
 
-pub async fn prepare(client: FoundryClient, args: Value) -> anyhow::Result<Value> {
+pub async fn prepare(client: StudioClient, args: Value) -> anyhow::Result<Value> {
     let parsed: Prepare = serde_json::from_value(args)?;
     uuid::Uuid::parse_str(&parsed.respondent_id)?;
     let route = client
@@ -119,14 +119,14 @@ pub async fn prepare(client: FoundryClient, args: Value) -> anyhow::Result<Value
         .and_then(|c| c["id"].as_str())
         .context("Missing Slack direct message identity")?;
     let proof = verify_dm(&provider, workspace, channel, member).await?;
-    let receipt = FoundryClient::broker_execute(
+    let receipt = StudioClient::broker_execute(
         "notification.bind",
         json!({"scope":client.broker_scope(),"routeId":route_id,"audienceProof":proof}),
     )
     .await?;
     ensure!(
         receipt["routeId"] == route_id && receipt["verified"] == true,
-        "Foundry did not verify the owning teammate route"
+        "Studio did not verify the owning teammate route"
     );
     Ok(receipt)
 }
@@ -139,7 +139,7 @@ pub fn ask_question_definition() -> adam::ToolDefinition {
         .and_then(Value::as_object_mut)
         .expect("Native question properties");
     properties.insert("teammateRouteId".into(),json!({"type":"string","format":"uuid","description":"Optional verified route returned by system_teammate_prepare. The same native question waits for that authorized teammate; do not invent or reuse a route from another work/session."}));
-    tool.description.push_str(" For an existing teammate, first use system_teammate_prepare, then include its verified teammateRouteId. The original session waits for the exact question; approvals stay on authenticated Foundry surfaces.");
+    tool.description.push_str(" For an existing teammate, first use system_teammate_prepare, then include its verified teammateRouteId. The original session waits for the exact question; approvals stay on authenticated Studio surfaces.");
     tool
 }
 
@@ -148,7 +148,7 @@ pub async fn flush() -> anyhow::Result<()> {
         return Ok(());
     };
     configured_connection(&connection)?;
-    let result = FoundryClient::broker_execute(
+    let result = StudioClient::broker_execute(
         "notification.claim",
         json!({"connectionId":connection,"limit":20}),
     )
@@ -176,7 +176,7 @@ async fn deliver(claim: &Notification) -> anyhow::Result<()> {
         &claim.external_member_id,
     )
     .await?;
-    let authorized=FoundryClient::broker_execute("notification.authorize",json!({"routeId":claim.route_id,"eventId":claim.event_id,"leaseId":claim.lease_id,"audienceProof":proof})).await?;
+    let authorized=StudioClient::broker_execute("notification.authorize",json!({"routeId":claim.route_id,"eventId":claim.event_id,"leaseId":claim.lease_id,"audienceProof":proof})).await?;
     ensure!(
         authorized["clientMessageId"] == claim.client_message_id
             && authorized["workspaceId"] == claim.workspace_id
@@ -198,7 +198,7 @@ async fn deliver(claim: &Notification) -> anyhow::Result<()> {
         claim.reconcile_only,
     )
     .await?;
-    FoundryClient::broker_execute("notification.complete",json!({"routeId":claim.route_id,"eventId":claim.event_id,"leaseId":claim.lease_id,"state":state,"receipt":receipt})).await?;
+    StudioClient::broker_execute("notification.complete",json!({"routeId":claim.route_id,"eventId":claim.event_id,"leaseId":claim.lease_id,"state":state,"receipt":receipt})).await?;
     Ok(())
 }
 
@@ -283,7 +283,7 @@ pub async fn reply(
         .as_deref()
         .context("Slack reply workspace missing")?;
     let connection = std::env::var("SYSTEM_SLACK_CONNECTION_ID")?;
-    let correlated = FoundryClient::broker_execute("notification.lookup", json!({
+    let correlated = StudioClient::broker_execute("notification.lookup", json!({
         "connectionId":connection,"workspaceId":workspace,"channelId":message.channel_id,"threadTs":message.thread_ts
     })).await?;
     if correlated["matched"] == false {
@@ -298,13 +298,13 @@ pub async fn reply(
         "Reply author is not the assigned teammate"
     );
     let (request, answer) = super::slack_audience::parse_reply(&message.text)
-        .context("Pending teammate input requires its exact answer reference; protected decisions remain in Foundry")?;
+        .context("Pending teammate input requires its exact answer reference; protected decisions remain in Studio")?;
     ensure!(
         correlated["inputRequestId"] == request,
         "Reply does not identify the original pending question"
     );
     let proof = verify_dm(provider, workspace, &message.channel_id, &author.user_id).await?;
-    let result=FoundryClient::broker_execute("notification.reply",json!({"connectionId":connection,"workspaceId":workspace,"providerMessageId":format!("{workspace}:{}:{}",message.channel_id,message.ts),"channelId":message.channel_id,"threadTs":message.thread_ts,"inputRequestId":request,"externalMemberId":author.user_id,"answer":answer,"text":message.text,"textDigest":super::backend::digest(&message.text),"audienceProof":proof,"verifiedSlackSignature":true})).await?;
+    let result=StudioClient::broker_execute("notification.reply",json!({"connectionId":connection,"workspaceId":workspace,"providerMessageId":format!("{workspace}:{}:{}",message.channel_id,message.ts),"channelId":message.channel_id,"threadTs":message.thread_ts,"inputRequestId":request,"externalMemberId":author.user_id,"answer":answer,"text":message.text,"textDigest":super::backend::digest(&message.text),"audienceProof":proof,"verifiedSlackSignature":true})).await?;
     result["matched"]
         .as_bool()
         .context("Missing notification correlation result")

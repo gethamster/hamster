@@ -64,10 +64,10 @@ impl Runtime for NativeSurface {
         _: &str,
         _: GetEventStreamOptions,
     ) -> Result<EventStream, adam::BoxError> {
-        panic!("Owner reads history in Foundry");
+        panic!("Owner reads history in Studio");
     }
     async fn get_stream_tail_index(&self, _: &str) -> Result<i64, adam::BoxError> {
-        panic!("Owner reads history in Foundry");
+        panic!("Owner reads history in Studio");
     }
 }
 struct Environment(Vec<(&'static str, Option<String>)>);
@@ -97,7 +97,7 @@ async fn sdk_slack_dispatch_preserves_precommitted_metadata_and_never_replays_ef
                     let mut validation =
                         jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
                     validation.set_issuer(&["system-agent"]);
-                    validation.set_audience(&["foundry-broker"]);
+                    validation.set_audience(&["studio-broker"]);
                     let claims = jsonwebtoken::decode::<Value>(
                         headers
                             .get("x-system-broker-assertion")
@@ -132,10 +132,10 @@ async fn sdk_slack_dispatch_preserves_precommitted_metadata_and_never_replays_ef
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let _environment = Environment(
         [
-            "ADAM_FOUNDRY_TOOLS_URL",
-            "ADAM_FOUNDRY_SERVICE_SECRET",
+            "ADAM_STUDIO_TOOLS_URL",
+            "ADAM_STUDIO_SERVICE_SECRET",
             "ADAM_PUBLIC_URL",
-            "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON",
+            "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON",
         ]
         .into_iter()
         .map(|k| (k, std::env::var(k).ok()))
@@ -144,15 +144,15 @@ async fn sdk_slack_dispatch_preserves_precommitted_metadata_and_never_replays_ef
     unsafe {
         std::env::set_var("ADAM_PUBLIC_URL", "http://localhost:17521/");
         std::env::set_var(
-            "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON",
+            "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON",
             json!({
                 "synthetic-org":{"applicationId":"system-agent","revision":"synthetic-package-b"},
             })
             .to_string(),
         );
-        std::env::set_var("ADAM_FOUNDRY_TOOLS_URL", format!("http://{address}"));
+        std::env::set_var("ADAM_STUDIO_TOOLS_URL", format!("http://{address}"));
         std::env::set_var(
-            "ADAM_FOUNDRY_SERVICE_SECRET",
+            "ADAM_STUDIO_SERVICE_SECRET",
             "fixture-only-broker-assertion-key-32bytes",
         );
     }
@@ -166,7 +166,7 @@ async fn sdk_slack_dispatch_preserves_precommitted_metadata_and_never_replays_ef
         SessionHandleMetadata::default(),
     );
     let auth = SessionAuthContext {
-        authenticator: "foundry-service".into(),
+        authenticator: "studio-service".into(),
         principal_type: "service".into(),
         principal_id: "fixture".into(),
         subject: None,

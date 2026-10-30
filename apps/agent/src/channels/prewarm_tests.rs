@@ -53,9 +53,9 @@ fn input() -> PrewarmRequest {
     let conversation = "00000000-0000-0000-0000-000000000002";
     let actor = "00000000-0000-0000-0000-000000000003";
     let attributes = [
-        ("foundry_organization_id", organization),
-        ("foundry_conversation_id", conversation),
-        ("foundry_actor_id", actor),
+        ("studio_organization_id", organization),
+        ("studio_conversation_id", conversation),
+        ("studio_actor_id", actor),
     ]
     .into_iter()
     .map(|(key, value)| {
@@ -72,9 +72,9 @@ fn input() -> PrewarmRequest {
         operation_id: "event-1".into(),
         auth: SessionAuthContext {
             attributes,
-            authenticator: "foundry-service".into(),
+            authenticator: "studio-service".into(),
             issuer: None,
-            principal_id: format!("foundry:{organization}:{conversation}"),
+            principal_id: format!("studio:{organization}:{conversation}"),
             principal_type: "service".into(),
             subject: None,
         },

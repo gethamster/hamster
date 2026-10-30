@@ -170,18 +170,19 @@ impl Context {
     }
 }
 
-/// Carries verified Foundry session identity into the lazy sandbox admission step.
+/// Carries verified Studio session identity into the lazy sandbox admission step.
 ///
 /// # Errors
-/// Rejects anonymous sessions and sessions not authenticated by Foundry.
+/// Rejects anonymous sessions and sessions not authenticated by Studio.
 pub fn session_options(context: &SandboxSessionContext) -> Result<Value> {
     let auth =
         context.session.auth.current.as_ref().ok_or_else(|| {
-            anyhow::anyhow!("authenticated Foundry session required for OpenShell")
+            anyhow::anyhow!("authenticated Studio session required for OpenShell")
         })?;
+    let auth = crate::conversation_auth::canonical_studio_auth(auth)?;
     ensure!(
-        auth.authenticator == "foundry-service" && auth.issuer.as_deref() == Some("foundry"),
-        "Foundry authentication required for OpenShell"
+        auth.authenticator == "studio-service" && auth.issuer.as_deref() == Some("studio"),
+        "Studio authentication required for OpenShell"
     );
     let read = |key: &str| -> Result<&str> {
         match auth.attributes.get(key) {
@@ -189,18 +190,18 @@ pub fn session_options(context: &SandboxSessionContext) -> Result<Value> {
             _ => anyhow::bail!("missing authenticated OpenShell identity: {key}"),
         }
     };
-    if auth.attributes.contains_key("foundry_automation_grant_id") {
+    if auth.attributes.contains_key("studio_automation_grant_id") {
         anyhow::bail!("OpenShell automation grants are not yet supported by the access service");
     }
-    let external_grant_id = match auth.attributes.get("foundry_external_grant_id") {
+    let external_grant_id = match auth.attributes.get("studio_external_grant_id") {
         Some(AuthAttributeValue::One(value)) => Some(value.as_str()),
         None => None,
         _ => anyhow::bail!("invalid external sandbox grant"),
     };
     let mut value = json!({"networkPolicy":"deny-all", "identity": {
-        "actor_id":read("foundry_actor_id")?,
-        "organization_id":read("foundry_organization_id")?,
-        "conversation_id":read("foundry_conversation_id")?,
+        "actor_id":read("studio_actor_id")?,
+        "organization_id":read("studio_organization_id")?,
+        "conversation_id":read("studio_conversation_id")?,
         "project_id":read("browser_project_id")?,
         "external_grant_id":external_grant_id
     }});

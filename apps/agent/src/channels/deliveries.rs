@@ -35,7 +35,7 @@ async fn recover(
     email: Option<email_transport::EmailConfig>,
 ) -> anyhow::Result<()> {
     uuid::Uuid::parse_str(connection)?;
-    let response = crate::client::FoundryClient::broker_execute(
+    let response = crate::client::StudioClient::broker_execute(
         "channel.deliveries",
         json!({"connectionId":connection,"limit":20}),
     )

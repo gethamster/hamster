@@ -1,5 +1,5 @@
-//! Foundry owns memory. Adam recalls fresh, audience-filtered facts on every turn.
-use crate::client::FoundryClient;
+//! Studio owns memory. Adam recalls fresh, audience-filtered facts on every turn.
+use crate::client::StudioClient;
 use adam::{
     BoxError, BoxFuture, MemoryCompactionCompletedContext, MemoryProvider, MemoryRecallMessage,
     MemoryRecallResult, MemoryTurnStartedContext,
@@ -7,7 +7,7 @@ use adam::{
 use adam_protocol::{ModelMessage, UserMessageContent};
 use serde_json::json;
 
-pub struct FoundryMemory;
+pub struct StudioMemory;
 
 fn finish_only(context: &crate::contracts::ExecutionContext) -> bool {
     context.automation_grant_id.is_some()
@@ -27,7 +27,7 @@ async fn recall(
 ) -> Result<MemoryRecallResult, BoxError> {
     let session = operation.session.session();
     crate::external_native::admit(session).await?;
-    let client = FoundryClient::from_callback_session(session, None)?;
+    let client = StudioClient::from_callback_session(session, None)?;
     // Only a fresh owning context can close recall. Revocation and admission errors propagate.
     let authority = client.context().await?;
     if finish_only(&authority)
@@ -94,7 +94,7 @@ async fn recall(
         Some(messages)
     })
 }
-impl MemoryProvider for FoundryMemory {
+impl MemoryProvider for StudioMemory {
     fn recall_turn_started(
         &self,
         context: MemoryTurnStartedContext,
