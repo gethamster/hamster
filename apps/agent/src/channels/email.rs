@@ -59,20 +59,29 @@ pub async fn poll(args: &dyn adam::ScheduleHandlerArgs) -> anyhow::Result<()> {
         .and_then(Value::as_u64)
         .map(u32::try_from)
         .transpose()?;
-    let after_uid = cursor
+    let mut after_uid = cursor
         .get("afterUid")
         .and_then(Value::as_u64)
         .unwrap_or(0)
         .try_into()?;
-    for mail in email_transport::poll(config.clone(), validity, after_uid).await? {
-        if !mail.authenticated_sender {
-            // No privileged identity is inferred from a mailbox's untrusted From header.
-            tracing::warn!(
-                uid = mail.uid,
-                "Email sender authentication absent; operator reconciliation required"
-            );
-            break;
-        }
+    for outcome in email_transport::poll(config.clone(), validity, after_uid).await? {
+        let mail =
+            match outcome {
+                email_transport::PolledEmail::Message(mail) => mail,
+                email_transport::PolledEmail::Rejected {
+                    uid_validity,
+                    uid,
+                    reason,
+                } => {
+                    crate::client::StudioClient::broker_execute("channel.reject", json!({
+                    "connectionId":config.connection_id,"provider":"email",
+                    "providerWorkspace":config.from,"threadKey":"email-rejection",
+                    "uidValidity":uid_validity,"uid":uid,"afterUid":after_uid,"reason":reason,
+                })).await?;
+                    after_uid = uid;
+                    continue;
+                }
+            };
         let thread = mail
             .in_reply_to
             .as_deref()
@@ -83,6 +92,17 @@ pub async fn poll(args: &dyn adam::ScheduleHandlerArgs) -> anyhow::Result<()> {
             external_member_id:mail.from.clone(),thread_key:thread.clone(),provider_message_id:format!("{}:{}",mail.uid_validity,mail.uid),
             body_digest:backend::digest(&mail.body),text:mail.body.clone(), authentication_evidence:json!({"trustedMta":config.trusted_mta,"dmarcAlignedPass":true,"messageId":mail.message_id,"uidValidity":mail.uid_validity,"uid":mail.uid}),
         }).await?;
+        if let Some(reason @ ("sender-authorization" | "channel-context")) =
+            admission.rejection.as_deref()
+        {
+            crate::client::StudioClient::broker_execute("channel.reject", json!({
+                "connectionId":config.connection_id,"provider":"email",
+                "providerWorkspace":config.from,"threadKey":"email-rejection",
+                "uidValidity":mail.uid_validity,"uid":mail.uid,"afterUid":after_uid,"reason":reason,
+            })).await?;
+            after_uid = mail.uid;
+            continue;
+        }
         if !admission.accepted || admission.reconcile_only {
             break;
         }
@@ -104,6 +124,7 @@ pub async fn poll(args: &dyn adam::ScheduleHandlerArgs) -> anyhow::Result<()> {
                 )
             })?;
         crate::client::StudioClient::broker_execute("event.complete",json!({"id":admission.event_id,"leaseId":admission.lease_id,"state":"complete","receipt":{"sessionId":session.session_id,"uidValidity":mail.uid_validity,"uid":mail.uid,"connectionId":config.connection_id,"threadKey":thread}})).await?;
+        after_uid = mail.uid;
     }
     Ok(())
 }

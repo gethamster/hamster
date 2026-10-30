@@ -57,6 +57,14 @@ pub(crate) async fn decide_tx(
         .authz
         .check_in_tx(tx, actor, org, project, "approve")
         .await?;
+    let authority = Authority {
+        actor_id: actor,
+        org_id: org,
+        project_id: project,
+        grant: None,
+        native: None,
+    };
+    authorize_file(state, &authority, input.file_id, "approve").await?;
     if let Some(prior) = sqlx::query("SELECT file_id,revision,action,result_revision FROM knowledge_file_acceptances WHERE project_id=$1 AND actor_id=$2 AND operation_id=$3")
         .bind(project).bind(actor).bind(operation).fetch_optional(&mut **tx).await?
     {
@@ -107,6 +115,7 @@ pub(crate) async fn decide_tx(
             if graph.status(edge.to) != Some(Status::Accepted) {
                 continue;
             }
+            authorize_file(state, &authority, target.id, "approve").await?;
             let content = okf::with_lifecycle(
                 &target.content,
                 Status::Superseded,
@@ -198,23 +207,22 @@ pub(crate) async fn accept(
 /// Accepted records at a revision (head by default), derived from the files.
 pub(crate) async fn current(
     state: &AppState,
+    actor: Uuid,
+    org: Uuid,
     project: Uuid,
     applies_to: Option<&str>,
 ) -> AppResult<Value> {
     let Some(head) = head(state, project).await? else {
         return Ok(json!([]));
     };
-    let snapshot = load_unchecked(state, project, Some(head), &Storage::configured()?).await?;
-    let graph = graph::cached(project, head, || {
-        Graph::build(
-            head,
-            snapshot
-                .files
-                .into_iter()
-                .map(|(id, path, content, _)| (id, path, content))
-                .collect(),
-        )
-    });
+    let authority = Authority {
+        actor_id: actor,
+        org_id: org,
+        project_id: project,
+        grant: None,
+        native: None,
+    };
+    let graph = retrieval::graph_at(state, &authority, Some(head), &Storage::configured()?).await?;
     Ok(json!(
         graph
             .nodes
@@ -263,6 +271,14 @@ pub(crate) async fn propose(
         .authz
         .check_in_tx(conn, actor, org, project, "read")
         .await?;
+    let authority = Authority {
+        actor_id: actor,
+        org_id: org,
+        project_id: project,
+        grant: None,
+        native: None,
+    };
+    authorize_file(state, &authority, input.file_id, "read").await?;
     let snapshot = load_unchecked(
         state,
         project,
@@ -304,6 +320,18 @@ pub(crate) async fn proposals(
         state.authz.check(actor, org, project, "read").await?;
         let revision: Uuid = row.get("revision");
         let file_id: Uuid = row.get("file_id");
+        let authority = Authority {
+            actor_id: actor,
+            org_id: org,
+            project_id: project,
+            grant: None,
+            native: None,
+        };
+        match authorize_file(state, &authority, file_id, "read").await {
+            Ok(()) => {}
+            Err(AppError::Forbidden | AppError::NotFound) => continue,
+            Err(error) => return Err(error),
+        }
         let head = head(state, project).await?;
         let snapshot =
             load_unchecked(state, project, Some(revision), &Storage::configured()?).await?;
