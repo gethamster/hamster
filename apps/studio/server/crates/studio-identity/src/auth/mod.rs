@@ -136,6 +136,17 @@ fn origin_check(
     }
     Ok(())
 }
+fn session_kind_allowed(kind: &str) -> AppResult<bool> {
+    Ok(identity::IdentityConfig::from_env()?.is_none() || matches!(kind, "oidc" | "recovery"))
+}
+fn reject_legacy_login() -> AppResult<()> {
+    if identity::IdentityConfig::from_env()?.is_some() {
+        return Err(AppError::Conflict(
+            "Sign in through this installation's dedicated identity service.".into(),
+        ));
+    }
+    Ok(())
+}
 async fn authenticated(
     state: &AppState,
     headers: &HeaderMap,
@@ -145,6 +156,9 @@ async fn authenticated(
     let row = sqlx::query("SELECT s.id,s.user_id,s.csrf_token,s.login_kind,u.google_subject FROM browser_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_hash=$1 AND s.expires_at>now() AND u.active")
         .bind(hash(&token)).fetch_optional(&state.pool).await?.ok_or(AppError::Unauthorized)?;
     let kind: String = row.get("login_kind");
+    if !session_kind_allowed(&kind)? {
+        return Err(AppError::Unauthorized);
+    }
     if matches!(kind.as_str(), "oidc" | "recovery")
         && !identity::active(state, row.get("id"), row.get("user_id")).await?
     {
@@ -211,12 +225,15 @@ async fn login(
     Query(query): Query<federation::routes::LoginQuery>,
 ) -> AppResult<Response> {
     if identity::IdentityConfig::from_env()?.is_some() {
-        if query.provider.is_some()
-            || state.config.federation.mode == federation::config::Mode::Tenant
-        {
-            return federation::login(state, headers, query).await;
+        if query.provider.is_some() {
+            return Err(AppError::Conflict(
+                "Choose an upstream provider through the dedicated identity service.".into(),
+            ));
         }
-        return identity::oidc_login(&state, &headers).await;
+        if let Some(request) = query.request {
+            federation::valid_request(&state, request).await?;
+        }
+        return identity::oidc_login(&state, &headers, query.request).await;
     }
     if state.config.federation.mode != federation::config::Mode::Off
         || !state.config.federation.providers.is_empty()
@@ -325,14 +342,6 @@ async fn callback(
         .await;
     }
     if identity::IdentityConfig::from_env()?.is_some() {
-        if std::env::var("STUDIO_IDENTITY_LEGACY_FEDERATION")
-            .ok()
-            .as_deref()
-            == Some("true")
-        {
-            return federation::callback(state, headers, input.code, input.state, input.error)
-                .await;
-        }
         return Err(AppError::Unauthorized);
     }
     if state.config.federation.mode != federation::config::Mode::Off
@@ -477,6 +486,9 @@ async fn issue_session_in_tx(
     expires: i64,
     redirect: bool,
 ) -> AppResult<Response> {
+    if !session_kind_allowed(kind)? {
+        return Err(AppError::Unauthorized);
+    }
     let token = random()?;
     let csrf = random()?;
     sqlx::query("DELETE FROM browser_sessions WHERE expires_at<=now()")
@@ -538,6 +550,7 @@ async fn smoke(
     headers: HeaderMap,
     Json(input): Json<SmokeIdentity>,
 ) -> AppResult<Response> {
+    reject_legacy_login()?;
     let secret = state
         .config
         .smoke_token
@@ -592,6 +605,9 @@ pub async fn session_active(state: &AppState, session_id: Uuid, user_id: Uuid) -
         .bind(session_id).bind(user_id).fetch_optional(&state.pool).await?;
     let Some(row) = row else { return Ok(false) };
     let kind: String = row.get("login_kind");
+    if !session_kind_allowed(&kind)? {
+        return Ok(false);
+    }
     if kind == "smoke" {
         return Ok(state.config.smoke_token.is_some());
     }

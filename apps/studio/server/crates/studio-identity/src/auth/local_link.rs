@@ -40,6 +40,7 @@ pub(super) async fn redeem(
     State(state): State<AppState>,
     Query(link): Query<Link>,
 ) -> AppResult<Response> {
+    super::reject_legacy_login()?;
     let secret = state
         .config
         .smoke_token

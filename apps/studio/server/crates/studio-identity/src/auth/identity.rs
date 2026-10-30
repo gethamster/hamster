@@ -527,12 +527,7 @@ async fn configuration(State(s): State<AppState>, h: HeaderMap) -> AppResult<Res
     {
         providers.push(json!({"id":id,"name":"Hamster","kind":"identity"}));
     }
-    if config.is_none()
-        || env::var("STUDIO_IDENTITY_LEGACY_FEDERATION")
-            .ok()
-            .as_deref()
-            == Some("true")
-    {
+    if config.is_none() {
         providers.extend(
             super::federation::routes::providers(&s)
                 .into_iter()
@@ -1056,7 +1051,11 @@ async fn end_provider_session(State(s): State<AppState>, u: CurrentUser) -> AppR
     Ok(response)
 }
 
-pub async fn oidc_login(s: &AppState, h: &HeaderMap) -> AppResult<Response> {
+pub async fn oidc_login(
+    s: &AppState,
+    h: &HeaderMap,
+    continuation: Option<Uuid>,
+) -> AppResult<Response> {
     if h.get(header::ORIGIN)
         .is_some_and(|v| v.to_str().ok() != Some(&s.config.public_origin))
     {
@@ -1083,7 +1082,12 @@ pub async fn oidc_login(s: &AppState, h: &HeaderMap) -> AppResult<Response> {
     let binding = random()?;
     let nonce = random()?;
     let verifier = random()?;
-    sqlx::query("INSERT INTO browser_logins(state_hash,binding_hash,nonce,verifier,expires_at) VALUES($1,$2,$3,$4,now()+interval '10 minutes')").bind(hash(&state)).bind(hash(&binding)).bind(&nonce).bind(&verifier).execute(&s.pool).await?;
+    let mut tx = s.pool.begin().await?;
+    sqlx::query("INSERT INTO browser_logins(state_hash,binding_hash,nonce,verifier,expires_at) VALUES($1,$2,$3,$4,now()+interval '10 minutes')").bind(hash(&state)).bind(hash(&binding)).bind(&nonce).bind(&verifier).execute(&mut *tx).await?;
+    if let Some(request) = continuation {
+        sqlx::query("INSERT INTO federation_logins(state_hash,binding_hash,provider,issuer,nonce,verifier,continuation) VALUES($1,$2,'dedicated_identity',$3,$4,$5,$6)").bind(hash(&state)).bind(hash(&binding)).bind(&z.config.issuer).bind(&nonce).bind(&verifier).bind(request).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
     url.query_pairs_mut().extend_pairs([
         ("client_id", z.config.client_id.as_str()),
         (
@@ -1180,7 +1184,29 @@ pub async fn oidc_callback(
         return Err(AppError::Unauthorized);
     }
     let completed = complete(s, &z, provider_session, "", None, &binding).await?;
-    redirect_completion(completed).await
+    let successful = completed.status() == StatusCode::OK;
+    let mut response = redirect_completion(completed).await?;
+    if successful {
+        let continuation = take_continuation(s, state, &binding, &z.config.issuer).await?;
+        if let Some(request) = continuation {
+            response.headers_mut().insert(
+                header::LOCATION,
+                format!("/auth/continue?request={request}")
+                    .parse()
+                    .map_err(|_| AppError::Unauthorized)?,
+            );
+        }
+    }
+    Ok(response)
+}
+
+pub(super) async fn take_continuation(
+    s: &AppState,
+    state: &str,
+    binding: &str,
+    issuer: &str,
+) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar("DELETE FROM federation_logins WHERE state_hash=$1 AND binding_hash=$2 AND provider='dedicated_identity' AND issuer=$3 AND expires_at>now() RETURNING continuation").bind(hash(state)).bind(hash(binding)).bind(issuer).fetch_optional(&s.pool).await?.flatten())
 }
 
 #[derive(Deserialize)]

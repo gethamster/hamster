@@ -62,17 +62,7 @@ pub fn providers(state: &AppState) -> Vec<Provider> {
 }
 
 pub async fn login(state: AppState, headers: HeaderMap, input: LoginQuery) -> AppResult<Response> {
-    if super::super::identity::IdentityConfig::from_env()?.is_some()
-        && state.config.federation.mode != Mode::Tenant
-        && std::env::var("STUDIO_IDENTITY_LEGACY_FEDERATION")
-            .ok()
-            .as_deref()
-            != Some("true")
-    {
-        return Err(AppError::Unavailable(
-            "Configure upstream sign-in through the dedicated identity service.".into(),
-        ));
-    }
+    super::super::reject_legacy_login()?;
     if state.config.federation.mode == Mode::Tenant {
         return handoff::start(&state, &headers).await;
     }
@@ -145,6 +135,7 @@ pub async fn callback(
     token: Option<String>,
     error: Option<String>,
 ) -> AppResult<Response> {
+    super::super::reject_legacy_login()?;
     if state.config.federation.mode == Mode::Tenant || error.is_some() {
         return Err(AppError::Unauthorized);
     }
