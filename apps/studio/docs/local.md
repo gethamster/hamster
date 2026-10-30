@@ -24,8 +24,9 @@ contents. Open the local URL and enter that setup code, a name, username and a
 password of at least 12 bytes. The code can initialize only an empty store.
 
 For an existing installation, sign in with its existing account and open
-personal **Settings → Local sign-in** to add a local username and password to the
-same user. This preserves organizations, roles and history. Changing an existing
+personal **Settings → Local sign-in** to add a local password to the same user. The form does not edit a username,
+email, or external identity. This preserves organizations, roles and history. With one enrolled local account, the login screen asks only for its password.
+Existing handle-based sign-in remains supported. Changing an existing
 local password requires the current password and revokes its other local sessions.
 There is no unauthenticated password-reset or existing-account takeover endpoint.
 

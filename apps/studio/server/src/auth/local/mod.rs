@@ -63,7 +63,8 @@ pub(super) async fn options(state: &AppState) -> AppResult<Value> {
     )
     .fetch_one(&state.pool)
     .await?;
-    Ok(json!({"enabled":true,"setupRequired":!existing}))
+    let single_account: bool = sqlx::query_scalar("SELECT count(*)=1 FROM (SELECT c.user_id FROM local_credentials c JOIN users u ON u.id=c.user_id WHERE c.active AND u.active LIMIT 2) accounts").fetch_one(&state.pool).await?;
+    Ok(json!({"enabled":true,"setupRequired":!existing,"singleAccount":single_account}))
 }
 pub(super) async fn session_active(state: &AppState, user: Uuid) -> AppResult<bool> {
     if !state.config.local_auth.enabled() {

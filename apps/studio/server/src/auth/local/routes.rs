@@ -115,7 +115,7 @@ async fn setup(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Login {
-    username: String,
+    username: Option<String>,
     password: String,
 }
 async fn login(
@@ -124,14 +124,23 @@ async fn login(
     Json(input): Json<Login>,
 ) -> AppResult<Response> {
     guard(&state, &headers, true)?;
-    let username = username(&input.username)?;
+    let username = match input.username {
+        Some(value) => username(&value)?,
+        None => {
+            let names: Vec<String> = sqlx::query_scalar("SELECT c.username FROM local_credentials c JOIN users u ON u.id=c.user_id WHERE c.active AND u.active LIMIT 2").fetch_all(&state.pool).await?;
+            if names.len() != 1 {
+                return Err(AppError::Invalid("Enter your local sign-in handle.".into()));
+            }
+            names[0].clone()
+        }
+    };
     if input.password.len() > 1024 {
         return Err(AppError::Unauthorized);
     }
     sqlx::query("DELETE FROM local_auth_attempts WHERE window_start<now()-interval '10 minutes'")
         .execute(&state.pool)
         .await?;
-    let attempts: i32 = sqlx::query_scalar("INSERT INTO local_auth_attempts(username_hash) VALUES($1) ON CONFLICT(username_hash) DO UPDATE SET attempts=CASE WHEN local_auth_attempts.window_start<now()-interval '1 minute' THEN 1 ELSE local_auth_attempts.attempts+1 END,window_start=CASE WHEN local_auth_attempts.window_start<now()-interval '1 minute' THEN now() ELSE local_auth_attempts.window_start END RETURNING attempts")
+    let attempts: i64 = sqlx::query_scalar("INSERT INTO local_auth_attempts(username_hash) VALUES($1) ON CONFLICT(username_hash) DO UPDATE SET attempts=CASE WHEN local_auth_attempts.window_start<now()-interval '1 minute' THEN 1 ELSE local_auth_attempts.attempts+1 END,window_start=CASE WHEN local_auth_attempts.window_start<now()-interval '1 minute' THEN now() ELSE local_auth_attempts.window_start END RETURNING attempts")
         .bind(crate::auth::hash(&username)).fetch_one(&state.pool).await?;
     if attempts > 10 {
         return Ok(crate::auth::response(
@@ -211,7 +220,8 @@ async fn account(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Enrollment {
-    username: String,
+    #[serde(default)]
+    username: Option<String>,
     password: String,
     current_password: Option<String>,
 }
@@ -222,15 +232,29 @@ async fn enroll(
     Json(input): Json<Enrollment>,
 ) -> AppResult<Json<Value>> {
     guard(&state, &headers, true)?;
-    let name = username(&input.username)?;
     password::validate(&input.password)?;
-    let previous: Option<(String, bool)> =
-        sqlx::query_as("SELECT password_hash,active FROM local_credentials WHERE user_id=$1")
-            .bind(user.user_id)
-            .fetch_optional(&state.pool)
-            .await?;
-    if let Some((hash, active)) = &previous {
-        if !active
+    let previous: Option<(String, String, bool)> = sqlx::query_as(
+        "SELECT username,password_hash,active FROM local_credentials WHERE user_id=$1",
+    )
+    .bind(user.user_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    // This is a credential key, not a new principal or an editable identity field.
+    let name = previous
+        .as_ref()
+        .map(|(handle, _, _)| handle.clone())
+        .unwrap_or_else(|| user.user_id.to_string());
+    if input
+        .username
+        .as_ref()
+        .is_some_and(|supplied| supplied != &name)
+    {
+        return Err(AppError::Invalid(
+            "Local sign-in handle cannot be changed here.".into(),
+        ));
+    }
+    if let Some((_, hash, active)) = &previous
+        && (!active
             || !password::verify(
                 input
                     .current_password
@@ -238,10 +262,9 @@ async fn enroll(
                     .ok_or(AppError::Unauthorized)?,
                 hash.clone(),
             )
-            .await?
-        {
-            return Err(AppError::Unauthorized);
-        }
+            .await?)
+    {
+        return Err(AppError::Unauthorized);
     }
     let encoded = password::hash(input.password).await?;
     let mut tx = state.pool.begin().await?;
@@ -252,8 +275,8 @@ async fn enroll(
     if !active {
         return Err(AppError::Unauthorized);
     }
-    let current: Option<(String, bool)> = sqlx::query_as(
-        "SELECT password_hash,active FROM local_credentials WHERE user_id=$1 FOR UPDATE",
+    let current: Option<(String, String, bool)> = sqlx::query_as(
+        "SELECT username,password_hash,active FROM local_credentials WHERE user_id=$1 FOR UPDATE",
     )
     .bind(user.user_id)
     .fetch_optional(&mut *tx)
@@ -263,13 +286,13 @@ async fn enroll(
             "Local credentials changed. Try again.".into(),
         ));
     }
-    let result = sqlx::query("INSERT INTO local_credentials(user_id,username,password_hash) VALUES($1,$2,$3) ON CONFLICT(user_id) DO UPDATE SET username=excluded.username,password_hash=excluded.password_hash")
+    let result = sqlx::query("INSERT INTO local_credentials(user_id,username,password_hash) VALUES($1,$2,$3) ON CONFLICT(user_id) DO UPDATE SET password_hash=excluded.password_hash")
         .bind(user.user_id).bind(&name).bind(encoded).execute(&mut *tx).await;
     match result {
         Ok(_) => {}
         Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
             return Err(AppError::Conflict(
-                "That local username is already in use.".into(),
+                "Local credential identifier is unavailable.".into(),
             ));
         }
         Err(error) => return Err(error.into()),

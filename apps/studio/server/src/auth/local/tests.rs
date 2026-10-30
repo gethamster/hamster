@@ -172,8 +172,7 @@ async fn retained_enrollment_case(initial: &AppState) -> anyhow::Result<()> {
         .header("x-foundry-csrf", csrf)
         .header("content-type", "application/json")
         .body(Body::from(
-            serde_json::json!({"username":"retained","password":"retained-fixture-password"})
-                .to_string(),
+            serde_json::json!({"password":"retained-fixture-password"}).to_string(),
         ))?;
     let enrolled = crate::auth::router()
         .with_state(state.clone())
@@ -185,7 +184,8 @@ async fn retained_enrollment_case(initial: &AppState) -> anyhow::Result<()> {
         "retained user can add local credentials"
     );
     let credential_user: Uuid =
-        sqlx::query_scalar("SELECT user_id FROM local_credentials WHERE username='retained'")
+        sqlx::query_scalar("SELECT user_id FROM local_credentials WHERE user_id=$1")
+            .bind(user)
             .fetch_one(pool)
             .await?;
     assert_eq!(
