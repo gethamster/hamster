@@ -15,6 +15,9 @@ pub use oidc::{Authority, Token};
 mod service;
 pub use service::{ServiceClient, read_private_secret};
 
+/// Directional Ed25519 session proofs, separate from Zitadel access tokens.
+pub mod proof;
+
 /// An identity is the exact issuer/subject pair, independent of a session or email.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(try_from = "PrincipalFields")]

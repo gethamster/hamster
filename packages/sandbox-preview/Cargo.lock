@@ -1796,6 +1796,7 @@ dependencies = [
  "libc",
  "rcgen",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "tempfile",
