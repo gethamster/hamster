@@ -312,6 +312,7 @@ fn installation() -> Result<Installation> {
     fs::set_permissions(&input, fs::Permissions::from_mode(0o600))?;
     let state = directory.join("isolated state");
     let config = UpdateConfig {
+        settings_updates_enabled: true,
         state_dir: state.clone(),
         release_dir: image.clone(),
         catalog_path: image.join("catalog.json"),

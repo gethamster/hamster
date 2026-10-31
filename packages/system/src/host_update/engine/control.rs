@@ -28,7 +28,14 @@ impl Engine<'_> {
             return Ok(json!({"status":"quiesced","reason":"matching resume operation required"}));
         }
         if self.state.path("journal.json")?.exists() {
+            self.settings_recovery()?;
             return Ok(json!({"status":"recovery_required"}));
+        }
+        if let Some(result) = self.settings_tick(&desired)? {
+            if result["status"] == "ready" {
+                self.acknowledge(&desired, desired.operation_id.clone())?;
+            }
+            return Ok(result);
         }
         if desired.paused {
             self.acknowledge(&desired, None)?;

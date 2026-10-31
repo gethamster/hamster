@@ -48,8 +48,8 @@ try {
   await dialog.getByRole('button', { name: 'Security', exact: true }).click();
   await dialog.getByRole('form', { name: 'Change password', exact: true }).waitFor();
   assert.ok(await dialog.getByLabel('New password', { exact: true }).getAttribute('aria-describedby'));
-  await dialog.getByText('Listing and removing existing passkeys or authenticators is not yet available in Studio.', { exact: false }).waitFor();
-  checks.push('accessible security fields and explicit factor-management limit');
+  await dialog.getByText('To remove a passkey or authenticator, contact your administrator.', { exact: false }).waitFor();
+  checks.push('accessible security fields and factor-removal guidance');
   await dialog.getByRole('button', { name: 'Identity', exact: true }).click();
   await dialog.getByRole('heading', { name: 'Organization members', exact: true }).waitFor();
   await dialog.getByText('Suspending a membership removes access to this organization.', { exact: false }).waitFor();

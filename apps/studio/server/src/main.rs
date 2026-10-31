@@ -102,6 +102,7 @@ async fn serve() -> anyhow::Result<()> {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     });
+    let update_poller = studio::system_updates::start_poller();
     let shutdown = shutdown()?;
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
     tracing::info!(address = %config.bind, installation = %config.installation, "Studio listening");
@@ -112,6 +113,9 @@ async fn serve() -> anyhow::Result<()> {
     .with_graceful_shutdown(shutdown)
     .await?;
     team_dispatch.abort();
+    if let Some(poller) = update_poller {
+        poller.abort();
+    }
     Ok(())
 }
 

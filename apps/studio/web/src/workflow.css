@@ -61,7 +61,7 @@
 }
 select {
   border: 1px solid var(--stroke-default);
-  border-radius: 6px;
+  border-radius: 999px;
   padding: 7px;
   background: var(--surface-control);
   color: var(--text-secondary);
@@ -420,7 +420,7 @@ textarea {
   height: auto;
   justify-content: space-between;
   text-align: left;
-  border-radius: 4px;
+  border-radius: 999px;
   padding: 8px 10px;
   font-size: 12px;
 }

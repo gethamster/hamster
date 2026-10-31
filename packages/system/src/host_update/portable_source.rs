@@ -165,6 +165,10 @@ fn select_stable_release(scope: &str, bytes: &[u8]) -> Result<Option<String>> {
 }
 
 impl Storage for GithubStorage {
+    fn channel_manifest_uri(&self, _configured: &str) -> Result<String> {
+        self.immutable_manifest_uri(&self.latest_release()?)
+    }
+
     fn fetch_uri(&self, uri: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
         let (release, asset) = github_asset(uri)?;
         ensure!(limit > 0, "release download byte limit must be positive");

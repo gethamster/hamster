@@ -41,6 +41,9 @@
   font: inherit;
   font-size: 13px;
 }
+.work-panel-ui select {
+  border-radius: 999px;
+}
 .work-panel-ui textarea:not(.field-shell *) {
   resize: vertical;
 }
