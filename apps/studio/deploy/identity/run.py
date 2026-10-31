@@ -103,7 +103,7 @@ def native_start(args, state: Path, environment: dict, initialized: bool) -> Non
                 raise ValueError("stop the recorded identity process through its lifecycle owner before upgrading")
             return
     # The package/native service owner runs this same pinned binary; no Docker dependency.
-    command = [str(binary), "start-from-setup" if initialized else "start-from-init", "--masterkeyFromEnv", "--tlsMode", "disabled"]
+    command = [str(binary), "start-from-setup" if initialized else "start-from-init", "--masterkeyFromEnv", "--tlsMode", "external" if environment["ZITADEL_EXTERNALSECURE"] == "true" else "disabled"]
     clean = {key: value for key, value in os.environ.items() if not key.startswith("ZITADEL_")}
     log = os.open(state / "identity.log", os.O_CREAT | os.O_APPEND | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
     try:
@@ -310,7 +310,7 @@ def main() -> None:
             run("docker", "run", "-d", "--name", args.name, "--label", "studio.identity.state=" + str(state),
                 "--network", network, "--user", f"{os.getuid()}:{os.getgid()}", "--env-file", str(env_file),
                 "--mount", f"type=bind,src={state},dst=/bootstrap", "-p", f"127.0.0.1:{args.port}:8080",
-                IMAGE, "start-from-init", "--masterkeyFromEnv", "--tlsMode", "disabled")
+                IMAGE, "start-from-init", "--masterkeyFromEnv", "--tlsMode", "external" if environment["ZITADEL_EXTERNALSECURE"] == "true" else "disabled")
     deadline = time.monotonic() + 90
     while True:
         try:
