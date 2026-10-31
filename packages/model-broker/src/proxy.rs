@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     Router,
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -42,6 +42,7 @@ impl Broker {
             .route("/readyz", get(ready))
             .route("/openai/v1/responses", post(openai))
             .route("/anthropic/v1/messages", post(anthropic))
+            .route("/google/v1/models/{operation}", post(google))
             .layer(DefaultBodyLimit::max(policy::MAX_INPUT_BYTES))
             .with_state(self)
     }
@@ -54,18 +55,34 @@ async fn ready(State(broker): State<Broker>) -> StatusCode {
     }
 }
 async fn openai(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
-    execute(broker, "openai.responses", headers, bytes).await
+    execute(broker, "openai.responses", headers, bytes, None).await
 }
 async fn anthropic(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
-    execute(broker, "anthropic.messages", headers, bytes).await
+    execute(broker, "anthropic.messages", headers, bytes, None).await
+}
+async fn google(
+    State(broker): State<Broker>,
+    Path(operation): Path<String>,
+    Query(query): Query<std::collections::BTreeMap<String, String>>,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Response {
+    let Some(model) = operation.strip_suffix(":streamGenerateContent") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if query.len() != 1 || query.get("alt").map(String::as_str) != Some("sse") {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    execute(broker, crate::google::ROUTE, headers, bytes, Some(model)).await
 }
 async fn execute(
     broker: Broker,
     route: &'static str,
     headers: HeaderMap,
     bytes: Bytes,
+    model: Option<&str>,
 ) -> Response {
-    match admit(broker,route,headers,bytes).await {
+    match admit(broker,route,headers,bytes,model).await {
         Ok(response)=>response,
         Err(status)=>(status,axum::Json(serde_json::json!({"error":{"message":"Model request denied or unavailable.","type":"model_broker_error"}}))).into_response(),
     }
@@ -86,6 +103,7 @@ async fn admit(
     route: &'static str,
     headers: HeaderMap,
     bytes: Bytes,
+    model: Option<&str>,
 ) -> Result<Response, StatusCode> {
     let service = bearer(&headers, "x-model-service-authorization")?;
     if service.len() != 64 || !service.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -117,7 +135,11 @@ async fn admit(
         *rate = recent.into_iter().chain(std::iter::once(now)).collect();
     }
     let permit = bearer(&headers, "authorization")?;
-    let request = policy::inspect(route, &bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let request = match model {
+        Some(model) => crate::google::inspect(model, &bytes),
+        None => policy::inspect(route, &bytes),
+    }
+    .map_err(|_| StatusCode::BAD_REQUEST)?;
     let claim = ClaimRequest {
         tenant_id: &tenant.id,
         permit,
@@ -148,7 +170,14 @@ async fn admit(
     let cancel_guard = cancel.clone().drop_guard();
     let watchdog = stream::watch(tenant.clone(), lease.clone(), cancel.clone());
     let source = connection.source.clone();
-    let endpoint = connection.endpoint.clone();
+    let endpoint = if route == crate::google::ROUTE {
+        format!(
+            "{}/models/{}:streamGenerateContent?alt=sse",
+            connection.endpoint, request.model
+        )
+    } else {
+        connection.endpoint.clone()
+    };
     let upstream = async {
         let mut rejected: Option<Zeroizing<String>> = None;
         for _ in 0..2 {
