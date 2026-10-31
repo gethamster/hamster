@@ -324,6 +324,65 @@ pub async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Check whether a preserved workspace has no sandboxes, without enrolling or deleting it.
+pub async fn idle(
+    State(app): State<App>,
+    Path(tenant): Path<String>,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let result = idle_workspace(&app, &headers, &tenant).await.map(Json);
+    let mut response = result.into_response();
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+async fn idle_workspace(
+    app: &App,
+    headers: &HeaderMap,
+    tenant: &str,
+) -> Result<serde_json::Value, ApiError> {
+    let _permit = app.limits.admit("platform-provisioner").await?;
+    app.identity
+        .provisioner(&app.config, &app.http, headers)
+        .await?;
+    app.config
+        .deployment_profile
+        .tenant_name(tenant)
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant"))?;
+    let _guard = app.store.mutation.lock().await;
+    let binding = app
+        .store
+        .binding(tenant)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?
+        .ok_or(ApiError(
+            StatusCode::NOT_FOUND,
+            "workspace_binding_not_found",
+        ))?;
+    let list = admin_client(app)
+        .await?
+        .list_sandboxes(request(
+            app,
+            ListSandboxesRequest {
+                workspace_scope: scope(&binding.workspace_id),
+                page_size: 1,
+                page_token: String::new(),
+                label_selector: String::new(),
+            },
+        )?)
+        .await
+        .map_err(remote)?
+        .into_inner();
+    Ok(json!({"tenant_id":tenant,"empty":workspace_is_empty(&list)}))
+}
+
+fn workspace_is_empty(list: &ListSandboxesResponse) -> bool {
+    list.sandboxes.is_empty() && list.next_page_token.is_empty()
+}
+
 /// Readiness includes an actual gateway health RPC, without issuing workload authority.
 pub async fn ready(State(app): State<App>) -> Result<StatusCode, ApiError> {
     client(&app)
@@ -336,6 +395,17 @@ pub async fn ready(State(app): State<App>) -> Result<StatusCode, ApiError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn idle_requires_an_empty_complete_page() {
+        let mut list = super::ListSandboxesResponse::default();
+        assert!(super::workspace_is_empty(&list));
+        list.next_page_token = "more".into();
+        assert!(!super::workspace_is_empty(&list));
+        list.next_page_token.clear();
+        list.sandboxes.push(super::Sandbox::default());
+        assert!(!super::workspace_is_empty(&list));
+    }
+
     #[test]
     fn enrollment_callers_cannot_select_operator_resources() {
         assert!(
@@ -493,6 +563,48 @@ mod tests {
                 .expect("enrollment");
         assert_eq!(first["workspace_id"], "tenant-c");
         assert_eq!(first["tenant_principal"], "tenant:tenant-c");
+        let idle = |credential: &str| {
+            Request::builder()
+                .uri("/v1/tenants/tenant-c/workspace/idle")
+                .header("authorization", format!("Bearer {credential}"))
+                .body(Body::empty())
+                .expect("idle request")
+        };
+        assert_eq!(
+            app.clone()
+                .oneshot(idle(&wrong))
+                .await
+                .expect("denial")
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let binding = fixture.app.store.binding("tenant-c").expect("binding");
+        let response = app
+            .clone()
+            .oneshot(idle(&token))
+            .await
+            .expect("idle response");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        let value: serde_json::Value = serde_json::from_slice(
+            &response
+                .into_body()
+                .collect()
+                .await
+                .expect("body")
+                .to_bytes(),
+        )
+        .expect("idle result");
+        assert_eq!(value, json!({"tenant_id":"tenant-c","empty":true}));
+        assert_eq!(
+            binding,
+            fixture
+                .app
+                .store
+                .binding("tenant-c")
+                .expect("unchanged binding")
+        );
+
         assert_eq!(first["workload_template"], "system-agent");
         assert_eq!(first["workload_template_version"], "1");
         assert_eq!(

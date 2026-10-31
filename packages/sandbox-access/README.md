@@ -62,6 +62,11 @@ authorization or sandbox-runtime qualification.
 
 ## Enrollment
 
+`GET /v1/tenants/{id}/workspace/idle` uses the same provisioner authentication
+and returns whether the existing workspace has no sandboxes. It never creates,
+changes or deletes the binding, and its response is not cacheable. Suspension
+uses this check to preserve sandbox work instead of stopping an active workspace.
+
 Only the configured Google service account can call
 `PUT /v1/tenants/{id}/workspace` or `DELETE` on that path. ID tokens must have
 the exact configured audience, a trusted Google issuer, an RS256 signature,
