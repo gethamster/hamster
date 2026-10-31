@@ -76,17 +76,6 @@ pub(super) fn serve(
 
 use crate::test_fixture::signer as test_signer;
 
-pub(super) fn signer(root: &Path) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
-    let key = root.join("signing-key.pem");
-    let public = test_signer::write(&key, "local-dogfood")?;
-    let jwks = root.join("jwks.json");
-    super::write_private(
-        &jwks,
-        &serde_json::to_vec(&serde_json::json!({"keys":[public]}))?,
-    )?;
-    Ok((key, jwks))
-}
-
 #[test]
 fn operator_identity_requires_a_key_supported_by_the_actual_tls_provider() -> Result<()> {
     let root = tempfile::tempdir()?;

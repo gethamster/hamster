@@ -1,117 +1,63 @@
 //! Scoped OpenShell machine tokens and authenticated platform provisioning.
-use crate::{ApiError, App, config::Config};
-use anyhow::Context;
-use axum::{
-    Json,
-    extract::State,
-    http::{HeaderMap, StatusCode},
-};
-use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, jwk::JwkSet};
+use crate::{ApiError, config::Config};
+use axum::http::{HeaderMap, StatusCode};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, jwk::JwkSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 use tokio::sync::RwLock;
 
-/// Signing and verification state. Private keys are never exposed in Debug.
+/// Canonical issuer verification and a separate host-only policy service identity.
 #[derive(Clone)]
 pub struct Identity {
-    key: Arc<EncodingKey>,
-    jwks: Value,
-    issuer: String,
-    audience: String,
-    kid: String,
+    service: system_identity::ServiceClient,
+    policy: system_identity::ServiceClient,
     google: Arc<RwLock<Option<(Instant, JwkSet)>>>,
-}
-#[derive(Serialize)]
-struct Claims<'a> {
-    iss: &'a str,
-    aud: &'a str,
-    sub: &'a str,
-    iat: u64,
-    exp: u64,
-    realm_access: Roles<'a>,
-    scope: &'a str,
-}
-#[derive(Serialize)]
-struct Roles<'a> {
-    roles: Vec<&'a str>,
 }
 impl Identity {
     #[cfg(test)]
     pub(crate) async fn seed_google_keys(&self, keys: JwkSet) {
         *self.google.write().await = Some((Instant::now(), keys));
     }
-    /// Load a private ES256 signer and verify it matches the mounted public JWKS.
     pub fn load(config: &Config) -> anyhow::Result<Self> {
-        use std::os::unix::fs::PermissionsExt;
-        let metadata = std::fs::metadata(&config.signing_key_file)?;
+        let service = system_identity::ServiceClient::load(&config.service_identity_file)?;
+        let policy = system_identity::ServiceClient::load(&config.policy_identity_file)?;
         anyhow::ensure!(
-            metadata.is_file() && metadata.permissions().mode() & 0o007 == 0,
-            "signing key must not be accessible to other users"
+            service.principal().issuer() == config.issuer
+                && policy.principal().issuer() == config.issuer,
+            "service identities must use the configured issuer"
         );
-        let key = EncodingKey::from_ec_pem(&std::fs::read(&config.signing_key_file)?)?;
-        let jwks: Value = serde_json::from_slice(&std::fs::read(&config.jwks_file)?)?;
-        let keys = jwks
-            .get("keys")
-            .and_then(Value::as_array)
-            .context("public JWKS keys required")?;
         anyhow::ensure!(
-            !keys.is_empty() && keys.len() <= 8,
-            "bounded public key set required"
+            service.audience() == config.audience && policy.audience() == config.audience,
+            "service identities must use the configured resource audience"
         );
-        for value in keys {
-            let object = value.as_object().context("public JWK object required")?;
-            anyhow::ensure!(
-                object.keys().all(
-                    |key| ["kty", "crv", "x", "y", "kid", "alg", "use", "key_ops"]
-                        .contains(&key.as_str())
-                ),
-                "private or unsupported JWK material rejected"
-            );
-            anyhow::ensure!(
-                value["kty"] == "EC" && value["crv"] == "P-256" && value["alg"] == "ES256",
-                "ES256 public keys required"
-            );
-        }
-        let set: JwkSet = serde_json::from_value(jwks.clone())?;
-        let public = set
-            .find(&config.signing_key_id)
-            .context("signing key missing from JWKS")?;
-        let identity = Self {
-            key: Arc::new(key),
-            jwks,
-            issuer: config.issuer.clone(),
-            audience: config.audience.clone(),
-            kid: config.signing_key_id.clone(),
+        Ok(Self {
+            service,
+            policy,
             google: Arc::new(RwLock::new(None)),
-        };
-        let token = identity.token("self-check", "sandbox:read")?;
-        let mut validation = Validation::new(Algorithm::ES256);
-        validation.set_issuer(&[&identity.issuer]);
-        validation.set_audience(&[&identity.audience]);
-        jsonwebtoken::decode::<Value>(&token, &DecodingKey::from_jwk(public)?, &validation)?;
-        Ok(identity)
+        })
     }
-    /// Mint a one-minute downstream token with tenant-only authority.
-    pub(crate) fn token(&self, subject: &str, scope: &str) -> anyhow::Result<String> {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        let claims = Claims {
-            iss: &self.issuer,
-            aud: &self.audience,
-            sub: subject,
-            iat: now,
-            exp: now + 60,
-            realm_access: Roles {
-                roles: vec!["openshell-user"],
-            },
-            scope,
-        };
-        let mut header = Header::new(Algorithm::ES256);
-        header.kid = Some(self.kid.clone());
-        Ok(jsonwebtoken::encode(&header, &claims, &self.key)?)
+    pub async fn authenticate(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<system_identity::Principal, ApiError> {
+        self.service
+            .verify_peer(bearer(headers)?)
+            .await
+            .map(|token| token.principal)
+            .map_err(|_| ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))
+    }
+    pub(crate) fn policy_principal(&self) -> &system_identity::Principal {
+        self.policy.principal()
+    }
+    pub(crate) async fn policy_token(&self) -> Result<String, ApiError> {
+        self.policy
+            .bearer()
+            .await
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))
     }
     /// Validate a Google service-account token against fresh, pinned Google JWKS.
     pub async fn provisioner(
@@ -216,17 +162,6 @@ pub(crate) fn ensure_single(headers: &HeaderMap, name: &str) -> Result<(), ApiEr
         Ok(())
     }
 }
-/// Public discovery advertises only the internal machine issuer.
-pub async fn discovery(State(app): State<App>) -> Json<Value> {
-    Json(
-        json!({"issuer":app.config.issuer,"jwks_uri":format!("{}/.well-known/jwks.json",app.config.issuer.trim_end_matches('/')),"id_token_signing_alg_values_supported":["ES256"]}),
-    )
-}
-/// Public keys contain no tenant credentials or private signing material.
-pub async fn jwks(State(app): State<App>) -> Json<Value> {
-    Json(app.identity.jwks.clone())
-}
-
 /// Validated request context forwarded only to the enrolled tenant's Foundry.
 #[derive(Clone, Debug, Serialize)]
 pub struct ContextClaims {
@@ -249,9 +184,9 @@ impl ContextClaims {
                 .filter(|v| !v.is_nil())
                 .ok_or(ApiError(StatusCode::BAD_REQUEST, "invalid_context"))
         }
-        let project_id = match headers.get("x-foundry-project-id") {
+        let project_id = match headers.get("x-studio-project-id") {
             Some(v) => {
-                ensure_single(headers, "x-foundry-project-id")?;
+                ensure_single(headers, "x-studio-project-id")?;
                 Some(
                     v.to_str()
                         .ok()
@@ -263,13 +198,13 @@ impl ContextClaims {
             None => None,
         };
         Ok(Self {
-            actor_id: id(headers, "x-foundry-actor-id")?,
-            organization_id: id(headers, "x-foundry-organization-id")?,
-            conversation_id: id(headers, "x-foundry-conversation-id")?,
-            operation_id: id(headers, "x-foundry-operation-id")?,
+            actor_id: id(headers, "x-studio-actor-id")?,
+            organization_id: id(headers, "x-studio-organization-id")?,
+            conversation_id: id(headers, "x-studio-conversation-id")?,
+            operation_id: id(headers, "x-studio-operation-id")?,
             project_id,
-            external_grant_id: if headers.contains_key("x-foundry-external-grant-id") {
-                Some(id(headers, "x-foundry-external-grant-id")?)
+            external_grant_id: if headers.contains_key("x-studio-external-grant-id") {
+                Some(id(headers, "x-studio-external-grant-id")?)
             } else {
                 None
             },

@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn operator_profiles_pin_exact_resources_and_cannot_adopt_other_shapes() {
-        let binding = Binding::for_tenant("local-dogfood", "fixture").expect("valid test fixture");
+        let binding = Binding::for_tenant("local-dogfood").expect("valid test fixture");
         for (profile, cpu, memory) in [
             (SandboxResourceProfile::Hosted2Cpu4Gib, "2", "4Gi"),
             (SandboxResourceProfile::Local1Cpu2Gib, "1", "2Gi"),

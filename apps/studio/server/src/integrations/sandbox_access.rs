@@ -6,9 +6,7 @@ use crate::{
 use axum::{Json, Router, extract::State, http::HeaderMap, routing::post};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::Row;
-use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -36,28 +34,10 @@ async fn authorize(
 ) -> AppResult<Json<Value>> {
     let tenant = studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT")
         .map_err(|_| AppError::Unauthorized)?;
-    let secret =
-        studio_core::env::var("STUDIO_SANDBOX_ACCESS_TOKEN").map_err(|_| AppError::Unauthorized)?;
-    verify_service(&headers, &secret)?;
+    crate::agent_access::service_auth(&state, &headers).await?;
     authorize_request(&state.pool, &state.authz, &tenant, input)
         .await
         .map(Json)
-}
-
-fn verify_service(headers: &HeaderMap, secret: &str) -> AppResult<()> {
-    if secret.len() < 32 || headers.get_all("authorization").iter().count() != 1 {
-        return Err(AppError::Unauthorized);
-    }
-    let supplied = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .filter(|v| v.len() <= 256)
-        .ok_or(AppError::Unauthorized)?;
-    if !bool::from(Sha256::digest(secret.as_bytes()).ct_eq(&Sha256::digest(supplied.as_bytes()))) {
-        return Err(AppError::Unauthorized);
-    }
-    Ok(())
 }
 
 async fn authorize_request(
@@ -179,17 +159,6 @@ async fn authorize_request(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn service_credentials_are_required_and_cannot_be_duplicated() {
-        let secret = "a".repeat(64);
-        let mut headers = HeaderMap::new();
-        assert!(verify_service(&headers, &secret).is_err());
-        headers.insert("authorization", format!("Bearer {secret}").parse().unwrap());
-        assert!(verify_service(&headers, &secret).is_ok());
-        headers.append("authorization", "Bearer other".parse().unwrap());
-        assert!(verify_service(&headers, &secret).is_err());
-    }
-
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; uses an isolated PostgreSQL schema"]
     async fn postgres_authority_binds_names_and_observes_revocation() -> anyhow::Result<()> {
@@ -200,6 +169,7 @@ mod tests {
         result
     }
     async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        let identity = crate::identity_fixture::Fixture::start().await?;
         studio_db::migrate(&pool).await?;
         let actor = Uuid::new_v4();
         sqlx::query("INSERT INTO users(id,name) VALUES($1,'Sandbox owner')")
@@ -213,26 +183,34 @@ mod tests {
         sqlx::query("INSERT INTO projects(id,org_id,name,slug,backend_tenant_id,backend_project_id) VALUES($1,$2,'Sandbox project','sandbox','tenant-a','backend-route')").bind(project).bind(org).execute(&pool).await?;
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3),($4,$2,$1,$1,'conversation',$3)").bind(project).bind(org).bind(actor).bind(conversation).execute(&pool).await?;
         sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,execution_tenant,execution_project) VALUES($1,$2,$3,$4,'test-create','tenant-a','backend-route')").bind(conversation).bind(org).bind(project).bind(actor).execute(&pool).await?;
-        let secret = "f".repeat(64);
-        let bound_secret = secret.clone();
-        let bound_pool = pool.clone();
-        let bound_authz = authz.clone();
-        let app = Router::new().route(
-            "/internal/sandbox/authorize",
-            post(
-                move |headers: HeaderMap, Json(input): Json<AuthorizationRequest>| {
-                    let secret = bound_secret.clone();
-                    let pool = bound_pool.clone();
-                    let authz = bound_authz.clone();
-                    async move {
-                        verify_service(&headers, &secret)?;
-                        authorize_request(&pool, &authz, "tenant-a", input)
-                            .await
-                            .map(Json)
-                    }
-                },
-            ),
-        );
+        let secret = identity.token("runtime");
+        // SAFETY: this isolated database probe runs alone and owns the test environment.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "tenant-a");
+        }
+        let state = AppState {
+            pool: pool.clone(),
+            authz: authz.clone(),
+            config: std::sync::Arc::new(crate::config::Config {
+                local_auth: Default::default(),
+                federation: Default::default(),
+                bind: "127.0.0.1:0".parse()?,
+                database_url: String::new(),
+                public_origin: "http://localhost".into(),
+                web_dir: "web/dist".into(),
+                google_client_id: None,
+                google_client_secret: None,
+                bootstrap_subject: None,
+                installation: "sandbox-auth-test".into(),
+                smoke_token: None,
+                local_container: false,
+                agent_mcp_url: None,
+                agent_oauth_clients: vec![],
+                harness_service_secret: None,
+            }),
+        };
+        let app = router().with_state(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let server = tokio::spawn(async move { axum::serve(listener, app).await });

@@ -23,7 +23,9 @@ use tonic::{
 #[path = "provision_membership.rs"]
 mod membership;
 pub(crate) use membership::ensure_members;
-pub(crate) use membership::{expected_members, network_policy_principal, verify_members};
+#[cfg(test)]
+pub(crate) use membership::network_policy_principal;
+pub(crate) use membership::{expected_members, verify_members};
 
 #[cfg(test)]
 #[path = "provision_membership_tests.rs"]
@@ -45,7 +47,6 @@ impl Enrollment {
             (&self.workspace_id, &b.workspace_id),
             (&self.team_namespace, &b.team_namespace),
             (&self.sandbox_namespace, &b.sandbox_namespace),
-            (&self.tenant_principal, &b.tenant_principal),
         ] {
             if given.as_ref().is_some_and(|v| v != expected) {
                 return Err(ApiError(StatusCode::CONFLICT, "placement_mismatch"));
@@ -125,7 +126,7 @@ fn remote(error: tonic::Status) -> ApiError {
     }
 }
 
-/// Enroll one tenant; credential is returned only to the authenticated provisioner.
+/// Enroll a registered tenant principal through the authenticated provisioner.
 pub async fn enroll(
     State(app): State<App>,
     Path(tenant): Path<String>,
@@ -145,6 +146,16 @@ pub async fn enroll(
         .store
         .prepare(&tenant)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
+    let principal = system_identity::Principal::new(
+        &app.config.issuer,
+        input.tenant_principal.as_deref().ok_or(ApiError(
+            StatusCode::BAD_REQUEST,
+            "tenant_principal_required",
+        ))?,
+    )
+    .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant_principal"))?;
+    binding.tenant_principal = principal.subject().to_owned();
+    binding.policy_principal = app.identity.policy_principal().subject().to_owned();
     input.validate(&binding)?;
     let _expected_members = expected_members(
         &binding,
@@ -187,6 +198,10 @@ pub async fn enroll(
             "foundry_certificate_required",
         ));
     }
+
+    app.store
+        .register_principal(&tenant, &principal)
+        .map_err(|_| ApiError(StatusCode::CONFLICT, "tenant_principal_changed"))?;
 
     let mut client = admin_client(&app).await?;
     let existing = client
@@ -248,13 +263,9 @@ pub async fn enroll(
     app.store
         .publish(binding.clone())
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
-    let token = app
-        .store
-        .credential(&tenant)
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
     use axum::response::IntoResponse;
     Ok(([("cache-control","no-store")], Json(
-        json!({"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,"team_namespace":binding.team_namespace,"sandbox_namespace":binding.sandbox_namespace,"tenant_principal":binding.tenant_principal,"service_token":token,"workload_template":crate::templates::NAME,"workload_template_version":template_version,"sandbox_image":app.config.sandbox_image}),
+        json!({"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,"team_namespace":binding.team_namespace,"sandbox_namespace":binding.sandbox_namespace,"principal":principal,"workload_template":crate::templates::NAME,"workload_template_version":template_version,"sandbox_image":app.config.sandbox_image}),
     )).into_response())
 }
 
@@ -533,7 +544,7 @@ mod tests {
         let app = crate::router(fixture.app.clone());
         let cert = std::fs::read_to_string(&fixture.app.config.private_ca_file)
             .expect("public certificate");
-        let body = json!({"foundry_ca_pem":cert});
+        let body = json!({"foundry_ca_pem":cert,"tenant_principal":"tenant:tenant-c"});
         let call = |method: &str, credential: &str, body: &serde_json::Value| {
             Request::builder()
                 .method(method)
@@ -562,7 +573,7 @@ mod tests {
             serde_json::from_slice(&first.into_body().collect().await.expect("body").to_bytes())
                 .expect("enrollment");
         assert_eq!(first["workspace_id"], "tenant-c");
-        assert_eq!(first["tenant_principal"], "tenant:tenant-c");
+        assert_eq!(first["principal"]["subject"], "tenant:tenant-c");
         let idle = |credential: &str| {
             Request::builder()
                 .uri("/v1/tenants/tenant-c/workspace/idle")
@@ -620,7 +631,8 @@ mod tests {
         let retry: serde_json::Value =
             serde_json::from_slice(&retry.into_body().collect().await.expect("body").to_bytes())
                 .expect("retry");
-        assert_eq!(first["service_token"], retry["service_token"]);
+        assert_eq!(first["principal"], retry["principal"]);
+        assert!(first.get("service_token").is_none());
         assert_eq!(
             first["workload_template_version"],
             retry["workload_template_version"]
@@ -724,7 +736,7 @@ mod tests {
             .lock()
             .await
             .insert(template_key.into(), original);
-        let bad = json!({"foundry_ca_pem":body["foundry_ca_pem"],"workspace_id":"another-tenant"});
+        let bad = json!({"foundry_ca_pem":body["foundry_ca_pem"],"tenant_principal":body["tenant_principal"],"workspace_id":"another-tenant"});
         assert_eq!(
             app.clone()
                 .oneshot(call("PUT", &token, &bad))
@@ -758,7 +770,7 @@ mod tests {
             fixture
                 .app
                 .store
-                .authenticate(first["service_token"].as_str().expect("token"))
+                .binding("tenant-c")
                 .expect("lookup")
                 .is_none()
         );

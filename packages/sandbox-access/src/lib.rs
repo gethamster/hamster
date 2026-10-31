@@ -18,9 +18,9 @@ extern crate self as system_sandbox_access;
 mod test_fixture;
 
 #[cfg(test)]
-mod local_dogfood;
-#[cfg(test)]
 mod live_identity;
+#[cfg(test)]
+mod local_dogfood;
 
 /// Unmodified OpenShell v0.1.6 wire contracts.
 #[allow(clippy::all, rustdoc::invalid_html_tags)]
@@ -77,11 +77,6 @@ pub fn router(app: App) -> Router {
             get(|| async { axum::http::StatusCode::NO_CONTENT }),
         )
         .route("/ready", get(provision::ready))
-        .route(
-            "/.well-known/openid-configuration",
-            get(identity::discovery),
-        )
-        .route("/.well-known/jwks.json", get(identity::jwks))
         .route(
             "/v1/tenants/{tenant}/workspace",
             put(provision::enroll)

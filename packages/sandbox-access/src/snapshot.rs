@@ -112,18 +112,22 @@ fn verified_binding(app: &App, tenant: &str) -> Result<Binding, ApiError> {
             StatusCode::NOT_FOUND,
             "workspace_binding_not_found",
         ))?;
-    let token = app
-        .store
-        .credential(tenant)
-        .map_err(|_| unavailable("credential_unavailable"))?;
-    let expected = Binding::for_profile(tenant, &token, app.config.deployment_profile)
+    let expected = Binding::for_profile(tenant, app.config.deployment_profile)
         .map_err(|_| unavailable("binding_invalid"))?;
     if binding.tenant_id != expected.tenant_id
         || binding.workspace_id != expected.workspace_id
         || binding.team_namespace != expected.team_namespace
         || binding.sandbox_namespace != expected.sandbox_namespace
-        || binding.tenant_principal != expected.tenant_principal
-        || binding.token_sha256 != expected.token_sha256
+        || app
+            .store
+            .for_principal(
+                &system_identity::Principal::new(&app.config.issuer, &binding.tenant_principal)
+                    .map_err(|_| unavailable("binding_invalid"))?,
+            )
+            .map_err(|_| unavailable("binding_invalid"))?
+            .as_ref()
+            != Some(&binding)
+        || binding.policy_principal != app.identity.policy_principal().subject()
     {
         return Err(unavailable("binding_invalid"));
     }
@@ -175,10 +179,10 @@ fn evidence(
         })
         .collect::<Result<Vec<_>, ApiError>>()?;
     let result = json!({
-        "schema_version":1,"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,
+        "schema_version":2,"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,
         "team_namespace":binding.team_namespace,"sandbox_namespace":binding.sandbox_namespace,
         "tenant_principal":binding.tenant_principal,"foundry_endpoint":crate::proxy::foundry_endpoint(&app.config,binding),
-        "foundry_ca_sha256":hash(foundry_ca.as_bytes()),"service_token_sha256":binding.token_sha256,
+        "foundry_ca_sha256":hash(foundry_ca.as_bytes()),"principal":{"issuer":app.config.issuer,"subject":binding.tenant_principal},"policy_principal":binding.policy_principal,
         "workload_template":templates::NAME,"workload_template_version":version,"sandbox_image":app.config.sandbox_image,
         "gateway_endpoint":app.config.gateway_endpoint,"gateway_ca_sha256":hash(gateway_ca),
         "gateway_issuer":app.config.issuer,"gateway_audience":app.config.audience,

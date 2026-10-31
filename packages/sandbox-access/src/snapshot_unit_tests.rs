@@ -52,29 +52,14 @@ async fn authenticated_snapshot_hashes_real_reads_without_mutation() {
         .remove("snapshot_sha256")
         .expect("isolated test fixture");
     assert_eq!(digest, fingerprint(&value).expect("isolated test fixture"));
-    assert_eq!(value["schema_version"], 1);
+    assert_eq!(value["schema_version"], 2);
     assert_eq!(value["workspace"]["resource_version"], "7");
     assert_eq!(value["workload_template_version"], "9");
-    assert_eq!(
-        value["service_token_sha256"],
-        g.app
-            .store
-            .binding("tenant-a")
-            .expect("isolated test fixture")
-            .expect("isolated test fixture")
-            .token_sha256
-    );
+    assert_eq!(value["principal"]["subject"], "tenant:tenant-a");
+    assert!(value.get("service_token_sha256").is_none());
     assert_eq!(
         value["gateway_ca_sha256"],
         hash(&std::fs::read(&g.app.config.private_ca_file).expect("isolated test fixture"))
-    );
-    assert!(
-        !value.to_string().contains(
-            &g.app
-                .store
-                .credential("tenant-a")
-                .expect("isolated test fixture")
-        )
     );
     assert!(!value.to_string().contains("BEGIN CERTIFICATE"));
     let (_, repeat) = get(&g, "tenant-a").await;
@@ -290,7 +275,7 @@ async fn missing_or_modified_template_is_never_repaired() {
     error(snapshot(&g.app, "tenant-a").await, "template_mismatch");
 }
 #[tokio::test]
-async fn local_credential_or_trust_corruption_fails_before_gateway() {
+async fn local_principal_or_trust_corruption_fails_before_gateway() {
     let g = Gateway::new().await;
     let mut binding = g
         .app
@@ -298,16 +283,11 @@ async fn local_credential_or_trust_corruption_fails_before_gateway() {
         .binding("tenant-a")
         .expect("isolated test fixture")
         .expect("isolated test fixture");
-    binding.token_sha256 = "0".repeat(64);
+    let subject = binding.tenant_principal.clone();
+    binding.tenant_principal = "wrong-actor".into();
     replace_binding(&g, binding.clone());
     error(snapshot(&g.app, "tenant-a").await, "binding_invalid");
-    binding.token_sha256 = hash(
-        g.app
-            .store
-            .credential("tenant-a")
-            .expect("isolated test fixture")
-            .as_bytes(),
-    );
+    binding.tenant_principal = subject;
     binding.foundry_ca_pem = None;
     replace_binding(&g, binding.clone());
     error(
