@@ -114,6 +114,7 @@ pub struct Acknowledgement {
 /// Paths and optional fleet identity shared by every native updater.
 #[derive(Clone, Debug)]
 pub struct UpdateConfig {
+    pub settings_updates_enabled: bool,
     pub state_dir: PathBuf,
     pub release_dir: PathBuf,
     pub catalog_path: PathBuf,
@@ -126,6 +127,7 @@ pub struct UpdateConfig {
 impl From<&crate::native_host::Config> for UpdateConfig {
     fn from(config: &crate::native_host::Config) -> Self {
         Self {
+            settings_updates_enabled: config.settings_updates_enabled,
             state_dir: config.state_dir.clone(),
             release_dir: config.release_dir.clone(),
             catalog_path: config.catalog_path.clone(),

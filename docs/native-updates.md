@@ -197,3 +197,64 @@ New signed Mac distributions register their update baseline after native install
 The downloaded CLI is a bootstrap. When the selected `system-helper` changes, it dispatches installation lifecycle and update commands to a signature-verified, installation-scoped CLI under `updates/launchers/<artifact-sha>/system`. Updating one installation does not overwrite another installation’s CLI or a package-manager executable. Rollback selects the preceding helper. Current, previous, pinned and interrupted-update artifacts remain retained; only recorded, unreferenced updater files are collected. `system --version` identifies the bootstrap; `system update --status` identifies the selected component versions.
 
 Update rendering uses the installation’s saved configuration and explicit private inputs. It does not adopt credentials from the caller’s shell environment.
+
+## Studio Settings
+
+Installation administrators can use **Settings → Updates** to check the signed
+channel, compare installed and available component versions, and download and
+install the exact checked selection. Studio shows acquisition, service restart,
+health verification, and recovery errors. Closing the browser or restarting
+Studio does not cancel an accepted Linux update. The existing root
+`system-native-update.service` consumes the request on its next poll; it retains
+the maintenance lock, fleet pins, pause and quiescence rules, signature checks,
+generation floor, dependency order, focused readiness checks, and rollback.
+No VM restart is involved. An interrupted update with a journal still requires
+operator recovery through `system update --rollback`.
+
+Nightly updates are disabled initially. Save a UTC time to opt in; the existing
+poller attempts the channel once per UTC date after that time, including after
+a missed start. Failed selections remain held by the existing updater. Saving
+a disabled schedule selects manual updates. Fleet maintenance requests continue
+to take precedence. On Apple Silicon Macs, the native Studio launcher starts
+polling the same installation-owned CLI while Studio is running. A detached
+update child survives a Studio restart; the saved schedule resumes when Studio
+returns. Release acquisition still requires the installation's existing GitHub
+access; Settings never enrolls a credential or copies a caller's login.
+
+### Linux activation requires an explicit operator decision
+
+The Linux request handoff ships disabled. The root-owned host configuration
+option `settings_updates_enabled` defaults to `false`; existing fleet polling
+keeps its current behavior. Publication alone does not enable it. Review and
+approve this access scope before enabling the option in both the private
+`/etc/system/host.json` and its root-owned `host-service.json` projection, then
+restart only Studio to receive the launcher connection:
+
+- Studio's HTTP endpoint `/api/v1/system/updates` requires an existing
+  `identity_administrators` binding belonging to the current authenticated OIDC
+  or recovery session. Existing session and CSRF enforcement applies; organization
+  administration alone does not grant this permission.
+- The existing Unix account `system` can enqueue one bounded JSON request in
+  `<state>/data/system-update`. All current native application services share
+  this UID, so the filesystem boundary trusts that account, not a distinct Studio
+  UID. Enabling this handoff admits that shared account to these fixed operations.
+  It does not give Studio root, sudo, systemctl, or direct access to updater state.
+- The existing root timer accepts only **check**, **install the previously checked
+  release and catalog digest**, and **save nightly time/enabled**. Requests cannot
+  supply a command, arguments, filesystem destination, source URI, trust key,
+  credentials, migration, identity binding, or permission changes. Unknown fields,
+  oversized records, and invalid times are rejected. The updater independently
+  resolves and verifies immutable signed releases using its existing trust.
+- Requests and public status use a filesystem directory capability confined to
+  already service-writable data. Durable settings, selection, journal and trust
+  stay in the existing root-owned updater area. A service cannot forge the saved
+  checked selection used to admit an installation request.
+- Enabling Settings management switches ordinary application reconciliation to
+  manual updates until a nightly schedule is explicitly saved and enabled.
+  Fleet pause, pins, maintenance and the existing root timer remain in force.
+
+This change does not modify a live host configuration, grant an installation
+administrator, enable a live timer/schedule, or operate on a VM. An existing host
+must first receive a qualified helper and Studio release through its current
+operator delivery path. The first update cannot bootstrap this feature through
+an updater it does not yet have.

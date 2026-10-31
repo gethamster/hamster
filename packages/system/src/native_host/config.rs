@@ -7,6 +7,8 @@ use std::os::unix::fs::PermissionsExt;
 pub struct Config {
     pub schema_version: u32,
     #[serde(default)]
+    pub settings_updates_enabled: bool,
+    #[serde(default)]
     pub installation_id: String,
     pub tenant_id: String,
     pub public_origin: String,

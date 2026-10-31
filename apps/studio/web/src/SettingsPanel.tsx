@@ -15,7 +15,9 @@ import { IntelligenceRoutines } from "./IntelligenceRecords";
 import { IdentitySettings } from "./admin/IdentitySettings";
 import { AccountSecurity } from "./AccountSecurity";
 
-export type SettingsPage = "appearance" | "security" | "identity" | "agents" | "coding" | "routines" | "models" | OrganizationPage;
+import { SystemUpdates } from "./SystemUpdates";
+
+export type SettingsPage = "updates" | "appearance" | "security" | "identity" | "agents" | "coding" | "routines" | "models" | OrganizationPage;
 const organizationPages: { id: OrganizationPage; label: string }[] = [
   { id: "people", label: "People" },
   { id: "units", label: "Business units" },
@@ -74,6 +76,10 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
                 aria-current={page === id ? "page" : undefined}
                 onClick={() => setPage(id)}>{label}</Button>)}
             </section>}
+            <section aria-label="Installation settings" className="settings-navigation-group">
+              <h3>INSTALLATION</h3>
+              <Button variant={page === "updates" ? "secondary" : "ghost"} aria-current={page === "updates" ? "page" : undefined} onClick={() => setPage("updates")}>Updates</Button>
+            </section>
           </nav>
           <label className="settings-mobile-pages">
             <span className="sr-only">Settings page</span>
@@ -82,12 +88,14 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
               {orgId && <optgroup label="ORGANIZATION"><option value="identity">Identity</option><option value="models">Models</option>
                 {organizationPages.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
               </optgroup>}
+              <optgroup label="INSTALLATION"><option value="updates">Updates</option></optgroup>
             </select>
           </label>
         </aside>
         <div className="settings-content" key={`${orgId}:${page}`}>
           <PageContent spacing="responsive" align="start">
-            {page !== "appearance" && page !== "security" && page !== "identity" && page !== "agents" && page !== "coding" && page !== "routines" && page !== "models" && orgId && <OrganizationAdmin orgId={orgId} page={page} />}
+            {page !== "updates" && page !== "appearance" && page !== "security" && page !== "identity" && page !== "agents" && page !== "coding" && page !== "routines" && page !== "models" && orgId && <OrganizationAdmin orgId={orgId} page={page} />}
+            {open && page === "updates" && <SystemUpdates />}
             {open && page === "security" && <AccountSecurity />}
             {open && page === "identity" && orgId && <IdentitySettings orgId={orgId} />}
             {open && page === "models" && orgId && <ModelConnections orgId={orgId} />}

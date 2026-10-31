@@ -199,6 +199,7 @@ fn engine_config(state: &Path, config: &Configuration) -> Result<UpdateConfig> {
         &format!("updates/bootstrap/{}", config.baseline_release),
     )?;
     Ok(UpdateConfig {
+        settings_updates_enabled: true,
         state_dir: state.to_owned(),
         release_dir: baseline.clone(),
         catalog_path: baseline.join("catalog.json"),
@@ -459,7 +460,23 @@ fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
                 .0,
             options.update.version.as_deref(),
         ),
-        Action::Plan | Action::Apply | Action::Poll => {
+        Action::Poll => {
+            let _lease = MaintenanceLease::acquire(&state)?;
+            let desired = super::engine::Desired {
+                schema_version: 1,
+                generation: 1,
+                channel: "stable".into(),
+                paused: false,
+                pins: BTreeMap::new(),
+                desired_image: None,
+                operation_id: None,
+                maintenance: None,
+            };
+            Ok(engine.settings_tick(&desired)?.unwrap_or_else(
+                || json!({"status":"held","reason":"Settings updates are not configured"}),
+            ))
+        }
+        Action::Plan | Action::Apply => {
             let release = match options.update.version {
                 Some(id) => id,
                 None => source.latest_release()?,
@@ -468,10 +485,6 @@ fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
             if options.update.action == Action::Plan {
                 engine.plan(&uri, &options.update.request, &BTreeMap::new())
             } else {
-                ensure!(
-                    options.update.action != Action::Poll,
-                    "fleet polling is available only on managed Linux hosts"
-                );
                 engine.apply(&uri, &options.update.request, &BTreeMap::new())
             }
         }

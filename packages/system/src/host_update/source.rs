@@ -10,6 +10,10 @@ use std::{
 use url::Url;
 
 pub trait Storage {
+    fn channel_manifest_uri(&self, configured: &str) -> Result<String> {
+        Ok(configured.into())
+    }
+
     /// Resolve a verified artifact URI with the adapter's approved transport.
     fn fetch_uri(&self, uri: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
         let (bucket, key) = super::model::object_uri(uri)?;

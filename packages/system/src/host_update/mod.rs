@@ -9,6 +9,7 @@ mod portable;
 mod portable_install;
 mod portable_launcher;
 mod portable_source;
+mod settings;
 mod source;
 mod stage;
 mod state;

@@ -85,6 +85,14 @@ impl Engine<'_> {
         pins: &BTreeMap<String, String>,
     ) -> Result<Value> {
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+        self.plan_locked(uri, request, pins)
+    }
+    pub(in crate::host_update) fn plan_locked(
+        &self,
+        uri: &str,
+        request: &Request,
+        pins: &BTreeMap<String, String>,
+    ) -> Result<Value> {
         let selection = self.initialise()?;
         let release = self.selected_release(uri, pins, &selection)?;
         let planned = plan::build(
@@ -95,7 +103,7 @@ impl Engine<'_> {
             request,
         )?;
         Ok(
-            json!({"release_id":planned.release_id,"selected":planned.selected,"artifacts":planned.artifacts,"services":planned.services,"catalog_sha256":planned.catalog_sha256,"no_change":planned.no_change}),
+            json!({"release_id":planned.release_id,"selected":planned.selected,"artifacts":planned.artifacts,"versions":release.release.artifacts.iter().map(|(id,p)|(id, &p.version)).collect::<BTreeMap<_,_>>(),"services":planned.services,"catalog_sha256":planned.catalog_sha256,"no_change":planned.no_change}),
         )
     }
     pub fn apply(
@@ -108,7 +116,7 @@ impl Engine<'_> {
         self.state.remove("held-release.json")?;
         self.apply_locked(uri, request, pins)
     }
-    pub(super) fn apply_locked(
+    pub(in crate::host_update) fn apply_locked(
         &self,
         uri: &str,
         request: &Request,
@@ -163,6 +171,7 @@ impl Engine<'_> {
                 .as_ref()
                 .context("verified prior release missing")?,
         )?;
+        self.settings_progress("downloading", &plan.services)?;
         let path = stage::catalog(
             self.source,
             &self.state,
@@ -179,7 +188,9 @@ impl Engine<'_> {
             proposed: proposed.clone(),
         };
         self.state.write("journal.json", &journal)?;
+        self.settings_progress("restarting", &plan.services)?;
         let health = self.host.apply(&path, &plan.services).and_then(|health| {
+            self.settings_progress("verifying", &plan.services)?;
             ensure!(
                 health["healthy"] == true,
                 "updated services failed readiness"
