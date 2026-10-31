@@ -1,5 +1,6 @@
 //! Studio-owned authentication, adapted from Adam's browser_auth.rs/auth.rs.
 //! Google credentials and opaque browser sessions never reach the harness.
+pub mod agents;
 pub mod federation;
 mod google;
 pub mod identity;

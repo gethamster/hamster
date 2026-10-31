@@ -134,11 +134,20 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
             .fetch_optional(&state.pool)
             .await?
             .ok_or(AppError::NotFound)?;
+        let principal = crate::auth::agents::ensure(
+            state,
+            org,
+            project,
+            project,
+            crate::auth::agents::AgentKind::Discovery,
+        )
+        .await?;
         sqlx::query(
-            "INSERT INTO team_workspaces(project_id,org_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
+            "INSERT INTO team_workspaces(project_id,org_id,agent_principal_id) VALUES($1,$2,$3) ON CONFLICT(project_id) DO UPDATE SET agent_principal_id=excluded.agent_principal_id WHERE team_workspaces.agent_principal_id IS NULL OR team_workspaces.agent_principal_id=excluded.agent_principal_id",
         )
         .bind(project)
         .bind(org)
+        .bind(principal.id)
         .execute(&state.pool)
         .await?;
         return Ok(json!({"projectId":project}));
