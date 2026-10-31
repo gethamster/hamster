@@ -8,6 +8,7 @@ ENV RUSTUP_TOOLCHAIN=1.99.0
 WORKDIR /src
 COPY --from=override adam-override.toml adam-override.toml
 COPY --from=adam . adam
+COPY packages/identity system/packages/identity
 COPY apps/agent system/apps/agent
 COPY apps/minion system/apps/minion
 # Not --locked: the patch rewrites only Adam's lockfile entries to the copied source.

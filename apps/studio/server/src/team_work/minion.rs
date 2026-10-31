@@ -325,7 +325,7 @@ async fn lifecycle(
     headers: HeaderMap,
     Json(input): Json<Value>,
 ) -> AppResult<Json<Value>> {
-    agent_access::service_auth(&state, &headers)?;
+    agent_access::service_auth(&state, &headers).await?;
     Ok(Json(lifecycle_action(&state, &input).await?))
 }
 

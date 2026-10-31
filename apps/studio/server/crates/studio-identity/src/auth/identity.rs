@@ -438,6 +438,26 @@ impl ZitadelClient {
         ) {
             return Err(AppError::Unauthorized);
         }
+        let jwks = self.verification_keys().await?;
+        let key = verification_key(
+            &jwks,
+            header.kid.as_deref().ok_or(AppError::Unauthorized)?,
+            header.alg,
+        )?;
+        let mut validation = Validation::new(header.alg);
+        validation.set_audience(&[audience]);
+        validation.set_issuer(&[&self.config.issuer]);
+        validation.validate_nbf = true;
+        validation.leeway = 30;
+        let claims = decode::<Value>(token, &key, &validation)
+            .map_err(|_| AppError::Unauthorized)?
+            .claims;
+        if claims["sub"].as_str().is_none_or(str::is_empty) {
+            return Err(AppError::Unauthorized);
+        }
+        Ok(claims)
+    }
+    async fn verification_keys(&self) -> AppResult<JwkSet> {
         let discovery = self
             .send(
                 HttpMethod::GET,
@@ -459,24 +479,9 @@ impl ZitadelClient {
         let jwks: JwkSet =
             serde_json::from_value(self.send(HttpMethod::GET, path, None, false).await?)
                 .map_err(|_| AppError::Unauthorized)?;
-        let key = verification_key(
-            &jwks,
-            header.kid.as_deref().ok_or(AppError::Unauthorized)?,
-            header.alg,
-        )?;
-        let mut validation = Validation::new(header.alg);
-        validation.set_audience(&[audience]);
-        validation.set_issuer(&[&self.config.issuer]);
-        validation.validate_nbf = true;
-        validation.leeway = 30;
-        let claims = decode::<Value>(token, &key, &validation)
-            .map_err(|_| AppError::Unauthorized)?
-            .claims;
-        if claims["sub"].as_str().is_none_or(str::is_empty) {
-            return Err(AppError::Unauthorized);
-        }
-        Ok(claims)
+        Ok(jwks)
     }
+
     pub async fn get_session(&self, id: &str) -> AppResult<Value> {
         self.request(
             HttpMethod::GET,

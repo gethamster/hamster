@@ -41,12 +41,14 @@ struct Discovery {
     issuer: String,
     jwks_uri: String,
     token_endpoint: String,
+    introspection_endpoint: String,
 }
 
 struct Metadata {
     loaded: Instant,
     keys: JwkSet,
     token_endpoint: Url,
+    introspection_endpoint: Url,
 }
 
 /// One trusted issuer shared by every deployment's internal service clients.
@@ -146,6 +148,7 @@ impl Authority {
             return Err(Error::InvalidTrust);
         }
         let token_endpoint = self.endpoint(&discovery.token_endpoint)?;
+        let introspection_endpoint = self.endpoint(&discovery.introspection_endpoint)?;
         let keys = self
             .read(
                 self.client
@@ -159,6 +162,7 @@ impl Authority {
             loaded: Instant::now(),
             keys,
             token_endpoint,
+            introspection_endpoint,
         });
         Ok(cached)
     }
@@ -191,6 +195,56 @@ impl Authority {
         )
     }
 
+    /// Verify a token and ask its issuer whether its authorization remains active.
+    ///
+    /// # Errors
+    /// Rejects revoked tokens, a changed introspected subject, and issuer outages.
+    pub async fn verify_active(
+        &self,
+        token: &str,
+        audience: &str,
+        max_lifetime_seconds: u64,
+        client_id: &str,
+        client_secret: &str,
+    ) -> Result<VerifiedToken, Error> {
+        let verified = self.verify(token, audience, max_lifetime_seconds).await?;
+        let endpoint = self
+            .metadata()
+            .await?
+            .as_ref()
+            .ok_or(Error::Unavailable)?
+            .introspection_endpoint
+            .clone();
+        let response = self
+            .client_auth(self.client.post(endpoint), client_id, client_secret)
+            .form(&[("token", token), ("token_type_hint", "access_token")])
+            .send()
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        #[derive(Deserialize)]
+        struct Status {
+            active: bool,
+            sub: Option<String>,
+        }
+        let status: Status = self.read(response).await?;
+        if !status.active || status.sub.as_deref() != Some(verified.principal.subject()) {
+            return Err(Error::InvalidToken);
+        }
+        Ok(verified)
+    }
+
+    fn client_auth(
+        &self,
+        request: reqwest::RequestBuilder,
+        id: &str,
+        secret: &str,
+    ) -> reqwest::RequestBuilder {
+        let encoded = |value: &str| {
+            url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>()
+        };
+        request.basic_auth(encoded(id), Some(encoded(secret)))
+    }
+
     /// Authenticate a registered service principal with the issuer's client-credentials grant.
     ///
     /// # Errors
@@ -215,9 +269,7 @@ impl Authority {
             .token_endpoint
             .clone();
         let response = self
-            .client
-            .post(endpoint)
-            .basic_auth(client_id, Some(client_secret))
+            .client_auth(self.client.post(endpoint), client_id, client_secret)
             .form(&[
                 ("grant_type", "client_credentials"),
                 ("scope", &scopes.join(" ")),
@@ -275,9 +327,7 @@ impl Authority {
             .token_endpoint
             .clone();
         let response = self
-            .client
-            .post(endpoint)
-            .basic_auth(client_id, Some(client_secret))
+            .client_auth(self.client.post(endpoint), client_id, client_secret)
             .form(&[
                 (
                     "grant_type",

@@ -33,7 +33,7 @@ async fn setup() -> (
     claims["exp"] = json!(now + 60);
     Mock::given(method("GET")).and(path("/.well-known/openid-configuration"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"issuer":server.uri(),
-            "jwks_uri":format!("{}/keys",server.uri()),"token_endpoint":format!("{}/token",server.uri())})))
+            "jwks_uri":format!("{}/keys",server.uri()),"token_endpoint":format!("{}/token",server.uri()), "introspection_endpoint":format!("{}/introspect",server.uri())})))
         .mount(&server).await;
     Mock::given(method("GET"))
         .and(path("/keys"))
@@ -140,7 +140,7 @@ async fn rejects_metadata_that_redirects_identity_trust() {
     server.reset().await;
     Mock::given(method("GET")).and(path("/.well-known/openid-configuration"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"issuer":"https://another.example",
-            "jwks_uri":format!("{}/keys",server.uri()),"token_endpoint":format!("{}/token",server.uri())})))
+            "jwks_uri":format!("{}/keys",server.uri()),"token_endpoint":format!("{}/token",server.uri()), "introspection_endpoint":format!("{}/introspect",server.uri())})))
         .mount(&server).await;
     assert!(authority.verify("irrelevant", "system", 60).await.is_err());
 }
@@ -184,4 +184,29 @@ async fn service_authentication_requires_its_registered_principal() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn live_authorization_refuses_revocation_and_changed_subject() {
+    for (active, subject, allowed) in [
+        (true, "agent-123", true),
+        (false, "agent-123", false),
+        (true, "another-agent", false),
+    ] {
+        let (server, authority, key, claims) = setup().await;
+        Mock::given(method("POST"))
+            .and(path("/introspect"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"active":active,"sub":subject})),
+            )
+            .mount(&server)
+            .await;
+        assert_eq!(
+            authority
+                .verify_active(&token(&key, &claims), "system", 60, "client", "synthetic")
+                .await
+                .is_ok(),
+            allowed
+        );
+    }
 }

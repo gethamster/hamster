@@ -17,7 +17,6 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
-use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -174,12 +173,10 @@ async fn no_store(
     response
 }
 
-pub fn service_auth(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
-    let expected = state
-        .config
-        .harness_service_secret
-        .as_deref()
-        .ok_or(AppError::Unauthorized)?;
+pub async fn service_auth(
+    _state: &AppState,
+    headers: &HeaderMap,
+) -> AppResult<system_identity::Principal> {
     if headers.get_all(header::AUTHORIZATION).iter().count() != 1 {
         return Err(AppError::Unauthorized);
     }
@@ -188,15 +185,20 @@ pub fn service_auth(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
         .and_then(|h| h.to_str().ok())
         .and_then(|h| h.strip_prefix("Bearer "))
         .ok_or(AppError::Unauthorized)?;
-    if hash(token)
-        .as_bytes()
-        .ct_eq(hash(expected).as_bytes())
-        .unwrap_u8()
-        != 1
-    {
-        return Err(AppError::Unauthorized);
+    let expected = studio_core::env::var("SYSTEM_AGENT_SERVICE_SUBJECT")
+        .map_err(|_| AppError::Unauthorized)?;
+    let path = studio_core::env::var("SYSTEM_SERVICE_IDENTITY_FILE")
+        .map_err(|_| AppError::Unauthorized)?;
+    let identity = system_identity::ServiceClient::load(std::path::Path::new(&path))
+        .map_err(|_| AppError::Unauthorized)?;
+    let verified = identity
+        .verify_peer(token)
+        .await
+        .map_err(|_| AppError::Unauthorized)?;
+    if verified.principal.subject() != expected {
+        return Err(AppError::Forbidden);
     }
-    Ok(())
+    Ok(verified.principal)
 }
 
 /// A dedicated bounded connection keeps grant locks out of the workspace pool.
@@ -278,7 +280,7 @@ async fn authenticate(
     headers: HeaderMap,
     Json(input): Json<Credential>,
 ) -> AppResult<Json<Grant>> {
-    service_auth(&state, &headers)?;
+    service_auth(&state, &headers).await?;
     let (grant, guard) = authenticate_token(&state, &input.token).await?;
     guard.commit().await?;
     Ok(Json(grant))

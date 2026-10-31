@@ -74,6 +74,24 @@ impl ServiceClient {
         &self.principal
     }
 
+    /// Verify a peer's token against the issuer's current authorization state.
+    ///
+    /// # Errors
+    /// Rejects stale credentials, issuer outages and insecure client-credential files.
+    pub async fn verify_peer(&self, token: &str) -> Result<crate::VerifiedToken, Error> {
+        let secret = String::from_utf8(private_file(&self.config.client_secret_file, 8192)?)
+            .map_err(|_| Error::InvalidTrust)?;
+        self.authority
+            .verify_active(
+                token,
+                &self.config.audience,
+                self.config.max_lifetime_seconds,
+                &self.config.client_id,
+                secret.trim(),
+            )
+            .await
+    }
+
     /// Obtain a current bearer token; renewal credentials never leave this process.
     ///
     /// # Errors

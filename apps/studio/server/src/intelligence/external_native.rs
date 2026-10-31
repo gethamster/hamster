@@ -38,7 +38,7 @@ async fn admit(
 ) -> AppResult<Json<Value>> {
     let workspace = crate::team_work::workspace::bearer(&state, &headers).await?;
     if workspace.is_none() {
-        agent_access::service_auth(&state, &headers)?;
+        agent_access::service_auth(&state, &headers).await?;
     }
     if !valid_session(&input.session_id) || input.application_id != "system-agent" {
         return Err(AppError::Invalid(
@@ -210,7 +210,7 @@ async fn owner(
 ) -> AppResult<Json<Value>> {
     let workspace = crate::team_work::workspace::bearer(&state, &headers).await?;
     if workspace.is_none() {
-        agent_access::service_auth(&state, &headers)?;
+        agent_access::service_auth(&state, &headers).await?;
     }
     let guard = agent_access::operation_guard(&state, input.grant_id).await?;
     let grant = agent_access::active_grant(&state, input.grant_id).await?;
@@ -262,7 +262,7 @@ async fn lifecycle(
 ) -> AppResult<Json<Value>> {
     let workspace = crate::team_work::workspace::bearer(&state, &headers).await?;
     if workspace.is_none() {
-        agent_access::service_auth(&state, &headers)?;
+        agent_access::service_auth(&state, &headers).await?;
     }
     if !valid_session(&input.root_session_id) {
         return Err(AppError::Invalid("Provide the exact native root.".into()));

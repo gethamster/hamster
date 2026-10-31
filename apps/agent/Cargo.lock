@@ -5598,6 +5598,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "system-identity",
  "system-model-federation",
  "system-sandbox-network-profile",
  "system-shared",
@@ -5633,6 +5634,20 @@ checksum = "8e1d1b10ced5ca923a1fcb8d03e96b8d3268065d724548c0211415ff6ac6bac4"
 dependencies = [
  "core-foundation-sys",
  "libc",
+]
+
+[[package]]
+name = "system-identity"
+version = "0.1.0"
+dependencies = [
+ "jsonwebtoken 9.3.1",
+ "libc",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
 ]
 
 [[package]]

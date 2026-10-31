@@ -28,7 +28,7 @@ async fn operation(
     headers: HeaderMap,
     Json(input): Json<Request>,
 ) -> AppResult<Json<Value>> {
-    agent_access::service_auth(&state, &headers)?;
+    agent_access::service_auth(&state, &headers).await?;
     if input.operation.len() > 64 {
         return Err(AppError::Invalid("Unsupported agent operation.".into()));
     }
