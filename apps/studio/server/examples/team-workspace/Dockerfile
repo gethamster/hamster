@@ -8,7 +8,7 @@ COPY --from=adam . adam
 COPY apps/agent system/apps/agent
 # Not --locked: the patch rewrites only Adam's lockfile entries to the copied source.
 RUN --mount=type=cache,id=supabuild-minion-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=supabuild-workspace-target,target=/build/target \
+    --mount=type=cache,id=supabuild-minion-target,target=/build/target \
     cargo build --config "$PWD/adam-override.toml" --manifest-path system/apps/agent/Cargo.toml \
       --bin system-agent --target-dir /build/target \
  && mkdir -p /out && cp /build/target/debug/system-agent /out/
