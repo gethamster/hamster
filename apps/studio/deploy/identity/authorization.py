@@ -23,11 +23,11 @@ def reconcile(state, issuer, org, project, request, write, check_private, ca_fil
         return request(path, data, method)
 
     # Stable IDs are reserved before creation so a retry cannot create another actor.
-    actors = read("service-principals.json")
-    if actors is None:
-        actors = {role: {"subject": str(uuid.uuid4()), "state": "pending"}
-                  for role in ("studio", "runtime", "sandbox-owner")}
-        save("service-principals.json", actors)
+    actors = read("service-principals.json") or {}
+    for role in ("studio", "runtime", "sandbox-owner", "network-policy"):
+        if role not in actors:
+            actors[role] = {"subject": str(uuid.uuid4()), "state": "pending"}
+    save("service-principals.json", actors)
     for role, actor in actors.items():
         subject = actor["subject"]
         try:
@@ -101,6 +101,7 @@ def reconcile(state, issuer, org, project, request, write, check_private, ca_fil
         "SYSTEM_STUDIO_IDENTITY_FILE": str(state / "studio-identity.json"),
         "SYSTEM_RUNTIME_IDENTITY_FILE": str(state / "runtime-identity.json"),
         "SYSTEM_OWNER_IDENTITY_FILE": str(state / "sandbox-owner-identity.json"),
+        "SYSTEM_POLICY_IDENTITY_FILE": str(state / "network-policy-identity.json"),
         "SYSTEM_AGENT_SERVICE_SUBJECT": actors["runtime"]["subject"],
         "SYSTEM_OWNER_SUBJECT": actors["sandbox-owner"]["subject"],
         "SYSTEM_TOKEN_EXCHANGE_CLIENT_ID": exchange["clientId"],

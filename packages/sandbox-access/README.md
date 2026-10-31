@@ -18,17 +18,16 @@ Set `SANDBOX_ACCESS_CONFIG` to a mounted JSON file:
 ```json
 {
   "listen": "0.0.0.0:8080",
-  "issuer": "https://sandbox-access.internal.tryhamster.dev",
-  "audience": "openshell-cli",
+  "issuer": "https://identity.example.com",
+  "audience": "SYSTEM_API_PROJECT_ID",
   "gateway_endpoint": "https://openshell.internal.tryhamster.dev",
   "sandbox_image": "registry.example/qualified-guest@sha256:REPLACE_WITH_64_LOWERCASE_HEX_DIGEST",
   "foundry_endpoint_template": "https://studio-internal.{team_namespace}.svc.cluster.local/internal/sandbox/authorize",
   "google_audience": "https://sandbox-access.internal.tryhamster.dev",
   "provisioner_emails": ["tenant-manager@oss-dashboard-512906.iam.gserviceaccount.com"],
   "state_dir": "/data/state",
-  "signing_key_file": "/run/identity/signing-key.pem",
-  "jwks_file": "/run/identity/jwks.json",
-  "signing_key_id": "platform-1",
+  "service_identity_file": "/run/identity/service.json",
+  "policy_identity_file": "/run/identity/policy.json",
   "private_ca_file": "/run/identity/ca.crt",
   "admin_client_cert_file": "/run/openshell-admin/tls.crt",
   "admin_client_key_file": "/run/openshell-admin/tls.key",
@@ -36,20 +35,19 @@ Set `SANDBOX_ACCESS_CONFIG` to a mounted JSON file:
 }
 ```
 
-The signing key is P-256 **PKCS8 PEM**. Explicit named-curve parameters are
-required when generating with LibreSSL: `genpkey -algorithm EC -pkeyopt
-ec_paramgen_curve:P-256 -pkeyopt ec_param_enc:named_curve`. Store the key privately;
-the example is an algorithm specification, not a request to print it.
-`jwks.json` contains matching public EC keys, including `kty`, `crv`, `x`, `y`,
-`kid`, `alg: ES256`, and `use: sig`. Private JWK parameters are rejected. Startup
-signs and verifies a token to reject mismatched key mounts. The signing-key file
-must not be readable by other users (0400 or 0440 with the process group).
+Both identity files use the shared `system-identity::ServiceClient` contract:
+a canonical Zitadel issuer and subject, API audience, OAuth client ID, private
+client-secret file, and API introspection credentials. They must match the
+configured issuer and audience. Files must be owner-only regular files; projected
+Secrets must be materialized privately by the installation. The policy principal
+is distinct from the tenant runtime principal. Access holds no JWT signing key.
 
 The outer private TLS proxy must preserve HTTP/2 gRPC on
 `/openshell.v1.OpenShell/` using `grpc_pass`, while ordinary JSON/discovery routes
-use HTTP proxying. Do not expose port 8080 directly outside its pod. The gateway
-must trust the private CA for OIDC discovery and configure this issuer, audience,
-`realm_access.roles`, user role `openshell-user`, and scopes claim `scope`.
+use HTTP proxying. Do not expose port 8080 directly outside its pod. The gateway must trust the Zitadel issuer and API audience. For Zitadel machine
+tokens, `roles_claim = "aud"` with `user_role` equal to the API project ID supplies
+the coarse admission role; exact workspace membership supplies resource access.
+No token may grant the configured global administrator role.
 Enable the gateway mTLS operator principal and mount the separate operator
 certificate/key only into this service. Provisioning RPCs use that separate
 mutually authenticated channel with **no Authorization header**; ordinary tenant
@@ -80,7 +78,7 @@ Provision the tenant namespaces, its internal Foundry TLS endpoint and
   "workspace_id": "1h31c",
   "team_namespace": "team-1h31c",
   "sandbox_namespace": "sandbox-1h31c",
-  "tenant_principal": "tenant:1h31c",
+  "tenant_principal": "REGISTERED_RUNTIME_SUBJECT",
   "foundry_endpoint": "https://studio-internal.team-1h31c.svc.cluster.local/internal/sandbox/authorize",
   "foundry_ca_pem": "PUBLIC CERTIFICATE PEM"
 }
@@ -121,23 +119,22 @@ require exact immutable resource, image, environment and ownership matching.
 Enrollment requests cannot select or enlarge resources. Switching this setting
 does not adopt or overwrite an existing template with different capacities.
 
-It persists a random credential before the
-upstream effect and publishes enrollment only after confirmation. A response
-contains placement fields plus `service_token`, `workload_template` (`system-agent`),
-`workload_template_version`, and `sandbox_image`, marked `Cache-Control: no-store`.
-The authorized provisioner must materialize this token into the tenant's private
-Kubernetes Secret without logging the body. Identical retries return the same
-credential; they never silently rotate it.
+Enrollment registers the exact `(issuer, subject)` before gateway mutation, and
+publishes placement only after confirming workspace membership. Its response
+contains `principal: {issuer, subject}`, placement, `workload_template`,
+`workload_template_version`, and `sandbox_image`, with `Cache-Control: no-store`.
+It returns no credential. The runtime obtains renewable tokens from Zitadel.
+Retries cannot reassign a principal or move it to another tenant.
 
-On the volume, `bindings.json` holds public placement/certificates and token
-hashes. Separate mode-0600 files hold the credentials. Files are atomically
-renamed and fsynced before acknowledgement. Partial enrollment reuses the saved
-credential; missing/inconsistent enrolled state fails closed on restart.
+`bindings.json` holds placement, public certificates and registered subjects;
+`principals.json` holds the canonical issuer/subject mapping. Atomic writes are
+fsynced before acknowledgment. Retired token fingerprints are discarded during
+state decoding and confer no authority. Deletion tombstones the tenant identity.
 
 DELETE rejects a nonempty workspace. It verifies workspace ownership, membership
 subjects and roles, and template shape before removing the managed template.
 It removes both owned memberships, verifies that no members remain, then deletes
-the workspace, tombstones the tenant and removes its credentials. Cleanup also
+the workspace, tombstones the tenant identity. Cleanup also
 removes an owned policy broker left after the network profile was disabled, and
 accepts a partially completed removal on retry. Disabling the profile alone does
 not change existing memberships. The service never deletes a foreign or modified
@@ -150,11 +147,11 @@ ID cannot be re-enrolled, preserving the platform's non-reuse rule.
 The service preserves the native OpenShell gRPC wire protocol. System can import
 `proto::openshell::v1` from this crate. Every request carries:
 
-- `Authorization: Bearer <tenant credential>`
-- `x-foundry-actor-id`, `x-foundry-organization-id`,
-  `x-foundry-conversation-id`, `x-foundry-operation-id`: nonzero UUIDs
-- Optional `x-foundry-project-id`: existing backend routing label
-- Optional `x-foundry-external-grant-id`: existing delegated-grant UUID
+- `Authorization: Bearer <Zitadel access token>`
+- `x-studio-actor-id`, `x-studio-organization-id`,
+  `x-studio-conversation-id`, `x-studio-operation-id`: nonzero UUIDs
+- Optional `x-studio-project-id`: existing backend routing label
+- Optional `x-studio-external-grant-id`: existing delegated-grant UUID
 - `x-openshell-sandbox-id`: immutable sandbox ID after initial creation/lookup
 
 Supported methods are Create/Get/Delete/Start/StopSandbox, ExecSandbox,
@@ -174,13 +171,11 @@ validates exact endpoint/port subsets and the uncredentialed VM-wide TCP policy
 shape. An update also remains within the immutable original create-time policy
 from the UUID-pinned preflight lookup.
 
-The stock gateway requires `config:write` and Workspace Admin authority for
-UpdateConfig. After Foundry authorization and the policy/UUID checks, the proxy
-mints a downstream JWT for the separate policy broker subject with only
-`config:write`. Other sandbox RPCs retain the ordinary tenant User subject and
-`sandbox:read sandbox:write` scopes. The access service sends the policy broker
-token only to the private gateway; tenant services continue using their existing
-access credential.
+The gateway requires Workspace Admin authority for UpdateConfig. After current
+System authorization and policy/UUID checks, Access obtains a short-lived Zitadel
+token for its separate policy principal. Other RPCs retain the caller's original
+verified token and subject. Access verifies signatures, audience and lifetime,
+and introspects the token against Zitadel before resolving the tenant binding.
 The proxy admits only the scoped network update described above through this
 broker authority. See
 [deployment profiles](../../docs/deployment-profiles.md#explicit-public-tcp-sandbox-networking)
@@ -193,13 +188,12 @@ post-creation operations it checks the immutable sandbox ID. A shared fence
 allows concurrent exec while excluding create/delete for that name until active
 streams finish. Privileged direct gateway administration remains trusted.
 
-Foundry's `/internal/sandbox/authorize` endpoint requires this tenant's separate
-service token (`FOUNDRY_SANDBOX_ACCESS_TOKEN`) and deployment tenant ID
-(`FOUNDRY_SANDBOX_ACCESS_TENANT`). It resolves the actual project from the stored
-conversation, checks current Casbin permission under the organization revision
-lock, and reserves a durable sandbox-name binding on creation. Callers cannot
-substitute another conversation or unbound sandbox. Delegated agent grants are
-checked for expiry and revocation and narrow the authorization view.
+System's `/internal/sandbox/authorize` endpoint requires the registered runtime
+service principal and configured deployment tenant ID. It resolves the project
+from the stored conversation, checks current Casbin permission under the
+organization revision lock, and reserves a durable sandbox-name binding on
+creation. Callers cannot substitute another conversation or unbound sandbox.
+Delegated agent grants are checked for expiry and revocation.
 
 The proxy uses only the enrolled tenant certificate to verify its private
 Foundry connection. An independent per-call watchdog checks enrollment and
@@ -243,14 +237,14 @@ untrusted workloads. Copying a valid policy is not proof of enforcement.
 
 `GET /v1/tenants/<tenant>/workspace` accepts the same Google OIDC provisioner
 identity and admission limits as enrollment. It reads the durable binding and
-private credential fingerprint, then uses operator mTLS for current gateway
+canonical principal mapping, then uses operator mTLS for current gateway
 `GetWorkspace`, `ListWorkspaceMembers`, and `GetSandboxTemplate` calls. It never
 prepares credentials, enrolls a workspace, or repairs a template. Responses,
 including errors, use `Cache-Control: no-store`.
 
-Successful responses contain `schema_version: 1`, `tenant_id`, `workspace_id`,
+Successful responses contain `schema_version: 2`, `tenant_id`, `workspace_id`,
 `team_namespace`, `sandbox_namespace`, `tenant_principal`, `foundry_endpoint`,
-`foundry_ca_sha256`, `service_token_sha256`, `workload_template`,
+`foundry_ca_sha256`, `principal`, `policy_principal`, `workload_template`,
 `workload_template_version`, `sandbox_image`, `gateway_endpoint`,
 `gateway_ca_sha256`, `gateway_issuer`, `gateway_audience`, `template_sha256`, and
 `snapshot_sha256`. The nested `workspace` contains `id`, `name`,
@@ -260,7 +254,7 @@ private keys are never returned.
 
 The live workspace must be active, have a stable nonempty ID and positive
 version, and retain platform ownership labels. With no network profile, its
-complete membership set must contain only `tenant:<tenant_id>` as `user`. With
+complete membership set must contain only the registered runtime subject as `user`. With
 the profile enabled, the set must also contain
 `tenant:<tenant_id>:network-policy` as `admin`, while the ordinary tenant remains
 `user`. Missing, duplicate, foreign or incorrectly assigned members fail the

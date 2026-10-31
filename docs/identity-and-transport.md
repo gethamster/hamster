@@ -1,5 +1,9 @@
 # Identity, transport, and the first ClickStack connection
 
+The current runtime authorization design and its cutover status are recorded in
+[Runtime authorization](authorization.md). Historical deployment receipts below
+retain their original scope.
+
 The current application source is Studio in `apps/studio`, with native agent
 behavior in `apps/agent`. Studio owns member identity, shared objects and review
 authority; upstream Adam owns headless execution and history. See the

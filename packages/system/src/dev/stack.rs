@@ -387,6 +387,7 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
         "SYSTEM_RUNTIME_IDENTITY_FILE",
         "SYSTEM_STUDIO_IDENTITY_FILE",
         "SYSTEM_OWNER_IDENTITY_FILE",
+        "SYSTEM_POLICY_IDENTITY_FILE",
     ] {
         anyhow::ensure!(
             env::var_os(name).is_some(),

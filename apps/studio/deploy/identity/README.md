@@ -51,10 +51,14 @@ and the private first-owner `STUDIO_IDENTITY_SETUP_TOKEN_FILE`.
 Explicit role synchronization requires the exact project and organization;
 account roles confer no workspace permissions by themselves.
 
-The service account has `IAM_OWNER` and `IAM_LOGIN_CLIENT` only in its dedicated
+The provisioning service account has `IAM_OWNER`, `IAM_LOGIN_CLIENT` and
+`IAM_ADMIN_IMPERSONATOR` only in its dedicated
 instance. Keep its key server-side. The Studio browser client uses authorization
 code and PKCE with an exact `/auth/callback` URI and no client secret. The
-helper preserves the effective password policy, enables the Argon2 verifier for
+helper registers separate Studio, runtime and sandbox-owner principals, an API
+introspection client, and a confidential agent exchange client. It selects
+Ed25519 instance signing and enables agent impersonation while preserving the
+existing iframe policy. It preserves the effective password policy, enables the Argon2 verifier for
 explicit legacy hash imports and sets access/ID-token lifetimes to five minutes.
 
 ## Native installation

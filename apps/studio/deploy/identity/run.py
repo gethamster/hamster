@@ -79,7 +79,8 @@ def action_manifest(args) -> dict:
             "set custom Studio LoginV2 routes and five-minute OIDC access/ID-token lifetimes",
             "create or reconcile the Studio PKCE browser OAuth client and setup capability",
             "register separate Studio, runtime and sandbox-owner principals with private credentials",
-            "register API introspection and agent exchange clients; select Ed25519 instance signing"],
+            "register API introspection and agent exchange clients; select Ed25519 instance signing",
+            "enable token-exchange impersonation for registered agents while preserving existing instance login policy"],
         "preserves": ["Studio database", "existing identity database and role", "master key", "service key", "users", "sessions", "client IDs"],
         "apply_command": "Repeat this command with --apply only after reviewing these credential and access changes."}
 
