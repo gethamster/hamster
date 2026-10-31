@@ -72,7 +72,7 @@ impl Owner {
         Ok(Self {
             ingress: Arc::new(ingress::Ingress::new(
                 config.system_url.clone(),
-                config.root.join("vault"),
+                config.vault_dir.clone(),
             )?),
             store: Store::open(&config.root)?,
             openshell,

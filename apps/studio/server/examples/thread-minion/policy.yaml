@@ -6,14 +6,6 @@ filesystem_policy:
 landlock:
   compatibility: hard_requirement
 network_policies:
-  system_minion_ingress:
-    name: system_minion_ingress
-    binaries:
-      - path: /usr/local/bin/system-minion
-    endpoints:
-      - host: host.docker.internal
-        port: 18793
-        tls: skip
   # The provider-composed rule admits only the provider's known binaries. The
   # attached provider still supplies the credential; the workload never holds it.
   anthropic_api:

@@ -35,24 +35,9 @@ fn generate_pki(layout: &Layout, dir: &str) -> Result<()> {
     Ok(())
 }
 
-/// Gateway mTLS PKI, plus a separate CA for the minion ingress: workloads trust
-/// only the ingress CA, never the one that signs gateway client certificates.
+/// Gateway mTLS protects the host's authenticated sandbox forwards.
 pub fn ensure_pki(layout: &Layout) -> Result<()> {
-    generate_pki(layout, "tls")?;
-    generate_pki(layout, "ingress-pki")?;
-    let ingress = layout.path("mcp-tls");
-    private_dir(&ingress)?;
-    for (from, to) in [
-        ("ca.crt", "ca.pem"),
-        ("server/tls.crt", "server.pem"),
-        ("server/tls.key", "server.key"),
-    ] {
-        let target = ingress.join(to);
-        if !target.exists() {
-            private_file(&target, &fs::read(layout.path("ingress-pki").join(from))?)?;
-        }
-    }
-    Ok(())
+    generate_pki(layout, "tls")
 }
 
 pub fn write_config(layout: &Layout) -> Result<()> {

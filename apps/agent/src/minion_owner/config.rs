@@ -14,6 +14,7 @@ pub struct Config {
     pub policy: PathBuf,
     pub workspace_policy: Option<PathBuf>,
     pub system_url: String,
+    pub vault_dir: PathBuf,
     pub first_port: u16,
     pub interval_ms: u64,
     pub restore: bool,
@@ -63,8 +64,10 @@ impl Config {
                 .remove(name)
                 .with_context(|| format!("--{name} is required\n{USAGE}"))
         };
-        let config = Self {
-            root: absolute(take("runtime")?, "--runtime")?,
+        let root = absolute(take("runtime")?, "--runtime")?;
+        let mut config = Self {
+            vault_dir: root.join("oauth-vault"),
+            root,
             openshell_cli: absolute(take("openshell-cli")?, "--openshell-cli")?,
             gateway: take("gateway")?,
             image: take("image")?,
@@ -87,6 +90,9 @@ impl Config {
                     .context("SYSTEM_SERVICE_IDENTITY_FILE is required")?,
             ))?,
         };
+        if let Some(path) = values.remove("vault-dir") {
+            config.vault_dir = absolute(path, "--vault-dir")?;
+        }
         ensure!(
             values.is_empty(),
             "unknown options {:?}\n{USAGE}",
