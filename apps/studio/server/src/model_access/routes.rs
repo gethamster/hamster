@@ -128,9 +128,9 @@ async fn create(
 fn available_providers(hosted: bool, native: bool) -> Vec<&'static str> {
     let mut providers = Vec::new();
     if hosted {
-        providers.extend(["openai.responses", "anthropic.messages", vertex::PROVIDER]);
+        providers.extend(["openai.responses", "anthropic.messages"]);
     }
-    if native && !providers.contains(&vertex::PROVIDER) {
+    if native {
         providers.push(vertex::PROVIDER);
     }
     providers
