@@ -142,12 +142,19 @@ async fn serve_real_gateway() -> Result<()> {
     let mut binding = store.prepare("local-dogfood")?;
     binding.foundry_ca_pem = Some(String::from_utf8(ca.clone())?);
     let service = system_identity::ServiceClient::load(&config.service_identity_file)?;
-    binding.tenant_principal = service.principal().subject().to_owned();
+    binding.tenant_principal = service.principal().gateway_subject();
     binding.policy_principal = system_identity::ServiceClient::load(&config.policy_identity_file)?
         .principal()
-        .subject()
-        .to_owned();
-    store.register_principal(&binding.tenant_id, service.principal())?;
+        .gateway_subject();
+    store.register_identity(
+        &binding.tenant_id,
+        &crate::store::Registration {
+            owner_subject: None,
+            principal: service.principal().clone(),
+            audience: service.audience().to_owned(),
+            issuer_ca_pem: Some(fs::read_to_string(&config.private_ca_file)?),
+        },
+    )?;
     let authority = authority::Authority::new(
         binding.tenant_id.clone(),
         service,

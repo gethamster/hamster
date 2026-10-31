@@ -21,6 +21,8 @@ pub struct Binding {
     pub team_namespace: String,
     pub sandbox_namespace: String,
     pub tenant_principal: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_principal: Option<String>,
     #[serde(default)]
     pub policy_principal: String,
     #[serde(default)]
@@ -42,9 +44,54 @@ impl Binding {
             team_namespace: format!("team-{name}"),
             sandbox_namespace: format!("sandbox-{name}"),
             tenant_principal: format!("tenant:{tenant}"),
+            owner_principal: None,
             policy_principal: String::new(),
             foundry_ca_pem: None,
         })
+    }
+}
+
+/// Operator-registered issuer trust and the runtime principal assigned to a tenant.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Registration {
+    pub principal: system_identity::Principal,
+    pub audience: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer_ca_pem: Option<String>,
+}
+impl Registration {
+    pub fn owner(&self) -> Result<Option<system_identity::Principal>, system_identity::Error> {
+        self.owner_subject
+            .as_ref()
+            .map(|subject| system_identity::Principal::new(self.principal.issuer(), subject))
+            .transpose()
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        ensure!(
+            !self.audience.is_empty() && self.audience.len() <= 2048,
+            "invalid audience"
+        );
+        if let Some(owner) = self.owner()? {
+            ensure!(
+                owner != self.principal,
+                "owner and runtime principals must differ"
+            );
+        }
+        if let Some(ca) = &self.issuer_ca_pem {
+            ensure!(
+                ca.len() <= 65536 && !ca.contains("PRIVATE KEY"),
+                "public issuer trust required"
+            );
+        }
+        system_identity::Authority::new(
+            self.principal.issuer(),
+            self.issuer_ca_pem.as_deref().map(str::as_bytes),
+        )?;
+        Ok(())
     }
 }
 
@@ -58,34 +105,75 @@ pub struct Store {
 impl Store {
     /// Register the exact issuer/subject authorized to operate this tenant workspace.
     /// Existing principals cannot be reassigned by retrying enrollment.
-    pub fn register_principal(
+    pub fn register_identity(
         &self,
         tenant: &str,
-        principal: &system_identity::Principal,
+        registration: &Registration,
     ) -> anyhow::Result<()> {
         self.profile.tenant_name(tenant)?;
+        registration.validate()?;
         let mut principals = self.principals()?;
         if let Some(existing) = principals.get(tenant) {
-            ensure!(existing == principal, "tenant principal changed");
+            ensure!(existing == registration, "tenant identity changed");
             return Ok(());
         }
         ensure!(
-            principals.values().all(|existing| existing != principal),
+            principals
+                .values()
+                .all(|existing| existing.principal != registration.principal),
             "principal already belongs to another tenant"
         );
-        principals.insert(tenant.to_owned(), principal.clone());
+        ensure!(
+            principals
+                .values()
+                .all(
+                    |existing| existing.principal.issuer() != registration.principal.issuer()
+                        || existing.audience == registration.audience
+                ),
+            "issuer audience changed"
+        );
+        for existing in principals.values() {
+            if existing.principal.issuer() == registration.principal.issuer() {
+                let existing_subjects = std::iter::once(existing.principal.subject())
+                    .chain(existing.owner_subject.as_deref());
+                let subjects: Vec<_> = std::iter::once(registration.principal.subject())
+                    .chain(registration.owner_subject.as_deref())
+                    .collect();
+                ensure!(
+                    existing_subjects
+                        .into_iter()
+                        .all(|subject| !subjects.contains(&subject)),
+                    "service principal already belongs to another tenant"
+                );
+            }
+        }
+        principals.insert(tenant.to_owned(), registration.clone());
         atomic_write(
             &self.root.join("principals.json"),
             &serde_json::to_vec(&principals)?,
         )
     }
 
-    fn principals(&self) -> anyhow::Result<BTreeMap<String, system_identity::Principal>> {
+    pub(crate) fn principals(&self) -> anyhow::Result<BTreeMap<String, Registration>> {
         match fs::read(self.root.join("principals.json")) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
             Err(error) => Err(error.into()),
         }
+    }
+
+    pub fn registration(&self, tenant: &str) -> anyhow::Result<Option<Registration>> {
+        Ok(self.principals()?.remove(tenant))
+    }
+
+    pub fn registration_for(
+        &self,
+        principal: &system_identity::Principal,
+    ) -> anyhow::Result<Option<Registration>> {
+        let Some(binding) = self.for_principal(principal)? else {
+            return Ok(None);
+        };
+        self.registration(&binding.tenant_id)
     }
 
     /// Resolve a verified principal; an old tenant credential grants no identity here.
@@ -96,14 +184,14 @@ impl Store {
         let tenant = self
             .principals()?
             .into_iter()
-            .find_map(|(tenant, stored)| (stored == *principal).then_some(tenant));
+            .find_map(|(tenant, stored)| (stored.principal == *principal).then_some(tenant));
         tenant
             .map(|tenant| self.binding(&tenant))
             .transpose()
             .map(|binding| {
                 binding
                     .flatten()
-                    .filter(|binding| binding.tenant_principal == principal.subject())
+                    .filter(|binding| binding.tenant_principal == principal.gateway_subject())
             })
     }
 

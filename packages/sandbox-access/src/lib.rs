@@ -1,5 +1,6 @@
 //! Private tenant authorization and streaming transport for the OpenShell gateway.
 pub mod config;
+mod federation;
 pub mod fences;
 pub mod identity;
 pub mod limits;
@@ -77,6 +78,7 @@ pub fn router(app: App) -> Router {
             get(|| async { axum::http::StatusCode::NO_CONTENT }),
         )
         .route("/ready", get(provision::ready))
+        .route("/v1/federation/issuers", get(federation::registry))
         .route(
             "/v1/tenants/{tenant}/workspace",
             put(provision::enroll)

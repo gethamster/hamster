@@ -39,6 +39,11 @@ impl TryFrom<PrincipalFields> for Principal {
 }
 
 impl Principal {
+    /// Stable gateway membership key containing both provider-owned identifiers.
+    pub fn gateway_subject(&self) -> String {
+        serde_json::json!([self.issuer(), self.subject()]).to_string()
+    }
+
     /// Construct a principal without normalizing either provider-owned identifier.
     ///
     /// # Errors

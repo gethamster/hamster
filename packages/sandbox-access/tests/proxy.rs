@@ -305,12 +305,24 @@ pub(crate) async fn fixture() -> Fixture {
     let store = Store::open(&config.state_dir).expect("test fixture succeeds");
     let mut binding = store.prepare("tenant-a").expect("test fixture succeeds");
     binding.foundry_ca_pem = Some(String::from_utf8(ca.clone()).expect("public certificate"));
-    binding.policy_principal = "tenant:tenant-a:network-policy".into();
+    binding.tenant_principal = system_identity::Principal::new(&config.issuer, "tenant:tenant-a")
+        .unwrap()
+        .gateway_subject();
+    binding.policy_principal =
+        system_identity::Principal::new(&config.issuer, "tenant:tenant-a:network-policy")
+            .unwrap()
+            .gateway_subject();
     store.publish(binding).expect("test fixture succeeds");
     store
-        .register_principal(
+        .register_identity(
             "tenant-a",
-            &system_identity::Principal::new(&config.issuer, "tenant:tenant-a").unwrap(),
+            &system_sandbox_access::store::Registration {
+                owner_subject: None,
+                principal: system_identity::Principal::new(&config.issuer, "tenant:tenant-a")
+                    .unwrap(),
+                audience: config.audience.clone(),
+                issuer_ca_pem: Some(String::from_utf8(ca.clone()).unwrap()),
+            },
         )
         .unwrap();
     let token = mint(&state, "tenant:tenant-a");
@@ -1204,11 +1216,19 @@ async fn standalone_foundry_keeps_request_identity_and_workspace_checks() {
     let store = Store::open_for_profile(&config.state_dir, config.deployment_profile)
         .expect("private standalone state");
     let mut binding = store.prepare("foundry").expect("Foundry identity");
-    binding.tenant_principal = "tenant:tenant-a".into();
+    binding.tenant_principal = system_identity::Principal::new(&config.issuer, "tenant:tenant-a")
+        .unwrap()
+        .gateway_subject();
     store
-        .register_principal(
+        .register_identity(
             "foundry",
-            &system_identity::Principal::new(&config.issuer, &binding.tenant_principal).unwrap(),
+            &system_sandbox_access::store::Registration {
+                owner_subject: None,
+                principal: system_identity::Principal::new(&config.issuer, "tenant:tenant-a")
+                    .unwrap(),
+                audience: config.audience.clone(),
+                issuer_ca_pem: Some(std::fs::read_to_string(&config.private_ca_file).unwrap()),
+            },
         )
         .unwrap();
     store.publish(binding).expect("test enrollment");

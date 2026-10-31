@@ -37,7 +37,7 @@ pub struct Enrollment {
     pub workspace_id: Option<String>,
     pub team_namespace: Option<String>,
     pub sandbox_namespace: Option<String>,
-    pub tenant_principal: Option<String>,
+    pub identity: Option<crate::store::Registration>,
     pub foundry_endpoint: Option<String>,
     pub foundry_ca_pem: Option<String>,
 }
@@ -146,16 +146,20 @@ pub async fn enroll(
         .store
         .prepare(&tenant)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
-    let principal = system_identity::Principal::new(
-        &app.config.issuer,
-        input.tenant_principal.as_deref().ok_or(ApiError(
-            StatusCode::BAD_REQUEST,
-            "tenant_principal_required",
-        ))?,
-    )
-    .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant_principal"))?;
-    binding.tenant_principal = principal.subject().to_owned();
-    binding.policy_principal = app.identity.policy_principal().subject().to_owned();
+    let registration = input.identity.as_ref().ok_or(ApiError(
+        StatusCode::BAD_REQUEST,
+        "tenant_identity_required",
+    ))?;
+    registration
+        .validate()
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant_identity"))?;
+    let principal = &registration.principal;
+    binding.tenant_principal = principal.gateway_subject();
+    binding.owner_principal = registration
+        .owner()
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant_identity"))?
+        .map(|principal| principal.gateway_subject());
+    binding.policy_principal = app.identity.policy_principal().gateway_subject();
     input.validate(&binding)?;
     let _expected_members = expected_members(
         &binding,
@@ -200,7 +204,7 @@ pub async fn enroll(
     }
 
     app.store
-        .register_principal(&tenant, &principal)
+        .register_identity(&tenant, registration)
         .map_err(|_| ApiError(StatusCode::CONFLICT, "tenant_principal_changed"))?;
 
     let mut client = admin_client(&app).await?;
@@ -265,7 +269,7 @@ pub async fn enroll(
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
     use axum::response::IntoResponse;
     Ok(([("cache-control","no-store")], Json(
-        json!({"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,"team_namespace":binding.team_namespace,"sandbox_namespace":binding.sandbox_namespace,"principal":principal,"audience":app.config.audience,"workload_template":crate::templates::NAME,"workload_template_version":template_version,"sandbox_image":app.config.sandbox_image}),
+        json!({"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,"team_namespace":binding.team_namespace,"sandbox_namespace":binding.sandbox_namespace,"principal":principal,"audience":registration.audience,"owner_subject":registration.owner_subject,"workload_template":crate::templates::NAME,"workload_template_version":template_version,"sandbox_image":app.config.sandbox_image}),
     )).into_response())
 }
 
@@ -544,7 +548,7 @@ mod tests {
         let app = crate::router(fixture.app.clone());
         let cert = std::fs::read_to_string(&fixture.app.config.private_ca_file)
             .expect("public certificate");
-        let body = json!({"foundry_ca_pem":cert,"tenant_principal":"tenant:tenant-c"});
+        let body = json!({"foundry_ca_pem":cert,"identity":{"principal":{"issuer":fixture.app.config.issuer,"subject":"tenant:tenant-c"},"audience":fixture.app.config.audience,"issuer_ca_pem":cert}});
         let call = |method: &str, credential: &str, body: &serde_json::Value| {
             Request::builder()
                 .method(method)
@@ -736,7 +740,7 @@ mod tests {
             .lock()
             .await
             .insert(template_key.into(), original);
-        let bad = json!({"foundry_ca_pem":body["foundry_ca_pem"],"tenant_principal":body["tenant_principal"],"workspace_id":"another-tenant"});
+        let bad = json!({"foundry_ca_pem":body["foundry_ca_pem"],"identity":body["identity"],"workspace_id":"another-tenant"});
         assert_eq!(
             app.clone()
                 .oneshot(call("PUT", &token, &bad))

@@ -69,7 +69,7 @@ pub async fn forward(
             "grpc_required",
         ));
     }
-    let principal = app.identity.authenticate(headers).await?;
+    let principal = app.identity.authenticate(&app.store, headers).await?;
     let token = bearer(headers)?.to_owned();
     let binding = app
         .store

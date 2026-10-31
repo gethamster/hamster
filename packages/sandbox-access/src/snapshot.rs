@@ -120,14 +120,14 @@ fn verified_binding(app: &App, tenant: &str) -> Result<Binding, ApiError> {
         || binding.sandbox_namespace != expected.sandbox_namespace
         || app
             .store
-            .for_principal(
-                &system_identity::Principal::new(&app.config.issuer, &binding.tenant_principal)
-                    .map_err(|_| unavailable("binding_invalid"))?,
-            )
+            .registration(tenant)
             .map_err(|_| unavailable("binding_invalid"))?
-            .as_ref()
-            != Some(&binding)
-        || binding.policy_principal != app.identity.policy_principal().subject()
+            .is_none_or(|r| {
+                r.principal.gateway_subject() != binding.tenant_principal
+                    || r.owner().ok().flatten().map(|p| p.gateway_subject())
+                        != binding.owner_principal
+            })
+        || binding.policy_principal != app.identity.policy_principal().gateway_subject()
     {
         return Err(unavailable("binding_invalid"));
     }
@@ -178,14 +178,19 @@ fn evidence(
             Ok(json!({"principal_subject":member.principal_subject,"role":role}))
         })
         .collect::<Result<Vec<_>, ApiError>>()?;
+    let registration = app
+        .store
+        .registration(&binding.tenant_id)
+        .map_err(|_| unavailable("binding_invalid"))?
+        .ok_or_else(|| unavailable("binding_invalid"))?;
     let result = json!({
         "schema_version":2,"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,
         "team_namespace":binding.team_namespace,"sandbox_namespace":binding.sandbox_namespace,
         "tenant_principal":binding.tenant_principal,"foundry_endpoint":crate::proxy::foundry_endpoint(&app.config,binding),
-        "foundry_ca_sha256":hash(foundry_ca.as_bytes()),"principal":{"issuer":app.config.issuer,"subject":binding.tenant_principal},"policy_principal":binding.policy_principal,
+        "foundry_ca_sha256":hash(foundry_ca.as_bytes()),"principal":registration.principal,"owner_principal":binding.owner_principal,"policy_principal":binding.policy_principal,
         "workload_template":templates::NAME,"workload_template_version":version,"sandbox_image":app.config.sandbox_image,
         "gateway_endpoint":app.config.gateway_endpoint,"gateway_ca_sha256":hash(gateway_ca),
-        "gateway_issuer":app.config.issuer,"gateway_audience":app.config.audience,
+        "gateway_issuer":registration.principal.issuer(),"gateway_audience":registration.audience,
         "workspace":{"id":metadata.id,"name":metadata.name,"resource_version":metadata.resource_version.to_string(),
             "labels":metadata.labels,"members":members},
         "template_sha256":fingerprint(&template_value(template))?

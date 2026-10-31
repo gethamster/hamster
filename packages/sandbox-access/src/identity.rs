@@ -13,9 +13,10 @@ use tokio::sync::RwLock;
 /// Canonical issuer verification and a separate host-only policy service identity.
 #[derive(Clone)]
 pub struct Identity {
-    service: system_identity::ServiceClient,
     policy: system_identity::ServiceClient,
     google: Arc<RwLock<Option<(Instant, JwkSet)>>>,
+    authorities:
+        Arc<tokio::sync::Mutex<std::collections::HashMap<String, system_identity::Authority>>>,
 }
 impl Identity {
     #[cfg(test)]
@@ -35,20 +36,69 @@ impl Identity {
             "service identities must use the configured resource audience"
         );
         Ok(Self {
-            service,
             policy,
             google: Arc::new(RwLock::new(None)),
+            authorities: Default::default(),
         })
     }
     pub async fn authenticate(
         &self,
+        store: &crate::store::Store,
         headers: &HeaderMap,
     ) -> Result<system_identity::Principal, ApiError> {
-        self.service
-            .verify_peer(bearer(headers)?)
+        use base64::Engine;
+        let token = bearer(headers)?;
+        if token.len() > 32768 {
+            return Err(ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"));
+        }
+        let payload = token
+            .split('.')
+            .nth(1)
+            .ok_or(ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))?;
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(payload)
+            .map_err(|_| ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))?;
+        #[derive(Deserialize)]
+        struct Selection {
+            iss: String,
+            sub: String,
+        }
+        let selection: Selection = serde_json::from_slice(&bytes)
+            .map_err(|_| ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))?;
+        let principal = system_identity::Principal::new(selection.iss, selection.sub)
+            .map_err(|_| ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))?;
+        let registration = store
+            .registration_for(&principal)
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?
+            .ok_or(ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))?;
+        let key = serde_json::to_string(&registration)
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?;
+        let authority = {
+            let mut authorities = self.authorities.lock().await;
+            if authorities.len() >= 1000 {
+                authorities.clear();
+            }
+            authorities
+                .entry(key)
+                .or_insert(
+                    system_identity::Authority::new(
+                        principal.issuer(),
+                        registration.issuer_ca_pem.as_deref().map(str::as_bytes),
+                    )
+                    .map_err(|_| {
+                        ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable")
+                    })?,
+                )
+                .clone()
+        };
+        let verified = authority
+            .verify(token, &registration.audience, 300)
             .await
-            .map(|token| token.principal)
-            .map_err(|_| ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))
+            .map_err(|_| ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))?;
+        if verified.principal != principal {
+            return Err(ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"));
+        }
+        Ok(verified.principal)
     }
     pub(crate) fn policy_principal(&self) -> &system_identity::Principal {
         self.policy.principal()

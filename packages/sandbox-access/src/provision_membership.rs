@@ -58,6 +58,16 @@ pub(crate) fn expected_members(
     } else {
         vec![user]
     };
+    if let Some(owner) = &binding.owner_principal {
+        if owner == &binding.tenant_principal || owner == &binding.policy_principal {
+            return Err(mismatch("binding_invalid"));
+        }
+        members.push(WorkspaceMember {
+            principal_subject: owner.clone(),
+            role: WorkspaceRole::User as i32,
+            ..Default::default()
+        });
+    }
     members.sort_by(|left, right| left.principal_subject.cmp(&right.principal_subject));
     Ok(members)
 }

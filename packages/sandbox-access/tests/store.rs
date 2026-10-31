@@ -1,23 +1,51 @@
 use std::fs;
-use system_sandbox_access::{config::tenant_name, store::Store};
+use system_sandbox_access::{
+    config::tenant_name,
+    store::{Registration, Store},
+};
 
 #[test]
 fn principals_keep_issuer_identity_and_cannot_move_between_tenants() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();
     let principal = system_identity::Principal::new("https://identity.example", "agent").unwrap();
-    store.publish(store.prepare("tenant-a").unwrap()).unwrap();
+    let mut binding = store.prepare("tenant-a").unwrap();
+    binding.tenant_principal = principal.gateway_subject();
+    store.publish(binding).unwrap();
     store.publish(store.prepare("tenant-b").unwrap()).unwrap();
     assert!(store.for_principal(&principal).unwrap().is_none());
-    store.register_principal("tenant-a", &principal).unwrap();
+    let registration = Registration {
+        owner_subject: None,
+        principal: principal.clone(),
+        audience: "api".into(),
+        issuer_ca_pem: None,
+    };
+    store.register_identity("tenant-a", &registration).unwrap();
     assert_eq!(
         store.for_principal(&principal).unwrap().unwrap().tenant_id,
         "tenant-a"
     );
-    assert!(store.register_principal("tenant-b", &principal).is_err());
+    assert!(store.register_identity("tenant-b", &registration).is_err());
     let foreign = system_identity::Principal::new("https://another.example", "agent").unwrap();
     assert!(store.for_principal(&foreign).unwrap().is_none());
-    assert!(store.register_principal("tenant-a", &foreign).is_err());
+    assert!(
+        store
+            .register_identity(
+                "tenant-a",
+                &Registration {
+                    principal: foreign,
+                    ..registration.clone()
+                }
+            )
+            .is_err()
+    );
+    let overlapping = Registration {
+        principal: system_identity::Principal::new(principal.issuer(), "new-runtime").unwrap(),
+        owner_subject: Some(principal.subject().into()),
+        audience: registration.audience.clone(),
+        issuer_ca_pem: None,
+    };
+    assert!(store.register_identity("tenant-b", &overlapping).is_err());
     store.remove("tenant-a").unwrap();
     assert!(store.for_principal(&principal).unwrap().is_none());
 }
