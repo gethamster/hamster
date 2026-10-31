@@ -21,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MODEL: &str = "claude-sonnet-5";
+const MODEL: &str = "gemini-4-argon";
 
 /// A child environment holding only what the process needs, never the
 /// developer's credentials (such as ANTHROPIC_API_KEY or cloud tokens).
@@ -111,17 +111,9 @@ fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
             secrets::execution(secrets, None).to_string(),
         ),
         ("SYSTEM_AGENT_PROFILE", "local".into()),
-        ("SYSTEM_AGENT_MODEL_PROVIDER", "anthropic".into()),
+        ("SYSTEM_AGENT_MODEL_PROVIDER", "vertex".into()),
         ("SYSTEM_AGENT_MODEL_ID", MODEL.into()),
         // The host bridge holds no model credential; Chief reasons in its workspace sandbox.
-        (
-            "SYSTEM_AGENT_ANTHROPIC_LOCAL_ENDPOINT",
-            "http://127.0.0.1:9/v1".into(),
-        ),
-        (
-            "SYSTEM_ANTHROPIC_TRANSPORT_TOKEN",
-            secrets.transport_token.clone(),
-        ),
         (
             "SYSTEM_OBSERVATION_SPOOL",
             layout.path("observations").to_string_lossy().into_owned(),
@@ -349,7 +341,7 @@ fn banner(layout: &Layout, secrets: &Secrets, model: bool) -> Result<String> {
     if !model {
         eprintln!(
             "\n\x1b[33mModel access is not configured: Chief and minions cannot reason.\x1b[0m \
-             Add ANTHROPIC_API_KEY to {} and restart.",
+             Run `gcloud auth application-default login` and restart. Settings file: {}.",
             layout.dotenv().display()
         );
     }
@@ -399,8 +391,7 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
         gateway::cli(layout, &["provider", "list"]).is_ok()
     })?;
     gateway::ensure_profiles(layout)?;
-    gateway::sync_provider(layout, "anthropic", "anthropic", "ANTHROPIC_API_KEY")?;
-    let model = gateway::has_provider(layout, "anthropic")?;
+    let model = gateway::ensure_vertex(layout)?;
     compile_chief(layout, &secrets, &artifacts)?;
     supervisor.spawn("studio", &mut studio(layout, &secrets, &artifacts))?;
     wait_for(&mut supervisor, "studio", || listening(ports::STUDIO))

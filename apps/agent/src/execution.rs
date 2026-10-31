@@ -52,9 +52,8 @@ impl ExecutionConfig {
         };
         let model_id = model_id.unwrap_or(default_model);
         anyhow::ensure!(
-            provider != ModelProvider::Vertex
-                || (profile == ExecutionProfile::Studio && model_id == VERTEX_MODEL),
-            "Vertex requires the Studio profile and its qualified Gemini model"
+            provider != ModelProvider::Vertex || model_id == VERTEX_MODEL,
+            "Vertex requires its qualified Gemini model"
         );
         anyhow::ensure!(
             valid_model_id(model_id, provider),
@@ -77,12 +76,18 @@ impl ExecutionConfig {
             "SYSTEM_AGENT_SANDBOX_BACKEND must be docker, process, ax or openshell"
         );
         let profile = read_env("SYSTEM_AGENT_PROFILE")?.unwrap_or_else(|| "studio".into());
-        let provider =
-            read_env("SYSTEM_AGENT_MODEL_PROVIDER")?.unwrap_or_else(|| "anthropic".into());
+        let provider = read_env("SYSTEM_AGENT_MODEL_PROVIDER")?.unwrap_or_else(|| {
+            if profile == "local" {
+                "vertex".into()
+            } else {
+                "anthropic".into()
+            }
+        });
         let model = read_env("SYSTEM_AGENT_MODEL_ID")?;
         let config = Self::parse(&profile, &provider, model.as_deref())?;
         anyhow::ensure!(
             config.provider != ModelProvider::Vertex
+                || config.profile == ExecutionProfile::Local
                 || read_env("SYSTEM_AGENT_SANDBOX_BACKEND")?.as_deref() == Some("openshell"),
             "Vertex requires the OpenShell sandbox backend"
         );
@@ -306,7 +311,7 @@ mod tests {
         assert_eq!(instance.api, Some(adam::ModelApi::Gemini));
         assert_eq!(instance.api_key_env, None);
         assert_eq!(instance.base_url, None);
-        assert!(ExecutionConfig::parse("local", "vertex", None).is_err());
+        assert!(ExecutionConfig::parse("local", "vertex", None).is_ok());
         for model in [
             "google/gemini-4-argon",
             "gemini-4-argon?key=private",

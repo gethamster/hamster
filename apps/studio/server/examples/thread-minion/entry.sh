@@ -40,8 +40,8 @@ set +a
 SYSTEM_MINION_CONFIG="$state/current/binding.json"
 SYSTEM_AGENT_INTERNAL_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
 SYSTEM_AGENT_PROFILE=local
-SYSTEM_AGENT_MODEL_PROVIDER=anthropic
-SYSTEM_AGENT_MODEL_ID=claude-sonnet-5
+SYSTEM_AGENT_MODEL_PROVIDER=vertex
+SYSTEM_AGENT_MODEL_ID=gemini-4-argon
 SYSTEM_AGENT_SANDBOX_BACKEND=process
 SYSTEM_OBSERVATION_SPOOL="$state/observations"
 ADAM_FROZEN_ARTIFACTS=1
