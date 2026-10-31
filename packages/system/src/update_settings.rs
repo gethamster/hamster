@@ -121,7 +121,8 @@ pub fn write(dir: &Dir, name: &str, value: &impl Serialize, exclusive: bool) -> 
         } else {
             dir.rename(&temporary, dir, name)?;
         }
-        dir.try_clone()?.into_std_file().sync_all()?;
+        // Capability directory handles may be O_PATH on Linux; fsync needs a readable handle.
+        dir.open(".")?.into_std().sync_all()?;
         Ok(())
     })();
     let _ = dir.remove_file(temporary);
