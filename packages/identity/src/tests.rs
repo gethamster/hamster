@@ -6,7 +6,7 @@ use ring::{
 };
 use serde_json::json;
 
-fn fixture() -> (jsonwebtoken::EncodingKey, JwkSet, Value) {
+pub(super) fn fixture() -> (jsonwebtoken::EncodingKey, JwkSet, Value) {
     let der = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).expect("test key");
     let pair = Ed25519KeyPair::from_pkcs8(der.as_ref()).expect("test key pair");
     let key = jsonwebtoken::EncodingKey::from_ed_der(der.as_ref());
@@ -23,7 +23,7 @@ fn fixture() -> (jsonwebtoken::EncodingKey, JwkSet, Value) {
     )
 }
 
-fn token(key: &jsonwebtoken::EncodingKey, claims: &Value) -> String {
+pub(super) fn token(key: &jsonwebtoken::EncodingKey, claims: &Value) -> String {
     let mut header = jsonwebtoken::Header::new(Algorithm::EdDSA);
     header.kid = Some("test".into());
     jsonwebtoken::encode(&header, claims, key).expect("test signature")

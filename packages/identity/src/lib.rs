@@ -6,6 +6,9 @@ use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jw
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod oidc;
+pub use oidc::{Authority, Token};
+
 /// An identity is the exact issuer/subject pair, independent of a session or email.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(try_from = "PrincipalFields")]
@@ -94,6 +97,8 @@ pub enum Error {
     InvalidTrust,
     #[error("invalid access token")]
     InvalidToken,
+    #[error("identity service unavailable")]
+    Unavailable,
 }
 
 /// Select one signing key for a supported asymmetric OIDC algorithm.

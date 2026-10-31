@@ -1,0 +1,292 @@
+//! Shared OIDC discovery, verification and subject-preserving token exchange.
+use super::{Error, Principal, Trust, VerifiedToken, verify};
+use jsonwebtoken::jwk::JwkSet;
+use serde::Deserialize;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::Mutex;
+use url::Url;
+
+const MAX_RESPONSE: usize = 1024 * 1024;
+const CACHE_TTL: Duration = Duration::from_secs(30);
+
+/// OIDC access token whose value is never included in debug output.
+pub struct Token {
+    value: String,
+    principal: Principal,
+    expires_at: u64,
+}
+
+impl Token {
+    /// The authenticated principal preserved across token exchanges.
+    pub fn principal(&self) -> &Principal {
+        &self.principal
+    }
+
+    /// The issuer-authenticated token expiry.
+    pub fn expires_at(&self) -> u64 {
+        self.expires_at
+    }
+
+    /// Borrow the credential only when constructing the authenticated request.
+    pub fn expose(&self) -> &str {
+        &self.value
+    }
+}
+
+#[derive(Deserialize)]
+struct Discovery {
+    issuer: String,
+    jwks_uri: String,
+    token_endpoint: String,
+}
+
+struct Metadata {
+    loaded: Instant,
+    keys: JwkSet,
+    token_endpoint: Url,
+}
+
+/// One trusted issuer shared by every deployment's internal service clients.
+#[derive(Clone)]
+pub struct Authority {
+    issuer: String,
+    client: reqwest::Client,
+    metadata: Arc<Mutex<Option<Metadata>>>,
+}
+
+impl Authority {
+    /// Configure an HTTPS issuer and optional installation CA, without changing identity semantics.
+    ///
+    /// # Errors
+    /// Rejects insecure issuer URLs, malformed CA certificates and invalid HTTP configuration.
+    pub fn new(issuer: &str, ca_pem: Option<&[u8]>) -> Result<Self, Error> {
+        let url = Url::parse(issuer).map_err(|_| Error::InvalidTrust)?;
+        if url.scheme() != "https"
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(Error::InvalidTrust);
+        }
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5));
+        if let Some(pem) = ca_pem {
+            builder = builder.add_root_certificate(
+                reqwest::Certificate::from_pem(pem).map_err(|_| Error::InvalidTrust)?,
+            );
+        }
+        Ok(Self {
+            issuer: issuer.into(),
+            client: builder.build().map_err(|_| Error::InvalidTrust)?,
+            metadata: Arc::new(Mutex::new(None)),
+        })
+    }
+
+    async fn read<T: serde::de::DeserializeOwned>(
+        &self,
+        mut response: reqwest::Response,
+    ) -> Result<T, Error> {
+        if !response.status().is_success()
+            || response
+                .content_length()
+                .is_some_and(|size| size > MAX_RESPONSE as u64)
+        {
+            return Err(Error::Unavailable);
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| Error::Unavailable)? {
+            if body.len().saturating_add(chunk.len()) > MAX_RESPONSE {
+                return Err(Error::Unavailable);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&body).map_err(|_| Error::Unavailable)
+    }
+
+    fn endpoint(&self, value: &str) -> Result<Url, Error> {
+        let issuer = Url::parse(&self.issuer).map_err(|_| Error::InvalidTrust)?;
+        let endpoint = Url::parse(value).map_err(|_| Error::InvalidTrust)?;
+        if endpoint.origin() != issuer.origin()
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+            || endpoint.fragment().is_some()
+        {
+            return Err(Error::InvalidTrust);
+        }
+        Ok(endpoint)
+    }
+
+    async fn metadata(&self) -> Result<tokio::sync::MutexGuard<'_, Option<Metadata>>, Error> {
+        let mut cached = self.metadata.lock().await;
+        if cached
+            .as_ref()
+            .is_some_and(|v| v.loaded.elapsed() < CACHE_TTL)
+        {
+            return Ok(cached);
+        }
+        let discovery: Discovery = self
+            .read(
+                self.client
+                    .get(format!(
+                        "{}/.well-known/openid-configuration",
+                        self.issuer.trim_end_matches('/')
+                    ))
+                    .send()
+                    .await
+                    .map_err(|_| Error::Unavailable)?,
+            )
+            .await?;
+        if discovery.issuer != self.issuer {
+            return Err(Error::InvalidTrust);
+        }
+        let token_endpoint = self.endpoint(&discovery.token_endpoint)?;
+        let keys = self
+            .read(
+                self.client
+                    .get(self.endpoint(&discovery.jwks_uri)?)
+                    .send()
+                    .await
+                    .map_err(|_| Error::Unavailable)?,
+            )
+            .await?;
+        *cached = Some(Metadata {
+            loaded: Instant::now(),
+            keys,
+            token_endpoint,
+        });
+        Ok(cached)
+    }
+
+    /// Verify the issuer, audience, signature and bounded lifetime with the shared contract.
+    ///
+    /// # Errors
+    /// Rejects invalid or expired credentials and unavailable or inconsistent issuer metadata.
+    pub async fn verify(
+        &self,
+        token: &str,
+        audience: &str,
+        max_lifetime_seconds: u64,
+    ) -> Result<VerifiedToken, Error> {
+        let metadata = self.metadata().await?;
+        let keys = &metadata.as_ref().ok_or(Error::Unavailable)?.keys;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Error::Unavailable)?
+            .as_secs();
+        verify(
+            token,
+            keys,
+            &Trust {
+                issuer: &self.issuer,
+                audience,
+                max_lifetime_seconds,
+            },
+            now,
+        )
+    }
+
+    /// Exchange an existing access token for the same principal at one destination.
+    ///
+    /// # Errors
+    /// Rejects issuer failures, non-bearer responses, changed subjects and invalid resulting tokens.
+    /// The subject token must already authorize the requested audience and scopes.
+    pub async fn exchange(
+        &self,
+        subject: &Token,
+        audience: &str,
+        scopes: &[&str],
+        client_id: &str,
+        client_secret: &str,
+        max_lifetime_seconds: u64,
+    ) -> Result<Token, Error> {
+        let endpoint = self
+            .metadata()
+            .await?
+            .as_ref()
+            .ok_or(Error::Unavailable)?
+            .token_endpoint
+            .clone();
+        let response = self
+            .client
+            .post(endpoint)
+            .basic_auth(client_id, Some(client_secret))
+            .form(&[
+                (
+                    "grant_type",
+                    "urn:ietf:params:oauth:grant-type:token-exchange",
+                ),
+                (
+                    "subject_token_type",
+                    "urn:ietf:params:oauth:token-type:access_token",
+                ),
+                (
+                    "requested_token_type",
+                    "urn:ietf:params:oauth:token-type:jwt",
+                ),
+                ("subject_token", subject.expose()),
+                ("audience", audience),
+                ("scope", &scopes.join(" ")),
+            ])
+            .send()
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        #[derive(Deserialize)]
+        struct Response {
+            access_token: String,
+            token_type: String,
+            issued_token_type: String,
+            scope: String,
+        }
+        let response: Response = self.read(response).await?;
+        if !response.token_type.eq_ignore_ascii_case("bearer")
+            || response.issued_token_type != "urn:ietf:params:oauth:token-type:jwt"
+        {
+            return Err(Error::InvalidToken);
+        }
+        let verified = self
+            .verify(&response.access_token, audience, max_lifetime_seconds)
+            .await?;
+        if verified.principal != subject.principal
+            || verified.expires_at > subject.expires_at
+            || response
+                .scope
+                .split_whitespace()
+                .any(|scope| !scopes.contains(&scope))
+        {
+            return Err(Error::InvalidToken);
+        }
+        Ok(Token {
+            value: response.access_token,
+            principal: verified.principal,
+            expires_at: verified.expires_at,
+        })
+    }
+
+    /// Adopt a verified access token for subsequent subject-preserving exchange.
+    ///
+    /// # Errors
+    /// Applies the same verification rules as [`Self::verify`].
+    pub async fn token(
+        &self,
+        token: String,
+        audience: &str,
+        max_lifetime_seconds: u64,
+    ) -> Result<Token, Error> {
+        let verified = self.verify(&token, audience, max_lifetime_seconds).await?;
+        Ok(Token {
+            value: token,
+            principal: verified.principal,
+            expires_at: verified.expires_at,
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "oidc_tests.rs"]
+mod tests;
