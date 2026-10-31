@@ -1,0 +1,127 @@
+//! In-process OIDC authority for isolated database contract probes.
+//! Tests using this fixture run serially because installation configuration is process-wide.
+use axum::{
+    Json, Router,
+    extract::State,
+    routing::{get, post},
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use ring::signature::{Ed25519KeyPair, KeyPair};
+use serde_json::{Value, json};
+use std::{os::unix::fs::PermissionsExt, sync::Arc};
+
+struct Authority {
+    issuer: String,
+    jwks: Value,
+    public: Vec<u8>,
+}
+
+pub(crate) struct Fixture {
+    issuer: String,
+    signing: jsonwebtoken::EncodingKey,
+    _files: tempfile::TempDir,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+impl Fixture {
+    pub async fn start() -> anyhow::Result<Self> {
+        let der = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+            .map_err(|_| anyhow::anyhow!("fixture key"))?;
+        let pair =
+            Ed25519KeyPair::from_pkcs8(der.as_ref()).map_err(|_| anyhow::anyhow!("fixture key"))?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let issuer = format!("http://{}", listener.local_addr()?);
+        let authority = Arc::new(Authority {
+            issuer: issuer.clone(),
+            public: pair.public_key().as_ref().to_vec(),
+            jwks: json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"sig",
+                "kid":"fixture","x":URL_SAFE_NO_PAD.encode(pair.public_key().as_ref())}]}),
+        });
+        let app = Router::new()
+            .route("/.well-known/openid-configuration", get(|State(a): State<Arc<Authority>>| async move {
+                Json(json!({"issuer":a.issuer,"jwks_uri":format!("{}/keys",a.issuer),
+                    "token_endpoint":format!("{}/token",a.issuer),"introspection_endpoint":format!("{}/introspect",a.issuer)}))
+            }))
+            .route("/keys", get(|State(a): State<Arc<Authority>>| async move { Json(a.jwks.clone()) }))
+            .route("/introspect", post(|State(a): State<Arc<Authority>>, axum::Form(form): axum::Form<std::collections::HashMap<String,String>>| async move {
+                let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::EdDSA);
+                validation.set_issuer(&[&a.issuer]); validation.set_audience(&["system"]);
+                let value = form.get("token").and_then(|token| jsonwebtoken::decode::<Value>(token,
+                    &jsonwebtoken::DecodingKey::from_ed_der(&a.public), &validation).ok());
+                Json(match value { Some(v) => json!({"active":true,"sub":v.claims["sub"]}), None => json!({"active":false}) })
+            }))
+            .route("/v2/users/{id}", get(|axum::extract::Path(id): axum::extract::Path<String>| async move {
+                Json(json!({"user":{"userId":id,"details":{"resourceOwner":"fixture-org"},"machine":{},"state":"USER_STATE_ACTIVE"}}))
+            })).with_state(authority);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let files = tempfile::tempdir()?;
+        let write = |name: &str, value: &str| -> anyhow::Result<std::path::PathBuf> {
+            let path = files.path().join(name);
+            std::fs::write(&path, value)?;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+            Ok(path)
+        };
+        let secret = write("secret", "synthetic-fixture-credential")?;
+        let config = write(
+            "identity.json",
+            &json!({"issuer":issuer,"subject":"studio","audience":"system",
+            "client_id":"studio","client_secret_file":secret,"introspection_client_id":"api",
+            "introspection_client_secret_file":secret,"scopes":["openid"]})
+            .to_string(),
+        )?;
+        // SAFETY: ignored database probes invoke this fixture serially, in their own process.
+        #[allow(unsafe_code)]
+        unsafe {
+            for (name, value) in [
+                (
+                    "SYSTEM_SERVICE_IDENTITY_FILE",
+                    config.to_string_lossy().into_owned(),
+                ),
+                ("STUDIO_OIDC_ISSUER", issuer.clone()),
+                ("STUDIO_ZITADEL_API_URL", issuer.clone()),
+                (
+                    "STUDIO_ZITADEL_SERVICE_TOKEN_FILE",
+                    secret.to_string_lossy().into_owned(),
+                ),
+                ("STUDIO_OIDC_CLIENT_ID", "fixture-client".into()),
+                ("STUDIO_ZITADEL_ORG_ID", "fixture-org".into()),
+                ("SYSTEM_AGENT_SERVICE_SUBJECT", "runtime".into()),
+                ("SYSTEM_OWNER_SUBJECT", "sandbox-owner".into()),
+            ] {
+                std::env::set_var(name, value);
+            }
+            std::env::remove_var("STUDIO_ZITADEL_SERVICE_KEY_FILE");
+        }
+        Ok(Self {
+            issuer,
+            signing: jsonwebtoken::EncodingKey::from_ed_der(der.as_ref()),
+            _files: files,
+            server,
+        })
+    }
+
+    pub fn issuer(&self) -> &str {
+        &self.issuer
+    }
+
+    pub fn token(&self, subject: &str) -> String {
+        let now = chrono::Utc::now().timestamp();
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA);
+        header.kid = Some("fixture".into());
+        jsonwebtoken::encode(
+            &header,
+            &json!({"iss":self.issuer,"sub":subject,"aud":"system",
+            "iat":now,"exp":now+300,"jti":uuid::Uuid::new_v4().to_string()}),
+            &self.signing,
+        )
+        .unwrap()
+    }
+}

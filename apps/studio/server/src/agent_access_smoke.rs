@@ -89,7 +89,8 @@ async fn postgres_agent_access_smoke() -> anyhow::Result<()> {
 }
 async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     studio_db::migrate(&pool).await?;
-    let secret = random()?;
+    let identity = crate::identity_fixture::Fixture::start().await?;
+    let secret = identity.token("runtime");
     let smoke_secret = random()?;
     let config = crate::config::Config {
         local_auth: Default::default(),

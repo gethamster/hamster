@@ -59,6 +59,8 @@ mod smoke {
     }
 
     async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        let identity = crate::identity_fixture::Fixture::start().await?;
+        let bearer = identity.token("vault-agent");
         let state = AppState {
             pool: pool.clone(),
             authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
@@ -92,6 +94,9 @@ mod smoke {
             .bind(org)
             .execute(&mut *tx)
             .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(actor).execute(&mut *tx).await?;
+        let principal = Uuid::new_v4();
+        sqlx::query("INSERT INTO agent_principals(id,org_id,project_id,resource_id,kind,issuer,subject,state) VALUES($1,$2,$3,$3,'discovery',$4,'vault-agent','active')").bind(principal).bind(org).bind(project).bind(identity.issuer()).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase,generation) VALUES($1,$2,'active',1)")
             .bind(project)
             .bind(org)
@@ -103,16 +108,20 @@ mod smoke {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        let (_, key) = workspace::active(&state, binding).await?;
+        sqlx::query("UPDATE team_workspaces SET agent_principal_id=$2 WHERE project_id=$1")
+            .bind(project)
+            .bind(principal)
+            .execute(&pool)
+            .await?;
 
         assert_eq!(
-            scope(&state, &headers(binding, Some(&key))).await?,
+            scope(&state, &headers(binding, Some(&bearer))).await?,
             format!("workspace:{project}")
         );
         for refused in [
             headers(binding, Some("not-the-binding-key")),
             headers(binding, None),
-            headers(Uuid::new_v4(), Some(&key)),
+            headers(Uuid::new_v4(), Some(&bearer)),
         ] {
             assert!(
                 matches!(scope(&state, &refused).await, Err(AppError::Unauthorized)),

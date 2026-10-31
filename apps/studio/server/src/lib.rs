@@ -55,6 +55,8 @@ pub fn router(state: AppState) -> Router {
 
 #[cfg(test)]
 mod agent_access_smoke;
+#[cfg(test)]
+mod identity_fixture;
 
 #[cfg(test)]
 mod health_tests {

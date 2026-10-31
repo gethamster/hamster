@@ -82,6 +82,7 @@ studio-db.workspace = true
 studio-identity.workspace = true
 
 [dev-dependencies]
+ring = "0.17"
 studio-db = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 

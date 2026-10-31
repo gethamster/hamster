@@ -33,9 +33,13 @@ fn assertion(key: &str, org: Uuid, conversation: Uuid, actor: Uuid, grant: Uuid)
     .unwrap()
 }
 
-fn headers(token: &str, binding: Option<Uuid>) -> axum::http::HeaderMap {
+fn headers(token: &str, binding: Option<Uuid>, principal: &str) -> axum::http::HeaderMap {
     let mut headers = axum::http::HeaderMap::new();
     headers.insert("x-adam-tool-assertion", token.parse().unwrap());
+    headers.insert(
+        "authorization",
+        format!("Bearer {principal}").parse().unwrap(),
+    );
     if let Some(binding) = binding {
         headers.insert(BINDING_HEADER, binding.to_string().parse().unwrap());
     }
@@ -44,6 +48,9 @@ fn headers(token: &str, binding: Option<Uuid>) -> axum::http::HeaderMap {
 
 async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     studio_db::migrate(pool).await?;
+    let identity = crate::identity_fixture::Fixture::start().await?;
+    let delivery_bearer = identity.token("delivery");
+    let service_bearer = identity.token("runtime");
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
@@ -97,6 +104,14 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")
             .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).execute(&mut *tx).await?;
     }
+    let principal_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO agent_principals(id,org_id,project_id,resource_id,kind,issuer,subject,state) VALUES($1,$2,$3,$4,'delivery',$5,'delivery','active')")
+        .bind(principal_id).bind(org).bind(project).bind(thread).bind(identity.issuer()).execute(&mut *tx).await?;
+    sqlx::query("UPDATE team_work SET agent_principal_id=$2 WHERE thread_id=$1")
+        .bind(thread)
+        .bind(principal_id)
+        .execute(&mut *tx)
+        .await?;
     place_in_tx(&mut tx, thread).await?;
     place_in_tx(&mut tx, thread).await?; // Placement is idempotent.
     tx.commit().await?;
@@ -155,7 +170,15 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     // Callback verification: only the binding's derived key, for its own conversation.
     let verify = |token: String, binding: Option<Uuid>, id: Uuid| {
         let state = state.clone();
-        async move { crate::intelligence::verify_native(&state, &headers(&token, binding), id).await }
+        let principal = if binding.is_some() {
+            delivery_bearer.clone()
+        } else {
+            service_bearer.clone()
+        };
+        async move {
+            crate::intelligence::verify_native(&state, &headers(&token, binding, &principal), id)
+                .await
+        }
     };
     assert_eq!(
         verify(
@@ -361,6 +384,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
                     "x-adam-tool-assertion",
                     assertion(&k2, org, conversation, actor, grant),
                 )
+                .header("authorization", format!("Bearer {delivery_bearer}"))
                 .header(BINDING_HEADER, b2.to_string())
                 .body(axum::body::Body::from(
                     json!({"capability":capability,"arguments":{}}).to_string(),
@@ -374,6 +398,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         use tower::ServiceExt;
         let app = app.clone();
         let token = assertion(&k2, org, conversation, actor, grant);
+        let delivery_bearer = delivery_bearer.clone();
         async move {
             app.oneshot(
                 axum::http::Request::post(format!(
@@ -381,6 +406,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
                 ))
                 .header("content-type", "application/json")
                 .header("x-adam-tool-assertion", token)
+                .header("authorization", format!("Bearer {delivery_bearer}"))
                 .header(BINDING_HEADER, b2.to_string())
                 .body(axum::body::Body::from(
                     json!({"capability":"team.coding","arguments":args}).to_string(),
@@ -443,9 +469,13 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .unwrap()
     };
     assert!(
-        crate::intelligence::verify_native(&state, &headers(&chief_token(SECRET), None), chief)
-            .await
-            .is_ok(),
+        crate::intelligence::verify_native(
+            &state,
+            &headers(&chief_token(SECRET), None, &service_bearer),
+            chief
+        )
+        .await
+        .is_ok(),
         "unplaced Chief keeps the host path"
     );
     lifecycle_action(
@@ -453,6 +483,8 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         &json!({"action":"workspace_ensure","projectId":project}),
     )
     .await?;
+    let chief_subject: String = sqlx::query_scalar("SELECT p.subject FROM agent_principals p JOIN team_workspaces w ON w.agent_principal_id=p.id WHERE w.project_id=$1").bind(project).fetch_one(pool).await?;
+    let chief_bearer = identity.token(&chief_subject);
     let pending = lifecycle_action(&state, &json!({"action":"pending"})).await?;
     assert!(
         pending["work"]
@@ -490,20 +522,32 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         "thread work never routes to Chief's workspace"
     );
     assert!(
-        crate::intelligence::verify_native(&state, &headers(&chief_token(&wk), Some(wb)), chief)
-            .await
-            .is_ok()
+        crate::intelligence::verify_native(
+            &state,
+            &headers(&chief_token(&wk), Some(wb), &chief_bearer),
+            chief
+        )
+        .await
+        .is_ok()
     );
     assert!(
-        crate::intelligence::verify_native(&state, &headers(&chief_token(SECRET), None), chief)
-            .await
-            .is_err(),
+        crate::intelligence::verify_native(
+            &state,
+            &headers(&chief_token(SECRET), None, &service_bearer),
+            chief
+        )
+        .await
+        .is_err(),
         "placed Chief rejects the service secret"
     );
     assert!(
         crate::intelligence::verify_native(
             &state,
-            &headers(&assertion(&wk, org, conversation, actor, grant), Some(wb)),
+            &headers(
+                &assertion(&wk, org, conversation, actor, grant),
+                Some(wb),
+                &chief_bearer
+            ),
             conversation
         )
         .await
@@ -511,9 +555,13 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         "workspace key cannot act for thread work"
     );
     assert!(
-        crate::intelligence::verify_native(&state, &headers(&chief_token(&k2), Some(wb)), chief)
-            .await
-            .is_err()
+        crate::intelligence::verify_native(
+            &state,
+            &headers(&chief_token(&k2), Some(wb), &chief_bearer),
+            chief
+        )
+        .await
+        .is_err()
     );
     lifecycle_action(
         &state,
@@ -526,9 +574,13 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .is_err()
     );
     assert!(
-        crate::intelligence::verify_native(&state, &headers(&chief_token(&wk), Some(wb)), chief)
-            .await
-            .is_err(),
+        crate::intelligence::verify_native(
+            &state,
+            &headers(&chief_token(&wk), Some(wb), &chief_bearer),
+            chief
+        )
+        .await
+        .is_err(),
         "lost key revoked"
     );
     lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":2,"sandboxId":"ws-b","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18821/"})).await?;
@@ -613,7 +665,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert!(
         crate::intelligence::verify_native(
             &state,
-            &headers(&chief_token(&gen2_key), Some(gen2.binding)),
+            &headers(&chief_token(&gen2_key), Some(gen2.binding), &chief_bearer),
             chief
         )
         .await
