@@ -95,12 +95,14 @@ verification fail closed.
 
 ## Verification and cutover
 
-The candidate has been exercised against an isolated real Zitadel instance and
-OpenShell 0.1.6. Service authentication, Ed25519 verification, agent subject
-preservation and rejection of forged signatures passed. A live revocation probe
+The candidate has been exercised against two independent local Zitadel instances
+and the federated OpenShell gateway. Equal subject names received separate workspace
+identities: each issuer could read its own workspace and was denied the other.
+Service authentication, Ed25519 verification, agent subject preservation and
+rejection of forged signatures also passed. A live revocation probe
 confirmed that disabling the principal makes its token inactive.
 
-The hosted federation extension, deployment consumers, complete sandbox callback
-round trip and removal of remaining shared session assertions must pass before
+Deployment consumers, the complete sandbox callback round trip and removal of
+remaining shared session assertions must pass before
 this candidate is described as a completed authorization cutover. Existing
 installations are not upgraded by merging these source changes alone.

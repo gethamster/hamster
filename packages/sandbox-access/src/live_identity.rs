@@ -81,8 +81,8 @@ async fn gateway_keeps_equal_subjects_from_different_issuers_in_separate_workspa
     let mut caller = OpenShellClient::new(user_channel);
     let suffix = uuid::Uuid::new_v4().simple().to_string();
     let names = [
-        format!("identity-a-{}", &suffix[..12]),
-        format!("identity-b-{}", &suffix[..12]),
+        format!("id-a-{}", &suffix[..12]),
+        format!("id-b-{}", &suffix[..12]),
     ];
     let result: anyhow::Result<()> = async {
         for (name, identity) in names.iter().zip([&left, &right]) {
