@@ -68,6 +68,7 @@ impl Owner {
             config.openshell_cli.clone(),
             config.gateway.clone(),
             Config::openshell_environment(),
+            config.identity.clone(),
         )?;
         Ok(Self {
             ingress: Arc::new(ingress::Ingress::new(
@@ -117,7 +118,7 @@ impl Owner {
             self.restore().await;
         }
         loop {
-            self.supervise_forwards()?;
+            self.supervise_forwards().await?;
             match self.api(json!({"action": "pending"})).await {
                 Ok(pending) => {
                     for work in pending["work"].as_array().cloned().unwrap_or_default() {
@@ -226,7 +227,7 @@ impl Owner {
     async fn start_thread(&mut self, thread: &str, sandbox: &str, generation: i64) -> Result<()> {
         let started = std::time::Instant::now();
         let record = self.store.get(thread)?.clone();
-        self.forward(thread)?;
+        self.forward(thread).await?;
         let activation = self
             .api(
                 json!({"action": "activate", "threadId": thread, "generation": generation,
@@ -497,7 +498,7 @@ impl Owner {
         let key = workspace_key(project);
         let started = std::time::Instant::now();
         let record = self.store.get(&key)?.clone();
-        self.forward(&key)?;
+        self.forward(&key).await?;
         let activation = self
             .api(json!({"action": "workspace_activate", "projectId": project,
                 "generation": generation, "sandboxId": sandbox, "sandboxName": record.name,
@@ -539,7 +540,7 @@ impl Owner {
             let Ok(sandbox) = self.openshell.sandbox(&record.name).await else {
                 continue;
             };
-            if sandbox.phase == "Ready" && self.forward(&key).is_err() {
+            if sandbox.phase == "Ready" && self.forward(&key).await.is_err() {
                 continue;
             }
             if sandbox.phase == "Ready" {
@@ -565,7 +566,7 @@ impl Owner {
         }
     }
 
-    fn forward(&mut self, key: &str) -> Result<()> {
+    async fn forward(&mut self, key: &str) -> Result<()> {
         let record = self.store.get(key)?.clone();
         boot::stop_recorded_forward(&record);
         if let Some(mut forward) = self.forwards.remove(key) {
@@ -578,15 +579,20 @@ impl Owner {
             .join(format!("forward-{}.log", record.name));
         let mut child = self
             .openshell
-            .forward(&record.name, AGENT_PORT, record.port, &log)?;
+            .forward(&record.name, AGENT_PORT, record.port, &log)
+            .await?;
         let pid = child.id();
         let relay_port = record.relay_port.unwrap_or_else(|| self.free_port(19000));
-        let relay = match self.openshell.forward(
-            &record.name,
-            crate::system_relay::PORT,
-            relay_port,
-            &self.config.root.join(format!("relay-{}.log", record.name)),
-        ) {
+        let relay = match self
+            .openshell
+            .forward(
+                &record.name,
+                crate::system_relay::PORT,
+                relay_port,
+                &self.config.root.join(format!("relay-{}.log", record.name)),
+            )
+            .await
+        {
             Ok(relay) => relay,
             Err(error) => {
                 let _ = child.start_kill();
@@ -640,7 +646,7 @@ impl Owner {
     }
 
     /// Restarts a forward whose process exited while its generation still serves.
-    fn supervise_forwards(&mut self) -> Result<()> {
+    async fn supervise_forwards(&mut self) -> Result<()> {
         let exited: Vec<String> = self
             .forwards
             .iter_mut()
@@ -653,7 +659,7 @@ impl Owner {
         for key in exited {
             self.store
                 .record(json!({"event": "forward_restarted", "subject": key}));
-            self.forward(&key)?;
+            self.forward(&key).await?;
         }
         Ok(())
     }

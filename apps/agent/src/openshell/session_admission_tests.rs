@@ -305,7 +305,10 @@ async fn harness(mode: Mode) -> Harness {
         Some((listener.accept().await.map(|v| v.0), listener))
     });
     let service = Service(state.clone());
+    let identity = crate::openshell::identity_fixture::IdentityFixture::start().await;
+    let identity_file = identity.path.clone();
     let server = tokio::spawn(async move {
+        let _identity = identity;
         tonic::transport::Server::builder()
             .add_service(service)
             .serve_with_incoming(incoming)
@@ -313,6 +316,7 @@ async fn harness(mode: Mode) -> Harness {
             .unwrap();
     });
     let mut config = Config::fixture();
+    config.identity_file = identity_file;
     config.endpoint = format!("http://127.0.0.1:{port}");
     let context = Context {
         actor_id: "00000000-0000-4000-8000-000000000001".into(),

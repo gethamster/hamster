@@ -292,7 +292,10 @@ async fn harness(behavior: Behavior) -> Harness {
         Some((listener.accept().await.map(|(stream, _)| stream), listener))
     });
     let service = Service(state.clone());
+    let identity = crate::openshell::identity_fixture::IdentityFixture::start().await;
+    let identity_file = identity.path.clone();
     let server = tokio::spawn(async move {
+        let _identity = identity;
         tonic::transport::Server::builder()
             .add_service(service)
             .serve_with_incoming(incoming)
@@ -300,6 +303,7 @@ async fn harness(behavior: Behavior) -> Harness {
             .expect("gRPC fixture");
     });
     let config = Config {
+        identity_file,
         endpoint: format!("http://{address}"),
         network_profile: Some(profile.clone()),
         ..Config::fixture()

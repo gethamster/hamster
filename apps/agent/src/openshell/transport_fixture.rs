@@ -20,6 +20,7 @@ struct Fixture {
     creation: Option<Arc<AtomicBool>>,
     capture: Option<Arc<Mutex<Vec<wire::Exec>>>>,
     helper_protocol: &'static str,
+    token: String,
 }
 impl tonic::server::NamedService for Fixture {
     const NAME: &'static str = "openshell.v1.OpenShell";
@@ -36,6 +37,7 @@ impl tower::Service<http::Request<tonic::body::Body>> for Fixture {
         let creation = self.creation.clone();
         let capture = self.capture.clone();
         let helper_protocol = self.helper_protocol;
+        let token = self.token.clone();
         Box::pin(async move {
             if request.uri().path().ends_with("/GetSandboxPolicyStatus") {
                 return Ok(tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
@@ -67,6 +69,7 @@ impl tower::Service<http::Request<tonic::body::Body>> for Fixture {
                         root,
                         capture,
                         helper_protocol,
+                        token,
                     },
                     request,
                 )
@@ -78,6 +81,7 @@ struct ExecFixture {
     root: Arc<tempfile::TempDir>,
     capture: Option<Arc<Mutex<Vec<wire::Exec>>>>,
     helper_protocol: &'static str,
+    token: String,
 }
 impl tonic::server::StreamingService<wire::Input> for ExecFixture {
     type Response = wire::Event;
@@ -88,12 +92,13 @@ impl tonic::server::StreamingService<wire::Input> for ExecFixture {
         let root = self.root.clone();
         let capture = self.capture.clone();
         let helper_protocol = self.helper_protocol;
+        let token = self.token.clone();
         Box::pin(async move {
             if request
                 .metadata()
                 .get("authorization")
                 .and_then(|v| v.to_str().ok())
-                != Some("Bearer test-token-000000000000000000000000")
+                != Some(format!("Bearer {token}").as_str())
             {
                 return Err(Status::unauthenticated("denied"));
             }
@@ -471,6 +476,7 @@ pub(super) async fn fixture_options(
                 creation,
                 capture,
                 helper_protocol,
+                token: _identity.token.clone(),
             })
             .serve_with_incoming(incoming)
             .await
@@ -542,6 +548,7 @@ pub(super) async fn tls_fixture() -> (
                 creation: None,
                 capture: None,
                 helper_protocol: "openshell-kata-workspace/1\n",
+                token: _identity.token.clone(),
             })
             .serve_with_incoming(incoming)
             .await

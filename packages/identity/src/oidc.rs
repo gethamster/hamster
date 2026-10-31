@@ -13,6 +13,7 @@ const MAX_RESPONSE: usize = 1024 * 1024;
 const CACHE_TTL: Duration = Duration::from_secs(30);
 
 /// OIDC access token whose value is never included in debug output.
+#[derive(Clone)]
 pub struct Token {
     value: String,
     principal: Principal,

@@ -78,6 +78,11 @@ impl ServiceClient {
         &self.principal
     }
 
+    /// The OAuth client used by this registered service.
+    pub fn client_id(&self) -> &str {
+        &self.config.client_id
+    }
+
     /// The resource audience this client requests and verifies.
     pub fn audience(&self) -> &str {
         &self.config.audience
@@ -109,6 +114,14 @@ impl ServiceClient {
     /// # Errors
     /// Rejects unavailable identity services, changed subjects and insecure credential files.
     pub async fn bearer(&self) -> Result<String, Error> {
+        Ok(self.access_token().await?.expose().to_owned())
+    }
+
+    /// Obtain the verified token and its issuer-authenticated expiry.
+    ///
+    /// # Errors
+    /// Rejects unavailable identity services and invalid private credentials.
+    pub async fn access_token(&self) -> Result<Token, Error> {
         let mut cached = self.cached.lock().await;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -118,7 +131,7 @@ impl ServiceClient {
             .as_ref()
             .filter(|token| token.expires_at() > now.saturating_add(15))
         {
-            return Ok(token.expose().to_owned());
+            return Ok(token.clone());
         }
         let secret = String::from_utf8(private_file(&self.config.client_secret_file, 8192)?)
             .map_err(|_| Error::InvalidTrust)?;
@@ -134,7 +147,7 @@ impl ServiceClient {
                 self.config.max_lifetime_seconds,
             )
             .await?;
-        let value = token.expose().to_owned();
+        let value = token.clone();
         *cached = Some(token);
         Ok(value)
     }

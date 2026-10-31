@@ -5,6 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 
 pub(crate) struct IdentityFixture {
     pub path: std::path::PathBuf,
+    pub token: String,
     _root: tempfile::TempDir,
     task: tokio::task::JoinHandle<()>,
 }
@@ -30,6 +31,7 @@ impl IdentityFixture {
         let token = jsonwebtoken::encode(&header,&json!({"iss":issuer,"sub":"test-agent","aud":"test","iat":now,"exp":now+300,"jti":"fixture"}),&key).unwrap();
         let metadata = json!({"issuer":issuer,"jwks_uri":format!("{issuer}/keys"),"token_endpoint":format!("{issuer}/token"),"introspection_endpoint":format!("{issuer}/introspect")});
         let keys = json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"sig","kid":"fixture","x":public}]});
+        let endpoint_token = token.clone();
         let app = axum::Router::new()
             .route(
                 "/.well-known/openid-configuration",
@@ -48,7 +50,7 @@ impl IdentityFixture {
             .route(
                 "/token",
                 axum::routing::post(move || {
-                    let token = token.clone();
+                    let token = endpoint_token.clone();
                     async move { axum::Json(json!({"access_token":token,"token_type":"Bearer"})) }
                 }),
             );
@@ -63,6 +65,7 @@ impl IdentityFixture {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         Self {
             path,
+            token,
             _root: root,
             task,
         }

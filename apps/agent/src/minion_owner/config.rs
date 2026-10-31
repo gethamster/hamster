@@ -112,6 +112,7 @@ impl Config {
             "XDG_CONFIG_HOME",
             "XDG_STATE_HOME",
             "OPENSHELL_LOCAL_TLS_DIR",
+            "OPENSHELL_WORKSPACE",
             "HOME",
         ]
         .into_iter()
