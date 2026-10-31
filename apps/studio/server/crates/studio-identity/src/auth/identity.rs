@@ -141,6 +141,10 @@ impl ZitadelClient {
         })
     }
     pub async fn service_token(&self) -> AppResult<String> {
+        self.service_token_for(None).await
+    }
+
+    async fn service_token_for(&self, audience: Option<&str>) -> AppResult<String> {
         if let Some(path) = &self.config.service_key_file {
             use std::{collections::HashMap, sync::OnceLock};
             static TOKENS: OnceLock<tokio::sync::RwLock<HashMap<String, (String, i64)>>> =
@@ -152,7 +156,7 @@ impl ZitadelClient {
                 .map_err(|_| AppError::Unavailable("Invalid identity signing key.".into()))?;
             let user = value_string(&key, "/userId")?;
             let kid = value_string(&key, "/keyId")?;
-            let cache_key = format!("{}:{}:{}", self.config.issuer, user, kid);
+            let cache_key = format!("{}:{}:{}:{}", self.config.issuer, user, kid, audience.unwrap_or_default());
             let now = chrono::Utc::now().timestamp();
             let cache = TOKENS.get_or_init(Default::default);
             if let Some((token, expires)) = cache.read().await.get(&cache_key)
@@ -171,6 +175,10 @@ impl ZitadelClient {
             .map_err(|_| AppError::Unavailable("Identity signing failed.".into()))?;
             let issuer =
                 url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
+            let scope = match audience {
+                Some(audience) => format!("openid urn:zitadel:iam:org:project:id:zitadel:aud urn:zitadel:iam:org:project:id:{audience}:aud"),
+                None => "openid urn:zitadel:iam:org:project:id:zitadel:aud".into(),
+            };
             let r = self
                 .client
                 .post(format!("{}/oauth/v2/token", self.config.api_url))
@@ -181,7 +189,7 @@ impl ZitadelClient {
                 .form(&[
                     ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
                     ("assertion", assertion.as_str()),
-                    ("scope", "openid urn:zitadel:iam:org:project:id:zitadel:aud"),
+                    ("scope", scope.as_str()),
                 ])
                 .send()
                 .await
@@ -480,6 +488,44 @@ impl ZitadelClient {
             serde_json::from_value(self.send(HttpMethod::GET, path, None, false).await?)
                 .map_err(|_| AppError::Unauthorized)?;
         Ok(jwks)
+    }
+
+    /// Obtain a short-lived token for a registered agent without exporting its credentials.
+    pub async fn agent_token(&self, principal: &system_identity::Principal, audience: &str)
+        -> AppResult<(String, u64)>
+    {
+        if principal.issuer() != self.config.issuer || audience.is_empty() {
+            return Err(AppError::Forbidden);
+        }
+        let client = env::var("SYSTEM_TOKEN_EXCHANGE_CLIENT_ID")
+            .map_err(|_| AppError::Unavailable("Token exchange client is not configured.".into()))?;
+        let secret_path = env::var("SYSTEM_TOKEN_EXCHANGE_CLIENT_SECRET_FILE")
+            .map_err(|_| AppError::Unavailable("Token exchange client is not configured.".into()))?;
+        let secret = tokio::fs::read_to_string(secret_path).await
+            .map_err(|_| AppError::Unavailable("Token exchange credential is unavailable.".into()))?;
+        let actor = self.service_token_for(Some(audience)).await?;
+        let issuer = url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
+        let response = self.client.post(format!("{}/oauth/v2/token",self.config.api_url))
+            .header("Host", &issuer[url::Position::BeforeHost..url::Position::AfterPort])
+            .basic_auth(client,Some(secret.trim()))
+            .form(&[("grant_type","urn:ietf:params:oauth:grant-type:token-exchange"),
+                ("subject_token",principal.subject()), ("subject_token_type","urn:zitadel:params:oauth:token-type:user_id"),
+                ("actor_token",actor.as_str()), ("actor_token_type","urn:ietf:params:oauth:token-type:access_token"),
+                ("requested_token_type","urn:ietf:params:oauth:token-type:jwt"),("audience",audience),
+                ("scope", "openid")])
+            .send().await.map_err(|_| AppError::Unavailable("Token exchange is unavailable.".into()))?;
+        if !response.status().is_success() { return Err(AppError::Forbidden); }
+        let value: Value = response.json().await.map_err(|_| AppError::Unauthorized)?;
+        if value["token_type"] != "Bearer" || value["issued_token_type"] != "urn:ietf:params:oauth:token-type:jwt" {
+            return Err(AppError::Unauthorized);
+        }
+        let token = value["access_token"].as_str().ok_or(AppError::Unauthorized)?;
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        let verified = system_identity::verify(token,&self.verification_keys().await?,&system_identity::Trust {
+            issuer: &self.config.issuer,audience,max_lifetime_seconds:300,
+        },now).map_err(|_| AppError::Unauthorized)?;
+        if &verified.principal != principal { return Err(AppError::Forbidden); }
+        Ok((token.to_owned(),verified.expires_at))
     }
 
     pub async fn get_session(&self, id: &str) -> AppResult<Value> {

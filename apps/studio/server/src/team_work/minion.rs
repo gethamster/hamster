@@ -316,7 +316,43 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
 }
 
 pub fn router() -> axum::Router<AppState> {
-    axum::Router::new().route("/internal/team/minions/lifecycle", post(lifecycle))
+    axum::Router::new()
+        .route("/internal/team/minions/lifecycle", post(lifecycle))
+        .route("/internal/agent-principals/token", post(agent_token))
+}
+
+/// Only the trusted owner can obtain a token for an active sandbox generation.
+async fn agent_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<Value>,
+) -> AppResult<(HeaderMap, Json<Value>)> {
+    agent_access::service_auth(&state, &headers).await?;
+    let binding = super::id(&input, "bindingId")?;
+    let row = sqlx::query("SELECT p.issuer,p.subject,b.generation FROM team_minion_bindings b JOIN team_minion_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation JOIN team_work w ON w.thread_id=b.thread_id JOIN agent_principals p ON p.id=w.agent_principal_id AND p.org_id=w.org_id AND p.project_id=w.project_id WHERE b.id=$1 AND b.state='active' AND e.phase IN ('starting','active') AND p.state='active' UNION ALL SELECT p.issuer,p.subject,b.generation FROM team_workspace_bindings b JOIN team_workspaces w ON w.project_id=b.project_id AND w.generation=b.generation JOIN agent_principals p ON p.id=w.agent_principal_id AND p.org_id=w.org_id AND p.project_id=w.project_id WHERE b.id=$1 AND b.state='active' AND w.phase IN ('starting','active') AND p.state='active'")
+        .bind(binding).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
+    let principal = system_identity::Principal::new(
+        row.get::<String, _>("issuer"),
+        row.get::<String, _>("subject"),
+    )
+    .map_err(|_| AppError::Forbidden)?;
+    let audience = studio_core::env::var("SYSTEM_SERVICE_AUDIENCE")
+        .map_err(|_| AppError::Unavailable("System service audience is not configured.".into()))?;
+    let (token, expiry) = crate::auth::identity::ZitadelClient::for_state(&state)?
+        .agent_token(&principal, &audience)
+        .await?;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok((
+        headers,
+        Json(
+            json!({"accessToken":token,"expiresAt":expiry,"principal":principal,
+        "bindingId":binding,"generation":row.get::<i64,_>("generation")}),
+        ),
+    ))
 }
 
 /// Privileged owner operations. Only the host lifecycle owner holds the bearer.

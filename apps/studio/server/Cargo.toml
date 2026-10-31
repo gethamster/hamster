@@ -46,6 +46,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+system-identity.workspace = true
 libc.workspace = true
 object_store = { version = "0.11.2", default-features = false, features = ["aws"] }
 serde_yaml = "0.9"

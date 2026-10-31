@@ -2627,6 +2627,7 @@ dependencies = [
  "studio-db",
  "studio-identity",
  "subtle",
+ "system-identity",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
