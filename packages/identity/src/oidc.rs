@@ -288,14 +288,16 @@ impl Authority {
         struct Response {
             access_token: String,
             token_type: String,
-            scope: String,
+            #[serde(default)]
+            scope: Option<String>,
         }
         let response: Response = self.read(response).await?;
         if !response.token_type.eq_ignore_ascii_case("bearer")
-            || response
-                .scope
-                .split_whitespace()
-                .any(|scope| !scopes.contains(&scope))
+            || response.scope.as_deref().is_some_and(|granted| {
+                granted
+                    .split_whitespace()
+                    .any(|scope| !scopes.contains(&scope))
+            })
         {
             return Err(Error::InvalidToken);
         }
@@ -360,7 +362,8 @@ impl Authority {
             access_token: String,
             token_type: String,
             issued_token_type: String,
-            scope: String,
+            #[serde(default)]
+            scope: Option<String>,
         }
         let response: Response = self.read(response).await?;
         if !response.token_type.eq_ignore_ascii_case("bearer")
@@ -373,10 +376,11 @@ impl Authority {
             .await?;
         if verified.principal != subject.principal
             || verified.expires_at > subject.expires_at
-            || response
-                .scope
-                .split_whitespace()
-                .any(|scope| !scopes.contains(&scope))
+            || response.scope.as_deref().is_some_and(|granted| {
+                granted
+                    .split_whitespace()
+                    .any(|scope| !scopes.contains(&scope))
+            })
         {
             return Err(Error::InvalidToken);
         }

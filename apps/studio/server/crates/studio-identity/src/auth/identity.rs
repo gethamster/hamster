@@ -134,6 +134,7 @@ impl ZitadelClient {
         Ok(Self {
             config,
             client: reqwest::Client::builder()
+                .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(15))
                 .build()
@@ -205,6 +206,9 @@ impl ZitadelClient {
                 .await
                 .insert(cache_key, (token.clone(), expires));
             return Ok(token);
+        }
+        if audience.is_some() {
+            return Err(AppError::Unavailable("Agent exchange requires the installation service key.".into()));
         }
         let t = tokio::fs::read_to_string(&self.config.service_token_file)
             .await
@@ -501,7 +505,7 @@ impl ZitadelClient {
             .map_err(|_| AppError::Unavailable("Token exchange client is not configured.".into()))?;
         let secret_path = env::var("SYSTEM_TOKEN_EXCHANGE_CLIENT_SECRET_FILE")
             .map_err(|_| AppError::Unavailable("Token exchange client is not configured.".into()))?;
-        let secret = tokio::fs::read_to_string(secret_path).await
+        let secret = system_identity::read_private_secret(std::path::Path::new(&secret_path))
             .map_err(|_| AppError::Unavailable("Token exchange credential is unavailable.".into()))?;
         let actor = self.service_token_for(Some(audience)).await?;
         let issuer = url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
@@ -1758,6 +1762,35 @@ mod local_account_tests;
 
 #[cfg(test)]
 mod creation_tests {
+    #[tokio::test]
+    #[ignore = "requires an isolated live Zitadel installation"]
+    async fn live_registered_agent_exchange_preserves_issuer_subject_and_lifetime() {
+        use super::*;
+        let path = env::var("SYSTEM_IDENTITY_TEST_BACKEND").expect("live backend configuration");
+        let values: std::collections::HashMap<String, String> = serde_json::from_str(
+            &std::fs::read_to_string(path).unwrap()).unwrap();
+        // SAFETY: this ignored interoperability test runs alone in its process.
+        #[allow(unsafe_code)]
+        unsafe {
+            for name in ["SYSTEM_TOKEN_EXCHANGE_CLIENT_ID", "SYSTEM_TOKEN_EXCHANGE_CLIENT_SECRET_FILE"] {
+                env::set_var(name, &values[name]);
+            }
+        }
+        let config = IdentityConfig {
+            api_url: values["STUDIO_ZITADEL_API_URL"].clone(), issuer: values["STUDIO_OIDC_ISSUER"].clone(),
+            service_key_file: Some(values["STUDIO_ZITADEL_SERVICE_KEY_FILE"].clone().into()),
+            service_token_file: PathBuf::new(), client_id: values["STUDIO_OIDC_CLIENT_ID"].clone(),
+            client_secret_file: None, org_id: values["STUDIO_ZITADEL_ORG_ID"].clone(),
+            project_id: values["STUDIO_ZITADEL_PROJECT_ID"].clone(), hosted: false,
+            bootstrap_subject: None, setup_token_file: None,
+        };
+        let client = ZitadelClient::new(config).unwrap();
+        let principal = system_identity::Principal::new(&client.config.issuer,
+            env::var("SYSTEM_IDENTITY_TEST_SUBJECT").expect("registered test agent subject")).unwrap();
+        let (_, expiry) = client.agent_token(&principal, &client.config.project_id).await.expect("agent token exchange");
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        assert!(expiry > now && expiry <= now + 300);
+    }
     use super::*;
     #[test]
     fn dedicated_jwks_rejects_conflicting_key_metadata_and_duplicate_ids() {

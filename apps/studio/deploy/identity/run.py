@@ -190,6 +190,7 @@ def main() -> None:
     parser.add_argument("--postgres-host", default="127.0.0.1")
     parser.add_argument("--postgres-port", default=5432, type=int)
     parser.add_argument("--issuer", help="Public issuer origin; HTTPS outside loopback")
+    parser.add_argument("--issuer-ca-file", type=Path, help="Private local file containing the installation issuer CA")
     parser.add_argument("--identity-mode", choices=("local", "hosted"), default="local")
     parser.add_argument("--foreground", action="store_true", help="Remain under the native lifecycle owner and forward termination to the owned provider")
     parser.add_argument("--apply", action="store_true", help="Execute the reviewed credential/access action manifest")
@@ -332,6 +333,13 @@ def main() -> None:
     key = json.loads(key_file.read_text())
     token = service_token(issuer, key_file, state)
     json_request(issuer, f"/admin/v1/members/{key['userId']}", token, {"roles": ["IAM_OWNER", "IAM_LOGIN_CLIENT", "IAM_ADMIN_IMPERSONATOR"]}, "PUT")
+    security = json_request(issuer, "/admin/v1/policies/security", token)["policy"]
+    if not security.get("enableImpersonation", False):
+        json_request(issuer, "/admin/v1/policies/security", token, {
+            "enableIframeEmbedding": security.get("enableIframeEmbedding", False),
+            "allowedOrigins": security.get("allowedOrigins", []),
+            "enableImpersonation": True,
+        }, "PUT")
     login = {"required": True, "baseUri": args.studio_origin.rstrip("/")}
     current_login = json_request(issuer, "/v2/features/instance", token).get("loginV2", {})
     if any(current_login.get(key) != value for key, value in login.items()):
@@ -355,7 +363,8 @@ def main() -> None:
     authorized_request = lambda path, data, method: json_request(issuer, path, token, data, method)
     authorization.ed25519(state, authorized_request, private_write, private_file)
     service_authorization = authorization.reconcile(
-        state, issuer, org, project_id, authorized_request, private_write, private_file)
+        state, issuer, org, project_id, authorized_request, private_write, private_file,
+        args.issuer_ca_file.resolve() if args.issuer_ca_file else None)
     apps = json_request(issuer, f"/management/v1/projects/{project_id}/apps/_search", token, {"query": {"limit": 100}}).get("result", [])
     app = next((a for a in apps if a["name"] == "Studio browser"), None)
     if app:

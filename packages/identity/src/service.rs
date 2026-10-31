@@ -169,10 +169,37 @@ fn private_file(path: &Path, maximum: u64) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
+/// Read a bounded, owner-only credential without following a symlink.
+///
+/// # Errors
+/// Rejects shared, oversized, non-UTF-8, missing or non-regular credential files.
+pub fn read_private_secret(path: &Path) -> Result<String, Error> {
+    String::from_utf8(private_file(path, 8192)?).map_err(|_| Error::InvalidTrust)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[tokio::test]
+    #[ignore = "requires SYSTEM_IDENTITY_TEST_CONFIG for an isolated live issuer"]
+    async fn live_oidc_service_credentials_preserve_the_registered_principal() {
+        let path =
+            std::env::var_os("SYSTEM_IDENTITY_TEST_CONFIG").expect("live issuer configuration");
+        let identity = ServiceClient::load(Path::new(&path)).expect("private live configuration");
+        let token = identity.bearer().await.expect("issuer-issued access token");
+        let verified = identity
+            .verify_peer(&token)
+            .await
+            .expect("active token introspection");
+        assert_eq!(&verified.principal, identity.principal());
+        assert_eq!(
+            identity.bearer().await.unwrap(),
+            token,
+            "unexpired credential is reused"
+        );
+    }
 
     #[test]
     fn credentials_must_be_private_regular_files() {

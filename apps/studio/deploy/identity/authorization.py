@@ -8,7 +8,7 @@ import time
 import uuid
 
 
-def reconcile(state, issuer, org, project, request, write, check_private):
+def reconcile(state, issuer, org, project, request, write, check_private, ca_file=None):
     def read(name):
         path = state / name
         if not path.exists():
@@ -43,6 +43,7 @@ def reconcile(state, issuer, org, project, request, write, check_private):
         if (user.get("userId") != subject or user.get("details", {}).get("resourceOwner") != org
                 or "machine" not in user or user.get("state") != "USER_STATE_ACTIVE"):
             raise ValueError(f"registered {role} principal is not the active installation machine")
+        actor["clientId"] = user["preferredLoginName"]
         credential = state / f"{role}-client-secret"
         if not credential.exists():
             if actor["state"] == "active":
@@ -74,20 +75,26 @@ def reconcile(state, issuer, org, project, request, write, check_private):
 
     api = application("System API", "api", {"authMethodType": "API_AUTH_METHOD_TYPE_BASIC"}, "api-client.json")
     exchange = application("System agent exchange", "oidc", {
+        # Zitadel requires a response type and its matching grant even for a
+        # token-exchange client. No redirect URI is registered for browser use.
         "redirectUris": [], "responseTypes": ["OIDC_RESPONSE_TYPE_CODE"],
-        "grantTypes": ["OIDC_GRANT_TYPE_TOKEN_EXCHANGE"], "appType": "OIDC_APP_TYPE_WEB",
+        "grantTypes": ["OIDC_GRANT_TYPE_AUTHORIZATION_CODE", "OIDC_GRANT_TYPE_TOKEN_EXCHANGE"], "appType": "OIDC_APP_TYPE_WEB",
         "authMethodType": "OIDC_AUTH_METHOD_TYPE_BASIC", "accessTokenType": "OIDC_TOKEN_TYPE_JWT",
         "version": "OIDC_VERSION_1_0"}, "exchange-client.json")
 
     for role, actor in actors.items():
-        save(f"{role}-identity.json", {
+        configuration = {
             "issuer": issuer, "subject": actor["subject"], "audience": project,
-            "client_id": actor["subject"], "client_secret_file": str(state / f"{role}-client-secret"),
+            "client_id": actor["clientId"], "client_secret_file": str(state / f"{role}-client-secret"),
             "introspection_client_id": api["clientId"],
             "introspection_client_secret_file": str(state / api["secretFile"]),
             "scopes": ["openid", f"urn:zitadel:iam:org:project:id:{project}:aud"],
             "max_lifetime_seconds": 300,
-        })
+        }
+        if ca_file is not None:
+            check_private(ca_file)
+            configuration["issuer_ca_file"] = str(ca_file)
+        save(f"{role}-identity.json", configuration)
     return {
         "SYSTEM_SERVICE_AUDIENCE": project,
         "SYSTEM_SERVICE_IDENTITY_FILE": str(state / "studio-identity.json"),
