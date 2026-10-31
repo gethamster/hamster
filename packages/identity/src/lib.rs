@@ -8,6 +8,8 @@ use serde_json::Value;
 
 mod oidc;
 pub use oidc::{Authority, Token};
+mod service;
+pub use service::ServiceClient;
 
 /// An identity is the exact issuer/subject pair, independent of a session or email.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]

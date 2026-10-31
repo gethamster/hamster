@@ -144,3 +144,44 @@ async fn rejects_metadata_that_redirects_identity_trust() {
         .mount(&server).await;
     assert!(authority.verify("irrelevant", "system", 60).await.is_err());
 }
+
+#[tokio::test]
+async fn service_authentication_requires_its_registered_principal() {
+    let (server, authority, key, claims) = setup().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(body_string_contains("grant_type=client_credentials"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"access_token":token(&key,&claims),
+            "token_type":"Bearer","scope":"system:call"})),
+        )
+        .mount(&server)
+        .await;
+    let expected = Principal::new(server.uri(), "agent-123").unwrap();
+    let issued = authority
+        .client_credentials(
+            &expected,
+            "system",
+            &["system:call"],
+            "client",
+            "synthetic",
+            60,
+        )
+        .await
+        .unwrap();
+    assert_eq!(issued.principal(), &expected);
+    let other = Principal::new(server.uri(), "another-agent").unwrap();
+    assert!(
+        authority
+            .client_credentials(
+                &other,
+                "system",
+                &["system:call"],
+                "client",
+                "synthetic",
+                60
+            )
+            .await
+            .is_err()
+    );
+}

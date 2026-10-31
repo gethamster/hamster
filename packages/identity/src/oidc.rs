@@ -191,6 +191,68 @@ impl Authority {
         )
     }
 
+    /// Authenticate a registered service principal with the issuer's client-credentials grant.
+    ///
+    /// # Errors
+    /// Rejects failed grants, a changed principal, invalid tokens or authority outside the request.
+    pub async fn client_credentials(
+        &self,
+        expected: &Principal,
+        audience: &str,
+        scopes: &[&str],
+        client_id: &str,
+        client_secret: &str,
+        max_lifetime_seconds: u64,
+    ) -> Result<Token, Error> {
+        if expected.issuer() != self.issuer || client_id.is_empty() || client_secret.is_empty() {
+            return Err(Error::InvalidTrust);
+        }
+        let endpoint = self
+            .metadata()
+            .await?
+            .as_ref()
+            .ok_or(Error::Unavailable)?
+            .token_endpoint
+            .clone();
+        let response = self
+            .client
+            .post(endpoint)
+            .basic_auth(client_id, Some(client_secret))
+            .form(&[
+                ("grant_type", "client_credentials"),
+                ("scope", &scopes.join(" ")),
+            ])
+            .send()
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        #[derive(Deserialize)]
+        struct Response {
+            access_token: String,
+            token_type: String,
+            scope: String,
+        }
+        let response: Response = self.read(response).await?;
+        if !response.token_type.eq_ignore_ascii_case("bearer")
+            || response
+                .scope
+                .split_whitespace()
+                .any(|scope| !scopes.contains(&scope))
+        {
+            return Err(Error::InvalidToken);
+        }
+        let verified = self
+            .verify(&response.access_token, audience, max_lifetime_seconds)
+            .await?;
+        if &verified.principal != expected {
+            return Err(Error::InvalidToken);
+        }
+        Ok(Token {
+            value: response.access_token,
+            principal: verified.principal,
+            expires_at: verified.expires_at,
+        })
+    }
+
     /// Exchange an existing access token for the same principal at one destination.
     ///
     /// # Errors
