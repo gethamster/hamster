@@ -80,6 +80,7 @@ impl OpenShell {
             .join("openshell/gateways")
             .join(&gateway)
             .join("oidc_token.json");
+        validate_gateway_identity(&token_path, &identity)?;
         Ok(Self {
             cli,
             gateway,
@@ -95,6 +96,8 @@ impl OpenShell {
             io::Write,
             os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
         };
+        // A changed CLI profile must never silently switch the owner to mTLS.
+        validate_gateway_identity(&self.token_path, &self.identity)?;
         let token = self.identity.access_token().await?;
         let parent = self.token_path.parent().context("OpenShell token parent")?;
         fs::DirBuilder::new()
@@ -305,6 +308,24 @@ impl OpenShell {
             .stderr(log)
             .spawn()?)
     }
+}
+
+fn validate_gateway_identity(
+    token_path: &Path,
+    identity: &system_identity::ServiceClient,
+) -> Result<()> {
+    let metadata = token_path.with_file_name("metadata.json");
+    let value: Value = serde_json::from_slice(
+        &std::fs::read(&metadata).context("read owner OpenShell gateway metadata")?,
+    )?;
+    ensure!(
+        value["auth_mode"].as_str() == Some("oidc")
+            && value["oidc_issuer"].as_str() == Some(identity.principal().issuer())
+            && value["oidc_client_id"].as_str() == Some(identity.client_id())
+            && value["oidc_audience"].as_str() == Some(identity.audience()),
+        "owner OpenShell gateway must use its configured OIDC issuer, client and audience"
+    );
+    Ok(())
 }
 
 fn first_columns(text: &str) -> impl Iterator<Item = &str> {
