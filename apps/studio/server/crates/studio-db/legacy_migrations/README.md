@@ -18,7 +18,7 @@ append-only history. It never edits, deletes, or baselines migration ledger rows
   Baseline 0004 is already present as historical 0033; it is not reapplied.
 
 Keep both historical prefixes immutable. Append each new migration once in
-`migrations/`, numbered above 0052. Both installation histories then apply that
+`migrations/`, numbered above 0053. All installation histories then apply that
 same common suffix through SQLx.
 Do not reintroduce old document-store deletion: legacy checkpoint/update/grant
 and accepted-head tables retain their contents for recovery. Equivalence tests
