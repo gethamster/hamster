@@ -486,6 +486,20 @@ CREATE TABLE public.agent_principals (
 );
 
 --
+-- Name: agent_token_bindings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.agent_token_bindings (
+    token_sha256 text NOT NULL,
+    agent_principal_id uuid NOT NULL,
+    binding_id uuid NOT NULL,
+    generation bigint NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    CONSTRAINT agent_token_bindings_generation_check CHECK ((generation > 0)),
+    CONSTRAINT agent_token_bindings_token_sha256_check CHECK ((token_sha256 ~ '^[0-9a-f]{64}$'::text))
+);
+
+--
 -- Name: audit_events; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2511,6 +2525,13 @@ ALTER TABLE ONLY public.agent_principals
     ADD CONSTRAINT agent_principals_pkey PRIMARY KEY (id);
 
 --
+-- Name: agent_token_bindings agent_token_bindings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_token_bindings
+    ADD CONSTRAINT agent_token_bindings_pkey PRIMARY KEY (token_sha256, binding_id);
+
+--
 -- Name: audit_events audit_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3649,6 +3670,12 @@ CREATE INDEX agent_connections_actor ON public.agent_connections USING btree (ac
 CREATE UNIQUE INDEX agent_conversations_thread ON public.agent_conversations USING btree (thread_id) WHERE ((thread_id IS NOT NULL) AND (NOT isolated));
 
 --
+-- Name: agent_token_bindings_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX agent_token_bindings_expiry ON public.agent_token_bindings USING btree (expires_at);
+
+--
 -- Name: audit_events_org_cursor; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4086,6 +4113,13 @@ ALTER TABLE ONLY public.agent_principals
 
 ALTER TABLE ONLY public.agent_principals
     ADD CONSTRAINT agent_principals_resource_id_fkey FOREIGN KEY (resource_id) REFERENCES public.resources(id);
+
+--
+-- Name: agent_token_bindings agent_token_bindings_agent_principal_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_token_bindings
+    ADD CONSTRAINT agent_token_bindings_agent_principal_id_fkey FOREIGN KEY (agent_principal_id) REFERENCES public.agent_principals(id);
 
 --
 -- Name: audit_events audit_events_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
