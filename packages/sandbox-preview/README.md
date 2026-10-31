@@ -9,7 +9,7 @@ The access runtime and its JWT dependencies are not linked.
 ## Configuration and deployment
 
 Set `SANDBOX_PREVIEW_CONFIG` to an absolute private regular JSON file. Configuration
-and token files must have no group/other permissions and cannot be symlinks. Copy
+and identity files must have no group/other permissions and cannot be symlinks. Copy
 one reviewed Kubernetes Secret revision into private 0600 files in a 0700 tmpfs
 directory before startup. No secret payload enters Terraform, image layers or
 build arguments. The SRE materializer owns enrollment from trusted placement,
@@ -26,7 +26,7 @@ certificate and native-template records.
     "origin": "https://1h31c.tryhamster.dev",
     "foundry_origin": "https://studio-internal.team-1h31c.svc.cluster.local",
     "foundry_ca_pem": "<public tenant certificate>",
-    "service_token_file": "/run/preview/1h31c.token",
+    "service_identity_file": "/run/preview/1h31c.json",
     "workspace_id": "1h31c",
     "sandbox_image": "<qualified registry/image@sha256:digest>",
     "workload_template": "system-agent",
@@ -37,8 +37,9 @@ certificate and native-template records.
 
 Unknown fields, unsupported origins, invalid template identities and credential
 reuse across tenants fail startup. The service accepts at most 128 tenants and
-1 MiB of configuration. Each tenant token is its existing sandbox-access runtime
-credential. The service receives no Google, Kubernetes, provider or platform-admin
+1 MiB of configuration. Each tenant identity uses the shared `ServiceClient` configuration for its
+registered Zitadel runtime principal. The service renews short-lived Ed25519
+tokens and sends the unchanged verified identity through sandbox access. The service receives no Google, Kubernetes, provider or platform-admin
 credential and cannot enroll tenants or create a sandbox.
 
 `SANDBOX_PREVIEW_CONTROL_BIND` defaults to `127.0.0.1:8080`;
@@ -72,7 +73,7 @@ The control surface reuses Foundry UI components. Its private routes are:
 | `POST /sandbox-previews/revoke` | Cancel an owned preview and its streams |
 
 Launch JSON is `{conversation_id, sandbox_name, port, operation_id}`. Mutations
-require the exact enrolled tenant Origin and `X-Foundry-CSRF`. The response is
+require the exact enrolled tenant Origin and `X-Studio-CSRF`. The response is
 `{url,ticket}`; `url` is a fresh `https://pv-<32 lowercase hex>.tryhamster.dev/__preview/launch`.
 The 64-hex ticket is sent through a top-level form POST with field `ticket` and
 the owning tenant Origin. It is never placed in a URL, referrer or persistent
@@ -172,7 +173,7 @@ enrolled tenant and these exact origins:
     "origin": "https://foundry.tryhamster.dev",
     "foundry_origin": "https://127.0.0.1:17311",
     "foundry_ca_pem": "<Studio public CA PEM>",
-    "service_token_file": "/run/foundry/preview/foundry.token",
+    "service_identity_file": "/run/foundry/preview/foundry.json",
     "sandbox_image": "<qualified registry/image@sha256:digest>",
     "workload_template": "system-agent",
     "workload_template_version": "<actual enrolled positive version>"
@@ -182,8 +183,8 @@ enrolled tenant and these exact origins:
 
 The certificate authorities are pinned independently. Each private server
 certificate requires IP SAN `127.0.0.1`; TLS verification, proxy rejection and
-redirect rejection remain enabled. The service token, sandbox image and template
-version must come from actual Access enrollment and the configured guest image.
+redirect rejection remain enabled. The service identity must match actual Access enrollment. The sandbox image
+and template version must come from enrollment and the configured guest image.
 No Kubernetes tenant DNS alias or local fixture receipt is required or accepted
 as enrollment evidence.
 

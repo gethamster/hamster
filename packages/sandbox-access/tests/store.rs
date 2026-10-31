@@ -6,28 +6,48 @@ use system_sandbox_access::{
 
 #[test]
 fn principals_keep_issuer_identity_and_cannot_move_between_tenants() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(directory.path()).unwrap();
-    let principal = system_identity::Principal::new("https://identity.example", "agent").unwrap();
-    let mut binding = store.prepare("tenant-a").unwrap();
+    let directory = tempfile::tempdir().expect("valid test fixture");
+    let store = Store::open(directory.path()).expect("valid test fixture");
+    let principal = system_identity::Principal::new("https://identity.example", "agent")
+        .expect("valid test fixture");
+    let mut binding = store.prepare("tenant-a").expect("valid test fixture");
     binding.tenant_principal = principal.gateway_subject();
-    store.publish(binding).unwrap();
-    store.publish(store.prepare("tenant-b").unwrap()).unwrap();
-    assert!(store.for_principal(&principal).unwrap().is_none());
+    store.publish(binding).expect("valid test fixture");
+    store
+        .publish(store.prepare("tenant-b").expect("valid test fixture"))
+        .expect("valid test fixture");
+    assert!(
+        store
+            .for_principal(&principal)
+            .expect("valid test fixture")
+            .is_none()
+    );
     let registration = Registration {
         owner_subject: None,
         principal: principal.clone(),
         audience: "api".into(),
         issuer_ca_pem: None,
     };
-    store.register_identity("tenant-a", &registration).unwrap();
+    store
+        .register_identity("tenant-a", &registration)
+        .expect("valid test fixture");
     assert_eq!(
-        store.for_principal(&principal).unwrap().unwrap().tenant_id,
+        store
+            .for_principal(&principal)
+            .expect("valid test fixture")
+            .expect("valid test fixture")
+            .tenant_id,
         "tenant-a"
     );
     assert!(store.register_identity("tenant-b", &registration).is_err());
-    let foreign = system_identity::Principal::new("https://another.example", "agent").unwrap();
-    assert!(store.for_principal(&foreign).unwrap().is_none());
+    let foreign = system_identity::Principal::new("https://another.example", "agent")
+        .expect("valid test fixture");
+    assert!(
+        store
+            .for_principal(&foreign)
+            .expect("valid test fixture")
+            .is_none()
+    );
     assert!(
         store
             .register_identity(
@@ -40,32 +60,43 @@ fn principals_keep_issuer_identity_and_cannot_move_between_tenants() {
             .is_err()
     );
     let overlapping = Registration {
-        principal: system_identity::Principal::new(principal.issuer(), "new-runtime").unwrap(),
+        principal: system_identity::Principal::new(principal.issuer(), "new-runtime")
+            .expect("valid test fixture"),
         owner_subject: Some(principal.subject().into()),
         audience: registration.audience.clone(),
         issuer_ca_pem: None,
     };
     assert!(store.register_identity("tenant-b", &overlapping).is_err());
-    store.remove("tenant-a").unwrap();
-    assert!(store.for_principal(&principal).unwrap().is_none());
+    store.remove("tenant-a").expect("valid test fixture");
+    assert!(
+        store
+            .for_principal(&principal)
+            .expect("valid test fixture")
+            .is_none()
+    );
 }
 
 #[test]
 fn placement_is_durable_and_deleted_tenants_cannot_return() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(directory.path()).unwrap();
-    let binding = store.prepare("tenant-a").unwrap();
-    store.publish(binding.clone()).unwrap();
+    let directory = tempfile::tempdir().expect("valid test fixture");
+    let store = Store::open(directory.path()).expect("valid test fixture");
+    let binding = store.prepare("tenant-a").expect("valid test fixture");
+    store.publish(binding.clone()).expect("valid test fixture");
     assert_eq!(
         Store::open(directory.path())
-            .unwrap()
+            .expect("valid test fixture")
             .prepare("tenant-a")
-            .unwrap(),
+            .expect("valid test fixture"),
         binding
     );
     assert!(!directory.path().join("credentials").exists());
-    store.remove("tenant-a").unwrap();
-    assert!(store.binding("tenant-a").unwrap().is_none());
+    store.remove("tenant-a").expect("valid test fixture");
+    assert!(
+        store
+            .binding("tenant-a")
+            .expect("valid test fixture")
+            .is_none()
+    );
     assert!(store.prepare("tenant-a").is_err());
 }
 
@@ -76,9 +107,9 @@ fn malformed_or_exposed_state_fails_closed() {
     store
         .publish(store.prepare("tenant").expect("test fixture succeeds"))
         .expect("test fixture succeeds");
-    fs::write(directory.path().join("bindings.json"), b"invalid").unwrap();
+    fs::write(directory.path().join("bindings.json"), b"invalid").expect("valid test fixture");
     assert!(Store::open(directory.path()).is_err());
-    fs::remove_file(directory.path().join("bindings.json")).unwrap();
+    fs::remove_file(directory.path().join("bindings.json")).expect("valid test fixture");
     for id in ["../evil", "A", "-bad", "master", ""] {
         assert!(tenant_name(id).is_err());
     }

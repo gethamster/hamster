@@ -119,8 +119,8 @@ async fn network_snapshot_requires_exact_policy_admin_and_hashes_all_actual_role
     assert_eq!(
         network["workspace"]["members"],
         json!([
-            {"principal_subject":gateway.app.store.binding("tenant-a").unwrap().unwrap().tenant_principal,"role":"user"},
-            {"principal_subject":gateway.app.store.binding("tenant-a").unwrap().unwrap().policy_principal,"role":"admin"}
+            {"principal_subject":gateway.app.store.binding("tenant-a").expect("valid test fixture").expect("valid test fixture").tenant_principal,"role":"user"},
+            {"principal_subject":gateway.app.store.binding("tenant-a").expect("valid test fixture").expect("valid test fixture").policy_principal,"role":"admin"}
         ])
     );
     assert_ne!(

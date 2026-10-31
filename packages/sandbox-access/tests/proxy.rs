@@ -179,7 +179,10 @@ pub(crate) async fn fixture() -> Fixture {
     let base = format!("https://localhost:{}", address.port());
     let state = ServerState {
         key: Arc::new(
-            jsonwebtoken::EncodingKey::from_ed_pem(&std::fs::read(&key).unwrap()).unwrap(),
+            jsonwebtoken::EncodingKey::from_ed_pem(
+                &std::fs::read(&key).expect("valid test fixture"),
+            )
+            .expect("valid test fixture"),
         ),
         issuer: base.clone(),
         allowed: Arc::new(AtomicBool::new(true)),
@@ -200,14 +203,14 @@ pub(crate) async fn fixture() -> Fixture {
         .route("/keys", get(|State(s):State<ServerState>| async move { Json(json!({"keys":[s.jwk]})) }))
         .route("/token", post(|State(s):State<ServerState>, headers:axum::http::HeaderMap| async move {
             use base64::Engine;
-            let auth=headers["authorization"].to_str().unwrap().strip_prefix("Basic ").unwrap();
-            let decoded=String::from_utf8(base64::engine::general_purpose::STANDARD.decode(auth).unwrap()).unwrap();
+            let auth=headers["authorization"].to_str().expect("valid test fixture").strip_prefix("Basic ").expect("valid test fixture");
+            let decoded=String::from_utf8(base64::engine::general_purpose::STANDARD.decode(auth).expect("valid test fixture")).expect("valid test fixture");
             let subject=if decoded.starts_with("policy:") { "tenant:tenant-a:network-policy" } else { "verifier" };
             Json(json!({"access_token":mint(&s,subject),"token_type":"Bearer"}))
         }))
         .route("/introspect", post(|State(s):State<ServerState>, axum::Form(form):axum::Form<std::collections::HashMap<String,String>>| async move {
             let mut v=jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::EdDSA);v.set_audience(&["openshell"]);v.set_issuer(&[&s.issuer]);
-            let token=jsonwebtoken::decode::<Value>(&form["token"],&jsonwebtoken::DecodingKey::from_jwk(&s.jwk).unwrap(),&v).unwrap();
+            let token=jsonwebtoken::decode::<Value>(&form["token"],&jsonwebtoken::DecodingKey::from_jwk(&s.jwk).expect("valid test fixture"),&v).expect("valid test fixture");
             Json(json!({"active":true,"sub":token.claims["sub"]}))
         }))
         .route(
@@ -218,7 +221,8 @@ pub(crate) async fn fixture() -> Fixture {
         )
         .route("/openshell.v1.OpenShell/{method}", post(upstream))
         .with_state(state.clone());
-    std::fs::set_permissions(&cert, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(&cert, std::fs::Permissions::from_mode(0o600))
+        .expect("valid test fixture");
     let cert_bytes = std::fs::read(&cert).expect("test certificate");
     let certificates = rustls::pki_types::CertificateDer::pem_slice_iter(&cert_bytes)
         .collect::<Result<Vec<_>, _>>()
@@ -269,12 +273,14 @@ pub(crate) async fn fixture() -> Fixture {
         }
     });
     let secret = dir.path().join("secret");
-    std::fs::write(&secret, "fixture-secret").unwrap();
-    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(&secret, "fixture-secret").expect("valid test fixture");
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600))
+        .expect("valid test fixture");
     let write_identity = |name: &str, subject: &str| {
         let path = dir.path().join(format!("{name}.json"));
-        std::fs::write(&path,json!({"issuer":base,"subject":subject,"audience":"openshell","client_id":name,"client_secret_file":secret,"introspection_client_id":"api","introspection_client_secret_file":secret,"issuer_ca_file":cert,"scopes":["openid"]}).to_string()).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&path,json!({"issuer":base,"subject":subject,"audience":"openshell","client_id":name,"client_secret_file":secret,"introspection_client_id":"api","introspection_client_secret_file":secret,"issuer_ca_file":cert,"scopes":["openid"]}).to_string()).expect("valid test fixture");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("valid test fixture");
         path
     };
     let service_identity_file = write_identity("verify", "verifier");
@@ -306,11 +312,11 @@ pub(crate) async fn fixture() -> Fixture {
     let mut binding = store.prepare("tenant-a").expect("test fixture succeeds");
     binding.foundry_ca_pem = Some(String::from_utf8(ca.clone()).expect("public certificate"));
     binding.tenant_principal = system_identity::Principal::new(&config.issuer, "tenant:tenant-a")
-        .unwrap()
+        .expect("valid test fixture")
         .gateway_subject();
     binding.policy_principal =
         system_identity::Principal::new(&config.issuer, "tenant:tenant-a:network-policy")
-            .unwrap()
+            .expect("valid test fixture")
             .gateway_subject();
     store.publish(binding).expect("test fixture succeeds");
     store
@@ -319,12 +325,12 @@ pub(crate) async fn fixture() -> Fixture {
             &system_sandbox_access::store::Registration {
                 owner_subject: None,
                 principal: system_identity::Principal::new(&config.issuer, "tenant:tenant-a")
-                    .unwrap(),
+                    .expect("valid test fixture"),
                 audience: config.audience.clone(),
-                issuer_ca_pem: Some(String::from_utf8(ca.clone()).unwrap()),
+                issuer_ca_pem: Some(String::from_utf8(ca.clone()).expect("valid test fixture")),
             },
         )
-        .unwrap();
+        .expect("valid test fixture");
     let token = mint(&state, "tenant:tenant-a");
     let app = App {
         identity: Identity::load(&config).expect("test fixture succeeds"),
@@ -356,9 +362,9 @@ fn mint(state: &ServerState, subject: &str) -> String {
     header.kid = Some("test".into());
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
+        .expect("valid test fixture")
         .as_secs();
-    jsonwebtoken::encode(&header,&json!({"iss":state.issuer,"sub":subject,"aud":"openshell","iat":now,"exp":now+300,"jti":uuid::Uuid::new_v4(),"realm_access":{"roles":["openshell-user"]},"scope":if subject.ends_with(":network-policy"){"config:write"}else{"sandbox:read sandbox:write"}}), &state.key).unwrap()
+    jsonwebtoken::encode(&header,&json!({"iss":state.issuer,"sub":subject,"aud":"openshell","iat":now,"exp":now+300,"jti":uuid::Uuid::new_v4(),"realm_access":{"roles":["openshell-user"]},"scope":if subject.ends_with(":network-policy"){"config:write"}else{"sandbox:read sandbox:write"}}), &state.key).expect("valid test fixture")
 }
 
 async fn upstream(
@@ -1086,10 +1092,10 @@ async fn proxy_does_not_publish_a_competing_identity_issuer() {
             http::Request::builder()
                 .uri("/.well-known/openid-configuration")
                 .body(Body::empty())
-                .unwrap(),
+                .expect("valid test fixture"),
         )
         .await
-        .unwrap();
+        .expect("valid test fixture");
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
@@ -1217,7 +1223,7 @@ async fn standalone_foundry_keeps_request_identity_and_workspace_checks() {
         .expect("private standalone state");
     let mut binding = store.prepare("foundry").expect("Foundry identity");
     binding.tenant_principal = system_identity::Principal::new(&config.issuer, "tenant:tenant-a")
-        .unwrap()
+        .expect("valid test fixture")
         .gateway_subject();
     store
         .register_identity(
@@ -1225,12 +1231,14 @@ async fn standalone_foundry_keeps_request_identity_and_workspace_checks() {
             &system_sandbox_access::store::Registration {
                 owner_subject: None,
                 principal: system_identity::Principal::new(&config.issuer, "tenant:tenant-a")
-                    .unwrap(),
+                    .expect("valid test fixture"),
                 audience: config.audience.clone(),
-                issuer_ca_pem: Some(std::fs::read_to_string(&config.private_ca_file).unwrap()),
+                issuer_ca_pem: Some(
+                    std::fs::read_to_string(&config.private_ca_file).expect("valid test fixture"),
+                ),
             },
         )
-        .unwrap();
+        .expect("valid test fixture");
     store.publish(binding).expect("test enrollment");
     f.app.store = store;
     f.app.config = Arc::new(config);

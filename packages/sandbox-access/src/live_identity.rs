@@ -30,7 +30,11 @@ async fn gateway_accepts_the_unchanged_zitadel_principal_and_refuses_a_forged_to
         format!("Bearer {}", String::from_utf8(forged)?).parse()?,
     );
     assert_eq!(
-        client.list_workspaces(request).await.unwrap_err().code(),
+        client
+            .list_workspaces(request)
+            .await
+            .expect_err("request denied")
+            .code(),
         tonic::Code::Unauthenticated
     );
     Ok(())

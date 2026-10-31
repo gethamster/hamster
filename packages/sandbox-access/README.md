@@ -37,17 +37,21 @@ Set `SANDBOX_ACCESS_CONFIG` to a mounted JSON file:
 
 Both identity files use the shared `system-identity::ServiceClient` contract:
 a canonical Zitadel issuer and subject, API audience, OAuth client ID, private
-client-secret file, and API introspection credentials. They must match the
-configured issuer and audience. Files must be owner-only regular files; projected
+client-secret file, and API introspection credentials. The installation service and policy identities must match the
+configured issuer and audience; each tenant runtime retains its separately enrolled issuer and audience. Files must be owner-only regular files; projected
 Secrets must be materialized privately by the installation. The policy principal
 is distinct from the tenant runtime principal. Access holds no JWT signing key.
 
 The outer private TLS proxy must preserve HTTP/2 gRPC on
 `/openshell.v1.OpenShell/` using `grpc_pass`, while ordinary JSON/discovery routes
-use HTTP proxying. Do not expose port 8080 directly outside its pod. The gateway must trust the Zitadel issuer and API audience. For Zitadel machine
-tokens, `roles_claim = "aud"` with `user_role` equal to the API project ID supplies
-the coarse admission role; exact workspace membership supplies resource access.
-No token may grant the configured global administrator role.
+use HTTP proxying. Do not expose port 8080 directly outside its pod. The gateway must configure `federation_registry_url` to this service’s private
+`/v1/federation/issuers` endpoint and keep `scopes_claim` empty. The endpoint
+contains only operator-enrolled issuers, audiences, and runtime/owner subjects.
+OpenShell verifies bounded Ed25519 tokens, represents each workspace member as
+the compact JSON pair `[issuer, subject]`, and gives these identities only its
+ordinary user role. Exact workspace membership supplies resource access.
+Registry removal takes effect within 30 seconds; registry refresh failure denies
+federated authentication. Keep this endpoint on the private service network.
 Enable the gateway mTLS operator principal and mount the separate operator
 certificate/key only into this service. Provisioning RPCs use that separate
 mutually authenticated channel with **no Authorization header**; ordinary tenant
@@ -78,7 +82,11 @@ Provision the tenant namespaces, its internal Foundry TLS endpoint and
   "workspace_id": "1h31c",
   "team_namespace": "team-1h31c",
   "sandbox_namespace": "sandbox-1h31c",
-  "tenant_principal": "REGISTERED_RUNTIME_SUBJECT",
+  "identity": {
+    "principal": {"issuer": "https://tenant.example.com", "subject": "RUNTIME_SUBJECT"},
+    "audience": "TENANT_SYSTEM_API_PROJECT_ID",
+    "owner_subject": "SANDBOX_OWNER_SUBJECT"
+  },
   "foundry_endpoint": "https://studio-internal.team-1h31c.svc.cluster.local/internal/sandbox/authorize",
   "foundry_ca_pem": "PUBLIC CERTIFICATE PEM"
 }
@@ -175,7 +183,9 @@ The gateway requires Workspace Admin authority for UpdateConfig. After current
 System authorization and policy/UUID checks, Access obtains a short-lived Zitadel
 token for its separate policy principal. Other RPCs retain the caller's original
 verified token and subject. Access verifies signatures, audience and lifetime,
-and introspects the token against Zitadel before resolving the tenant binding.
+and resolves only a registered live tenant before discovering its issuer. System
+introspects the token against that tenant’s Zitadel instance before approving
+the requested operation; this check repeats throughout long-lived streams.
 The proxy admits only the scoped network update described above through this
 broker authority. See
 [deployment profiles](../../docs/deployment-profiles.md#explicit-public-tcp-sandbox-networking)
@@ -244,7 +254,7 @@ including errors, use `Cache-Control: no-store`.
 
 Successful responses contain `schema_version: 2`, `tenant_id`, `workspace_id`,
 `team_namespace`, `sandbox_namespace`, `tenant_principal`, `foundry_endpoint`,
-`foundry_ca_sha256`, `principal`, `policy_principal`, `workload_template`,
+`foundry_ca_sha256`, `principal`, `owner_principal`, `policy_principal`, `workload_template`,
 `workload_template_version`, `sandbox_image`, `gateway_endpoint`,
 `gateway_ca_sha256`, `gateway_issuer`, `gateway_audience`, `template_sha256`, and
 `snapshot_sha256`. The nested `workspace` contains `id`, `name`,
@@ -286,7 +296,7 @@ Set `SANDBOX_ACCESS_CONFIG` to the private operator JSON file. Explicitly select
 `"deployment_profile": "standalone-foundry"` for the single native Foundry on one
 VM. Omitting the field retains the hosted tenant and endpoint rules. The profile
 accepts only tenant/workspace `foundry` and derives `team-foundry`,
-`sandbox-foundry`, and principal `tenant:foundry`; these namespace names do not
+`sandbox-foundry`, and its registered Zitadel runtime principal; these namespace names do not
 select a Kubernetes DNS endpoint. Hosted deployments continue to reject the
 reserved `foundry` tenant ID. Do not reuse hosted state with this profile.
 
@@ -296,27 +306,27 @@ The standalone configuration requires these exact values:
 {
   "deployment_profile": "standalone-foundry",
   "listen": "127.0.0.1:17320",
-  "issuer": "https://127.0.0.1:17321",
+  "issuer": "https://foundry.example.com",
   "google_audience": "https://127.0.0.1:17321",
   "gateway_endpoint": "https://127.0.0.1:29670",
   "foundry_endpoint_template": "https://127.0.0.1:17311/internal/sandbox/authorize"
 }
 ```
 
-These fields supplement the existing required signing-key, JWKS, private CA,
+These fields supplement the required service/policy identity files, private CA,
 operator client certificate/key, provisioner allowlist, pinned sandbox image and
 private state paths. A native TLS proxy fronts Access on `127.0.0.1:17321` and
 Studio on `127.0.0.1:17311`. Both server certificates must include the IP SAN
 `127.0.0.1`. The OpenShell gateway uses its own verified TLS authority at
-`127.0.0.1:29670`; `private_ca_file` must trust that authority. Its issuer discovery
-must trust the Access TLS certificate. Enrollment still requires a Google ID token
+`127.0.0.1:29670`; `private_ca_file` must trust that authority. Its federation registry URL points to Access; issuer discovery uses the
+installation’s Zitadel TLS trust. Enrollment still requires a Google ID token
 with the exact `google_audience` and an allowlisted verified service-account email.
 The independent Studio web OAuth client is separate from this machine identity.
 
 Enroll `PUT /v1/tenants/foundry/workspace` with the actual Studio public CA PEM
-and, if supplied, the exact fixed authorization endpoint. Persist the returned
-service token privately only after successful gateway enrollment. Native Agent
-and Preview use that enrolled credential; they do not receive the gateway operator
+the registered runtime/owner identity, and, if supplied, the exact fixed
+authorization endpoint. Enrollment returns public identity metadata only. Native Agent
+and Preview use renewable tokens for their enrolled runtime principal; they do not receive the gateway operator
 key or model credentials. Every sandbox RPC still requires the original human,
 organization, conversation and operation context, fresh Foundry authorization,
 and the existing live-stream revocation checks. No local dogfood authority is

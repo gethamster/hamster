@@ -71,7 +71,8 @@ mod tests {
     async fn registry_publishes_only_enrolled_runtime_and_owner_subjects() {
         let fixture = crate::test_fixture::fixture().await;
         let principal =
-            system_identity::Principal::new(&fixture.app.config.issuer, "other-runtime").unwrap();
+            system_identity::Principal::new(&fixture.app.config.issuer, "other-runtime")
+                .expect("valid test fixture");
         let registration = crate::store::Registration {
             principal: principal.clone(),
             audience: fixture.app.config.audience.clone(),
@@ -82,45 +83,70 @@ mod tests {
             .app
             .store
             .register_identity("tenant-owner", &registration)
-            .unwrap();
-        let mut binding = fixture.app.store.prepare("tenant-owner").unwrap();
+            .expect("valid test fixture");
+        let mut binding = fixture
+            .app
+            .store
+            .prepare("tenant-owner")
+            .expect("valid test fixture");
         binding.tenant_principal = principal.gateway_subject();
-        binding.owner_principal = registration.owner().unwrap().map(|p| p.gateway_subject());
-        fixture.app.store.publish(binding).unwrap();
+        binding.owner_principal = registration
+            .owner()
+            .expect("valid test fixture")
+            .map(|p| p.gateway_subject());
+        fixture
+            .app
+            .store
+            .publish(binding)
+            .expect("valid test fixture");
         let response = crate::router(fixture.app.clone())
             .oneshot(
                 Request::builder()
                     .uri("/v1/federation/issuers")
                     .body(Body::empty())
-                    .unwrap(),
+                    .expect("valid test fixture"),
             )
             .await
-            .unwrap();
+            .expect("valid test fixture");
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let bytes = to_bytes(response.into_body(), 65536)
+            .await
+            .expect("valid test fixture");
+        let value: serde_json::Value = serde_json::from_slice(&bytes).expect("valid test fixture");
         assert_eq!(
             value["issuers"][0]["subjects"],
             json!(["other-owner", "other-runtime", "tenant:tenant-a"])
         );
         assert!(
             !String::from_utf8(bytes.to_vec())
-                .unwrap()
+                .expect("valid test fixture")
                 .contains("PRIVATE KEY")
         );
-        fixture.app.store.remove("tenant-owner").unwrap();
-        fixture.app.store.remove("tenant-a").unwrap();
+        fixture
+            .app
+            .store
+            .remove("tenant-owner")
+            .expect("valid test fixture");
+        fixture
+            .app
+            .store
+            .remove("tenant-a")
+            .expect("valid test fixture");
         let response = crate::router(fixture.app.clone())
             .oneshot(
                 Request::builder()
                     .uri("/v1/federation/issuers")
                     .body(Body::empty())
-                    .unwrap(),
+                    .expect("valid test fixture"),
             )
             .await
-            .unwrap();
-        let value: serde_json::Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+            .expect("valid test fixture");
+        let value: serde_json::Value = serde_json::from_slice(
+            &to_bytes(response.into_body(), 65536)
+                .await
+                .expect("valid test fixture"),
+        )
+        .expect("valid test fixture");
         assert_eq!(value["issuers"], json!([]));
     }
 }

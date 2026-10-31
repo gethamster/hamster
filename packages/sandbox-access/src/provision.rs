@@ -160,6 +160,11 @@ pub async fn enroll(
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant_identity"))?
         .map(|principal| principal.gateway_subject());
     binding.policy_principal = app.identity.policy_principal().gateway_subject();
+    if binding.tenant_principal == binding.policy_principal
+        || binding.owner_principal.as_ref() == Some(&binding.policy_principal)
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "policy_identity_collision"));
+    }
     input.validate(&binding)?;
     let _expected_members = expected_members(
         &binding,
