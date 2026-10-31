@@ -21,7 +21,7 @@ async fn credential(
     binding: uuid::Uuid,
     generation: i64,
 ) -> Result<Credential> {
-    let value: Credential = http
+    let response = http
         .post(format!(
             "{}/internal/agent-principals/token",
             system_url.trim_end_matches('/')
@@ -30,9 +30,9 @@ async fn credential(
         .json(&serde_json::json!({"bindingId": binding}))
         .send()
         .await?
-        .error_for_status()?
-        .json()
-        .await?;
+        .error_for_status()?;
+    let value: Credential =
+        serde_json::from_slice(&crate::system_relay::read_body(response, 65536).await?)?;
     ensure!(
         value.binding_id == binding && value.generation == generation,
         "stale sandbox binding"
@@ -70,7 +70,15 @@ pub(super) fn start(
             let request = match http.get(format!("{base}/_relay/next")).send().await {
                 Ok(response) if response.status() == reqwest::StatusCode::NO_CONTENT => continue,
                 Ok(response) if response.status().is_success() => {
-                    match response.json::<crate::system_relay::Request>().await {
+                    let decoded = async {
+                        let bytes =
+                            crate::system_relay::read_body(response, 4 * 1024 * 1024).await?;
+                        Ok::<_, anyhow::Error>(serde_json::from_slice::<
+                            crate::system_relay::Request,
+                        >(&bytes)?)
+                    }
+                    .await;
+                    match decoded {
                         Ok(request) => request,
                         Err(_) => {
                             tokio::time::sleep(Duration::from_secs(1)).await;

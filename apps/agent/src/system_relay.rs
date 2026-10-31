@@ -19,6 +19,22 @@ use uuid::Uuid;
 pub const PORT: u16 = 18786;
 const LIMIT: usize = 2 * 1024 * 1024;
 
+/// Bound a peer's response while reading, including chunked bodies.
+pub(crate) async fn read_body(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> anyhow::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        anyhow::ensure!(
+            chunk.len() <= limit.saturating_sub(bytes.len()),
+            "response too large"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 /// One untrusted request for the host to validate and authorize.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -169,7 +185,8 @@ async fn reply(
 pub fn main() -> i32 {
     let result = tokio::runtime::Runtime::new().and_then(|runtime| {
         runtime.block_on(async {
-            let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, PORT)).await?;
+            let listener =
+                tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, PORT)).await?;
             axum::serve(listener, router()).await
         })
     });

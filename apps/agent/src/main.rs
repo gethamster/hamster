@@ -12,9 +12,6 @@ fn main() {
         Some("minion-owner") => {
             std::process::exit(system_agent::minion_owner::main(&arguments[1..]))
         }
-        Some("minion-ingress") => {
-            std::process::exit(system_agent::minion_owner::ingress_main(&arguments[1..]))
-        }
         _ => {}
     }
     let starts_runtime = arguments.first().is_some_and(|command| {

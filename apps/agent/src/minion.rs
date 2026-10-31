@@ -35,7 +35,6 @@ pub struct Binding {
     pub sandbox_id: String,
     pub sandbox_name: String,
     pub generation: u64,
-    pub ca_file: PathBuf,
 }
 
 struct Loaded {
@@ -76,8 +75,7 @@ fn read(path: &std::path::Path) -> anyhow::Result<Binding> {
             && (binding.kind == "workspace" || binding.thread_id.is_some())
             && [&binding.sandbox_id, &binding.sandbox_name]
                 .iter()
-                .all(|v| !v.is_empty() && v.len() <= 256 && !v.chars().any(char::is_control))
-            && binding.ca_file.is_absolute(),
+                .all(|v| !v.is_empty() && v.len() <= 256 && !v.chars().any(char::is_control)),
         "Invalid minion binding"
     );
     Ok(binding)
@@ -103,7 +101,7 @@ pub fn thread_minion() -> bool {
 
 /// Fail startup when a minion has host/provider authority or an unsupported placement.
 pub fn validate_startup() -> anyhow::Result<()> {
-    let Some(binding) = binding()? else {
+    let Some(_) = binding()? else {
         return Ok(());
     };
     for name in PROHIBITED_ENV {
@@ -118,25 +116,17 @@ pub fn validate_startup() -> anyhow::Result<()> {
     );
     let tools = url::Url::parse(&crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?)?;
     ensure!(
-        tools.scheme() == "https",
-        "Thread minions reach System through the authenticated ingress"
-    );
-    ensure!(
-        std::fs::metadata(&binding.ca_file)?.is_file(),
-        "Minion ingress trust anchor is missing"
+        tools.as_str() == "http://127.0.0.1:18786/",
+        "Sandbox callbacks must use the OpenShell gateway relay"
     );
     Ok(())
 }
 
 /// HTTP client for System calls: minions trust only the pinned ingress anchor.
 pub fn http_client(builder: reqwest::ClientBuilder) -> anyhow::Result<reqwest::ClientBuilder> {
-    let Some(binding) = binding()? else {
-        return Ok(builder);
-    };
-    let pem = std::fs::read(&binding.ca_file).context("Minion ingress trust anchor unavailable")?;
     Ok(builder
-        .tls_built_in_root_certs(false)
-        .add_root_certificate(reqwest::Certificate::from_pem(&pem)?))
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none()))
 }
 
 /// Shared local lease for working-copy effects. A newer generation's binding
@@ -179,7 +169,7 @@ mod tests {
         file.write_all(
             serde_json::json!({"bindingId":uuid::Uuid::nil(),"threadId":uuid::Uuid::nil(),
                 "workspaceId":uuid::Uuid::nil(),"provider":"openshell","sandboxId":"id",
-                "sandboxName":"adam-x","generation":generation,"caFile":"/sandbox/ca.pem"})
+                "sandboxName":"adam-x","generation":generation})
             .to_string()
             .as_bytes(),
         )

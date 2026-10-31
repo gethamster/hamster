@@ -20,8 +20,6 @@ use state::{Record, Store, workspace_key};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::process::Child;
 
-pub use ingress::main as ingress_main;
-
 /// Port the in-sandbox agent serves on.
 const AGENT_PORT: u16 = 18785;
 const ENTRY: &str = "/usr/local/bin/system-minion-entry";

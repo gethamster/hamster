@@ -24,10 +24,9 @@ pub struct Binding {
     sandbox_id: String,
     sandbox_name: String,
     generation: i64,
-    ca_file: &'static str,
 }
 
-const CA_FILE: &str = "/sandbox/.system-minion/current/ca.pem";
+const RELAY_URL: &str = "http://127.0.0.1:18786/";
 
 fn field(activation: &Value, name: &str) -> Result<String> {
     activation[name]
@@ -47,7 +46,6 @@ impl Binding {
             sandbox_id: sandbox.into(),
             sandbox_name: name.into(),
             generation,
-            ca_file: CA_FILE,
         })
     }
 
@@ -67,7 +65,6 @@ impl Binding {
             sandbox_id: sandbox.into(),
             sandbox_name: name.into(),
             generation,
-            ca_file: CA_FILE,
         })
     }
 }
@@ -160,7 +157,7 @@ pub fn prepare(
     let execution: Value = serde_json::from_slice(&execution)?;
     let environment = [
         ("ADAM_STUDIO_SERVICE_SECRET", key.to_owned()),
-        ("ADAM_STUDIO_TOOLS_URL", config.ingress_url.clone()),
+        ("ADAM_STUDIO_TOOLS_URL", RELAY_URL.to_owned()),
         (
             "ADAM_PUBLIC_URL",
             format!("http://127.0.0.1:{}", super::AGENT_PORT),
@@ -174,11 +171,10 @@ pub fn prepare(
             "ADAM_OAUTH_VAULT_URL",
             format!(
                 "{}/internal/agent/oauth/vault",
-                config.ingress_url.trim_end_matches('/')
+                RELAY_URL.trim_end_matches('/')
             ),
         ),
-        ("ADAM_OAUTH_VAULT_TOKEN", key.to_owned()),
-        ("ADAM_OAUTH_VAULT_CA", CA_FILE.to_owned()),
+        ("ADAM_OAUTH_VAULT_TOKEN", "gateway-relay".to_owned()),
         (
             "ADAM_OAUTH_VAULT_HEADERS_JSON",
             serde_json::json!({ "x-system-minion-binding": binding.binding_id }).to_string(),
@@ -187,10 +183,9 @@ pub fn prepare(
     .iter()
     .map(|(name, value)| format!("{name}={}\n", shell_quote(value)))
     .collect::<String>();
-    private_file(&files.path("ca.pem"), &std::fs::read(&config.ingress_ca)?)?;
     private_file(&files.path("binding.json"), &serde_json::to_vec(binding)?)?;
     private_file(&files.path("minion.env"), environment.as_bytes())?;
-    let mut names = vec!["ca.pem", "binding.json", "minion.env"];
+    let mut names = vec!["binding.json", "minion.env"];
     if let Some(codex) = codex {
         // Only the first generation: Codex refreshes its sign-in in the sandbox afterwards.
         private_file(&files.path("codex-auth.json"), &std::fs::read(codex)?)?;
@@ -278,7 +273,7 @@ mod tests {
         let thread =
             serde_json::to_value(Binding::thread(&activation, "s", "tm-x", 2).unwrap()).unwrap();
         assert_eq!(thread["kind"], "thread");
-        assert_eq!(thread["caFile"], CA_FILE);
+        assert!(thread.get("caFile").is_none());
         assert!(
             thread.get("key").is_none(),
             "the key travels only in minion.env"

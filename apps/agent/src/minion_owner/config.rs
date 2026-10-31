@@ -14,9 +14,6 @@ pub struct Config {
     pub policy: PathBuf,
     pub workspace_policy: Option<PathBuf>,
     pub system_url: String,
-    /// Public CA the workloads use to trust the ingress.
-    pub ingress_ca: PathBuf,
-    pub ingress_url: String,
     pub first_port: u16,
     pub interval_ms: u64,
     pub restore: bool,
@@ -24,7 +21,7 @@ pub struct Config {
 }
 
 const USAGE: &str = "system-agent minion-owner --runtime DIR --openshell-cli PATH --gateway NAME \
---image sha256:... --policy PATH --system-url URL --ingress-ca PATH --ingress-url URL \
+--image sha256:... --policy PATH --system-url URL \
 [--workspace-image sha256:... --workspace-policy PATH] [--first-port N] [--interval-ms N] \
 [--no-restore]  (SYSTEM_SERVICE_IDENTITY_FILE names the private OIDC configuration)";
 
@@ -73,8 +70,6 @@ impl Config {
             image: take("image")?,
             policy: absolute(take("policy")?, "--policy")?,
             system_url: take("system-url")?,
-            ingress_ca: absolute(take("ingress-ca")?, "--ingress-ca")?,
-            ingress_url: take("ingress-url")?,
             workspace_image: values.remove("workspace-image"),
             workspace_policy: values
                 .remove("workspace-policy")
@@ -102,7 +97,6 @@ impl Config {
             immutable(image)?;
         }
         url::Url::parse(&config.system_url).context("--system-url")?;
-        url::Url::parse(&config.ingress_url).context("--ingress-url")?;
         Ok(config)
     }
 
