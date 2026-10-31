@@ -280,6 +280,10 @@ impl ModelCredentialSource for GatewaySource {
     }
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "Preserve Adam model errors at the adapter boundary."
+)]
 fn install_local() -> ModelResult<()> {
     let project =
         std::env::var("GOOGLE_CLOUD_PROJECT").unwrap_or_else(|_| "oss-tenant-team-systems".into());

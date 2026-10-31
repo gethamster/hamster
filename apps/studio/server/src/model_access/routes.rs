@@ -130,10 +130,8 @@ fn available_providers(hosted: bool, native: bool) -> Vec<&'static str> {
     if hosted {
         providers.extend(["openai.responses", "anthropic.messages", vertex::PROVIDER]);
     }
-    if native {
-        if !providers.contains(&vertex::PROVIDER) {
-            providers.push(vertex::PROVIDER);
-        }
+    if native && !providers.contains(&vertex::PROVIDER) {
+        providers.push(vertex::PROVIDER);
     }
     providers
 }
