@@ -49,6 +49,7 @@ fn headers(token: &str, binding: Option<Uuid>, principal: &str) -> axum::http::H
 async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     studio_db::migrate(pool).await?;
     let identity = crate::identity_fixture::Fixture::start().await?;
+    identity.enable_management();
     let delivery_bearer = identity.token("delivery");
     let service_bearer = identity.token("runtime");
     let state = AppState {
@@ -189,6 +190,19 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .await?,
         Some(b1)
     );
+    for other in [identity.token("runtime"), identity.token("another-agent")] {
+        let request = headers(
+            &assertion(&k1, org, conversation, actor, grant),
+            Some(b1),
+            &other,
+        );
+        assert!(
+            crate::intelligence::verify_native(&state, &request, conversation)
+                .await
+                .is_err(),
+            "a valid token for another principal cannot use this binding"
+        );
+    }
     for (token, binding, id) in [
         (
             assertion(SECRET, org, conversation, actor, grant),

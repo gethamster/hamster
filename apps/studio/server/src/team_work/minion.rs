@@ -355,6 +355,7 @@ async fn agent_token(
 ) -> AppResult<(HeaderMap, Json<Value>)> {
     agent_access::owner_auth(&state, &headers).await?;
     let binding = super::id(&input, "bindingId")?;
+    ensure_binding_principal(&state, binding).await?;
     let (principal, generation) = binding_principal(&state, binding).await?;
     let audience = studio_core::env::var("SYSTEM_SERVICE_AUDIENCE")
         .map_err(|_| AppError::Unavailable("System service audience is not configured.".into()))?;
@@ -373,6 +374,39 @@ async fn agent_token(
         "bindingId":binding,"generation":generation}),
         ),
     ))
+}
+
+/// Reconcile a pre-existing execution into the stable principal registry once.
+async fn ensure_binding_principal(state: &AppState, binding: Uuid) -> AppResult<()> {
+    let row = sqlx::query("SELECT w.org_id,w.project_id,w.thread_id AS resource,w.agent_principal_id,'delivery' AS kind FROM team_minion_bindings b JOIN team_minion_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation JOIN team_work w ON w.thread_id=b.thread_id WHERE b.id=$1 AND b.state='active' AND e.phase IN ('starting','active','suspend_requested','quiesced') UNION ALL SELECT w.org_id,w.project_id,w.project_id AS resource,w.agent_principal_id,'discovery' AS kind FROM team_workspace_bindings b JOIN team_workspaces w ON w.project_id=b.project_id AND w.generation=b.generation WHERE b.id=$1 AND b.state='active' AND w.phase IN ('starting','active')")
+        .bind(binding).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
+    if row.get::<Option<Uuid>, _>("agent_principal_id").is_some() {
+        return Ok(());
+    }
+    let discovery = row.get::<String, _>("kind") == "discovery";
+    let principal = crate::auth::agents::ensure(
+        state,
+        row.get("org_id"),
+        row.get("project_id"),
+        row.get("resource"),
+        if discovery {
+            crate::auth::agents::AgentKind::Discovery
+        } else {
+            crate::auth::agents::AgentKind::Delivery
+        },
+    )
+    .await?;
+    let query = if discovery {
+        "UPDATE team_workspaces SET agent_principal_id=$2 WHERE project_id=$1 AND agent_principal_id IS NULL"
+    } else {
+        "UPDATE team_work SET agent_principal_id=$2 WHERE thread_id=$1 AND agent_principal_id IS NULL"
+    };
+    sqlx::query(query)
+        .bind(row.get::<Uuid, _>("resource"))
+        .bind(principal.id)
+        .execute(&state.pool)
+        .await?;
+    Ok(())
 }
 
 /// Privileged owner operations. Only the host lifecycle owner holds the bearer.

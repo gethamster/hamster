@@ -85,7 +85,6 @@ impl Fixture {
                     "SYSTEM_SERVICE_IDENTITY_FILE",
                     config.to_string_lossy().into_owned(),
                 ),
-                ("STUDIO_OIDC_ISSUER", issuer.clone()),
                 ("STUDIO_ZITADEL_API_URL", issuer.clone()),
                 (
                     "STUDIO_ZITADEL_SERVICE_TOKEN_FILE",
@@ -100,16 +99,30 @@ impl Fixture {
             }
             std::env::remove_var("STUDIO_ZITADEL_SERVICE_KEY_FILE");
         }
-        Ok(Self {
+        let fixture = Self {
             issuer,
             signing: jsonwebtoken::EncodingKey::from_ed_der(der.as_ref()),
             _files: files,
             server,
-        })
+        };
+        // SAFETY: fixture-backed database probes run serially in their own process.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("SYSTEM_TEST_RUNTIME_BEARER", fixture.token("runtime"));
+        }
+        Ok(fixture)
     }
 
     pub fn issuer(&self) -> &str {
         &self.issuer
+    }
+
+    pub fn enable_management(&self) {
+        // SAFETY: the database probe runs alone and owns this process configuration.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("STUDIO_OIDC_ISSUER", &self.issuer);
+        }
     }
 
     pub fn token(&self, subject: &str) -> String {
@@ -124,4 +137,9 @@ impl Fixture {
         )
         .unwrap()
     }
+}
+
+pub(crate) fn runtime_bearer() -> String {
+    std::env::var("SYSTEM_TEST_RUNTIME_BEARER")
+        .expect("database probe must start its identity fixture")
 }

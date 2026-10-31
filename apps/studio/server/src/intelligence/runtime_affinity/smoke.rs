@@ -36,6 +36,10 @@ async fn request(
                 .uri("/internal/agent/broker")
                 .header("content-type", "application/json")
                 .header("x-system-broker-assertion", token)
+                .header(
+                    "authorization",
+                    format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
+                )
                 .body(Body::from(
                     json!({"capability":cap,"arguments":args}).to_string(),
                 ))?,

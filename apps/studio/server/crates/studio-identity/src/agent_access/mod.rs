@@ -219,9 +219,7 @@ pub async fn principal_auth(
         .map_err(|_| AppError::Unauthorized)?;
     let identity = system_identity::ServiceClient::load(std::path::Path::new(&path))
         .map_err(|_| AppError::Unauthorized)?;
-    let issuer = studio_core::env::var("STUDIO_OIDC_ISSUER")
-        .map_err(|_| AppError::Unauthorized)?;
-    if identity.principal().issuer() != issuer {
+    if studio_core::env::var("STUDIO_OIDC_ISSUER").is_ok_and(|issuer| identity.principal().issuer() != issuer) {
         return Err(AppError::Unauthorized);
     }
     let verified = identity

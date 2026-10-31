@@ -563,6 +563,10 @@ async fn native_operation(
                 ))
                 .header("content-type", "application/json")
                 .header("x-adam-tool-assertion", token)
+                .header(
+                    "authorization",
+                    format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
+                )
                 .body(Body::from(
                     json!({"capability":capability,"arguments":arguments}).to_string(),
                 ))?,

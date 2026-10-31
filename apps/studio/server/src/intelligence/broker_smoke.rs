@@ -28,6 +28,7 @@ use tower::ServiceExt;
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires isolated TEST_DATABASE_URL; run this smoke alone"]
 async fn postgres_broker_recovery_authorization_smoke() -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
     let url = std::env::var("TEST_DATABASE_URL")?;
     let scratch = studio_db::test_util::TestSchema::create("intelligence_broker", 8).await?;
     let pool = scratch.pool();
@@ -57,6 +58,10 @@ async fn request(
                 .uri("/internal/agent/broker")
                 .header("content-type", "application/json")
                 .header("x-system-broker-assertion", token)
+                .header(
+                    "authorization",
+                    format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
+                )
                 .body(Body::from(
                     json!({"capability":capability,"arguments":args}).to_string(),
                 ))?,

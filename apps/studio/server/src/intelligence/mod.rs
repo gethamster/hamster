@@ -123,6 +123,7 @@ async fn native_claims(
             // Placed work accepts effects only from its current sandbox generation.
             return Err(AppError::Forbidden);
         }
+        crate::agent_access::service_auth(state, headers).await?;
         let secret = studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")
             .map_err(|_| AppError::Unauthorized)?;
         return Ok((native_assertion(headers, id, &secret)?, None));

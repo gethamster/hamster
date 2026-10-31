@@ -48,6 +48,7 @@ fn dm_proof_rejects_group_stale_or_extra_human() {
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone, no live Slack or model"]
 async fn postgres_teammate_question_preserves_author_executor_and_revocation() -> anyhow::Result<()>
 {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
     let scratch = studio_db::test_util::TestSchema::create("outreach", 8).await?;
     let pool = scratch.pool();
     let result = exercise(pool.clone()).await;
@@ -511,6 +512,10 @@ async fn native_operation(
                 ))
                 .header("content-type", "application/json")
                 .header("x-adam-tool-assertion", token)
+                .header(
+                    "authorization",
+                    format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
+                )
                 .body(Body::from(
                     json!({"capability":capability,"arguments":args}).to_string(),
                 ))?,

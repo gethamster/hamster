@@ -12,6 +12,7 @@ use tower::ServiceExt;
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
 async fn postgres_origin_assigned_decision() -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
     let url = std::env::var("TEST_DATABASE_URL")?;
     let scratch = studio_db::test_util::TestSchema::create("origin_decision", 4).await?;
     let pool = scratch.pool();
@@ -42,6 +43,10 @@ async fn signed(
                 .uri(format!("/internal/agent/conversations/{id}/operations"))
                 .header("content-type", "application/json")
                 .header("x-adam-tool-assertion", token)
+                .header(
+                    "authorization",
+                    format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
+                )
                 .body(Body::from(
                     json!({"capability":operation,"arguments":args}).to_string(),
                 ))?,

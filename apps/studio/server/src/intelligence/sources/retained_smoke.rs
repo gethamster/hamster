@@ -30,6 +30,7 @@ impl Drop for Environment {
 #[ignore = "isolated TEST_DATABASE_URL; owning Pg/native callback with mocked history, zero models"]
 async fn postgres_retained_derived_history_preserves_acl_and_strict_freshness() -> anyhow::Result<()>
 {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
     let scratch = studio_db::test_util::TestSchema::create("retained_sources", 8).await?;
     let pool = scratch.pool();
     let result = exercise(pool.clone()).await;
@@ -57,6 +58,10 @@ async fn callback(state: &AppState, ctx: &ExecutionContext) -> anyhow::Result<St
                 .uri(format!("/internal/agent/conversations/{id}/operations"))
                 .header("content-type", "application/json")
                 .header("x-adam-tool-assertion", token)
+                .header(
+                    "authorization",
+                    format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
+                )
                 .body(Body::from(
                     json!({"capability":"context","arguments":{}}).to_string(),
                 ))?,

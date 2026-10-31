@@ -44,6 +44,7 @@ async fn target(
     id: Uuid,
     action: &str,
 ) -> AppResult<Target> {
+    crate::agent_access::service_auth(state, headers).await?;
     let secret = state
         .config
         .harness_service_secret

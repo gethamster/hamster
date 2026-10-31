@@ -12,6 +12,7 @@ use tower::ServiceExt;
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; actual owning Pg/HTTP, synthetic native history, zero provider/model actions"]
 async fn postgres_organization_outbound_admin_grant_cached_read_and_revoke() -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
     let scratch = studio_db::test_util::TestSchema::create("org_outbound", 8).await?;
     let pool = scratch.pool();
     let result = exercise(pool.clone()).await;
@@ -500,6 +501,10 @@ async fn native_call(
                 ))
                 .header("Content-Type", "application/json")
                 .header("x-adam-tool-assertion", token)
+                .header(
+                    "authorization",
+                    format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
+                )
                 .body(Body::from(
                     json!({"capability":capability,"arguments":args}).to_string(),
                 ))?,

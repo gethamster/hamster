@@ -148,6 +148,7 @@ async fn operation(
     headers: HeaderMap,
     Json(mut input): Json<Operation>,
 ) -> AppResult<Json<Value>> {
+    crate::agent_access::service_auth(&state, &headers).await?;
     let owner = verify(&headers, &input.capability)?;
     if serde_json::to_vec(&input.arguments).map_or(true, |b| b.len() > 160000) {
         return Err(AppError::Invalid(

@@ -451,6 +451,11 @@ impl StudioClient {
             .timeout(std::time::Duration::from_secs(30))
             .build()?
             .post(base)
+            .bearer_auth(
+                crate::integration_config::service_identity()?
+                    .bearer()
+                    .await?,
+            )
             .header("x-system-broker-assertion", token)
             .json(&json!({"capability":capability,"arguments":arguments}))
             .send()
@@ -620,6 +625,12 @@ impl StudioClient {
             request = request.header(
                 crate::minion::BINDING_HEADER,
                 binding.binding_id.to_string(),
+            );
+        } else {
+            request = request.bearer_auth(
+                crate::integration_config::service_identity()?
+                    .bearer()
+                    .await?,
             );
         }
         let response = request

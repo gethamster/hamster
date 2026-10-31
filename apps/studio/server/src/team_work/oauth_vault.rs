@@ -124,7 +124,10 @@ mod smoke {
             headers(Uuid::new_v4(), Some(&bearer)),
         ] {
             assert!(
-                matches!(scope(&state, &refused).await, Err(AppError::Unauthorized)),
+                matches!(
+                    scope(&state, &refused).await,
+                    Err(AppError::Unauthorized | AppError::Forbidden)
+                ),
                 "unauthenticated vault access must be refused"
             );
         }

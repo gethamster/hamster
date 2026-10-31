@@ -13,6 +13,7 @@ use tower::ServiceExt;
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; synthetic identities/history only, no OAuth/model/provider actions"]
 async fn postgres_native_connection_owner_replay_source_and_revocation() -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
     let scratch = studio_db::test_util::TestSchema::create("outbound", 8).await?;
     let pool = scratch.pool();
     let result = exercise(pool.clone()).await;
@@ -498,6 +499,10 @@ async fn native_call(
                 ))
                 .header("Content-Type", "application/json")
                 .header("x-adam-tool-assertion", token)
+                .header(
+                    "authorization",
+                    format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
+                )
                 .body(Body::from(
                     json!({"capability":capability,"arguments":args}).to_string(),
                 ))?,
