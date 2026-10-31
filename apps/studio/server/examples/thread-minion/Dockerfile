@@ -20,8 +20,8 @@ RUN --mount=type=cache,id=supabuild-minion-registry,target=/usr/local/cargo/regi
  && mkdir -p /out && cp /build/target/debug/system-minion /build/target/debug/adam-openshell-file /out/
 # Compile authored definitions for the in-sandbox placement: direct managed model
 # access through the OpenShell provider and the local working-copy backend.
-RUN SYSTEM_AGENT_PROFILE=local SYSTEM_AGENT_MODEL_PROVIDER=anthropic \
-    SYSTEM_AGENT_MODEL_ID=claude-sonnet-5 SYSTEM_AGENT_SANDBOX_BACKEND=process \
+RUN SYSTEM_AGENT_PROFILE=local SYSTEM_AGENT_MODEL_PROVIDER=vertex \
+    SYSTEM_AGENT_MODEL_ID=gemini-4-argon SYSTEM_AGENT_SANDBOX_BACKEND=process \
     /out/system-minion adam-compile system/apps/minion \
  && cp -R system/apps/minion/.adam /out/.adam
 RUN find system/apps/agent/src system/apps/agent/extensions system/apps/minion/src \

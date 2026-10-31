@@ -164,7 +164,7 @@ impl Owner {
         // Coding sessions bill the member who started the thread (ADR 0006).
         let member = format!("claude-sub-{}", compact(actor));
         let subscribed = self.openshell.has_provider(&member).await?;
-        let providers: Vec<String> = std::iter::once("anthropic".to_owned())
+        let providers: Vec<String> = std::iter::once("vertex-local".to_owned())
             .chain(subscribed.then_some(member.clone()))
             .collect();
         let sandbox = self
@@ -393,9 +393,11 @@ impl Owner {
     async fn wake_workspace_in_place(&mut self, key: &str, sandbox: &str) -> Result<()> {
         let record = self.store.get(key)?.clone();
         // A workspace created before the model key existed lacks the provider.
-        if record.model_provider != Some(true) && self.openshell.has_provider("anthropic").await? {
+        if record.model_provider != Some(true)
+            && self.openshell.has_provider("vertex-local").await?
+        {
             self.openshell
-                .ensure_attached(&record.name, "anthropic")
+                .ensure_attached(&record.name, "vertex-local")
                 .await?;
             self.openshell.restart(&record.name, sandbox).await?;
             self.store.update(key, |r| Record {
@@ -404,7 +406,7 @@ impl Owner {
             })?;
             self.store
                 .record(json!({"event": "workspace_provider_attached",
-                "sandboxName": record.name, "provider": "anthropic"}));
+                "sandboxName": record.name, "provider": "vertex-local"}));
         }
         self.openshell.wake(&record.name, sandbox).await
     }
@@ -446,7 +448,7 @@ impl Owner {
             port: self.free_port(self.config.first_port + 40),
             kind: Some("workspace".into()),
             replaced,
-            model_provider: Some(self.openshell.has_provider("anthropic").await?),
+            model_provider: Some(self.openshell.has_provider("vertex-local").await?),
             ..Record::default()
         };
         self.store.put(&key, record.clone())?;
@@ -456,7 +458,7 @@ impl Owner {
                 name: &record.name,
                 image: &image,
                 policy: &policy,
-                providers: &["anthropic".to_owned()],
+                providers: &["vertex-local".to_owned()],
                 command: &[ENTRY, "/usr/local/bin/system-agent"],
             })
             .await?;

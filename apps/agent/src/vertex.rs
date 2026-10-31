@@ -259,13 +259,82 @@ fn native_model(
         .with_vertex_base_url(base_url)
         .with_http_client(client))
 }
+/// OpenShell replaces this endpoint-bound placeholder with its refreshed ADC token.
+struct GatewaySource;
+impl ModelCredentialSource for GatewaySource {
+    fn resolve<'a>(
+        &'a self,
+        _: Option<&'a str>,
+        _: Option<&'a CancelToken>,
+    ) -> BoxFuture<'a, ModelResult<DevelopmentModelCredential>> {
+        Box::pin(async {
+            let token = std::env::var("GOOGLE_VERTEX_AI_TOKEN").map_err(|_| ModelError::config("Connect Google Application Default Credentials to the local OpenShell Vertex provider."))?;
+            if token.is_empty() {
+                return Err(ModelError::config("OpenShell Vertex token is missing."));
+            }
+            Ok(DevelopmentModelCredential::new(CredentialKind::Oidc, token))
+        })
+    }
+    fn retry_unauthorized(&self, _: &DevelopmentModelCredential) -> bool {
+        false
+    }
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "Preserve Adam model errors at the adapter boundary."
+)]
+fn install_local() -> ModelResult<()> {
+    let project =
+        std::env::var("GOOGLE_CLOUD_PROJECT").unwrap_or_else(|_| "oss-tenant-team-systems".into());
+    let location = std::env::var("VERTEX_AI_REGION").unwrap_or_else(|_| "global".into());
+    if project.len() < 6
+        || project.len() > 30
+        || location.is_empty()
+        || location.len() > 63
+        || ![project.as_str(), location.as_str()].iter().all(|value| {
+            value
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+    {
+        return Err(ModelError::config("Invalid local Google project/location."));
+    }
+    let host = if location == "global" {
+        "aiplatform.googleapis.com".into()
+    } else {
+        format!("{location}-aiplatform.googleapis.com")
+    };
+    let endpoint =
+        format!("https://{host}/v1/projects/{project}/locations/{location}/publishers/google");
+    adam::model::resolve::install_host_model_factory(Some(Arc::new(move |instance| {
+        validate_instance(instance)?;
+        Ok(Arc::new(native_model(&endpoint, Arc::new(GatewaySource))?) as SharedModel)
+    })));
+    Ok(())
+}
+
 /// Install a descriptor-bound provider without credential files or a metadata request at startup.
 #[expect(
     clippy::result_large_err,
     reason = "Preserve Adam's public structured model error at this adapter boundary."
 )]
 pub(crate) fn install() -> ModelResult<()> {
+    if crate::execution::ExecutionConfig::from_env()
+        .map_err(|_| ModelError::config("Invalid model configuration."))?
+        .profile
+        == crate::execution::ExecutionProfile::Local
+    {
+        return install_local();
+    }
     validate_environment(|name| std::env::var(name).ok())?;
+    if crate::model_broker::enabled() {
+        adam::model::resolve::install_host_model_factory(Some(Arc::new(|instance| {
+            validate_instance(instance)?;
+            crate::model_broker::google_model(&instance.model_id)
+        })));
+        return Ok(());
+    }
     let target = Target::from_env()?;
     let base_url = target.base_url();
     let source: Arc<dyn ModelCredentialSource> = Arc::new(Source::new(target)?);

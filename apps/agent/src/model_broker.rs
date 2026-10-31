@@ -6,7 +6,7 @@ use adam::model::{
         protocol::{CredentialKind, DevelopmentModelCredential},
         transport::{ModelAuth, ModelCredentialSource},
     },
-    providers::{AnthropicModel, OpenAiResponsesModel},
+    providers::{AnthropicModel, GoogleModel, OpenAiResponsesModel},
 };
 use adam::{BoxFuture, CancelToken};
 use serde::Deserialize;
@@ -101,6 +101,19 @@ pub(crate) fn configure() -> Result<(), String> {
         .set(config)
         .map_err(|_| "Model broker configured more than once.".to_owned())
 }
+/// Descriptor for the native Google client. Only the budgeted broker request can send.
+pub(crate) fn google_model(model: &str) -> ModelResult<SharedModel> {
+    let config = CONFIG
+        .get()
+        .and_then(Option::as_ref)
+        .ok_or_else(|| ModelError::config("Model broker is unavailable."))?;
+    Ok(Arc::new(
+        GoogleModel::new(model, ModelAuth::Source(Arc::new(NoDirectProvider)))
+            .with_vertex_base_url(format!("{}/google/v1", config.url))
+            .with_http_client(config.client.clone()),
+    ))
+}
+
 impl Config {
     fn parse(raw: &str, service: String, ca: &[u8]) -> Result<Self, String> {
         let url = url::Url::parse(raw).map_err(|_| "Invalid model broker endpoint.")?;
@@ -246,8 +259,10 @@ pub(crate) async fn stream(
         .get()
         .and_then(Option::as_ref)
         .ok_or_else(|| ModelError::config("Model broker is unavailable."))?;
-    if !matches!(model.provider(), "openai.responses" | "anthropic.messages")
-        || !request.headers.is_empty()
+    if !matches!(
+        model.provider(),
+        "openai.responses" | "anthropic.messages" | "google.vertex.chat"
+    ) || !request.headers.is_empty()
     {
         return Err(ModelError::config(
             "Hosted inference requires supported stateless transport and host-owned headers.",
@@ -277,6 +292,12 @@ pub(crate) async fn stream(
         "anthropic.messages" => Arc::new(
             AnthropicModel::new(model.model_id(), auth)
                 .with_base_url(format!("{}/anthropic/v1", config.url))
+                .with_http_client(config.client.clone())
+                .with_header("x-model-service-authorization", service),
+        ),
+        "google.vertex.chat" => Arc::new(
+            GoogleModel::new(model.model_id(), auth)
+                .with_vertex_base_url(format!("{}/google/v1", config.url))
                 .with_http_client(config.client.clone())
                 .with_header("x-model-service-authorization", service),
         ),
@@ -411,6 +432,9 @@ mod tls_tests {
                 assert!(
                     request.starts_with("POST /openai/v1/responses")
                         || request.starts_with("POST /anthropic/v1/messages")
+                        || request.starts_with(
+                            "POST /google/v1/models/gemini-4-argon:streamGenerateContent?alt=sse"
+                        )
                 );
                 assert!(
                     request
@@ -425,6 +449,8 @@ mod tls_tests {
                 let body = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_test\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":2,\"output_tokens\":3}}}\n\n";
                 let body = if request.starts_with("POST /anthropic") {
                     "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_test\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-test\",\"usage\":{\"input_tokens\":2,\"output_tokens\":0}}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\ndata: {\"type\":\"message_stop\"}\n\n"
+                } else if request.starts_with("POST /google") {
+                    "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":2,\"candidatesTokenCount\":3,\"totalTokenCount\":5}}\n\n"
                 } else {
                     body
                 };
@@ -435,7 +461,7 @@ mod tls_tests {
                 socket.write_all(response.as_bytes()).await.unwrap();
                 socket.shutdown().await.unwrap();
                 served += 1;
-                if served == 2 {
+                if served == 3 {
                     break;
                 }
             }
@@ -478,6 +504,25 @@ mod tls_tests {
             format!("Bearer {}", configured.service),
         );
         let mut stream = model.stream(ModelRequest::default()).await.unwrap();
+        while let Some(part) = stream.next().await {
+            part.unwrap();
+        }
+        let model = GoogleModel::new(
+            "gemini-4-argon",
+            ModelAuth::Source(Arc::new(PermitSource("opaque-real-call-permit".into()))),
+        )
+        .with_vertex_base_url(format!("{root}/google/v1"))
+        .with_http_client(configured.client.clone())
+        .with_header(
+            "x-model-service-authorization",
+            format!("Bearer {}", configured.service),
+        );
+        let mut stream = model
+            .stream(ModelRequest::new(vec![
+                adam_protocol::ModelMessage::user_text("hello"),
+            ]))
+            .await
+            .unwrap();
         while let Some(part) = stream.next().await {
             part.unwrap();
         }

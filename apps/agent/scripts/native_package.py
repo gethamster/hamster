@@ -116,8 +116,9 @@ def valid_execution(execution):
             or not 4096 <= execution["contextWindowTokens"] <= 2_000_000):
         return False
     return execution["modelProvider"] != "vertex" or (
-        execution.get("sandboxBackend") == "openshell"
-        and execution["profile"] in ("studio", "foundry") and execution["modelId"] == "gemini-4-argon")
+        execution["modelId"] == "gemini-4-argon" and (
+            (execution.get("sandboxBackend") == "openshell" and execution["profile"] in ("studio", "foundry"))
+            or (execution.get("sandboxBackend") == "process" and execution["profile"] == "local")))
 
 
 def clean_environment():

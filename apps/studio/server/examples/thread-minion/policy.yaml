@@ -16,16 +16,17 @@ network_policies:
         tls: skip
   # The provider-composed rule admits only the provider's known binaries. The
   # attached provider still supplies the credential; the workload never holds it.
-  anthropic_api:
-    name: anthropic_api
+  google_vertex:
+    name: google_vertex
     binaries:
       - path: /usr/local/bin/system-minion
     endpoints:
-      - host: api.anthropic.com
+      - host: aiplatform.googleapis.com
         port: 443
         protocol: rest
         access: read-write
         enforcement: enforce
+
   # Coding harnesses. Claude Code's subscription credential is injected by the
   # member's claude-subscription provider; the sandbox holds a placeholder.
   claude_code:

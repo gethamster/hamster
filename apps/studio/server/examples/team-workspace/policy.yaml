@@ -14,12 +14,12 @@ network_policies:
       - host: host.docker.internal
         port: 18793
         tls: skip
-  anthropic_api:
-    name: anthropic_api
+  google_vertex:
+    name: google_vertex
     binaries:
       - path: /usr/local/bin/system-agent
     endpoints:
-      - host: api.anthropic.com
+      - host: aiplatform.googleapis.com
         port: 443
         protocol: rest
         access: read-write

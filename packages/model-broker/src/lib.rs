@@ -2,6 +2,7 @@
 mod authority;
 mod config;
 mod contract;
+mod google;
 mod identity;
 mod policy;
 mod proxy;

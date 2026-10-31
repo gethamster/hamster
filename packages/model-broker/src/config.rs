@@ -35,7 +35,8 @@ pub(crate) struct ConnectionConfig {
     pub id: Uuid,
     pub revision: u64,
     pub verified: bool,
-    pub federation: FederationConfig,
+    pub federation: Option<FederationConfig>,
+    pub google: Option<crate::google::Config>,
     pub models: Vec<String>,
 }
 pub(crate) struct Tenant {
@@ -107,7 +108,6 @@ impl Config {
                     "unverified connection"
                 );
                 ensure!(connection_ids.insert(connection.id), "duplicate connection");
-                connection.federation.validate_for(&tenant.tenant_id)?;
                 ensure!(
                     !connection.models.is_empty()
                         && connection.models.len() <= 128
@@ -117,50 +117,78 @@ impl Config {
                             .all(|m| !m.is_empty() && m.len() <= 256),
                     "invalid model allowlist"
                 );
-                let same_identity = connection.federation.google_subject == self.google_subject
-                    && connection.federation.google_email == self.google_email;
-                match &connection.federation.owner {
-                    Owner::Platform => {
-                        ensure!(same_identity, "platform connection identity mismatch")
+                let (route, endpoint, source) = match (connection.federation, connection.google) {
+                    (Some(federation), None) => {
+                        federation.validate_for(&tenant.tenant_id)?;
+                        let same_identity = federation.google_subject == self.google_subject
+                            && federation.google_email == self.google_email;
+                        match &federation.owner {
+                            Owner::Platform => {
+                                ensure!(same_identity, "platform connection identity mismatch")
+                            }
+                            Owner::Tenant(owner) => {
+                                ensure!(
+                                    owner == &tenant.tenant_id && !same_identity,
+                                    "customer requires dedicated identity"
+                                );
+                                ensure!(
+                                    identities
+                                        .get(&federation.google_subject)
+                                        .is_none_or(|owner| owner == &tenant.tenant_id),
+                                    "customer identity shared across tenants"
+                                );
+                                identities.insert(
+                                    federation.google_subject.clone(),
+                                    tenant.tenant_id.clone(),
+                                );
+                            }
+                        }
+                        let (route, endpoint) = match federation.provider {
+                            system_model_federation::Provider::OpenAi { .. } => {
+                                ("openai.responses", "https://api.openai.com/v1/responses")
+                            }
+                            system_model_federation::Provider::Anthropic { .. } => (
+                                "anthropic.messages",
+                                "https://api.anthropic.com/v1/messages",
+                            ),
+                        };
+                        let identity =
+                            Arc::new(crate::identity::GoogleIdentity::new(if same_identity {
+                                None
+                            } else {
+                                Some(federation.google_email.clone())
+                            })?);
+                        (
+                            route,
+                            endpoint.to_owned(),
+                            CredentialSource::Federated(Arc::new(Federation::new(
+                                federation,
+                                &tenant.tenant_id,
+                                identity,
+                            )?)),
+                        )
                     }
-                    Owner::Tenant(owner) => {
-                        ensure!(
-                            owner == &tenant.tenant_id && !same_identity,
-                            "customer requires dedicated identity"
-                        );
-                        ensure!(
-                            identities
-                                .get(&connection.federation.google_subject)
-                                .is_none_or(|owner| owner == &tenant.tenant_id),
-                            "customer identity shared across tenants"
-                        );
-                        identities.insert(
-                            connection.federation.google_subject.clone(),
-                            tenant.tenant_id.clone(),
-                        );
+                    (None, Some(google)) => {
+                        let endpoint = google.endpoint(&self.google_email)?;
+                        for model in &connection.models {
+                            crate::google::validate_model(model)?;
+                        }
+                        (
+                            crate::google::ROUTE,
+                            endpoint,
+                            CredentialSource::Google(Arc::new(crate::google::Source::new(
+                                self.google_email.clone(),
+                            )?)),
+                        )
                     }
-                }
-                let route = match connection.federation.provider {
-                    system_model_federation::Provider::OpenAi { .. } => "openai.responses",
-                    system_model_federation::Provider::Anthropic { .. } => "anthropic.messages",
+                    _ => anyhow::bail!("exactly one model credential source is required"),
                 };
-                let endpoint = match route {
-                    "openai.responses" => "https://api.openai.com/v1/responses",
-                    _ => "https://api.anthropic.com/v1/messages",
-                }
-                .to_owned();
-                let source = Arc::new(crate::identity::GoogleIdentity::new(if same_identity {
-                    None
-                } else {
-                    Some(connection.federation.google_email.clone())
-                })?);
-                let federation = Federation::new(connection.federation, &tenant.tenant_id, source)?;
                 connections.push(Connection {
                     id: connection.id,
                     revision: connection.revision,
                     route,
                     models: connection.models,
-                    source: Arc::new(CredentialSource::Federated(Arc::new(federation))),
+                    source: Arc::new(source),
                     endpoint,
                 });
             }
@@ -220,6 +248,7 @@ pub(crate) fn private_file(path: &Path, max: u64) -> anyhow::Result<Zeroizing<St
 
 pub(crate) enum CredentialSource {
     Federated(Arc<Federation>),
+    Google(Arc<crate::google::Source>),
     #[cfg(test)]
     Fixed,
 }
@@ -230,6 +259,7 @@ impl CredentialSource {
         cancel: &tokio_util::sync::CancellationToken,
     ) -> anyhow::Result<Zeroizing<String>> {
         match self {
+            Self::Google(source) => source.resolve(cancel).await,
             Self::Federated(source) => Ok(Zeroizing::new(
                 source.resolve(rejected, cancel).await?.bearer().to_owned(),
             )),

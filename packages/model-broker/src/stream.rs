@@ -135,6 +135,28 @@ impl Usage {
                     continue;
                 }
                 let value: Value = serde_json::from_str(&data)?;
+                if provider == crate::google::ROUTE {
+                    anyhow::ensure!(value.get("error").is_none(), "Google inference failed");
+                    if let Some(usage) = value.get("usageMetadata") {
+                        self.input = usage["promptTokenCount"].as_u64().and_then(|n| {
+                            n.checked_add(usage["toolUsePromptTokenCount"].as_u64().unwrap_or(0))
+                        });
+                        self.output = usage["candidatesTokenCount"].as_u64().and_then(|n| {
+                            n.checked_add(usage["thoughtsTokenCount"].as_u64().unwrap_or(0))
+                        });
+                    }
+                    if let Some(candidates) = value["candidates"].as_array() {
+                        for candidate in candidates {
+                            if let Some(reason) = candidate["finishReason"].as_str() {
+                                anyhow::ensure!(
+                                    matches!(reason, "STOP" | "MAX_TOKENS"),
+                                    "Google inference incomplete"
+                                );
+                                self.terminal = true;
+                            }
+                        }
+                    }
+                }
                 match (provider, value["type"].as_str()) {
                     ("openai.responses", Some("response.completed")) => {
                         anyhow::ensure!(!self.terminal, "duplicate terminal receipt");
