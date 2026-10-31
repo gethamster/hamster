@@ -2,6 +2,9 @@
 
 SQLx records a version and checksum for each applied file. A squash is a fresh
 installation shortcut; it does not replace those receipts on an existing database.
+The separately deployed hosted history, including its early OIDC migration,
+is preserved in [hosted_migrations](../hosted_migrations/README.md) and selected
+by its original version-3 checksum.
 `studio migrate` recognizes the original version-1 checksum and continues this
 append-only history. It never edits, deletes, or baselines migration ledger rows.
 
