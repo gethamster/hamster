@@ -169,13 +169,63 @@ impl Vaults {
     }
 }
 
-struct Ingress {
+pub(super) struct Ingress {
     upstream: String,
     http: reqwest::Client,
     vaults: Arc<Vaults>,
 }
 
 impl Ingress {
+    pub(super) fn new(upstream: String, vault_dir: std::path::PathBuf) -> Result<Self> {
+        Ok(Self {
+            upstream: upstream.trim_end_matches('/').into(),
+            vaults: Arc::new(Vaults::new(vault_dir)?),
+            http: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(30))
+                .build()?,
+        })
+    }
+
+    /// The host supplies authority after receiving a request over the gateway.
+    pub(super) async fn dispatch(
+        &self,
+        request: crate::system_relay::Request,
+        binding: &str,
+        token: &str,
+    ) -> Result<crate::system_relay::Reply> {
+        anyhow::ensure!(
+            crate::system_relay::allowed_path(&request.path),
+            "unsupported callback"
+        );
+        anyhow::ensure!(request.body.len() <= LIMIT, "callback too large");
+        let mut headers = hyper::HeaderMap::new();
+        headers.insert(BINDING, binding.parse()?);
+        headers.insert(header::AUTHORIZATION, format!("Bearer {token}").parse()?);
+        let response = if request.path == VAULT_PATH {
+            self.vault(&headers, Bytes::from(request.body)).await
+        } else {
+            let mut upstream = self
+                .http
+                .post(format!("{}{}", self.upstream, request.path))
+                .headers(headers)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(request.body);
+            if let Some(assertion) = request.assertion {
+                anyhow::ensure!(assertion.len() <= 16384, "assertion too large");
+                upstream = upstream.header("x-adam-tool-assertion", assertion);
+            }
+            self.relay(upstream).await?
+        };
+        let status = response.status().as_u16();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        Ok(crate::system_relay::Reply {
+            status,
+            body: String::from_utf8(bytes.to_vec())?,
+        })
+    }
+
     async fn handle(&self, request: Request<Incoming>) -> Response<Full<Bytes>> {
         let route = match admit(&request) {
             Ok(route) => route,

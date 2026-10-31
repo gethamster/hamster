@@ -9,6 +9,7 @@ mod boot;
 mod config;
 mod ingress;
 mod openshell;
+mod relay;
 mod state;
 
 use anyhow::{Context, Result, bail};
@@ -16,7 +17,7 @@ use config::Config;
 use openshell::{Create, OpenShell};
 use serde_json::{Value, json};
 use state::{Record, Store, workspace_key};
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::process::Child;
 
 pub use ingress::main as ingress_main;
@@ -43,7 +44,14 @@ struct Owner {
     openshell: OpenShell,
     store: Store,
     http: reqwest::Client,
-    forwards: HashMap<String, Child>,
+    forwards: HashMap<String, Forward>,
+    relays: HashMap<String, tokio::task::JoinHandle<()>>,
+    ingress: Arc<ingress::Ingress>,
+}
+
+struct Forward {
+    agent: Child,
+    relay: Child,
 }
 
 fn text<'a>(work: &'a Value, field: &str) -> Result<&'a str> {
@@ -64,6 +72,10 @@ impl Owner {
             Config::openshell_environment(),
         )?;
         Ok(Self {
+            ingress: Arc::new(ingress::Ingress::new(
+                config.system_url.clone(),
+                config.root.join("vault"),
+            )?),
             store: Store::open(&config.root)?,
             openshell,
             http: reqwest::Client::builder()
@@ -71,6 +83,7 @@ impl Owner {
                 .timeout(Duration::from_secs(30))
                 .build()?,
             forwards: HashMap::new(),
+            relays: HashMap::new(),
             config,
         })
     }
@@ -83,7 +96,7 @@ impl Owner {
         let response = self
             .http
             .post(url)
-            .bearer_auth(&self.config.token)
+            .bearer_auth(self.config.identity.bearer().await?)
             .json(&body)
             .send()
             .await?;
@@ -143,7 +156,13 @@ impl Owner {
 
     /// The lowest port from `base` not held by any record.
     fn free_port(&self, base: u16) -> u16 {
-        let used: Vec<u16> = self.store.records.values().map(|r| r.port).collect();
+        let used: Vec<u16> = self
+            .store
+            .records
+            .values()
+            .flat_map(|r| [Some(r.port), r.relay_port])
+            .flatten()
+            .collect();
         (base..).find(|port| !used.contains(port)).unwrap_or(base)
     }
 
@@ -228,6 +247,7 @@ impl Owner {
         let binding = boot::Binding::thread(&activation, sandbox, &record.name, generation)?;
         self.boot(&record.name, &binding, &activation, codex.as_deref())
             .await?;
+        self.start_relay(thread, &binding.binding_id, generation)?;
         boot::healthy(&self.http, record.port, 240).await?;
         self.api(json!({"action": "ready", "threadId": thread, "generation": generation}))
             .await?;
@@ -488,6 +508,7 @@ impl Owner {
         let binding =
             boot::Binding::workspace(&activation, project, sandbox, &record.name, generation)?;
         self.boot(&record.name, &binding, &activation, None).await?;
+        self.start_relay(&key, &binding.binding_id, generation)?;
         boot::healthy(&self.http, record.port, 240).await?;
         self.api(
             json!({"action": "workspace_ready", "projectId": project, "generation": generation}),
@@ -523,6 +544,11 @@ impl Owner {
             if sandbox.phase == "Ready" && self.forward(&key).is_err() {
                 continue;
             }
+            if sandbox.phase == "Ready" {
+                if let (Some(binding), Some(generation)) = (&record.binding_id, record.generation) {
+                    let _ = self.start_relay(&key, binding, generation);
+                }
+            }
             if record.is_workspace() && boot::healthy(&self.http, record.port, 20).await.is_err() {
                 let project = key.trim_start_matches("workspace:");
                 let lost = self
@@ -544,27 +570,71 @@ impl Owner {
     fn forward(&mut self, key: &str) -> Result<()> {
         let record = self.store.get(key)?.clone();
         boot::stop_recorded_forward(&record);
-        if let Some(mut child) = self.forwards.remove(key) {
-            let _ = child.start_kill();
+        if let Some(mut forward) = self.forwards.remove(key) {
+            let _ = forward.agent.start_kill();
+            let _ = forward.relay.start_kill();
         }
         let log = self
             .config
             .root
             .join(format!("forward-{}.log", record.name));
-        let child = self
+        let mut child = self
             .openshell
             .forward(&record.name, AGENT_PORT, record.port, &log)?;
         let pid = child.id();
-        self.forwards.insert(key.to_owned(), child);
+        let relay_port = record.relay_port.unwrap_or_else(|| self.free_port(19000));
+        let relay = match self.openshell.forward(
+            &record.name,
+            crate::system_relay::PORT,
+            relay_port,
+            &self.config.root.join(format!("relay-{}.log", record.name)),
+        ) {
+            Ok(relay) => relay,
+            Err(error) => {
+                let _ = child.start_kill();
+                return Err(error);
+            }
+        };
+        let relay_pid = relay.id();
+        self.forwards.insert(
+            key.to_owned(),
+            Forward {
+                agent: child,
+                relay,
+            },
+        );
         self.store.update(key, |r| Record {
             forward_pid: pid,
+            relay_port: Some(relay_port),
+            relay_forward_pid: relay_pid,
             ..r
         })
     }
 
+    fn start_relay(&mut self, key: &str, binding: &str, generation: i64) -> Result<()> {
+        if let Some(task) = self.relays.remove(key) {
+            task.abort();
+        }
+        let mut record = self.store.get(key)?.clone();
+        record.binding_id = Some(binding.to_owned());
+        record.generation = Some(generation);
+        let task = relay::start(
+            &record,
+            self.config.system_url.clone(),
+            self.config.identity.clone(),
+            self.ingress.clone(),
+        )?;
+        self.relays.insert(key.to_owned(), task);
+        Ok(())
+    }
+
     async fn unforward(&mut self, key: &str) {
-        if let Some(mut child) = self.forwards.remove(key) {
-            let _ = child.kill().await;
+        if let Some(task) = self.relays.remove(key) {
+            task.abort();
+        }
+        if let Some(mut forward) = self.forwards.remove(key) {
+            let _ = forward.agent.kill().await;
+            let _ = forward.relay.kill().await;
         } else if let Some(record) = self.store.records.get(key) {
             // A previous owner process may have exited; stop only its exact forward.
             boot::stop_recorded_forward(record);
@@ -576,10 +646,13 @@ impl Owner {
         let exited: Vec<String> = self
             .forwards
             .iter_mut()
-            .filter_map(|(key, child)| matches!(child.try_wait(), Ok(Some(_))).then(|| key.clone()))
+            .filter_map(|(key, forward)| {
+                (matches!(forward.agent.try_wait(), Ok(Some(_)))
+                    || matches!(forward.relay.try_wait(), Ok(Some(_))))
+                .then(|| key.clone())
+            })
             .collect();
         for key in exited {
-            self.forwards.remove(&key);
             self.store
                 .record(json!({"event": "forward_restarted", "subject": key}));
             self.forward(&key)?;

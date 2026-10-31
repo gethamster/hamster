@@ -224,19 +224,21 @@ pub async fn healthy(http: &reqwest::Client, port: u16, attempts: u32) -> Result
 /// Stops a forward a previous owner process recorded, only if it is still that
 /// exact `openshell forward service <name>` process.
 pub fn stop_recorded_forward(record: &Record) {
-    let Some(pid) = record.forward_pid else {
-        return;
-    };
-    let command = std::process::Command::new("ps")
-        .args(["-o", "command=", "-p", &pid.to_string()])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
-    if command.contains(&format!("forward service {} ", record.name)) {
-        let _ = std::process::Command::new("kill")
-            .arg(pid.to_string())
-            .status();
-        std::thread::sleep(Duration::from_millis(500));
+    for pid in [record.forward_pid, record.relay_forward_pid]
+        .into_iter()
+        .flatten()
+    {
+        let command = std::process::Command::new("ps")
+            .args(["-o", "command=", "-p", &pid.to_string()])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        if command.contains(&format!("forward service {} ", record.name)) {
+            let _ = std::process::Command::new("kill")
+                .arg(pid.to_string())
+                .status();
+            std::thread::sleep(Duration::from_millis(500));
+        }
     }
 }
 
