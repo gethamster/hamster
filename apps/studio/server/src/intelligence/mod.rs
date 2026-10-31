@@ -127,6 +127,7 @@ async fn native_claims(
             .map_err(|_| AppError::Unauthorized)?;
         return Ok((native_assertion(headers, id, &secret)?, None));
     };
+    crate::team_work::minion::authorize_binding(state, headers).await?;
     let (binding, key) = match crate::team_work::minion::active(state, binding).await {
         Ok(found) => found,
         Err(AppError::Unauthorized) => {

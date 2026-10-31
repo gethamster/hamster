@@ -174,6 +174,20 @@ async fn no_store(
 }
 
 pub async fn service_auth(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> AppResult<system_identity::Principal> {
+    let principal = principal_auth(state, headers).await?;
+    let expected = studio_core::env::var("SYSTEM_AGENT_SERVICE_SUBJECT")
+        .map_err(|_| AppError::Unauthorized)?;
+    if principal.subject() != expected {
+        return Err(AppError::Forbidden);
+    }
+    Ok(principal)
+}
+
+/// Authenticate identity only; callers must apply their resource and execution grants.
+pub async fn principal_auth(
     _state: &AppState,
     headers: &HeaderMap,
 ) -> AppResult<system_identity::Principal> {
@@ -185,19 +199,19 @@ pub async fn service_auth(
         .and_then(|h| h.to_str().ok())
         .and_then(|h| h.strip_prefix("Bearer "))
         .ok_or(AppError::Unauthorized)?;
-    let expected = studio_core::env::var("SYSTEM_AGENT_SERVICE_SUBJECT")
-        .map_err(|_| AppError::Unauthorized)?;
     let path = studio_core::env::var("SYSTEM_SERVICE_IDENTITY_FILE")
         .map_err(|_| AppError::Unauthorized)?;
     let identity = system_identity::ServiceClient::load(std::path::Path::new(&path))
         .map_err(|_| AppError::Unauthorized)?;
+    let issuer = studio_core::env::var("STUDIO_OIDC_ISSUER")
+        .map_err(|_| AppError::Unauthorized)?;
+    if identity.principal().issuer() != issuer {
+        return Err(AppError::Unauthorized);
+    }
     let verified = identity
         .verify_peer(token)
         .await
         .map_err(|_| AppError::Unauthorized)?;
-    if verified.principal.subject() != expected {
-        return Err(AppError::Forbidden);
-    }
     Ok(verified.principal)
 }
 

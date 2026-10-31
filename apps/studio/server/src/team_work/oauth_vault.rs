@@ -10,45 +10,21 @@ use crate::{
 };
 use axum::{Json, Router, extract::State, http::HeaderMap, routing::post};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 
 pub fn router() -> Router<AppState> {
     Router::new().route("/internal/agent/oauth/authorize", post(authorize))
 }
 
-fn presented(headers: &HeaderMap) -> AppResult<&str> {
-    headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .ok_or(AppError::Unauthorized)
-}
-
-fn matches(supplied: &str, key: &str) -> bool {
-    Sha256::digest(supplied.as_bytes())
-        .as_slice()
-        .ct_eq(Sha256::digest(key.as_bytes()).as_slice())
-        .unwrap_u8()
-        == 1
-}
-
-/// The vault scope for an authenticated binding.
+/// The vault scope is derived from an authenticated, live sandbox binding.
 pub(crate) async fn scope(state: &AppState, headers: &HeaderMap) -> AppResult<String> {
-    let id = minion::requested_binding(headers)?.ok_or(AppError::Unauthorized)?;
-    let supplied = presented(headers)?;
-    if let Ok((binding, key)) = workspace::active(state, id).await {
-        return if matches(supplied, &key) {
-            Ok(format!("workspace:{}", binding.project))
-        } else {
-            Err(AppError::Unauthorized)
-        };
-    }
-    let (binding, key) = minion::active(state, id).await?;
-    if matches(supplied, &key) {
-        Ok(format!("thread:{}", binding.thread))
-    } else {
-        Err(AppError::Unauthorized)
+    let id = minion::authorize_binding(state, headers).await?;
+    match workspace::active(state, id).await {
+        Ok((binding, _)) => Ok(format!("workspace:{}", binding.project)),
+        Err(AppError::Unauthorized) => {
+            let (binding, _) = minion::active(state, id).await?;
+            Ok(format!("thread:{}", binding.thread))
+        }
+        Err(error) => Err(error),
     }
 }
 

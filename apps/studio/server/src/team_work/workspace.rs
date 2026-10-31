@@ -294,22 +294,8 @@ pub(crate) async fn bearer(
     let Some(id) = minion::requested_binding(headers)? else {
         return Ok(None);
     };
-    let (binding, key) = active(state, id).await?;
-    let supplied = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .ok_or(AppError::Unauthorized)?;
-    use subtle::ConstantTimeEq;
-    let expected = Sha256::digest(key.as_bytes());
-    if Sha256::digest(supplied.as_bytes())
-        .as_slice()
-        .ct_eq(expected.as_slice())
-        .unwrap_u8()
-        != 1
-    {
-        return Err(AppError::Unauthorized);
-    }
+    minion::authorize_binding(state, headers).await?;
+    let (binding, _) = active(state, id).await?;
     Ok(Some(binding))
 }
 
