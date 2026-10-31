@@ -19,6 +19,8 @@ mod test_fixture;
 
 #[cfg(test)]
 mod local_dogfood;
+#[cfg(test)]
+mod live_identity;
 
 /// Unmodified OpenShell v0.1.6 wire contracts.
 #[allow(clippy::all, rustdoc::invalid_html_tags)]

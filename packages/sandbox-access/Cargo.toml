@@ -45,6 +45,7 @@ protoc-bin-vendored = "3"
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
+system-identity = { path = "../identity" }
 ring = "0.17"
 tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
