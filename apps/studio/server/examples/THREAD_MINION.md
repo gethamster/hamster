@@ -10,18 +10,25 @@ observed results and limits. This is local evidence, not release qualification.
 
 | Process | Placement | Authority it holds |
 | --- | --- | --- |
-| Studio/API fixture (`local_team`) | host | Postgres, service secret, lifecycle API |
-| Top-level Chief (`system-agent serve`) | host | MCP bridge; service secret; no thread work |
-| Lifecycle owner (`system-agent minion-owner`) | host | lifecycle bearer, OpenShell gateway CLI state |
-| Minion ingress (`system-agent minion-ingress`) | host | TLS key only; forwards the scoped callback paths |
-| Thread minion (`system-minion-entry`) | thread sandbox | one generation's derived key, public CA |
+| Studio/API fixture (`local_team`) | host | System grants and identity provisioning |
+| Top-level Chief (`system-agent serve`) | host | MCP bridge and renewable runtime identity |
+| Lifecycle owner (`system-agent minion-owner`) | host | Renewable owner identity and OpenShell CLI state |
+| Callback relay (`system-agent system-relay`) | sandbox loopback | Bounded callback queue; no host credential |
+| Thread minion (`system-minion-entry`) | thread sandbox | One generation's session context |
 
-System derives `HMAC-SHA256(service secret, "system-thread-minion:v1:" + binding)`
-per provider generation. The sandbox receives only that key. A newer generation
-or an acknowledged suspension revokes it. Minion callbacks carry
-`x-system-minion-binding`; System verifies the key, conversation, actor, grant
-and allowed capabilities. Minion-placed conversations reject service-secret
-callbacks, and System never falls back to the host runtime for them.
+System registers a persistent Delivery principal for each thread and records
+short-lived Zitadel tokens against the current binding and generation. The host
+owner obtains those tokens, polls the guest's loopback relay through an
+OpenShell service forward, and attaches the matching token before forwarding an
+allowlisted callback to System. The guest never receives host service credentials
+or the ability to choose a System origin.
+
+Callbacks carry `x-system-minion-binding`. System checks the agent principal,
+issued token, live generation, conversation, actor, grant and capability. A newer
+generation or acknowledged suspension revokes the previous execution authority.
+The existing generation-specific session assertions remain in this candidate;
+they do not replace the principal and generation checks. Minion-placed
+conversations never fall back to the host runtime.
 
 Lifecycle: `requested → starting → active → suspend_requested → quiesced →
 suspending → suspended`, then a delivery records one wake request. The minion
@@ -34,17 +41,15 @@ runtime so a second owner cannot start.
 ## Run it
 
 `cargo dev` (see `apps/cli/README.md`) builds the images and runs the whole stack,
-including the owner and ingress. To run the owner by hand against another stack:
+including the owner and sandbox loopback relay. To run the owner by hand against another stack:
 
 ```sh
-SYSTEM_MINION_OWNER_TOKEN=<lifecycle bearer> XDG_CONFIG_HOME=… XDG_STATE_HOME=… \
-OPENSHELL_LOCAL_TLS_DIR=… system-agent minion-owner --runtime <private dir> \
+SYSTEM_SERVICE_IDENTITY_FILE=<private owner identity JSON> \
+XDG_CONFIG_HOME=… XDG_STATE_HOME=… OPENSHELL_LOCAL_TLS_DIR=… \
+system-agent minion-owner --runtime <private dir> \
   --openshell-cli <openshell> --gateway <name> --image sha256:<minion image ID> \
   --policy <thread-minion policy> --workspace-image sha256:<workspace image ID> \
-  --workspace-policy <team-workspace policy> --system-url http://127.0.0.1:<studio> \
-  --ingress-ca <ingress CA PEM> --ingress-url https://host.docker.internal:<ingress>/
-system-agent minion-ingress --certificate <PEM> --key <PEM> --port <ingress> \
-  --system-url http://127.0.0.1:<studio>
+  --workspace-policy <team-workspace policy> --system-url http://127.0.0.1:<studio>
 ```
 
 The runtime directory holds `execution.json`, the owner's records
@@ -53,8 +58,8 @@ members' Codex sign-ins under `credentials/<member>/`. Use immutable image IDs,
 never tags. Images contain `/usr/local/share/system-minion/{source,binary}.sha256`.
 
 Minions use the gateway's `anthropic` provider; the workload never receives the
-provider key. `policy.yaml` allows only `/usr/local/bin/system-minion` to reach the
-ingress and `api.anthropic.com`. Confirm with `openshell policy get NAME --full -o json`.
+provider key. `policy.yaml` permits the configured model route and denies direct System
+egress. The guest uses its loopback callback relay. Confirm with `openshell policy get NAME --full -o json`.
 
 ## Exercise it
 

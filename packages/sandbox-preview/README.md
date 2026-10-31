@@ -4,7 +4,7 @@
 OpenShell sandbox. It is a separate trusted service; it changes no sandbox image,
 native agent, SDK, access proxy or gateway contract. It compiles the exact
 OpenShell 0.1.6 protobuf sources already pinned under `sandbox-access/proto`.
-The access runtime and its JWT dependencies are not linked.
+The access runtime is not linked; the shared identity client owns renewable credentials.
 
 ## Configuration and deployment
 
