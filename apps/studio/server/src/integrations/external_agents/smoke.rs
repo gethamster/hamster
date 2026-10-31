@@ -34,10 +34,7 @@ async fn call(
                 .uri("/internal/agent-access/operations")
                 .header(
                     "authorization",
-                    format!(
-                        "Bearer {}",
-                        state.config.harness_service_secret.as_deref().unwrap()
-                    ),
+                    format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
                 )
                 .header("content-type", "application/json")
                 .body(Body::from(

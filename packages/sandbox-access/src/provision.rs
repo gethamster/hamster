@@ -153,6 +153,11 @@ pub async fn enroll(
     registration
         .validate()
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant_identity"))?;
+    if registration.principal.issuer() == app.identity.policy_principal().issuer()
+        && registration.audience != app.config.audience
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "issuer_audience_mismatch"));
+    }
     let principal = &registration.principal;
     binding.tenant_principal = principal.gateway_subject();
     binding.owner_principal = registration
