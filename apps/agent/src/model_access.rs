@@ -33,12 +33,12 @@ pub fn install_from_env() -> ModelAuthResult<()> {
     let provider = crate::execution::ExecutionConfig::from_env()
         .map_err(|_| ModelAuthError::message("Invalid System model configuration."))?
         .provider;
+    crate::model_broker::configure().map_err(ModelAuthError::message)?;
     if provider == crate::execution::ModelProvider::Vertex {
         return crate::vertex::install().map_err(|_| ModelAuthError::message(
             "Native Vertex requires its attached service account and bounded model configuration."
         ));
     }
-    crate::model_broker::configure().map_err(ModelAuthError::message)?;
     crate::model_access_federation::install().map_err(ModelAuthError::message)?;
     if provider == crate::execution::ModelProvider::Tuara {
         // The explicit ModelInstance names only this key; no OpenAI/dev-login fallback.

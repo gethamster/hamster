@@ -41,9 +41,12 @@ fn public_binding_pins_the_actual_native_metadata_principal_and_model() {
     assert!(changed.validate().is_err());
 }
 #[test]
-fn consumer_google_exchange_attestation_cannot_enroll_vertex() {
+fn hosted_google_enrollment_requires_platform_ownership() {
     let now = Utc::now() - Duration::seconds(1);
     let args = json!({"tenant_id":"foundry","provider":PROVIDER,"ownership":"platform","connection_revision":1,
         "google_subject":"103490330938874148670","enrollment_id":"not-native-identity","exchange_verified_at":now,"inference_verified_at":now});
-    assert!(connections::validate_enrollment(&args, "foundry").is_err());
+    assert!(connections::validate_enrollment(&args, "foundry").is_ok());
+    let mut customer = args;
+    customer["ownership"] = json!("customer");
+    assert!(connections::validate_enrollment(&customer, "foundry").is_err());
 }

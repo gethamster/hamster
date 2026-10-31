@@ -266,6 +266,13 @@ fn native_model(
 )]
 pub(crate) fn install() -> ModelResult<()> {
     validate_environment(|name| std::env::var(name).ok())?;
+    if crate::model_broker::enabled() {
+        adam::model::resolve::install_host_model_factory(Some(Arc::new(|instance| {
+            validate_instance(instance)?;
+            crate::model_broker::google_model(&instance.model_id)
+        })));
+        return Ok(());
+    }
     let target = Target::from_env()?;
     let base_url = target.base_url();
     let source: Arc<dyn ModelCredentialSource> = Arc::new(Source::new(target)?);
