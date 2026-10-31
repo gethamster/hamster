@@ -119,6 +119,11 @@ pub(super) fn start(
                     body: "{\"error\":\"System authorization unavailable\"}".into(),
                 }
             });
+            if response.status == 401 {
+                // Revocation can invalidate an otherwise unexpired token. Renew on
+                // the next operation without replaying this operation's effects.
+                cached = None;
+            }
             // Do not replay an ambiguous mutation. The caller reconciles its operation ID.
             let _ = http
                 .post(format!("{base}/_relay/reply/{id}"))
