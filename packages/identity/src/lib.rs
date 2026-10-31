@@ -96,6 +96,61 @@ pub enum Error {
     InvalidToken,
 }
 
+/// Select one signing key for a supported asymmetric OIDC algorithm.
+///
+/// # Errors
+/// Rejects ambiguous key IDs, non-signing keys, algorithm mismatches and symmetric keys.
+pub fn verification_key(
+    keys: &JwkSet,
+    kid: &str,
+    algorithm: Algorithm,
+) -> Result<DecodingKey, Error> {
+    use jsonwebtoken::jwk::{KeyAlgorithm, KeyOperations, PublicKeyUse};
+    if !identifier(kid) || kid.len() > 256 {
+        return Err(Error::InvalidToken);
+    }
+    let mut matching = keys
+        .keys
+        .iter()
+        .filter(|key| key.common.key_id.as_deref() == Some(kid));
+    let key = matching.next().ok_or(Error::InvalidToken)?;
+    if matching.next().is_some() {
+        return Err(Error::InvalidToken);
+    }
+    let expected = match algorithm {
+        Algorithm::RS256 => KeyAlgorithm::RS256,
+        Algorithm::RS384 => KeyAlgorithm::RS384,
+        Algorithm::RS512 => KeyAlgorithm::RS512,
+        Algorithm::ES256 => KeyAlgorithm::ES256,
+        Algorithm::ES384 => KeyAlgorithm::ES384,
+        Algorithm::EdDSA => KeyAlgorithm::EdDSA,
+        _ => return Err(Error::InvalidToken),
+    };
+    if key
+        .common
+        .public_key_use
+        .as_ref()
+        .is_some_and(|v| *v != PublicKeyUse::Signature)
+        || key
+            .common
+            .key_operations
+            .as_ref()
+            .is_some_and(|v| !v.contains(&KeyOperations::Verify))
+        || key
+            .common
+            .key_algorithm
+            .as_ref()
+            .is_some_and(|v| *v != expected)
+    {
+        return Err(Error::InvalidToken);
+    }
+    let encoded = serde_json::to_value(key).map_err(|_| Error::InvalidToken)?;
+    if algorithm == Algorithm::EdDSA && (encoded["kty"] != "OKP" || encoded["crv"] != "Ed25519") {
+        return Err(Error::InvalidToken);
+    }
+    DecodingKey::from_jwk(key).map_err(|_| Error::InvalidToken)
+}
+
 /// Verify an Ed25519 token against an explicitly trusted public key set.
 ///
 /// # Errors
@@ -122,26 +177,7 @@ pub fn verify(
         .kid
         .filter(|v| identifier(v))
         .ok_or(Error::InvalidToken)?;
-    let mut matching = keys
-        .keys
-        .iter()
-        .filter(|k| k.common.key_id.as_deref() == Some(&kid));
-    let key = matching.next().ok_or(Error::InvalidToken)?;
-    if matching.next().is_some() {
-        return Err(Error::InvalidToken);
-    }
-    let encoded = serde_json::to_value(key).map_err(|_| Error::InvalidToken)?;
-    if encoded["kty"] != "OKP"
-        || encoded["crv"] != "Ed25519"
-        || encoded.get("alg").is_some_and(|v| v != "EdDSA")
-        || encoded.get("use").is_some_and(|v| v != "sig")
-        || encoded.get("key_ops").is_some_and(|v| {
-            v.as_array()
-                .is_none_or(|ops| !ops.iter().any(|op| op == "verify"))
-        })
-    {
-        return Err(Error::InvalidToken);
-    }
+    let key = verification_key(keys, &kid, Algorithm::EdDSA)?;
     let mut validation = Validation::new(Algorithm::EdDSA);
     validation.set_issuer(&[trust.issuer]);
     validation.set_audience(&[trust.audience]);
@@ -149,13 +185,9 @@ pub fn verify(
     // Check time against one caller-supplied clock below, without implicit leeway.
     validation.validate_exp = false;
     validation.validate_nbf = false;
-    let claims = decode::<Value>(
-        token,
-        &DecodingKey::from_jwk(key).map_err(invalid)?,
-        &validation,
-    )
-    .map_err(invalid)?
-    .claims;
+    let claims = decode::<Value>(token, &key, &validation)
+        .map_err(invalid)?
+        .claims;
     let issued_at = claims["iat"].as_u64().ok_or(Error::InvalidToken)?;
     let expires_at = claims["exp"].as_u64().ok_or(Error::InvalidToken)?;
     if issued_at > now

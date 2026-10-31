@@ -487,47 +487,9 @@ impl ZitadelClient {
     }
 }
 fn verification_key(jwks: &JwkSet, kid: &str, algorithm: Algorithm) -> AppResult<DecodingKey> {
-    use jsonwebtoken::jwk::{KeyAlgorithm, KeyOperations, PublicKeyUse};
-    if kid.is_empty() || kid.len() > 256 {
-        return Err(AppError::Unauthorized);
-    }
-    let mut matching = jwks
-        .keys
-        .iter()
-        .filter(|key| key.common.key_id.as_deref() == Some(kid));
-    let key = matching.next().ok_or(AppError::Unauthorized)?;
-    if matching.next().is_some() {
-        return Err(AppError::Unauthorized);
-    }
-    let expected = match algorithm {
-        Algorithm::RS256 => KeyAlgorithm::RS256,
-        Algorithm::RS384 => KeyAlgorithm::RS384,
-        Algorithm::RS512 => KeyAlgorithm::RS512,
-        Algorithm::ES256 => KeyAlgorithm::ES256,
-        Algorithm::ES384 => KeyAlgorithm::ES384,
-        Algorithm::EdDSA => KeyAlgorithm::EdDSA,
-        _ => return Err(AppError::Unauthorized),
-    };
-    if key
-        .common
-        .public_key_use
-        .as_ref()
-        .is_some_and(|purpose| *purpose != PublicKeyUse::Signature)
-        || key
-            .common
-            .key_operations
-            .as_ref()
-            .is_some_and(|ops| !ops.contains(&KeyOperations::Verify))
-        || key
-            .common
-            .key_algorithm
-            .as_ref()
-            .is_some_and(|alg| *alg != expected)
-    {
-        return Err(AppError::Unauthorized);
-    }
-    DecodingKey::from_jwk(key).map_err(|_| AppError::Unauthorized)
+    system_identity::verification_key(jwks, kid, algorithm).map_err(|_| AppError::Unauthorized)
 }
+
 pub fn segment(s: &str) -> AppResult<String> {
     if s.is_empty()
         || s.len() > 256
@@ -820,6 +782,9 @@ pub(super) async fn ensure_identity(
     email: Option<&str>,
     recovery: bool,
 ) -> AppResult<Uuid> {
+    let principal =
+        system_identity::Principal::new(issuer, subject).map_err(|_| AppError::Unauthorized)?;
+    let (issuer, subject) = (principal.issuer(), principal.subject());
     if let Some(id)=sqlx::query_scalar::<_,Uuid>("SELECT e.user_id FROM external_identities e JOIN users u ON u.id=e.user_id WHERE e.issuer=$1 AND e.subject=$2 AND u.active").bind(issuer).bind(subject).fetch_optional(&mut *conn).await?{return Ok(id);}
     if sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM external_identities WHERE issuer=$1 AND subject=$2)",

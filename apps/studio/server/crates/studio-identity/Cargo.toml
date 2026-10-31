@@ -6,6 +6,7 @@ publish = false
 description = "Studio sign-in, federation, authorization, agent access and application state"
 
 [dependencies]
+system-identity.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true

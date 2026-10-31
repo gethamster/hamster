@@ -2688,6 +2688,7 @@ dependencies = [
  "studio-core",
  "studio-db",
  "subtle",
+ "system-identity",
  "tempfile",
  "tokio",
  "tower",
@@ -2742,6 +2743,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.6",
+]
+
+[[package]]
+name = "system-identity"
+version = "0.1.0"
+dependencies = [
+ "jsonwebtoken",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
