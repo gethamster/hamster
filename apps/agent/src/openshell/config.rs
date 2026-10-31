@@ -14,7 +14,7 @@ pub struct Config {
     pub workload_template: String,
     pub template_version: String,
     pub image: String,
-    pub token: String,
+    pub identity_file: PathBuf,
     pub ca_file: Option<PathBuf>,
     pub state: PathBuf,
     pub network_profile: Option<Profile>,
@@ -27,7 +27,7 @@ impl Config {
             workload_template: env::var("SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE")?,
             template_version: env::var("SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE_VERSION")?,
             image: env::var("SYSTEM_AGENT_OPENSHELL_IMAGE")?,
-            token: env::var("SYSTEM_AGENT_OPENSHELL_TOKEN")?,
+            identity_file: PathBuf::from(env::var("SYSTEM_SERVICE_IDENTITY_FILE")?),
             ca_file: env::var("SYSTEM_AGENT_OPENSHELL_CA_FILE")
                 .ok()
                 .map(PathBuf::from),
@@ -89,10 +89,8 @@ impl Config {
             "invalid OpenShell image digest"
         );
         ensure!(
-            self.token.len() >= 32
-                && self.token.len() <= 8192
-                && !self.token.chars().any(char::is_control),
-            "invalid OpenShell service credential"
+            self.identity_file.is_absolute(),
+            "OpenShell service identity path must be absolute"
         );
         ensure!(
             self.state.is_absolute(),
@@ -112,7 +110,7 @@ impl Config {
             workload_template: "system-agent".into(),
             template_version: "1".into(),
             image: format!("registry.invalid/guest@sha256:{}", "a".repeat(64)),
-            token: "test-token-000000000000000000000000".into(),
+            identity_file: "/synthetic/identity.json".into(),
             ca_file: None,
             state: "/tmp/system-openshell-tests".into(),
             network_profile: None,

@@ -461,7 +461,10 @@ pub(super) async fn fixture_options(
     let incoming = futures::stream::unfold(listener, |listener| async move {
         Some((listener.accept().await.map(|v| v.0), listener))
     });
+    let identity = crate::openshell::identity_fixture::IdentityFixture::start().await;
+    let identity_file = identity.path.clone();
     let server = tokio::spawn(async move {
+        let _identity = identity;
         tonic::transport::Server::builder()
             .add_service(Fixture {
                 root: Arc::new(tempfile::tempdir().unwrap()),
@@ -474,6 +477,7 @@ pub(super) async fn fixture_options(
             .unwrap();
     });
     let mut config = Config::fixture();
+    config.identity_file = identity_file;
     config.endpoint = format!("http://{address}");
     let rpc = Rpc::connect(
         Arc::new(config),
@@ -528,7 +532,10 @@ pub(super) async fn tls_fixture() -> (
                 }
             }
         });
+    let identity = crate::openshell::identity_fixture::IdentityFixture::start().await;
+    let identity_file = identity.path.clone();
     let server = tokio::spawn(async move {
+        let _identity = identity;
         tonic::transport::Server::builder()
             .add_service(Fixture {
                 root: Arc::new(tempfile::tempdir().unwrap()),
@@ -544,6 +551,7 @@ pub(super) async fn tls_fixture() -> (
     let ca = certificates.path().join("ca.pem");
     std::fs::write(&ca, leaf.cert.pem()).unwrap();
     let mut config = Config::fixture();
+    config.identity_file = identity_file;
     config.endpoint = format!("https://localhost:{port}");
     config.ca_file = Some(ca);
     let context = Context {

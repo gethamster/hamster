@@ -305,6 +305,11 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     #[ignore = "mutates isolated process environment; run this HTTP smoke alone"]
     async fn private_work_broker_transport_preserves_signed_scope() -> anyhow::Result<()> {
+        let identity = crate::openshell::identity_fixture::IdentityFixture::start().await;
+        unsafe {
+            std::env::set_var("SYSTEM_SERVICE_IDENTITY_FILE", &identity.path);
+        }
+
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let origin = format!("http://{}", listener.local_addr()?);
         let secret = uuid::Uuid::new_v4().to_string().repeat(2);

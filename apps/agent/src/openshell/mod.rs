@@ -14,4 +14,6 @@ pub use preview::{Preview, forward_preview};
 mod tests;
 
 #[cfg(test)]
+pub(crate) mod identity_fixture;
+#[cfg(test)]
 mod transport_tests;

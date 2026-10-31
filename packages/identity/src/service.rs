@@ -78,6 +78,11 @@ impl ServiceClient {
         &self.principal
     }
 
+    /// The resource audience this client requests and verifies.
+    pub fn audience(&self) -> &str {
+        &self.config.audience
+    }
+
     /// Verify a peer's token against the issuer's current authorization state.
     ///
     /// # Errors
