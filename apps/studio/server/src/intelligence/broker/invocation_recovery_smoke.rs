@@ -30,7 +30,7 @@ pub(super) async fn exercise(
     let claimed = ok(
         state,
         "invocation.claim",
-        json!({"limit":20,"leaseSeconds":1,"allowModel":true}),
+        json!({"limit":20,"leaseSeconds":5,"allowModel":true}),
     )
     .await?;
     let claims: Vec<Value> = invocations
@@ -65,8 +65,8 @@ pub(super) async fn exercise(
             );
         }
     }
-    // Expire the public one-second admission leases without rewriting durable fixture state.
-    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    // Leave room for live OIDC checks while binding, then exercise public lease expiry.
+    tokio::time::sleep(std::time::Duration::from_millis(5200)).await;
     let reconciliation = ok(
         state,
         "invocation.claim",

@@ -325,23 +325,33 @@ pub fn router() -> axum::Router<AppState> {
 async fn binding_principal(
     state: &AppState,
     binding: Uuid,
-) -> AppResult<(system_identity::Principal, i64)> {
-    let row = sqlx::query("SELECT p.issuer,p.subject,b.generation FROM team_minion_bindings b JOIN team_minion_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation JOIN team_work w ON w.thread_id=b.thread_id JOIN agent_principals p ON p.id=w.agent_principal_id AND p.org_id=w.org_id AND p.project_id=w.project_id WHERE b.id=$1 AND b.state='active' AND e.phase IN ('starting','active','suspend_requested','quiesced') AND p.state='active' UNION ALL SELECT p.issuer,p.subject,b.generation FROM team_workspace_bindings b JOIN team_workspaces w ON w.project_id=b.project_id AND w.generation=b.generation JOIN agent_principals p ON p.id=w.agent_principal_id AND p.org_id=w.org_id AND p.project_id=w.project_id WHERE b.id=$1 AND b.state='active' AND w.phase IN ('starting','active') AND p.state='active'")
+) -> AppResult<(system_identity::Principal, i64, Uuid)> {
+    let row = sqlx::query("SELECT p.issuer,p.subject,b.generation,p.id AS principal_id FROM team_minion_bindings b JOIN team_minion_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation JOIN team_work w ON w.thread_id=b.thread_id JOIN agent_principals p ON p.id=w.agent_principal_id AND p.org_id=w.org_id AND p.project_id=w.project_id WHERE b.id=$1 AND b.state='active' AND e.phase IN ('starting','active','suspend_requested','quiesced') AND p.state='active' UNION ALL SELECT p.issuer,p.subject,b.generation,p.id AS principal_id FROM team_workspace_bindings b JOIN team_workspaces w ON w.project_id=b.project_id AND w.generation=b.generation JOIN agent_principals p ON p.id=w.agent_principal_id AND p.org_id=w.org_id AND p.project_id=w.project_id WHERE b.id=$1 AND b.state='active' AND w.phase IN ('starting','active') AND p.state='active'")
         .bind(binding).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
     let principal = system_identity::Principal::new(
         row.get::<String, _>("issuer"),
         row.get::<String, _>("subject"),
     )
     .map_err(|_| AppError::Forbidden)?;
-    Ok((principal, row.get("generation")))
+    Ok((principal, row.get("generation"), row.get("principal_id")))
 }
 
 /// A caller cannot combine its own token with another sandbox's binding.
 pub(crate) async fn authorize_binding(state: &AppState, headers: &HeaderMap) -> AppResult<Uuid> {
     let binding = requested_binding(headers)?.ok_or(AppError::Unauthorized)?;
     let caller = agent_access::principal_auth(state, headers).await?;
-    let (principal, _) = binding_principal(state, binding).await?;
+    let (principal, generation, principal_id) = binding_principal(state, binding).await?;
     if caller != principal {
+        return Err(AppError::Forbidden);
+    }
+    let token = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or(AppError::Unauthorized)?;
+    let issued: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_token_bindings WHERE token_sha256=$1 AND binding_id=$2 AND agent_principal_id=$3 AND generation=$4 AND expires_at>now())")
+        .bind(hex::encode(Sha256::digest(token.as_bytes()))).bind(binding).bind(principal_id).bind(generation).fetch_one(&state.pool).await?;
+    if !issued {
         return Err(AppError::Forbidden);
     }
     Ok(binding)
@@ -356,12 +366,22 @@ async fn agent_token(
     agent_access::owner_auth(&state, &headers).await?;
     let binding = super::id(&input, "bindingId")?;
     ensure_binding_principal(&state, binding).await?;
-    let (principal, generation) = binding_principal(&state, binding).await?;
+    let (principal, generation, principal_id) = binding_principal(&state, binding).await?;
     let audience = studio_core::env::var("SYSTEM_SERVICE_AUDIENCE")
         .map_err(|_| AppError::Unavailable("System service audience is not configured.".into()))?;
     let (token, expiry) = crate::auth::identity::ZitadelClient::for_state(&state)?
         .agent_token(&principal, &audience)
         .await?;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("DELETE FROM agent_token_bindings WHERE expires_at<=now()")
+        .execute(&mut *tx)
+        .await?;
+    let written = sqlx::query("INSERT INTO agent_token_bindings(token_sha256,agent_principal_id,binding_id,generation,expires_at) VALUES($1,$2,$3,$4,to_timestamp($5)) ON CONFLICT(token_sha256,binding_id) DO UPDATE SET expires_at=excluded.expires_at WHERE agent_token_bindings.agent_principal_id=excluded.agent_principal_id AND agent_token_bindings.generation=excluded.generation")
+        .bind(hex::encode(Sha256::digest(token.as_bytes()))).bind(principal_id).bind(binding).bind(generation).bind(expiry as f64).execute(&mut *tx).await?.rows_affected();
+    if written != 1 {
+        return Err(AppError::Forbidden);
+    }
+    tx.commit().await?;
     let mut headers = HeaderMap::new();
     headers.insert(
         axum::http::header::CACHE_CONTROL,

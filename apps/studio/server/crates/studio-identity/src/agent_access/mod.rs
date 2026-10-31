@@ -217,8 +217,7 @@ pub async fn principal_auth(
         .ok_or(AppError::Unauthorized)?;
     let path = studio_core::env::var("SYSTEM_SERVICE_IDENTITY_FILE")
         .map_err(|_| AppError::Unauthorized)?;
-    let identity = system_identity::ServiceClient::load(std::path::Path::new(&path))
-        .map_err(|_| AppError::Unauthorized)?;
+    let identity = service_identity(&path)?;
     if studio_core::env::var("STUDIO_OIDC_ISSUER").is_ok_and(|issuer| identity.principal().issuer() != issuer) {
         return Err(AppError::Unauthorized);
     }
@@ -227,6 +226,21 @@ pub async fn principal_auth(
         .await
         .map_err(|_| AppError::Unauthorized)?;
     Ok(verified.principal)
+}
+
+fn service_identity(path: &str) -> AppResult<system_identity::ServiceClient> {
+    // Trust configuration is fixed for a running installation. The client still
+    // rereads its private credential and rechecks live authorization each time.
+    static IDENTITY: std::sync::Mutex<Option<(String, system_identity::ServiceClient)>> = std::sync::Mutex::new(None);
+    let mut cached = IDENTITY.lock().map_err(|_| AppError::Unauthorized)?;
+    if let Some((configured, identity)) = cached.as_ref()
+        && configured == path {
+        return Ok(identity.clone());
+    }
+    let identity = system_identity::ServiceClient::load(std::path::Path::new(path))
+        .map_err(|_| AppError::Unauthorized)?;
+    *cached = Some((path.to_owned(), identity.clone()));
+    Ok(identity)
 }
 
 /// A dedicated bounded connection keeps grant locks out of the workspace pool.

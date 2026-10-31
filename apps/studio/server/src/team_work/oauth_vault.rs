@@ -114,6 +114,7 @@ mod smoke {
             .execute(&pool)
             .await?;
 
+        crate::identity_fixture::bind_token(&pool, &bearer, binding).await?;
         assert_eq!(
             scope(&state, &headers(binding, Some(&bearer))).await?,
             format!("workspace:{project}")

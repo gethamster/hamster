@@ -80,6 +80,7 @@ impl Fixture {
         // SAFETY: ignored database probes invoke this fixture serially, in their own process.
         #[allow(unsafe_code)]
         unsafe {
+            std::env::remove_var("STUDIO_OIDC_ISSUER");
             for (name, value) in [
                 (
                     "SYSTEM_SERVICE_IDENTITY_FILE",
@@ -142,4 +143,15 @@ impl Fixture {
 pub(crate) fn runtime_bearer() -> String {
     std::env::var("SYSTEM_TEST_RUNTIME_BEARER")
         .expect("database probe must start its identity fixture")
+}
+
+pub(crate) async fn bind_token(
+    pool: &sqlx::PgPool,
+    token: &str,
+    binding: uuid::Uuid,
+) -> anyhow::Result<()> {
+    use sha2::Digest;
+    sqlx::query("INSERT INTO agent_token_bindings(token_sha256,agent_principal_id,binding_id,generation,expires_at) SELECT $1,w.agent_principal_id,b.id,b.generation,now()+interval '5 minutes' FROM team_minion_bindings b JOIN team_work w ON w.thread_id=b.thread_id WHERE b.id=$2 UNION ALL SELECT $1,w.agent_principal_id,b.id,b.generation,now()+interval '5 minutes' FROM team_workspace_bindings b JOIN team_workspaces w ON w.project_id=b.project_id WHERE b.id=$2")
+        .bind(hex::encode(sha2::Sha256::digest(token.as_bytes()))).bind(binding).execute(pool).await?;
+    Ok(())
 }

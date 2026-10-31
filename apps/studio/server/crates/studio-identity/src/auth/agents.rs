@@ -85,12 +85,15 @@ pub async fn ensure(
         Err(error) => return Err(error),
     };
     validate_machine(&user, &zitadel.config.org_id, principal.subject())?;
-    sqlx::query(
+    let changed = sqlx::query(
         "UPDATE agent_principals SET state='active' WHERE id=$1 AND state IN ('pending','active')",
     )
     .bind(id)
     .execute(&state.pool)
-    .await?;
+    .await?.rows_affected();
+    if changed != 1 {
+        return Err(AppError::Forbidden);
+    }
     Ok(AgentPrincipal { id, principal })
 }
 

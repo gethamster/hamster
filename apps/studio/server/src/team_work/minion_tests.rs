@@ -148,6 +148,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         Err(AppError::Conflict(_))
     ));
     let b1: Uuid = serde_json::from_value(first["bindingId"].clone())?;
+    crate::identity_fixture::bind_token(pool, &delivery_bearer, b1).await?;
     let k1 = first["key"].as_str().unwrap().to_owned();
     assert_eq!(k1, binding_key(SECRET, b1)?);
     let mut tx = pool.begin().await?;
@@ -356,6 +357,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         Err(AppError::Conflict(_))
     ));
     let b2: Uuid = serde_json::from_value(winner["bindingId"].clone())?;
+    crate::identity_fixture::bind_token(pool, &delivery_bearer, b2).await?;
     assert_ne!(b1, b2);
     assert!(
         verify(
@@ -521,6 +523,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     )
     .await?;
     let wb: Uuid = serde_json::from_value(ws["bindingId"].clone())?;
+    crate::identity_fixture::bind_token(pool, &chief_bearer, wb).await?;
     let wk = ws["key"].as_str().unwrap().to_owned();
     assert_eq!(
         crate::team_work::workspace::route(&state, chief)
