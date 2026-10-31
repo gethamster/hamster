@@ -338,7 +338,11 @@ impl Owner {
         let key = workspace_key(project);
         let generation = work["generation"].as_i64().context("generation")? + 1;
         let prior = self.store.records.get(&key).cloned();
-        if prior.is_some() && work["replacing"].is_null() {
+        if prior
+            .as_ref()
+            .is_some_and(|record| record.sandbox_id.is_some())
+            && work["replacing"].is_null()
+        {
             bail!("workspace already has a provider record; reconcile explicitly");
         }
         if let Some(sandbox) = prior.as_ref().and_then(|p| p.sandbox_id.clone()) {
@@ -445,29 +449,36 @@ impl Owner {
             .workspace_policy
             .clone()
             .context("--workspace-policy is required for team workspaces")?;
-        let replaced = match &prior {
-            Some(prior) => {
-                self.unforward(&key).await;
-                let retired = serde_json::to_value(Record {
-                    replaced: vec![],
-                    ..prior.clone()
-                })?;
-                prior.replaced.iter().cloned().chain([retired]).collect()
-            }
-            None => vec![],
-        };
-        let suffix = prior
-            .as_ref()
-            .map(|_| format!("-{generation}"))
-            .unwrap_or_default();
-        let record = Record {
-            name: format!("tw-{}{suffix}", compact(project)),
-            port: self.free_port(self.config.first_port + 40),
-            kind: Some("workspace".into()),
-            replaced,
-            model_provider: Some(self.openshell.has_provider("anthropic").await?),
-            ..Record::default()
-        };
+        // A provider rejection leaves the intended name and port in the journal.
+        // Retry that allocation; a name collision remains an explicit failure.
+        let record =
+            if let Some(record) = prior.as_ref().filter(|record| record.sandbox_id.is_none()) {
+                record.clone()
+            } else {
+                let replaced = match &prior {
+                    Some(prior) => {
+                        self.unforward(&key).await;
+                        let retired = serde_json::to_value(Record {
+                            replaced: vec![],
+                            ..prior.clone()
+                        })?;
+                        prior.replaced.iter().cloned().chain([retired]).collect()
+                    }
+                    None => vec![],
+                };
+                let suffix = prior
+                    .as_ref()
+                    .map(|_| format!("-{generation}"))
+                    .unwrap_or_default();
+                Record {
+                    name: format!("tw-{}{suffix}", compact(project)),
+                    port: self.free_port(self.config.first_port + 40),
+                    kind: Some("workspace".into()),
+                    replaced,
+                    model_provider: Some(self.openshell.has_provider("anthropic").await?),
+                    ..Record::default()
+                }
+            };
         self.store.put(&key, record.clone())?;
         let sandbox = self
             .openshell
