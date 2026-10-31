@@ -70,6 +70,30 @@ fn command_checked(
     for (name, value) in &service.environment {
         environment.insert(name.clone(), expand(value, &root, state, service)?.into());
     }
+    let settings_enabled = cfg!(target_os = "macos")
+        || std::fs::read(state.join("host-service.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|config| config["settings_updates_enabled"] == true);
+    if name == "studio" && settings_enabled {
+        environment.insert(
+            "STUDIO_SYSTEM_UPDATE_STATE".to_owned(),
+            state.as_os_str().to_owned(),
+        );
+        if cfg!(target_os = "macos") {
+            environment.insert(
+                "STUDIO_SYSTEM_UPDATE_CLI".to_owned(),
+                std::env::current_exe()?.into_os_string(),
+            );
+            let baseline = state.join("installation.json");
+            if let Ok(bytes) = std::fs::read(baseline) {
+                let config: serde_json::Value = serde_json::from_slice(&bytes)?;
+                if let Some(scope) = config["scope"].as_str() {
+                    environment.insert("STUDIO_SYSTEM_UPDATE_SCOPE".to_owned(), scope.into());
+                }
+            }
+        }
+    }
     if service.role == "agent" {
         environment.insert("ADAM_SANDBOX".to_owned(), "process".into());
     }

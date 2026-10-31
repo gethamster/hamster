@@ -403,3 +403,5 @@ impl Client {
 pub mod clickstack;
 
 pub mod storage_canary;
+
+pub mod update_settings;

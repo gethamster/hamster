@@ -7,6 +7,7 @@ pub mod intelligence;
 pub mod knowledge_files;
 pub mod model_access;
 pub mod system_mcp;
+pub mod system_updates;
 pub mod workspace;
 
 use axum::{Router, extract::DefaultBodyLimit, routing::get};
@@ -30,6 +31,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .merge(health_routes())
         .merge(auth::router())
+        .merge(system_updates::router())
         .merge(agent_access::router())
         .merge(system_mcp::router())
         .merge(integrations::external_agents::router())

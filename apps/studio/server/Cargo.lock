@@ -2615,6 +2615,7 @@ dependencies = [
  "hex",
  "hmac",
  "jsonwebtoken",
+ "libc",
  "object_store",
  "reqwest",
  "serde",
