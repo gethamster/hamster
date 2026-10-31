@@ -60,13 +60,19 @@ pub struct Authority {
 }
 
 impl Authority {
-    /// Configure an HTTPS issuer and optional installation CA, without changing identity semantics.
+    /// Configure an HTTPS or host-loopback issuer and optional installation CA.
     ///
     /// # Errors
     /// Rejects insecure issuer URLs, malformed CA certificates and invalid HTTP configuration.
     pub fn new(issuer: &str, ca_pem: Option<&[u8]>) -> Result<Self, Error> {
         let url = Url::parse(issuer).map_err(|_| Error::InvalidTrust)?;
-        if url.scheme() != "https"
+        let loopback = match url.host() {
+            Some(url::Host::Domain(host)) => host == "localhost",
+            Some(url::Host::Ipv4(address)) => address.is_loopback(),
+            Some(url::Host::Ipv6(address)) => address.is_loopback(),
+            None => false,
+        };
+        if !(url.scheme() == "https" || url.scheme() == "http" && loopback)
             || url.host_str().is_none()
             || !url.username().is_empty()
             || url.password().is_some()
@@ -76,6 +82,7 @@ impl Authority {
             return Err(Error::InvalidTrust);
         }
         let mut builder = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(5));
         if let Some(pem) = ca_pem {

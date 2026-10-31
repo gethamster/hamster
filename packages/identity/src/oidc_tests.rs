@@ -13,16 +13,7 @@ async fn setup() -> (
     serde_json::Value,
 ) {
     let server = MockServer::start().await;
-    // A test-only HTTP issuer permits observing protocol messages. Production
-    // constructors always require HTTPS, including for local deployments.
-    let authority = Authority {
-        issuer: server.uri(),
-        client: reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap(),
-        metadata: Arc::new(Mutex::new(None)),
-    };
+    let authority = Authority::new(&server.uri(), None).unwrap();
     let (key, keys, mut claims) = fixture();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -45,9 +36,16 @@ async fn setup() -> (
 
 #[test]
 fn production_authority_requires_secure_unambiguous_issuer() {
-    assert!(Authority::new("https://identity.example", None).is_ok());
-    for value in [
+    for issuer in [
+        "https://identity.example",
         "http://127.0.0.1:8080",
+        "http://localhost:8080",
+        "http://[::1]:8080",
+    ] {
+        assert!(Authority::new(issuer, None).is_ok());
+    }
+    for value in [
+        "http://127.0.0.1.example:8080",
         "http://identity.example",
         "https://user@identity.example",
         "https://identity.example?x=1",
