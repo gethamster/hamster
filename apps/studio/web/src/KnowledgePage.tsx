@@ -148,7 +148,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
                 <ul className="knowledge-history">
                   {view.receipts.map(receipt => <li key={receipt.id}>{receipt.actor} {receipt.action === "accept" ? "accepted" : "rejected"} revision {receipt.reviewedRevision.slice(0, 8)} · {new Date(receipt.at).toLocaleString()}{receipt.rationale ? ` · “${receipt.rationale}”` : ""}</li>)}
                 </ul></>}
-            </> : <p className="knowledge-meta">Select a document to read it. Agents author knowledge as files; decisions are made here.</p>}
+            </> : <p className="knowledge-meta">Select a document to read it.</p>}
           </section>
         </div>
       </PageContent>

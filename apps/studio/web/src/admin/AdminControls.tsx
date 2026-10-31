@@ -10,7 +10,7 @@ export function NameField({ value }: { value?: string }) {
   return <Field label="Name"><Input name="name" defaultValue={value} maxLength={200} required autoFocus /></Field>;
 }
 export function Choice({ label, items, empty, ...props }: SelectHTMLAttributes<HTMLSelectElement> & { label: string; items: Named[]; empty?: string }) {
-  return <Field label={label}><select {...props} className="min-h-8 w-full min-w-0 rounded-lg border border-input bg-[var(--surface-control)] px-2.5 text-sm" required={props.required ?? !empty}>
+  return <Field label={label}><select {...props} className="min-h-8 w-full min-w-0 rounded-full border border-input bg-[var(--surface-control)] px-2.5 text-sm" required={props.required ?? !empty}>
     <option value="">{empty || `Choose ${label.toLowerCase()}`}</option>
     {items.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
   </select></Field>;

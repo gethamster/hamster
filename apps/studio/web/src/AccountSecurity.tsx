@@ -144,7 +144,7 @@ export function AccountSecurity() {
         </fieldset>
       </form>}
     </section>
-    <p className="text-sm text-muted-foreground">Listing and removing existing passkeys or authenticators is not yet available in Studio. Contact your installation administrator if you need to remove a factor.</p>
+    <p className="text-sm text-muted-foreground">To remove a passkey or authenticator, contact your administrator.</p>
     {passwordConfigured === null && <p role={passwordError ? 'alert' : 'status'} className="text-sm">{passwordError || 'Loading password settings…'}</p>}
     {passwordConfigured !== null && <form className="grid gap-3" aria-label={passwordConfigured ? 'Change password' : 'Add password'} onSubmit={changePassword}>
       <h3 className="text-sm font-medium">Password</h3>
