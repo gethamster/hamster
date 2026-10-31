@@ -8,6 +8,7 @@ fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     // Host-side provider lifecycle for thread minions and team workspaces.
     match arguments.first().map(String::as_str) {
+        Some("system-relay") => std::process::exit(system_agent::system_relay::main()),
         Some("minion-owner") => {
             std::process::exit(system_agent::minion_owner::main(&arguments[1..]))
         }
