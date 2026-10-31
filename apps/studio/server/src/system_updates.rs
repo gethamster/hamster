@@ -1,5 +1,4 @@
 //! Installation administration forwards fixed requests to the existing native updater.
-#[path = "../../../../packages/system/src/update_settings.rs"]
 mod wire;
 use crate::{
     AppState,
