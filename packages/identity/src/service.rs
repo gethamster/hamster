@@ -16,6 +16,8 @@ struct Config {
     audience: String,
     client_id: String,
     client_secret_file: PathBuf,
+    introspection_client_id: String,
+    introspection_client_secret_file: PathBuf,
     #[serde(default)]
     issuer_ca_file: Option<PathBuf>,
     scopes: Vec<String>,
@@ -47,11 +49,13 @@ impl ServiceClient {
         let principal = Principal::new(&config.issuer, &config.subject)?;
         if config.audience.is_empty()
             || config.client_id.is_empty()
+            || config.introspection_client_id.is_empty()
             || config.scopes.is_empty()
             || config.scopes.len() > 32
             || config.scopes.iter().any(|v| !super::identifier(v))
             || !(1..=300).contains(&config.max_lifetime_seconds)
             || !config.client_secret_file.is_absolute()
+            || !config.introspection_client_secret_file.is_absolute()
         {
             return Err(Error::InvalidTrust);
         }
@@ -79,14 +83,17 @@ impl ServiceClient {
     /// # Errors
     /// Rejects stale credentials, issuer outages and insecure client-credential files.
     pub async fn verify_peer(&self, token: &str) -> Result<crate::VerifiedToken, Error> {
-        let secret = String::from_utf8(private_file(&self.config.client_secret_file, 8192)?)
-            .map_err(|_| Error::InvalidTrust)?;
+        let secret = String::from_utf8(private_file(
+            &self.config.introspection_client_secret_file,
+            8192,
+        )?)
+        .map_err(|_| Error::InvalidTrust)?;
         self.authority
             .verify_active(
                 token,
                 &self.config.audience,
                 self.config.max_lifetime_seconds,
-                &self.config.client_id,
+                &self.config.introspection_client_id,
                 secret.trim(),
             )
             .await

@@ -177,8 +177,24 @@ pub async fn service_auth(
     state: &AppState,
     headers: &HeaderMap,
 ) -> AppResult<system_identity::Principal> {
+    service_role(state, headers, "SYSTEM_AGENT_SERVICE_SUBJECT").await
+}
+
+/// Host lifecycle authority is separate from the agent runtime's service identity.
+pub async fn owner_auth(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> AppResult<system_identity::Principal> {
+    service_role(state, headers, "SYSTEM_OWNER_SUBJECT").await
+}
+
+async fn service_role(
+    state: &AppState,
+    headers: &HeaderMap,
+    variable: &str,
+) -> AppResult<system_identity::Principal> {
     let principal = principal_auth(state, headers).await?;
-    let expected = studio_core::env::var("SYSTEM_AGENT_SERVICE_SUBJECT")
+    let expected = studio_core::env::var(variable)
         .map_err(|_| AppError::Unauthorized)?;
     if principal.subject() != expected {
         return Err(AppError::Forbidden);

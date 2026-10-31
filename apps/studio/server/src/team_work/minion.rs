@@ -353,7 +353,7 @@ async fn agent_token(
     headers: HeaderMap,
     Json(input): Json<Value>,
 ) -> AppResult<(HeaderMap, Json<Value>)> {
-    agent_access::service_auth(&state, &headers).await?;
+    agent_access::owner_auth(&state, &headers).await?;
     let binding = super::id(&input, "bindingId")?;
     let (principal, generation) = binding_principal(&state, binding).await?;
     let audience = studio_core::env::var("SYSTEM_SERVICE_AUDIENCE")
@@ -381,7 +381,7 @@ async fn lifecycle(
     headers: HeaderMap,
     Json(input): Json<Value>,
 ) -> AppResult<Json<Value>> {
-    agent_access::service_auth(&state, &headers).await?;
+    agent_access::owner_auth(&state, &headers).await?;
     Ok(Json(lifecycle_action(&state, &input).await?))
 }
 
