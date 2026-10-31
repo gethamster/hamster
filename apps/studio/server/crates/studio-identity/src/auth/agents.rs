@@ -90,7 +90,8 @@ pub async fn ensure(
     )
     .bind(id)
     .execute(&state.pool)
-    .await?.rows_affected();
+    .await?
+    .rows_affected();
     if changed != 1 {
         return Err(AppError::Forbidden);
     }

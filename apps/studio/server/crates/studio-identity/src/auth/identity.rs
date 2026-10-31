@@ -157,7 +157,13 @@ impl ZitadelClient {
                 .map_err(|_| AppError::Unavailable("Invalid identity signing key.".into()))?;
             let user = value_string(&key, "/userId")?;
             let kid = value_string(&key, "/keyId")?;
-            let cache_key = format!("{}:{}:{}:{}", self.config.issuer, user, kid, audience.unwrap_or_default());
+            let cache_key = format!(
+                "{}:{}:{}:{}",
+                self.config.issuer,
+                user,
+                kid,
+                audience.unwrap_or_default()
+            );
             let now = chrono::Utc::now().timestamp();
             let cache = TOKENS.get_or_init(Default::default);
             if let Some((token, expires)) = cache.read().await.get(&cache_key)
@@ -177,7 +183,9 @@ impl ZitadelClient {
             let issuer =
                 url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
             let scope = match audience {
-                Some(audience) => format!("openid urn:zitadel:iam:org:project:id:zitadel:aud urn:zitadel:iam:org:project:id:{audience}:aud"),
+                Some(audience) => format!(
+                    "openid urn:zitadel:iam:org:project:id:zitadel:aud urn:zitadel:iam:org:project:id:{audience}:aud"
+                ),
                 None => "openid urn:zitadel:iam:org:project:id:zitadel:aud".into(),
             };
             let r = self
@@ -208,7 +216,9 @@ impl ZitadelClient {
             return Ok(token);
         }
         if audience.is_some() {
-            return Err(AppError::Unavailable("Agent exchange requires the installation service key.".into()));
+            return Err(AppError::Unavailable(
+                "Agent exchange requires the installation service key.".into(),
+            ));
         }
         let t = tokio::fs::read_to_string(&self.config.service_token_file)
             .await
@@ -495,41 +505,87 @@ impl ZitadelClient {
     }
 
     /// Obtain a short-lived token for a registered agent without exporting its credentials.
-    pub async fn agent_token(&self, principal: &system_identity::Principal, audience: &str)
-        -> AppResult<(String, u64)>
-    {
+    pub async fn agent_token(
+        &self,
+        principal: &system_identity::Principal,
+        audience: &str,
+    ) -> AppResult<(String, u64)> {
         if principal.issuer() != self.config.issuer || audience.is_empty() {
             return Err(AppError::Forbidden);
         }
-        let client = env::var("SYSTEM_TOKEN_EXCHANGE_CLIENT_ID")
-            .map_err(|_| AppError::Unavailable("Token exchange client is not configured.".into()))?;
-        let secret_path = env::var("SYSTEM_TOKEN_EXCHANGE_CLIENT_SECRET_FILE")
-            .map_err(|_| AppError::Unavailable("Token exchange client is not configured.".into()))?;
+        let client = env::var("SYSTEM_TOKEN_EXCHANGE_CLIENT_ID").map_err(|_| {
+            AppError::Unavailable("Token exchange client is not configured.".into())
+        })?;
+        let secret_path = env::var("SYSTEM_TOKEN_EXCHANGE_CLIENT_SECRET_FILE").map_err(|_| {
+            AppError::Unavailable("Token exchange client is not configured.".into())
+        })?;
         let secret = system_identity::read_private_secret(std::path::Path::new(&secret_path))
-            .map_err(|_| AppError::Unavailable("Token exchange credential is unavailable.".into()))?;
+            .map_err(|_| {
+                AppError::Unavailable("Token exchange credential is unavailable.".into())
+            })?;
         let actor = self.service_token_for(Some(audience)).await?;
         let issuer = url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
-        let response = self.client.post(format!("{}/oauth/v2/token",self.config.api_url))
-            .header("Host", &issuer[url::Position::BeforeHost..url::Position::AfterPort])
-            .basic_auth(client,Some(secret.trim()))
-            .form(&[("grant_type","urn:ietf:params:oauth:grant-type:token-exchange"),
-                ("subject_token",principal.subject()), ("subject_token_type","urn:zitadel:params:oauth:token-type:user_id"),
-                ("actor_token",actor.as_str()), ("actor_token_type","urn:ietf:params:oauth:token-type:access_token"),
-                ("requested_token_type","urn:ietf:params:oauth:token-type:jwt"),("audience",audience),
-                ("scope", "openid")])
-            .send().await.map_err(|_| AppError::Unavailable("Token exchange is unavailable.".into()))?;
-        if !response.status().is_success() { return Err(AppError::Forbidden); }
+        let response = self
+            .client
+            .post(format!("{}/oauth/v2/token", self.config.api_url))
+            .header(
+                "Host",
+                &issuer[url::Position::BeforeHost..url::Position::AfterPort],
+            )
+            .basic_auth(client, Some(secret.trim()))
+            .form(&[
+                (
+                    "grant_type",
+                    "urn:ietf:params:oauth:grant-type:token-exchange",
+                ),
+                ("subject_token", principal.subject()),
+                (
+                    "subject_token_type",
+                    "urn:zitadel:params:oauth:token-type:user_id",
+                ),
+                ("actor_token", actor.as_str()),
+                (
+                    "actor_token_type",
+                    "urn:ietf:params:oauth:token-type:access_token",
+                ),
+                (
+                    "requested_token_type",
+                    "urn:ietf:params:oauth:token-type:jwt",
+                ),
+                ("audience", audience),
+                ("scope", "openid"),
+            ])
+            .send()
+            .await
+            .map_err(|_| AppError::Unavailable("Token exchange is unavailable.".into()))?;
+        if !response.status().is_success() {
+            return Err(AppError::Forbidden);
+        }
         let value: Value = response.json().await.map_err(|_| AppError::Unauthorized)?;
-        if value["token_type"] != "Bearer" || value["issued_token_type"] != "urn:ietf:params:oauth:token-type:jwt" {
+        if value["token_type"] != "Bearer"
+            || value["issued_token_type"] != "urn:ietf:params:oauth:token-type:jwt"
+        {
             return Err(AppError::Unauthorized);
         }
-        let token = value["access_token"].as_str().ok_or(AppError::Unauthorized)?;
+        let token = value["access_token"]
+            .as_str()
+            .ok_or(AppError::Unauthorized)?;
         let now = chrono::Utc::now().timestamp().max(0) as u64;
-        let verified = system_identity::verify(token,&self.verification_keys().await?,&system_identity::Trust {
-            issuer: &self.config.issuer,audience,max_lifetime_seconds:300,
-        },now).map_err(|_| AppError::Unauthorized)?;
-        if &verified.principal != principal { return Err(AppError::Forbidden); }
-        Ok((token.to_owned(),verified.expires_at))
+        let verified = system_identity::verify(
+            token,
+            &self.verification_keys().await?,
+            &system_identity::Trust {
+                issuer: &self.config.issuer,
+                audience,
+                max_lifetime_seconds: 300,
+            },
+            now,
+        )
+        .map_err(|_| AppError::Unauthorized)?;
+        if &verified.principal != principal {
+            return Err(AppError::Forbidden);
+        }
+        Ok((token.to_owned(), verified.expires_at))
     }
 
     pub async fn get_session(&self, id: &str) -> AppResult<Value> {
@@ -1767,27 +1823,41 @@ mod creation_tests {
     async fn live_registered_agent_exchange_preserves_issuer_subject_and_lifetime() {
         use super::*;
         let path = env::var("SYSTEM_IDENTITY_TEST_BACKEND").expect("live backend configuration");
-        let values: std::collections::HashMap<String, String> = serde_json::from_str(
-            &std::fs::read_to_string(path).unwrap()).unwrap();
+        let values: std::collections::HashMap<String, String> =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         // SAFETY: this ignored interoperability test runs alone in its process.
         #[allow(unsafe_code)]
         unsafe {
-            for name in ["SYSTEM_TOKEN_EXCHANGE_CLIENT_ID", "SYSTEM_TOKEN_EXCHANGE_CLIENT_SECRET_FILE"] {
+            for name in [
+                "SYSTEM_TOKEN_EXCHANGE_CLIENT_ID",
+                "SYSTEM_TOKEN_EXCHANGE_CLIENT_SECRET_FILE",
+            ] {
                 env::set_var(name, &values[name]);
             }
         }
         let config = IdentityConfig {
-            api_url: values["STUDIO_ZITADEL_API_URL"].clone(), issuer: values["STUDIO_OIDC_ISSUER"].clone(),
+            api_url: values["STUDIO_ZITADEL_API_URL"].clone(),
+            issuer: values["STUDIO_OIDC_ISSUER"].clone(),
             service_key_file: Some(values["STUDIO_ZITADEL_SERVICE_KEY_FILE"].clone().into()),
-            service_token_file: PathBuf::new(), client_id: values["STUDIO_OIDC_CLIENT_ID"].clone(),
-            client_secret_file: None, org_id: values["STUDIO_ZITADEL_ORG_ID"].clone(),
-            project_id: values["STUDIO_ZITADEL_PROJECT_ID"].clone(), hosted: false,
-            bootstrap_subject: None, setup_token_file: None,
+            service_token_file: PathBuf::new(),
+            client_id: values["STUDIO_OIDC_CLIENT_ID"].clone(),
+            client_secret_file: None,
+            org_id: values["STUDIO_ZITADEL_ORG_ID"].clone(),
+            project_id: values["STUDIO_ZITADEL_PROJECT_ID"].clone(),
+            hosted: false,
+            bootstrap_subject: None,
+            setup_token_file: None,
         };
         let client = ZitadelClient::new(config).unwrap();
-        let principal = system_identity::Principal::new(&client.config.issuer,
-            env::var("SYSTEM_IDENTITY_TEST_SUBJECT").expect("registered test agent subject")).unwrap();
-        let (_, expiry) = client.agent_token(&principal, &client.config.project_id).await.expect("agent token exchange");
+        let principal = system_identity::Principal::new(
+            &client.config.issuer,
+            env::var("SYSTEM_IDENTITY_TEST_SUBJECT").expect("registered test agent subject"),
+        )
+        .unwrap();
+        let (_, expiry) = client
+            .agent_token(&principal, &client.config.project_id)
+            .await
+            .expect("agent token exchange");
         let now = chrono::Utc::now().timestamp().max(0) as u64;
         assert!(expiry > now && expiry <= now + 300);
     }

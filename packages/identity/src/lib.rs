@@ -6,6 +6,10 @@ use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jw
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Local OIDC authority for integration tests.
+#[cfg(feature = "test-util")]
+pub mod test_util;
+
 mod oidc;
 pub use oidc::{Authority, Token};
 mod service;

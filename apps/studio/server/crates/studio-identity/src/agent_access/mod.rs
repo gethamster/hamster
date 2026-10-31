@@ -194,8 +194,7 @@ async fn service_role(
     variable: &str,
 ) -> AppResult<system_identity::Principal> {
     let principal = principal_auth(state, headers).await?;
-    let expected = studio_core::env::var(variable)
-        .map_err(|_| AppError::Unauthorized)?;
+    let expected = studio_core::env::var(variable).map_err(|_| AppError::Unauthorized)?;
     if principal.subject() != expected {
         return Err(AppError::Forbidden);
     }
@@ -218,7 +217,9 @@ pub async fn principal_auth(
     let path = studio_core::env::var("SYSTEM_SERVICE_IDENTITY_FILE")
         .map_err(|_| AppError::Unauthorized)?;
     let identity = service_identity(&path)?;
-    if studio_core::env::var("STUDIO_OIDC_ISSUER").is_ok_and(|issuer| identity.principal().issuer() != issuer) {
+    if studio_core::env::var("STUDIO_OIDC_ISSUER")
+        .is_ok_and(|issuer| identity.principal().issuer() != issuer)
+    {
         return Err(AppError::Unauthorized);
     }
     let verified = identity
@@ -231,10 +232,12 @@ pub async fn principal_auth(
 fn service_identity(path: &str) -> AppResult<system_identity::ServiceClient> {
     // Trust configuration is fixed for a running installation. The client still
     // rereads its private credential and rechecks live authorization each time.
-    static IDENTITY: std::sync::Mutex<Option<(String, system_identity::ServiceClient)>> = std::sync::Mutex::new(None);
+    static IDENTITY: std::sync::Mutex<Option<(String, system_identity::ServiceClient)>> =
+        std::sync::Mutex::new(None);
     let mut cached = IDENTITY.lock().map_err(|_| AppError::Unauthorized)?;
     if let Some((configured, identity)) = cached.as_ref()
-        && configured == path {
+        && configured == path
+    {
         return Ok(identity.clone());
     }
     let identity = system_identity::ServiceClient::load(std::path::Path::new(path))

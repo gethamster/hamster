@@ -65,7 +65,7 @@ pub(crate) async fn forward(
     let mut client = OpenShellClient::new(channel).max_decoding_message_size(1_048_576);
     let response = tokio::select! { biased;
         _=cancel.cancelled()=>return Err(Error::denied()),
-        response=tokio::time::timeout(Duration::from_secs(30),client.forward_tcp(forward_request(tenant,target,frames,id)?))=>
+        response=tokio::time::timeout(Duration::from_secs(30),client.forward_tcp(forward_request(tenant,target,frames,id).await?))=>
             response.map_err(|_| Error::unavailable())?.map_err(|_| Error::unavailable())?
     };
     let mut incoming = response.into_inner();

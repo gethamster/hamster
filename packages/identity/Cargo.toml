@@ -5,7 +5,14 @@ edition = "2024"
 publish = false
 description = "Shared principal identities and bounded OIDC access-token verification"
 
+[features]
+test-util = ["dep:axum", "dep:base64", "dep:rcgen", "dep:tempfile", "tokio/net", "tokio/rt"]
+
 [dependencies]
+axum = { version = "0.8", optional = true }
+base64 = { version = "0.22", optional = true }
+rcgen = { version = "0.14", optional = true }
+tempfile = { version = "3", optional = true }
 jsonwebtoken = "9"
 libc = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

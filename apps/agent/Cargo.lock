@@ -5578,7 +5578,6 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
- "base64 0.22.1",
  "bytes",
  "futures",
  "hmac 0.12.1",
@@ -5641,11 +5640,15 @@ dependencies = [
 name = "system-identity"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "base64 0.22.1",
  "jsonwebtoken 9.3.1",
  "libc",
+ "rcgen",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "url",
