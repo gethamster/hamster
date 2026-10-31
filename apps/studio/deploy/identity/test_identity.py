@@ -84,6 +84,19 @@ class IdentityInstaller(unittest.TestCase):
             with patch.object(boot.subprocess,"Popen",side_effect=AssertionError("stock native process started")):
                 with self.assertRaises(ValueError): boot.native_start(args,root,{},False)
 
+    def test_native_https_uses_external_tls_without_enabling_listener_tls(self):
+        for secure, mode in [("true", "external"), ("false", "disabled")]:
+            with self.subTest(secure=secure), tempfile.TemporaryDirectory() as temp:
+                root=Path(temp)
+                binary=root/"bin/zitadel";binary.parent.mkdir();binary.write_bytes(b"fixture-native-binary");binary.chmod(0o700)
+                (root/"identity-build.json").write_text(json.dumps({"binarySha256":hashlib.sha256(binary.read_bytes()).hexdigest(),"loopbackOnly":True,"upstreamCommit":boot.REVISION}))
+                with patch.object(boot.subprocess,"Popen") as start, patch.object(boot,"process_identity",return_value="fixture-process"):
+                    start.return_value.pid=123
+                    boot.native_start(argparse.Namespace(native_binary=binary),root,{"ZITADEL_EXTERNALSECURE":secure},False)
+                command=start.call_args.args[0]
+                self.assertEqual(command[-2:],["--tlsMode",mode])
+                self.assertEqual(start.call_args.kwargs["env"]["ZITADEL_EXTERNALSECURE"],secure)
+
     def test_native_catalog_hook_starts_identity_before_studio_and_loads_private_config(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)
