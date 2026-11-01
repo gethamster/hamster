@@ -6,12 +6,12 @@ fn manifest() -> Value {
 }
 
 #[test]
-fn initial_tracks_share_the_published_combination() -> Result<()> {
+fn committed_tracks_resolve_their_published_targets() -> Result<()> {
     let manifest = Manifest::parse(include_bytes!("../../../../distribution/tracks.json"))?;
-    let digest = manifest.tracks[&Track::GeneralRelease].digest()?;
-    for target in manifest.tracks[&Track::GeneralRelease].targets.keys() {
-        for track in Track::ALL {
-            assert_eq!(manifest.resolve(track, target)?.digest()?, digest);
+    for track in Track::ALL {
+        let entry = &manifest.tracks[&track];
+        for target in entry.targets.keys() {
+            assert_eq!(manifest.resolve(track, target)?.digest()?, entry.digest()?);
         }
     }
     assert!(

@@ -57,7 +57,8 @@ Flags are namespaced boolean values in the selected entry. Runtime consumers
 recognize an explicit set of supported keys; unknown flags remain disabled.
 Studio reads the installed snapshot for each request and returns permitted
 effective values to authenticated clients. The initial `studio.release-details`
-flag controls optional read-only release diagnostics. Basic update status is
+flag controls optional read-only release diagnostics and is enabled in
+developer preview. Basic update status is
 always available.
 
 Container controllers project the installed snapshot through
@@ -167,8 +168,9 @@ Providing an empty canary map for preflight does not enable scheduling. After
 the supported readers are installed and target canaries qualified, an explicitly
 non-validation dispatch or the enabled schedule can perform the normal cycle.
 
-The committed bootstrap manifest selects the existing signed Foundry v0.1.12
-combination for all three tracks and covers only `foundry-linux-x86_64`. This
+The tracks started from the existing signed Foundry v0.1.12 combination. They
+currently cover only `foundry-linux-x86_64`; developer preview enables release
+diagnostics while the other tracks leave them disabled. This
 combination includes the identity service required by the current Studio.
 Other deployment targets remain held until their matching artifacts are
 qualified. Merging this implementation does not install bridge readers, enroll
