@@ -17,16 +17,20 @@ import sys
 import tempfile
 from urllib.parse import urlsplit
 
-FOUNDRY_PUBLIC_KEY = Path(__file__).resolve().parents[1] / 'distribution/native/foundry-release-public-key.pem'
+# This existing authority retains its historical filename; no key is replaced.
+STANDALONE_PUBLIC_KEY = Path(__file__).resolve().parents[1] / 'distribution/native/foundry-release-public-key.pem'
 
 
 def fetch_event(uri, destination):
+    import operator_config
+    project = operator_config.project()
+    bucket = operator_config.bucket('SYSTEM_ARTIFACT_BUCKET')
     url = urlsplit(uri)
     if url.scheme == 'gs':
-        if not re.fullmatch(r'gs://oss-foundry-system-artifacts/releases/component-events/[0-9a-f]{64}\.json', uri):
+        if not re.fullmatch(r'gs://' + re.escape(bucket) + r'/releases/component-events/[0-9a-f]{64}\.json', uri):
             raise ValueError('event must name an immutable component publication object')
         metadata = json.loads(subprocess.check_output([
-            'gcloud', 'storage', 'objects', 'describe', uri, '--project', 'oss-foundry',
+            'gcloud', 'storage', 'objects', 'describe', uri, '--project', project,
             '--format=json(size,generation)',
         ]))
         size, generation = int(metadata['size']), str(metadata['generation'])
@@ -34,7 +38,7 @@ def fetch_event(uri, destination):
             raise ValueError('invalid component event storage identity or size')
         path = destination / url.path.rsplit('/', 1)[-1]
         subprocess.run(['gcloud', 'storage', 'cp', uri + '#' + generation, str(path),
-                        '--project', 'oss-foundry'], check=True)
+                        '--project', project], check=True)
         data = path.read_bytes()
         if len(data) != size or hashlib.sha256(data).hexdigest() != path.stem:
             raise ValueError('component event differs from its immutable object identity')
@@ -77,6 +81,8 @@ def propose(manifest, event, contracts):
     preview = result['tracks']['developer-preview']
     preview['components'][name] = replacement
     for target, descriptor in event['targets'].items():
+        if target == 'foundry-linux-x86_64':
+            raise ValueError('Legacy Foundry target is read-only; migrate to the standalone target before publishing components')
         if target not in preview['targets'] or name not in descriptor['components']:
             raise ValueError('publication cannot enroll a new deployment target')
         if set(descriptor['components']) != set(preview['targets'][target]['components']):
@@ -95,16 +101,22 @@ def verify_target(data, manifest, target, contracts, releases, key):
     pin = selected['targets'][target]['manifest']
     if len(data) != pin['bytes'] or hashlib.sha256(data).hexdigest() != pin['sha256']:
         raise ValueError('target metadata differs from the proposed immutable pin')
-    if target == 'foundry-linux-x86_64':
+    if target in ('standalone-linux-x86_64', 'foundry-linux-x86_64'):
         # This native adapter has its own existing signing authority and schema.
         # Do not infer trust or interpret native components as OCI images.
-        path = Path(releases.__file__).resolve().parents[1] / 'foundry/runtime.py'
-        spec = importlib.util.spec_from_file_location('foundry_target_runtime', path)
+        path = Path(releases.__file__).resolve().parents[1] / 'standalone/runtime.py'
+        spec = importlib.util.spec_from_file_location('standalone_target_runtime', path)
         runtime = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(runtime)
-        value = releases.verify(data, FOUNDRY_PUBLIC_KEY, validator=runtime.validate_manifest)
-        if type(value['schema_version']) is not int or value['schema_version'] != 3:
-            raise ValueError('Foundry target requires the current schema 3 native manifest')
+        def validate(value):
+            if type(value.get('schema_version')) is not int or value['schema_version'] != 3:
+                raise ValueError('Standalone target requires the current schema 3 native manifest')
+            expected_kind = 'foundry-native-openshell-vertex' if target == 'foundry-linux-x86_64' else 'standalone-native-openshell-vertex'
+            if value.get('kind') != expected_kind:
+                raise ValueError('Native target identity differs from its signed deployment kind')
+            validator = runtime.validate_installed_manifest if target == 'foundry-linux-x86_64' else runtime.validate_manifest
+            return validator(value)
+        value = releases.verify(data, STANDALONE_PUBLIC_KEY, validator=validate)
         contracts.validate_native(selected, target, value)
         return
     value = json.loads(data, object_pairs_hook=contracts.unique)
@@ -137,16 +149,21 @@ def verify_target(data, manifest, target, contracts, releases, key):
 
 
 def verify_targets(manifest, event, contracts, releases, key, directory):
+    import operator_config
+    project = operator_config.project()
+    bucket = operator_config.bucket('SYSTEM_ARTIFACT_BUCKET')
     for target in event['targets']:
         artifact = manifest['tracks']['developer-preview']['targets'][target]['manifest']
         target_directory = directory / target
         target_directory.mkdir()
         path = target_directory / 'target.json'
         if artifact['uri'].startswith('gs://'):
-            metadata = json.loads(subprocess.check_output(['gcloud', 'storage', 'objects', 'describe', artifact['uri'], '--project', 'oss-foundry', '--format=json(size,generation)']))
+            if not artifact['uri'].startswith('gs://' + bucket + '/releases/'):
+                raise ValueError('target metadata is outside the configured immutable artifact bucket')
+            metadata = json.loads(subprocess.check_output(['gcloud', 'storage', 'objects', 'describe', artifact['uri'], '--project', project, '--format=json(size,generation)']))
             if int(metadata['size']) != artifact['bytes'] or not 0 < artifact['bytes'] <= 2 * 1024**2 or not str(metadata['generation']).isdigit():
                 raise ValueError('target metadata storage identity or size differs')
-            subprocess.run(['gcloud', 'storage', 'cp', artifact['uri'] + '#' + str(metadata['generation']), str(path), '--project', 'oss-foundry'], check=True)
+            subprocess.run(['gcloud', 'storage', 'cp', artifact['uri'] + '#' + str(metadata['generation']), str(path), '--project', project], check=True)
         else:
             fetched = fetch_event(artifact['uri'], target_directory)
             path = fetched
@@ -166,6 +183,9 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     sys.path.insert(0, str(args.tools_dir.resolve()))
+    import operator_config
+    operator_config.project()
+    operator_config.bucket('SYSTEM_ARTIFACT_BUCKET')
     contracts = importlib.import_module('track_rollout').tracks
     releases = importlib.import_module('native_release')
     with tempfile.TemporaryDirectory(prefix='system-release-event-') as temporary:
@@ -173,7 +193,7 @@ def main():
         data = path.read_bytes()
         releases.verify(data, args.public_key, validator=lambda value: value)
         event = json.loads(releases.decode(data)[1], object_pairs_hook=contracts.unique)
-        manifest = contracts.parse(args.manifest.read_bytes())
+        manifest = contracts.validate(operator_config.resolve_catalog(json.loads(args.manifest.read_bytes(), object_pairs_hook=contracts.unique)))
         output = propose(manifest, event, contracts)
         if output != manifest:
             verify_targets(output, event, contracts, releases, args.public_key, Path(temporary))
