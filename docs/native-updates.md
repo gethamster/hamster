@@ -196,7 +196,15 @@ recorded source identities. It does not build binaries, qualify a runtime,
 publish assets, or promote a channel.
 
 The default platform remains `darwin-arm64`. For a complete Linux AMD64 catalog,
-pass `--platform linux-x86_64` on both unsigned and signed invocations. Every
+pass `--platform linux-x86_64` on both unsigned and signed invocations, together
+with `--native-baseline /private/signed-native-baseline.json`,
+`--public-key /private/system-release-public-key.pem`, and
+`--native-tools-dir /clean/oss-sre/scripts`. The existing SRE native validator
+authenticates the baseline and generated payload. Linux metadata retains the
+baseline's qualified VM image and uses only the existing private GCS release
+namespace, which the managed VM can read without GitHub credentials. Exact
+unchanged artifact pins retain their baseline URLs; changed identities use the
+new release prefix. The generation must advance the baseline. Every
 archive's catalog platform must match that selection; mixed platforms and
 incomplete service inventories are rejected. Linux output uses
 `system-native-local-linux-x86_64.json`,
@@ -226,7 +234,7 @@ archive bytes; published candidates still require archive and runtime
 qualification. The installer checks archive contents and executable
 architecture independently.
 
-Use `--asset-release EXISTING_TAG` to reference unchanged archives from an
+For Mac, use `--asset-release EXISTING_TAG` to reference unchanged archives from an
 existing immutable release. `--artifact-overrides FILE` accepts an object keyed
 by artifact ID, with optional `kind`, `version`, and `release` fields. Known
 catalog IDs have an application/dependency classification; an unknown ID

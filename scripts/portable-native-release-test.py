@@ -26,9 +26,20 @@ def catalog():
     return {"schemaVersion": 1, "completeSystem": True, "profile": {"schemaVersion": 1, "name": "system-native", "artifacts": artifacts, "services": services}, "order": SERVICES.copy(), "files": [], "initialise": [], "readiness": {"identity":{"http":"http://127.0.0.1:17881/debug/ready"}}, "applications": {"manifest": {"applications": {"agent": {"local": {"sourceRevision": "source:original-owner"}}}}}}
 
 
+def linux_baseline():
+    return {'schema_version':1,'generation':1,'release_id':'old','system_version':'1',
+            'platform':'linux-x86_64','artifacts':{},
+            'image':{'self_link':'https://www.googleapis.com/compute/v1/projects/oss-foundry/global/images/system-native-qualified',
+                     'minimum_machine_type':'e2-small','boot_disk_gib':20,'data_disk_gib':10}}
+
+
 def build(value=None, **extra):
     options = dict(scope="local", release_id="v0.1.13", generation=1, system_version="0.1.13", artifact_overrides={name: {"kind": "application"} for name in ["admission", "clickstack-api", "horde-setup"]})
     options.update(extra)
+    if extra.get('platform') == 'linux-x86_64':
+        options.setdefault('native_baseline', linux_baseline())
+        if 'generation' not in extra:
+            options['generation'] = 2
     return producer.build_payload(catalog() if value is None else value, **options)
 
 
@@ -38,10 +49,12 @@ class ProducerTests(unittest.TestCase):
         for artifact in value['profile']['artifacts'].values():
             artifact['platform'] = {'os': 'linux', 'architecture': 'x86_64'}
         before = copy.deepcopy(value)
-        payload = build(value, platform='linux-x86_64', asset_release='v0.1.11')
+        payload = build(value, platform='linux-x86_64')
         self.assertEqual(value, before)
         self.assertEqual(set(payload['artifacts']), set(value['profile']['artifacts']))
         self.assertEqual(payload['platform'], 'linux-x86_64')
+        self.assertEqual(payload['image'], linux_baseline()['image'])
+        self.assertTrue(payload['artifacts']['agent']['uri'].startswith('gs://oss-foundry-system-artifacts/releases/'))
         self.assertTrue(payload['catalog']['uri'].endswith('system-native-local-linux-x86_64.json'))
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -75,6 +88,24 @@ class ProducerTests(unittest.TestCase):
             build(partial,platform='linux-x86_64')
         with self.assertRaisesRegex(ValueError,'platform'):
             build(value,platform='linux-arm64')
+        with self.assertRaisesRegex(ValueError,'baseline'):
+            build(value,platform='linux-x86_64',native_baseline=None)
+
+    def test_linux_reuses_only_exact_signed_baseline_artifact_pins(self):
+        value = catalog()
+        for artifact in value['profile']['artifacts'].values():
+            artifact['platform'] = {'os':'linux','architecture':'x86_64'}
+        before = build(value,platform='linux-x86_64')
+        after = build(value,platform='linux-x86_64',generation=3,native_baseline=before,release_id='v-next')
+        self.assertEqual(after['artifacts'],before['artifacts'])
+        self.assertEqual(after['image'],before['image'])
+        value['profile']['artifacts']['studio']['sha256'] = 'b'*64
+        after = build(value,platform='linux-x86_64',generation=3,native_baseline=before,release_id='v-next')
+        self.assertIn('/v-next/',after['artifacts']['studio']['uri'])
+        self.assertEqual(after['artifacts']['agent'],before['artifacts']['agent'])
+        for arguments in ({'asset_release':'manual'}, {'generation':2}):
+            with self.assertRaises(ValueError):
+                build(value,platform='linux-x86_64',native_baseline=before,**arguments)
 
     def test_cli_linux_option_generates_platform_specific_filenames(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -86,13 +117,26 @@ class ProducerTests(unittest.TestCase):
             overrides = root/'overrides.json'
             overrides.write_text(json.dumps({name:{'kind':'application'} for name in ('admission','clickstack-api','horde-setup')}))
             args = ['portable-native-release.py','--catalog',str(source),'--platform','linux-x86_64',
-                    '--release-id','v1','--generation','1','--system-version','1',
+                    '--release-id','v1','--generation','2','--system-version','1',
                     '--artifact-overrides',str(overrides),'--output',str(root/'release')]
-            with patch('sys.argv',args),redirect_stdout(io.StringIO()):
+            with patch('sys.argv',args), patch.object(producer, 'verified_native_baseline', return_value=(linux_baseline(), lambda _:None)),redirect_stdout(io.StringIO()):
                 producer.main()
             self.assertTrue((root/'release/system-native-local-linux-x86_64.json').is_file())
             payload = json.loads((root/'release/system-update-local-linux-x86_64.payload.json').read_bytes())
             self.assertEqual(payload['platform'],'linux-x86_64')
+
+    def test_cli_linux_requires_signed_baseline_before_output(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); source=root/'catalog.json'
+            value=catalog()
+            for row in value['profile']['artifacts'].values():
+                row['platform']={'os':'linux','architecture':'x86_64'}
+            source.write_text(json.dumps(value))
+            args=['portable-native-release.py','--catalog',str(source),'--platform','linux-x86_64',
+                  '--release-id','v1','--generation','2','--system-version','1','--output',str(root/'output')]
+            with patch('sys.argv',args),redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+                producer.main()
+            self.assertFalse((root/'output').exists())
 
     def test_openshell_consumers_are_additive_to_the_complete_product(self):
         value = catalog()
