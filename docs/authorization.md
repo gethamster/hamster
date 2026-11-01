@@ -37,6 +37,19 @@ private host files. They never enter an agent workspace, tool arguments or guest
 environment. Service clients reread renewal credentials when obtaining a new
 token. Tokens and secrets are omitted from logs and ordinary debug output.
 
+Session context uses a separate, one-minute Ed25519 proof with type
+`system-session+jwt`. Its issuer and subject identify the actual signer; its
+audience selects the receiving service. Organization, conversation, acting
+member and delegation are signed context, not replacement principal IDs.
+Session ownership includes those scope fields as well as the principal, so one
+System service cannot accidentally merge different members' conversations.
+
+System-to-agent and agent-to-System proofs use different keys. The derivation
+root stays with System. A runtime receives only its callback signing key and
+System's public verification key. A sandbox receives the equivalent keys for
+its execution generation. It cannot sign a System-to-agent proof or acquire
+another generation's callback key.
+
 ## Discovery, delivery and knowledge
 
 Discovery and Delivery agents work in OpenShell sandboxes. System remains the
@@ -74,16 +87,14 @@ filesystem is not the team's knowledge store.
 
 ## Hosted issuer federation
 
-Hosted tenants currently own separate Zitadel instances. Stock OpenShell 0.1.6
-accepts Ed25519 tokens but configures one OIDC issuer. Passing a token from another
-tenant issuer unchanged therefore requires an explicit federation extension.
-Giving every tenant the same signing key or rewriting subjects would erase the
-identity boundary.
+Hosted tenants retain their separate Zitadel instances. The System OpenShell
+build reads the private sandbox-access federation registry. Local development
+uses the same registry schema, served by its loopback System installation.
 
-The federation contract must admit only operator-registered issuers, audiences
+The federation contract admits only operator-registered issuers, audiences
 and principals. A token's unverified issuer can select an existing registration;
 it cannot cause discovery or network access to an arbitrary URL. The gateway's
-workspace key must include both issuer and subject, so identical subjects from
+workspace key includes both issuer and subject, so identical subjects from
 different installations cannot collide. Membership changes retain the original
 principal pair in System and use its deterministic gateway representation.
 
@@ -102,7 +113,9 @@ Service authentication, Ed25519 verification, agent subject preservation and
 rejection of forged signatures also passed. A live revocation probe
 confirmed that disabling the principal makes its token inactive.
 
-Deployment consumers, the complete sandbox callback round trip and removal of
-remaining shared session assertions must pass before
-this candidate is described as a completed authorization cutover. Existing
-installations are not upgraded by merging these source changes alone.
+The live callback transport also passed admission, knowledge reads, denial of
+owner-only endpoints, immediate rejection when its agent principal was disabled,
+and recovery after that same principal was reactivated. The updated session-proof
+and runtime-ownership paths require a fresh end-to-end qualification with the
+new images before deployment. Existing installations are not upgraded by merging
+these source changes alone.
