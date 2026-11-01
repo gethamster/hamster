@@ -287,6 +287,19 @@ def cloud_evidence(config, contexts, started_at, directory, storage, rollout, pr
     return pointer
 
 
+def workflow_execution():
+    """Bind this attempt separately from the durable enrollment's owning run."""
+    run_id = os.environ.get('GITHUB_RUN_ID', '')
+    attempt = os.environ.get('GITHUB_RUN_ATTEMPT', '')
+    commit = os.environ.get('GITHUB_SHA', '')
+    require(os.environ.get('GITHUB_WORKFLOW_REF') == PRODUCER
+            and re.fullmatch(r'[1-9][0-9]*', run_id)
+            and re.fullmatch(r'[1-9][0-9]*', attempt)
+            and re.fullmatch(r'[a-f0-9]{40}', commit), 'Verified workflow execution is required')
+    return {'run_id': int(run_id), 'run_attempt': int(attempt), 'source_commit': commit,
+            'url': 'https://github.com/gethamster/oss-system/actions/runs/' + run_id}
+
+
 def signed_smoke(reports, contexts, record, stage, workflow, directory, prefix, rollout, storage, key, extra=None):
     receipt = {'schema_version': 1, 'producer': PRODUCER, 'workflow_run_id': workflow,
         'entry_digest': (record['baseline_repair']['entry_digest'] if stage == 'general-release' else
@@ -298,7 +311,7 @@ def signed_smoke(reports, contexts, record, stage, workflow, directory, prefix, 
                      'feature_flags': report['feature_flags'], 'checks': report['checks'],
                      'errors': report['errors']} for (context, _), report in zip(contexts, reports)],
         'evidence': immutable_json(storage, rollout, directory, prefix + '/evidence',
-                                   {'reports': reports, 'cloud': extra})}
+                                   {'reports': reports, 'cloud': extra, 'workflow_execution': workflow_execution()})}
     path = directory / ('public-smoke-' + str(receipt['finished_at']) + '.json')
     signed = path.with_suffix('.signed.json')
     path.write_bytes(rollout.tracks.encoded(receipt))
