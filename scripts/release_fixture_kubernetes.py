@@ -149,7 +149,8 @@ class Cluster:
                                  if container.get('name') == row['name']), '')
                 require(expected and re.fullmatch(r'[0-9a-f]{64}', expected)
                         and '@sha256:' in declared and canonical_image(declared) == proof.get('root_reference')
-                        and str(row.get('imageID', '')).endswith('sha256:' + proof['platform_sha256']),
+                        and any(str(row.get('imageID', '')).endswith('sha256:' + digest)
+                                for digest in (expected, proof['platform_sha256'])),
                         'Running container differs from signed release artifact')
                 seen.add(component)
             live.append(pod)

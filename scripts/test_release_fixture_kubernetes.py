@@ -147,6 +147,7 @@ class KubernetesTests(unittest.TestCase):
         self.pods[0]['status']['containerStatuses'][0]['imageID'] = 'containerd://sha256:' + child
         with mock.patch.object(base, 'run', side_effect=self.command):
             cluster.verify_release()
+            self.pods[0]['status']['containerStatuses'][0]['imageID'] = 'registry/agent@sha256:' + self.digests['agent']
             cluster.verify_release()
             self.assertEqual(self.proof.call_count, len(self.digests))
             self.pods[0]['spec']['containers'][0]['image'] = 'docker.io/fixture/agent@sha256:' + child
