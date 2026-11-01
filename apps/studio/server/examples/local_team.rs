@@ -141,6 +141,7 @@ async fn main() -> anyhow::Result<()> {
         )?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     }
+    seed_logins(&pool, &root).await?;
     // `cargo dev` opts in so a developer's retained grants outlive a restart;
     // qualification candidates keep the original fixed expiry.
     if std::env::var("SYSTEM_TEAM_RENEW_GRANTS").as_deref() == Ok("1") {
@@ -189,5 +190,75 @@ async fn main() -> anyhow::Result<()> {
     pool.close().await;
     // Keep fixture grants and publication identity across controlled service restarts.
     // Explicit test cleanup owns deletion, never ordinary shutdown.
+    Ok(())
+}
+
+/// With a configured identity service, the founder and teammate sign in through it: each gets
+/// a verified password account linked to its fixture user. `cargo dev login` prints them from
+/// the private logins file; a new identity service (another issuer) gets new accounts.
+async fn seed_logins(pool: &PgPool, root: &std::path::Path) -> anyhow::Result<()> {
+    use studio::auth::identity::{IdentityConfig, ZitadelClient};
+    let Some(config) = IdentityConfig::from_env()? else {
+        return Ok(());
+    };
+    let path = root.join("logins.json");
+    let mut logins: serde_json::Value = match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(error) => return Err(error.into()),
+    };
+    if logins["issuer"] != json!(config.issuer) {
+        logins = json!({"issuer": config.issuer, "accounts": {}});
+    }
+    let client = ZitadelClient::new(config.clone())?;
+    for (fixture, email, name) in [
+        ("smoke:team-founder", "founder@example.com", "Local founder"),
+        ("smoke:team-demo", "teammate@example.com", "Demo teammate"),
+    ] {
+        let user: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE google_subject=$1")
+            .bind(fixture)
+            .fetch_one(pool)
+            .await?;
+        if !logins["accounts"][fixture].is_object() {
+            let mut random = [0u8; 18];
+            getrandom::fill(&mut random).map_err(|e| anyhow::anyhow!("random: {e}"))?;
+            // Meets any complexity policy: upper, lower, digit and symbol.
+            let password = format!("Dev-{}-7a", URL_SAFE_NO_PAD.encode(random));
+            let subject = client.create_local_account(email, name, &password).await?;
+            logins["accounts"][fixture] =
+                json!({"email": email, "password": password, "subject": subject});
+            write_private(&path, &logins)?;
+        }
+        let subject = logins["accounts"][fixture]["subject"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("logins file is missing a subject"))?;
+        let principal = system_identity::Principal::new(&config.issuer, subject)?;
+        sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject) SELECT $1,$2,$3,$4 WHERE NOT EXISTS(SELECT 1 FROM external_identities WHERE issuer=$3 AND subject=$4)")
+            .bind(Uuid::new_v4())
+            .bind(user)
+            .bind(principal.issuer())
+            .bind(principal.subject())
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
+fn write_private(path: &std::path::Path, value: &serde_json::Value) -> anyhow::Result<()> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).or_else(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    })?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?
+        .write_all(&serde_json::to_vec_pretty(value)?)?;
     Ok(())
 }

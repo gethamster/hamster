@@ -4,6 +4,7 @@
 //! directory outside the checkout; see apps/cli/README.md.
 mod build;
 mod gateway;
+mod identity;
 mod layout;
 mod leftovers;
 mod login;
@@ -22,7 +23,7 @@ Local development (from the System checkout). Adam is the revision System pins;
 set SUPABUILD_ADAM_DIR to build against a local Adam checkout instead.
 Credentials come from a gitignored .env there; see .env.example.
   cargo dev [up] [--no-open]   Build and run everything; Ctrl-C stops it
-  cargo dev login [--teammate] Print a fresh two-minute sign-in link
+  cargo dev login [--teammate] Print how to sign in (seeded account or a two-minute link)
   cargo dev status             Show ports and sandboxes
   cargo dev reset              Delete all local data (asks first)
 ";
@@ -43,7 +44,7 @@ pub fn run(args: &[String]) -> Result<()> {
             } else {
                 login::FOUNDER
             };
-            println!("{}", login::link(&secrets, who));
+            println!("{}", login::sign_in(&layout, &secrets, who).0);
             Ok(())
         }
         Some("status") => stack::status(&layout::Layout::discover()?),

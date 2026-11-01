@@ -315,6 +315,26 @@ impl ZitadelClient {
         }
         Ok(result)
     }
+    /// Create a verified password account in this installation's identity organization and
+    /// return its subject. Local fixtures seed their members with it; sign-up keeps its own
+    /// first-owner and policy checks.
+    pub async fn create_local_account(
+        &self,
+        email: &str,
+        name: &str,
+        password: &str,
+    ) -> AppResult<String> {
+        let created = self
+            .create_password_account(json!({
+                "username": email,
+                "organization": {"orgId": self.config.org_id},
+                "profile": {"givenName": name, "familyName": "Member"},
+                "email": {"email": email, "isVerified": true},
+                "password": {"password": password, "changeRequired": false},
+            }))
+            .await?;
+        value_string(&created, "/userId").map(str::to_owned)
+    }
     async fn create_password_account(&self, body: Value) -> AppResult<Value> {
         self.send_typed(
             HttpMethod::POST,

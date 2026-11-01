@@ -1,5 +1,10 @@
-//! Short-lived local sign-in links, verified by Studio's `/auth/local` route.
-use super::{layout::ports, secrets::Secrets};
+//! How the fixture members sign in: with the password accounts the fixture seeds in the
+//! stack's identity service, or, without one, a short-lived link verified by Studio's
+//! `/auth/local` route.
+use super::{
+    layout::{Layout, ports},
+    secrets::Secrets,
+};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, Mac};
 use serde_json::json;
@@ -24,4 +29,29 @@ pub fn link(secrets: &Secrets, (identity, name): (&str, &str)) -> String {
     mac.update(payload.as_bytes());
     let signature = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
     format!("{}/auth/local?code={payload}.{signature}", origin())
+}
+
+/// The member's seeded identity-service account (email, password), when there is one.
+pub fn account(layout: &Layout, (identity, _): (&str, &str)) -> Option<(String, String)> {
+    let logins: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(layout.path("fixture/logins.json")).ok()?).ok()?;
+    let account = &logins["accounts"][format!("smoke:{identity}")];
+    Some((
+        account["email"].as_str()?.to_owned(),
+        account["password"].as_str()?.to_owned(),
+    ))
+}
+
+/// What to show for signing in, and the page to open.
+pub fn sign_in(layout: &Layout, secrets: &Secrets, who: (&str, &str)) -> (String, String) {
+    match account(layout, who) {
+        Some((email, password)) => (
+            format!("{}  email {email}  password {password}", origin()),
+            origin(),
+        ),
+        None => {
+            let link = link(secrets, who);
+            (link.clone(), link)
+        }
+    }
 }
