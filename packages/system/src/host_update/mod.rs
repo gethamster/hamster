@@ -31,13 +31,23 @@ pub(crate) fn fetch_track_manifest() -> anyhow::Result<Option<Vec<u8>>> {
 }
 
 pub(crate) fn fetch_public_asset(uri: &str, limit: u64) -> anyhow::Result<Vec<u8>> {
-    model::github_asset(uri)?;
     let mut bytes = Vec::new();
+    fetch_release_asset(uri, limit, &mut bytes)?;
+    Ok(bytes)
+}
+
+/// Stream an immutable artifact through the installation owner's GitHub access.
+pub(crate) fn fetch_release_asset(
+    uri: &str,
+    limit: u64,
+    output: &mut dyn std::io::Write,
+) -> anyhow::Result<()> {
+    model::github_asset(uri)?;
     anyhow::ensure!(
-        portable_source::authenticated_asset(uri, limit, &mut bytes)?,
+        portable_source::authenticated_asset(uri, limit, output)?,
         "authenticated release artifact is unavailable"
     );
-    Ok(bytes)
+    Ok(())
 }
 
 pub fn run(args: &[String]) -> anyhow::Result<serde_json::Value> {
