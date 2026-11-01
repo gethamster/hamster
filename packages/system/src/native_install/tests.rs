@@ -337,3 +337,38 @@ fn default_native_track_authenticates_present_policy_before_legacy_catalog() -> 
     );
     Ok(())
 }
+
+#[test]
+fn installed_native_track_change_requires_the_update_transaction_before_staging() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let state = state.path().canonicalize()?;
+    fs::write(state.join("installation.json"), b"existing owned catalog")?;
+    fs::write(state.join("native-update.json"), b"existing updater")?;
+    let options = InstallOptions {
+        track: Some(crate::release_tracks::Track::DeveloperPreview),
+        scope: "local".into(),
+        state: state.clone(),
+        source: ReleaseSource::Directory(source.path().into()),
+        port_offset: 0,
+        config: None,
+    };
+    let error = acquire(&options, &state)
+        .err()
+        .context("track change must not replace installed catalog")?;
+    assert!(
+        error.to_string().contains("system update --track"),
+        "{error:#}"
+    );
+    assert!(!state.join("download").exists(), "reject before staging");
+    assert!(!state.join("updates/initial-track.json").exists());
+    assert_eq!(
+        fs::read(state.join("installation.json"))?,
+        b"existing owned catalog"
+    );
+    assert_eq!(
+        fs::read(state.join("native-update.json"))?,
+        b"existing updater"
+    );
+    Ok(())
+}

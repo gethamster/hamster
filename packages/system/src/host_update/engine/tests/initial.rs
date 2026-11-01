@@ -227,6 +227,8 @@ fn portable_initial_retry_without_selector_keeps_frozen_preview() -> Result<()> 
         &fixture.source,
         &fixture.host,
     )?;
+    let pending_path = config.state_dir.join("updates/initial-track.json");
+    let pending = fs::read(&pending_path)?;
     super::tracks::publish(&fixture, "r1", 4, false);
     let resumed = super::super::super::initial::prepare_initial_selection(
         &config,
@@ -236,6 +238,7 @@ fn portable_initial_retry_without_selector_keeps_frozen_preview() -> Result<()> 
         &fixture.host,
     )?;
     assert_eq!(first, resumed);
+    assert_eq!(fs::read(&pending_path)?, pending);
     *fixture.host.catalog.borrow_mut() = serde_json::from_slice(&fs::read(resumed.0)?)?;
     record_initial_catalog(&config, &fixture.source, &fixture.host)?;
     let current = fixture
@@ -246,5 +249,12 @@ fn portable_initial_retry_without_selector_keeps_frozen_preview() -> Result<()> 
         .context("receipt")?;
     assert_eq!(current.track, Some(Track::DeveloperPreview));
     assert!(current.feature_flags["studio.release-details"]);
+    assert!(!pending_path.exists());
+    let installed = fs::read(config.state_dir.join("updates/selection.json"))?;
+    record_initial_catalog(&config, &fixture.source, &fixture.host)?;
+    assert_eq!(
+        fs::read(config.state_dir.join("updates/selection.json"))?,
+        installed
+    );
     Ok(())
 }

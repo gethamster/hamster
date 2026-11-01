@@ -264,6 +264,10 @@ fn acquire(options: &InstallOptions, state: &Path) -> Result<Acquired> {
         }
     };
     if tracked {
+        ensure!(
+            !state.join("installation.json").exists(),
+            "change an installed release track with system update --track; reinstall retains its selected catalog"
+        );
         let root = paths::under(state, "download")?;
         paths::private_directory(&root)?;
         let staging = tempfile::tempdir_in(&root)?.keep();
