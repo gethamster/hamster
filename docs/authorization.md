@@ -113,9 +113,20 @@ Service authentication, Ed25519 verification, agent subject preservation and
 rejection of forged signatures also passed. A live revocation probe
 confirmed that disabling the principal makes its token inactive.
 
-The live callback transport also passed admission, knowledge reads, denial of
-owner-only endpoints, immediate rejection when its agent principal was disabled,
-and recovery after that same principal was reactivated. The updated session-proof
-and runtime-ownership paths require a fresh end-to-end qualification with the
-new images before deployment. Existing installations are not upgraded by merging
-these source changes alone.
+The current Ed25519 sandbox image passed callback admission, knowledge publication
+and readback, denial of owner-only endpoints, and rejection of proofs signed for
+another principal, direction or generation. Disabling its Zitadel principal
+rejected the next callback; reactivating that same principal restored access.
+System-signed Eve sessions accepted the original scope and rejected another
+actor or conversation. These checks used disposable local identities and no
+model inference.
+
+Hosted candidate publication records a version-2 principal receipt in its own
+namespace, using conditional creation and verified readback. It does not exchange
+the retired shared federation token. Dedicated Zitadel installations disable the
+old sign-in bridge even when its environment variables remain present.
+
+Deployment still requires the qualified gateway artifact, the corresponding
+installation configuration, and verification of that deployed revision. Existing
+running sandbox generations must finish or be explicitly drained before changing
+their session protocol; merging source alone does not upgrade them.

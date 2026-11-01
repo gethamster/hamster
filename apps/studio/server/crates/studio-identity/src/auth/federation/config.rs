@@ -40,6 +40,11 @@ pub struct FederationConfig {
 
 impl FederationConfig {
     pub fn from_env() -> anyhow::Result<Self> {
+        // A dedicated Zitadel installation owns sign-in and service identities.
+        // Retained bridge variables must never reactivate the retired token path.
+        if super::super::identity::IdentityConfig::from_env()?.is_some() {
+            return Ok(Self::default());
+        }
         let mode = match studio_core::env::var("STUDIO_FEDERATION_MODE").as_deref() {
             Err(env::VarError::NotPresent) | Ok("") | Ok("off") => Mode::Off,
             Ok("dashboard") => Mode::Dashboard,
