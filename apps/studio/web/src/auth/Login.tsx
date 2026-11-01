@@ -3,7 +3,7 @@ import { HamsterLogo } from '../components/HamsterLogo';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Field } from '../admin/AdminControls';
-import { assertionOptions, bindingExpired, credentialJson, decode, expiry, loadConfiguration, loadPasswordPolicy, passwordRequirements, send, type LoginConfig, type PasswordPolicy } from './identity-client';
+import { assertionOptions, bindingExpired, credentialJson, decode, discoverPasskey, expiry, loadConfiguration, loadPasswordPolicy, passwordRequirements, send, type LoginConfig, type PasswordPolicy } from './identity-client';
 
 type Recovery = { subject: string; code: string; emailCode?: string };
 type Flow = { id: string; token: string; enrollment: boolean; expiresAt: number; secret?: string };
@@ -96,6 +96,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   }
   async function act(work: () => Promise<void>) {
     if (operating.current) return;
+    passkeyAbort.current?.abort();
     operating.current = true; setBusy(true); setError(''); setNotice('');
     try { await work(); }
     catch (e) {
@@ -123,23 +124,50 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
       }
     });
   }
-  async function passkey() {
+  async function verifyPasskey(account: { userId: string } | { loginName: string }, controller: AbortController) {
+    const binding = await freshBinding();
+    controller.signal.throwIfAborted();
+    const challenge = await send('/auth/passkeys/begin', { ...account, loginToken: binding.loginToken, authRequest });
+    const expiresAt = expiry(challenge.expiresIn);
+    const value = typeof challenge.publicKey === 'string' ? JSON.parse(challenge.publicKey) : challenge.publicKey;
+    const credential = await navigator.credentials.get({ publicKey: assertionOptions(value), signal: controller.signal }) as PublicKeyCredential | null;
+    if (!credential) throw new Error('Passkey sign-in cancelled.');
+    if (Date.now() >= expiresAt) throw new Error('Passkey verification expired. Start passkey sign-in again.');
+    await freshBinding(binding.loginToken);
+    controller.signal.throwIfAborted();
+    await finish(await send('/auth/passkeys/finish', { flowId: challenge.flowId, loginToken: binding.loginToken, credential: credentialJson(credential) }), binding);
+  }
+  async function passkey(userId?: string) {
     await act(async () => {
-      if (!window.PublicKeyCredential || !navigator.credentials) throw new Error('Passkeys are unavailable in this browser. Use your password or another sign-in option.');
-      const binding = await freshBinding();
-      const challenge = await send('/auth/passkeys/begin', { loginName, loginToken: binding.loginToken, authRequest });
-      const expiresAt = expiry(challenge.expiresIn);
-      const value = typeof challenge.publicKey === 'string' ? JSON.parse(challenge.publicKey) : challenge.publicKey;
-      const controller = new AbortController(); passkeyAbort.current = controller; setPasskeyPending(true);
-      const credential = await navigator.credentials.get({ publicKey: assertionOptions(value), signal: controller.signal }) as PublicKeyCredential | null;
-      if (!credential) throw new Error('Passkey sign-in cancelled.');
-      if (Date.now() >= expiresAt) throw new Error('Passkey verification expired. Start passkey sign-in again.');
-      await freshBinding(binding.loginToken);
-      await finish(await send('/auth/passkeys/finish', { flowId: challenge.flowId, loginToken: binding.loginToken, credential: credentialJson(credential) }), binding);
+      const controller = new AbortController();
+      passkeyAbort.current = controller; setPasskeyPending(true);
+      try {
+        const account = userId ? { userId } : loginName.trim() ? { loginName: loginName.trim() } : { userId: await discoverPasskey(controller.signal) };
+        await verifyPasskey(account, controller);
+      }
+      finally {
+        if (passkeyAbort.current === controller) passkeyAbort.current = null;
+        if (alive.current) setPasskeyPending(false);
+      }
     });
-    passkeyAbort.current = null; if (alive.current) setPasskeyPending(false);
   }
   const normalLogin = !flow && !recovery && screen === 'login';
+  const offerPasskey = Boolean(config?.configured && !loading && normalLogin && !busy);
+  useEffect(() => {
+    if (!offerPasskey) return;
+    const controller = new AbortController();
+    let stopped = false;
+    void (async () => {
+      try {
+        if (!await window.PublicKeyCredential?.isConditionalMediationAvailable?.() || stopped) return;
+        passkeyAbort.current = controller;
+        const userId = await discoverPasskey(controller.signal, 'conditional');
+        if (!stopped) await passkey(userId);
+      } catch { /* Optional autofill must leave password and explicit passkey sign-in usable. */ }
+      finally { if (passkeyAbort.current === controller) passkeyAbort.current = null; }
+    })();
+    return () => { stopped = true; controller.abort(); };
+  }, [offerPasskey]);
   function changeScreen(next: typeof screen) { restart(); setScreen(next); setError(''); }
   return <main className="flex min-h-screen items-center justify-center bg-background p-6"><div className="grid w-full max-w-sm gap-5">
     <div><div className="mb-6 flex justify-center" role="img" aria-label="Hamster"><HamsterLogo size={40} /></div><h1 className="text-2xl font-semibold">{flow ? 'Verify sign-in' : recovery ? 'Reset password' : screen === 'setup' ? 'Create your account' : screen === 'recover' ? 'Recover your account' : 'Sign in'}</h1><p className="mt-2 text-sm text-muted-foreground">{flow ? flow.enrollment ? 'Set up your authenticator to finish signing in.' : 'Verify your authenticator code.' : recovery ? 'Choose your new password.' : screen === 'setup' ? 'Create your account.' : screen === 'recover' ? 'Request a password recovery link.' : 'Sign in to your workspace.'}</p></div>
@@ -162,8 +190,8 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
             <Field label="Authenticator code"><Input autoFocus autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={code} onChange={e => setCode(e.target.value)} required /></Field>
             <Button type="submit" disabled={flow.enrollment && !flow.secret}>{busy ? 'Verifying…' : 'Verify'}</Button>
           </> : <>
-            {!recovery && <Field label="Email"><Input type="email" autoComplete="username" autoCapitalize="none" spellCheck={false} value={loginName} onChange={e => setLoginName(e.target.value)} required /></Field>}
-            {screen !== 'recover' && <Field label={recovery ? 'New password' : 'Password'}><Input type="password" autoComplete={recovery || screen === 'setup' ? 'new-password' : 'current-password'} minLength={screen === 'setup' ? passwordPolicy?.minLength : undefined} maxLength={1024} aria-describedby={screen === 'setup' ? policyId : undefined} value={password} onChange={e => setPassword(e.target.value)} required /></Field>}
+            {!recovery && <Field label="Email"><Input type="email" name="email" autoFocus={normalLogin} autoComplete={normalLogin ? 'username webauthn' : 'username'} autoCapitalize="none" spellCheck={false} value={loginName} onChange={e => setLoginName(e.target.value)} required /></Field>}
+            {screen !== 'recover' && <Field label={recovery ? 'New password' : 'Password'}><Input type="password" name="password" autoComplete={recovery || screen === 'setup' ? 'new-password' : 'current-password'} minLength={screen === 'setup' ? passwordPolicy?.minLength : undefined} maxLength={1024} aria-describedby={screen === 'setup' ? policyId : undefined} value={password} onChange={e => setPassword(e.target.value)} required /></Field>}
             {screen === 'setup' && <p id={policyId} role={policyError ? 'alert' : undefined} className="text-sm text-muted-foreground">{passwordPolicy ? passwordRequirements(passwordPolicy) : policyError || 'Loading password requirements…'}</p>}
             {screen === 'setup' && policyError && <Button type="button" variant="ghost" onClick={() => void readPasswordPolicy()}>Try again</Button>}
             {screen === 'setup' && config.setupTokenRequired && <Field label="Setup token"><Input type="password" autoComplete="off" value={setupToken} onChange={e => setSetupToken(e.target.value)} required /></Field>}
@@ -171,7 +199,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
           </>}
         </fieldset>
       </form>}
-      {config.configured && normalLogin && <Button variant="secondary" disabled={busy || !loginName.trim()} onClick={() => void passkey()}>Sign in with passkey</Button>}
+      {config.configured && normalLogin && <Button variant="secondary" disabled={busy} onClick={() => void passkey()}>Sign in with passkey</Button>}
       {normalLogin && config.providers.map(provider => <Button key={`${provider.kind}:${provider.id}`} variant="secondary" disabled={busy} onClick={() => {
         if (provider.kind === 'federation') { window.location.assign(`/auth/login?provider=${encodeURIComponent(provider.id)}`); return; }
         void act(async () => { const binding = await freshBinding(); await finish(await send(`/auth/providers/${encodeURIComponent(provider.id)}`, { loginToken: binding.loginToken, authRequest }), binding); });
