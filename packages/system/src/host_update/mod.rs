@@ -24,15 +24,18 @@ pub(crate) use verify::verify_payload;
 
 pub(crate) fn fetch_track_manifest() -> anyhow::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
-    Ok(source::public_tracks(model::MAX_MANIFEST_BYTES as u64, &mut bytes)?.then_some(bytes))
+    Ok(
+        portable_source::authenticated_tracks(model::MAX_MANIFEST_BYTES as u64, &mut bytes)?
+            .then_some(bytes),
+    )
 }
 
 pub(crate) fn fetch_public_asset(uri: &str, limit: u64) -> anyhow::Result<Vec<u8>> {
     model::github_asset(uri)?;
     let mut bytes = Vec::new();
     anyhow::ensure!(
-        source::public_download(uri, limit, &mut bytes)?,
-        "public artifact is unavailable"
+        portable_source::authenticated_asset(uri, limit, &mut bytes)?,
+        "authenticated release artifact is unavailable"
     );
     Ok(bytes)
 }
