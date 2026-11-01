@@ -1,0 +1,42 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {publicOrigin, validateConfig, installedProof, sandboxProof} from './release-public-smoke.mjs';
+const hash = 'a'.repeat(64);
+const config = {schema_version: 1, producer: 'gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main', workflow_run_id: '123', release_id: 'candidate-1', stage: 'developer-preview', manifest_digest: hash, tenant_id: 'release-test-1', installation_id: 'install-1', instance_id: 'instance-1', target: 'linux-amd64', public_url: 'https://release-test.example', identity_file: '/private/identity.json', state_file: '/private/state.json', artifacts: {studio: '1.0.0'}, artifact_digests: {studio: hash}, feature_flags: {'studio.release-details': true}, initial_track: 'general-release', initial_manifest_digest: hash, initial_evidence_uri: 'gs://test-evidence/immutable/initial.json', evidence_uri: 'gs://test-evidence/immutable/final.json', preview: {conversation_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', sandbox_name: 'sandbox-1', port: 8080, body_marker: 'release-test-marker'}};
+function report() { return {status: {installed_track: config.stage, manifest_digest: hash, installed: {target: config.target, artifacts: config.artifacts}, artifact_digests: config.artifact_digests, feature_flags: config.feature_flags, phase: 'ready'}}; }
+const features = {track: config.stage, manifest_digest: hash, flags: config.feature_flags};
+const events = [
+  {type: 'message.received', data: {message: 'marker-1', turnId: 't1'}},
+  {type: 'actions.requested', data: {turnId: 't1', sequence: 0, actions: [{kind: 'tool-call', callId: 'c1', toolName: 'system_knowledge_files', input: {action: 'list'}}]}},
+  {type: 'action.result', meta: {id: 'event-1'}, data: {turnId: 't1', sequence: 0, status: 'completed', result: {kind: 'tool-result', callId: 'c1', toolName: 'system_knowledge_files', output: {files: [], sandboxId: 'sandbox-1'}}}},
+  {type: 'turn.completed', data: {turnId: 't1'}},
+];
+test('accepts only exact public origin and production stage inputs', () => {
+  assert.equal(publicOrigin(config.public_url), config.public_url);
+  for (const url of ['http://release-test.example', 'https://localhost', 'https://test.example/path', 'https://name:secret@test.example', 'https://test.example?token=secret']) assert.throws(() => publicOrigin(url));
+  assert.equal(validateConfig(config, 'seed'), config);
+  assert.equal(validateConfig(config, 'qualify'), config);
+  assert.throws(() => validateConfig({...config, stage: 'general-release'}, 'qualify'));
+  assert.throws(() => validateConfig({...config, preview: null}, 'qualify'));
+  assert.throws(() => validateConfig({...config, stage: 'early-release'}, 'qualify'));
+  assert.throws(() => validateConfig({...config, observation_seconds: 1}, 'qualify'));
+  assert.throws(() => validateConfig({...config, initial_evidence_uri: config.evidence_uri}, 'qualify'));
+  assert.throws(() => validateConfig({...config, workflow_run_id: '1; echo bad'}, 'qualify'));
+});
+test('installed proof binds exact track, digest, target, artifacts and defaults', () => {
+  assert.deepEqual(installedProof(report(), features, config).artifact_digests, config.artifact_digests);
+  for (const patch of [{manifest_digest: 'b'.repeat(64)}, {installed_track: 'general-release'}, {artifact_digests: {studio: 'c'.repeat(64)}}, {feature_flags: {}}, {phase: 'restarting'}, {installed: {target: 'other', artifacts: config.artifacts}}]) assert.throws(() => installedProof({status: {...report().status, ...patch}}, features, config));
+  assert.throws(() => installedProof(report(), {...features, manifest_digest: 'b'.repeat(64)}, config));
+});
+test('requires completed matching native tool output, not self-reported text', () => {
+  assert.equal(sandboxProof(events, 'marker-1').sandbox_id, 'sandbox-1');
+  assert.equal(sandboxProof([{type: 'message.completed', data: {message: 'marker-1 tool passed'}}], 'marker-1'), null);
+  assert.equal(sandboxProof(events.slice(0, -1), 'marker-1'), null);
+  assert.equal(sandboxProof(events, 'absent'), null);
+  const change = (index, fn) => events.map((event, i) => i === index ? fn(structuredClone(event)) : event);
+  assert.equal(sandboxProof(change(2, event => { event.data.result.isError = true; return event; }), 'marker-1'), null);
+  assert.equal(sandboxProof(change(2, event => { event.data.turnId = 'other-turn'; return event; }), 'marker-1'), null);
+  assert.equal(sandboxProof(change(2, event => { event.data.sequence = 1; return event; }), 'marker-1'), null);
+  assert.equal(sandboxProof(change(1, event => { event.data.actions[0].input.action = 'edit'; return event; }), 'marker-1'), null);
+  assert.throws(() => sandboxProof([...events, {type: 'turn.failed', data: {turnId: 't1'}}], 'marker-1'));
+});

@@ -1,0 +1,278 @@
+#!/usr/bin/env node
+/** Real production-browser qualification. Inputs and evidence remain operator-private. */
+import assert from 'node:assert/strict';
+import {createHash, randomUUID} from 'node:crypto';
+import {readFile, writeFile, mkdir, stat, rename, chmod} from 'node:fs/promises';
+import {createRequire} from 'node:module';
+import {resolve, dirname, join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const require = createRequire(join(root, 'apps/studio/web/package.json'));
+const sha = value => createHash('sha256').update(value).digest('hex');
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const digest = /^[0-9a-f]{64}$/;
+export const requiredChecks = ['sign-in', 'thread-persistence', 'agent-openshell', 'preview-access', 'authorization-denials'];
+export function publicOrigin(value) {
+  const url = new URL(value);
+  assert.equal(url.protocol, 'https:', 'Production smoke requires HTTPS.');
+  assert.ok(!url.username && !url.password && !url.search && !url.hash && url.pathname === '/');
+  assert.ok(!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname));
+  return url.origin;
+}
+export function validateConfig(input, mode) {
+  assert.equal(input.schema_version, 1);
+  assert.ok(['developer-preview', 'early-release'].includes(input.stage));
+  assert.match(input.manifest_digest, digest);
+  assert.ok(typeof input.release_id === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(input.release_id));
+  assert.match(input.workflow_run_id, /^[1-9][0-9]*$/);
+  assert.equal(input.producer, 'gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main');
+  for (const field of ['tenant_id', 'installation_id', 'instance_id', 'target']) assert.match(input[field], /^[a-zA-Z0-9_.:-]{1,128}$/);
+  publicOrigin(input.public_url);
+  for (const field of ['identity_file', 'state_file']) assert.ok(input[field]?.startsWith('/'));
+  assert.ok(input.artifacts && Object.keys(input.artifacts).length > 0);
+  assert.ok(input.artifact_digests && Object.keys(input.artifact_digests).length > 0);
+  for (const value of Object.values(input.artifact_digests)) assert.match(value, digest);
+  if (mode === 'seed') {
+    assert.ok(['general-release', 'early-release'].includes(input.initial_track));
+    assert.match(input.initial_manifest_digest, digest);
+  }
+  assert.ok(input.feature_flags && Object.values(input.feature_flags).every(value => typeof value === 'boolean'));
+  assert.ok(Number.isInteger(input.timeout_seconds ?? 180) && (input.timeout_seconds ?? 180) >= 30 && (input.timeout_seconds ?? 180) <= 300);
+  if (mode === 'qualify') {
+    assert.match(input.evidence_uri, /^gs:\/\/[^/]+\/[^?#]+$/);
+    assert.match(input.initial_evidence_uri, /^gs:\/\/[^/]+\/[^?#]+$/);
+    assert.notEqual(input.evidence_uri, input.initial_evidence_uri);
+    assert.equal(input.observation_seconds ?? (input.stage === 'developer-preview' ? 300 : 1800), input.stage === 'developer-preview' ? 300 : 1800);
+    const preview = input.preview;
+    assert.ok(preview, 'A release-owned running sandbox preview fixture is required.');
+    assert.match(preview.conversation_id, uuid);
+    assert.match(preview.sandbox_name, /^[a-z0-9][a-z0-9-]{0,62}$/);
+    assert.ok(Number.isInteger(preview.port) && preview.port > 0 && preview.port <= 65535);
+    assert.match(preview.body_marker, /^[a-zA-Z0-9._:-]{8,128}$/);
+    if (input.stage === 'early-release') {
+      assert.ok(input.peer && input.peer.tenant_id !== input.tenant_id);
+      assert.notEqual(publicOrigin(input.peer.public_url), publicOrigin(input.public_url));
+      assert.match(input.peer.thread_id, uuid);
+    }
+  }
+  return input;
+}
+/** Native completed tool output is the proof, never the assistant's prose. */
+export function sandboxProof(events, marker) {
+  const index = events.findIndex(event => event.type === 'message.received' && event.data?.message?.includes(marker));
+  if (index < 0) return null;
+  const turn = events[index].data?.turnId;
+  if (!turn) return null;
+  const current = events.slice(index).filter(event => event.data?.turnId === turn);
+  assert.ok(!current.some(event => ['turn.failed', 'session.failed', 'turn.cancelled', 'session.cancelled'].includes(event.type)), 'Agent execution failed.');
+  const requests = new Map(); let proof;
+  for (const event of current) {
+    for (const action of event.type === 'actions.requested' ? event.data?.actions ?? [] : []) if (action.kind === 'tool-call') requests.set(`${event.data?.sequence}:${action.callId}`, action);
+    const result = event.data?.result; const request = requests.get(`${event.data?.sequence}:${result?.callId}`);
+    if (event.type !== 'action.result' || event.data?.status !== 'completed' || result?.kind !== 'tool-result' || result.isError || !request) continue;
+    if (result.toolName !== request.toolName || request.toolName !== 'system_knowledge_files' || request.input?.action !== 'list') continue;
+    let output = result.output;
+    if (typeof output === 'string') { try { output = JSON.parse(output); } catch { continue; } }
+    if (typeof output?.sandboxId === 'string' && output.sandboxId.length > 0 && Array.isArray(output.files)) proof = {call_id: result.callId, sandbox_id: output.sandboxId, event_id: event.meta?.id};
+  }
+  return proof && current.some(event => event.type === 'turn.completed') ? proof : null;
+}
+export function installedProof(report, features, expected) {
+  const status = report.status;
+  assert.ok(status, 'Installed release status is unavailable.');
+  assert.equal(status.installed_track, expected.stage); assert.equal(status.manifest_digest, expected.manifest_digest);
+  assert.equal(status.installed?.target, expected.target);
+  assert.deepEqual(status.installed?.artifacts, expected.artifacts); assert.deepEqual(status.feature_flags, expected.feature_flags);
+  assert.equal(features.track, expected.stage); assert.equal(features.manifest_digest, expected.manifest_digest);
+  for (const [key, value] of Object.entries(features.flags)) assert.equal(value, expected.feature_flags[key] ?? false);
+  assert.ok(Object.keys(status.artifact_digests ?? {}).length > 0, 'Installed artifact digest proof is missing.');
+  for (const value of Object.values(status.artifact_digests)) assert.match(value, digest);
+  assert.deepEqual(status.artifact_digests, expected.artifact_digests);
+  assert.ok(!['failed', 'recovery_required', 'restarting', 'downloading'].includes(status.phase));
+  return {artifacts: status.installed.artifacts, feature_flags: status.feature_flags, artifact_digests: status.artifact_digests};
+}
+async function privateJson(path) {
+  const info = await stat(path);
+  assert.ok(info.isFile() && info.size <= 1024 * 1024 && (info.mode & 0o077) === 0, 'Private input must be a bounded owner-only file.');
+  return JSON.parse(await readFile(path, 'utf8'));
+}
+async function save(path, value) { const temporary = `${path}.${randomUUID()}.tmp`; await writeFile(temporary, JSON.stringify(value, null, 2) + '\n', {mode: 0o600, flag: 'wx'}); await rename(temporary, path); }
+async function json(response) { assert.equal(response.status(), 200, `Unexpected status from ${new URL(response.url()).pathname}.`); return response.json(); }
+async function authenticate(page, context, config) {
+  const identity = await privateJson(config.identity_file);
+  assert.ok(typeof identity.password === 'string' && identity.password.length > 0);
+  await page.goto(config.public_url);
+  await page.getByLabel('Email', {exact: true}).fill(identity.email || identity.username);
+  await page.getByLabel('Password', {exact: true}).fill(identity.password);
+  await page.getByRole('button', {name: 'Sign in', exact: true}).click();
+  await page.getByRole('button', {name: /^Account menu for /}).waitFor();
+  const session = await json(await context.request.get('/auth/session'));
+  assert.ok(uuid.test(session.user?.id) && session.organizations?.length && session.csrfToken); return session;
+}
+async function seed(page, context, config, session, state) {
+  const marker = `Release qualification ${sha(`${config.release_id}:${config.tenant_id}`).slice(0, 24)}`;
+  const threads = await json(await context.request.get(`/api/v1/threads?orgId=${encodeURIComponent(session.organizations[0].id)}`));
+  const rows = Array.isArray(threads) ? threads : threads.threads; assert.ok(Array.isArray(rows));
+  const existing = rows.filter(thread => thread.title === marker); assert.ok(existing.length <= 1, 'Duplicate release-owned seed threads.');
+  if (state.thread_id || existing.length) {
+    state.thread_id ??= existing[0].id; await page.goto(`${config.public_url}/#thread=${state.thread_id}`);
+  } else {
+    await page.getByRole('button', {name: 'New thread', exact: true}).first().click();
+    await page.getByRole('combobox', {name: 'What do you want to work on?'}).fill(marker);
+    await page.getByRole('button', {name: 'Start thread', exact: true}).click();
+    await page.getByRole('heading', {name: marker, exact: true}).waitFor();
+    state.thread_id = new URLSearchParams(new URL(page.url()).hash.slice(1)).get('thread');
+    assert.match(state.thread_id, uuid); await save(config.state_file, state);
+  }
+  const link = `https://example.com/release-qualification/${sha(config.release_id).slice(0, 16)}`;
+  const thread = await json(await context.request.get(`/api/v1/threads/${state.thread_id}`)); assert.equal(thread.title, marker);
+  if (!thread.jobs?.context?.some(item => item.url === link)) {
+    await page.getByRole('button', {name: 'Add to thread', exact: true}).click();
+    await page.getByRole('menuitem', {name: 'Add link', exact: true}).click();
+    await page.getByRole('button', {name: 'Add link', exact: true}).click();
+    await page.getByRole('textbox', {name: 'Link URL'}).fill(link);
+    await page.getByRole('button', {name: 'Add link', exact: true}).last().click();
+  }
+  await page.reload(); await page.locator(`a[href="${link}"]`).waitFor();
+  const persisted = await json(await context.request.get(`/api/v1/threads/${state.thread_id}`));
+  assert.equal(persisted.title, marker); assert.ok(persisted.jobs.context.some(item => item.url === link));
+  await save(config.state_file, state); return {thread_id: state.thread_id};
+}
+async function agentOperation(page, context, config, session, state) {
+  const marker = `release-smoke-${sha(`${config.release_id}:${config.stage}:${config.tenant_id}:${config.workflow_run_id}`).slice(0, 24)}`;
+  if (!state.conversation_id) {
+    const id = sha(`${config.release_id}:${config.tenant_id}:conversation`);
+    const operationId = `${id.slice(0, 8)}-${id.slice(8, 12)}-4${id.slice(13, 16)}-8${id.slice(17, 20)}-${id.slice(20, 32)}`;
+    const conversation = await json(await context.request.post('/api/v1/conversations', {headers: {Origin: publicOrigin(config.public_url), 'X-Studio-CSRF': session.csrfToken}, data: {orgId: session.organizations[0].id, scope: 'organization', operationId}}));
+    assert.match(conversation.id, uuid); state.conversation_id = conversation.id; await save(config.state_file, state);
+  }
+  let conversation = await json(await context.request.get(`/api/v1/conversations/${state.conversation_id}`));
+  const alreadySent = (conversation.events ?? []).some(event => event.type === 'message.received' && event.data?.message?.includes(marker));
+  await page.goto(`${config.public_url}/#system`);
+  const text = `Release qualification ${marker}. Perform exactly one bounded read: call system_knowledge_files with action list to refresh the current team's knowledge in your OpenShell workspace, then report completion and this marker. Do not create, edit, publish, delegate, or start any other work.`;
+  const operationHash = sha(marker);
+  const messageOperation = `${operationHash.slice(0, 8)}-${operationHash.slice(8, 12)}-4${operationHash.slice(13, 16)}-8${operationHash.slice(17, 20)}-${operationHash.slice(20, 32)}`;
+  await page.evaluate(({key, id, pendingKey, pending}) => {
+    sessionStorage.setItem(key, id);
+    if (pending) sessionStorage.setItem(pendingKey, JSON.stringify(pending));
+  }, {key: `studio:${session.user.id}:${session.organizations[0].id}:chief`, id: state.conversation_id,
+      pendingKey: `studio:${session.user.id}:operation:chief-message:${state.conversation_id}`,
+      pending: alreadySent ? null : {operationId: messageOperation, value: {text}}});
+  await page.reload();
+  if (!alreadySent) await page.getByRole('button', {name: 'Retry message', exact: true}).click();
+  const until = Date.now() + (config.timeout_seconds ?? 180) * 1000;
+  while (Date.now() < until) {
+    conversation = await json(await context.request.get(`/api/v1/conversations/${state.conversation_id}`));
+    const proof = sandboxProof(conversation.events ?? [], marker); if (proof) return {...proof, conversation_id: state.conversation_id};
+    await page.waitForTimeout(2000);
+  }
+  throw new Error('Bounded agent/OpenShell operation did not finish with native tool evidence.');
+}
+async function previewOperation(page, context, config) {
+  await page.goto(`${config.public_url}/sandbox-previews`);
+  await page.getByLabel('Conversation', {exact: true}).selectOption(config.preview.conversation_id);
+  await page.getByLabel('Sandbox', {exact: true}).fill(config.preview.sandbox_name);
+  await page.getByLabel('Port', {exact: true}).fill(String(config.preview.port));
+  const popup = context.waitForEvent('page'); await page.getByRole('button', {name: 'Open preview', exact: true}).click(); const preview = await popup;
+  await preview.waitForURL(/^https:\/\/pv-[a-f0-9]{32}\.[a-z0-9.-]+\/$/);
+  const previewUrl = new URL(preview.url());
+  const domain = new URL(config.public_url).hostname.split('.').slice(1).join('.');
+  assert.ok(previewUrl.hostname.endsWith('.' + domain), 'Preview left the enrolled tenant domain.');
+  assert.notEqual(previewUrl.origin, publicOrigin(config.public_url));
+  await preview.getByText(config.preview.body_marker, {exact: true}).waitFor(); assert.equal(await preview.evaluate(() => window.opener), null);
+  const cookies = await context.cookies(preview.url());
+  assert.ok(cookies.some(cookie => cookie.name === '__Host-preview' && cookie.secure && cookie.httpOnly));
+  assert.ok(cookies.every(cookie => !cookie.name.includes('studio-session')));
+  const url = preview.url(); await page.getByRole('button', {name: 'Revoke preview', exact: true}).click();
+  await page.getByRole('button', {name: 'Revoke preview', exact: true}).waitFor({state: 'detached'});
+  assert.ok([401, 403, 404].includes((await context.request.get(url)).status()), 'Revoked preview remains accessible.');
+  await preview.close(); return {origin: new URL(url).origin, revoked: true};
+}
+async function denials(browser, context, config, state) {
+  const anonymous = await browser.newContext({baseURL: config.public_url});
+  try {
+    for (const path of ['/auth/session', `/api/v1/threads/${state.thread_id}`, '/sandbox-previews/session']) assert.ok([401, 403].includes((await anonymous.request.get(path)).status()), `Anonymous access accepted at ${path}.`);
+    if (config.peer) {
+      assert.ok([403, 404].includes((await context.request.get(`/api/v1/threads/${config.peer.thread_id}`)).status()), 'Peer tenant thread became readable.');
+      const cookies = (await context.cookies(config.public_url)).map(cookie => `${cookie.name}=${cookie.value}`).join('; ');
+      const replay = await anonymous.request.get(`${publicOrigin(config.peer.public_url)}/auth/session`, {headers: {Cookie: cookies}});
+      assert.ok([401, 403].includes(replay.status()), 'A session cookie authenticated a different tenant.');
+    }
+  } finally { await anonymous.close(); }
+}
+export async function execute(config, mode, output) {
+  validateConfig(config, mode); await mkdir(output, {recursive: true, mode: 0o700});
+  const {chromium} = require('playwright');
+  const browser = await chromium.launch({headless: true, ...(process.env.CHROME_EXECUTABLE ? {executablePath: process.env.CHROME_EXECUTABLE} : {})});
+  const context = await browser.newContext({baseURL: config.public_url, viewport: {width: 1440, height: 1000}}); context.setDefaultTimeout(30000);
+  const errors = {browser: [], resources: [], server: [], crashes: [], restarts: []}; const checks = []; const observed = {}; const processIds = new Set();
+  const firstParty = value => { const url = new URL(value); return url.origin === publicOrigin(config.public_url) || (url.hostname.startsWith('pv-') && url.hostname.endsWith('.' + new URL(config.public_url).hostname.split('.').slice(1).join('.'))); };
+  const started = Math.floor(Date.now() / 1000); let collecting = true;
+  context.on('page', page => { page.on('pageerror', error => { if (collecting) errors.browser.push(error.name); }); page.on('crash', () => { if (collecting) errors.crashes.push('browser-page-crashed'); }); });
+  context.on('response', response => {
+    if (!collecting || !firstParty(response.url())) return;
+    const path = new URL(response.url()).pathname;
+    if (response.status() >= 500) errors.server.push({path, status: response.status()});
+    if (response.status() >= 400 && ['script', 'stylesheet', 'font', 'image'].includes(response.request().resourceType())) errors.resources.push({path, status: response.status()});
+    const identity = new URL(response.url()).origin === publicOrigin(config.public_url) && response.headers()['x-system-health-instance'];
+    if (identity) {
+      processIds.add(identity); if (processIds.size > 1) errors.restarts.push('studio-process-identity-changed');
+      const at = Number(response.headers()['x-system-health-observed-at']);
+      if (!Number.isFinite(at) || Math.abs(Date.now() / 1000 - at) > 90) errors.server.push('stale-runtime-telemetry');
+    }
+  });
+  context.on('requestfailed', request => { if (collecting && firstParty(request.url()) && (['script', 'stylesheet', 'font', 'image'].includes(request.resourceType()) || request.failure()?.errorText !== 'net::ERR_ABORTED')) errors.resources.push({path: new URL(request.url()).pathname, error: request.failure()?.errorText}); });
+  let state; let session; let failure;
+  async function persist(prefix, evidenceUri) {
+    const finished = Math.floor(Date.now() / 1000);
+    const observationSeconds = observed.observation_finished_at ? observed.observation_finished_at - observed.observation_started_at : 0;
+    const evidence = {schema_version: 1, mode, workflow_run_id: config.workflow_run_id, release_id: config.release_id, tenant_id: config.tenant_id, stage: config.stage, manifest_digest: config.manifest_digest, public_url: publicOrigin(config.public_url), started_at: started, finished_at: finished, observation_seconds: observationSeconds, checks, errors, observed};
+    const bytes = JSON.stringify(evidence, null, 2) + '\n'; const evidenceFile = join(output, `${prefix}-evidence.json`);
+    await writeFile(evidenceFile, bytes, {mode: 0o600}); await chmod(evidenceFile, 0o600);
+    if (mode === 'qualify') await save(join(output, `${prefix}-receipt.json`), {schema_version: 1, producer: config.producer, workflow_run_id: config.workflow_run_id, release_id: config.release_id, stage: config.stage, tenant_id: config.tenant_id, installation_id: config.installation_id, instance_id: config.instance_id, target: config.target, manifest_digest: config.manifest_digest, public_url: publicOrigin(config.public_url), artifacts: observed.installed?.artifacts ?? {}, feature_flags: observed.installed?.feature_flags ?? {}, checks, errors, started_at: started, finished_at: finished, observation_seconds: observationSeconds, evidence: {uri: evidenceUri, sha256: sha(bytes)}});
+    return {evidence_file: evidenceFile, receipt_file: join(output, `${prefix}-receipt.json`)};
+  }
+  const clean = () => assert.ok(Object.values(errors).every(items => items.length === 0), 'Unexpected browser, resource, server, crash, or restart evidence.');
+  try {
+    try { state = await privateJson(config.state_file); } catch (error) { if (error.code !== 'ENOENT') throw error; state = {release_id: config.release_id, tenant_id: config.tenant_id}; }
+    assert.equal(state.release_id, config.release_id); assert.equal(state.tenant_id, config.tenant_id);
+    const page = await context.newPage(); session = await authenticate(page, context, config); checks.push('sign-in');
+    const before = await json(await context.request.get('/api/v1/system/updates'));
+    if (mode === 'qualify') observed.installed = installedProof(before, await json(await context.request.get('/api/v1/system/features')), config);
+    else { assert.equal(before.status?.installed_track, config.initial_track); assert.equal(before.status?.manifest_digest, config.initial_manifest_digest); }
+    observed.thread = await seed(page, context, config, session, state); checks.push('thread-persistence');
+    if (mode === 'qualify') {
+      observed.agent = await agentOperation(page, context, config, session, state); checks.push('agent-openshell');
+      observed.preview = await previewOperation(page, context, config); checks.push('preview-access');
+      await denials(browser, context, config, state); checks.push('authorization-denials'); if (config.stage === 'early-release') checks.push('tenant-isolation');
+      installedProof(await json(await context.request.get('/api/v1/system/updates')), await json(await context.request.get('/api/v1/system/features')), config);
+      clean(); assert.equal(processIds.size, 1, 'Live process telemetry is required.');
+      observed.observation_started_at = Math.floor(Date.now() / 1000);
+      console.log(JSON.stringify({status: 'observing', ...await persist('initial-browser', config.initial_evidence_uri), observation_seconds: config.observation_seconds ?? (config.stage === 'developer-preview' ? 300 : 1800)}));
+      const until = Date.now() + (config.observation_seconds ?? (config.stage === 'developer-preview' ? 300 : 1800)) * 1000;
+      while (Date.now() < until) {
+        await page.waitForTimeout(Math.min(30000, Math.max(1, until - Date.now())));
+        const persisted = await json(await context.request.get(`/api/v1/threads/${state.thread_id}`));
+        assert.equal(persisted.id, state.thread_id);
+        installedProof(await json(await context.request.get('/api/v1/system/updates')), await json(await context.request.get('/api/v1/system/features')), config);
+        clean();
+      }
+      observed.observation_finished_at = Math.floor(Date.now() / 1000);
+    }
+    clean();
+  } catch (error) { failure = error; errors.browser.push(error.name || 'QualificationError'); }
+  finally {
+    collecting = false;
+    if (session) { try { assert.equal((await context.request.post('/auth/session/end', {headers: {Origin: publicOrigin(config.public_url), 'X-Studio-CSRF': session.csrfToken}, data: {}})).status(), 200); } catch { errors.browser.push('test-session-cleanup-failed'); failure ??= new Error('Test session cleanup failed.'); } }
+    await context.close(); await browser.close();
+  }
+  await persist('browser', config.evidence_uri);
+  if (failure) throw failure;
+  return {state_file: config.state_file, evidence_file: join(output, 'browser-evidence.json'), ...(mode === 'qualify' ? {receipt_file: join(output, 'browser-receipt.json')} : {}), thread_id: state.thread_id};
+}
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const [mode, configPath, outputPath] = process.argv.slice(2); assert.ok(['seed', 'qualify'].includes(mode) && configPath && outputPath, 'Usage: release-public-smoke.mjs <seed|qualify> PRIVATE_CONFIG OUTPUT_DIRECTORY');
+    console.log(JSON.stringify(await execute(await privateJson(resolve(configPath)), mode, resolve(outputPath))));
+  } catch (error) { console.error(`Production browser qualification failed (${error.name || 'Error'}). See the private evidence file.`); process.exitCode = 1; }
+}
