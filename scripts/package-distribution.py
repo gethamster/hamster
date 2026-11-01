@@ -367,6 +367,12 @@ def export_resources(binary, out, version, root=ROOT):
     shutil.rmtree(resources)
 
 
+def agent_scope(profile):
+    """Map the packaged execution profile to its public installation scope."""
+    require(profile in ('local', 'studio'), 'Unsupported Agent execution profile')
+    return 'standalone' if profile == 'studio' else profile
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True)
@@ -433,10 +439,11 @@ def main():
         spec.loader.exec_module(native_verifier)
         assert native['source']['files'] == native_verifier.source_files(app_root / 'apps/agent'), 'Native package authored source differs from the distribution'
         profile = native['build']['execution']['profile']
-        assert profile not in native_packages, 'Duplicate native execution profile'
+        scope = agent_scope(profile)
+        assert scope not in native_packages, 'Duplicate native execution profile'
         name = agent.name.replace('-' + native['platform']['rustTarget'], '-' + profile + '-' + native['platform']['rustTarget'])
         copy_archive(agent, out / name)
-        native_packages[profile] = {'asset': name, **native['artifacts'], 'execution': native['build']['execution'], 'sourceRevision': native['application']['revision'], 'sourceCommit': native['source']['gitCommit'], 'adamSdk': native['adamSdk']}
+        native_packages[scope] = {'asset': name, **native['artifacts'], 'execution': native['build']['execution'], 'sourceRevision': native['application']['revision'], 'sourceCommit': native['source']['gitCommit'], 'adamSdk': native['adamSdk']}
     for image_archive in args.image_archive:
         archive = Path(image_archive).resolve()
         assert archive.is_file(), 'Missing changed image archive'

@@ -25,6 +25,12 @@ SPEC.loader.exec_module(PACKAGE)
 
 
 class CliArchiveTests(unittest.TestCase):
+    def test_agent_execution_profile_maps_to_installation_scope(self):
+        self.assertEqual(PACKAGE.agent_scope('local'), 'local')
+        self.assertEqual(PACKAGE.agent_scope('studio'), 'standalone')
+        with self.assertRaisesRegex(ValueError, 'execution profile'):
+            PACKAGE.agent_scope('unconfigured')
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
