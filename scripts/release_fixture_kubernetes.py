@@ -262,7 +262,7 @@ def unexpected(message):
     try:
         value = json.loads(message)
     except ValueError:
-        return bool(re.search(r'\b(error|fatal|panic|traceback)\b', message, re.I))
+        return bool(re.search(r'^(?:[\dTZ:.+-]+\s+)?(?:error|fatal|panic|traceback)\b|^thread .+ panicked at', message, re.I))
     if not isinstance(value, dict):
         return False
     level = str(value.get('level', value.get('severity', ''))).lower()
@@ -270,6 +270,50 @@ def unexpected(message):
     return (level in ('error', 'fatal', 'critical', 'panic', 'emergency', 'alert')
             or value.get('error') not in (None, False, '')
             or type(status) is int and 500 <= status <= 599)
+
+
+def cloud_logs(cluster, started_at, ended_at):
+    instant = lambda value: datetime.datetime.fromtimestamp(value, datetime.timezone.utc).isoformat().replace('+00:00', 'Z')
+    labels = {'project_id': cluster.project, 'location': cluster.location,
+              'cluster_name': cluster.cluster, 'namespace_name': cluster.namespace}
+    query = ' AND '.join(['resource.type="k8s_container"',
+        *['resource.labels.' + key + '=' + json.dumps(value) for key, value in labels.items()],
+        'timestamp>=' + json.dumps(instant(started_at)), 'timestamp<=' + json.dumps(instant(ended_at)),
+        'severity>=ERROR'])
+    errors, entries, raw = [], [], ''
+    with tempfile.TemporaryFile() as output:
+        try:
+            completed = subprocess.run(['gcloud', 'logging', 'read', query, '--project=' + cluster.project,
+                '--format=json', '--limit=201'], stdout=output, stderr=subprocess.DEVNULL,
+                timeout=90, env=cluster.env, check=False)
+            if completed.returncode:
+                errors.append({'error': 'cloud_log_collection_failed'})
+        except (subprocess.SubprocessError, OSError):
+            errors.append({'error': 'cloud_log_collection_failed'})
+        output.seek(0, 2)
+        size = output.tell()
+        output.seek(0)
+        raw = output.read(4 * 1024 * 1024).decode(errors='replace')
+    if size > 4 * 1024 * 1024:
+        errors.append({'error': 'cloud_log_evidence_truncated', 'bytes': size})
+    else:
+        try:
+            entries = json.loads(raw)
+            require(isinstance(entries, list), 'Cloud logs must be a list')
+            if len(entries) >= 201:
+                errors.append({'error': 'cloud_log_evidence_truncated', 'rows': len(entries)})
+            for entry in entries:
+                resource = entry.get('resource', {})
+                require(resource.get('type') == 'k8s_container'
+                        and all(resource.get('labels', {}).get(key) == value for key, value in labels.items())
+                        and started_at <= timestamp(entry['timestamp']) <= ended_at
+                        and entry.get('severity') in ('ERROR', 'CRITICAL', 'ALERT', 'EMERGENCY'),
+                        'Cloud log escaped the candidate interval or namespace')
+        except (ValueError, KeyError, TypeError, AttributeError):
+            errors.append({'error': 'invalid_cloud_log_evidence'})
+            if not isinstance(entries, list):
+                entries = []
+    return {'query': query, 'entries': entries, 'raw': raw, 'errors': errors}
 
 
 def collect(context, started_at, ended_at, directory):
@@ -330,8 +374,11 @@ def collect(context, started_at, ended_at, directory):
             instant = event.get('eventTime') or event.get('lastTimestamp') or event.get('metadata', {}).get('creationTimestamp')
             if event.get('type') == 'Warning' and instant and started_at <= timestamp(instant) <= ended_at:
                 logs.append({'event': event})
+        cloud = cloud_logs(cluster, started_at, ended_at)
+        logs.extend({'cloud_log': entry} for entry in cloud['entries'])
+        logs.extend(cloud['errors'])
         cluster.verify_namespace()
         return {'tenant_id': cluster.tenant, 'namespace': cluster.namespace,
                 'installation_id': context['identity']['installation_id'], 'manifest_digest': context['digest'],
                 'started_at': started_at, 'ended_at': ended_at, 'logs': logs, 'restarts': restarts,
-                'raw_logs': raw, 'pods': current, 'events': events}
+                'raw_logs': raw, 'pods': current, 'events': events, 'cloud_logs': cloud}

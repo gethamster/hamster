@@ -149,6 +149,7 @@ jobs:
           python3 -B scripts/release_production_tests_test.py
           python3 -B scripts/test_release_fixture_identity.py
           python3 -B scripts/test_release_fixture_transport.py
+          python3 -B scripts/test_release_fixture_kubernetes.py
           python3 -B scripts/test_release_preview_fixture.py
       - name: Enable fast cache compression
         run: |

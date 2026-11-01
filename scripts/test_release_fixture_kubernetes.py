@@ -14,6 +14,8 @@ import release_fixture_kubernetes as kube
 import release_fixture_transport as base
 import release_preview_fixture as preview
 
+REAL_CLOUD_LOGS = kube.cloud_logs
+
 
 class KubernetesTests(unittest.TestCase):
     def setUp(self):
@@ -62,6 +64,9 @@ class KubernetesTests(unittest.TestCase):
             SYSTEM_AGENT_SERVICE_SUBJECT='runtime-subject', SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE_VERSION='1',
             SYSTEM_AGENT_OPENSHELL_IMAGE='registry.example/guest@sha256:' + 'c' * 64).items()})
         self.calls = []
+        cloud = mock.patch.object(kube, 'cloud_logs', return_value=dict(query='scoped', entries=[], raw='[]', errors=[]))
+        cloud.start()
+        self.addCleanup(cloud.stop)
 
     def object(self, name, **value):
         return dict(metadata=dict(name=name, namespace=self.namespace, uid=str(uuid.uuid4())), **value)
@@ -165,6 +170,47 @@ class KubernetesTests(unittest.TestCase):
         self.assertTrue(kube.unexpected('{"level":"ERROR","message":"failed"}'))
         self.assertTrue(kube.unexpected('{"status_code":503}'))
         self.assertTrue(kube.unexpected('panic: failed'))
+        self.assertFalse(kube.unexpected('Documentation explains error handling.'))
+
+    def test_cloud_logs_are_exactly_scoped_and_preserve_failures(self):
+        cluster = self.cluster()
+        end = int(time.time())
+        start = end - 300
+        entry = dict(resource=dict(type='k8s_container', labels=dict(project_id=cluster.project,
+            location=cluster.location, cluster_name=cluster.cluster, namespace_name=cluster.namespace)),
+            timestamp=kube.datetime.datetime.fromtimestamp(start + 1, kube.datetime.timezone.utc).isoformat(),
+            severity='ERROR', textPayload='candidate failure')
+        def command(args, **kwargs):
+            self.assertEqual(args[:3], ['gcloud', 'logging', 'read'])
+            query = args[3]
+            for term in ('resource.type="k8s_container"', 'resource.labels.project_id="systems-project"',
+                         'resource.labels.location="us-central1"', 'resource.labels.cluster_name="team-systems"',
+                         'resource.labels.namespace_name="' + self.namespace + '"', 'timestamp>=', 'timestamp<=',
+                         'severity>=ERROR'):
+                self.assertIn(term, query)
+            self.assertIn('--project=systems-project', args)
+            kwargs['stdout'].write(json.dumps([entry]).encode())
+            return mock.Mock(returncode=0)
+        with mock.patch.object(kube.subprocess, 'run', side_effect=command):
+            result = REAL_CLOUD_LOGS(cluster, start, end)
+        self.assertEqual(result['entries'], [entry])
+        self.assertEqual(result['errors'], [])
+        self.assertIn('candidate failure', result['raw'])
+        entry['resource']['labels']['namespace_name'] = 'another-tenant'
+        with mock.patch.object(kube.subprocess, 'run', side_effect=command):
+            result = REAL_CLOUD_LOGS(cluster, start, end)
+        self.assertIn({'error': 'invalid_cloud_log_evidence'}, result['errors'])
+
+    def test_cloud_log_truncation_and_fetch_failure_cannot_pass(self):
+        cluster = self.cluster()
+        now = int(time.time())
+        def command(_args, **kwargs):
+            kwargs['stdout'].write(json.dumps([{}] * 201).encode())
+            return mock.Mock(returncode=1)
+        with mock.patch.object(kube.subprocess, 'run', side_effect=command):
+            result = REAL_CLOUD_LOGS(cluster, now - 300, now)
+        self.assertIn({'error': 'cloud_log_collection_failed'}, result['errors'])
+        self.assertIn({'error': 'cloud_log_evidence_truncated', 'rows': 201}, result['errors'])
 
     def test_prepare_dispatch_preserves_only_fixture_and_observation_baseline(self):
         test = self
