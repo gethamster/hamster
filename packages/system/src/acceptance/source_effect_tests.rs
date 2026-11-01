@@ -184,7 +184,7 @@ fn studio_workspace_binds_seed_commit_receipt_remote_and_scoped_git_proxy() {
     assert!(
         calls
             .iter()
-            .any(|call| call.contains("compose studio exec -T deliver sh -c")
+            .any(|call| call.contains("compose standalone exec -T deliver sh -c")
                 && call.ends_with("-- /workspace/system http://deliver-bridge:8090/git/system"))
     );
     assert_eq!(driver.receipt["stages"][0]["stage"], "seed_verified");
@@ -310,7 +310,7 @@ fn command_generation_binds_compose_scope_and_keeps_git_credentials_out_of_argum
         .collect::<Vec<_>>();
     assert_eq!(
         &args[..4],
-        &["compose", "--project-name", "hamster-studio", "--file"]
+        &["compose", "--project-name", "hamster-standalone", "--file"]
     );
     assert_eq!(Path::new(args[4]), driver.state.join("compose.json"));
     assert_eq!(

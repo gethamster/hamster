@@ -94,7 +94,7 @@ fn full_browser_suite_requires_live_runtime_git_signal_and_denial_checks() {
         receipt["runtime_pins"] = pins.clone();
         write_private(&local.path().join("acceptance/browser-test.json"), &receipt).unwrap();
         write_private(&local.path().join("images.json"), &pins).unwrap();
-        write_private(&studio.path().join("acceptance/custom-standalone.json"),&json!({"component_promotion_verified":true,"stages":[{"stage":"local_component_promoted","artifact_digest":pins["images"]["signals"]}]})).unwrap();
+        write_private(&studio.path().join("acceptance/custom-source.json"),&json!({"component_promotion_verified":true,"stages":[{"stage":"local_component_promoted","artifact_digest":pins["images"]["signals"]}]})).unwrap();
         let mut driver =
             Acceptance::new_with_scenario("local", "hello", local.path(), "browser-test", SCENARIO)
                 .unwrap();
@@ -166,7 +166,7 @@ fn full_browser_suite_requires_live_runtime_git_signal_and_denial_checks() {
             }
         }
         scripted(&mut driver, requests);
-        let result = driver.verify_browser_suite(studio.path(), "custom-studio");
+        let result = driver.verify_browser_suite(studio.path(), "custom-source");
         assert_eq!(
             result.is_ok(),
             deny,

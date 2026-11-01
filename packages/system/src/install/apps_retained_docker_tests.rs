@@ -156,11 +156,11 @@ fn retained_plan_preserves_logical_authority_and_uses_prior_payload() {
 fn retained_provenance_rejects_missing_and_changed_artifacts() {
     let f = Fixture::new();
     for pointer in [
-        "/images/studio~1core~1discover/nativePackageManifestSha256",
-        "/applications/agent/studio/nativeDeploymentId",
-        "/applications/agent/studio/sourceRevision",
-        "/applications/agent/studio/sourceGraphSha256",
-        "/images/studio~1core~1discover/imageId",
+        "/images/standalone~1core~1discover/nativePackageManifestSha256",
+        "/applications/agent/standalone/nativeDeploymentId",
+        "/applications/agent/standalone/sourceRevision",
+        "/applications/agent/standalone/sourceGraphSha256",
+        "/images/standalone~1core~1discover/imageId",
     ] {
         let mut changed = f.prior.clone();
         *changed.pointer_mut(pointer).unwrap() = json!("foreign");
@@ -272,7 +272,7 @@ fn retained_template_is_checked_before_container_effects() {
     let plan = plan(&f.p, &f.owner).unwrap();
     let plans = vec![plan];
     let valid =
-        json!({"name":"hamster-studio","services":{"discover":{}},"networks":{"control":{}}});
+        json!({"name":"hamster-standalone","services":{"discover":{}},"networks":{"control":{}}});
     super::validate_template(&f.p, &valid, &plans).unwrap();
     for pointer in ["/name", "/services", "/networks/control"] {
         let mut changed = valid.clone();

@@ -138,7 +138,7 @@ fn accepted_release_is_fetched_with_scope_and_credential_then_promoted_under_lea
         let mut reader = BufReader::new(stream);
         let mut first = String::new();
         reader.read_line(&mut first).unwrap();
-        assert!(first.contains("/v1/releases/release-system-1?tenant_id=studio&project_id="));
+        assert!(first.contains("/v1/releases/release-system-1?tenant_id=standalone&project_id="));
         let mut authorized = false;
         loop {
             let mut line = String::new();
