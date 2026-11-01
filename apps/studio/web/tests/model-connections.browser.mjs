@@ -1,9 +1,9 @@
 // Real isolated Studio/PostgreSQL flow; enrollment attestation is a fixture, not provider-login evidence.
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-const base = (process.env.STUDIO_PUBLIC_ORIGIN ?? process.env.STUDIO_PUBLIC_ORIGIN);
-const smoke = (process.env.STUDIO_SMOKE_TOKEN ?? process.env.STUDIO_SMOKE_TOKEN);
-const authority = (process.env.STUDIO_MODEL_BROKER_AUTHORITY ?? process.env.STUDIO_MODEL_BROKER_AUTHORITY);
+const base = (process.env.STUDIO_PUBLIC_ORIGIN);
+const smoke = (process.env.STUDIO_SMOKE_TOKEN);
+const authority = (process.env.STUDIO_MODEL_BROKER_AUTHORITY);
 assert.ok(base && smoke && authority, 'Provide an isolated loopback Studio and its fixture configuration.');
 assert.ok(new URL(base).hostname === 'localhost' || new URL(base).hostname === '127.0.0.1');
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
@@ -26,7 +26,7 @@ try {
   await panel.getByText('Setup required', { exact: true }).waitFor();
   const reference = await panel.getByRole('textbox', { name: 'Setup reference' }).inputValue();
   const now = new Date(Date.now() - 1000).toISOString();
-  const enrollment = { tenant_id: (process.env.STUDIO_MODEL_TENANT_ID ?? process.env.STUDIO_MODEL_TENANT_ID), organization_id: org, connection_id: reference, connection_revision: 1, provider: 'openai.responses', ownership: 'customer', enrollment_id: 'isolated-browser-no-provider-call', google_subject: '103490330938874148679', exchange_verified_at: now, inference_verified_at: now };
+  const enrollment = { tenant_id: (process.env.STUDIO_MODEL_TENANT_ID), organization_id: org, connection_id: reference, connection_revision: 1, provider: 'openai.responses', ownership: 'customer', enrollment_id: 'isolated-browser-no-provider-call', google_subject: '103490330938874148679', exchange_verified_at: now, inference_verified_at: now };
   const denied = await context.request.post('/internal/models/connections/enroll', { data: enrollment });
   assert.equal(denied.status(), 401, 'A browser session cannot attest provider verification.');
   const admitted = await context.request.post('/internal/models/connections/enroll', { headers: { Authorization: `Bearer ${authority}` }, data: enrollment });

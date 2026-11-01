@@ -1,8 +1,8 @@
 // Authenticate the existing synthetic proposer; authorize only the actual saved bounded proposal.
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
-const base=(process.env.STUDIO_PUBLIC_ORIGIN ?? process.env.STUDIO_PUBLIC_ORIGIN),identity=(process.env.STUDIO_SMOKE_IDENTITY ?? process.env.STUDIO_SMOKE_IDENTITY),token=(process.env.STUDIO_SMOKE_TOKEN ?? process.env.STUDIO_SMOKE_TOKEN);
-const id=(process.env.STUDIO_SMOKE_AUTOMATION_ID ?? process.env.STUDIO_SMOKE_AUTOMATION_ID),conversationId=(process.env.STUDIO_SMOKE_CONVERSATION_ID ?? process.env.STUDIO_SMOKE_CONVERSATION_ID);
+const base=(process.env.STUDIO_PUBLIC_ORIGIN),identity=(process.env.STUDIO_SMOKE_IDENTITY),token=(process.env.STUDIO_SMOKE_TOKEN);
+const id=(process.env.STUDIO_SMOKE_AUTOMATION_ID),conversationId=(process.env.STUDIO_SMOKE_CONVERSATION_ID);
 assert.ok(base&&identity?.startsWith('intelligence-')&&token&&id&&conversationId);
 const browser=await chromium.launch({executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});
 const context=await browser.newContext({baseURL:base,viewport:{width:1440,height:1000}});

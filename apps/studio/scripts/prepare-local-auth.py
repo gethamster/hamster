@@ -43,8 +43,8 @@ def private_regular(path: Path) -> None:
 
 
 def setting(environment: dict[str, str], suffix: str, default: str | None = None) -> str | None:
-    """Reads STUDIO_<suffix>, falling back to the legacy STUDIO_<suffix> (ADR 0008)."""
-    return environment.get(f"STUDIO_{suffix}", environment.get(f"STUDIO_{suffix}", default))
+    """Read the canonical Studio runtime setting."""
+    return environment.get(f"STUDIO_{suffix}", default)
 
 
 def prepare(config_path: str, environment: dict[str, str]) -> Path | None:
