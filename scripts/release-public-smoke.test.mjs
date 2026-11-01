@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {publicOrigin, validateConfig, installedProof, sandboxProof, conversationContext, validateIdentity, observationMinimum, firstPartyMatcher} from './release-public-smoke.mjs';
+import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {publicOrigin, validateConfig, installedProof, sandboxProof, conversationContext, validateIdentity, observationMinimum, firstPartyMatcher, ensureProject} from './release-public-smoke.mjs';
 const hash = 'a'.repeat(64);
 const config = {schema_version: 1, producer: 'gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main', workflow_run_id: '123', release_id: 'candidate-1', stage: 'developer-preview', manifest_digest: hash, tenant_id: 'release-test-1', installation_id: 'install-1', instance_id: 'instance-1', target: 'linux-amd64', public_url: 'https://release-test.example', identity_file: '/private/identity.json', state_file: '/private/state.json', artifacts: {studio: '1.0.0'}, artifact_digests: {studio: hash}, feature_flags: {'studio.release-details': true}, initial_track: 'general-release', initial_manifest_digest: hash, initial_evidence_uri: 'gs://test-evidence/immutable/initial.json', evidence_uri: 'gs://test-evidence/immutable/final.json', preview: {conversation_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', sandbox_name: 'sandbox-1', port: 8080, body_marker: 'release-test-marker'}};
 function report() { return {status: {installed_track: config.stage, manifest_digest: hash, installed: {target: config.target, artifacts: config.artifacts}, artifact_digests: config.artifact_digests, feature_flags: config.feature_flags, phase: 'ready'}}; }
@@ -43,16 +46,17 @@ test('requires completed matching native tool output, not self-reported text', (
   assert.throws(() => sandboxProof([...events, {type: 'turn.failed', data: {turnId: 't1'}}], 'marker-1'));
 });
 
-test('seed context preserves the actual authorized conversation and nullable project', () => {
+test('seed context preserves the actual authorized conversation and project', () => {
   const actor = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const org = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-  const conversation = {id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', orgId: org, projectId: null};
+  const conversation = {id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', orgId: org, projectId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'};
   const session = {user: {id: actor}, organizations: [{id: org}]};
   const context = conversationContext(conversation, session);
-  assert.deepEqual(context, {actor_id: actor, organization_id: org, conversation_id: conversation.id, project_id: null});
+  assert.deepEqual(context, {actor_id: actor, organization_id: org, conversation_id: conversation.id, project_id: conversation.projectId});
   assert.deepEqual(conversationContext(conversation, session, context), context);
   assert.throws(() => conversationContext(conversation, {...session, organizations: []}));
   assert.throws(() => conversationContext({...conversation, projectId: 'invented'}, session));
+  assert.throws(() => conversationContext({...conversation, projectId: null}, session));
   assert.throws(() => conversationContext(conversation, session, {...context, actor_id: org}));
   assert.throws(() => conversationContext({...conversation, projectId: actor}, session, context));
 });
@@ -89,4 +93,48 @@ test('first-party error collection includes only the configured federation autho
   assert.equal(matches('https://pv-arbitrary.example.test/'), false);
   const direct = firstPartyMatcher('https://release.example.test', {email: identity.email, password: identity.password});
   assert.equal(direct('https://identity.example.test/assets/login.js'), false);
+});
+
+test('hosted status omits native target only with exact Kubernetes contract and candidate proof', () => {
+  const expected = {...config, target: 'kubernetes-linux-x86_64'};
+  const hosted = {status: {...report().status, installed: {release_id: 'candidate-1', artifacts: config.artifacts}}, supported_actions: ['check', 'track', 'automatic']};
+  assert.deepEqual(installedProof(hosted, features, expected).artifacts, expected.artifacts);
+  assert.throws(() => installedProof({...hosted, supported_actions: undefined}, features, expected));
+  assert.throws(() => installedProof(hosted, features, config));
+  assert.throws(() => installedProof({status: {...hosted.status, artifact_digests: {studio: 'b'.repeat(64)}}, supported_actions: hosted.supported_actions}, features, expected));
+  assert.throws(() => installedProof({...hosted, status: {...hosted.status, error: 'held'}}, features, expected));
+});
+
+test('project seed uses normal authorized creation and resumes its exact project without duplication', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'release-project-'));
+  try {
+    const org = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const actor = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const id = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const selected = {...config, state_file: join(dir, 'state.json')};
+    const session = {user: {id: actor}, organizations: [{id: org}], csrfToken: 'test-csrf'};
+    let projects = [], creates = 0;
+    const response = value => ({status: () => 200, url: () => selected.public_url + '/api/v1/projects', json: async () => value});
+    const context = {request: {
+      get: async path => { assert.match(path, /^\/api\/v1\/projects\?orgId=/); return response(projects); },
+      post: async (path, options) => {
+        assert.equal(path, `/api/v1/admin/organizations/${org}/projects`);
+        assert.equal(options.headers['X-Studio-CSRF'], session.csrfToken);
+        assert.match(options.data.slug, /^release-[a-f0-9]{24}$/);
+        creates++; projects = [{id, orgId: org, name: options.data.name}]; return response({id});
+      },
+    }};
+    const initial = {tenant_id: selected.tenant_id, release_id: selected.release_id};
+    const state = await ensureProject(context, selected, session, initial);
+    assert.equal(state.project_id, id); assert.equal(creates, 1);
+    assert.deepEqual(await ensureProject(context, selected, session, state), state);
+    assert.deepEqual(await ensureProject(context, selected, session, initial), state);
+    assert.equal(creates, 1);
+    assert.deepEqual(JSON.parse(await readFile(selected.state_file, 'utf8')), state);
+    await assert.rejects(() => ensureProject(context, selected, session, {...state, actor_id: org}));
+    await assert.rejects(() => ensureProject(context, selected, session, {...initial, conversation_id: id, project_id: null}));
+    projects = [...projects, {...projects[0], id: actor}];
+    await assert.rejects(() => ensureProject(context, selected, session, initial));
+    assert.equal(creates, 1);
+  } finally { await rm(dir, {recursive: true, force: true}); }
 });

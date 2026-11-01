@@ -92,14 +92,18 @@ export function installedProof(report, features, expected) {
   const status = report.status;
   assert.ok(status, 'Installed release status is unavailable.');
   assert.equal(status.installed_track, expected.stage); assert.equal(status.manifest_digest, expected.manifest_digest);
-  assert.equal(status.installed?.target, expected.target);
+  if (expected.target === 'kubernetes-linux-x86_64') {
+    assert.deepEqual(report.supported_actions, ['check', 'track', 'automatic'], 'Expected the hosted updater contract.');
+    if (status.installed?.target !== undefined) assert.equal(status.installed.target, expected.target);
+  } else assert.equal(status.installed?.target, expected.target);
   assert.deepEqual(status.installed?.artifacts, expected.artifacts); assert.deepEqual(status.feature_flags, expected.feature_flags);
   assert.equal(features.track, expected.stage); assert.equal(features.manifest_digest, expected.manifest_digest);
   for (const [key, value] of Object.entries(features.flags)) assert.equal(value, expected.feature_flags[key] ?? false);
   assert.ok(Object.keys(status.artifact_digests ?? {}).length > 0, 'Installed artifact digest proof is missing.');
   for (const value of Object.values(status.artifact_digests)) assert.match(value, digest);
   assert.deepEqual(status.artifact_digests, expected.artifact_digests);
-  assert.ok(!['failed', 'recovery_required', 'restarting', 'downloading'].includes(status.phase));
+  assert.ok(!status.error, 'Installed updater reports an error.');
+  assert.ok(!['failed', 'held', 'recovery_required', 'restarting', 'downloading'].includes(status.phase));
   return {artifacts: status.installed.artifacts, feature_flags: status.feature_flags, artifact_digests: status.artifact_digests};
 }
 async function privateJson(path) {
@@ -166,20 +170,45 @@ export function conversationContext(conversation, session, previous = {}) {
   assert.match(session.user?.id, uuid);
   assert.match(conversation.id, uuid); assert.match(conversation.orgId, uuid);
   assert.ok(session.organizations.some(organization => organization.id === conversation.orgId));
-  assert.ok(conversation.projectId === null || uuid.test(conversation.projectId), 'Conversation project identity is invalid.');
+  assert.match(conversation.projectId, uuid, 'Release test conversation requires its actual project identity.');
   if (previous.actor_id) assert.equal(previous.actor_id, session.user.id, 'Seed identity changed.');
   if (previous.organization_id) assert.equal(previous.organization_id, conversation.orgId);
   if (previous.conversation_id) assert.equal(previous.conversation_id, conversation.id);
   if (Object.hasOwn(previous, 'project_id')) assert.equal(previous.project_id, conversation.projectId);
   return {actor_id: session.user.id, organization_id: conversation.orgId, conversation_id: conversation.id, project_id: conversation.projectId};
 }
+export async function ensureProject(context, config, session, state) {
+  const org = state.organization_id ?? session.organizations[0].id;
+  assert.ok(session.organizations.some(item => item.id === org));
+  if (state.actor_id) assert.equal(state.actor_id, session.user.id, 'Seed identity changed.');
+  assert.ok(!(state.conversation_id && !state.project_id), 'Existing seed conversation has no project; cannot rebind its durable identity.');
+  const key = sha(`${config.release_id}:${config.tenant_id}`).slice(0, 24);
+  const name = `Release qualification ${key}`;
+  const projects = await json(await context.request.get(`/api/v1/projects?orgId=${encodeURIComponent(org)}`));
+  assert.ok(Array.isArray(projects));
+  const matches = projects.filter(project => project.orgId === org && project.name === name);
+  assert.ok(matches.length <= 1, 'Duplicate release-owned projects.');
+  let project = matches[0];
+  if (state.project_id) assert.equal(project?.id, state.project_id, 'Seed project identity changed.');
+  if (!project) {
+    const created = await json(await context.request.post(`/api/v1/admin/organizations/${org}/projects`, {
+      headers: {Origin: publicOrigin(config.public_url), 'X-Studio-CSRF': session.csrfToken},
+      data: {name, slug: `release-${key}`},
+    }));
+    project = {id: created.id, orgId: org, name};
+  }
+  assert.match(project.id, uuid);
+  const saved = {...state, actor_id: session.user.id, organization_id: org, project_id: project.id, project_name: name};
+  await save(config.state_file, saved);
+  return saved;
+}
 async function ensureConversation(context, config, session, state) {
   let conversation;
   if (state.conversation_id) conversation = await json(await context.request.get(`/api/v1/conversations/${state.conversation_id}`));
   else {
-    const id = sha(`${config.release_id}:${config.tenant_id}:conversation`);
+    const id = sha(`${config.release_id}:${config.tenant_id}:${state.project_id}:conversation`);
     const operationId = `${id.slice(0, 8)}-${id.slice(8, 12)}-4${id.slice(13, 16)}-8${id.slice(17, 20)}-${id.slice(20, 32)}`;
-    conversation = await json(await context.request.post('/api/v1/conversations', {headers: {Origin: publicOrigin(config.public_url), 'X-Studio-CSRF': session.csrfToken}, data: {orgId: session.organizations[0].id, scope: 'organization', operationId}}));
+    conversation = await json(await context.request.post('/api/v1/conversations', {headers: {Origin: publicOrigin(config.public_url), 'X-Studio-CSRF': session.csrfToken}, data: {orgId: state.organization_id, projectId: state.project_id, operationId}}));
   }
   const saved = {...state, ...conversationContext(conversation, session, state)};
   await save(config.state_file, saved);
@@ -187,13 +216,15 @@ async function ensureConversation(context, config, session, state) {
 }
 async function seed(page, context, config, session, state) {
   const marker = `Release qualification ${sha(`${config.release_id}:${config.tenant_id}`).slice(0, 24)}`;
-  const threads = await json(await context.request.get(`/api/v1/threads?orgId=${encodeURIComponent(session.organizations[0].id)}`));
+  const threads = await json(await context.request.get(`/api/v1/threads?orgId=${encodeURIComponent(state.organization_id)}&projectId=${encodeURIComponent(state.project_id)}`));
   const rows = Array.isArray(threads) ? threads : threads.threads; assert.ok(Array.isArray(rows));
   const existing = rows.filter(thread => thread.title === marker); assert.ok(existing.length <= 1, 'Duplicate release-owned seed threads.');
   if (state.thread_id || existing.length) {
     state.thread_id ??= existing[0].id; await page.goto(`${config.public_url}/#thread=${state.thread_id}`);
   } else {
     await page.getByRole('button', {name: 'New thread', exact: true}).first().click();
+    await page.getByRole('combobox', {name: 'Project', exact: true}).click();
+    await page.getByRole('option', {name: state.project_name, exact: true}).click();
     await page.getByRole('combobox', {name: 'What do you want to work on?'}).fill(marker);
     await page.getByRole('button', {name: 'Start thread', exact: true}).click();
     await page.getByRole('heading', {name: marker, exact: true}).waitFor();
@@ -202,6 +233,7 @@ async function seed(page, context, config, session, state) {
   }
   const link = `https://example.com/release-qualification/${sha(config.release_id).slice(0, 16)}`;
   const thread = await json(await context.request.get(`/api/v1/threads/${state.thread_id}`)); assert.equal(thread.title, marker);
+  assert.equal(thread.projectId, state.project_id); assert.equal(thread.orgId, state.organization_id);
   if (!thread.jobs?.context?.some(item => item.url === link)) {
     await page.getByRole('button', {name: 'Add to thread', exact: true}).click();
     await page.getByRole('menuitem', {name: 'Add link', exact: true}).click();
@@ -211,7 +243,7 @@ async function seed(page, context, config, session, state) {
   }
   await page.reload(); await page.locator(`a[href="${link}"]`).waitFor();
   const persisted = await json(await context.request.get(`/api/v1/threads/${state.thread_id}`));
-  assert.equal(persisted.title, marker); assert.ok(persisted.jobs.context.some(item => item.url === link));
+  assert.equal(persisted.title, marker); assert.equal(persisted.projectId, state.project_id); assert.ok(persisted.jobs.context.some(item => item.url === link));
   await save(config.state_file, state); return {thread_id: state.thread_id};
 }
 async function agentOperation(page, context, config, session, state) {
@@ -225,7 +257,7 @@ async function agentOperation(page, context, config, session, state) {
   await page.evaluate(({key, id, pendingKey, pending}) => {
     sessionStorage.setItem(key, id);
     if (pending) sessionStorage.setItem(pendingKey, JSON.stringify(pending));
-  }, {key: `studio:${session.user.id}:${session.organizations[0].id}:chief`, id: state.conversation_id,
+  }, {key: `studio:${session.user.id}:${state.organization_id}:chief`, id: state.conversation_id,
       pendingKey: `studio:${session.user.id}:operation:chief-message:${state.conversation_id}`,
       pending: alreadySent ? null : {operationId: messageOperation, value: {text}}});
   await page.reload();
@@ -311,7 +343,9 @@ export async function execute(config, mode, output) {
     const before = await json(await context.request.get('/api/v1/system/updates'));
     if (mode === 'qualify') observed.installed = installedProof(before, await json(await context.request.get('/api/v1/system/features')), config);
     else { assert.equal(before.status?.installed_track, config.initial_track); assert.equal(before.status?.manifest_digest, config.initial_manifest_digest); }
+    state = await ensureProject(context, config, session, state);
     state = await ensureConversation(context, config, session, state);
+    await page.reload();
     observed.conversation = {actor_id: state.actor_id, organization_id: state.organization_id, conversation_id: state.conversation_id, project_id: state.project_id};
     observed.thread = await seed(page, context, config, session, state); checks.push('thread-persistence');
     if (mode === 'qualify') {
