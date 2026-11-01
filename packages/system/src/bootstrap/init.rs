@@ -34,14 +34,27 @@ const REQUIRED: &[&str] = &[
 ];
 
 pub fn initialize(scope: &str, state: &Path) -> Result<Value> {
-    initialize_selected(scope, state, None)
+    initialize_selected(scope, state, None, offset::Profile::Docker)
 }
 
 pub(crate) fn initialize_for_install(scope: &str, state: &Path, offset: u16) -> Result<Value> {
-    initialize_selected(scope, state, Some(offset))
+    initialize_selected(scope, state, Some(offset), offset::Profile::Docker)
 }
 
-fn initialize_selected(scope: &str, state: &Path, requested: Option<u16>) -> Result<Value> {
+pub(crate) fn initialize_native_for_install(
+    scope: &str,
+    state: &Path,
+    offset: u16,
+) -> Result<Value> {
+    initialize_selected(scope, state, Some(offset), offset::Profile::Native)
+}
+
+fn initialize_selected(
+    scope: &str,
+    state: &Path,
+    requested: Option<u16>,
+    profile: offset::Profile,
+) -> Result<Value> {
     let source = match scope {
         "foundry" => include_str!("init/foundry.json"),
         "local" => include_str!("init/local.json"),
@@ -101,7 +114,7 @@ fn initialize_selected(scope: &str, state: &Path, requested: Option<u16>) -> Res
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let result = initialize_locked(scope, &resolved, source, requested);
+    let result = initialize_locked(scope, &resolved, source, requested, profile);
     let _ = FileExt::unlock(&lease);
     result
 }
@@ -122,8 +135,9 @@ fn initialize_locked(
     state: &Path,
     source: &str,
     requested: Option<u16>,
+    profile: offset::Profile,
 ) -> Result<Value> {
-    let selection = offset::select(scope, state, requested)?;
+    let selection = offset::select(scope, state, requested, profile)?;
     private_dir(&state.join("config"))?;
     private_dir(&state.join("config/policies"))?;
     let credentials_path = state.join("credentials.json");

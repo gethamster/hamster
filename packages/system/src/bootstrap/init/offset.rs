@@ -10,6 +10,20 @@ use std::{
     path::Path,
 };
 
+#[derive(Clone, Copy)]
+pub(super) enum Profile {
+    Docker,
+    Native,
+}
+impl Profile {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Docker => "docker",
+            Self::Native => "native",
+        }
+    }
+}
+
 const MARKER: &str = "bootstrap-offset.json";
 
 #[derive(Deserialize, Serialize)]
@@ -71,13 +85,18 @@ fn private_json<T: serde::de::DeserializeOwned>(path: &Path, limit: u64) -> Resu
     ))
 }
 
-fn legacy_offset(scope: &str, state: &Path, installing: bool) -> Result<Option<u16>> {
+fn legacy_offset(
+    scope: &str,
+    state: &Path,
+    installing: bool,
+    profile: Profile,
+) -> Result<Option<u16>> {
     let Some(receipt) = private_json::<Receipt>(&state.join("installation.json"), 4 * 1024 * 1024)?
     else {
         return Ok(None);
     };
-    // Native/cloud receipts have their own validation and offset owners.
     match receipt.profile.as_deref() {
+        Some(value) if value == profile.as_str() => {}
         Some("native" | "cloud") => {
             ensure!(
                 !installing,
@@ -85,13 +104,18 @@ fn legacy_offset(scope: &str, state: &Path, installing: bool) -> Result<Option<u
             );
             return Ok(None);
         }
-        None | Some("docker") => {}
+        None if matches!(profile, Profile::Docker) => {}
+        Some("docker") => anyhow::bail!("existing installation uses another runtime profile"),
         _ => anyhow::bail!("unsupported installation offset receipt profile"),
     }
     ensure!(
         receipt.schema_version == Some(1) && receipt.scope.as_deref() == Some(scope),
         "invalid installation offset receipt or scope"
     );
+    // The native lifecycle owner validates older receipts and supplies their derived offset.
+    if matches!(profile, Profile::Native) && receipt.port_offset.is_none() {
+        return Ok(None);
+    }
     let port = receipt
         .port_offset
         .context("invalid installation port offset")?;
@@ -99,7 +123,12 @@ fn legacy_offset(scope: &str, state: &Path, installing: bool) -> Result<Option<u
     Ok(Some(port))
 }
 
-pub(super) fn select(scope: &str, state: &Path, requested: Option<u16>) -> Result<Selection> {
+pub(super) fn select(
+    scope: &str,
+    state: &Path,
+    requested: Option<u16>,
+    profile: Profile,
+) -> Result<Selection> {
     ensure!(
         requested.is_none_or(|port| port <= 47000),
         "installation port offset is out of range"
@@ -111,7 +140,7 @@ pub(super) fn select(scope: &str, state: &Path, requested: Option<u16>) -> Resul
             "invalid bootstrap offset identity or scope"
         );
     }
-    let legacy = legacy_offset(scope, state, requested.is_some())?;
+    let legacy = legacy_offset(scope, state, requested.is_some(), profile)?;
     let stored = marker.as_ref().map(|value| value.port_offset);
     ensure!(
         stored.zip(legacy).is_none_or(|(left, right)| left == right),
