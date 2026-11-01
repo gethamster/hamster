@@ -26,7 +26,7 @@ os.environ.update({
     'SYSTEM_PUBLIC_ORIGIN': 'https://instance.example.com',
     'SYSTEM_INSTANCE_ID': 'test-instance',
     'SYSTEM_RUNTIME_USER': 'system-runtime',
-    'SYSTEM_KATA_RESOURCE_PROFILE': 'standalone-build',
+    'SYSTEM_KATA_RESOURCE_PROFILE': 'foundry-build',
 })
 
 
@@ -35,7 +35,8 @@ def manifest_fixture():
     source = track_catalog.load(ROOT / 'distribution/tracks.json')
     configured = os.environ['SYSTEM_INSTANCE_ID'] + '-linux-x86_64'
     for entry in source['tracks'].values():
-        entry['targets']['standalone-linux-x86_64'] = entry['targets'].pop(configured)
+        if configured in entry['targets']:
+            entry['targets']['standalone-linux-x86_64'] = entry['targets'].pop(configured)
         for component in entry['components'].values():
             if configured in component['artifacts']:
                 component['artifacts']['standalone-linux-x86_64'] = component['artifacts'].pop(configured)
@@ -208,7 +209,7 @@ class StudioTargetTests(unittest.TestCase):
                                  'aggregate': {'max_calls': 512, 'max_input_bytes': 16777216,
                                                'max_output_bytes': 16777216, 'window_seconds': 3600}}},
             'sandbox': {'guest_image': 'us-central1-docker.pkg.dev/test-platform/sandboxes/guest@sha256:' + 'c' * 64,
-                        'vm_policy': artifact('vm-policy', 'json'), 'resource_profile': 'standalone-build', 'concurrency': 4},
+                        'vm_policy': artifact('vm-policy', 'json'), 'resource_profile': 'foundry-build', 'concurrency': 4},
         }
         self.target = 'standalone-linux-x86_64'
         selected = {'generation': 1, 'release_id': 'studio-test', 'feature_flags': {},
