@@ -210,8 +210,8 @@
       }
     },
     "developer-preview": {
-      "generation": 12,
-      "release_id": "system-v0.1.16-tracks.3",
+      "generation": 13,
+      "release_id": "system-bc0eb7ea884a1179ea3f8593",
       "components": {
         "agent": {
           "version": "5152076a9e28d3c37be596484177bf8e33fd44e2",
@@ -658,23 +658,23 @@
         "system-helper": {
           "artifacts": {
             "docker-linux-arm64": {
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.16-tracks.1-artifacts/system-docker-linux-arm64-system-helper-104c3bd18041c430.tar.gz",
-              "sha256": "104c3bd18041c430cf8b41c5f983a05d388b0447f476f4148598d9bc793c3261",
-              "bytes": 5753205
+              "bytes": 5816791,
+              "sha256": "0a4ded6f8aa396094b2e18f8801a1e397ebf1c2a79e18a75edeed7ee8e21e357",
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.16-tracks.5/system-docker-linux-arm64-system-helper-0a4ded6f8aa39609.tar.gz"
             },
             "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.16-tracks.1/system-native-local-darwin-arm64-system-helper-978ec86766fac182.tar.gz",
-              "sha256": "978ec86766fac1829c6d192dffd9b47ca4f8bb3d97d0a3309f3a1fa6cfdda193",
-              "bytes": 5277878
+              "bytes": 5289856,
+              "sha256": "78240d501646f83b56df33f93de5623ab2d21d0ecbcbf94e04597436d0565c4c",
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.16-tracks.5/system-native-local-darwin-arm64-system-helper-78240d501646f83b.tar.gz"
             },
             "local-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.16-tracks.1/system-native-local-linux-x86_64-system-helper-ec283244b6b23bae.tar.gz",
-              "sha256": "ec283244b6b23baee013d949eea912bf66c820f0d342177a6f0d1249a8edd2c2",
-              "bytes": 5937074
+              "bytes": 5972291,
+              "sha256": "4a4bf310554621b85e4cfd231068d3f6370c403179f44fc9720dfdf35cdf403c",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.16-tracks.5/system-native-local-linux-x86_64-system-helper-4a4bf310554621b8.tar.gz"
             }
           },
-          "version": "0.1.6",
-          "source_commit": "75b5eda58c5c7f8c0ef2203985955be07d67d632"
+          "source_commit": "f13a6aec1df99d1be3d59fe7b3fd36c9d7a19288",
+          "version": "0.1.7"
         },
         "walgit": {
           "artifacts": {
@@ -768,9 +768,9 @@
             "walgit"
           ],
           "manifest": {
-            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.16-tracks.3/docker-linux-arm64.json",
-            "sha256": "9be220d4e49b11e5f36b5df4786410c16bbd9bc96404b8cbdf65d166e91a7d20",
-            "bytes": 32291
+            "bytes": 32217,
+            "sha256": "64d0b968de780a05ab2ccd8749b3100909160f0ff7bc03377a7cf6cd650cc56f",
+            "uri": "https://github.com/gethamster/system/releases/download/v0.1.16-tracks.5/docker-linux-arm64.json"
           }
         },
         "local-darwin-arm64": {
@@ -796,9 +796,9 @@
             "zitadel"
           ],
           "manifest": {
-            "uri": "https://github.com/gethamster/system/releases/download/v0.1.16-tracks.3/system-update-local-darwin-arm64.json",
-            "sha256": "98f2cd0e70a19b9e7ab2287d11bb03138b382d0f0ebf8002c410eb7633fb1be2",
-            "bytes": 10071
+            "bytes": 10071,
+            "sha256": "f267a04be180917c5fec9f166e66149ee8b4bc4c887ae3e0550df425dc6593b1",
+            "uri": "https://github.com/gethamster/system/releases/download/v0.1.16-tracks.5/system-update-local-darwin-arm64.json"
           }
         },
         "local-linux-x86_64": {
@@ -827,9 +827,9 @@
             "zitadel"
           ],
           "manifest": {
-            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.16-tracks.3/manifest.json",
-            "sha256": "99e8d49e2887d5becd62ec0f5033a6355a339eb4bb4894b463d8d94027c9c427",
-            "bytes": 11543
+            "bytes": 11543,
+            "sha256": "c85eed15acb3393d7427f41626fb1335d197b68d8a44a4b48cd02a55107e8fc9",
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.16-tracks.5/manifest.json"
           }
         },
         "standalone-linux-x86_64": {
