@@ -88,11 +88,10 @@ impl Layout {
     }
 
     /// The OpenShell CLI environment; never the developer's own config or state.
-    pub fn openshell_env(&self) -> [(&'static str, PathBuf); 3] {
+    pub fn openshell_env(&self) -> [(&'static str, PathBuf); 2] {
         [
             ("XDG_CONFIG_HOME", self.path("config")),
             ("XDG_STATE_HOME", self.path("state")),
-            ("OPENSHELL_LOCAL_TLS_DIR", self.path("tls")),
         ]
     }
 }

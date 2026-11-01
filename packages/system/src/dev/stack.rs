@@ -89,11 +89,18 @@ fn explain_studio_exit(layout: &Layout, error: anyhow::Error) -> anyhow::Error {
 }
 
 fn openshell_env(command: &mut Command, layout: &Layout) {
+    command.env_remove("OPENSHELL_LOCAL_TLS_DIR");
     command.envs(layout.openshell_env());
+    command.env("OPENSHELL_WORKSPACE", GATEWAY);
 }
 
-fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
+fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<Command> {
     let mut chief = command(&artifacts.agent);
+    for name in ["SYSTEM_SESSION_PRINCIPAL", "SYSTEM_STUDIO_IDENTITY_FILE"] {
+        if let Some(value) = env::var_os(name) {
+            chief.env(name, value);
+        }
+    }
     chief.env(
         "SYSTEM_SERVICE_IDENTITY_FILE",
         env::var("SYSTEM_RUNTIME_IDENTITY_FILE").unwrap_or_default(),
@@ -102,8 +109,14 @@ fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
     chief.envs([
         ("ADAM_COMPATIBLE_DEPLOYMENTS_JSON", "[]".into()),
         (
-            "ADAM_FOUNDRY_SERVICE_SECRET",
-            secrets.service_secret.clone(),
+            "SYSTEM_SESSION_VERIFY_KEY",
+            system_identity::proof::SigningKey::derive(&secrets.service_secret, "system-to-agent")?
+                .public_key(),
+        ),
+        (
+            "SYSTEM_CALLBACK_SIGNING_KEY",
+            system_identity::proof::SigningKey::derive(&secrets.service_secret, "agent-to-system")?
+                .encoded_seed(),
         ),
         (
             "ADAM_FOUNDRY_TOOLS_URL",
@@ -135,13 +148,13 @@ fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
             secrets.service_secret.clone(),
         ),
     ]);
-    chief
+    Ok(chief)
 }
 
 fn compile_chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<()> {
     let source = layout.system.join("apps/agent");
     eprintln!("==> Compile Chief's definitions");
-    let status = chief(layout, secrets, artifacts)
+    let status = chief(layout, secrets, artifacts)?
         .arg("adam-compile")
         .arg(&source)
         .status()?;
@@ -164,6 +177,7 @@ fn compile_chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> R
 
 fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
     let mut studio = command(&artifacts.studio);
+    studio.env("SYSTEM_LOCAL_FEDERATION", "1");
     for name in [
         "STUDIO_ZITADEL_API_URL",
         "STUDIO_OIDC_ISSUER",
@@ -175,6 +189,7 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         "STUDIO_IDENTITY_SETUP_TOKEN_FILE",
         "SYSTEM_SERVICE_AUDIENCE",
         "SYSTEM_AGENT_SERVICE_SUBJECT",
+        "SYSTEM_SESSION_PRINCIPAL",
         "SYSTEM_OWNER_SUBJECT",
         "SYSTEM_TOKEN_EXCHANGE_CLIENT_ID",
         "SYSTEM_TOKEN_EXCHANGE_CLIENT_SECRET_FILE",
@@ -261,6 +276,7 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
 fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command {
     let mut owner = command(&artifacts.agent);
     openshell_env(&mut owner, layout);
+    owner.env("XDG_CONFIG_HOME", layout.path("config-owner"));
     owner
         .env(
             "SYSTEM_SERVICE_IDENTITY_FILE",
@@ -415,8 +431,9 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     openshell_env(&mut gateway_process, layout);
     supervisor.spawn("gateway", &mut gateway_process)?;
     wait_for(&mut supervisor, "gateway", || {
-        gateway::cli(layout, &["provider", "list"]).is_ok()
+        gateway::cli(layout, &["workspace", "list"]).is_ok()
     })?;
+    gateway::ensure_workspace(layout)?;
     gateway::ensure_profiles(layout)?;
     gateway::sync_provider(layout, "anthropic", "anthropic", "ANTHROPIC_API_KEY")?;
     let model = gateway::has_provider(layout, "anthropic")?;
@@ -436,7 +453,7 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
         "claude-subscription",
         "CLAUDE_CODE_OAUTH_TOKEN",
     )?;
-    let mut chief_process = chief(layout, &secrets, &artifacts);
+    let mut chief_process = chief(layout, &secrets, &artifacts)?;
     chief_process
         .env("ADAM_FROZEN_ARTIFACTS", "1")
         .arg("serve")
