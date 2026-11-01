@@ -379,6 +379,21 @@ pub async fn json_response(
         bytes.extend_from_slice(&chunk);
     }
     if !status.is_success() {
+        if matches!(status.as_u16(), 401 | 403) {
+            let body = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
+            let rejection = match body["error"].as_str() {
+                Some("Session access denied.") => "session_owner",
+                Some("This deployment does not accept a forwarded principal.") => {
+                    "forwarded_principal"
+                }
+                _ => "authorization",
+            };
+            tracing::warn!(
+                status = status.as_u16(),
+                rejection,
+                "Agent rejected authenticated request"
+            );
+        }
         if status.as_u16() == 409 {
             let body = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
             match body["code"].as_str() {
