@@ -81,7 +81,7 @@ impl Fixture {
         let artifact = json!({"uri":"https://github.com/gethamster/oss-system/releases/download/v0.1.14-tracks.1/agent.tar.gz","bytes":archive.stdout.len(),"sha256":digest(archive.stdout.as_slice()).unwrap()});
         // The published .1 shape has only image/imageId, without legacy carrier claims.
         let distribution = json!({"schemaVersion":1,"repository":"gethamster/system","compositionProfile":"host-docker","version":"0.1.14-tracks.1",
-            "images":{"local/core/discover":{"image":format!("us-central1-docker.pkg.dev/oss-foundry/dashboard/system-local-discover-local@sha256:{}","a".repeat(64)),"imageId":format!("sha256:{}","b".repeat(64))}},
+            "images":{"local/core/discover":{"image":format!("us-central1-docker.pkg.dev/test-platform/dashboard/system-local-discover-local@sha256:{}","a".repeat(64)),"imageId":format!("sha256:{}","b".repeat(64))}},
             "applications":{"agent":{"local":{"sourceCommit":native["source"]["gitCommit"]}}}});
         let target = json!({"schemaVersion":2,"distribution":distribution,"components":{"agent":{"version":"aa63c0af0c7d8f0a62f13b98afbb0590a829774c","source_commit":native["source"]["gitCommit"],"artifact":artifact,
             "placements":[{"image":"local/core/discover","tree":{"archiveRoot":"local/package","imageRoot":"opt/system-agent","fileCount":2,"bytes":size,"sha256":digest(encoded.as_slice()).unwrap()}}]}}});
