@@ -162,7 +162,7 @@ pub fn prepare(
     };
     let execution = std::fs::read(config.root.join("execution.json")).context("execution.json")?;
     let execution: Value = serde_json::from_slice(&execution)?;
-    let environment = [
+    let mut environment = [
         ("SYSTEM_SESSION_VERIFY_KEY", session.public_key()),
         ("SYSTEM_SESSION_PRINCIPAL", serde_json::to_string(&system)?),
         ("SYSTEM_CALLBACK_SIGNING_KEY", callback.encoded_seed()),
@@ -193,6 +193,9 @@ pub fn prepare(
     .iter()
     .map(|(name, value)| format!("{name}={}\n", shell_quote(value)))
     .collect::<String>();
+    if crate::model_broker::owner_config()?.is_some() {
+        environment.push_str("SYSTEM_AGENT_MODEL_BROKER_RELAY='1'\nSYSTEM_AGENT_NATIVE_BUDGETS='1'\nSYSTEM_AGENT_PROFILE='studio'\n");
+    }
     private_file(&files.path("binding.json"), &serde_json::to_vec(binding)?)?;
     private_file(&files.path("minion.env"), environment.as_bytes())?;
     let mut names = vec!["binding.json", "minion.env"];

@@ -36,7 +36,9 @@ files={p.relative_to(root).as_posix():hashlib.sha256(p.read_bytes()).hexdigest()
 (root/'manifest.json').write_text(json.dumps({'schemaVersion':1,'sourceCommit':os.environ['SOURCE_COMMIT'],'files':files},sort_keys=True))
 PY
 FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates openssh-client && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates openssh-client && rm -rf /var/lib/apt/lists/* \
+ && groupadd --gid 10001 system-runtime \
+ && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin system-runtime
 COPY --from=builder /out/bundle /opt/system-runtime
 COPY --from=builder /out/studio /usr/local/bin/studio
 COPY openshell /usr/local/bin/openshell

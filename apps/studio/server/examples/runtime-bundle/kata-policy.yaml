@@ -1,0 +1,4 @@
+# Kata's whole-VM boundary owns filesystem isolation and denies guest egress.
+# Model and System calls use the owner-authenticated OpenShell service forward.
+# Do not attach credential providers or compose guest-native filesystem rules.
+version: 1

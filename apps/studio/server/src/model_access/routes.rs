@@ -30,10 +30,14 @@ fn fields(value: &Value, allowed: &[&str]) -> AppResult<()> {
     }
 }
 pub fn router() -> Router<AppState> {
-    router_with_configs(
-        config::from_env().ok().flatten(),
-        vertex::from_env().ok().flatten(),
-    )
+    let native = vertex::from_env().ok().flatten();
+    let hosted = config::from_env().ok().flatten().or_else(|| {
+        native
+            .as_ref()
+            .filter(|cfg| cfg.brokered)
+            .map(|cfg| cfg.admission.clone())
+    });
+    router_with_configs(hosted, native)
 }
 #[cfg(test)]
 pub(super) fn router_with_config(config: Option<config::Config>) -> Router<AppState> {
@@ -52,6 +56,7 @@ pub(super) fn router_with_configs(
             "/api/v1/organizations/{org}/model-connections/{id}",
             post(change),
         )
+        .route("/internal/agent/model/authorize", post(authorize_sandbox))
         .route("/internal/models/claim", post(claim))
         .route("/internal/models/authorize", post(authorize))
         .route("/internal/models/complete", post(complete))
@@ -76,7 +81,10 @@ async fn list(
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    let providers = available_providers(config.is_some(), native.is_some());
+    let providers = available_providers(
+        config.is_some() && !native.as_ref().is_some_and(|cfg| cfg.brokered),
+        native.is_some(),
+    );
     Ok(private(
         json!({"connections":rows.iter().map(connections::projection).collect::<Vec<_>>(),"configured":!providers.is_empty(),"providers":providers}),
     ))
@@ -92,6 +100,9 @@ async fn create(
     fields(&args, &["provider", "label", "operationId"])?;
     let provider = text(&args, "provider", 128)?;
     route(provider)?;
+    if native.as_ref().is_some_and(|cfg| cfg.brokered) && provider != vertex::PROVIDER {
+        return Err(AppError::Forbidden);
+    }
     if provider == vertex::PROVIDER {
         let cfg = native.ok_or(AppError::Forbidden)?;
         return Ok(private(
@@ -170,6 +181,24 @@ async fn change(
     tx.commit().await?;
     Ok(private(connections::projection(&row)))
 }
+async fn authorize_sandbox(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(args): Json<Value>,
+) -> AppResult<Response> {
+    fields(&args, &["permit"])?;
+    let (binding, _) = crate::team_work::minion::authorize_binding(&state, &headers).await?;
+    let permit = text(&args, "permit", 256)?;
+    let scope: Value = sqlx::query_scalar("SELECT scope FROM model_call_permits WHERE permit_hash=$1 AND permit_expires_at>now() AND deadline>now() AND lease_id IS NULL AND completion IS NULL")
+        .bind(hash(permit)).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
+    if scope["sandboxBindingId"] != json!(binding) {
+        return Err(AppError::Forbidden);
+    }
+    // Recheck the grant, conversation and current sandbox generation before any send.
+    crate::intelligence::budgets::scoped(&state, &scope).await?;
+    Ok(private(json!({"authorized":true})))
+}
+
 async fn claim(
     State(state): State<AppState>,
     Extension(config): Extension<Option<config::Config>>,

@@ -170,6 +170,7 @@ fn minion_permits(capability: &str) -> bool {
     matches!(
         capability,
         "context"
+            | "budget.reserve"
             | "knowledge.read"
             | "knowledge.accepted"
             | "knowledge.get"
@@ -639,6 +640,23 @@ fn capability_catalog() -> Vec<String> {
     .collect()
 }
 
+fn model_budget_scope(claims: &Claims) -> Value {
+    let mut scope = serde_json::json!({
+        "organizationId":claims.organization_id,"conversationId":claims.conversation_id,
+        "actorId":claims.actor_id,"sessionId":claims.session_id,
+    });
+    if let Some(grant) = claims.external_grant_id {
+        scope["externalGrantId"] = serde_json::json!(grant);
+    }
+    if claims.specialist.is_some() {
+        scope["rootSessionId"] = serde_json::json!(claims.root_session_id);
+        scope["parentSessionId"] = serde_json::json!(claims.parent_session_id);
+        scope["parentCallId"] = serde_json::json!(claims.parent_call_id);
+        scope["specialist"] = serde_json::json!(claims.specialist);
+    }
+    scope
+}
+
 async fn native_operation(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -704,6 +722,26 @@ async fn native_operation(
         return Ok(Json(
             serde_json::to_value(context).map_err(anyhow::Error::from)?,
         ));
+    }
+    if input.capability == "budget.reserve" {
+        // Budget admission is runtime plumbing, never an advertised model tool.
+        // Require the same current sandbox principal and signed conversation as
+        // callbacks, and refuse a caller-selected funding or actor scope.
+        if crate::team_work::minion::requested_binding(&headers)?.is_none()
+            || input.arguments["hostedBroker"] != true
+            || input.arguments["scope"] != model_budget_scope(&claims)
+        {
+            return Err(AppError::Forbidden);
+        }
+        let mut arguments = input.arguments;
+        arguments["scope"]["sandboxBindingId"] = serde_json::json!(
+            crate::team_work::minion::requested_binding(&headers)?.ok_or(AppError::Forbidden)?
+        );
+        let result = crate::model_access::reserve(&state, &arguments).await?;
+        if let Some(guard) = guard {
+            guard.commit().await?;
+        }
+        return Ok(Json(result));
     }
     if input.capability != "context" && !context.capabilities.contains(&input.capability) {
         return Err(AppError::Forbidden);

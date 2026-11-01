@@ -65,7 +65,7 @@ async fn reserve_owned(
         .await?;
     let connection=sqlx::query("SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND state='active' AND is_default FOR SHARE").bind(context.organization_id).bind(&cfg.tenant).bind(provider).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
     if let Some(actor) = connection.get::<Option<Uuid>, _>("authorized_by") {
-        connections::admin(&scoped, &mut tx, actor, context.organization_id).await?;
+        connections::authorizer(&scoped, &mut tx, actor, context.organization_id).await?;
     } else {
         return Err(AppError::Forbidden);
     }

@@ -9,6 +9,7 @@ mod boot;
 mod bundle;
 mod config;
 mod ingress;
+mod model_relay;
 mod openshell;
 mod relay;
 mod state;
@@ -46,6 +47,7 @@ struct Owner {
     forwards: HashMap<String, Forward>,
     relays: HashMap<String, tokio::task::JoinHandle<()>>,
     ingress: Arc<ingress::Ingress>,
+    model_broker: bool,
 }
 
 struct Forward {
@@ -72,6 +74,7 @@ impl Owner {
             config.identity.clone(),
         )?;
         Ok(Self {
+            model_broker: crate::model_broker::owner_config()?.is_some(),
             ingress: Arc::new(ingress::Ingress::new(
                 config.system_url.clone(),
                 config.vault_dir.clone(),
@@ -116,6 +119,13 @@ impl Owner {
 
     async fn run(mut self) -> Result<()> {
         if self.config.restore {
+            // Restoration must not be skipped while the issuer is starting.
+            while let Err(error) = self.config.identity.access_token().await {
+                self.store
+                    .record(json!({"event": "restore_identity_pending",
+                    "error": error.to_string()}));
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
             self.restore().await;
         }
         loop {
@@ -182,8 +192,10 @@ impl Owner {
         self.store.put(thread, record.clone())?;
         // Coding sessions bill the member who started the thread (ADR 0006).
         let member = format!("claude-sub-{}", compact(actor));
-        let subscribed = self.openshell.has_provider(&member).await?;
-        let providers: Vec<String> = std::iter::once("vertex-local".to_owned())
+        let subscribed = !self.model_broker && self.openshell.has_provider(&member).await?;
+        let providers: Vec<String> = (!self.model_broker)
+            .then(|| "vertex-local".to_owned())
+            .into_iter()
             .chain(subscribed.then_some(member.clone()))
             .collect();
         let sandbox = self
@@ -200,7 +212,7 @@ impl Owner {
                 },
             })
             .await?;
-        let codex = boot::codex_auth(&self.config.root, actor).is_file();
+        let codex = !self.model_broker && boot::codex_auth(&self.config.root, actor).is_file();
         self.store.update(thread, |r| Record {
             sandbox_id: Some(sandbox.id.clone()),
             claude_subscription: subscribed.then_some(member.clone()),
@@ -302,9 +314,9 @@ impl Owner {
         let files = boot::prepare(&self.config, binding, activation, codex)?;
         if let Some(path) = &self.config.runtime_bundle {
             let bundle = bundle::prepare(path, &self.config.root)?;
-            self.openshell
-                .upload(name, bundle.path(), "/sandbox/")
-                .await?;
+            for (path, destination) in bundle.uploads()? {
+                self.openshell.upload(name, &path, &destination).await?;
+            }
         }
         // The ready marker is uploaded last; the entry consumes this boot once.
         let (ready, rest) = files.names().split_last().context("boot files")?;
@@ -429,7 +441,8 @@ impl Owner {
     async fn wake_workspace_in_place(&mut self, key: &str, sandbox: &str) -> Result<()> {
         let record = self.store.get(key)?.clone();
         // A workspace created before the model key existed lacks the provider.
-        if record.model_provider != Some(true)
+        if !self.model_broker
+            && record.model_provider != Some(true)
             && self.openshell.has_provider("vertex-local").await?
         {
             self.openshell
@@ -490,19 +503,25 @@ impl Owner {
                     port: self.free_port(self.config.first_port + 40),
                     kind: Some("workspace".into()),
                     replaced,
-                    model_provider: Some(self.openshell.has_provider("vertex-local").await?),
+                    model_provider: Some(
+                        !self.model_broker && self.openshell.has_provider("vertex-local").await?,
+                    ),
                     ..Record::default()
                 }
             };
 
         self.store.put(&key, record.clone())?;
+        let providers: Vec<String> = (!self.model_broker)
+            .then(|| "vertex-local".to_owned())
+            .into_iter()
+            .collect();
         let sandbox = self
             .openshell
             .create(&Create {
                 name: &record.name,
                 image: &image,
                 policy: &policy,
-                providers: &["vertex-local".to_owned()],
+                providers: &providers,
                 command: if self.config.runtime_bundle.is_some() {
                     &["/bin/sleep", "infinity"]
                 } else {
@@ -688,6 +707,9 @@ impl Owner {
             })
             .collect();
         for key in exited {
+            // A failed gateway must have time to recover before another pair
+            // of forwards is opened (and before its rate limit is retried).
+            tokio::time::sleep(Duration::from_secs(5)).await;
             self.store
                 .record(json!({"event": "forward_restarted", "subject": key}));
             self.forward(&key).await?;

@@ -6,15 +6,15 @@ use std::{sync::Arc, time::Duration};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Credential {
-    access_token: String,
+pub(super) struct Credential {
+    pub(super) access_token: String,
     expires_at: u64,
     principal: system_identity::Principal,
     binding_id: uuid::Uuid,
     generation: i64,
 }
 
-async fn credential(
+pub(super) async fn credential(
     http: &reqwest::Client,
     system_url: &str,
     identity: &system_identity::ServiceClient,
@@ -62,74 +62,89 @@ pub(super) fn start(
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
+        .pool_max_idle_per_host(1)
         .build()?;
+    let broker = crate::model_broker::owner_config()?;
     Ok(tokio::spawn(async move {
         let base = format!("http://127.0.0.1:{port}");
-        let mut cached: Option<Credential> = None;
-        loop {
-            let request = match http.get(format!("{base}/_relay/next")).send().await {
-                Ok(response) if response.status() == reqwest::StatusCode::NO_CONTENT => continue,
-                Ok(response) if response.status().is_success() => {
-                    let decoded = async {
-                        let bytes =
-                            crate::system_relay::read_body(response, 4 * 1024 * 1024).await?;
-                        Ok::<_, anyhow::Error>(serde_json::from_slice::<
-                            crate::system_relay::Request,
-                        >(&bytes)?)
+        let callbacks = async {
+            let mut cached: Option<Credential> = None;
+            loop {
+                let request = match http.get(format!("{base}/_relay/next")).send().await {
+                    Ok(response) if response.status() == reqwest::StatusCode::NO_CONTENT => {
+                        continue;
                     }
-                    .await;
-                    match decoded {
-                        Ok(request) => request,
-                        Err(_) => {
-                            tokio::time::sleep(Duration::from_secs(1)).await;
-                            continue;
+                    Ok(response) if response.status().is_success() => {
+                        let decoded = async {
+                            let bytes =
+                                crate::system_relay::read_body(response, 4 * 1024 * 1024).await?;
+                            Ok::<_, anyhow::Error>(serde_json::from_slice::<
+                                crate::system_relay::Request,
+                            >(&bytes)?)
+                        }
+                        .await;
+                        match decoded {
+                            Ok(request) => request,
+                            Err(_) => {
+                                tokio::time::sleep(Duration::from_secs(1)).await;
+                                continue;
+                            }
                         }
                     }
+                    _ => {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        continue;
+                    }
+                };
+                let id = request.id;
+                let outcome = async {
+                    // Never let a guest pick the upstream, binding, principal or credential.
+                    ensure!(
+                        crate::system_relay::allowed_path(&request.path),
+                        "unsupported callback"
+                    );
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)?
+                        .as_secs();
+                    if cached
+                        .as_ref()
+                        .is_none_or(|c| c.expires_at <= now.saturating_add(15))
+                    {
+                        cached = Some(
+                            credential(&http, &system_url, &identity, binding, generation).await?,
+                        );
+                    }
+                    let token = &cached.as_ref().context("missing credential")?.access_token;
+                    ingress.dispatch(request, &binding.to_string(), token).await
                 }
-                _ => {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    continue;
-                }
-            };
-            let id = request.id;
-            let outcome = async {
-                // Never let a guest pick the upstream, binding, principal or credential.
-                ensure!(
-                    crate::system_relay::allowed_path(&request.path),
-                    "unsupported callback"
-                );
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)?
-                    .as_secs();
-                if cached
-                    .as_ref()
-                    .is_none_or(|c| c.expires_at <= now.saturating_add(15))
-                {
-                    cached =
-                        Some(credential(&http, &system_url, &identity, binding, generation).await?);
-                }
-                let token = &cached.as_ref().context("missing credential")?.access_token;
-                ingress.dispatch(request, &binding.to_string(), token).await
-            }
-            .await;
-            let response = outcome.unwrap_or_else(|_| {
-                cached = None;
-                crate::system_relay::Reply {
-                    status: 503,
-                    body: "{\"error\":\"System authorization unavailable\"}".into(),
-                }
-            });
-            if response.status == 401 {
-                // Revocation can invalidate an otherwise unexpired token. Renew on
-                // the next operation without replaying this operation's effects.
-                cached = None;
-            }
-            // Do not replay an ambiguous mutation. The caller reconciles its operation ID.
-            let _ = http
-                .post(format!("{base}/_relay/reply/{id}"))
-                .json(&response)
-                .send()
                 .await;
+                let response = outcome.unwrap_or_else(|_| {
+                    cached = None;
+                    crate::system_relay::Reply {
+                        status: 503,
+                        body: "{\"error\":\"System authorization unavailable\"}".into(),
+                    }
+                });
+                if response.status == 401 {
+                    // Revocation can invalidate an otherwise unexpired token. Renew on
+                    // the next operation without replaying this operation's effects.
+                    cached = None;
+                }
+                // Do not replay an ambiguous mutation. The caller reconciles its operation ID.
+                let _ = http
+                    .post(format!("{base}/_relay/reply/{id}"))
+                    .json(&response)
+                    .send()
+                    .await;
+            }
+        };
+        if let Some(broker) = broker {
+            tokio::join!(
+                callbacks,
+                super::model_relay::run(&base, broker, &system_url, &identity, binding, generation)
+            );
+        } else {
+            callbacks.await;
         }
     }))
 }

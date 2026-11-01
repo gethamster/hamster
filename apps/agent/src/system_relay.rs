@@ -89,6 +89,7 @@ fn router() -> Router {
         .fallback(request)
         .layer(axum::extract::DefaultBodyLimit::max(LIMIT))
         .with_state(queue)
+        .merge(crate::model_relay::router())
 }
 
 async fn request(

@@ -70,13 +70,22 @@ pub(super) async fn policy(state: &AppState, cfg: &Config, scope: &Value) -> App
 pub(super) async fn reserve(state: &AppState, cfg: &Config, args: &Value) -> AppResult<Value> {
     if args["provider"] != PROVIDER
         || args["modelId"] != MODEL
-        || args.get("hostedBroker").is_some()
+        || if cfg.brokered {
+            args["hostedBroker"] != true
+        } else {
+            args.get("hostedBroker").is_some()
+        }
     {
         return Err(AppError::Forbidden);
     }
     let policy = policy(state, cfg, &args["scope"]).await?;
     let deadline = DateTime::from_timestamp_millis(number(&policy, "deadlineUnixMs")?)
         .ok_or(AppError::Forbidden)?;
+    if cfg.brokered {
+        // Preserve the selected native binding and finite policy, but let the
+        // credential-owning broker claim and account for the actual wire request.
+        return permits::reserve(state, &cfg.admission, args).await;
+    }
     let permit = permits::reserve_native(state, &cfg.admission, args, deadline).await?;
     if permit["connectionId"] != policy["connectionId"]
         || permit["connectionRevision"] != policy["connectionRevision"]

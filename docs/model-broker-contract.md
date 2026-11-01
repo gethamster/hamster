@@ -182,3 +182,33 @@ Google connections must pass the same real-inference enrollment requirement
 before `verified:true` and administrator selection. Local simulated-provider
 tests do not authorize activation. When paid calls are disallowed, keep the
 connection pending and report that live inference remains unverified.
+
+## OpenShell sandbox transport
+
+Bound Discovery and Delivery runtimes use the same broker through an
+owner-authenticated OpenShell service forward. The guest posts to fixed loopback
+routes; the owner streams requests and responses through the gateway. No guest
+egress rule, broker service credential or provider credential is required.
+
+The runtime reserves through its signed conversation callback with its current
+Zitadel principal. Studio records the verified sandbox binding in the permit's
+scope. Before forwarding, the owner calls `POST /internal/agent/model/authorize`
+with its freshly issued binding token and `{ "permit": "..." }`. Studio rejects
+another sandbox's permit. The broker's existing claim and periodic authorization
+also recheck the recorded generation and underlying conversation/grant authority.
+There is no replay of an uncertain model send.
+
+For the operator-owned Vertex binding, `STUDIO_VERTEX_TRANSPORT=broker` selects
+this transport and `STUDIO_VERTEX_BROKER_AUTHORITY` supplies independent broker
+authority. The owner uses the existing `SYSTEM_AGENT_MODEL_BROKER_*` settings.
+The boot file selects `SYSTEM_AGENT_MODEL_BROKER_RELAY=1`, which is legal only in
+a bound sandbox with native budgets enabled and without direct broker credentials.
+The current loopback routes support OpenAI Responses, Anthropic Messages and the
+pinned Gemini model. Streaming input/output, concurrent calls and duration remain
+bounded; client disconnects close the associated stream.
+
+Use the explicit Kata policy in
+[`examples/runtime-bundle`](../apps/studio/server/examples/runtime-bundle/README.md)
+for the whole-VM boundary. The native executable/path policy remains a separate
+operator choice for backends that enforce it; policies are not rewritten to fit
+an unsupported backend.

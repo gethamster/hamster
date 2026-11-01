@@ -54,6 +54,9 @@ fn route(provider: &str) -> AppResult<()> {
     }
 }
 pub async fn reserve(state: &AppState, args: &Value) -> AppResult<Value> {
+    if let Some(config) = vertex::from_env()?.filter(|config| config.brokered) {
+        return vertex::execute(state, &config, "budget.reserve", args).await;
+    }
     let config = config::from_env()?.ok_or(AppError::Forbidden)?;
     permits::reserve(state, &config, args).await
 }
