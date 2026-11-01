@@ -165,24 +165,30 @@ def verify_cli_override(target, evidence_path, source, repo):
                 and artifact['bytes'] > 0, 'Invalid CLI archive identity')
         require(sha(archive) == artifact['sha256'] and archive.stat().st_size == artifact['bytes'],
                 'CLI archive identity differs from provenance')
-        require(set(artifact['members']) == CLI_BINARIES, 'CLI provenance members differ')
+        members = set(artifact['members'])
+        require(members in (CLI_BINARIES, CLI_BINARIES | {'LICENSE'}), 'CLI provenance members differ')
+        if 'LICENSE' in members:
+            license_bytes = subprocess.check_output(['git', 'show', commit + ':LICENSE'], cwd=repo)
+            require(artifact['members']['LICENSE'] == {
+                'sha256': hashlib.sha256(license_bytes).hexdigest(), 'bytes': len(license_bytes)},
+                'CLI license differs from its source commit')
         with tarfile.open(archive, 'r:gz') as tar:
             seen = set()
             for member in tar.getmembers():
                 name = member.name
-                require(name in CLI_BINARIES and name not in seen and member.isfile()
-                        and member.mode & 0o111 and not member.mode & 0o7000,
+                require(name in members and name not in seen and member.isfile()
+                        and (name not in CLI_BINARIES or member.mode & 0o111) and not member.mode & 0o7000,
                         'Unsafe, duplicate, extra or nonexecutable CLI archive member')
                 seen.add(name)
                 identity = artifact['members'][name]
                 require(hexadecimal(identity['sha256'], 64) and type(identity['bytes']) is int
                         and member.size == identity['bytes'], 'Invalid CLI member identity')
                 with tar.extractfile(member) as stream:
-                    digest = hashlib.sha256(verify_cli_binary(stream, target))
+                    digest = hashlib.sha256(verify_cli_binary(stream, target) if name in CLI_BINARIES else b'')
                     for chunk in iter(lambda: stream.read(1024 * 1024), b''):
                         digest.update(chunk)
                 require(digest.hexdigest() == identity['sha256'], 'CLI member hash differs')
-            require(seen == CLI_BINARIES, 'CLI archive members are missing')
+            require(seen == members, 'CLI archive members are missing')
         published = {key: artifact[key] for key in ('sha256', 'bytes', 'sourceCommit', 'platform', 'members')}
         if 'assembledConsumerQualified' in artifact:
             require(type(artifact['assembledConsumerQualified']) is bool, 'Invalid CLI consumer evidence')

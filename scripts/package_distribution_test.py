@@ -77,6 +77,21 @@ class CliArchiveTests(unittest.TestCase):
     def load(self, values=None):
         return PACKAGE.load_cli_overrides(values or [self.target + '=' + str(self.path)], self.git('rev-parse', 'HEAD'), self.repo)
 
+    def test_cli_license_is_preserved_and_bound_to_its_source_commit(self):
+        content = b'Apache 2.0 with Commons Clause fixture\n'
+        (self.repo / 'LICENSE').write_bytes(content)
+        self.git('add', 'LICENSE')
+        self.git('commit', '-qm', 'license fixture')
+        self.source = self.git('rev-parse', 'HEAD')
+        self.members['LICENSE'] = content
+        self.write_archive()
+        result = self.load()[self.target]
+        self.assertEqual(result['artifact']['members']['LICENSE']['sha256'], hashlib.sha256(content).hexdigest())
+        self.members['LICENSE'] = b'wrong license\n'
+        self.write_archive()
+        with self.assertRaisesRegex(ValueError, 'license differs'):
+            self.load()
+
     def test_real_archive_override_keeps_catalogs_and_binds_original_source(self):
         old_archive = self.root / 'retained-helper.tar.gz'
         old_archive.write_bytes((self.root / 'helper.tar.gz').read_bytes())
