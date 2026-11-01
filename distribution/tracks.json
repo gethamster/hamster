@@ -210,15 +210,15 @@
       }
     },
     "developer-preview": {
-      "generation": 7,
-      "release_id": "foundry-v0.1.12",
+      "generation": 8,
+      "release_id": "foundry-v0.1.13",
       "components": {
         "agent": {
           "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
             "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/agent-3a51a88a2bf42ae4.tar.gz",
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.13/agent-3a51a88a2bf42ae4.tar.gz",
               "sha256": "3a51a88a2bf42ae4bf23bc45761e0dcbaace60c907586105cbf9ab63640dc823",
               "bytes": 37481600
             },
@@ -234,7 +234,7 @@
           "source_commit": "c3d710e6149b2481c1188ee2a270c02109d08d5e",
           "artifacts": {
             "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/openshell-7a1e5d19e9947ef3.tar.gz",
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.13/openshell-7a1e5d19e9947ef3.tar.gz",
               "sha256": "7a1e5d19e9947ef3df95233961f95f7e02d697253cec34c52ed6ec92d018e4d7",
               "bytes": 55617373
             }
@@ -245,7 +245,7 @@
           "source_commit": "ea70f55c0da420b9de9bc778ee3554581021138d",
           "artifacts": {
             "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/openshell-kata-319e530e7920f768.tar.gz",
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.13/openshell-kata-319e530e7920f768.tar.gz",
               "sha256": "319e530e7920f768353e68967d591481bf40d4384b62ac916658743c3fd5779b",
               "bytes": 11383913
             }
@@ -256,7 +256,7 @@
           "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
             "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/sandbox-access-f583def9116dbff3.tar.gz",
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.13/sandbox-access-f583def9116dbff3.tar.gz",
               "sha256": "f583def9116dbff317f31eeff7b737e13fdb12a5bb7227d41083ef184e872960",
               "bytes": 5015582
             }
@@ -267,24 +267,24 @@
           "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
             "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/sandbox-preview-1de23c1acfa48e04.tar.gz",
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.13/sandbox-preview-1de23c1acfa48e04.tar.gz",
               "sha256": "1de23c1acfa48e0496f3a164cd52072f18ba3ceb9785f44c152b4cde8d629910",
               "bytes": 4289065
             }
           }
         },
         "studio": {
-          "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
-          "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
+          "version": "46426bc4782ac75b30d320348cac1d913a7d9de5",
+          "source_commit": "46426bc4782ac75b30d320348cac1d913a7d9de5",
           "artifacts": {
             "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/studio-86d0fd3202bed6a0.tar.gz",
-              "sha256": "86d0fd3202bed6a03fd54fb6068bb4e064ac768682194bb70a6fb2bd183e588a",
-              "bytes": 19086521
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.13/studio-a923a8d1da1d0931.tar.gz",
+              "sha256": "a923a8d1da1d0931a49a3cef17f58039bfb2d79c606acd52d202df18f8159e20",
+              "bytes": 19086764
             },
             "kubernetes-linux-x86_64": {
-              "uri": "oci://us-central1-docker.pkg.dev/oss-foundry/dashboard/platform-studio@sha256:b47d6ff80238dc98e95db25f54917abd40380ae45130670e787b7bac30febe67",
-              "sha256": "b47d6ff80238dc98e95db25f54917abd40380ae45130670e787b7bac30febe67",
+              "uri": "oci://us-central1-docker.pkg.dev/oss-foundry/dashboard/platform-studio@sha256:a98d2c8d788036e0e37cf795a21f107c3cc0a45ec6df91318f4845a3a82c0106",
+              "sha256": "a98d2c8d788036e0e37cf795a21f107c3cc0a45ec6df91318f4845a3a82c0106",
               "bytes": 1162
             }
           }
@@ -294,7 +294,7 @@
           "source_commit": "5212a7380abc0e8e8e50949b690bf16248267071",
           "artifacts": {
             "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/zitadel-b83bbc3d5a5feb2d.tar.gz",
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.13/zitadel-b83bbc3d5a5feb2d.tar.gz",
               "sha256": "b83bbc3d5a5feb2d2305d5937c7d13d2287eeb9bc6003db067452143d96b72d4",
               "bytes": 52424995
             },
@@ -331,8 +331,8 @@
       "targets": {
         "foundry-linux-x86_64": {
           "manifest": {
-            "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/manifest.json",
-            "sha256": "c4953efdd2cc0623e90ed792b936cca4361fb46a1cbc167703fe32ec224934fa",
+            "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.13/manifest.json",
+            "sha256": "0f412c56aa076b76f5a9629d7b00002033662c59ae4086a81ddaafff0a0f1be0",
             "bytes": 7335
           },
           "components": [
@@ -347,8 +347,8 @@
         },
         "kubernetes-linux-x86_64": {
           "manifest": {
-            "uri": "gs://oss-foundry-system-artifacts/releases/kubernetes-aa63c0a/fbef6421d8793226dd4faef613ad245a02e407a6fec9cc84f9ec693650578752.json",
-            "sha256": "fbef6421d8793226dd4faef613ad245a02e407a6fec9cc84f9ec693650578752",
+            "uri": "gs://oss-foundry-system-artifacts/releases/kubernetes-46426bc/a6f51e6507575ca6073a6bbd049f91e21f01671eb6390296607fd09602f539c2.json",
+            "sha256": "a6f51e6507575ca6073a6bbd049f91e21f01671eb6390296607fd09602f539c2",
             "bytes": 1283
           },
           "components": [
