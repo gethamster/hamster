@@ -15,9 +15,9 @@ import subprocess
 import tarfile
 import urllib.request
 
-REVISION = "5212a7380abc0e8e8e50949b690bf16248267071"
-VERSION = "4.20.0-system.1"
-SOURCE_SHA256 = "3145d8637a4b2545e708ee25dc7f73257f2bce0b03435ec4812a4945a94c15fb"
+REVISION = "f8e3005f65c55763697e6c7138773ca324a135c7"
+VERSION = "4.20.0-system.2"
+SOURCE_SHA256 = "18e08f6e2b07102ebe1647cd8a69f0f3339422a796dc242ffa69cb3c4279cd75"
 BEFORE = 'lc.Listen(ctx, "tcp", fmt.Sprintf(":%d", port))'
 AFTER = 'lc.Listen(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", port))'
 
