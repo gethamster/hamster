@@ -54,6 +54,8 @@ def decode(data):
 
 
 def read(path, limit=4 * 1024 ** 2, private=False):
+    if not path.exists() and not path.is_symlink():
+        raise Held("required input is unavailable")
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_size <= limit, "input must be a bounded regular file")
     if private:
@@ -110,6 +112,8 @@ def asset_path(mirror, uri):
 
 def checked_asset(mirror, pin):
     path = asset_path(mirror, pin["uri"])
+    if not path.exists():
+        raise Held("frozen release mirror is missing a required artifact")
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode) and type(pin["bytes"]) is int
             and info.st_size == pin["bytes"] and digest(path) == pin["sha256"],
@@ -124,6 +128,8 @@ def verify(args):
     entry = manifest["tracks"][args.track]
     entry_digest = hashlib.sha256(encoded(entry)).hexdigest()
     require(entry_digest == args.entry_digest, "frozen track entry differs")
+    if TARGET not in entry["targets"]:
+        raise Held("selected track has no Mac target")
     target = entry["targets"][TARGET]
     native_path = checked_asset(args.mirror, target["manifest"])
     native = envelope(native_path, args.public_key)
@@ -349,8 +355,11 @@ def main():
         for service in catalog["profile"]["services"].values():
             for port in service["ports"].values():
                 require(1024 <= port + args.port_offset <= 65535, "isolated port offset is invalid")
-                with socket.socket() as probe:
-                    probe.bind(("127.0.0.1", port + args.port_offset))
+                try:
+                    with socket.socket() as probe:
+                        probe.bind(("127.0.0.1", port + args.port_offset))
+                except OSError as error:
+                    raise Held("isolated listener range is unavailable") from error
         tools = Path(tempfile.mkdtemp(prefix="native-smoke-tools-", dir=args.state_dir.parent))
         cli = helper(archives["system-helper"], tools)
         require(subprocess.check_output([str(cli), "--version"], text=True).strip()

@@ -73,6 +73,9 @@ class SmokeTests(unittest.TestCase):
             (args.mirror / "r1/agent.tar.gz").write_bytes(b"tampered")
             with self.assertRaisesRegex(ValueError, "artifact bytes"):
                 smoke.verify(args)
+            (args.mirror / "r1/agent.tar.gz").unlink()
+            with self.assertRaisesRegex(smoke.Held, "missing a required artifact"):
+                smoke.verify(args)
 
     def test_signature_and_entry_digest_fail_closed(self):
         args, _, _ = self.fixture()
