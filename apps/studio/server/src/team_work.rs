@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
+mod completion;
 
 // A locked, delayed, blocked or exhausted predecessor remains an ordering barrier.
 // SKIP LOCKED can select another thread, never a later message of the same thread.
@@ -80,6 +81,7 @@ pub(crate) async fn status(
             })
         })
         .collect();
+    let results = completion::results(state, actor, org, thread).await?;
     let audience = crate::intelligence::browser_context(state, actor, org, Some(thread))
         .await?
         .audience;
@@ -95,7 +97,7 @@ pub(crate) async fn status(
         }
     }
     Ok(
-        json!({"threadId":thread,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
+        json!({"threadId":thread,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
     )
 }
 pub(crate) async fn external(
@@ -330,6 +332,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.suspend"
                     | "team.coding"
                     | "team.progress"
+                    | "team.complete"
                     | "team.question"
             )
         });
@@ -357,6 +360,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "knowledge.publish"
                 | "knowledge.accepted"
                 | "team.progress"
+                | "team.complete"
                 | "team.question"
                 | "team.get"
                 | "team.workspace"
@@ -405,7 +409,16 @@ pub(crate) async fn native(
         .bind(thread)
         .fetch_one(&mut *tx)
         .await?;
-    if operation == "team.suspend" {
+    if operation == "team.complete" {
+        completion::complete(
+            state,
+            &mut tx,
+            &current,
+            binding.as_ref().ok_or(AppError::Forbidden)?,
+            &args,
+        )
+        .await?;
+    } else if operation == "team.suspend" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         minion::request_suspension(&mut tx, binding, &args).await?;
     } else if operation == "team.coding" {

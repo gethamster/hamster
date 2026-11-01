@@ -1,0 +1,130 @@
+//! A successful Delivery result and its knowledge publication commit together.
+use super::*;
+
+pub(super) async fn results(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+) -> AppResult<Vec<Value>> {
+    let rows = sqlx::query("SELECT id,data FROM resources WHERE org_id=$1 AND parent_id=$2 AND kind='document' AND data ? 'deliveryOperationId' ORDER BY created_at,id")
+        .bind(org).bind(thread).fetch_all(&state.pool).await?;
+    let mut results = Vec::new();
+    for row in rows {
+        let id: Uuid = row.get("id");
+        if state.authz.check(actor, org, id, "read").await.is_ok() {
+            let mut result: Value = row.get("data");
+            result["fileId"] = json!(id);
+            results.push(result);
+        }
+    }
+    Ok(results)
+}
+
+pub(super) async fn complete(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    context: &ExecutionContext,
+    binding: &minion::Binding,
+    args: &Value,
+) -> AppResult<()> {
+    let op = text(args, "operationId", 128)?;
+    crate::integrations::operations::validate_operation(op)?;
+    let summary = text(args, "summary", 4000)?;
+    let validation = text(args, "validation", 8000)?;
+    let row = sqlx::query("SELECT w.project_id,w.scope_binding,p.issuer,p.subject FROM team_work w JOIN agent_principals p ON p.id=w.agent_principal_id WHERE w.thread_id=$1 AND w.org_id=$2 AND w.actor_id=$3 AND p.state='active'")
+        .bind(binding.thread).bind(context.organization_id).bind(context.actor_id).fetch_one(&mut **tx).await?;
+    let project: Uuid = row.get("project_id");
+    let scope: Value = row
+        .get::<Option<Value>, _>("scope_binding")
+        .ok_or_else(|| AppError::Conflict("Completion requires a bound accepted scope.".into()))?;
+    let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL) OR EXISTS(SELECT 1 FROM team_coding_attempts WHERE thread_id=$1 AND state IN ('running','uncertain_launch','exited_unobserved','cancel_failed'))")
+        .bind(binding.thread).fetch_one(&mut **tx).await?;
+    if busy {
+        return Err(AppError::Conflict(
+            "Resolve outstanding questions and coding attempts before completing.".into(),
+        ));
+    }
+    let fingerprint = hex::encode(Sha256::digest(
+        serde_json::to_vec(&json!([
+            op,
+            summary,
+            validation,
+            binding.generation,
+            &scope
+        ]))
+        .map_err(anyhow::Error::from)?,
+    ));
+    let prior = sqlx::query("SELECT id,data FROM resources WHERE parent_id=$1 AND org_id=$2 AND kind='document' AND data->>'deliveryOperationId'=$3")
+        .bind(binding.thread).bind(context.organization_id).bind(op).fetch_optional(&mut **tx).await?;
+    let file = if let Some(prior) = prior {
+        let data: Value = prior.get("data");
+        if data["deliveryRequestSha256"] != fingerprint {
+            return Err(AppError::Conflict(
+                "Completion operation already has a different result.".into(),
+            ));
+        }
+        prior.get("id")
+    } else {
+        Uuid::new_v4()
+    };
+    let path = format!("results/{}/{file}.md", binding.thread);
+    let principal =
+        json!({"issuer":row.get::<String,_>("issuer"),"subject":row.get::<String,_>("subject")});
+    let yaml = |value: &Value| {
+        serde_json::to_string(value)
+            .map_err(anyhow::Error::from)
+            .map_err(AppError::from)
+    };
+    let content = format!(
+        "---\nid: {file}\ntype: Result\ntitle: Delivery result\nsupabuild:\n  links:\n    - rel: references\n      target: {}\ndelivery:\n  thread_id: {}\n  generation: {}\n  principal: {}\n  scope_revision: {}\n---\n# Delivery result\n\nThis result was reported by the bound Delivery agent. Publication does not accept or approve the work.\n\n## Result\n\n{summary}\n\n## Validation reported by Delivery\n\n{validation}\n",
+        yaml(&scope["scope"]["fileId"])?,
+        binding.thread,
+        binding.generation,
+        yaml(&principal)?,
+        yaml(&scope["revision"])?
+    );
+    let publication = format!(
+        "team-result:{}",
+        hex::encode(Sha256::digest(format!("{}:{op}", binding.thread)))
+    );
+    let (revision, _) = crate::knowledge_files::apply_system_tx(
+        state,
+        tx,
+        project,
+        context.actor_id,
+        &publication,
+        None,
+        vec![(file, path.clone(), content.clone())],
+        &crate::knowledge_files::storage::Storage::configured()?,
+    )
+    .await?;
+    // The result inherits its thread's visibility, including private work. It is
+    // never widened to everyone who can read the containing project.
+    let data = json!({"format":"okf","fileId":file,"projectId":project,"title":"Delivery result","path":path,"revision":revision,"contentSha256":hex::encode(Sha256::digest(content.as_bytes())),"deleted":false,"deliveryOperationId":op,"deliveryRequestSha256":fingerprint,"deliveryPrincipal":principal,"deliveryGeneration":binding.generation,"scopeRevision":scope["revision"]});
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$4,'document',$5,$6) ON CONFLICT(id) DO NOTHING")
+        .bind(file).bind(context.organization_id).bind(project).bind(binding.thread).bind(context.actor_id).bind(data).execute(&mut **tx).await?;
+    // Storage I/O must not outlive the current principal, generation or grant.
+    let (live, _) = minion::active(state, binding.id).await?;
+    if live.generation != binding.generation {
+        return Err(AppError::Forbidden);
+    }
+    agent_access::active_grant(state, binding.grant).await?;
+    state
+        .authz
+        .check(
+            context.actor_id,
+            context.organization_id,
+            binding.thread,
+            "execute",
+        )
+        .await?;
+    sqlx::query(
+        "UPDATE team_work SET state='completed',progress=$2,updated_at=now() WHERE thread_id=$1",
+    )
+    .bind(binding.thread)
+    .bind(summary)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}

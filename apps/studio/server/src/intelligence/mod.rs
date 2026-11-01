@@ -174,6 +174,7 @@ fn minion_permits(capability: &str) -> bool {
             | "knowledge.accepted"
             | "knowledge.get"
             | "team.progress"
+            | "team.complete"
             | "team.question"
             | "team.get"
             | "team.workspace"
@@ -569,6 +570,7 @@ pub async fn browser_context(
 fn capability_catalog() -> Vec<String> {
     [
         "team.progress",
+        "team.complete",
         "team.question",
         "team.get",
         "team.workspace",
