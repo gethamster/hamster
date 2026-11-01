@@ -230,7 +230,7 @@ fn candidate_pipeline_verifies_inputs_tags_native_and_actual_built_images() {
             .any(|argument| argument.starts_with("SYSTEM_SOURCE_COMMIT="))
     );
     let studio = &builds.last().unwrap().1;
-    assert!(studio.last().unwrap().ends_with("apps/studio"));
+    assert_eq!(studio.last().unwrap(), builds[0].1.last().unwrap());
     assert!(
         calls
             .iter()

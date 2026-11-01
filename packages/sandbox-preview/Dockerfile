@@ -12,6 +12,7 @@ RUN apps/studio/web/node_modules/.bin/tsc --project packages/sandbox-preview/web
 
 FROM ${BUILD_IMAGE} AS build
 WORKDIR /build
+COPY packages/identity ./packages/identity
 COPY packages/sandbox-access/proto ./packages/sandbox-access/proto
 COPY packages/sandbox-preview ./packages/sandbox-preview
 RUN cargo build --locked --release --manifest-path packages/sandbox-preview/Cargo.toml --target-dir /build/target

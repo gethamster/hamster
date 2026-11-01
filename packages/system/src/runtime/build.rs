@@ -211,14 +211,7 @@ fn artifact(
             &format!("SYSTEM_SOURCE_COMMIT={}", candidate.commit),
         ]));
     }
-    build.push(
-        if recipe.name == "studio" {
-            candidate.root.join("apps/studio")
-        } else {
-            candidate.root.clone()
-        }
-        .into_os_string(),
-    );
+    build.push(candidate.root.clone().into_os_string());
     backend.call("docker", &build, true)?;
     let image = inspect(backend, &tag)?;
     let id = image["Id"]
