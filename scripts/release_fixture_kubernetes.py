@@ -120,7 +120,7 @@ class Cluster:
         return snapshot, live
 
     def token(self):
-        self.verify_release()
+        before, _ = self.verify_release()
         secret = self.object('secret', 'runtime-identity')['data']
         config = json.loads(base64.b64decode(secret['runtime.json'], validate=True))
         require(config.get('issuer') == self.context['identity']['public_url'].rstrip('/'),
@@ -155,7 +155,8 @@ class Cluster:
             require(key not in configured or configured[key] == access[key], 'Access enrollment differs from operator scope')
         result['access'] = {**access, 'ca_pem': ca}
         base.access_metadata(result, self.context)
-        self.verify_namespace()
+        after, _ = self.verify_release()
+        require(after == before, 'Kubernetes release changed during credential acquisition')
         return result
 
     def forward(self, endpoint):
