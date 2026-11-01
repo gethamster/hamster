@@ -14,6 +14,24 @@ import release_production_tests as production
 
 
 class ProductionTests(unittest.TestCase):
+    def test_private_browser_context_binds_preview_prefix_to_the_enrolled_release(self):
+        release = '0123456789ab' + 'a' * 52
+        prefix = 'pv-r0123456789ab'
+        self.assertEqual(production.cohort_preview_prefix(release), 'pv')
+        self.assertEqual(production.cohort_preview_prefix(release, prefix), prefix)
+        for invalid in (prefix + '-', 'pv-anything', 'pv-r000000000000'):
+            with self.assertRaisesRegex(ValueError, 'enrolled release'):
+                production.cohort_preview_prefix(release, invalid)
+        context = {'identity': {name: name for name in ('tenant_id', 'installation_id', 'instance_id', 'public_url')},
+            'entry': {'targets': {'kubernetes-linux-x86_64': {'components': ['studio']}},
+                'components': {'studio': {'version': '1', 'artifacts': {'kubernetes-linux-x86_64': {'sha256': 'b' * 64}}}},
+                'feature_flags': {}}, 'user': {}, 'workflow_run_id': '123', 'release_id': release,
+            'stage': 'developer-preview', 'digest': 'c' * 64, 'fixture': {}, 'preview_host_prefix': prefix}
+        context['identity']['target'] = 'kubernetes-linux-x86_64'
+        with tempfile.TemporaryDirectory() as directory:
+            result = production.browser_input(Path(directory), context, Path(directory) / 'state.json')
+        self.assertEqual(result['preview_host_prefix'], prefix)
+
     def test_deterministic_retry_identity_and_distinct_fresh_early_tenants(self):
         release = 'a' * 64
         names = [production.tenant_id(release, role) for role in ('preview', 'early-1', 'early-2')]

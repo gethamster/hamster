@@ -252,6 +252,12 @@ def immutable_json(storage, rollout, directory, prefix, value):
     return {'uri': uri, 'sha256': digest}
 
 
+def cohort_preview_prefix(release_id, value='pv'):
+    require(value == 'pv' or isinstance(release_id, str) and re.fullmatch(r'[a-f0-9]{64}', release_id)
+            and value == 'pv-r' + release_id[:12], 'Preview prefix must identify the enrolled release cohort')
+    return value
+
+
 def browser_input(directory, context, state):
     identity = context['identity']
     target = identity['target']
@@ -260,6 +266,7 @@ def browser_input(directory, context, state):
     write_private(credentials, context['user'])
     result = dict(schema_version=1, producer=PRODUCER, workflow_run_id=context['workflow_run_id'],
         release_id=context['release_id'], stage=context['stage'], manifest_digest=context['digest'],
+        preview_host_prefix=cohort_preview_prefix(context['release_id'], context.get('preview_host_prefix', 'pv')),
         **{name: identity[name] for name in ('tenant_id', 'installation_id', 'instance_id', 'target', 'public_url')},
         artifacts={name: entry['components'][name]['version'] for name in entry['targets'][target]['components']},
         artifact_digests={name: entry['components'][name]['artifacts'][target]['sha256']
@@ -456,6 +463,7 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
     require(baseline or stage in ('developer-preview', 'early-release'), 'Unsupported release test stage')
     require(set(record['source_entry']['targets']) == TARGETS
             and set(record['entry']['targets']) == TARGETS, 'Complete five-target candidate required')
+    preview_host_prefix = cohort_preview_prefix(record['digest'], config.get('preview_host_prefix', 'pv'))
     before = None if baseline else stable_selection(manager, config)
     workflow = (record.get('production_test') or {}).get('workflow_run_id') or int(os.environ['GITHUB_RUN_ID'])
     roles = ['early-1', 'early-2'] if stage == 'early-release' else ['preview']
@@ -502,6 +510,7 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
         context = {'origin': origin, 'user': credentials['user'], 'identity': identity,
                    'entry': entry, 'digest': digest, 'workflow_run_id': str(workflow),
                    'release_id': record['digest'], 'stage': stage,
+                   'preview_host_prefix': preview_host_prefix,
                    'fixture': credentials.get('fixture', {}), 'role': role, 'project_id': provisioned['project_id'],
                    'ssh_key_file': config.get('test_ssh_key_file'),
                    'placement': provisioned.get('placement'),
