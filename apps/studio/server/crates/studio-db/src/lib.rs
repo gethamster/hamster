@@ -18,6 +18,8 @@ pub static MIGRATOR: Migrator = sqlx::migrate!();
 
 static LEGACY_MIGRATOR: Migrator = sqlx::migrate!("./legacy_migrations");
 const LEGACY_LAST_VERSION: i64 = 52;
+static HOSTED_MIGRATOR: Migrator = sqlx::migrate!("./hosted_migrations");
+const HOSTED_LAST_VERSION: i64 = 53;
 
 type Applied = (i64, bool, Vec<u8>);
 
@@ -164,8 +166,18 @@ fn migrator(applied: &[Applied]) -> Result<Migrator, Error> {
         .iter()
         .find(|row| row.0 == 1)
         .map(|row| row.2.as_slice());
+    // The deployed hosted history shares versions 1 and 2 with the original
+    // history. Its unchanged version-3 receipt identifies the distinct chain.
+    let hosted = applied.iter().any(|(version, _, checksum)| {
+        *version == 3
+            && HOSTED_MIGRATOR
+                .iter()
+                .find(|migration| migration.version == 3)
+                .is_some_and(|migration| migration.checksum.as_ref() == checksum)
+    });
     let prefix = match checksum {
         None => &MIGRATOR,
+        Some(_) if hosted => &HOSTED_MIGRATOR,
         Some(checksum) => [&MIGRATOR, &LEGACY_MIGRATOR]
             .into_iter()
             .find(|candidate| {
@@ -177,16 +189,25 @@ fn migrator(applied: &[Applied]) -> Result<Migrator, Error> {
             .ok_or(MigrateError::VersionMismatch(1))?,
     };
     let mut migrations: Vec<_> = prefix.iter().cloned().collect();
-    if std::ptr::eq(prefix, &LEGACY_MIGRATOR) {
+    if !std::ptr::eq(prefix, &MIGRATOR) {
         // Only the historical prefix differs. New migrations have one common source
         // and use versions above both released histories.
         migrations.extend(
             MIGRATOR
                 .iter()
-                .filter(|m| m.version > LEGACY_LAST_VERSION)
+                .filter(|m| {
+                    m.version
+                        > if hosted {
+                            HOSTED_LAST_VERSION
+                        } else {
+                            LEGACY_LAST_VERSION
+                        }
+                        && !prefix.iter().any(|existing| existing.version == m.version)
+                })
                 .cloned(),
         );
     }
+    migrations.sort_by_key(|migration| migration.version);
     Ok(Migrator {
         migrations: Cow::Owned(migrations),
         ..Migrator::DEFAULT
