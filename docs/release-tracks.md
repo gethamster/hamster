@@ -51,6 +51,51 @@ an installation without an explicit track can still read its existing release
 source if the new signed manifest has not been published. Explicit track
 selection never silently falls back.
 
+## Docker component packaging
+
+Docker target metadata v2 retains the complete v1 distribution under
+`distribution` and adds a `components` map. Each component repeats the exact
+root version, source commit, and archive identity, then binds verified files or
+directory trees inside physical images. File bindings include paths, hashes,
+lengths, and modes. Tree bindings include a deterministic digest, file count,
+and expanded byte count without expanding the metadata limit. An image's
+assembly source commit remains separate from its components' source commits.
+Several components can share an aggregate image without sharing a version.
+The embedded Studio and Agent application records must name the same source
+commits as the selected root components; their execution profiles remain intact.
+
+`scripts/package-docker-track.py` generates this metadata from the root manifest,
+existing distribution, placement map, and immutable component archives. It checks
+every image identity before creating temporary stopped inspection containers,
+verifies all declared file bytes, and removes its inspection containers. It does
+not build, pull, publish, or change an installation. The owning publisher must
+still qualify and sign the generated target through the normal release flow.
+
+The placement input maps component IDs to image keys and relative paths, for
+example `{"horde":[{"image":"local/core/deliver","paths":{"bin/horde":"usr/local/bin/horde"}}]}`.
+Large packages use `{"clickstack":[{"image":"local/core/signals","tree":{"archiveRoot":".","imageRoot":"app"}}]}`.
+The archive root `.` means the whole archive; other roots are canonical relative
+paths. The producer streams every image tree entry from a stopped container,
+rejects links and special files, and compares its complete inventory with the
+archive. Tree digests hash sorted compact UTF-8 JSON mapping relative paths to
+file `{kind,mode,sha256,bytes}` or directory `{kind,mode}` records. Missing parent
+directories normalize to mode 0755; the placement root itself is excluded.
+Each placement names either files or one tree. A component may bind its complete
+tree and a separate live executable, provided their image paths do not overlap
+any claimed files or directories.
+Pass it with `--placements`, the root policy with `--manifest`, the existing full
+distribution with `--distribution`, and its immutable archives with `--archives`.
+`--output` must name a new file. Component versions are copied from the root;
+the legacy distribution version continues to identify its existing bundle files.
+
+New readers retain v1 support. Deploy the new reader through existing update
+paths before publishing v2 metadata; old readers cannot consume v2. V2 uses the
+target manifest digest for its private installation cache and compares that
+digest before applying the flag-only fast path, so an aggregate image change is
+installed even when all logical component archives remain unchanged. Resources,
+application configuration, full service composition, and persistent data retain
+their existing installation paths and ownership.
+
 ## Feature defaults
 
 Flags are namespaced boolean values in the selected entry. Runtime consumers

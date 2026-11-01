@@ -143,7 +143,11 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
         super::deferred::configure(catalog, state, &mut config, &options.scope)?;
     }
     if !deferred && catalog.applications.is_some() {
-        crate::bootstrap::init::initialize(&options.scope, state)?;
+        crate::bootstrap::init::initialize_native_for_install(
+            &options.scope,
+            state,
+            options.port_offset,
+        )?;
         git_proxy(catalog, &options.scope, state)?;
     }
     if let Some(applications) = &catalog.applications
@@ -336,7 +340,11 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
     config["generated"] = generated;
     if value.to_string().contains("{credential:") {
         if !deferred {
-            crate::bootstrap::init::initialize(&options.scope, state)?;
+            crate::bootstrap::init::initialize_native_for_install(
+                &options.scope,
+                state,
+                options.port_offset,
+            )?;
         }
         config["credentials"] = serde_json::from_slice(&fs::read(state.join("credentials.json"))?)?;
     }
@@ -456,6 +464,94 @@ mod service_identity_projection_tests {
             "rustfs-only-project"
         );
         assert!(catalog.profile.services["studio"].environment.is_empty());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod bootstrap_offset_tests {
+    use super::*;
+
+    #[test]
+    fn credential_bootstrap_uses_native_offset_and_preserves_it_on_reconfigure() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let state = temp.path().canonicalize()?;
+        let fixture = json!({"schemaVersion":1,"profile":{"schemaVersion":1,"name":"offset-fixture","artifacts":{},"services":{}},"order":[],"files":[{"path":"config/test-token","content":"{credential:git_operator}"}]});
+        let options = InstallOptions {
+            track: None,
+            scope: "local".into(),
+            state: state.clone(),
+            source: ReleaseSource::Directory(state.clone()),
+            port_offset: 1000,
+            config: None,
+        };
+        let mut catalog: Catalog = serde_json::from_value(fixture.clone())?;
+        render(&mut catalog, &options, &state)?;
+        let marker: Value =
+            serde_json::from_slice(&fs::read(state.join("bootstrap-offset.json"))?)?;
+        assert_eq!(marker["portOffset"], 1000);
+        let config = fs::read_to_string(state.join("config/discover.env"))?;
+        assert!(config.contains("http://local.localhost:18400"));
+        assert!(!config.contains("http://local.localhost:17400"));
+        let credentials = fs::read(state.join("credentials.json"))?;
+        write_json(
+            &state.join("installation.json"),
+            &json!({"schemaVersion":1,"profile":"native","scope":"local","portOffset":1000,"catalog":catalog}),
+        )?;
+        let mut repeated = serde_json::from_value(fixture.clone())?;
+        render(&mut repeated, &options, &state)?;
+        assert_eq!(fs::read(state.join("credentials.json"))?, credentials);
+        assert_eq!(
+            fs::read_to_string(state.join("config/discover.env"))?,
+            config
+        );
+        // Native lifecycle validation derives the offset for historical receipts.
+        let mut legacy: Value =
+            serde_json::from_slice(&fs::read(state.join("installation.json"))?)?;
+        legacy.as_object_mut().unwrap().remove("portOffset");
+        write_json(&state.join("installation.json"), &legacy)?;
+        render(
+            &mut serde_json::from_value(fixture.clone())?,
+            &options,
+            &state,
+        )?;
+        let conflict = InstallOptions {
+            port_offset: 2000,
+            ..options
+        };
+        assert!(render(&mut serde_json::from_value(fixture)?, &conflict, &state).is_err());
+        assert_eq!(fs::read(state.join("credentials.json"))?, credentials);
+        assert!(crate::bootstrap::init::initialize_for_install("local", &state, 1000).is_err());
+        Ok(())
+    }
+    #[test]
+    fn application_bootstrap_binds_offset_before_loading_owned_packages() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let state = temp.path().canonicalize()?;
+        let service = json!({"artifact":"missing","role":"service","executable":"bin/test","arguments":[],"environment":{},"stateDirectories":[],"inheritEnvironment":[],"ports":{"http":17405}});
+        let mut catalog: Catalog = serde_json::from_value(json!({"schemaVersion":1,
+            "profile":{"schemaVersion":1,"name":"offset-fixture","artifacts":{},"services":{"walgit":service,"bridge":service}},
+            "order":["walgit","bridge"],"applications":{"studioArtifact":"missing","studioPath":"studio","agentArtifact":"missing","agentPath":"agent","manifest":{}}}))?;
+        let options = InstallOptions {
+            track: None,
+            scope: "local".into(),
+            state: state.clone(),
+            source: ReleaseSource::Directory(state.clone()),
+            port_offset: 2000,
+            config: None,
+        };
+        let error = render(&mut catalog, &options, &state).unwrap_err();
+        assert!(
+            error.to_string().contains("application archive missing"),
+            "{error:#}"
+        );
+        let marker: Value =
+            serde_json::from_slice(&fs::read(state.join("bootstrap-offset.json"))?)?;
+        assert_eq!(marker["portOffset"], 2000);
+        assert!(
+            fs::read_to_string(state.join("config/discover.env"))?
+                .contains("http://local.localhost:19400")
+        );
         Ok(())
     }
 }
