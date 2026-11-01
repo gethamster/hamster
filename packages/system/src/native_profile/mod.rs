@@ -105,6 +105,23 @@ fn environment_name(value: &str) -> bool {
         && !value.starts_with("DOCKER_")
         && value != "ADAM_SANDBOX_NETWORK_BEST_EFFORT"
 }
+impl Artifact {
+    fn validate(&self) -> Result<()> {
+        paths::relative(&self.archive)?;
+        ensure!(
+            hexadecimal(&self.sha256, 64) && hexadecimal(&self.source_commit, 40) && self.bytes > 0,
+            "invalid native archive identity"
+        );
+        ensure!(
+            self.platform.os == host_os()
+                && architecture(&self.platform.architecture)
+                    == architecture(std::env::consts::ARCH),
+            "native archive platform does not match this host"
+        );
+        Ok(())
+    }
+}
+
 impl Profile {
     pub(crate) fn validate(&self) -> Result<()> {
         ensure!(
@@ -117,19 +134,7 @@ impl Profile {
         );
         for (name, artifact) in &self.artifacts {
             ensure!(identifier(name), "invalid native artifact name");
-            paths::relative(&artifact.archive)?;
-            ensure!(
-                hexadecimal(&artifact.sha256, 64)
-                    && hexadecimal(&artifact.source_commit, 40)
-                    && artifact.bytes > 0,
-                "invalid native archive identity"
-            );
-            ensure!(
-                artifact.platform.os == host_os()
-                    && architecture(&artifact.platform.architecture)
-                        == architecture(std::env::consts::ARCH),
-                "native archive platform does not match this host"
-            );
+            artifact.validate()?;
         }
         let mut ports = std::collections::BTreeSet::new();
         for (name, service) in &self.services {
@@ -194,6 +199,19 @@ pub(crate) fn read_profile(path: &Path) -> Result<Profile> {
     profile.validate()?;
     Ok(profile)
 }
+/// Prepare one authenticated controller artifact without changing a service profile.
+pub(crate) fn prepare_artifact(
+    source: &Path,
+    artifact: &Artifact,
+    state: &Path,
+) -> Result<PathBuf> {
+    artifact.validate()?;
+    let state = paths::state(state, false)?;
+    let destination = paths::under(&state, &format!("artifacts/{}", artifact.sha256))?;
+    archive::prepare(source, artifact, &state, &destination)?;
+    Ok(destination)
+}
+
 pub fn prepare(manifest: &Path, state: &Path) -> Result<Value> {
     prepare_cached(manifest, state, &[])
 }

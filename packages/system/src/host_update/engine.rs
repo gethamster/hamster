@@ -46,11 +46,18 @@ pub trait Host {
     fn cleanup(&self, _retained: &std::collections::BTreeSet<String>) -> Result<()> {
         Ok(())
     }
+    /// Activate a verified controller without changing any application service.
+    fn install_reader(&self, _launcher: &Path, _digest: &str) -> Result<()> {
+        anyhow::bail!("host does not support independent reader installation")
+    }
 }
 pub struct NativeHost {
     pub config_path: PathBuf,
 }
 impl Host for NativeHost {
+    fn install_reader(&self, launcher: &Path, _digest: &str) -> Result<()> {
+        crate::native_host::install_reader(&self.config_path, launcher)
+    }
     fn installed(&self) -> Result<Value> {
         crate::native_host::installed_catalog(&self.config_path)
     }
@@ -227,17 +234,10 @@ impl<'a> Engine<'a> {
         );
         Ok(release)
     }
-    pub fn selected_catalog(&self) -> Result<Value> {
-        let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
-        let selection = self.initialise()?;
-        let selected = selection.current.context("current release missing")?;
-        self.verify_receipt(&selected)?;
-        Ok(selected.catalog)
-    }
     pub fn status(&self) -> Result<Value> {
         let selection = self.state.selection()?;
         Ok(
-            json!({"track":selection.track.unwrap_or_default(),"manifest_digest":selection.current.as_ref().and_then(|c|c.manifest_digest.as_ref()),"feature_flags":selection.current.as_ref().map(|c| &c.feature_flags).cloned().unwrap_or_default(),"current":selection.current.as_ref().map(|c|json!({"release_id":c.release_id,"system_version":c.system_version,"catalog_sha256":c.catalog_sha256,"manifest_digest":c.manifest_digest,"feature_flags":c.feature_flags,"track":c.track,"artifacts":c.artifacts.iter().map(|(id,p)|(id,p.version.clone())).collect::<BTreeMap<_,_>>()})),"pins":selection.pins,"health":self.host.health()?,"recovery_required":self.state.path("journal.json")?.exists(),"quiesced":self.state.path("quiesced.json")?.exists()}),
+            json!({"track":selection.track.unwrap_or_default(),"manifest_digest":selection.current.as_ref().and_then(|c|c.manifest_digest.as_ref()),"feature_flags":selection.current.as_ref().map(|c| &c.feature_flags).cloned().unwrap_or_default(),"current":selection.current.as_ref().map(|c|json!({"release_id":c.release_id,"system_version":c.system_version,"catalog_sha256":c.catalog_sha256,"manifest_digest":c.manifest_digest,"feature_flags":c.feature_flags,"track":c.track,"artifacts":c.artifacts.iter().map(|(id,p)|(id,p.version.clone())).collect::<BTreeMap<_,_>>()})),"reader":self.reader_status()?,"pins":selection.pins,"health":self.host.health()?,"recovery_required":self.state.path("journal.json")?.exists() || self.state.path("reader-journal.json")?.exists(),"quiesced":self.state.path("quiesced.json")?.exists()}),
         )
     }
     pub fn pin(&self, id: &str, release: Option<&str>) -> Result<Value> {
@@ -270,6 +270,7 @@ impl<'a> Engine<'a> {
     }
 }
 mod control;
+mod reader;
 mod retirement;
 #[cfg(test)]
 mod tests;

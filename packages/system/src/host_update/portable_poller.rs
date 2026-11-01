@@ -116,18 +116,36 @@ pub(super) fn register(engine: &Engine<'_>, scope: &str, config: Option<&Path>) 
     if !cfg!(target_os = "macos") || cfg!(test) {
         return Ok(());
     }
-    use std::os::unix::fs::MetadataExt;
-    let selected = engine.selected_catalog()?;
+    let selected = engine.controller_catalog()?;
     let launcher = portable_launcher::stage_selected(&engine.config.state_dir, &selected)?
         .context("automatic updates require a verified System helper")?;
     let digest = selected["profile"]["artifacts"]["system-helper"]["sha256"]
         .as_str()
         .context("selected helper digest missing")?;
-    engine.state.write(
+    register_launcher(&engine.config.state_dir, scope, config, &launcher, digest)
+}
+
+pub(super) fn register_launcher(
+    state: &Path,
+    scope: &str,
+    config: Option<&Path>,
+    launcher: &Path,
+    digest: &str,
+) -> Result<()> {
+    if !cfg!(target_os = "macos") || cfg!(test) {
+        return Ok(());
+    }
+    use std::os::unix::fs::MetadataExt;
+    ensure!(
+        super::model::hex(digest, 64)
+            && launcher == state.join("updates/launchers").join(digest).join("system"),
+        "reader launcher identity differs"
+    );
+    super::state::State::new(state)?.write(
         "poller-launcher.json",
         &serde_json::json!({"sha256":digest}),
     )?;
-    let (label, plist) = definition(&engine.config.state_dir, scope, &launcher, config)?;
+    let (label, plist) = definition(state, scope, launcher, config)?;
     let home =
         PathBuf::from(std::env::var_os("HOME").context("installation owner home unavailable")?);
     let agents = home.join("Library/LaunchAgents");

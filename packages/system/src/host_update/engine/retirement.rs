@@ -11,6 +11,10 @@ impl Engine<'_> {
         expected: Option<&str>,
     ) -> Result<Value> {
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+        ensure!(
+            !self.state.path("reader-journal.json")?.exists(),
+            "finish pending reader installation before service retirement"
+        );
         ensure!(!retired.is_empty(), "explicit retirement set is required");
         ensure!(
             !self.state.path("quiesced.json")?.exists(),
