@@ -625,7 +625,26 @@ pub(crate) async fn delegate(
         .map_err(|_| AppError::Unavailable("The knowledge binding has no revision.".into()))?;
     binding["references"] =
         json!(knowledge_bundle::pin(state, grant.project_id, revision, &references).await?);
-    let created = crate::workspace::create_thread_as(
+    // A shared Discovery conversation must be able to read the delivery result
+    // with the same audience. Use the owning creation path's validated parent
+    // instead of creating a private thread that its teammates cannot read.
+    let parent = if context
+        .audience
+        .iter()
+        .any(|actor| *actor != context.actor_id)
+    {
+        Some(
+            crate::intelligence::workspace::shared_creation_parent(
+                state,
+                context,
+                Some(grant.project_id),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    let created = crate::workspace::create_thread_in_context(
         state,
         grant.actor_id,
         crate::workspace::CreateThread {
@@ -636,6 +655,7 @@ pub(crate) async fn delegate(
             parent_thread_ids: vec![],
             operation_id: format!("delegate-thread:{op}"),
         },
+        parent,
     )
     .await?;
     let thread: Uuid = serde_json::from_value(created["id"].clone())

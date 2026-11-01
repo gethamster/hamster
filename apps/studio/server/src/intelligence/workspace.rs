@@ -48,7 +48,7 @@ pub async fn audience_read(
 
 /// A shared organizational request may target its exact authorized descendant project.
 /// Thread-scoped and automation contexts retain their original parent and project ceiling.
-async fn shared_creation_parent(
+pub(crate) async fn shared_creation_parent(
     state: &AppState,
     context: &ExecutionContext,
     project: Option<Uuid>,
