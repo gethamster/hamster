@@ -389,6 +389,24 @@ class AutomationTests(unittest.TestCase):
         cycle = next(call.args for call in commands.call_args_list if 'cycle' in call.args)
         self.assertEqual(cycle[-4:], ('--preview-seconds', '1', '--early-seconds', '86400'))
 
+    def test_only_explicit_lock_contention_retries_within_the_existing_budget(self):
+        busy = {'status': 'held', 'reason': 'mutation_busy', 'retryable': True, 'published': False}
+        permanent = {'status': 'held', 'reason': 'unqualified', 'retryable': False, 'published': False}
+        for replies, expected, sleeps in [([busy, {'status': 'current', 'published': True}], 2, [5]),
+                                          ([permanent], 1, []), ([busy, busy], 2, [5])]:
+            with self.subTest(replies=replies):
+                cycles = []
+                def run(*args):
+                    if 'cycle' in args:
+                        cycles.append(args)
+                        return json.dumps(replies[len(cycles)-1])
+                    return 'a' * 40
+                argv = ['automation', 'reconcile', '--tools-dir', '/tmp/tools', '--observations', '2']
+                with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', side_effect=run), mock.patch.object(automation, 'api', return_value={'object': {'sha': 'a' * 40}}), mock.patch.object(automation, 'integration_ready', return_value=True), mock.patch.object(automation, 'pending_component', return_value=None), mock.patch.object(automation, 'publish_private_mirror'), mock.patch.object(automation.time, 'sleep') as delay, mock.patch('builtins.print'):
+                    automation.main()
+                self.assertEqual(len(cycles), expected)
+                self.assertEqual([call.args[0] for call in delay.call_args_list], sleeps)
+
     def test_preflight_cannot_publish_or_propose_changes(self):
         report = {'status': 'verified', 'tracks': 3, 'targets': 3,
                   'published': False, 'source_changes': False}
