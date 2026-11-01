@@ -223,7 +223,6 @@ function WorkspaceApp() {
         }}
         onSettings={() => setSettingsOpen(true)}
         onKnowledge={() => { window.location.hash = "knowledge"; }}
-        onEmail={() => { window.location.hash = "email"; }}
         creating={creating}
         systemActive={section === "System"}
         threadsActive={section === "Threads" && !selected && !creating && !nativeRecordId}
