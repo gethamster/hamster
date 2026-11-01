@@ -3,7 +3,7 @@ use crate::tests::{fixture, token};
 use serde_json::json;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
-    matchers::{body_string_contains, method, path},
+    matchers::{body_string_contains, header, method, path},
 };
 
 async fn setup() -> (
@@ -23,6 +23,7 @@ async fn setup() -> (
     claims["iat"] = json!(now);
     claims["exp"] = json!(now + 60);
     Mock::given(method("GET")).and(path("/.well-known/openid-configuration"))
+        .and(header("user-agent", concat!("hamster-system-identity/", env!("CARGO_PKG_VERSION"))))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"issuer":server.uri(),
             "jwks_uri":format!("{}/keys",server.uri()),"token_endpoint":format!("{}/token",server.uri()), "introspection_endpoint":format!("{}/introspect",server.uri())})))
         .mount(&server).await;
