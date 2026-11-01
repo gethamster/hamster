@@ -38,6 +38,8 @@ class BridgeTests(unittest.TestCase):
                         ["config", "user.email", "fixture@example.invalid"]):
             subprocess.run(["git", *command], cwd=self.repository, check=True)
         (self.repository / "source.txt").write_text("new reader source")
+        (self.repository / "packages/system").mkdir(parents=True)
+        (self.repository / "packages/system/Cargo.toml").write_text('[package]\nname = "system-setup"\nversion = "0.1.4"\n')
         subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
         subprocess.run(["git", "commit", "-qm", "fixture"], cwd=self.repository, check=True)
         self.commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
@@ -251,6 +253,21 @@ class LinuxBridgeTests(unittest.TestCase):
         f.receipt.write_text(json.dumps(receipt));f.save_helper()
         with self.assertRaisesRegex(ValueError,"Linux|platform|schema-1 Mac"):
             f.generate()
+
+    def test_linux_owning_receipt_binds_report_version_to_exact_source(self):
+        f = self.fixture
+        receipt = mac.load(f.receipt)
+        del receipt["version"]
+        f.receipt.write_text(json.dumps(receipt))
+        report = mac.load(f.helper)
+        report["version"] = "0.1.5"
+        f.helper.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, "version differs from its owning source"):
+            f.generate()
+        report["version"] = "0.1.4"
+        f.helper.write_text(json.dumps(report))
+        result = f.generate()
+        self.assertEqual(result["helper_version"], "0.1.4")
 
 
 if __name__ == "__main__":

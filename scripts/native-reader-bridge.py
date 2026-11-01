@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import tomllib
 
 _spec = importlib.util.spec_from_file_location("native_mac_recipe", Path(__file__).with_name("native-local-darwin.py"))
 mac = importlib.util.module_from_spec(_spec)
@@ -108,8 +109,8 @@ def helper_input(path, platform, repository=None):
     mac.check_file(archive, helper["sha256"], helper["bytes"])
     receipt = mac.load(helper["receipt"])
     version, commit = receipt.get("version"), receipt.get("sourceCommit")
-    require(identifier(version) and mac.hexadecimal(commit, 40)
-            and helper.get("sourceCommit") == commit, "helper version and source must match its owning receipt")
+    require(mac.hexadecimal(commit, 40) and helper.get("sourceCommit") == commit,
+            "helper version and source must match its owning receipt")
     repository = repository or helper.get("repository")
     require(repository is not None, "helper source checkout is required to verify its recorded tree")
     require(receipt.get("schemaVersion") == 1 and receipt.get("artifact") == "system-helper"
@@ -121,6 +122,15 @@ def helper_input(path, platform, repository=None):
     require(sources, "helper receipt must bind its owning source tree")
     for source in sources:
         mac.source_identity(Path(repository), commit, source["sourceTree"])
+    if version is None and platform == "linux-x86_64":
+        # The Linux owning receipt records source and output identities; its
+        # build report carries the version. Bind that label to the exact source.
+        package = subprocess.check_output(["git", "show", commit + ":packages/system/Cargo.toml"], cwd=repository)
+        source_package = tomllib.loads(package.decode())["package"]
+        version = helper.get("version")
+        require(source_package.get("name") == "system-setup" and source_package.get("version") == version,
+                "Linux helper version differs from its owning source package")
+    require(identifier(version), "helper version and source must match its owning receipt")
     if platform == "darwin-arm64":
         mac.host_binaries(root, inventory)
     required = {"bin/system", "bin/system-worker", "bin/system-admission"}

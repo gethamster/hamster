@@ -147,6 +147,8 @@ their existing installation paths and ownership.
 
 ## Existing native reader migration
 
+The migration generator requires Python 3.11 or newer.
+
 An existing Mac installation can receive a helper-only update through the
 schema-1 signed native release format before it reads track metadata. Prepare
 that release with `scripts/native-reader-bridge.py`, using the verified installed
