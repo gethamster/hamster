@@ -6,7 +6,9 @@ native System agent runs Discovery and Delivery through Adam in OpenShell;
 Releases and Signals retain separate service authority and data.
 
 Use [local setup](local.md) for source builds and private configuration, or the
-[System installer](../../../docs/install.md) for a complete recorded installation.
+[retained installer guide](../../../docs/install.md) for an existing catalog.
+The portable native profile still includes the older hybrid composition; it is
+not a deployment path for only the current OpenShell services.
 Use the installed profile's lifecycle commands and ports instead of copying a
 former candidate's Compose file or hardcoded port table.
 

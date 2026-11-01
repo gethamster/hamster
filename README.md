@@ -23,12 +23,22 @@ Services retain separate authority, credentials, and state. A thread connects th
 
 Run the affected component's existing checks. `./scripts/check.sh` exposes the aggregate repository checks; Studio and the native agent also have checks under their application directories. The root Cargo workspace contains `packages/system` and shared identity code, while application manifests keep their own dependency locks.
 
-```sh
-cargo install --locked --path packages/system --bin system
-system install
-```
+For application development, follow [Studio's local guide](apps/studio/docs/local.md)
+and the [native agent guide](apps/agent/README.md). Current deployments use an
+operator-selected host or tenant catalog with its matching artifacts and private
+configuration. See [deployment profiles](docs/deployment-profiles.md) and
+[local operations](docs/local.md).
 
-See the [installation guide](docs/install.md), [deployment profiles](docs/deployment-profiles.md), [local operations](docs/local.md), and [Studio runtime guide](apps/studio/docs/local-runtime.md). Installation identities, cloud projects, artifact buckets, domains, credentials, and live state belong in operator-owned configuration outside the checkout. The `standalone` profile describes a deployment shape; it is not a fixed instance name.
+The portable `system install` path still uses the older complete catalog. Its
+`native` default describes process packaging;
+complete catalogs still include the older Discovery/Run and Horde bridge
+composition. Use the [retained installer guide](docs/install.md) when operating
+or migrating an existing installation with its exact catalog. It does not
+automatically convert that installation to the current execution design.
+
+Installation identities, cloud projects, artifact buckets, domains, credentials,
+and live state belong in operator-owned configuration outside the checkout.
+The `standalone` profile describes a deployment scope, not a fixed instance name.
 
 The assembly manifest in `distribution/assembly.v1.json` combines deployment resources. Export the embedded bundle with:
 

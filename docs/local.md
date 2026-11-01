@@ -1,9 +1,14 @@
 # Local System operation
 
-Use `system install` and the [installation guide](install.md) for a complete
-installation. `system status`, `system stop`, and `system start` operate on its
-recorded resources and private state. Select a separate state directory and port
-range for an isolated installation; never initialize over another installation.
+Operate a deployment through its explicit host or tenant catalog and private
+configuration. `system status`, `system stop`, and `system start` use the recorded
+installation resources; prepared Linux hosts use `/etc/system/host.json`.
+Preserve its state directory, port allocation, and runtime ownership.
+
+The [portable installer](install.md) still defaults to the older hybrid catalog.
+`native` describes process packaging; the selected catalog determines service
+topology. It is not the fresh getting-started path for the current execution
+architecture.
 
 Studio owns identity, permissions, PostgreSQL workspace data, reviews, and
 human decisions. The native `system-agent` executable contains separate

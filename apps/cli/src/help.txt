@@ -8,8 +8,10 @@ Complete System installation:
                  [--scope <standalone|local>] [--state-dir <directory>] [--port-offset <number>]
   system <start|stop|status> [--scope <standalone|local>] [--state-dir <directory>]
 
-Install defaults to native services. Use `system install docker` for the local
-container composition or `system install cloud` with an explicit cloud stack.
+The retained portable installer defaults to native process packaging and its
+complete hybrid catalog, including the older Discovery/Run/bridge services.
+Use only the exact reviewed catalog when operating or migrating an installation.
+Docker and cloud select their existing catalog adapters.
 Start, stop and status use the installation's recorded profile. Existing Docker
 installations retain their profile. Credentials and data stay outside Git;
 the default state is ~/.local/share/hamster-system/local. See docs/install.md.

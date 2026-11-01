@@ -1,32 +1,43 @@
-# Install System
+# System deployments and the retained installer
 
-The `system install` command installs the complete local product: the composed
-services, Studio, and the native agent. It consumes a published private System
-distribution; it does not compile applications or require component checkouts.
+The native `system-agent` application executes Discovery and Delivery through
+Adam in OpenShell environments. That execution architecture is separate from
+installation packaging. Current deployments use an explicit operator-selected
+host or tenant catalog, its verified artifacts, and private configuration.
+The word `native` means OS processes; it does not identify the services in a
+catalog or establish that a deployment contains only the new runtime.
 
-The 0.1.2 distribution defaults to native services on Apple Silicon macOS and
-Linux ARM64. Docker
-is an explicit alternative using Linux ARM64 containers. Install the `system`
-CLI for your architecture from the private GitHub release, with Git, GitHub CLI, Python 3, and gzip
-available. The Docker profile additionally requires Docker with Compose.
-Authenticate `gh` with access to `gethamster/system`. Other platforms need their
-own qualified application packages; the installer does not substitute binaries.
+For source development, use [Studio's local guide](../apps/studio/docs/local.md)
+and the [agent guide](../apps/agent/README.md). Prepared Linux hosts use their
+recorded `/etc/system/host.json` and its selected catalog; see
+[native tenant hosts](#native-tenant-vm-hosts). Do not substitute a different
+catalog or initialize over existing data.
 
-```sh
-system install          # Native services
-system install docker   # Eight core containers
-system install cloud    # Explicit cloud configuration
-```
+## Retained portable installer
 
-The command uses the latest release and the Local scope by default. Runtime
-configuration and data live under `~/.local/share/hamster-system/local`, outside
-the source checkout. It verifies distribution assets, acquires the selected profile’s pinned
-artifacts, initializes service credentials, starts the services and applications, and
-creates the canonical repositories and execution workspaces, and reports the
-Studio URL. Local starts with Hello, Calculator, and Notes. Studio preserves its
-existing System project identity and uses the qualified Signals source as its
-starter repository. The distribution bundles include upstream dependencies, so a
-fresh machine does not need the publisher's local registry.
+The portable `system install` path remains available for operating and migrating
+recorded installations. On an unconfigured machine it still defaults to the
+`native` profile, Local scope, and latest release. Complete portable catalogs
+still require the older Discovery, Run/Delivery, and bridge services alongside
+Studio and the native agent. The producer preserves those baseline services;
+it does not remove them when packaging a new `system-agent`.
+
+Bare `system install` therefore does not install only the current runtime and
+is not the getting-started path for that architecture. No automatic topology or
+runtime-ownership conversion is implemented by selecting `native`, changing a
+version, or restarting. Preserve the exact selected catalog, platform, service
+identities, data, credentials, and unfinished operations when maintaining an
+existing installation.
+
+The retained interface accepts `native`, `docker`, or `cloud`. Its catalog
+selects the actual service set. Artifact verification and installation checks
+must pass for that selected profile; one platform's packages cannot substitute
+for another's. The portable path uses Git, GitHub CLI, Python, and gzip; a Docker
+catalog additionally requires Docker with Compose.
+
+The following configuration and lifecycle instructions apply to those retained
+catalogs. Use their reviewed release and private state directory explicitly.
+They do not provision or qualify a different execution topology.
 
 The current source supports independent local Studio accounts on loopback
 installations. Local setup does not require the Dashboard or a Hamster/Google
@@ -38,11 +49,11 @@ from personal Settings without changing their identity or history. See
 Older published distributions retain their prior behavior until upgraded to a
 distribution containing this feature.
 
-Supply the authorized model access file for the full agent stack when prompted,
-or provide a private configuration file:
+For a retained installation, supply its authorized model access and private
+configuration with the exact reviewed catalog:
 
 ```sh
-system install --config /private/path/system.json
+system install --release-dir /private/path/reviewed-release --config /private/path/system.json
 ```
 
 The configuration is a JSON object with string values and permissions `0600`:
@@ -81,10 +92,10 @@ Studio creates the owning workspace on the first successful authorized sign-in.
 In Studio, add a project by selecting one of the installed repositories, then
 use Chief to plan and execute work.
 
-For an exact distribution or an already downloaded release:
+To select an exact release while operating the retained portable installer:
 
 ```sh
-system install --version 0.1.2 --config /private/path/system.json
+system install --version REVIEWED_RELEASE_TAG --config /private/path/system.json
 system install --release-dir /private/path/release --config /private/path/system.json
 ```
 
@@ -192,9 +203,9 @@ Native installations retain their authored revision during
 ordinary upgrades; changing that revision requires an explicit ownership migration.
 
 Use `--scope standalone` for Studio. Use `--state-dir` to choose another private
-location. For a fresh installation alongside the default scope, select a
-separate state directory and `--port-offset 1000`; this also selects separate
-Compose resource names. Register the corresponding Studio callback URL before
+location. For an isolated retained-catalog installation, select a separate state
+directory and `--port-offset 1000`; this also selects separate Compose resource
+names. This does not convert its service topology. Register the corresponding Studio callback URL before
 signing in. Existing lower-level `system local` and component setup commands
 remain available to operators.
 
@@ -215,8 +226,8 @@ its Docker behavior; existing installations keep their recorded profile.
 
 ### Retained Run account provisioning
 
-Some existing distribution catalogs still install the older Run/bridge service
-and configure its account pool. The following options belong only to that
+Complete portable catalogs still install the older Run/bridge service and
+configure its account pool. The following options belong only to that
 recorded composition. They do not describe native OpenShell model execution or
 a requirement to update the external Horde project. Preserve configured account
 identities, grants, credentials, model choices, and original operation receipts

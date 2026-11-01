@@ -97,9 +97,11 @@ Use [installation](install.md) for the supported command and upgrade contract.
 The current execution design is Studio plus the single native System application
 in OpenShell, with separate sandbox access, preview, and model-broker boundaries.
 Discovery and Delivery retain separate prepared bindings and compiler outputs.
-Older published catalogs can still contain the retained Run/bridge and AX
-composition. Preserve their exact resources and request identities until migrated;
-do not infer current runtime ownership from old catalog component names.
+The portable complete-system installer still requires the older Discovery,
+Run/Delivery, and bridge services. Its producer preserves the baseline catalog,
+so selecting `native` does not remove that composition. Current deployments use
+explicit host or tenant catalogs; preserve their exact resources and request
+identities. Do not infer service topology from the runtime profile name.
 
 Each selected platform and runtime requires its own artifact, installation, state
 recovery, authorization, network, model, and full delivery qualification. Source
