@@ -385,12 +385,16 @@ def assemble(manifest, track, catalog, baseline, inputs, output):
             receipts[name] = {key:value for key,value in receipt.items() if key not in {"path","inventory","application"}}
             receipts[name].update({"sha256":digest,"bytes":size,"version":row["version"],"source_commit":row["source_commit"],"artifact_id":row["artifact_id"]})
         for service in result["profile"]["services"].values():
+            interpreter = service.get("interpreter")
+            require(interpreter in (None, "python3"), "unsupported native interpreter")
             artifact = result["profile"]["artifacts"][service["artifact"]]
             with tarfile.open(staged / artifact["archive"]) as bundle:
                 for key in ("executable", "runtimeExecutable"):
                     if key in service:
                         member = bundle.getmember(service[key])
-                        require(member.isfile() and member.mode & 0o111, "service executable missing from assembled archive")
+                        interpreted = key == "executable" and interpreter == "python3"
+                        require(member.isfile() and (interpreted or member.mode & 0o111),
+                                "service executable missing from assembled archive")
         if isinstance(result.get("applications", {}).get("manifest"), dict):
             result["applications"]["manifest"]["assets"] = {item["archive"]:{"sha256":item["sha256"],"bytes":item["bytes"]}
                 for item in result["profile"]["artifacts"].values()}
