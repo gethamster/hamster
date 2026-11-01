@@ -77,6 +77,9 @@ class BridgeTests(unittest.TestCase):
             "artifacts": {name: {"kind": "application", "version": "0.1.3", "uri": bridge.PREFIX + "old-release/" + a["archive"],
                 "sha256": a["sha256"], "bytes": a["bytes"], "source_commit": a["sourceCommit"]}
                 for name, a in self.catalog["profile"]["artifacts"].items()}}
+        self.sign_baseline()
+
+    def sign_baseline(self):
         raw = mac.encoded(self.release)
         raw_path, signature = self.root / "payload.json", self.root / "signature"
         raw_path.write_bytes(raw)
@@ -184,6 +187,70 @@ class BridgeTests(unittest.TestCase):
         self.generate()
         with self.assertRaisesRegex(ValueError, "new absolute directory"):
             self.generate()
+
+
+class LinuxBridgeTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = BridgeTests()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.tearDown)
+        f = self.fixture
+        self.platform = {"os":"linux", "architecture":"x86_64"}
+        for path in (f.payload / "bin").iterdir():
+            header = bytearray(64)
+            header[:6] = b"\x7fELF\x02\x01"
+            header[18:20] = (62).to_bytes(2,"little")
+            path.write_bytes(bytes(header) + path.name.encode())
+        receipt = mac.load(f.receipt)
+        receipt.update(platform=self.platform, files=mac.files(f.payload))
+        f.receipt.write_text(json.dumps(receipt))
+        f.save_helper()
+        artifacts = f.catalog["profile"]["artifacts"]
+        for name in ("native-tools","node","go","minio-client"):
+            artifacts[name] = {**copy.deepcopy(artifacts["system-helper"]), "archive":name+".tar.gz",
+                               "sha256":hashlib.sha256(name.encode()).hexdigest()}
+        for artifact in artifacts.values():
+            artifact["platform"] = self.platform
+        f.catalog["applications"]["manifest"]["assets"] = {a["archive"]:{"sha256":a["sha256"],"bytes":a["bytes"]}
+                                                           for a in artifacts.values()}
+        f.catalog_path.write_bytes(mac.encoded(f.catalog))
+        f.release.update(platform="linux-x86_64", image={"self_link":"https://www.googleapis.com/compute/v1/projects/oss-foundry/global/images/existing-image",
+                         "minimum_machine_type":"e2-small","boot_disk_gib":20,"data_disk_gib":10})
+        prefix = "gs://oss-foundry-system-artifacts/releases/old-release/"
+        f.release["catalog"] = {"uri":prefix+"system-native-local-linux-x86_64.json",
+                                "sha256":mac.sha(f.catalog_path),"bytes":f.catalog_path.stat().st_size}
+        f.release["artifacts"] = {name:{"kind":"application","version":"0.1.2","uri":prefix+a["archive"],
+                                       "sha256":a["sha256"],"bytes":a["bytes"],"source_commit":a["sourceCommit"]}
+                                    for name,a in artifacts.items()}
+        f.sign_baseline()
+
+    def test_linux_bridge_preserves_twenty_other_pins_image_and_catalog(self):
+        f = self.fixture
+        proof = f.generate()
+        result = mac.load(f.root / "output/manifest.payload.json")
+        catalog = mac.load(f.root / "output/system-native-local-linux-x86_64.json")
+        self.assertEqual(len(result["artifacts"]),21)
+        self.assertEqual(result["image"],f.release["image"])
+        self.assertEqual(result["compatibility"],f.release["compatibility"])
+        for name,pin in f.release["artifacts"].items():
+            if name != "system-helper":self.assertEqual(result["artifacts"][name],pin)
+        self.assertEqual(catalog["profile"]["services"],f.catalog["profile"]["services"])
+        restored = copy.deepcopy(catalog)
+        restored["profile"]["artifacts"]["system-helper"] = f.catalog["profile"]["artifacts"]["system-helper"]
+        restored["applications"]["manifest"]["assets"] = f.catalog["applications"]["manifest"]["assets"]
+        self.assertEqual(restored, f.catalog)
+        self.assertTrue(result["catalog"]["uri"].startswith("gs://oss-foundry-system-artifacts/releases/reader-bridge/"))
+        self.assertTrue(result["artifacts"]["system-helper"]["uri"].startswith("gs://"))
+        self.assertTrue(proof["migration_only"])
+        self.assertFalse((f.root / "output/manifest.json").exists())
+
+    def test_linux_bridge_rejects_a_mac_helper(self):
+        f = self.fixture
+        (f.payload / "bin/system").write_bytes(b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01" + b"\0"*24)
+        receipt=mac.load(f.receipt);receipt["files"]=mac.files(f.payload)
+        f.receipt.write_text(json.dumps(receipt));f.save_helper()
+        with self.assertRaisesRegex(ValueError,"Linux|platform|schema-1 Mac"):
+            f.generate()
 
 
 if __name__ == "__main__":

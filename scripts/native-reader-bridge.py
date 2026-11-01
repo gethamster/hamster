@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Prepare an unsigned, helper-only update for an existing schema-1 Mac catalog.
+"""Prepare an unsigned, helper-only update for an existing schema-1 native catalog.
 
 The authenticated baseline owns every service, credential reference, component
 pin and compatibility claim. Only its system-helper artifact is replaced using
 an owning build receipt. The output still needs the existing release authority's
 signature and reader qualification; this command never installs or publishes.
-Publish it only as an explicitly selected migration prerelease, with no fresh
-installer or standalone CLI assets. Default discovery must not select it.
+Use an explicitly selected migration prerelease on Mac or immutable GCS release
+on managed Linux, with no fresh installer or standalone CLI assets. Do not change
+default discovery or the shared stable channel.
 """
 import argparse
 import base64
@@ -26,10 +27,23 @@ mac = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(mac)
 require = mac.require
 PREFIX = "https://github.com/gethamster/system/releases/download/"
+GCS_PREFIX = "gs://oss-foundry-system-artifacts/releases/"
 PUBLIC_KEY = Path(__file__).resolve().parents[1] / "distribution/native/release-public-key.pem"
 CATALOG = "system-native-local-darwin-arm64.json"
 PAYLOAD = "system-update-local-darwin-arm64.payload.json"
 LIMIT = 2 * 1024 * 1024
+PLATFORMS = {"darwin-arm64": {"os": "darwin", "architecture": "arm64"},
+             "linux-x86_64": {"os": "linux", "architecture": "x86_64"}}
+
+
+def names(platform):
+    if platform == "darwin-arm64":
+        return CATALOG, PAYLOAD
+    return "system-native-local-linux-x86_64.json", "manifest.payload.json"
+
+
+def location(platform, release_id, filename):
+    return (PREFIX if platform == "darwin-arm64" else GCS_PREFIX) + release_id + "/" + filename
 
 
 def identifier(value):
@@ -52,15 +66,18 @@ def authenticated(path, public_key):
             "-signature", str(root / "signature"), str(root / "payload")], capture_output=True)
         require(checked.returncode == 0, "baseline signature does not verify with trusted release key")
         release = mac.load(root / "payload")
-    require(release.get("schema_version") == 1 and release.get("platform") == "darwin-arm64"
-            and release.get("image") is None, "baseline must be a portable schema-1 Mac release")
+    require(release.get("schema_version") == 1 and release.get("platform") in PLATFORMS,
+            "baseline must be a supported schema-1 native release")
+    require(release["platform"] != "darwin-arm64" or release.get("image") is None,
+            "portable Mac baseline cannot carry a managed image")
     require(set(release) <= {"schema_version", "generation", "release_id", "system_version", "platform",
                             "catalog", "artifacts", "compatibility", "image"}, "unsupported legacy payload field")
     require(type(release.get("generation")) is int and 0 < release["generation"] < 2**64
             and identifier(release.get("release_id")) and identifier(release.get("system_version")),
             "invalid baseline release identity")
-    require(release["catalog"]["uri"] == PREFIX + release["release_id"] + "/" + CATALOG,
-            "baseline catalog must retain its signed local scope and legacy GitHub source")
+    filename, _ = names(release["platform"])
+    require(release["catalog"]["uri"] == location(release["platform"], release["release_id"], filename),
+            "baseline catalog must retain its signed scope and legacy release source")
     return release
 
 
@@ -80,11 +97,11 @@ def bound_catalog(path, release):
         pin = release["artifacts"][name]
         require((artifact["sha256"], artifact["bytes"], artifact["sourceCommit"])
                 == (pin["sha256"], pin["bytes"], pin["source_commit"]), "baseline artifact binding differs")
-        require(artifact["platform"] == mac.PLATFORM, "baseline artifact platform differs")
+        require(artifact["platform"] == PLATFORMS[release["platform"]], "baseline artifact platform differs")
     return catalog
 
 
-def helper_input(path, catalog, repository=None):
+def helper_input(path, platform, repository=None):
     helper = mac.load(path)
     require(helper.get("component") == "system-helper", "only the system-helper component may change")
     archive, root = Path(helper["archive"]), Path(helper["payload"])
@@ -95,14 +112,32 @@ def helper_input(path, catalog, repository=None):
             and helper.get("sourceCommit") == commit, "helper version and source must match its owning receipt")
     repository = repository or helper.get("repository")
     require(repository is not None, "helper source checkout is required to verify its recorded tree")
-    inventory, _ = mac.owning_payload("system-helper", {"version": version, "source_commit": commit},
-                                    root, receipt, Path(repository), catalog)
+    require(receipt.get("schemaVersion") == 1 and receipt.get("artifact") == "system-helper"
+            and receipt.get("platform") == PLATFORMS[platform], "helper receipt platform or identity differs")
+    inventory = mac.files(root)
+    require(receipt.get("files") == inventory, "helper payload differs from its recorded inventory")
+    sources = [item for item in receipt.get("inputs", []) if isinstance(item, dict)
+               and item.get("sourceCommit") == commit and mac.hexadecimal(item.get("sourceTree"), 40)]
+    require(sources, "helper receipt must bind its owning source tree")
+    for source in sources:
+        mac.source_identity(Path(repository), commit, source["sourceTree"])
+    if platform == "darwin-arm64":
+        mac.host_binaries(root, inventory)
     required = {"bin/system", "bin/system-worker", "bin/system-admission"}
     require(required <= set(inventory) and all(inventory[name]["mode"] & 0o111 for name in required),
             "all three helper executables are required")
-    for name in required:
+    for name in inventory:
         with (root / name).open("rb") as binary:
-            require(binary.read(4) == b"\xcf\xfa\xed\xfe", "helper executable must be a native Mac binary")
+            header = binary.read(20)
+        if platform == "darwin-arm64" and name in required:
+            require(header[:4] == b"\xcf\xfa\xed\xfe", "helper executable must be a native Mac binary")
+        if platform == "linux-x86_64":
+            if name in required or header.startswith(b"\x7fELF"):
+                require(len(header) >= 20 and header[:6] == b"\x7fELF\x02\x01"
+                        and int.from_bytes(header[18:20], "little") == 62,
+                        "helper executable must be native Linux x86_64 ELF")
+            require(header[:4] not in {b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}
+                    and header[:2] != b"MZ", "Linux helper payload contains a foreign executable")
     with tarfile.open(archive) as bundle:
         seen = set()
         for member in bundle:
@@ -128,7 +163,9 @@ def generate(envelope, catalog_path, helper_path, release_id, generation, system
              helper_source=None):
     release = authenticated(envelope, public_key)
     catalog = bound_catalog(catalog_path, release)
-    helper, version, commit = helper_input(helper_path, catalog, helper_source)
+    platform = release["platform"]
+    catalog_name, payload_name = names(platform)
+    helper, version, commit = helper_input(helper_path, platform, helper_source)
     require(identifier(release_id) and release_id != release["release_id"] and identifier(system_version),
             "a distinct explicit bridge release identity is required")
     require(type(generation) is int and release["generation"] < generation < 2**64,
@@ -148,13 +185,13 @@ def generate(envelope, catalog_path, helper_path, release_id, generation, system
     catalog_bytes = mac.encoded(next_catalog)
     next_release = copy.deepcopy(release)
     next_release.update(release_id=release_id, generation=generation, system_version=system_version)
-    next_release["catalog"] = {"uri": PREFIX + release_id + "/" + CATALOG,
+    next_release["catalog"] = {"uri": location(platform, release_id, catalog_name),
         "sha256": hashlib.sha256(catalog_bytes).hexdigest(), "bytes": len(catalog_bytes)}
     next_release["artifacts"]["system-helper"] = {**release["artifacts"]["system-helper"],
         "version": version, "source_commit": commit, "sha256": helper["sha256"], "bytes": helper["bytes"],
-        "uri": PREFIX + release_id + "/" + artifact["archive"]}
+        "uri": location(platform, release_id, artifact["archive"])}
     require(len(catalog_bytes) <= LIMIT and len(mac.encoded(next_release)) <= LIMIT, "bridge exceeds reader metadata limit")
-    proof = {"schema_version": 1, "signed": False, "runtime_qualified": False, "migration_only": True,
+    proof = {"schema_version": 1, "platform": platform, "signed": False, "runtime_qualified": False, "migration_only": True,
         "baseline_envelope_sha256": mac.sha(envelope), "baseline_catalog_sha256": mac.sha(catalog_path),
         "helper_receipt_sha256": mac.sha(helper["receipt"]), "helper_archive_sha256": helper["sha256"],
         "helper_archive": artifact["archive"],
@@ -166,8 +203,8 @@ def generate(envelope, catalog_path, helper_path, release_id, generation, system
     with tempfile.TemporaryDirectory(prefix=".reader-bridge-", dir=output.parent) as temporary:
         staging = Path(temporary) / "release"
         staging.mkdir()
-        (staging / CATALOG).write_bytes(catalog_bytes)
-        (staging / PAYLOAD).write_bytes(mac.encoded(next_release))
+        (staging / catalog_name).write_bytes(catalog_bytes)
+        (staging / payload_name).write_bytes(mac.encoded(next_release))
         (staging / "bridge-proof.json").write_bytes(mac.encoded(proof))
         copied = staging / artifact["archive"]
         shutil.copyfile(helper["archive"], copied)

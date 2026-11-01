@@ -187,6 +187,29 @@ as a fresh-install target or use its presence as proof that every installation
 has adopted the new reader. Reader inventory and successful migration receipts
 remain prerequisites for publishing formats those installations cannot yet read.
 
+Managed Linux hosts with the older native reader use their existing GCS update
+transport. The same generator accepts the verified `linux-x86_64` schema-1
+baseline and a Linux helper receipt. It preserves the complete catalog, every
+other component pin, the authored owner, and the existing image pin. Its unsigned
+`manifest.payload.json` is signed through the existing System release authority
+and published at `releases/BRIDGE_RELEASE/manifest.json` with its catalog and
+helper archive. Do not change the shared `channels/stable.json` or
+`channels/candidate.json`, rebuild a VM image, or add credentials for this step.
+
+The existing host's administrator uses the explicit release path, first reviewing
+the plan and then applying the approved migration:
+
+```sh
+sudo system update --plan --version BRIDGE_RELEASE --host-config /etc/system/host.json
+sudo system update --version BRIDGE_RELEASE --host-config /etc/system/host.json
+sudo system update --status --host-config /etc/system/host.json
+```
+
+This path uses the host's existing attached identity and signature trust. Pins
+still require explicit migration. A new VM bootstrap containing the new reader
+does not update an existing host, and a non-GCE Linux installation must have its
+actual supported transport established rather than receive invented credentials.
+
 ## Feature defaults
 
 Flags are namespaced boolean values in the selected entry. Runtime consumers
