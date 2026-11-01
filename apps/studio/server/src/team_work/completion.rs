@@ -1,5 +1,7 @@
 //! A successful Delivery result and its knowledge publication commit together.
 use super::*;
+#[cfg(test)]
+mod tests;
 
 pub(super) async fn results(
     state: &AppState,
