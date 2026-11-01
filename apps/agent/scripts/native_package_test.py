@@ -91,6 +91,7 @@ class AuthoredSourceInventoryTests(unittest.TestCase):
         root = pathlib.Path(__file__).resolve().parent.parent
         original = package.source_files(root)
         self.assertIn(FIXTURE, original)
+        self.assertIn("LICENSE", original)
         with tempfile.TemporaryDirectory(prefix="native-source-inventory-") as temporary:
             snapshot = pathlib.Path(temporary)
             package.stage_source(root, snapshot / "app", original)

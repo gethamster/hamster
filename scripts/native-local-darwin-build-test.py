@@ -121,6 +121,7 @@ class BuildTests(unittest.TestCase):
             report = self.build('studio')
         receipt = builder.assembly.load(Path(report['receipt']))
         self.assertEqual(len(receipt['inputs'][0]['buildSteps']),3)
+        self.assertEqual((Path(report['payload']) / 'LICENSE').read_bytes(), (self.source / 'LICENSE').read_bytes())
         self.assertEqual(receipt['inputs'][0]['packagingRecipeSha256'],builder.assembly.sha(Path(builder.assembly.__file__)))
         self.assertEqual(receipt['inputs'][0]['sourceTree'],builder.git(self.source,'rev-parse','HEAD^{tree}'))
         self.assertFalse(report['published']); self.assertFalse(report['runtime_qualified'])
@@ -147,7 +148,7 @@ class BuildTests(unittest.TestCase):
     def test_helper_has_three_binaries_and_checks_version_tracks_and_rejection(self):
         report = self.build('system-helper')
         receipt = builder.assembly.load(Path(report['receipt']))
-        self.assertEqual(set(receipt['files']),{'bin/system','bin/system-worker','bin/system-admission'})
+        self.assertEqual(set(receipt['files']),{'bin/system','bin/system-worker','bin/system-admission','LICENSE'})
         self.assertTrue(receipt['inputs'][0]['owningBuild']['invalid_schema_rejected'])
 
     def test_agent_preserves_catalog_execution_and_owner_verification(self):

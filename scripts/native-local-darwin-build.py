@@ -28,8 +28,8 @@ require = assembly.require
 COMPONENTS = ('studio', 'system-helper', 'agent', 'zitadel')
 ENVIRONMENT = ('PATH', 'HOME', 'CARGO_HOME', 'RUSTUP_HOME', 'TMPDIR', 'SDKROOT')
 RECIPES = {
-    'studio': ('apps/studio/web/package-lock.json', 'apps/studio/server/Cargo.lock'),
-    'system-helper': ('Cargo.lock', 'packages/system/Cargo.toml'),
+    'studio': ('apps/studio/web/package-lock.json', 'apps/studio/server/Cargo.lock', 'LICENSE'),
+    'system-helper': ('Cargo.lock', 'packages/system/Cargo.toml', 'LICENSE'),
     'agent': ('apps/agent/scripts/package.sh', 'apps/agent/scripts/native_package.py', 'apps/agent/Cargo.lock'),
     'zitadel': ('apps/studio/deploy/identity/build-native.py', 'apps/studio/deploy/identity/run.py',
                 'apps/studio/deploy/identity/authorization.py'),
@@ -178,6 +178,8 @@ def verify_helper(payload, version, source, work, env, probe_command):
 
 def stage(component, source, cache, work, payload, catalog, python, env, probe_command, upstream):
     owning = {}
+    if component in ('studio', 'system-helper'):
+        copy_plain(source / 'LICENSE', payload / 'LICENSE')
     if component == 'studio':
         copy_plain(cache / 'release/studio', payload / 'studio/bin/foundry')
         copy_plain(source / 'apps/studio/web/dist', payload / 'studio/web')

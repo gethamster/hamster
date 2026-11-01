@@ -186,6 +186,8 @@ def copy_binary(source, root, name):
 
 def stage_payload(name, source, target, packages, root):
     release = target / "release"
+    if name in ("system-helper", "studio"):
+        copy_plain(source / "LICENSE", root / "LICENSE")
     if name == "system-helper":
         for binary in ("system", "system-worker", "system-admission"):
             copy_binary(release / binary, root, binary)

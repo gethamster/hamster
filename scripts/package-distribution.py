@@ -308,6 +308,7 @@ def main():
     platform = run('rustc', '-vV').split('host: ')[1].splitlines()[0]
     cli = out / f'system-{metadata["version"]}-{platform}.tar.gz'
     with tarfile.open(cli, 'w:gz') as archive:
+        archive.add(ROOT / 'LICENSE', arcname='LICENSE')
         for name in ('system', 'system-worker', 'system-admission'):
             archive.add(target / name, arcname=f'bin/{name}')
     resources = out / 'resources'
@@ -319,6 +320,7 @@ def main():
         shutil.copytree(ROOT / 'signals/charts' / name, resources / 'helm' / name)
     bundle = out / f'system-{metadata["version"]}-resources.tar.gz'
     with tarfile.open(bundle, 'w:gz') as archive:
+        archive.add(ROOT / 'LICENSE', arcname='LICENSE')
         archive.add(resources, arcname='resources')
     shutil.rmtree(resources)
     native_packages = {}
@@ -384,6 +386,7 @@ def main():
     assert not run('git', 'diff', studio_source, 'HEAD', '--', 'apps/studio'), 'Qualified Studio authored source differs from this distribution'
     studio = out / f'studio-{metadata["version"]}-{platform}.tar.gz'
     with tarfile.open(studio, 'w:gz') as archive:
+        archive.add(ROOT / 'LICENSE', arcname='LICENSE')
         archive.add(Path(args.studio_binary).resolve(), arcname='bin/studio')
         archive.add(ROOT / 'apps/studio/web/dist', arcname='web')
         archive.add(ROOT / 'apps/studio/server/crates/studio-db/migrations', arcname='migrations')
