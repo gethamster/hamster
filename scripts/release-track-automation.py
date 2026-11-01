@@ -94,16 +94,19 @@ def main():
             envelope = root / 'tracks.json'
             run('python3', str(publisher), 'sign', '--payload', 'distribution/tracks.json',
                 '--envelope', str(envelope), '--public-key', str(key), '--repository', '.', '--commit', commit)
+            published = False
             for attempt in range(args.observations):
                 output = run('python3', str(publisher), 'cycle', '--repository', '.', '--commit', commit,
                              '--public-key', str(key), '--canaries', str(args.canaries),
                              '--envelope', str(envelope), '--output', str(proposal))
                 print(output, flush=True)
+                published = json.loads(output).get('published') is True
                 if proposal.exists():
                     break
                 if attempt + 1 < args.observations:
                     time.sleep(60)
-            publish_public(envelope, commit, repository, tools, key)
+            if published:
+                publish_public(envelope, commit, repository, tools, key)
         result = propose(proposal, repository) if proposal.exists() else {'status': 'qualifying'}
         print(json.dumps(result))
 

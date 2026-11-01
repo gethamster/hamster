@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, sys.argv.pop(1))
@@ -14,6 +15,9 @@ from track_rollout import tracks
 spec = importlib.util.spec_from_file_location('proposal', ROOT / 'scripts/update-release-tracks.py')
 proposal = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(proposal)
+automation_spec = importlib.util.spec_from_file_location('automation', ROOT / 'scripts/release-track-automation.py')
+automation = importlib.util.module_from_spec(automation_spec)
+automation_spec.loader.exec_module(automation)
 
 
 class PublicationTests(unittest.TestCase):
@@ -82,6 +86,22 @@ class PublicationTests(unittest.TestCase):
         selected['targets'][target]['manifest'].update(sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw))
         with self.assertRaises(ValueError):
             proposal.verify_target(raw, self.manifest, target, tracks, None, None)
+
+
+class AutomationTests(unittest.TestCase):
+    def test_public_upload_waits_for_qualified_publication(self):
+        for published in (False, True):
+            with self.subTest(published=published):
+                def run(*args):
+                    if args[:3] == ('git', 'rev-parse', 'HEAD'):
+                        return 'a' * 40
+                    if 'cycle' in args:
+                        return json.dumps({'status': 'qualifying', 'published': published})
+                    return ''
+                argv = ['automation', 'reconcile', '--tools-dir', '/tmp/tools', '--canaries', '/tmp/canaries.json']
+                with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', side_effect=run), mock.patch.object(automation, 'publish_public') as upload, mock.patch('builtins.print'):
+                    automation.main()
+                self.assertEqual(upload.call_count, int(published))
 
 
 if __name__ == '__main__':
