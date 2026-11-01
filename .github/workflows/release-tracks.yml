@@ -80,7 +80,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: gethamster/oss-sre
-          ref: b7041fea3f615306b4a155337ebf8fa9d6a95963
+          ref: 0c9eedd60c4f6c3ac2f8529b850de94dcb2d69b8
           path: release-tools
           token: ${{ steps.release-tools-token.outputs.token }}
           persist-credentials: false
