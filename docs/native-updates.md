@@ -148,6 +148,48 @@ These tests do not qualify a VM tier. Complete-catalog startup, the 30-minute me
 
 ## Producing Mac update metadata
 
+`scripts/native-local-darwin-build.py` produces an owning payload, source/build
+receipt, and archive for one supported changed component: `studio`,
+`system-helper`, `agent`, or `zitadel`. It uses the existing owner commands and
+the same inventory/archive checks as the complete Mac catalog assembler.
+Run it on an Apple Silicon Mac with the required owner toolchains installed.
+The source checkout must be clean at the accepted commit; the component version
+is an explicit input from the owning release, not another version policy.
+
+```sh
+python3 scripts/native-local-darwin-build.py \
+  --component studio --source /clean/system --source-commit FULL_COMMIT \
+  --version COMPONENT_VERSION --work /private/build/studio \
+  --cache /private/cache/system-mac --output /private/artifacts/studio
+```
+
+The command builds in a separate checkout and holds an exclusive lease on the
+specified Cargo cache through staging. Give it new work/output directories;
+existing evidence is never overwritten. The cache may be reused by subsequent
+invocations. Keep other builders off that cache unless they use the same lease.
+Build logs remain private in the work directory. Receipts record source/tree,
+source-archive and recipe hashes, tool versions, exact commands, and measured
+output files. Runtime credential environment variables are not forwarded.
+
+For Agent, also supply `--catalog EXISTING_NATIVE_CATALOG`: its local execution
+configuration is passed unchanged to the owning package script and verified
+against the resulting package. For Zitadel, supply `--upstream-source` pointing
+to a Git repository containing the owner recipe's pinned upstream revision, and
+use `--python` with Python 3.12 or newer. The existing identity recipe still owns
+its upstream checksum and listener patch. Supply `--upstream-archive` to reuse an
+already acquired source archive after checking that checksum, including for
+private source acquisition. Its upstream source identity is
+recorded separately from the System recipe source. Helper builds verify all
+three helper binaries, the requested version, track validation/resolution, and
+rejection of an unsupported track schema.
+
+The returned `payload` and `receipt` paths, plus the owning source repository,
+are inputs to `native-local-darwin.py assemble`. Preserve the build work/evidence
+until the release is accepted; reuse unchanged component archives through that
+assembler. These commands do not sign, publish, install, or qualify a runtime.
+The existing authorized publisher emits the component event once every
+required target is available.
+
 `scripts/portable-native-release.py` assembles the same schema-1 release payload
 used by the shared engine. It retains the complete native catalog and its
 recorded source identities. It does not build binaries, qualify a runtime,
