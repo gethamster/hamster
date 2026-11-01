@@ -13,7 +13,9 @@ spec.loader.exec_module(boot)
 
 
 def assemble(catalog, archive, studio_origin, identity_port):
-    boot.canonical_origin(studio_origin)
+    local_origin=boot.canonical_origin(studio_origin).scheme=="http"
+    # Both native renderers supply this existing field after applying owner/host configuration.
+    launch_origin="{config:studio.FOUNDRY_PUBLIC_ORIGIN}" if local_origin else studio_origin
     if not 1024<=identity_port<=65535: raise ValueError("invalid identity listener port")
     with tarfile.open(archive) as source:
         files={member.name:member for member in source.getmembers()}
@@ -34,10 +36,10 @@ def assemble(catalog, archive, studio_origin, identity_port):
     identity={'archive':archive.name,'sha256':hashlib.sha256(archive.read_bytes()).hexdigest(),'bytes':archive.stat().st_size,'sourceCommit':boot.REVISION,'platform':platform}
     value['profile']['artifacts']['zitadel']=identity
     services['identity']={'artifact':'zitadel','role':'service','executable':'bin/run.py','interpreter':'python3','ports':{'http':identity_port},'stateDirectories':['config/studio-identity'],'inheritEnvironment':[], 'environment':{},
-        'arguments':['--state-dir','{state}/config/studio-identity','--native-binary','{artifact}/bin/zitadel','--postgres-admin-service-file','{state}/config/identity-postgres.service','--psql','{artifact:postgresql}/bin/psql','--postgres-port','{port:postgres/http}','--studio-origin',studio_origin,'--issuer',studio_origin,'--port','{port:identity/http}','--identity-mode','local' if boot.canonical_origin(studio_origin).scheme=='http' else 'hosted','--database','studio_identity','--role','studio_identity','--apply','--foreground']}
+        'arguments':['--state-dir','{state}/config/studio-identity','--native-binary','{artifact}/bin/zitadel','--postgres-admin-service-file','{state}/config/identity-postgres.service','--psql','{artifact:postgresql}/bin/psql','--postgres-port','{port:postgres/http}','--studio-origin',launch_origin,'--issuer',studio_origin,'--port','{port:identity/http}','--identity-mode','local' if local_origin else 'hosted','--database','studio_identity','--role','studio_identity','--apply','--foreground']}
     # The public issuer routes discovery/OAuth through Studio's owning reverse proxy.
     # For a direct local identity listener the issuer is its loopback origin instead.
-    if boot.canonical_origin(studio_origin).scheme=='http':
+    if local_origin:
         issuer='http://localhost:{port:identity/http}'
         services['identity']['arguments'][services['identity']['arguments'].index('--issuer')+1]=issuer
     services['studio']['environment']['SYSTEM_IDENTITY_CONFIG_FILE']='{state}/config/studio-identity/backend.json'

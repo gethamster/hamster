@@ -110,6 +110,9 @@ class IdentityInstaller(unittest.TestCase):
             value=assembler.assemble(catalog,archive,"http://localhost:18880",18883)
             self.assertEqual(value["order"],["postgres","identity","studio"])
             self.assertIn("--foreground",value["profile"]["services"]["identity"]["arguments"])
+            arguments=value["profile"]["services"]["identity"]["arguments"]
+            self.assertEqual(arguments[arguments.index("--studio-origin")+1],
+                             "{config:studio.FOUNDRY_PUBLIC_ORIGIN}")
             self.assertIn("SYSTEM_IDENTITY_CONFIG_FILE",value["profile"]["services"]["studio"]["environment"])
             config=root/"backend.json"
             config.write_text(json.dumps({"STUDIO_ZITADEL_API_URL":"http://127.0.0.1:18883","STUDIO_OIDC_ISSUER":"http://localhost:18883","STUDIO_OIDC_CLIENT_ID":"fixture-client","STUDIO_ZITADEL_ORG_ID":"fixture-org","STUDIO_IDENTITY_MODE":"local","STUDIO_ZITADEL_SERVICE_KEY_FILE":str(root/"fixture-key")}));config.chmod(0o600)
@@ -119,6 +122,32 @@ class IdentityInstaller(unittest.TestCase):
             self.assertEqual(observed,{"client":"fixture-client","arguments":["--existing-argument","value"],"cwd":str(root.resolve()),"retained":"retained"})
             config.chmod(0o644)
             with self.assertRaises(ValueError): launcher.load(config)
+
+    def test_linux_native_origins_follow_host_config_and_preserve_explicit_https(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            archive=root/"identity.tar.gz"
+            binary=b"synthetic-identity"
+            receipt={"upstreamCommit":boot.REVISION,"loopbackOnly":True,
+                     "binarySha256":hashlib.sha256(binary).hexdigest(),
+                     "platform":{"os":"linux","architecture":"amd64"}}
+            with tarfile.open(archive,"w:gz") as output:
+                for name,data in {"bin/zitadel":binary,"bin/run.py":b"# launcher\n",
+                                  "identity-build.json":json.dumps(receipt).encode()}.items():
+                    info=tarfile.TarInfo(name);info.size=len(data)
+                    output.addfile(info,io.BytesIO(data))
+            catalog={"profile":{"artifacts":{"studio":{"platform":{"os":"linux","architecture":"x86_64"}}},
+                      "services":{"postgres":{},"studio":{"artifact":"studio","environment":{}}}},
+                     "order":["postgres","studio"]}
+            for origin,expected in [("http://127.0.0.1:17410","{config:studio.FOUNDRY_PUBLIC_ORIGIN}"),
+                                    ("https://workspace.example","https://workspace.example")]:
+                with self.subTest(origin=origin):
+                    value=assembler.assemble(catalog,archive,origin,17481)
+                    args=value["profile"]["services"]["identity"]["arguments"]
+                    self.assertEqual(args[args.index("--studio-origin")+1],expected)
+                    self.assertEqual(args[args.index("--issuer")+1],
+                                     "http://localhost:{port:identity/http}" if origin.startswith("http:") else origin)
+            self.assertEqual(catalog["order"],["postgres","studio"])
 
     def test_cross_build_keeps_generators_on_host_and_targets_only_final_compiler(self):
         host,target,system,architecture=builder.build_environments({"GOOS":"linux","GOARCH":"amd64","GOCACHE":"/synthetic/cache"},"darwin","arm64")
