@@ -1,8 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Build from a clean System tree with its pinned Adam checkout in ./adam.
-ARG CLI_IMAGE
 ARG STUDIO_IMAGE
-FROM ${CLI_IMAGE} AS cli
 FROM ${STUDIO_IMAGE} AS web
 FROM rust:1.99-alpine@sha256:7e9e2d068a107a2adafd19930011178d14a78326053cd4c3a9f7ad3fd049557d AS builder
 RUN apk add --no-cache build-base cmake perl pkgconf openssl-dev openssl-libs-static zlib-static python3
@@ -43,7 +41,9 @@ FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /out/bundle /opt/system-runtime
 COPY --from=builder /out/studio /usr/local/bin/studio
-COPY --from=cli /usr/local/bin/openshell /usr/local/bin/openshell
+COPY openshell /usr/local/bin/openshell
+ARG OPENSHELL_SHA256
+RUN echo "$OPENSHELL_SHA256  /usr/local/bin/openshell" | sha256sum -c - && chmod 755 /usr/local/bin/openshell
 COPY --from=web /app/web /app/web
 ENV STUDIO_WEB_DIR=/app/web
 ENTRYPOINT ["/usr/local/bin/studio"]
