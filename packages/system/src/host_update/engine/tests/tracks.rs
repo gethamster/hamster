@@ -201,7 +201,7 @@ fn first_browserless_poll_publishes_installed_track_and_flags() -> Result<()> {
     let status: crate::update_settings::Status = serde_json::from_slice(&fs::read(&path)?)?;
     assert_eq!(status.phase, "ready");
     assert_eq!(status.installed_track, Some(Track::GeneralRelease));
-    assert_eq!(status.feature_flags["studio.release-details"], true);
+    assert!(status.feature_flags["studio.release-details"]);
     let expected = crate::release_tracks::Manifest::parse(&serde_json::to_vec(&manifest)?)?;
     assert_eq!(
         status.manifest_digest,
