@@ -21,9 +21,7 @@ mod smoke;
 #[path = "vertex/tests.rs"]
 mod tests;
 
-pub use studio_core::model_access_vertex_config::{
-    Binding, Config, MODEL, PROVIDER, from_env,
-};
+pub use studio_core::model_access_vertex_config::{Binding, Config, MODEL, PROVIDER, from_env};
 
 /// Authorize the configured VM model through the same organization-admin operation as other connections.
 /// Active denotes an authorized binding, not an assertion of successful credential lookup or inference.

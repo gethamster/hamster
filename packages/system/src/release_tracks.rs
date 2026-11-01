@@ -332,7 +332,10 @@ impl TrackRelease {
 /// Resolve only operator-owned fields in an unsigned source catalog. Signed
 /// manifests use `Manifest::parse` directly and are never interpolated.
 fn resolve_source(bytes: &[u8], read: impl Fn(&str) -> Option<String>) -> Result<Vec<u8>> {
-    ensure!(bytes.len() <= MAX_BYTES, "source catalog exceeds size limit");
+    ensure!(
+        bytes.len() <= MAX_BYTES,
+        "source catalog exceeds size limit"
+    );
     let mut text = std::str::from_utf8(bytes)?.to_owned();
     while let Some(start) = text.find("${") {
         let end = text[start..]
@@ -372,7 +375,10 @@ fn resolve_source(bytes: &[u8], read: impl Fn(&str) -> Option<String>) -> Result
         };
         ensure!(valid, "invalid operator catalog value for {name}");
         text.replace_range(start..=end, &value);
-        ensure!(text.len() <= MAX_BYTES, "resolved catalog exceeds size limit");
+        ensure!(
+            text.len() <= MAX_BYTES,
+            "resolved catalog exceeds size limit"
+        );
     }
     Ok(text.into_bytes())
 }

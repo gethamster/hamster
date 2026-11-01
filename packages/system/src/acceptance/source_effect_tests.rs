@@ -181,12 +181,10 @@ fn studio_workspace_binds_seed_commit_receipt_remote_and_scoped_git_proxy() {
         calls.iter().any(|call| call
             == "git ls-remote http://127.0.0.1:17305/standalone/system.git refs/heads/main")
     );
-    assert!(
-        calls
-            .iter()
-            .any(|call| call.contains("compose standalone exec -T deliver sh -c")
-                && call.ends_with("-- /workspace/system http://deliver-bridge:8090/git/system"))
-    );
+    assert!(calls.iter().any(
+        |call| call.contains("compose standalone exec -T deliver sh -c")
+            && call.ends_with("-- /workspace/system http://deliver-bridge:8090/git/system")
+    ));
     assert_eq!(driver.receipt["stages"][0]["stage"], "seed_verified");
     assert_eq!(driver.receipt["stages"][1]["stage"], "workspace_ready");
 }

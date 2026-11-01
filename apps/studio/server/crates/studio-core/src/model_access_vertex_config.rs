@@ -27,9 +27,9 @@ impl Binding {
                     .as_bytes()
                     .last()
                     .is_some_and(u8::is_ascii_alphanumeric)
-                && value.bytes().all(|byte| {
-                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
-                })
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
         };
         let suffix = format!("@{}.iam.gserviceaccount.com", self.project_id);
         let account = self.service_account.strip_suffix(&suffix);

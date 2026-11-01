@@ -86,7 +86,11 @@ fn good_responses() -> Vec<(u16, String, String)> {
             "Set-Cookie: session=private-cookie; Path=/; HttpOnly\r\n".into(),
             r#"{"csrf_token":"private-csrf"}"#.into(),
         ),
-        (200, "".into(), r#"{"subject":"standalone-operator"}"#.into()),
+        (
+            200,
+            "".into(),
+            r#"{"subject":"standalone-operator"}"#.into(),
+        ),
         (401, "".into(), "{}".into()),
         (403, "".into(), "{}".into()),
         (403, "".into(), "{}".into()),

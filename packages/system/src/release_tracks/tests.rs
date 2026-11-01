@@ -136,16 +136,19 @@ fn entry_digest_is_canonical_across_json_key_order() -> Result<()> {
 #[test]
 fn source_variables_are_explicit_and_cannot_inject_json() -> Result<()> {
     assert_eq!(
-        resolve_source(br#""${SYSTEM_INSTANCE_ID}""#, |_| Some("test-instance".into()))?,
+        resolve_source(br#""${SYSTEM_INSTANCE_ID}""#, |_| Some(
+            "test-instance".into()
+        ))?,
         br#""test-instance""#
     );
     assert!(resolve_source(br#""${OTHER_VALUE}""#, |_| Some("value".into())).is_err());
     assert!(resolve_source(br#""${SYSTEM_INSTANCE_ID}""#, |_| None).is_err());
+    assert!(resolve_source(br#""${SYSTEM_INSTANCE_ID}""#, |_| Some("bad\"value".into())).is_err());
     assert!(
-        resolve_source(br#""${SYSTEM_INSTANCE_ID}""#, |_| Some("bad\"value".into())).is_err()
-    );
-    assert!(
-        resolve_source(br#""${SYSTEM_ARTIFACT_BUCKET}""#, |_| Some("../bucket".into())).is_err()
+        resolve_source(br#""${SYSTEM_ARTIFACT_BUCKET}""#, |_| Some(
+            "../bucket".into()
+        ))
+        .is_err()
     );
     assert_eq!(resolve_source(b"{}", |_| None)?, b"{}");
     Ok(())
