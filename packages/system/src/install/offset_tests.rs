@@ -2,6 +2,72 @@ use super::*;
 use std::collections::BTreeMap;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
+#[test]
+fn reconciliation_restores_nonzero_installed_offset_without_changing_inputs() {
+    let state = tempfile::tempdir().unwrap();
+    private(
+        &state.path().join("installation.json"),
+        &json!({"schemaVersion":1,"scope":"local","ready":true,"portOffset":10000}),
+    );
+    let (_, mut options) = parse(&[
+        "install".into(),
+        "--state-dir".into(),
+        state.path().display().to_string(),
+        "--release-dir".into(),
+        "/private/task-mirror".into(),
+        "--config".into(),
+        "/private/task-config.json".into(),
+    ])
+    .unwrap();
+    for requested in [0, 1] {
+        options.port_offset = requested;
+        let restored = docker_reconcile_options(options.clone()).unwrap();
+        assert_eq!(restored.port_offset, 10000);
+        assert!(
+            matches!(restored.source, ReleaseSource::Directory(ref path) if path == Path::new("/private/task-mirror"))
+        );
+        assert_eq!(restored.config, options.config);
+    }
+}
+
+#[test]
+fn reconciliation_rejects_invalid_offsets_and_interrupted_receipts() {
+    let state = tempfile::tempdir().unwrap();
+    let (_, options) = parse(&[
+        "install".into(),
+        "--state-dir".into(),
+        state.path().display().to_string(),
+    ])
+    .unwrap();
+    let path = state.path().join("installation.json");
+    for offset in [
+        Value::Null,
+        json!(-1),
+        json!(1.5),
+        json!(47001),
+        json!(65536),
+    ] {
+        private(
+            &path,
+            &json!({"schemaVersion":1,"scope":"local","ready":true,"portOffset":offset}),
+        );
+        let before = fs::read(&path).unwrap();
+        assert!(
+            docker_reconcile_options(options.clone()).is_err(),
+            "{offset}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    for invalid in [
+        json!({"schemaVersion":1,"scope":"local","ready":false,"portOffset":10000}),
+        json!({"schemaVersion":2,"scope":"local","ready":true,"portOffset":10000}),
+        json!({"schemaVersion":1,"scope":"foundry","ready":true,"portOffset":10000}),
+    ] {
+        private(&path, &invalid);
+        assert!(docker_reconcile_options(options.clone()).is_err());
+    }
+}
+
 fn prepare_until_missing_release(state: &Path, source: &Path, offset: u16) {
     let result = release::prepare(InstallOptions {
         track: None,
