@@ -26,9 +26,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-IMAGE = "ghcr.io/gethamster/oss-zitadel@sha256:d9bdccf3ae352a456a475ad5adef921e1287a3cfd5f488b86c767f91ea32d521"
-VERSION = "4.20.0-system.1"
-REVISION = "5212a7380abc0e8e8e50949b690bf16248267071"
+IMAGE = "us-central1-docker.pkg.dev/oss-foundry/dashboard/zitadel@sha256:7e966fa4352d0de52d4e0e2d8c6850a2000626c3b700487c4e14b921e0553a22"
+VERSION = "4.20.0-system.2"
+REVISION = "f8e3005f65c55763697e6c7138773ca324a135c7"
 IDENTIFIER = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 API_URL = None
 PUBLIC_ISSUER = None

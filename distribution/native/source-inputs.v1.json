@@ -362,11 +362,11 @@
     },
     "zitadel": {
       "repository": "https://github.com/gethamster/oss-zitadel",
-      "revision": "5212a7380abc0e8e8e50949b690bf16248267071",
-      "version": "4.20.0-system.1",
+      "revision": "f8e3005f65c55763697e6c7138773ca324a135c7",
+      "version": "4.20.0-system.2",
       "sourceArchive": {
-        "url": "https://codeload.github.com/gethamster/oss-zitadel/tar.gz/5212a7380abc0e8e8e50949b690bf16248267071",
-        "sha256": "3145d8637a4b2545e708ee25dc7f73257f2bce0b03435ec4812a4945a94c15fb"
+        "url": "https://codeload.github.com/gethamster/oss-zitadel/tar.gz/f8e3005f65c55763697e6c7138773ca324a135c7",
+        "sha256": "18e08f6e2b07102ebe1647cd8a69f0f3339422a796dc242ffa69cb3c4279cd75"
       },
       "build": [
         "python3",
