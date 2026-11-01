@@ -16,10 +16,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const MIN_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(3600);
 const METADATA_LIMIT: u64 = 64 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
 const RELEASE_LIST_LIMIT: u64 = 8 * 1024 * 1024;
+
+// Large verified archives need more time without allowing an unbounded transfer.
+fn download_timeout(bytes: u64) -> Duration {
+    MIN_DOWNLOAD_TIMEOUT
+        .saturating_add(Duration::from_secs(bytes.div_ceil(1024 * 1024)))
+        .min(MAX_DOWNLOAD_TIMEOUT)
+}
 
 pub(super) struct GithubStorage {
     scope: String,
@@ -283,7 +291,7 @@ impl GithubStorage {
             "--output",
             "-",
         ]);
-        let count = run(&mut command, limit, DOWNLOAD_TIMEOUT, output)?;
+        let count = run(&mut command, limit, download_timeout(record.size), output)?;
         ensure!(
             count == record.size,
             "release asset size changed during download"

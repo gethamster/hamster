@@ -109,6 +109,43 @@ fn both_exact_repository_aliases_use_private_asset_download() -> Result<()> {
 }
 
 #[test]
+fn private_asset_timeout_uses_verified_size_and_keeps_metadata_deadline() -> Result<()> {
+    let source = GithubStorage::new("local", None)?;
+    for (size, seconds) in [(0, 300), (1, 301), (1_649_211_429, 1873)] {
+        let mut calls = 0;
+        let mut runner = |command: &mut Command,
+                          _: u64,
+                          timeout: Duration,
+                          output: &mut dyn Write|
+         -> Result<u64> {
+            arguments(command);
+            calls += 1;
+            if calls == 1 {
+                assert_eq!(timeout, Duration::from_secs(30));
+                let bytes = serde_json::to_vec(&serde_json::json!({
+                    "assets": [{"name": "archive.tar.gz", "size": size}]
+                }))?;
+                output.write_all(&bytes)?;
+                Ok(bytes.len() as u64)
+            } else {
+                assert_eq!(timeout, Duration::from_secs(seconds));
+                Ok(size)
+            }
+        };
+        assert!(source.fetch_uri_with(
+            "https://github.com/gethamster/system/releases/download/v1/archive.tar.gz",
+            2 * 1024 * 1024 * 1024,
+            &mut Vec::new(),
+            &mut runner,
+        )?);
+        assert_eq!(calls, 2);
+    }
+    assert_eq!(download_timeout(3300 * 1024 * 1024), MAX_DOWNLOAD_TIMEOUT);
+    assert_eq!(download_timeout(u64::MAX), MAX_DOWNLOAD_TIMEOUT);
+    Ok(())
+}
+
+#[test]
 fn missing_track_asset_and_failed_authentication_remain_distinct() -> Result<()> {
     let source = GithubStorage::new("local", None)?;
     let mut calls = 0;
