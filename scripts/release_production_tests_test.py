@@ -14,6 +14,66 @@ import release_production_tests as production
 
 
 class ProductionTests(unittest.TestCase):
+    def test_fresh_early_tenants_do_not_inherit_preview_baseline_repair_purpose(self):
+        record = {'digest': 'a' * 64, 'baseline_repair': {'entry_digest': 'b' * 64}}
+        for stage in ('general-release', 'developer-preview'):
+            self.assertEqual(production.enrollment_request(record, stage, '123', 'b' * 64, 456)['purpose'],
+                             'baseline_repair')
+        for role in ('early-1', 'early-2'):
+            with self.subTest(role=role):
+                request = production.enrollment_request(record, 'early-release', '123', 'a' * 64, 456)
+                self.assertNotIn('purpose', request)
+                self.assertEqual(request['candidate_digest'], record['digest'])
+                self.assertEqual(request['stage'], 'early-release')
+        self.assertNotIn('purpose', production.enrollment_request({'digest': 'a' * 64},
+                                                                 'developer-preview', '123', 'b' * 64, 456))
+
+    def test_cohort_baseline_precedes_browser_launch_and_rejects_unhealthy_dependencies(self):
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            error = ValueError('cohort is unhealthy')
+            with mock.patch.object(production, 'cohort_cleanup_descriptor', return_value={}), \
+                 mock.patch.object(production.release_fixture_kubernetes, 'snapshot_cohort', side_effect=error) as snapshot, \
+                 mock.patch.object(production.subprocess, 'Popen') as process:
+                with self.assertRaisesRegex(ValueError, 'cohort is unhealthy'):
+                    production.qualify_cohort([], {}, 'developer-preview', '123', directory,
+                        'evidence', mock.Mock(), mock.Mock(), 'key', mock.Mock(),
+                        {'release_cohort': {}, 'dependency_images': {}})
+                snapshot.assert_called_once()
+                process.assert_not_called()
+
+    def test_scoped_dependency_errors_are_preserved_and_stop_qualification(self):
+        context = {'identity': {'target': 'kubernetes-linux-x86_64'}}
+        healthy = {'logs': [], 'restarts': []}
+        unhealthy = {'logs': [{'error': 'cohort error'}], 'restarts': []}
+        evidence = []
+        with mock.patch.object(production.release_fixture_transport, 'collect', return_value=healthy), \
+             mock.patch.object(production.release_fixture_kubernetes, 'collect_cohort', return_value=[unhealthy]) as collect, \
+             mock.patch.object(production, 'immutable_json', side_effect=lambda *args: evidence.append(args[-1])):
+            with self.assertRaisesRegex(ValueError, 'Unexpected candidate'):
+                production.cloud_evidence({'release_cohort': {}, 'dependency_images': {}}, [(context, None)],
+                    123, Path('/private/evidence'), mock.Mock(), mock.Mock(), 'prefix', {'started_at': 122})
+            self.assertEqual(evidence, [[healthy, unhealthy]])
+            self.assertEqual(collect.call_args.args[2], {'started_at': 122})
+
+    def test_private_browser_context_binds_preview_prefix_to_the_enrolled_release(self):
+        release = '0123456789ab' + 'a' * 52
+        prefix = 'pv-r0123456789ab'
+        self.assertEqual(production.cohort_preview_prefix(release), 'pv')
+        self.assertEqual(production.cohort_preview_prefix(release, prefix), prefix)
+        for invalid in (prefix + '-', 'pv-anything', 'pv-r000000000000'):
+            with self.assertRaisesRegex(ValueError, 'enrolled release'):
+                production.cohort_preview_prefix(release, invalid)
+        context = {'identity': {name: name for name in ('tenant_id', 'installation_id', 'instance_id', 'public_url')},
+            'entry': {'targets': {'kubernetes-linux-x86_64': {'components': ['studio']}},
+                'components': {'studio': {'version': '1', 'artifacts': {'kubernetes-linux-x86_64': {'sha256': 'b' * 64}}}},
+                'feature_flags': {}}, 'user': {}, 'workflow_run_id': '123', 'release_id': release,
+            'stage': 'developer-preview', 'digest': 'c' * 64, 'fixture': {}, 'preview_host_prefix': prefix}
+        context['identity']['target'] = 'kubernetes-linux-x86_64'
+        with tempfile.TemporaryDirectory() as directory:
+            result = production.browser_input(Path(directory), context, Path(directory) / 'state.json')
+        self.assertEqual(result['preview_host_prefix'], prefix)
+
     def test_deterministic_retry_identity_and_distinct_fresh_early_tenants(self):
         release = 'a' * 64
         names = [production.tenant_id(release, role) for role in ('preview', 'early-1', 'early-2')]
@@ -133,6 +193,86 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(len(mutations), 1)
         self.assertEqual(mutations[0].args, ('PUT', '/v1/tenants/release-owned-preview', request))
 
+    def test_timed_out_put_reconciles_ready_tenant_without_another_put(self):
+        manager = mock.Mock()
+        ready = {'state': 'ready', 'operation_id': 'original-operation'}
+        manager.call.side_effect = [None, production.ManagerTransportUncertain('PUT'), ready]
+        request = {'initial_track': 'general-release', 'initial_candidate_digest': 'a' * 64}
+        deadline = time.time() + 60
+        with mock.patch.object(production.time, 'sleep'):
+            self.assertIs(production.provision(manager, 'release-owned-preview', request, deadline), ready)
+        self.assertEqual(manager.call.call_args_list, [
+            mock.call('GET', '/v1/tenants/release-owned-preview', missing=True, deadline=deadline),
+            mock.call('PUT', '/v1/tenants/release-owned-preview', request, deadline=deadline),
+            mock.call('GET', '/v1/tenants/release-owned-preview', missing=True, deadline=deadline)])
+
+    def test_uncertain_and_busy_provisioning_reuses_exact_pending_request_and_operation(self):
+        manager = mock.Mock()
+        ready = {'state': 'ready', 'operation_id': 'original-operation'}
+        manager.call.side_effect = [None, production.ManagerTransportUncertain('PUT'),
+            {'state': 'provisioning', 'operation_id': 'original-operation'},
+            production.ManagerMutationLocked(423, 'PUT'), ready]
+        request = {'initial_track': 'general-release', 'identity_owner': {'subject': 'test-owner'},
+                   'initial_candidate_digest': 'a' * 64}
+        with mock.patch.object(production.time, 'sleep'):
+            result = production.provision(manager, 'release-owned-preview', request, time.time() + 60)
+        self.assertEqual(result['operation_id'], 'original-operation')
+        calls = manager.call.call_args_list
+        self.assertEqual([call.args[0] for call in calls], ['GET', 'PUT', 'GET', 'PUT', 'GET'])
+        self.assertTrue(all(call.args[1] == '/v1/tenants/release-owned-preview' for call in calls))
+        self.assertTrue(all(call.args[2] is request for call in calls if call.args[0] == 'PUT'))
+
+    def test_uncertain_get_never_causes_a_blind_put(self):
+        manager = mock.Mock()
+        manager.call.side_effect = [production.ManagerTransportUncertain('GET'), {'state': 'ready'}]
+        with mock.patch.object(production.time, 'sleep'):
+            production.provision(manager, 'release-owned-preview', {}, time.time() + 60)
+        self.assertEqual([call.args[0] for call in manager.call.call_args_list], ['GET', 'GET'])
+
+    def test_provision_transport_retry_is_bounded_by_existing_deadline(self):
+        manager = mock.Mock()
+        clock = [0]
+        def call(method, *args, **kwargs):
+            if method == 'GET':
+                return None
+            raise production.ManagerTransportUncertain(method)
+        def sleep(seconds):
+            clock[0] += seconds
+        manager.call.side_effect = call
+        with mock.patch.object(production.time, 'time', side_effect=lambda: clock[0]), \
+             mock.patch.object(production.time, 'sleep', side_effect=sleep) as delay:
+            with self.assertRaisesRegex(RuntimeError, 'provisioning did not complete'):
+                production.provision(manager, 'release-owned-preview', {}, 25)
+        self.assertEqual(clock[0], 25)
+        self.assertEqual(delay.call_args_list, [mock.call(10), mock.call(10), mock.call(5)])
+        self.assertEqual(sum(call.args[0] == 'PUT' for call in manager.call.call_args_list), 3)
+
+    def test_provision_failure_and_authorization_responses_do_not_retry(self):
+        for status in (400, 401, 403, 409, 423, 502):
+            with self.subTest(status=status):
+                manager = mock.Mock()
+                manager.call.side_effect = [None, production.ManagerError(status, 'PUT')]
+                with mock.patch.object(production.time, 'sleep') as sleep:
+                    with self.assertRaises(production.ManagerError) as failure:
+                        production.provision(manager, 'release-owned-preview', {}, time.time() + 60)
+                self.assertEqual(failure.exception.status, status)
+                self.assertEqual(manager.call.call_count, 2)
+                sleep.assert_not_called()
+
+    def test_provision_does_not_start_put_if_reconciliation_consumes_deadline(self):
+        manager = mock.Mock()
+        clock = [0]
+        def get(*args, **kwargs):
+            clock[0] = 60
+            return {'state': 'provisioning'}
+        manager.call.side_effect = get
+        with mock.patch.object(production.time, 'time', side_effect=lambda: clock[0]), \
+             mock.patch.object(production.time, 'sleep') as sleep:
+            with self.assertRaisesRegex(RuntimeError, 'provisioning did not complete'):
+                production.provision(manager, 'release-owned-preview', {}, 60)
+        manager.call.assert_called_once_with('GET', '/v1/tenants/release-owned-preview', missing=True, deadline=60)
+        sleep.assert_not_called()
+
     def test_cleanup_deduplicates_baseline_and_preview_ownership(self):
         release = 'a' * 64
         preview = {'tenant_id': 'release-owned-preview', 'operation_id': 'create-preview'}
@@ -185,6 +325,172 @@ class ProductionTests(unittest.TestCase):
                 {'updated': stamp, 'size': str(len(changed)), 'generation': '100'}), changed]):
             with self.assertRaisesRegex(ValueError, 'identity'):
                 production.protected_report(config)
+
+
+class CohortCleanupTests(unittest.TestCase):
+    def setUp(self):
+        self.digest = 'a' * 64
+        self.tenants = [{'tenant_id': 'release-preview', 'operation_id': 'preview-op'},
+                        {'tenant_id': 'release-early-1', 'operation_id': 'early-op-1'},
+                        {'tenant_id': 'release-early-2', 'operation_id': 'early-op-2'}]
+        self.record = {'digest': self.digest, 'production_test': {'workflow_run_id': 123,
+            'stages': {'developer-preview': {'tenants': self.tenants[:1]},
+                       'early-release': {'tenants': self.tenants[1:]}}}}
+        self.descriptor = {'schema_version': 1, 'release_id': self.digest, 'workflow_run_id': '123',
+            'expires_at': 100, 'systems': {'project_id': 'systems', 'location': 'zone', 'cluster': 'systems'},
+            'sandboxes': {'project_id': 'sandboxes', 'location': 'zone', 'cluster': 'sandboxes'},
+            'resources': [{'cluster': 'systems', 'kind': 'Namespace', 'name': 'release-cohort',
+                           'namespace': None, 'uid': 'resource-uid'}]}
+        self.config = {'protected_tenant_ids': ['stable'], 'preview_host_prefix': 'pv-r' + self.digest[:12],
+                       'release_cohort': self.descriptor}
+        self.events = []
+        self.rollout = types.SimpleNamespace(__file__='/tools/scripts/track_rollout.py', PREFIX='gs://test-artifacts',
+            publisher=types.SimpleNamespace(BusyMutation=RuntimeError),
+            tracks=types.SimpleNamespace(encoded=lambda value: json.dumps(value).encode()),
+            release=types.SimpleNamespace(sign=mock.Mock()),
+            complete_cleanup=mock.Mock(return_value={'status': 'release_complete'}))
+        self.manager = mock.Mock()
+        self.manager.call.side_effect = self.call
+
+    def call(self, method, path, body=None):
+        self.events.append((method, path))
+        tenant = path.split('/')[3]
+        operation = next(row['operation_id'] for row in self.tenants if row['tenant_id'] == tenant)
+        if method == 'DELETE':
+            return {'state': 'deleted', 'operation_id': 'delete-' + tenant}
+        if path.endswith('/deletion'):
+            return {'tenant_id': tenant, 'deleted': True}
+        return {'enrollment': {'release_id': self.digest}, 'operation_id': operation}
+
+    def command(self, arguments, **kwargs):
+        self.events.append(('cohort', arguments))
+        self.assertEqual(arguments[1:4], ['/tools/sandbox-runtime/release_cohort.py', 'cleanup', '--config'])
+        path = Path(arguments[4])
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(path.read_bytes()), self.descriptor)
+        return types.SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({
+            'cleaned': True, 'release_id': self.digest, 'workflow_run_id': '123', 'evidence': []}))
+
+    def test_cohort_cleanup_runs_after_all_tenant_deletions_and_is_bound_by_signed_evidence(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(production, 'stable_selection', return_value={'stable': 'b' * 64}), \
+             mock.patch.object(production.subprocess, 'run', side_effect=self.command):
+            result = production.cleanup(self.record, self.rollout, mock.Mock(), None, Path(temporary),
+                                        self.config, self.manager)
+            receipt = json.loads((Path(temporary) / 'cleanup.json').read_bytes())
+            evidence = json.loads((Path(temporary) / (receipt['evidence']['sha256'] + '.json')).read_bytes())
+        self.assertEqual(result['status'], 'release_complete')
+        cohort_index = next(i for i, event in enumerate(self.events) if event[0] == 'cohort')
+        self.assertEqual(sum(event[0] == 'GET' and event[1].endswith('/deletion')
+                             for event in self.events[:cohort_index]), 3)
+        self.assertEqual(evidence['release_cohort']['receipt']['release_id'], self.digest)
+        self.rollout.release.sign.assert_called_once()
+
+    def test_unverified_tenant_deletion_prevents_cohort_cleanup(self):
+        original = self.call
+        self.manager.call.side_effect = lambda method, path, body=None: (
+            {'tenant_id': path.split('/')[3], 'deleted': False} if path.endswith('/deletion')
+            else original(method, path, body))
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(production, 'stable_selection', return_value={'stable': 'b' * 64}), \
+             mock.patch.object(production.subprocess, 'run') as command:
+            with self.assertRaisesRegex(ValueError, 'not verified'):
+                production.cleanup(self.record, self.rollout, mock.Mock(), None, Path(temporary),
+                                   self.config, self.manager)
+        command.assert_not_called()
+        self.rollout.complete_cleanup.assert_not_called()
+
+    def test_failed_or_mismatched_cohort_cleanup_never_completes_release(self):
+        for result in (types.SimpleNamespace(returncode=1, stdout='', stderr='owner mismatch'),
+                       types.SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({
+                           'cleaned': True, 'release_id': 'c' * 64, 'workflow_run_id': '123'}))):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as temporary, \
+                 mock.patch.object(production, 'stable_selection', return_value={'stable': 'b' * 64}), \
+                 mock.patch.object(production.subprocess, 'run', return_value=result):
+                with self.assertRaises(ValueError):
+                    production.cleanup(self.record, self.rollout, mock.Mock(), None, Path(temporary),
+                                       self.config, self.manager)
+                self.assertTrue((Path(temporary) / 'cohort-cleanup-command.json').exists())
+            self.rollout.complete_cleanup.assert_not_called()
+            self.rollout.release.sign.assert_not_called()
+
+    def test_descriptor_pairing_release_and_run_fail_before_any_mutation(self):
+        for config in ({'preview_host_prefix': self.config['preview_host_prefix']},
+                       dict(self.config, release_cohort=dict(self.descriptor, release_id='b' * 64)),
+                       dict(self.config, release_cohort=dict(self.descriptor, workflow_run_id='999')),
+                       dict(self.config, preview_host_prefix='pv')):
+            with self.subTest(config=config), self.assertRaises(ValueError):
+                production.cleanup(self.record, self.rollout, mock.Mock(), None, Path('/unused'),
+                                   config, self.manager)
+        self.manager.call.assert_not_called()
+
+    def test_cleanup_timeout_preserves_diagnostics_without_signing_completion(self):
+        error = production.subprocess.TimeoutExpired(['cohort-cleanup'], 300, output=b'partial', stderr=b'timed out')
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(production, 'stable_selection', return_value={'stable': 'b' * 64}), \
+             mock.patch.object(production.subprocess, 'run', side_effect=error):
+            with self.assertRaisesRegex(ValueError, 'cohort cleanup failed'):
+                production.cleanup(self.record, self.rollout, mock.Mock(), None, Path(temporary),
+                                   self.config, self.manager)
+            evidence = json.loads((Path(temporary) / 'cohort-cleanup-command.json').read_bytes())
+        self.assertTrue(evidence['timed_out'])
+        self.assertEqual(evidence['stdout'], 'partial')
+        self.rollout.complete_cleanup.assert_not_called()
+        self.rollout.release.sign.assert_not_called()
+
+    def enrollment_config(self):
+        expires = int(time.time()) + 600
+        self.record['production_test']['expires_at'] = expires
+        self.descriptor['expires_at'] = expires
+        self.config['release_test_services'] = {'release_id': self.digest, 'workflow_run_id': '123',
+            'expires_at': expires, 'preview_host_prefix': self.config['preview_host_prefix'],
+            'private_ca_pem': 'public certificate'}
+        return [(dict(identity=tenant), None) for tenant in self.tenants[1:]]
+
+    def test_preview_enrollment_uses_minimal_descriptor_after_all_stage_tenants_ready(self):
+        contexts = self.enrollment_config()
+        def enroll(arguments, **kwargs):
+            self.assertEqual(arguments[1:4], ['/tools/sandbox-runtime/release_cohort.py', 'enroll-preview', '--config'])
+            self.assertLessEqual(kwargs['timeout'], 300)
+            payload = json.loads(Path(arguments[4]).read_bytes())
+            self.assertEqual(payload, {'cohort': self.descriptor, 'services': self.config['release_test_services']})
+            return types.SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({
+                'tenants': [row['tenant_id'] for row in self.tenants]}))
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(production.subprocess, 'run', side_effect=enroll) as command:
+            result = production.refresh_cohort_preview(self.record, self.config, contexts,
+                self.rollout, mock.Mock(), Path(temporary))
+            evidence = json.loads((Path(temporary) / 'cohort-enroll-preview-command.json').read_bytes())
+        command.assert_called_once()
+        self.assertEqual(result['receipt']['tenants'], [row['tenant_id'] for row in self.tenants])
+        self.assertEqual(len(evidence['config_sha256']), 64)
+
+    def test_preview_enrollment_requires_every_expected_tenant_and_no_unenrolled_tenant(self):
+        contexts = self.enrollment_config()
+        for tenants in ([self.tenants[0]['tenant_id']], [row['tenant_id'] for row in self.tenants] + ['foreign']):
+            with self.subTest(tenants=tenants), tempfile.TemporaryDirectory() as temporary, \
+                 mock.patch.object(production.subprocess, 'run', return_value=types.SimpleNamespace(
+                     returncode=0, stderr='', stdout=json.dumps({'tenants': tenants}))):
+                with self.assertRaisesRegex(ValueError, 'expected tenants'):
+                    production.refresh_cohort_preview(self.record, self.config, contexts,
+                        self.rollout, mock.Mock(), Path(temporary))
+
+    def test_preview_enrollment_rejects_wrong_or_expired_service_identity_before_effects(self):
+        contexts = self.enrollment_config()
+        for patch in ({'workflow_run_id': '999'}, {'release_id': 'b' * 64}, {'expires_at': 100},
+                      {'preview_host_prefix': 'pv-r' + 'b' * 12}):
+            with self.subTest(patch=patch), mock.patch.object(production.subprocess, 'run') as command:
+                config = dict(self.config, release_test_services=dict(self.config['release_test_services'], **patch))
+                with self.assertRaises(ValueError):
+                    production.refresh_cohort_preview(self.record, config, contexts,
+                        self.rollout, mock.Mock(), Path('/unused'))
+                command.assert_not_called()
+
+    def test_ordinary_tenants_do_not_run_a_cohort_refresh(self):
+        with mock.patch.object(production.subprocess, 'run') as command:
+            self.assertIsNone(production.refresh_cohort_preview(self.record, {}, [],
+                self.rollout, mock.Mock(), Path('/unused')))
+        command.assert_not_called()
 
 
 class MutationRetryTests(unittest.TestCase):
@@ -300,6 +606,17 @@ class ManagerLockRetryTests(unittest.TestCase):
         self.assertEqual(self.clock,120)
         self.assertEqual(request.call_count,40)
 
+    def test_inner_lock_wait_cannot_send_after_outer_provisioning_deadline(self):
+        with mock.patch.object(production.subprocess, 'check_output', return_value='fixture-token'), \
+             mock.patch.object(production.urllib.request, 'urlopen', side_effect=lambda *args, **kwargs: (_ for _ in ()).throw(self.error())) as request, \
+             mock.patch.object(production.time, 'monotonic', side_effect=lambda: self.clock), \
+             mock.patch.object(production.time, 'time', side_effect=lambda: self.clock), \
+             mock.patch.object(production.time, 'sleep', side_effect=self.sleep):
+            with self.assertRaises(production.ManagerDeadlineExpired):
+                self.manager.call('PUT', '/v1/tenants/test', {}, deadline=5)
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual([call.kwargs['timeout'] for call in request.call_args_list], [5, 2])
+
     def test_authorization_conflict_and_unconfirmed_423_fail_without_retry(self):
         cases=[(403,None),(409,None),(423,{'success':False,'error':{'code':'other','retryable':True}}),
                (423,{'success':False,'error':{'code':'mutation_locked','retryable':False}}),(423,[]),(423,b'not-json')]
@@ -313,6 +630,31 @@ class ManagerLockRetryTests(unittest.TestCase):
                 self.assertEqual(failure.exception.status,status)
                 request.assert_called_once()
                 sleep.assert_not_called()
+
+    def test_transport_loss_is_classified_without_replaying_the_request(self):
+        for error in (TimeoutError('timed out'), ConnectionResetError('reset'),
+                      production.http.client.IncompleteRead(b'partial'),
+                      production.urllib.error.URLError(TimeoutError('timed out')),
+                      production.urllib.error.URLError(ConnectionResetError('reset'))):
+            with self.subTest(error=type(error).__name__), \
+                 mock.patch.object(production.subprocess, 'check_output', return_value='fixture-token'), \
+                 mock.patch.object(production.urllib.request, 'urlopen', side_effect=error) as request, \
+                 mock.patch.object(production.time, 'sleep') as sleep:
+                with self.assertRaises(production.ManagerTransportUncertain):
+                    self.manager.call('PUT', '/v1/tenants/test', {'initial_track': 'general-release'})
+                request.assert_called_once()
+                sleep.assert_not_called()
+
+    def test_other_url_errors_are_not_treated_as_uncertain_transport(self):
+        error = production.urllib.error.URLError('unknown host or TLS verification failure')
+        with mock.patch.object(production.subprocess, 'check_output', return_value='fixture-token'), \
+             mock.patch.object(production.urllib.request, 'urlopen', side_effect=error) as request, \
+             mock.patch.object(production.time, 'sleep') as sleep:
+            with self.assertRaises(production.urllib.error.URLError) as failure:
+                self.manager.call('PUT', '/v1/tenants/test', {})
+            self.assertIs(failure.exception, error)
+            request.assert_called_once()
+            sleep.assert_not_called()
 
 
 if __name__ == '__main__':

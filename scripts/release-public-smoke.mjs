@@ -28,11 +28,25 @@ export function observationMinimum(input) {
   assert.ok(['developer-preview', 'early-release'].includes(input.stage));
   return input.stage === 'developer-preview' ? 300 : 1800;
 }
+export function previewPrefix(value = 'pv', releaseId) {
+  assert.ok(value === 'pv' || (/^[a-f0-9]{64}$/.test(releaseId) && value === `pv-r${releaseId.slice(0, 12)}`), 'Preview prefix must identify the enrolled release cohort.');
+  return value;
+}
+export function previewOriginMatches(value, tenantOrigin, prefix = 'pv') {
+  assert.ok(prefix === 'pv' || /^pv-r[a-f0-9]{12}$/.test(prefix), 'Invalid preview host prefix.');
+  const url = new URL(value);
+  const domain = new URL(publicOrigin(tenantOrigin)).hostname.split('.').slice(1).join('.');
+  const suffix = '.' + domain;
+  if (url.protocol !== 'https:' || url.port || url.username || url.password || !url.hostname.endsWith(suffix)) return false;
+  const label = url.hostname.slice(0, -suffix.length);
+  return label.startsWith(prefix + '-') && /^[a-f0-9]{32}$/.test(label.slice(prefix.length + 1));
+}
 export function validateConfig(input, mode) {
   assert.equal(input.schema_version, 1);
   observationMinimum(input);
   assert.match(input.manifest_digest, digest);
   assert.ok(typeof input.release_id === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(input.release_id));
+  previewPrefix(input.preview_host_prefix, input.release_id);
   assert.match(input.workflow_run_id, /^[1-9][0-9]*$/);
   assert.equal(input.producer, 'gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main');
   for (const field of ['tenant_id', 'installation_id', 'instance_id', 'target']) assert.match(input[field], /^[a-zA-Z0-9_.:-]{1,128}$/);
@@ -126,17 +140,14 @@ export function validateIdentity(identity, tenantOrigin) {
   assert.equal(identity.issuer_origin, undefined, 'An issuer origin requires an explicit provider.');
   return {credentialOrigin: publicOrigin(tenantOrigin)};
 }
-export function firstPartyMatcher(tenantOrigin, identity) {
+export function firstPartyMatcher(tenantOrigin, identity, prefix = 'pv') {
   const tenant = publicOrigin(tenantOrigin);
   const authority = validateIdentity(identity, tenantOrigin).credentialOrigin;
   const origins = new Set([tenant, authority]);
-  const domain = new URL(tenant).hostname.split('.').slice(1).join('.');
   return value => {
     const url = new URL(value);
     if (origins.has(url.origin)) return true;
-    return url.protocol === 'https:' && !url.port &&
-      url.hostname.endsWith('.' + domain) &&
-      /^pv-[a-f0-9]{32}$/.test(url.hostname.slice(0, -(domain.length + 1)));
+    return previewOriginMatches(value, tenant, prefix);
   };
 }
 async function authenticate(page, context, config, identity) {
@@ -276,10 +287,11 @@ async function previewOperation(page, context, config) {
   await page.getByLabel('Sandbox', {exact: true}).fill(config.preview.sandbox_name);
   await page.getByLabel('Port', {exact: true}).fill(String(config.preview.port));
   const popup = context.waitForEvent('page'); await page.getByRole('button', {name: 'Open preview', exact: true}).click(); const preview = await popup;
-  await preview.waitForURL(/^https:\/\/pv-[a-f0-9]{32}\.[a-z0-9.-]+\/$/);
+  const prefix = previewPrefix(config.preview_host_prefix, config.release_id);
+  await preview.waitForURL(url => previewOriginMatches(url, config.public_url, prefix)
+    && url.pathname === '/' && !url.search && !url.hash);
   const previewUrl = new URL(preview.url());
-  const domain = new URL(config.public_url).hostname.split('.').slice(1).join('.');
-  assert.ok(previewUrl.hostname.endsWith('.' + domain), 'Preview left the enrolled tenant domain.');
+  assert.ok(previewOriginMatches(previewUrl, config.public_url, prefix), 'Preview left the enrolled cohort.');
   assert.notEqual(previewUrl.origin, publicOrigin(config.public_url));
   await preview.getByText(config.preview.body_marker, {exact: true}).waitFor(); assert.equal(await preview.evaluate(() => window.opener), null);
   const cookies = await context.cookies(preview.url());
@@ -288,7 +300,7 @@ async function previewOperation(page, context, config) {
   const url = preview.url(); await page.getByRole('button', {name: 'Revoke preview', exact: true}).click();
   await page.getByRole('button', {name: 'Revoke preview', exact: true}).waitFor({state: 'detached'});
   assert.ok([401, 403, 404].includes((await context.request.get(url)).status()), 'Revoked preview remains accessible.');
-  await preview.close(); return {origin: new URL(url).origin, revoked: true};
+  await preview.close(); return {origin: new URL(url).origin, host_prefix: prefix, revoked: true};
 }
 async function denials(browser, context, config, state) {
   const anonymous = await browser.newContext({baseURL: config.public_url});
@@ -305,11 +317,12 @@ async function denials(browser, context, config, state) {
 export async function execute(config, mode, output) {
   validateConfig(config, mode); await mkdir(output, {recursive: true, mode: 0o700});
   const identity = await privateJson(config.identity_file);
-  const firstParty = firstPartyMatcher(config.public_url, identity);
+  const firstParty = firstPartyMatcher(config.public_url, identity, previewPrefix(config.preview_host_prefix, config.release_id));
   const {chromium} = require('playwright');
   const browser = await chromium.launch({headless: true, ...(process.env.CHROME_EXECUTABLE ? {executablePath: process.env.CHROME_EXECUTABLE} : {})});
   const context = await browser.newContext({baseURL: config.public_url, viewport: {width: 1440, height: 1000}, serviceWorkers: 'block'}); context.setDefaultTimeout(30000);
-  const errors = {browser: [], resources: [], server: [], crashes: [], restarts: []}; const checks = []; const observed = {}; const processIds = new Set();
+  const errors = {browser: [], resources: [], server: [], crashes: [], restarts: []}; const checks = [];
+  const observed = {preview_host_prefix: previewPrefix(config.preview_host_prefix, config.release_id)}; const processIds = new Set();
   const started = Math.floor(Date.now() / 1000); let collecting = true;
   context.on('page', page => { page.on('pageerror', error => { if (collecting) errors.browser.push(error.name); }); page.on('crash', () => { if (collecting) errors.crashes.push('browser-page-crashed'); }); });
   context.on('response', response => {

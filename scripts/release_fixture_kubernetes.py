@@ -2,10 +2,12 @@
 
 The caller supplies trusted kubernetes={project_id, location, cluster,
 access_forward?: {namespace, service, port}} connection metadata. Reads stay in
-the exact enrolled team namespace except an optional fixed Access port-forward.
+the exact enrolled team namespace and explicitly owned dependency cohort.
+Access forwarding remains restricted to the shared or exact cohort service.
 """
 import base64
 import datetime
+import hashlib
 import json
 import importlib.util
 import os
@@ -47,6 +49,43 @@ def canonical_image(reference):
     return name + '@sha256:' + digest
 
 
+def dependency_proof(reference):
+    """Resolve an operator's immutable dependency through the existing OCI verifier."""
+    require(isinstance(reference, str) and re.fullmatch(
+        r'(?:[a-z0-9-]+-docker\.pkg\.dev|ghcr\.io|docker\.io)/[A-Za-z0-9._/-]+@sha256:[a-f0-9]{64}', reference)
+        and all(part not in ('', '.', '..') for part in reference.split('/')), 'Invalid dependency image pin')
+    digest = reference.rsplit(':', 1)[1]
+    raw = base.run(['docker', 'buildx', 'imagetools', 'inspect', reference, '--raw'], timeout=90)
+    require(len(raw) <= 4 * 1024 * 1024, 'Dependency manifest is too large')
+    if hashlib.sha256(raw).hexdigest() != digest and raw.endswith(b'\n'):
+        raw = raw[:-1]
+    require(hashlib.sha256(raw).hexdigest() == digest, 'Dependency manifest differs from its pin')
+    return oci_proof({'uri': 'oci://' + reference, 'sha256': digest, 'bytes': len(raw)})
+
+
+def cohort_namespaces(descriptor):
+    short = descriptor['release_id'][:12]
+    expected = {'systems': 'release-' + short + '-services', 'sandboxes': 'release-' + short + '-gateway'}
+    rows = [row for row in descriptor['resources'] if row['kind'] == 'Namespace']
+    require(len(rows) == 2 and {row['cluster']: row['name'] for row in rows} == expected
+            and all(row['namespace'] is None and isinstance(row['uid'], str)
+                    and re.fullmatch(r'[a-f0-9-]{36}', row['uid']) for row in rows),
+            'Cohort telemetry requires its exact two owned namespaces')
+    return sorted(rows, key=lambda row: row['cluster'])
+
+
+def verify_cohort_namespace(metadata, descriptor, row):
+    labels, annotations = metadata.get('labels', {}), metadata.get('annotations', {})
+    require(metadata.get('name') == row['name'] and metadata.get('uid') == row['uid']
+            and not metadata.get('deletionTimestamp')
+            and labels.get('app.kubernetes.io/managed-by') == 'oss-release-cohort'
+            and labels.get('platform.tryhamster.dev/release-cohort') == descriptor['release_id'][:12]
+            and annotations.get('platform.tryhamster.dev/release-id') == descriptor['release_id']
+            and annotations.get('platform.tryhamster.dev/workflow-run') == str(descriptor['workflow_run_id'])
+            and annotations.get('platform.tryhamster.dev/expires-at') == str(descriptor['expires_at']),
+            'Cohort namespace identity or ownership changed')
+
+
 class Cluster:
     def __init__(self, context, directory):
         self.context = context
@@ -72,6 +111,10 @@ class Cluster:
                     'Kubernetes placement differs from release enrollment')
         self.connection = config
         self.image_proofs = {}
+        self.connect(directory)
+        self.verify_namespace()
+
+    def connect(self, directory):
         self.env = dict(os.environ, KUBECONFIG=str(directory / 'kubeconfig'),
                         CLOUDSDK_CONTAINER_USE_APPLICATION_DEFAULT_CREDENTIALS='false')
         base.run(['gcloud', 'container', 'clusters', 'get-credentials', self.cluster,
@@ -79,7 +122,6 @@ class Cluster:
                   '--dns-endpoint', '--quiet'], env=self.env)
         self.prefix = ['kubectl', '--context=gke_' + self.project + '_' + self.location + '_' + self.cluster,
                        '--request-timeout=30s']
-        self.verify_namespace()
 
     def get(self, kind, name=None):
         require(kind in ('namespace', 'pods', 'pod', 'secret', 'configmap', 'events'),
@@ -202,13 +244,24 @@ class Cluster:
         route = self.connection.get('access_forward')
         if not route:
             return None, None
+        cohort = self.context.get('release_cohort')
+        expected = 'platform-access'
+        if cohort:
+            require(cohort['release_id'] == self.context['release_id']
+                    and str(cohort['workflow_run_id']) == str(self.context['workflow_run_id']),
+                    'Access forwarding cohort differs from release enrollment')
+            row = next(row for row in cohort_namespaces(cohort) if row['cluster'] == 'systems')
+            expected = row['name']
+            namespace = json.loads(base.run(self.prefix + ['--namespace=' + expected, 'get', 'namespace',
+                expected, '-o=json'], env=self.env))
+            verify_cohort_namespace(namespace.get('metadata', {}), cohort, row)
         require(set(route) == {'namespace', 'service', 'port'}
-                and route['namespace'] == 'platform-access' and route['service'] == 'sandbox-access'
+                and route['namespace'] == expected and route['service'] == 'sandbox-access'
                 and type(route['port']) is int and 0 < route['port'] <= 65535,
                 'Access forwarding must name the trusted platform service')
-        service = json.loads(base.run(self.prefix + ['--namespace=platform-access', 'get', 'service',
+        service = json.loads(base.run(self.prefix + ['--namespace=' + expected, 'get', 'service',
             'sandbox-access', '-o=json'], env=self.env))
-        require(service.get('metadata', {}).get('namespace') == 'platform-access'
+        require(service.get('metadata', {}).get('namespace') == expected
                 and service.get('metadata', {}).get('name') == 'sandbox-access'
                 and any(port.get('port') == route['port'] for port in service.get('spec', {}).get('ports', [])),
                 'Access service does not expose the configured TLS port')
@@ -234,11 +287,104 @@ class Cluster:
             raise
 
 
+class CohortCluster(Cluster):
+    def __init__(self, descriptor, row, proofs, directory):
+        self.descriptor, self.row = descriptor, row
+        self.namespace = row['name']
+        connection = descriptor[row['cluster']]
+        self.project, self.location, self.cluster = (connection[key] for key in ('project_id', 'location', 'cluster'))
+        require(re.fullmatch(r'[a-z][a-z0-9-]{4,28}[a-z0-9]', self.project)
+                and re.fullmatch(r'[a-z][a-z0-9-]{1,40}', self.location)
+                and re.fullmatch(r'[a-z][a-z0-9-]{1,39}', self.cluster), 'Invalid cohort cluster connection')
+        self.image_proofs = proofs
+        self.connect(directory)
+        self.verify_namespace()
+
+    def verify_namespace(self):
+        verify_cohort_namespace(self.get('namespace', self.namespace).get('metadata', {}), self.descriptor, self.row)
+
+    def verify_release(self):
+        self.verify_namespace()
+        pods = self.get('pods').get('items', [])
+        require(0 < len(pods) <= 32, 'Unexpected cohort pod population')
+        roles = {'sandbox-access': 'access', 'sandbox-preview': 'preview', 'tls-proxy': 'nginx',
+                 'proxy': 'nginx', 'private-config': 'nginx', 'gateway': 'gateway',
+                 'bootstrap': 'gateway', 'trust': 'adapter', 'kata-adapter': 'adapter', 'controller': 'adapter'}
+        seen = set()
+        allowed = {'access', 'preview', 'nginx'} if self.row['cluster'] == 'systems' else {'gateway', 'adapter'}
+        for pod in pods:
+            metadata, spec, status = (pod.get(key, {}) for key in ('metadata', 'spec', 'status'))
+            require(metadata.get('namespace') == self.namespace and metadata.get('uid')
+                    and not metadata.get('deletionTimestamp') and status.get('phase') in ('Running', 'Succeeded'),
+                    'Cohort pod is unhealthy or outside its namespace')
+            owners = metadata.get('ownerReferences', [])
+            require(len(owners) == 1 and owners[0].get('controller') is True
+                    and owners[0].get('kind') in ('ReplicaSet', 'StatefulSet', 'Job')
+                    and re.fullmatch(r'[a-f0-9-]{36}', owners[0].get('uid', '')),
+                    'Cohort pod is missing its workload owner')
+            require(not spec.get('ephemeralContainers') and not status.get('ephemeralContainerStatuses'),
+                    'Unexpected cohort ephemeral container')
+            for spec_key, status_key in (('containers', 'containerStatuses'), ('initContainers', 'initContainerStatuses')):
+                containers = spec.get(spec_key, [])
+                rows = {row['name']: row for row in status.get(status_key, [])}
+                require(len(rows) == len(containers), 'Cohort container status is incomplete')
+                for container in containers:
+                    name, role = container['name'], roles.get(container['name'])
+                    require(role in allowed and name in rows, 'Unexpected cohort container')
+                    row, proof = rows[name], self.image_proofs[role]
+                    running = spec_key == 'containers' and status['phase'] == 'Running' or container.get('restartPolicy') == 'Always'
+                    state = row.get('state', {})
+                    require((running and row.get('ready') and 'running' in state)
+                            or (not running and state.get('terminated', {}).get('exitCode') == 0),
+                            'Cohort container is not healthy')
+                    image_id = row.get('imageID', '').rsplit('@sha256:', 1)[-1]
+                    require(canonical_image(container['image']) == proof['root_reference']
+                            and image_id in (proof['root_reference'].rsplit(':', 1)[1], proof['platform_sha256']),
+                            'Cohort dependency image differs from its pin')
+                    seen.add(role)
+        require(seen == allowed, 'Cohort dependency coverage is incomplete')
+        return None, pods
+
+
+def snapshot_cohort(descriptor, images, directory):
+    require(isinstance(images, dict) and set(images) == {'access', 'preview', 'gateway', 'adapter', 'nginx'},
+            'All five cohort dependency image pins are required')
+    rows = cohort_namespaces(descriptor)
+    proofs = {name: dependency_proof(reference) for name, reference in images.items()}
+    namespaces = []
+    for row in rows:
+        with tempfile.TemporaryDirectory(prefix='cohort-baseline-', dir=directory) as path:
+            cluster = CohortCluster(descriptor, row, proofs, Path(path))
+            _, pods = cluster.verify_release()
+            namespaces.append({'resource': row, 'pods': pod_state(pods)})
+    return {'release_id': descriptor['release_id'], 'workflow_run_id': str(descriptor['workflow_run_id']),
+            'descriptor': descriptor, 'started_at': int(time.time()), 'dependency_images': images,
+            'image_proofs': proofs, 'namespaces': namespaces}
+
+
+def collect_cohort(descriptor, images, baseline, started_at, ended_at, directory):
+    require(0 < baseline['started_at'] <= started_at <= ended_at <= time.time() + 5
+            and baseline['descriptor'] == descriptor and baseline['dependency_images'] == images,
+            'Missing current cohort observation baseline')
+    rows = cohort_namespaces(descriptor)
+    require([item['resource'] for item in baseline['namespaces']] == rows, 'Cohort namespace baseline changed')
+    results = []
+    for row, before in zip(rows, baseline['namespaces']):
+        with tempfile.TemporaryDirectory(prefix='cohort-evidence-', dir=directory) as path:
+            cluster = CohortCluster(descriptor, row, baseline['image_proofs'], Path(path))
+            results.append({**collect_cluster(cluster, before, started_at, ended_at),
+                'release_id': descriptor['release_id'], 'workflow_run_id': str(descriptor['workflow_run_id']),
+                'namespace_uid': row['uid'], 'cluster': descriptor[row['cluster']], 'baseline': baseline})
+    return results
+
+
 def pod_state(pods):
     return [{'name': pod['metadata']['name'], 'uid': pod['metadata']['uid'],
+             'owner_references': pod['metadata'].get('ownerReferences', []),
              'containers': [{'name': row['name'], 'restart_count': row.get('restartCount', 0),
                              'image_id': row.get('imageID'), 'last_state': row.get('lastState', {})}
-                            for row in pod.get('status', {}).get('containerStatuses', [])]}
+                            for row in [*pod.get('status', {}).get('containerStatuses', []),
+                                        *pod.get('status', {}).get('initContainerStatuses', [])]]}
             for pod in pods]
 
 
@@ -366,60 +512,69 @@ def collect(context, started_at, ended_at, directory):
             'Missing candidate-bound observation baseline')
     with tempfile.TemporaryDirectory(prefix='release-evidence-', dir=directory) as path:
         cluster = Cluster(context, Path(path))
-        verification_error = None
-        try:
-            _, pods = cluster.verify_release()
-        except ValueError as error:
-            cluster.verify_namespace()
-            pods = cluster.get('pods').get('items', [])
-            require(len(pods) <= 32 and all(pod.get('metadata', {}).get('namespace') == cluster.namespace for pod in pods),
-                    'Unexpected namespace pod population')
-            verification_error = str(error)
-        current = pod_state(pods)
-        before = {(pod['name'], row['name']): (pod['uid'], row['restart_count'])
-                  for pod in baseline['pods'] for row in pod['containers']}
-        after = {(pod['name'], row['name']): (pod['uid'], row['restart_count'])
-                 for pod in current for row in pod['containers']}
-        restarts = [{'pod': key[0], 'container': key[1], 'before': before.get(key), 'after': after.get(key)}
-                    for key in sorted(set(before) | set(after)) if before.get(key) != after.get(key)]
-        logs = [{'verification_error': verification_error}] if verification_error else []
-        raw = []
-        since = datetime.datetime.fromtimestamp(started_at, datetime.timezone.utc).isoformat().replace('+00:00', 'Z')
-        for pod in current:
-            for row in pod['containers']:
-                command = cluster.prefix + ['--namespace=' + cluster.namespace, 'logs', pod['name'],
-                    '--container=' + row['name'], '--since-time=' + since, '--timestamps=true', '--limit-bytes=1000000']
-                try:
-                    content = base.run(command, env=cluster.env).decode()
-                except (RuntimeError, UnicodeError):
-                    logs.append({'pod': pod['name'], 'container': row['name'], 'error': 'log_collection_failed'})
-                    continue
-                raw.append({'pod': pod['name'], 'container': row['name'], 'content': content})
-                if len(content.encode()) >= 1000000:
-                    logs.append({'pod': pod['name'], 'container': row['name'], 'error': 'log_evidence_truncated'})
-                for line in content.splitlines():
-                    instant, separator, message = line.partition(' ')
-                    if not separator:
-                        logs.append({'pod': pod['name'], 'container': row['name'], 'error': 'log_timestamp_missing'})
-                        continue
-                    try:
-                        observed = timestamp(instant)
-                    except ValueError:
-                        logs.append({'pod': pod['name'], 'container': row['name'], 'error': 'invalid_log_timestamp'})
-                        continue
-                    if started_at <= observed <= ended_at and unexpected(message):
-                        logs.append({'pod': pod['name'], 'container': row['name'], 'line': line})
-        events = cluster.get('events').get('items', [])
-        for event in events:
-            instant = event.get('eventTime') or event.get('lastTimestamp') or event.get('metadata', {}).get('creationTimestamp')
-            if event.get('type') == 'Warning' and instant and started_at <= timestamp(instant) <= ended_at:
-                logs.append({'event': event})
-        cloud = cloud_logs(cluster, started_at, ended_at)
-        logs.extend({'cloud_log': entry} for entry in cloud['entries'])
-        logs.extend(cloud['errors'])
+        return {**collect_cluster(cluster, baseline, started_at, ended_at),
+                'tenant_id': cluster.tenant, 'installation_id': context['identity']['installation_id'],
+                'manifest_digest': context['digest']}
+
+
+def collect_cluster(cluster, baseline, started_at, ended_at):
+    verification_error = None
+    try:
+        _, pods = cluster.verify_release()
+    except ValueError as error:
         cluster.verify_namespace()
-        return {'tenant_id': cluster.tenant, 'namespace': cluster.namespace,
-                'installation_id': context['identity']['installation_id'], 'manifest_digest': context['digest'],
-                'started_at': started_at, 'ended_at': ended_at, 'logs': logs, 'restarts': restarts,
-                'raw_logs': raw, 'pods': current, 'events': events, 'cloud_logs': cloud,
-                'image_proofs': list(cluster.image_proofs.values())}
+        pods = cluster.get('pods').get('items', [])
+        require(len(pods) <= 32 and all(pod.get('metadata', {}).get('namespace') == cluster.namespace for pod in pods),
+                'Unexpected namespace pod population')
+        verification_error = str(error)
+    current = pod_state(pods)
+    before = {(pod['name'], row['name']): (pod['uid'], row['restart_count'])
+              for pod in baseline['pods'] for row in pod['containers']}
+    after = {(pod['name'], row['name']): (pod['uid'], row['restart_count'])
+             for pod in current for row in pod['containers']}
+    restarts = [{'pod': key[0], 'container': key[1], 'before': before.get(key), 'after': after.get(key)}
+                for key in sorted(set(before) | set(after)) if before.get(key) != after.get(key)]
+    owners_before = {pod['name']: pod.get('owner_references', []) for pod in baseline['pods']}
+    for pod in current:
+        if owners_before.get(pod['name']) != pod['owner_references']:
+            restarts.append({'pod': pod['name'], 'error': 'workload_owner_changed'})
+    logs = [{'verification_error': verification_error}] if verification_error else []
+    raw = []
+    since = datetime.datetime.fromtimestamp(started_at, datetime.timezone.utc).isoformat().replace('+00:00', 'Z')
+    for pod in current:
+        for row in pod['containers']:
+            command = cluster.prefix + ['--namespace=' + cluster.namespace, 'logs', pod['name'],
+                '--container=' + row['name'], '--since-time=' + since, '--timestamps=true', '--limit-bytes=1000000']
+            try:
+                content = base.run(command, env=cluster.env).decode()
+            except (RuntimeError, UnicodeError):
+                logs.append({'pod': pod['name'], 'container': row['name'], 'error': 'log_collection_failed'})
+                continue
+            raw.append({'pod': pod['name'], 'container': row['name'], 'content': content})
+            if len(content.encode()) >= 1000000:
+                logs.append({'pod': pod['name'], 'container': row['name'], 'error': 'log_evidence_truncated'})
+            for line in content.splitlines():
+                instant, separator, message = line.partition(' ')
+                if not separator:
+                    logs.append({'pod': pod['name'], 'container': row['name'], 'error': 'log_timestamp_missing'})
+                    continue
+                try:
+                    observed = timestamp(instant)
+                except ValueError:
+                    logs.append({'pod': pod['name'], 'container': row['name'], 'error': 'invalid_log_timestamp'})
+                    continue
+                if started_at <= observed <= ended_at and unexpected(message):
+                    logs.append({'pod': pod['name'], 'container': row['name'], 'line': line})
+    events = cluster.get('events').get('items', [])
+    for event in events:
+        instant = event.get('eventTime') or event.get('lastTimestamp') or event.get('metadata', {}).get('creationTimestamp')
+        if event.get('type') == 'Warning' and instant and started_at <= timestamp(instant) <= ended_at:
+            logs.append({'event': event})
+    cloud = cloud_logs(cluster, started_at, ended_at)
+    logs.extend({'cloud_log': entry} for entry in cloud['entries'])
+    logs.extend(cloud['errors'])
+    cluster.verify_namespace()
+    return {'namespace': cluster.namespace,
+            'started_at': started_at, 'ended_at': ended_at, 'logs': logs, 'restarts': restarts,
+            'raw_logs': raw, 'pods': current, 'events': events, 'cloud_logs': cloud,
+            'image_proofs': list(cluster.image_proofs.values())}

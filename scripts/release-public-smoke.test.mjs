@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {publicOrigin, validateConfig, installedProof, sandboxProof, conversationContext, validateIdentity, observationMinimum, firstPartyMatcher, ensureProject} from './release-public-smoke.mjs';
+import {publicOrigin, validateConfig, installedProof, sandboxProof, conversationContext, validateIdentity, observationMinimum, firstPartyMatcher, ensureProject, previewPrefix, previewOriginMatches} from './release-public-smoke.mjs';
 const hash = 'a'.repeat(64);
 const config = {schema_version: 1, producer: 'gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main', workflow_run_id: '123', release_id: 'candidate-1', stage: 'developer-preview', manifest_digest: hash, tenant_id: 'release-test-1', installation_id: 'install-1', instance_id: 'instance-1', target: 'linux-amd64', public_url: 'https://release-test.example', identity_file: '/private/identity.json', state_file: '/private/state.json', artifacts: {studio: '1.0.0'}, artifact_digests: {studio: hash}, feature_flags: {'studio.release-details': true}, initial_track: 'general-release', initial_manifest_digest: hash, initial_evidence_uri: 'gs://test-evidence/immutable/initial.json', evidence_uri: 'gs://test-evidence/immutable/final.json', preview: {conversation_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', sandbox_name: 'sandbox-1', port: 8080, body_marker: 'release-test-marker'}};
 function report() { return {status: {installed_track: config.stage, manifest_digest: hash, installed: {target: config.target, artifacts: config.artifacts}, artifact_digests: config.artifact_digests, feature_flags: config.feature_flags, phase: 'ready'}}; }
@@ -93,6 +93,27 @@ test('first-party error collection includes only the configured federation autho
   assert.equal(matches('https://pv-arbitrary.example.test/'), false);
   const direct = firstPartyMatcher('https://release.example.test', {email: identity.email, password: identity.password});
   assert.equal(direct('https://identity.example.test/assets/login.js'), false);
+});
+
+test('isolated preview hosts bind the exact enrolled release prefix and domain', () => {
+  const release = '0123456789ab' + 'a'.repeat(52);
+  const prefix = 'pv-r0123456789ab';
+  const host = `https://${prefix}-${'b'.repeat(32)}.example.test/`;
+  assert.equal(previewPrefix(undefined, release), 'pv');
+  assert.equal(previewPrefix(prefix, release), prefix);
+  assert.equal(validateConfig({...config, release_id: release, preview_host_prefix: prefix}, 'qualify').preview_host_prefix, prefix);
+  assert.equal(previewOriginMatches(host, 'https://release.example.test', prefix), true);
+  const identity = {email: 'test@example.test', password: 'private-fixture-secret'};
+  const matches = firstPartyMatcher('https://release.example.test', identity, prefix);
+  assert.equal(matches(host + 'asset.js'), true);
+  for (const value of [`https://pv-${'b'.repeat(32)}.example.test/`, `https://pv-r000000000000-${'b'.repeat(32)}.example.test/`, host.replace('.example.test', '.other.test')]) {
+    assert.equal(previewOriginMatches(value, 'https://release.example.test', prefix), false);
+    assert.equal(matches(value), false);
+  }
+  for (const value of ['pv-anything', prefix + '-', 'pv-r000000000000']) {
+    assert.throws(() => previewPrefix(value, release));
+    assert.throws(() => validateConfig({...config, release_id: release, preview_host_prefix: value}, 'qualify'));
+  }
 });
 
 test('hosted status omits native target only with exact Kubernetes contract and candidate proof', () => {

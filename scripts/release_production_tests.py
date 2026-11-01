@@ -4,6 +4,7 @@ The SRE rollout is the durable owner. This module performs only its next step;
 tenant creation and deletion resume the same enrolled identities after a retry.
 """
 import hashlib
+import http.client
 import datetime
 import json
 import os
@@ -11,6 +12,7 @@ from pathlib import Path
 import re
 import select
 import subprocess
+import sys
 import time
 import uuid
 import urllib.error
@@ -18,6 +20,7 @@ import urllib.parse
 import urllib.request
 
 import release_fixture_transport
+import release_fixture_kubernetes
 
 PRODUCER = 'gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main'
 TARGETS = {'kubernetes-linux-x86_64', 'docker-linux-arm64', 'local-darwin-arm64',
@@ -72,7 +75,7 @@ class Manager:
         self.url = config['manager_url'].rstrip('/')
         self.invoker = config.get('manager_invoker_service_account')
 
-    def call(self, method, path, body=None, missing=False):
+    def call(self, method, path, body=None, missing=False, deadline=None):
         # Tokens remain in memory, never command arguments or release evidence.
         command = ['gcloud', 'auth', 'print-identity-token']
         if self.invoker:
@@ -84,8 +87,11 @@ class Manager:
             headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'},
             data=None if body is None else json.dumps(body).encode())
         def send():
+            remaining = 140 if deadline is None else deadline - time.time()
+            if remaining <= 0:
+                raise ManagerDeadlineExpired('Tenant manager provisioning deadline expired')
             try:
-                with urllib.request.urlopen(request, timeout=140) as response:
+                with urllib.request.urlopen(request, timeout=min(140, remaining)) as response:
                     status, raw = response.status, response.read(2 * 1024**2)
             except urllib.error.HTTPError as error:
                 if missing and error.code == 404:
@@ -106,6 +112,12 @@ class Manager:
                 if locked:
                     raise ManagerMutationLocked(error.code, method) from None
                 raise ManagerError(error.code, method) from None
+            except urllib.error.URLError as error:
+                if not isinstance(error.reason, (TimeoutError, ConnectionError)):
+                    raise
+                raise ManagerTransportUncertain(method) from None
+            except (TimeoutError, ConnectionError, http.client.IncompleteRead):
+                raise ManagerTransportUncertain(method) from None
             value = json.loads(raw)
             require(status in (200, 202) and value.get('success') is True,
                     'Tenant manager did not confirm operation')
@@ -121,6 +133,17 @@ class ManagerError(RuntimeError):
 
 class ManagerMutationLocked(ManagerError):
     """The manager confirmed that its mutation fence was busy before effects."""
+
+
+class ManagerTransportUncertain(RuntimeError):
+    """Transport ended without confirming whether the manager committed effects."""
+
+    def __init__(self, method):
+        super().__init__(f'Tenant manager {method} transport ended without confirmation')
+
+
+class ManagerDeadlineExpired(RuntimeError):
+    """No further request may start after the owning provisioning deadline."""
 
 
 def stable_selection(manager, config):
@@ -197,20 +220,33 @@ def wait_ready(manager, tenant, track, digest, entry, deadline):
 def provision(manager, tenant, request, deadline):
     path = '/v1/tenants/' + tenant
     while time.time() < deadline:
-        current = manager.call('GET', path, missing=True)
+        try:
+            current = manager.call('GET', path, missing=True, deadline=deadline)
+        except ManagerDeadlineExpired:
+            break
+        except ManagerTransportUncertain:
+            # Never repeat a write until the same tenant can be reconciled.
+            time.sleep(min(10, max(0, deadline - time.time())))
+            continue
         if current and current['state'] == 'ready':
             return current
         require(not current or current['state'] not in ('deleting', 'deleted'),
                 'Release-owned tenant is already being deleted')
+        if time.time() >= deadline:
+            break
         try:
-            current = manager.call('PUT', path, request)
+            current = manager.call('PUT', path, request, deadline=deadline)
+        except ManagerDeadlineExpired:
+            break
+        except (ManagerTransportUncertain, ManagerMutationLocked):
+            current = None
         except ManagerError as error:
             if error.status not in (429, 503, 504):
                 raise
             current = None
         if current and current['state'] == 'ready':
             return current
-        time.sleep(10)
+        time.sleep(min(10, max(0, deadline - time.time())))
     raise RuntimeError('Release-owned tenant provisioning did not complete')
 
 
@@ -229,6 +265,100 @@ def immutable_json(storage, rollout, directory, prefix, value):
     return {'uri': uri, 'sha256': digest}
 
 
+def cohort_preview_prefix(release_id, value='pv'):
+    require(value == 'pv' or isinstance(release_id, str) and re.fullmatch(r'[a-f0-9]{64}', release_id)
+            and value == 'pv-r' + release_id[:12], 'Preview prefix must identify the enrolled release cohort')
+    return value
+
+
+def cohort_cleanup_descriptor(record, config):
+    preview_prefix = cohort_preview_prefix(record.get('digest'), config.get('preview_host_prefix', 'pv'))
+    descriptor = config.get('release_cohort')
+    require((preview_prefix == 'pv') == (descriptor is None), 'Isolated preview prefix requires its cleanup descriptor')
+    if descriptor is None:
+        return None
+    workflow = (record.get('production_test') or {}).get('workflow_run_id') or os.environ.get('GITHUB_RUN_ID')
+    fields = {'schema_version', 'release_id', 'workflow_run_id', 'expires_at', 'systems', 'sandboxes', 'resources'}
+    require(isinstance(descriptor, dict) and set(descriptor) == fields and descriptor['schema_version'] == 1
+            and descriptor['release_id'] == record['digest']
+            and workflow is not None and str(descriptor['workflow_run_id']) == str(workflow)
+            and type(descriptor['expires_at']) is int
+            and isinstance(descriptor['resources'], list) and 0 < len(descriptor['resources']) <= 32,
+            'Cohort cleanup descriptor differs from the enrolled release')
+    require(all(isinstance(descriptor[name], dict) and set(descriptor[name]) == {'project_id', 'location', 'cluster'}
+                for name in ('systems', 'sandboxes')), 'Invalid cohort cleanup cluster descriptor')
+    require(all(isinstance(row, dict) and set(row) == {'cluster', 'kind', 'name', 'namespace', 'uid'}
+                and row['cluster'] in ('systems', 'sandboxes')
+                and row['kind'] in ('Namespace', 'ClusterRole', 'ClusterRoleBinding')
+                for row in descriptor['resources']), 'Invalid cohort cleanup resource descriptor')
+    return descriptor
+
+
+def cohort_command(action, payload, record, rollout, storage, directory, timeout=300):
+    require(action in ('cleanup', 'enroll-preview') and timeout > 0, 'Invalid cohort operation')
+    path = directory / ('release-cohort-' + action + '-config.json')
+    write_private(path, payload)
+    config_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+    tool = Path(rollout.__file__).resolve().parents[1] / 'sandbox-runtime/release_cohort.py'
+    try:
+        result = subprocess.run([sys.executable, str(tool), action, '--config', str(path)],
+                                capture_output=True, text=True, timeout=timeout)
+        execution = {'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
+    except subprocess.TimeoutExpired as error:
+        text = lambda value: value.decode('utf-8', 'replace') if isinstance(value, bytes) else value or ''
+        execution = {'returncode': None, 'stdout': text(error.stdout), 'stderr': text(error.stderr), 'timed_out': True}
+    execution.update(action=action, release_id=record['digest'],
+                     config_sha256=config_sha256)
+    require(len(execution['stdout']) <= 65536 and len(execution['stderr']) <= 65536, 'Oversized cohort command diagnostics')
+    write_private(directory / ('cohort-' + action + '-command.json'), execution)
+    evidence = immutable_json(storage, rollout, directory,
+        rollout.PREFIX + '/releases/tracks/' + record['digest'] + '/cohort-' + action,
+        execution)
+    require(execution['returncode'] == 0, 'Release-owned cohort ' + action + ' failed')
+    return {'receipt': json.loads(execution['stdout']), 'evidence': evidence}
+
+
+def cleanup_cohort(descriptor, record, rollout, storage, directory):
+    if descriptor is None:
+        return None
+    result = cohort_command('cleanup', descriptor, record, rollout, storage, directory)
+    receipt = result['receipt']
+    require(isinstance(receipt, dict) and receipt.get('cleaned') is True
+            and receipt.get('release_id') == record['digest']
+            and str(receipt.get('workflow_run_id')) == str(record['production_test']['workflow_run_id']),
+            'Cohort cleanup did not verify the enrolled release')
+    return result
+
+
+def cohort_enrollment_descriptor(record, config):
+    descriptor = cohort_cleanup_descriptor(record, config)
+    if descriptor is None:
+        return None
+    services = config.get('release_test_services')
+    require(isinstance(services, dict) and services.get('release_id') == descriptor['release_id']
+            and str(services.get('workflow_run_id')) == str(descriptor['workflow_run_id'])
+            and services.get('expires_at') == descriptor['expires_at']
+            and services.get('preview_host_prefix') == config['preview_host_prefix']
+            and time.time() < descriptor['expires_at'], 'Cohort service descriptor differs or has expired')
+    return {'cohort': descriptor, 'services': services}
+
+
+def refresh_cohort_preview(record, config, contexts, rollout, storage, directory):
+    descriptor = cohort_enrollment_descriptor(record, config)
+    if descriptor is None:
+        return None
+    timeout = min(300, descriptor['cohort']['expires_at'] - time.time(),
+                  record['production_test']['expires_at'] - time.time())
+    result = cohort_command('enroll-preview', descriptor, record, rollout, storage, directory, timeout)
+    tenants = result['receipt'].get('tenants') if isinstance(result['receipt'], dict) else None
+    expected = {context['identity']['tenant_id'] for context, _ in contexts}
+    enrolled = {tenant['tenant_id'] for stage in record['production_test']['stages'].values() for tenant in stage['tenants']}
+    require(isinstance(tenants, list) and all(isinstance(tenant, str) for tenant in tenants)
+            and expected and len(tenants) == len(set(tenants)) and expected <= set(tenants) <= enrolled,
+            'Cohort Preview has not enrolled the expected tenants')
+    return result
+
+
 def browser_input(directory, context, state):
     identity = context['identity']
     target = identity['target']
@@ -237,6 +367,7 @@ def browser_input(directory, context, state):
     write_private(credentials, context['user'])
     result = dict(schema_version=1, producer=PRODUCER, workflow_run_id=context['workflow_run_id'],
         release_id=context['release_id'], stage=context['stage'], manifest_digest=context['digest'],
+        preview_host_prefix=cohort_preview_prefix(context['release_id'], context.get('preview_host_prefix', 'pv')),
         **{name: identity[name] for name in ('tenant_id', 'installation_id', 'instance_id', 'target', 'public_url')},
         artifacts={name: entry['components'][name]['version'] for name in entry['targets'][target]['components']},
         artifact_digests={name: entry['components'][name]['artifacts'][target]['sha256']
@@ -294,7 +425,7 @@ def unexpected_journal(row):
         'Out of memory', 'Killed process', 'Dumped core'))
 
 
-def cloud_evidence(config, contexts, started_at, directory, storage, rollout, prefix):
+def cloud_evidence(config, contexts, started_at, directory, storage, rollout, prefix, cohort_baseline=None):
     evidence = []
     for context, _ in contexts:
         identity = context['identity']
@@ -321,6 +452,9 @@ def cloud_evidence(config, contexts, started_at, directory, storage, rollout, pr
         failures = [row for row in rows if unexpected_journal(row)]
         evidence.append({'tenant_id': identity['tenant_id'], 'filter': query,
                          'logs': logs, 'journal': rows, 'unexpected_journal': failures})
+    if cohort_baseline is not None:
+        evidence.extend(release_fixture_kubernetes.collect_cohort(config['release_cohort'],
+            config['dependency_images'], cohort_baseline, started_at, int(time.time()), directory))
     pointer = immutable_json(storage, rollout, directory, prefix + '/cloud-logs', evidence)
     require(all(not item['logs'] and not item.get('unexpected_journal', []) and not item.get('restarts', []) for item in evidence),
             'Unexpected candidate cloud/journal errors or restarts')
@@ -359,11 +493,17 @@ def signed_smoke(reports, contexts, record, stage, workflow, directory, prefix, 
     return retry_mutation(rollout, rollout.public_smoke, record['digest'], signed, key, storage)
 
 
-def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout, storage, key, manager, config):
+def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout, storage, key, manager, config, cohort_preview=None):
     """Run both early browsers together while the existing collector accrues health."""
     processes = []
     attempt = str(time.time_ns())
+    cohort_baseline = None
     try:
+        baseline_evidence = None
+        if config.get('release_cohort') is not None:
+            cohort_baseline = release_fixture_kubernetes.snapshot_cohort(
+                cohort_cleanup_descriptor(record, config), config.get('dependency_images'), directory)
+            baseline_evidence = immutable_json(storage, rollout, directory, prefix + '/cohort-baseline', cohort_baseline)
         for context, state in contexts:
             output = directory / (context['identity']['tenant_id'] + '-qualify-' + attempt)
             path = directory / (context['identity']['tenant_id'] + '-browser.json')
@@ -396,7 +536,8 @@ def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout
                 storage.immutable(output / 'initial-browser-evidence.json', report['evidence']['uri'])
                 manager.call('POST', '/v1/runtime/tracks/canary', report)
                 initial.append(report)
-            record = signed_smoke(initial, contexts, record, stage, workflow, directory, prefix, rollout, storage, key)
+            record = signed_smoke(initial, contexts, record, stage, workflow, directory, prefix, rollout, storage, key,
+                                  {'cohort_baseline': baseline_evidence} if baseline_evidence else None)
         stable = None if stage == 'general-release' else stable_selection(manager, config)
         next_scan = 0
         while any(process.poll() is None for process, _ in processes):
@@ -416,8 +557,22 @@ def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout
             manager.call('POST', '/v1/runtime/tracks/canary', report)
             reports.append(report)
         logs = cloud_evidence(config, contexts, min(report['started_at'] for report in reports),
-                              directory, storage, rollout, prefix)
+                              directory, storage, rollout, prefix, cohort_baseline)
+        if cohort_preview is not None:
+            logs = {'runtime': logs, 'cohort_preview': cohort_preview}
         return signed_smoke(reports, contexts, record, stage, workflow, directory, prefix, rollout, storage, key, logs)
+    except Exception as error:
+        if cohort_baseline is not None:
+            try:
+                diagnostics = release_fixture_kubernetes.collect_cohort(config['release_cohort'],
+                    config['dependency_images'], cohort_baseline, cohort_baseline['started_at'], int(time.time()), directory)
+            except Exception as diagnostic_error:
+                diagnostics = {'baseline': cohort_baseline, 'collection_error': str(diagnostic_error)}
+            try:
+                immutable_json(storage, rollout, directory, prefix + '/cohort-diagnostics', diagnostics)
+            except Exception as preserve_error:
+                error.add_note('Could not preserve cohort diagnostics: ' + str(preserve_error))
+        raise
     finally:
         for process, output in processes:
             if process.poll() is None:
@@ -428,11 +583,22 @@ def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout
                 immutable_json(storage, rollout, directory, prefix + '/diagnostics', json.loads(path.read_bytes()))
 
 
+def enrollment_request(record, stage, workflow, digest, expires):
+    request = {'schema_version': 1, 'producer': PRODUCER, 'release_id': record['digest'],
+               'workflow_run_id': str(workflow), 'stage': stage, 'candidate_digest': digest,
+               'expires_at': int(expires)}
+    if stage == 'general-release' or stage == 'developer-preview' and 'baseline_repair' in record:
+        request['purpose'] = 'baseline_repair'
+    return request
+
+
 def run_stage(record, stage, rollout, storage, key, directory, config, manager):
     baseline = stage == 'general-release' and 'baseline_repair' in record
     require(baseline or stage in ('developer-preview', 'early-release'), 'Unsupported release test stage')
     require(set(record['source_entry']['targets']) == TARGETS
             and set(record['entry']['targets']) == TARGETS, 'Complete five-target candidate required')
+    preview_host_prefix = cohort_preview_prefix(record['digest'], config.get('preview_host_prefix', 'pv'))
+    cohort_enrollment_descriptor(record, config)
     before = None if baseline else stable_selection(manager, config)
     workflow = (record.get('production_test') or {}).get('workflow_run_id') or int(os.environ['GITHUB_RUN_ID'])
     roles = ['early-1', 'early-2'] if stage == 'early-release' else ['preview']
@@ -456,12 +622,7 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
     for role in roles:
         identifier = tenant_id(record['digest'], role)
         require(identifier not in config['protected_tenant_ids'], 'Protected identity cannot be enrolled')
-        request = {
-            'schema_version': 1, 'producer': PRODUCER, 'release_id': record['digest'],
-            'workflow_run_id': str(workflow), 'stage': stage, 'candidate_digest': digest,
-            'expires_at': int(expires)}
-        if baseline or 'baseline_repair' in record:
-            request['purpose'] = 'baseline_repair'
+        request = enrollment_request(record, stage, workflow, digest, expires)
         enrollment = manager.call('PUT', '/v1/tenants/' + identifier + '/release-test', request)
         require(enrollment['operation_id'] == operation_id(record['digest'], workflow, identifier),
                 'Enrolled operation differs from deterministic lifecycle operation')
@@ -479,10 +640,13 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
         context = {'origin': origin, 'user': credentials['user'], 'identity': identity,
                    'entry': entry, 'digest': digest, 'workflow_run_id': str(workflow),
                    'release_id': record['digest'], 'stage': stage,
+                   'preview_host_prefix': preview_host_prefix,
                    'fixture': credentials.get('fixture', {}), 'role': role, 'project_id': provisioned['project_id'],
                    'ssh_key_file': config.get('test_ssh_key_file'),
                    'placement': provisioned.get('placement'),
                    'kubernetes': config.get('kubernetes')}
+        if config.get('release_cohort') is not None:
+            context['release_cohort'] = cohort_cleanup_descriptor(record, config)
         if baseline:
             context['purpose'] = 'baseline_repair'
         state = directory / (identity['tenant_id'] + '-state.json')
@@ -528,13 +692,15 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
             if peer['origin'] != context['origin']:
                 context['peer'] = {'tenant_id': peer['identity']['tenant_id'], 'public_url': peer['origin'],
                                    'thread_id': json.loads(peer_state.read_bytes())['thread_id']}
-    record = qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout, storage, key, manager, config)
+    cohort_preview = refresh_cohort_preview(record, config, contexts, rollout, storage, directory)
+    record = qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout, storage, key, manager, config, cohort_preview)
     if not baseline:
         require(stable_selection(manager, config) == before, 'Protected stable selection changed during test stage')
     return record
 
 
 def cleanup(record, rollout, storage, key, directory, config, manager):
+    descriptor = cohort_cleanup_descriptor(record, config)
     incomplete_repair = (record.get('status') == 'cleanup_required'
                          and record.get('baseline_repair', {}).get('status') != 'complete')
     if incomplete_repair:
@@ -569,6 +735,7 @@ def cleanup(record, rollout, storage, key, directory, config, manager):
                 raise RuntimeError('Release-owned tenant cleanup is incomplete')
             receipts.append({'tenant_id': identifier, 'operation_id': tenant['operation_id'],
                 'deletion_operation_id': deleted['operation_id'], 'status': 'absent'})
+    cohort = cleanup_cohort(descriptor, record, rollout, storage, directory)
     after = (release_baseline_repair.protected_state(config) if incomplete_repair
              else stable_selection(manager, config))
     require(after == before, 'Protected stable selection changed during cleanup')
@@ -576,7 +743,8 @@ def cleanup(record, rollout, storage, key, directory, config, manager):
         'workflow_run_id': production['workflow_run_id'], 'release_id': record['digest'],
         'completed_at': int(time.time()), 'tenants': receipts,
         'evidence': immutable_json(storage, rollout, directory,
-            rollout.PREFIX + '/releases/tracks/' + record['digest'] + '/cleanup', receipts)}
+            rollout.PREFIX + '/releases/tracks/' + record['digest'] + '/cleanup',
+            {'tenants': receipts, 'release_cohort': cohort} if cohort else receipts)}
     path, signed = directory / 'cleanup.json', directory / 'cleanup.signed.json'
     path.write_bytes(rollout.tracks.encoded(receipt))
     rollout.release.sign(path, key, signed, validator=lambda value: value)
