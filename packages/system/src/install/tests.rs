@@ -15,7 +15,7 @@ fn parser_retains_explicit_install_options() {
         &[
             "install",
             "--scope",
-            "foundry",
+            "standalone",
             "--port-offset",
             "1000",
             "--release-dir",
@@ -24,7 +24,7 @@ fn parser_retains_explicit_install_options() {
         .map(String::from),
     )
     .unwrap();
-    assert_eq!(options.scope, "foundry");
+    assert_eq!(options.scope, "standalone");
     assert_eq!(options.port_offset, 1000);
     assert!(matches!(options.source, ReleaseSource::Directory(_)));
 }
@@ -89,7 +89,7 @@ fn manifest() -> Value {
     let id = format!("sha256:{digest}");
     json!({"schemaVersion":1,"repository":"gethamster/system","platform":"aarch64-apple-darwin","version":"0.1.1",
  "applications":{"agent":{"local":{"asset":"native.tar.gz"}}},
- "images":{"shared/sandbox/native-base":{"imageId":id,"runtimeAlias":"adam-sandbox-base:latest","sourceCommit":"a642f5ee561619ab6c04a79c8e020bdaffb02eb6"},"local/core/registry":{"imageId":id},"local/workspace/postgres":{"imageId":id},"foundry/core/registry":{"imageId":format!("sha256:{}","b".repeat(64))}},
+ "images":{"shared/sandbox/native-base":{"imageId":id,"runtimeAlias":"adam-sandbox-base:latest","sourceCommit":"a642f5ee561619ab6c04a79c8e020bdaffb02eb6"},"local/core/registry":{"imageId":id},"local/workspace/postgres":{"imageId":id},"standalone/core/registry":{"imageId":format!("sha256:{}","b".repeat(64))}},
  "imageArchives":[{"asset":"runtime.tar.gz","imageIds":[id]}],
  "assets":{"studio-0.1.1-aarch64-apple-darwin.tar.gz":{"bytes":0,"sha256":digest},"system-0.1.1-resources.tar.gz":{"bytes":0,"sha256":digest},"native.tar.gz":{"bytes":0,"sha256":digest},"runtime.tar.gz":{"bytes":0,"sha256":digest}}})
 }

@@ -288,16 +288,16 @@ async fn local_principal_or_trust_corruption_fails_before_gateway() {
     replace_binding(&g, binding.clone());
     error(snapshot(&g.app, "tenant-a").await, "binding_invalid");
     binding.tenant_principal = subject;
-    binding.foundry_ca_pem = None;
+    binding.studio_ca_pem = None;
     replace_binding(&g, binding.clone());
     error(
         snapshot(&g.app, "tenant-a").await,
-        "foundry_trust_unavailable",
+        "studio_trust_unavailable",
     );
-    binding.foundry_ca_pem = Some("invalid".into());
+    binding.studio_ca_pem = Some("invalid".into());
     replace_binding(&g, binding.clone());
     error(snapshot(&g.app, "tenant-a").await, "trust_invalid");
-    binding.foundry_ca_pem = Some(
+    binding.studio_ca_pem = Some(
         std::fs::read_to_string(&g.app.config.private_ca_file).expect("isolated test fixture"),
     );
     replace_binding(&g, binding);

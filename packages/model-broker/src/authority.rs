@@ -20,7 +20,7 @@ impl Authority {
                 && url.query().is_none()
                 && url.fragment().is_none()
                 && url.path() == "/",
-            "invalid Foundry endpoint"
+            "invalid Studio endpoint"
         );
         let token = Zeroizing::new(token.trim().to_owned());
         ensure!(
@@ -28,7 +28,7 @@ impl Authority {
             "invalid authority credential"
         );
         let roots = reqwest::Certificate::from_pem_bundle(ca.as_bytes())?;
-        ensure!(!roots.is_empty(), "empty Foundry trust bundle");
+        ensure!(!roots.is_empty(), "empty Studio trust bundle");
         let mut builder = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -61,7 +61,7 @@ impl Authority {
                 .await?;
             ensure!(
                 response.status().is_success(),
-                "Foundry denied model access"
+                "Studio denied model access"
             );
             let mut bytes = Vec::new();
             let mut stream = response.bytes_stream();
@@ -76,6 +76,6 @@ impl Authority {
             Ok(serde_json::from_slice(&bytes)?)
         })
         .await
-        .map_err(|_| anyhow::anyhow!("Foundry authority timeout"))?
+        .map_err(|_| anyhow::anyhow!("Studio authority timeout"))?
     }
 }

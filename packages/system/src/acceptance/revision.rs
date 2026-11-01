@@ -1,6 +1,6 @@
 use super::{
     core::Acceptance,
-    flow::{FEEDBACK, FOUNDRY_FEEDBACK, Pending, again},
+    flow::{FEEDBACK, Pending, STUDIO_FEEDBACK, again},
     gates::*,
 };
 use anyhow::{Result, ensure};
@@ -29,7 +29,7 @@ fn readback(
     inspection: &Value,
     id: &str,
     prior: &[Value],
-    foundry: bool,
+    studio: bool,
 ) -> Result<(Option<Value>, Option<Value>, bool)> {
     let steps = inspection["steps"]
         .as_array()
@@ -44,7 +44,7 @@ fn readback(
         native.len() <= 1 && !(existing.is_some() && !native.is_empty()),
         "multiple feedback workers require reconciliation"
     );
-    if foundry {
+    if studio {
         ensure!(
             native.first().is_none_or(|s| s["name"]
                 .as_str()
@@ -120,10 +120,10 @@ impl Acceptance {
                 )[..20]
             )
         };
-        let foundry = self.scope == "foundry";
+        let studio = self.scope == "standalone";
         let (inspection, mut existing) = loop {
             let inspected = self.bridge("inspect", json!({}))?;
-            let (existing, native, notified) = readback(&inspected, &id, &prior, foundry)?;
+            let (existing, native, notified) = readback(&inspected, &id, &prior, studio)?;
             if let Some(native) = native {
                 return self.revision_record(
                     started,
@@ -139,7 +139,7 @@ impl Acceptance {
             }
             again(started, wait, 2)?;
         };
-        let summary = if foundry && existing.is_some() {
+        let summary = if studio && existing.is_some() {
             json!({})
         } else {
             self.bridge("summary", json!({}))?
@@ -148,21 +148,21 @@ impl Acceptance {
             .as_array()
             .and_then(|steps| steps.iter().find(|s| s["name"] == "review"));
         ensure!(
-            (foundry && existing.is_some())
+            (studio && existing.is_some())
                 || ((summary["status"] == "succeeded"
-                    || (!foundry && summary["status"] == "running"))
+                    || (!studio && summary["status"] == "running"))
                     && summary["run"]["branch_ref"] == branch
                     && summary["run"]["head_commit_sha"] == target
                     && run["head_commit_sha"] == target
                     && review.is_some_and(|s| s["state"] == "succeeded")),
             "Run must complete review at feedback commit before revision"
         );
-        let instruction = if foundry {
-            FOUNDRY_FEEDBACK
+        let instruction = if studio {
+            STUDIO_FEEDBACK
         } else {
             FEEDBACK[self.index()]
         };
-        let mut spec = if foundry {
+        let mut spec = if studio {
             json!({"id":id,"kind":"agent","role":"worker","needs":["review"],"scope":["internal/signals/server.go","internal/signals/server_test.go"],"tools":["read_file","search","write_file","apply_patch","command"],"acceptance":["Go regression test covers status, service, and contract","Docker checks target passes","revision committed on the same Run branch"],"attempts":1})
         } else {
             let source = inspection["steps"]
@@ -180,7 +180,7 @@ impl Acceptance {
         spec["instructions"] = json!(format!(
             "{instruction} The feedback targets exact commit {target}. Continue this existing Run branch; do not submit another Run or create a PR."
         ));
-        if !foundry {
+        if !studio {
             let (latest, native, notified) =
                 readback(&self.bridge("inspect", json!({}))?, &id, &prior, false)?;
             if let Some(native) = native {
@@ -201,7 +201,7 @@ impl Acceptance {
                 return Err(Pending.into());
             }
         }
-        let keys = if foundry {
+        let keys = if studio {
             spec.as_object()
                 .unwrap()
                 .keys()
@@ -215,7 +215,7 @@ impl Acceptance {
         } else {
             let submitted = self.bridge("add_steps", json!({"steps":[spec]}));
             let (observed, native, _) =
-                readback(&self.bridge("inspect", json!({}))?, &id, &prior, foundry)?;
+                readback(&self.bridge("inspect", json!({}))?, &id, &prior, studio)?;
             ensure!(
                 native.is_none(),
                 "unexpected native revision during explicit scheduling"
@@ -244,7 +244,7 @@ impl Acceptance {
 mod tests {
     use super::*;
     #[test]
-    fn revision_readback_rejects_duplicates_and_foreign_foundry_steps() {
+    fn revision_readback_rejects_duplicates_and_foreign_studio_steps() {
         let one = json!({"steps":[{"name":"implement.followup-aabbccdd"}],"workers":[]});
         assert!(readback(&one, "explicit", &[], true).unwrap().1.is_some());
         let two = json!({"steps":[{"name":"explicit"},{"name":"implement.followup-aabbccdd"}],"workers":[]});

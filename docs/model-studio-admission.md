@@ -1,6 +1,6 @@
-# Foundry model admission
+# Studio model admission
 
-Foundry owns connection selection and call accounting; the central trusted broker
+Studio owns connection selection and call accounting; the central trusted broker
 owns provider identities, token exchange and provider HTTP. This layer stores no
 provider credentials. Normal System ingress and the existing signed native broker
 callback cannot call the new model claim, authorization or completion routes.
@@ -9,12 +9,12 @@ callback cannot call the new model claim, authorization or completion routes.
 
 Hosted mode requires all three values:
 
-- `FOUNDRY_MODEL_TENANT_ID`: trusted placement, ASCII letters/digits/hyphen, 1–128 characters.
-- `FOUNDRY_MODEL_BROKER_AUTHORITY`: independent 32–256 printable ASCII secret.
+- `STUDIO_MODEL_TENANT_ID`: trusted placement, ASCII letters/digits/hyphen, 1–128 characters.
+- `STUDIO_MODEL_BROKER_AUTHORITY`: independent 32–256 printable ASCII secret.
   Inject directly into the Studio Pod from a separate `model-broker-authority`
   Secret's `authority` key. Never put it in `studio-env`, which tenant provisioning
-  copies into `native-env`. It must differ from `FOUNDRY_ADAM_SERVICE_SECRET`.
-- `FOUNDRY_MODEL_INTERACTIVE_POLICY_JSON`: a finite operator policy, for example:
+  copies into `native-env`. It must differ from `STUDIO_ADAM_SERVICE_SECRET`.
+- `STUDIO_MODEL_INTERACTIVE_POLICY_JSON`: a finite operator policy, for example:
 
 ```json
 {"max_calls":20,"max_input_bytes":4194304,"max_output_bytes":1048576,"max_output_tokens":4096,"duration_seconds":3600,"aggregate":{"max_calls":200,"max_input_bytes":67108864,"max_output_bytes":16777216,"window_seconds":3600}}

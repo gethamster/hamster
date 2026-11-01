@@ -43,26 +43,26 @@ The environment Secret must contain:
 
 | Key | Owner/input |
 | --- | --- |
-| `FOUNDRY_GOOGLE_CLIENT_ID`, `FOUNDRY_GOOGLE_CLIENT_SECRET` | Real Google web client registered for the private HTTPS origin and `/auth/callback` |
-| `FOUNDRY_BOOTSTRAP_SUBJECT` | Explicit invited owner Google subject; actual first Google login creates the owner |
-| `FOUNDRY_ADAM_SERVICE_SECRET` | Matching native callback/service secret, at least 32 bytes |
-| `FOUNDRY_ADAM_URL` | Qualified private branch-agent endpoint for retained legacy conversations; never the Runs API |
-| `FOUNDRY_BACKEND_CREDENTIALS_JSON` | Existing organization/project/repository credentials and exact module tokens; each destination still authorizes them |
-| `FOUNDRY_ORGANIZATION_EXECUTION_JSON` | Existing organization UUID routes with `tenantId`, `projectId`, `runtimeUrl`, `applicationId: system-agent`, and actual native `revision` |
+| `STUDIO_GOOGLE_CLIENT_ID`, `STUDIO_GOOGLE_CLIENT_SECRET` | Real Google web client registered for the private HTTPS origin and `/auth/callback` |
+| `STUDIO_BOOTSTRAP_SUBJECT` | Explicit invited owner Google subject; actual first Google login creates the owner |
+| `STUDIO_HARNESS_SERVICE_SECRET` | Matching native callback/service secret, at least 32 bytes |
+| `STUDIO_HARNESS_URL` | Qualified private branch-agent endpoint for retained legacy conversations; never the Runs API |
+| `STUDIO_BACKEND_CREDENTIALS_JSON` | Existing organization/project/repository credentials and exact module tokens; each destination still authorizes them |
+| `STUDIO_ORGANIZATION_EXECUTION_JSON` | Existing organization UUID routes with `tenantId`, `projectId`, `runtimeUrl`, `applicationId: system-agent`, and actual native `revision` |
 
 Every organization route must use the declared private `native_origin` in the
 selected Kubernetes namespace. The application still validates identities and
 permissions. Keep existing UUIDs, real deployment revisions, session history
 and explicit compatibility grants when moving an existing installation.
-`FOUNDRY_BOOTSTRAP_ORGANIZATION_ID` remains an optional existing application
+`STUDIO_BOOTSTRAP_ORGANIZATION_ID` remains an optional existing application
 setting for a new chosen organization; it is not synthetic user creation.
-`FOUNDRY_SMOKE_TOKEN` is rejected in the cloud profile. Do not commit Secret
+`STUDIO_SMOKE_TOKEN` is rejected in the cloud profile. Do not commit Secret
 values or model credentials.
 
 The chart sets private module URLs for the Horde bridge, Releases and
 Signals; credentials and the legacy Adam session endpoint come from the environment Secret.
 The legacy endpoint must already support Studio's native session API and
-`x-foundry-assertion` authentication. Existing public OIDC Adam qualification
+`x-studio-assertion` authentication. Existing public OIDC Adam qualification
 alone does not prove that contract. Keep each retained conversation's original
 runtime binding; do not route it to Runs or a different application. Studio can access only
 the bridge HTTP port on the Horde pod, never its mTLS control port. No public
@@ -104,8 +104,8 @@ unlisted binary or substitute deployment identities.
 
 The native environment Secret contains `SYSTEM_AGENT_AX_TOKEN_SECRET`,
 `SYSTEM_AGENT_INTERNAL_SECRET` and `ADAM_OAUTH_SECRET` (each at least 32 bytes),
-matching `ADAM_FOUNDRY_SERVICE_SECRET`, and the same explicit
-`ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON` as Studio. Its route revisions must
+matching `ADAM_STUDIO_SERVICE_SECRET`, and the same explicit
+`ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON` as Studio. Its route revisions must
 match the selected package, and optional assertion audiences must match Studio. The model owner Secret contains `access.json`, the
 explicit access-only ChatGPT owner file; refresh credentials remain with the
 owner. The init container copies it to a 0600 memory-backed file. Updating owner

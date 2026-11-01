@@ -253,7 +253,7 @@ def generate(root, track, target, distribution, placements, archives, read_image
         require(parsed.path.endswith('.tar.gz')
                 and not parsed.query and not parsed.fragment and not parsed.username and not parsed.password,
                 'component must reference an immutable archive')
-        require((parsed.scheme == 'gs' and pin['uri'].startswith('gs://oss-foundry-system-artifacts/releases/'))
+        require((parsed.scheme == 'gs' and parsed.netloc and parsed.path.startswith('/releases/'))
                 or (parsed.scheme == 'https' and parsed.hostname == 'github.com'
                     and re.fullmatch('/gethamster/[^/]+/releases/download/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+', parsed.path)),
                 'component archive is outside approved release sources')

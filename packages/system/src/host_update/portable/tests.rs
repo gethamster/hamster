@@ -24,14 +24,14 @@ fn args(values: &[&str]) -> Vec<String> {
 fn local_selectors_reuse_the_shared_update_parser() -> Result<()> {
     let selected = options(&args(&[
         "--scope",
-        "foundry",
+        "standalone",
         "--state-dir",
         "/private/example",
         "--plan",
         "--component",
         "studio",
     ]))?;
-    assert_eq!(selected.scope, "foundry");
+    assert_eq!(selected.scope, "standalone");
     assert_eq!(selected.update.action, Action::Plan);
     assert_eq!(
         selected
@@ -48,7 +48,7 @@ fn local_selectors_reuse_the_shared_update_parser() -> Result<()> {
         vec!["--host-config", "/etc/x"],
         vec!["--scope", "bad"],
         vec!["--state-dir", "relative"],
-        vec!["--scope", "local", "--scope", "foundry"],
+        vec!["--scope", "local", "--scope", "standalone"],
     ] {
         assert!(options(&args(&invalid)).is_err(), "{invalid:?}");
     }
@@ -199,7 +199,7 @@ fn release(
             json!({
                 "kind": if name == "go" { "dependency" } else { "application" },
                 "version": digest[..16],
-                "uri": format!("gs://oss-foundry-system-artifacts/releases/{id}/{filename}"),
+                "uri": format!("gs://system-test-system-artifacts/releases/{id}/{filename}"),
                 "sha256": digest, "bytes": bytes.len(), "source_commit": "a".repeat(40),
             }),
         );
@@ -248,7 +248,7 @@ fn release(
         "schema_version": 1, "generation": generation, "release_id": id,
         "system_version": id, "platform": platform(),
         "catalog": {
-            "uri": format!("gs://oss-foundry-system-artifacts/releases/{id}/catalog.json"),
+            "uri": format!("gs://system-test-system-artifacts/releases/{id}/catalog.json"),
             "sha256": hash(&bytes), "bytes": bytes.len(),
         },
         "artifacts": pins,
@@ -317,7 +317,7 @@ fn installation() -> Result<Installation> {
         release_dir: image.clone(),
         catalog_path: image.join("catalog.json"),
         trusted_public_key: image.join("public.pem"),
-        update_manifest_uri: "gs://oss-foundry-system-artifacts/releases/portable-r2/manifest.json"
+        update_manifest_uri: "gs://system-test-system-artifacts/releases/portable-r2/manifest.json"
             .into(),
         tenant_id: String::new(),
         installation_id: String::new(),
@@ -440,7 +440,7 @@ fn shared_engine_updates_and_recovers_real_portable_processes() -> Result<()> {
     let dependency = Request {
         artifact: Some(("go".into(), ArtifactKind::Dependency)),
     };
-    let third = "gs://oss-foundry-system-artifacts/releases/portable-r3/manifest.json";
+    let third = "gs://system-test-system-artifacts/releases/portable-r3/manifest.json";
     assert_eq!(
         engine.plan(third, &dependency, &BTreeMap::new())?["services"],
         json!(["studio"])
@@ -483,12 +483,12 @@ fn shared_engine_updates_and_recovers_real_portable_processes() -> Result<()> {
 #[test]
 fn selected_cli_receives_the_complete_original_command() -> Result<()> {
     for command in ["update", "start", "stop", "status"] {
-        let arguments = vec![command.into(), "--scope".into(), "foundry".into()];
+        let arguments = vec![command.into(), "--scope".into(), "standalone".into()];
         let output = selected_command(Path::new("/bin/echo"), &arguments).output()?;
         assert!(output.status.success());
         assert_eq!(
             String::from_utf8(output.stdout)?,
-            format!("{command} --scope foundry\n")
+            format!("{command} --scope standalone\n")
         );
     }
     Ok(())

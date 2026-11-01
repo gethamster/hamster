@@ -118,7 +118,7 @@ pub(super) async fn project(
         || acceptance["expected_main_head"] != payload["expected_main_head"]
         || acceptance["passed_checks"] != payload["passed_checks"]
         || acceptance["schema_version"] != 2
-        || acceptance["issuer"] != "foundry"
+        || acceptance["issuer"] != "studio"
         || acceptance["decision"] != "accept"
         || acceptance["organization_id"] != scope.org.to_string()
         || acceptance["actor_id"] != row.get::<Uuid, _>("actor_id").to_string()

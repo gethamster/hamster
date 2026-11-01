@@ -7,7 +7,6 @@ use serde_json::Value;
 
 pub const PROVIDER: &str = "google.vertex.chat";
 pub const MODEL: &str = "gemini-4-argon";
-pub const SERVICE_ACCOUNT: &str = "foundry-vertex@oss-foundry.iam.gserviceaccount.com";
 
 /// Public model identity; credentials belong to the VM metadata source, outside Studio.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -20,11 +19,24 @@ pub struct Binding {
 }
 impl Binding {
     pub fn validate(&self) -> AppResult<()> {
-        // Match the native Agent's metadata source and pinned Vertex endpoint.
-        if self.project_id != "oss-foundry"
+        // Match the native Agent's configured metadata source and pinned model.
+        let identifier = |value: &str, minimum, maximum| {
+            (minimum..=maximum).contains(&value.len())
+                && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                && value
+                    .as_bytes()
+                    .last()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                && value.bytes().all(|byte| {
+                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                })
+        };
+        let suffix = format!("@{}.iam.gserviceaccount.com", self.project_id);
+        let account = self.service_account.strip_suffix(&suffix);
+        if !identifier(&self.project_id, 6, 30)
             || self.location != "global"
             || self.model_id != MODEL
-            || self.service_account != SERVICE_ACCOUNT
+            || account.is_none_or(|account| !identifier(account, 6, 30))
         {
             return Err(AppError::Invalid(
                 "Invalid native Vertex model identity.".into(),

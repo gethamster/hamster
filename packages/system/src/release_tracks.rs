@@ -127,10 +127,9 @@ impl Artifact {
                 );
             }
             "gs" => {
-                crate::host_update::model::object_uri(&self.uri)?;
+                let (_, key) = crate::host_update::model::object_uri(&self.uri)?;
                 ensure!(
-                    self.uri
-                        .starts_with("gs://oss-foundry-system-artifacts/releases/"),
+                    key.starts_with("releases/"),
                     "artifact must name an immutable release object"
                 );
             }

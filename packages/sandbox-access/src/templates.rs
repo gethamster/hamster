@@ -216,7 +216,7 @@ mod tests {
         for (profile, cpu, memory) in [
             (SandboxResourceProfile::Hosted2Cpu4Gib, "2", "4Gi"),
             (SandboxResourceProfile::Local1Cpu2Gib, "1", "2Gi"),
-            (SandboxResourceProfile::Foundry32Cpu128Gib, "32", "128Gi"),
+            (SandboxResourceProfile::Standalone32Cpu128Gib, "32", "128Gi"),
         ] {
             let template = expected(&binding, "registry.example/guest", profile);
             let resources = template
@@ -243,7 +243,7 @@ mod tests {
             let other = match profile {
                 SandboxResourceProfile::Hosted2Cpu4Gib => SandboxResourceProfile::Local1Cpu2Gib,
                 SandboxResourceProfile::Local1Cpu2Gib
-                | SandboxResourceProfile::Foundry32Cpu128Gib => {
+                | SandboxResourceProfile::Standalone32Cpu128Gib => {
                     SandboxResourceProfile::Hosted2Cpu4Gib
                 }
             };

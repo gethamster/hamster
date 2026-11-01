@@ -9,7 +9,7 @@ use std::{
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::Path,
 };
-const KEY: &str = "FOUNDRY_RUNTIME_OWNER_ALIASES_JSON";
+const KEY: &str = "STUDIO_RUNTIME_OWNER_ALIASES_JSON";
 const DNS: &str = "http://discover.system.svc.cluster.local:17510/";
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -59,7 +59,7 @@ fn raw_environment(path: &Path) -> Result<Environment> {
         };
         if matches!(
             key,
-            "ADAM_PUBLIC_URL" | "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"
+            "ADAM_PUBLIC_URL" | "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON"
         ) {
             ensure!(
                 values.insert(key.into(), value.into()).is_none(),
@@ -86,7 +86,7 @@ fn canonical(raw: &str) -> Result<url::Url> {
 }
 fn route(env: &Environment, org: &str) -> Result<Value> {
     let routes: Value = serde_json::from_str(
-        env.get("ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON")
+        env.get("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON")
             .context("native identity route is unavailable")?,
     )?;
     routes

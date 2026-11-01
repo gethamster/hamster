@@ -51,7 +51,7 @@ cannot satisfy this gate. Rebuilt native identities require the existing explici
 session compatibility process; hashes are never manufactured to preserve affinity.
 
 Build the Linux application with `system runtime build-native --repository <clean-system>
---sdk-repository <adam-checkout-containing-the-locked-commit> --execution-profile foundry
+--sdk-repository <adam-checkout-containing-the-locked-commit> --execution-profile studio
 --platform linux/arm64 --sandbox-backend docker --model-provider tuara
 --model-id google/gemini-4-argon --output <new-private-directory>`. The producer uses
 real Git bundles and the owning native package script. Provider and model are
@@ -144,7 +144,7 @@ An isolated installation must prove Studio login, organization selection,
 conversation/session affinity, shared documents, delivery through implementation,
 preview, revision, acceptance, verified release, finding, and repair. Include
 restart/lost-response recovery and cross-organization denial. Native Linux
-session compatibility and host-daemon preview pulls must pass before Foundry or
+session compatibility and host-daemon preview pulls must pass before Studio or
 Local is upgraded. Quiesce writers, retain consistent scoped backups and prior
 artifacts, preserve all existing data and credentials, and roll back the affected
 installation on failed qualification. No runtime mutation is performed by the

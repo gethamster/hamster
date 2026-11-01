@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Real PostgreSQL + signed local OIDC + HTTP session exchange qualification.
 
-Run: python3 tests/federation_e2e.py --binary /absolute/path/to/foundry
+Run: python3 tests/federation_e2e.py --binary /absolute/path/to/studio
 Requires PostgreSQL tools and Python cryptography. Owns and removes all fixtures.
 """
 import argparse
@@ -205,7 +205,7 @@ def main():
     parser.add_argument("--browser-script", type=Path)
     args = parser.parse_args()
     processes = []
-    with tempfile.TemporaryDirectory(prefix="foundry-federation-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="studio-federation-") as temporary:
         root = Path(temporary)
         pgport = port()
         pgdata = root / "postgres"
@@ -229,7 +229,7 @@ def main():
             tenant_token = {name: secrets.token_urlsafe(32) for name in ("a", "b")}
             tenant_origin = {name: f"http://127.0.0.1:{port()}" for name in ("a", "b")}
             orgs = {name: str(uuid.uuid4()) for name in ("a", "b")}
-            base_env = {key: value for key, value in os.environ.items() if not key.startswith("FOUNDRY_")}
+            base_env = {key: value for key, value in os.environ.items() if not key.startswith("STUDIO_")}
             def launch(database, origin, settings):
                 env = {**base_env, "DATABASE_URL": f"postgres://{dbuser}@127.0.0.1:{pgport}/{database}",
                        "STUDIO_BIND": "127.0.0.1:" + urllib.parse.urlparse(origin).netloc.split(":")[1],
@@ -329,7 +329,7 @@ def main():
             assert browser.request(tenant_origin["b"] + "/auth/session")[0] == 200
             central = json.loads(browser.request(dashboard + "/auth/session")[2])
             assert browser.request(dashboard + "/auth/logout", {}, extra_headers={
-                "Origin": dashboard, "X-Foundry-CSRF": central["csrfToken"]})[0] == 200
+                "Origin": dashboard, "X-Studio-CSRF": central["csrfToken"]})[0] == 200
             assert browser.request(tenant_origin["b"] + "/auth/session")[0] == 401, "central logout left tenant session usable"
             assert admin.request(dashboard + '/internal/federation/tenants/tenant-b', token=platform_token, method='DELETE')[0] == 204
             assert admin.request(dashboard + '/internal/federation/tenants/tenant-b', token=platform_token, method='DELETE')[0] == 204

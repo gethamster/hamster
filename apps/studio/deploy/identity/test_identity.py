@@ -112,7 +112,7 @@ class IdentityInstaller(unittest.TestCase):
             self.assertIn("--foreground",value["profile"]["services"]["identity"]["arguments"])
             arguments=value["profile"]["services"]["identity"]["arguments"]
             self.assertEqual(arguments[arguments.index("--studio-origin")+1],
-                             "{config:studio.FOUNDRY_PUBLIC_ORIGIN}")
+                             "{config:studio.STUDIO_PUBLIC_ORIGIN}")
             self.assertIn("SYSTEM_IDENTITY_CONFIG_FILE",value["profile"]["services"]["studio"]["environment"])
             config=root/"backend.json"
             config.write_text(json.dumps({"STUDIO_ZITADEL_API_URL":"http://127.0.0.1:18883","STUDIO_OIDC_ISSUER":"http://localhost:18883","STUDIO_OIDC_CLIENT_ID":"fixture-client","STUDIO_ZITADEL_ORG_ID":"fixture-org","STUDIO_IDENTITY_MODE":"local","STUDIO_ZITADEL_SERVICE_KEY_FILE":str(root/"fixture-key")}));config.chmod(0o600)
@@ -139,7 +139,7 @@ class IdentityInstaller(unittest.TestCase):
             catalog={"profile":{"artifacts":{"studio":{"platform":{"os":"linux","architecture":"x86_64"}}},
                       "services":{"postgres":{},"studio":{"artifact":"studio","environment":{}}}},
                      "order":["postgres","studio"]}
-            for origin,expected in [("http://127.0.0.1:17410","{config:studio.FOUNDRY_PUBLIC_ORIGIN}"),
+            for origin,expected in [("http://127.0.0.1:17410","{config:studio.STUDIO_PUBLIC_ORIGIN}"),
                                     ("https://workspace.example","https://workspace.example")]:
                 with self.subTest(origin=origin):
                     value=assembler.assemble(catalog,archive,origin,17481)

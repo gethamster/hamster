@@ -21,8 +21,8 @@ fn read_json(path: &Path) -> Result<Value> {
 fn projects(scope: &str) -> Result<Vec<(&'static str, String)>> {
     let slugs: &[&str] = match scope {
         "local" => &["hello", "calculator", "notes"],
-        "foundry" => &["system"],
-        _ => bail!("scope must be foundry or local"),
+        "standalone" => &["system"],
+        _ => bail!("scope must be standalone or local"),
     };
     Ok(slugs
         .iter()
@@ -192,17 +192,17 @@ mod tests {
 
     #[test]
     fn operational_observations_are_explicit_and_scope_bound() {
-        let state = State::new("foundry");
+        let state = State::new("standalone");
         fs::write(
             state.0.join("config/operational-observations.json"),
-            r#"{"schema_version":1,"scope":"foundry","projects":[{"schema_version":1,"project_id":"cf138992-6bec-59f7-bbe8-8218a9ed3312","enabled":false,"tenant_id":"foundry","telemetry_project_id":"system-operations","diagnostic_thread_id":"foundry-operations","endpoint":"http://signals:8080/v1/observations","token_file":"/run/system/telemetry/token","start_cursor":0}]}"#,
+            r#"{"schema_version":1,"scope":"standalone","projects":[{"schema_version":1,"project_id":"cf138992-6bec-59f7-bbe8-8218a9ed3312","enabled":false,"tenant_id":"standalone","telemetry_project_id":"system-operations","diagnostic_thread_id":"studio-operations","endpoint":"http://signals:8080/v1/observations","token_file":"/run/system/telemetry/token","start_cursor":0}]}"#,
         ).unwrap();
-        let manifest = manifest_for("foundry", &state.0, "operational-observations").unwrap();
+        let manifest = manifest_for("standalone", &state.0, "operational-observations").unwrap();
         assert_eq!(manifest.operations.len(), 1);
         assert_eq!(manifest.operations[0].kind, "operational-observations");
-        assert_eq!(manifest.operations[0].payload["tenant_id"], "foundry");
+        assert_eq!(manifest.operations[0].payload["tenant_id"], "standalone");
         assert!(
-            manifest_for("foundry", &state.0, "all")
+            manifest_for("standalone", &state.0, "all")
                 .unwrap()
                 .operations
                 .iter()
@@ -214,7 +214,7 @@ mod tests {
             r#"{"tenant_id":"local"}"#,
         )
         .unwrap();
-        assert!(manifest_for("foundry", &state.0, "operational-observations").is_err());
+        assert!(manifest_for("standalone", &state.0, "operational-observations").is_err());
     }
 
     #[test]
@@ -253,11 +253,11 @@ mod tests {
 
     #[test]
     fn account_pool_is_explicit_and_scope_bound() {
-        let state = State::new("foundry");
-        let value = manifest_for("foundry", &state.0, "account-pool").unwrap();
+        let state = State::new("standalone");
+        let value = manifest_for("standalone", &state.0, "account-pool").unwrap();
         assert_eq!(value.endpoint, "http://127.0.0.1:17307");
         assert_eq!(value.operations.len(), 1);
-        assert_eq!(value.operations[0].payload["scope"], "foundry");
+        assert_eq!(value.operations[0].payload["scope"], "standalone");
         assert!(manifest_for("local", &state.0, "all").is_err());
         assert!(manifest_for("production", &state.0, "all").is_err());
     }

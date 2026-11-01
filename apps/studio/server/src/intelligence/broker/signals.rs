@@ -64,7 +64,7 @@ async fn context(
     row: &sqlx::postgres::PgRow,
 ) -> AppResult<(AppState, ExecutionContext)> {
     let arguments: Value = row.get("arguments");
-    let external = match &arguments["_foundryExternalGrantId"] {
+    let external = match &arguments["_studioExternalGrantId"] {
         Value::Null => None,
         Value::String(id) => Some(id.parse::<Uuid>().map_err(|_| AppError::Forbidden)?),
         _ => return Err(AppError::Forbidden),
@@ -290,7 +290,7 @@ async fn ingest_bounded(state: &AppState, limit: i64, args: &Value) -> AppResult
                         ctx.organization_id,
                         &events::Envelope {
                             resource_id: original.get("target_id"),
-                            producer: "foundry:signals".into(),
+                            producer: "studio:signals".into(),
                             operation_id: format!(
                                 "signals:{}",
                                 c::digest(&json!([id, binding["tenantId"], event_id]))?
@@ -343,7 +343,7 @@ async fn admit_pending(
     counts: &mut Counts,
 ) -> AppResult<()> {
     let routine: Uuid = original.get("id");
-    let Some(event)=sqlx::query("SELECT * FROM intelligence_events WHERE org_id=$1 AND resource_id=$2 AND connection_id=$3 AND producer='foundry:signals' AND direction='inbox' AND state='queued' ORDER BY cursor LIMIT 1")
+    let Some(event)=sqlx::query("SELECT * FROM intelligence_events WHERE org_id=$1 AND resource_id=$2 AND connection_id=$3 AND producer='studio:signals' AND direction='inbox' AND state='queued' ORDER BY cursor LIMIT 1")
         .bind(ctx.organization_id).bind(original.get::<Uuid,_>("target_id")).bind(routine)
         .fetch_optional(&state.pool).await? else {return Ok(());};
     let payload: Value = event.get("payload");

@@ -179,7 +179,7 @@ def verify_helper(payload, version, source, work, env, probe_command):
 def stage(component, source, cache, work, payload, catalog, python, env, probe_command, upstream):
     owning = {}
     if component == 'studio':
-        copy_plain(cache / 'release/studio', payload / 'studio/bin/foundry')
+        copy_plain(cache / 'release/studio', payload / 'studio/bin/studio')
         copy_plain(source / 'apps/studio/web/dist', payload / 'studio/web')
         copy_plain(source / 'apps/studio/server/crates/studio-db/migrations', payload / 'studio/migrations')
     elif component == 'system-helper':

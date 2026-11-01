@@ -6,7 +6,7 @@ SET statement_timeout = 0;
 SET lock_timeout = 0;
 SET idle_in_transaction_session_timeout = 0;
 SET transaction_timeout = 0;
-SET client_encoding = 'UTF8';
+SET client_encoding = 'SQL_ASCII';
 SET standard_conforming_strings = on;
 SELECT pg_catalog.set_config('search_path', '', false);
 SET check_function_bodies = false;
@@ -246,32 +246,6 @@ BEGIN
 END $$;
 
 --
--- Name: foundry_security_parent_guard(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.foundry_security_parent_guard() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-DECLARE cyclic BOOLEAN;
-BEGIN
- IF NEW.parent_id IS NOT NULL THEN
-  IF TG_TABLE_NAME = 'resources' THEN
-   WITH RECURSIVE ancestors AS (
-    SELECT id,parent_id,ARRAY[id] AS seen FROM resources WHERE org_id=NEW.org_id AND id=NEW.parent_id
-    UNION ALL SELECT p.id,p.parent_id,a.seen||p.id FROM resources p JOIN ancestors a ON p.id=a.parent_id AND p.org_id=NEW.org_id WHERE NOT p.id=ANY(a.seen)
-   ) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=NEW.id) INTO cyclic;
-  ELSE
-   WITH RECURSIVE ancestors AS (
-    SELECT id,parent_id,ARRAY[id] AS seen FROM business_units WHERE org_id=NEW.org_id AND id=NEW.parent_id
-    UNION ALL SELECT p.id,p.parent_id,a.seen||p.id FROM business_units p JOIN ancestors a ON p.id=a.parent_id AND p.org_id=NEW.org_id WHERE NOT p.id=ANY(a.seen)
-   ) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=NEW.id) INTO cyclic;
-  END IF;
-  IF cyclic THEN RAISE EXCEPTION 'Security parent cycle' USING ERRCODE='23514'; END IF;
- END IF;
- RETURN NEW;
-END $$;
-
---
 -- Name: intelligence_decision_immutable(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -405,6 +379,32 @@ BEGIN
     (to_jsonb(NEW)->'token_budget') IS DISTINCT FROM (to_jsonb(OLD)->'token_budget') OR
     (to_jsonb(NEW)->'expires_at') IS DISTINCT FROM (to_jsonb(OLD)->'expires_at') THEN
   RAISE EXCEPTION 'Native model budgets are immutable';
+ END IF;
+ RETURN NEW;
+END $$;
+
+--
+-- Name: studio_security_parent_guard(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.studio_security_parent_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE cyclic BOOLEAN;
+BEGIN
+ IF NEW.parent_id IS NOT NULL THEN
+  IF TG_TABLE_NAME = 'resources' THEN
+   WITH RECURSIVE ancestors AS (
+    SELECT id,parent_id,ARRAY[id] AS seen FROM resources WHERE org_id=NEW.org_id AND id=NEW.parent_id
+    UNION ALL SELECT p.id,p.parent_id,a.seen||p.id FROM resources p JOIN ancestors a ON p.id=a.parent_id AND p.org_id=NEW.org_id WHERE NOT p.id=ANY(a.seen)
+   ) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=NEW.id) INTO cyclic;
+  ELSE
+   WITH RECURSIVE ancestors AS (
+    SELECT id,parent_id,ARRAY[id] AS seen FROM business_units WHERE org_id=NEW.org_id AND id=NEW.parent_id
+    UNION ALL SELECT p.id,p.parent_id,a.seen||p.id FROM business_units p JOIN ancestors a ON p.id=a.parent_id AND p.org_id=NEW.org_id WHERE NOT p.id=ANY(a.seen)
+   ) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=NEW.id) INTO cyclic;
+  END IF;
+  IF cyclic THEN RAISE EXCEPTION 'Security parent cycle' USING ERRCODE='23514'; END IF;
  END IF;
  RETURN NEW;
 END $$;
@@ -3949,7 +3949,7 @@ CREATE INDEX workspace_thread_parents_parent ON public.workspace_thread_parents 
 -- Name: business_units business_units_security_parent_guard; Type: TRIGGER; Schema: public; Owner: -
 --
 
-CREATE TRIGGER business_units_security_parent_guard BEFORE INSERT OR UPDATE OF parent_id ON public.business_units FOR EACH ROW EXECUTE FUNCTION public.foundry_security_parent_guard();
+CREATE TRIGGER business_units_security_parent_guard BEFORE INSERT OR UPDATE OF parent_id ON public.business_units FOR EACH ROW EXECUTE FUNCTION public.studio_security_parent_guard();
 
 --
 -- Name: intelligence_channel_bindings email_binding_epoch; Type: TRIGGER; Schema: public; Owner: -
@@ -4021,7 +4021,7 @@ CREATE TRIGGER preserve_invocation_native_budget BEFORE UPDATE ON public.intelli
 -- Name: resources resources_security_parent_guard; Type: TRIGGER; Schema: public; Owner: -
 --
 
-CREATE TRIGGER resources_security_parent_guard BEFORE INSERT OR UPDATE OF parent_id ON public.resources FOR EACH ROW EXECUTE FUNCTION public.foundry_security_parent_guard();
+CREATE TRIGGER resources_security_parent_guard BEFORE INSERT OR UPDATE OF parent_id ON public.resources FOR EACH ROW EXECUTE FUNCTION public.studio_security_parent_guard();
 
 --
 -- Name: agent_authorization_codes agent_authorization_codes_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

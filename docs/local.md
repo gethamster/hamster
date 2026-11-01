@@ -1,14 +1,14 @@
-# Foundry and Local
+# Standalone and Local
 
 For a complete product installation, use `system install` and follow [the installation guide](install.md). This runbook documents the existing lower-level service commands.
 
-Foundry builds system checkpoints and promotes their existing images into Local.
+The standalone profile builds system checkpoints and promotes their existing images into Local.
 Local builds Hello, Calculator, and Notes on durable Git branches. Cloud remains
 a later target.
 
 Studio is the human application in [`apps/studio`](../apps/studio/README.md);
-Foundry remains an installation scope. Its `foundry` executable and `FOUNDRY_*`
-configuration retain their existing identities. Use
+`standalone` names the installation scope. The `studio` executable and `STUDIO_*`
+configuration name the application. Use
 [Studio's runtime runbook](../apps/studio/docs/local-runtime.md) to qualify an
 isolated application candidate. Source consolidation does not replace a running
 Studio or native-agent installation, migrate its state, or refresh its image pins.
@@ -54,7 +54,7 @@ The example above shows the shape, not a complete usable lock.
 Install the CLI with `cargo install --locked --path packages/system --bin system`, then initialize each installation once:
 
 ```sh
-system local init foundry "$HOME/.local/share/hamster-system/foundry"
+system local init studio "$HOME/.local/share/hamster-system/studio"
 system local init local "$HOME/.local/share/hamster-system/local"
 ```
 
@@ -99,7 +99,7 @@ The pinned Delivery image must be built from Horde 0.6.19 or later and include
 serve these operations. Publish and select that image before starting the
 updated Compose installation. Deployment probes the pinned binary without
 network access or mounted data before replacing the Compose manifest. The setup listener binds to host loopback on
-17407 for Local and 17307 for Foundry, on a dedicated container network.
+17407 for Local and 17307 for Studio, on a dedicated container network.
 
 After initialization and startup, apply the component settings:
 
@@ -121,9 +121,9 @@ the native CLI. See [setup boundaries](setup.md) for the protocol and ownership.
 
 ## Runtime boundaries
 
-| Runtime | Local address | Foundry address |
+| Runtime | Local address | Studio address |
 |---|---|---|
-| Discover | `http://local.localhost:17400` | `http://foundry.localhost:17300` |
+| Discover | `http://local.localhost:17400` | `http://standalone.localhost:17300` |
 | Discover Run API | `http://127.0.0.1:17401` | `http://127.0.0.1:17301` |
 | Deliver bridge | `http://127.0.0.1:17402` | `http://127.0.0.1:17302` |
 | Release | `http://127.0.0.1:17403` | `http://127.0.0.1:17303` |
@@ -136,7 +136,7 @@ the native CLI. See [setup boundaries](setup.md) for the protocol and ownership.
 | Builder Docker API | `tcp://127.0.0.1:17451` | `tcp://127.0.0.1:17351` |
 
 Local production endpoints use ports 17420 through 17422; previews use 17430
-through 17432. Foundry reserves the corresponding 173xx ports. All published
+through 17432. Studio reserves the corresponding 173xx ports. All published
 ports bind to loopback. Local identity mode is explicit and requires the
 installation's human token; it is intended for trusted local development.
 
@@ -162,8 +162,8 @@ system acceptance local attach --scenario browser-local-v2 \
 
 Use the same key and project for the observer's `preview`, `feedback`, and
 `release` stages after the corresponding browser actions. Repeat sequentially
-for Calculator and Notes, then run `verify-suite` with `--foundry-state-dir`
-and the appropriate `--foundry-key`. The compatibility Foundry key remains
+for Calculator and Notes, then run `verify-suite` with `--studio-state-dir`
+and the appropriate `--studio-key`. The compatibility Studio key remains
 `signals-accept-001`. All three projects require fresh conversations, distinct
 initial and revised previews, and browser acceptance and release.
 
@@ -192,7 +192,7 @@ volumes. Release and Signals keep their embedded control stores. ClickHouse
 owns telemetry; WALGIT uses the installation's RustFS bucket and materialized
 repository cache. Mongo is started only with the optional ClickStack profile.
 
-Foundry and Local use separate Compose project names, networks, credentials,
+Studio and Local use separate Compose project names, networks, credentials,
 and authoritative volumes. Registries use installation prefixes for trusted
 local work; those prefixes are not registry authorization boundaries. Project
 workers use the Deliver bridge's `/git/{project}` proxy with distinct Git
@@ -250,28 +250,28 @@ existing locations holds the operation instead of overwriting either.
 The probe checks the worker UID, user namespaces, and a real read-only Docker
 bind mount using an already-cached image. It does not build or pull.
 
-Foundry starts with one execution slot. Horde can balance over multiple granted,
+Studio starts with one execution slot. Horde can balance over multiple granted,
 authenticated accounts of the same provider when an executor has no `account`
 pin: it chooses by active allocations relative to account concurrency, then by
 last dispatch. Account enrollment is explicit and does not happen during install.
 Once two genuinely distinct provider subscriptions are enrolled and granted to
-the Foundry system project, the activation command checks live accounts and
+the Studio system project, the activation command checks live accounts and
 applies the pool change:
 
 ```sh
-system setup local-apply foundry "$HOME/.local/share/hamster-system/foundry" account-pool
+system setup local-apply studio "$HOME/.local/share/hamster-system/studio" account-pool
 ```
 
 Run it only after the reviewed recovery Deliver image has been deployed into
-Foundry and its image pin matches the running container. It requires two
+Studio and its image pin matches the running container. It requires two
 active, authenticated, unexpired account profiles with the same Codex provider,
-auth mode, and endpoint. It drains Foundry, checks for no active attempts or
+auth mode, and endpoint. It drains Studio, checks for no active attempts or
 uncertain allocations, removes per-role account pins, raises both the project
-and runtime execution limits to two, restarts only Foundry Deliver from its
+and runtime execution limits to two, restarts only Studio Deliver from its
 existing digest with no build or pull, verifies the new state, and resumes it.
 If an application step fails, it restores the previous project configuration,
 project limit, private environment, and Compose manifest; failed rollback
-leaves Foundry drained for operator repair. Local remains at one slot. The
+leaves Studio drained for operator repair. Local remains at one slot. The
 installed access-token credentials expire and must be renewed from each
 account’s own login; the installer does not copy a host login or refresh it.
 Shared Cargo and BuildKit caches still need the build publisher’s per-installation
@@ -292,7 +292,7 @@ It leaves account grants, project budgets, existing task settings, and the
 running Deliver container unchanged. A new Run can then choose any eligible
 account; a previously submitted task keeps its captured settings.
 
-The trusted Docker Codex mode is explicitly enabled only on the Foundry and
+The trusted Docker Codex mode is explicitly enabled only on the Studio and
 Local Deliver services. Horde checks that it runs in the owned Docker sandbox
 with the sandbox daemon before selecting its full-access Codex profile. The
 host Docker socket is never mounted into the worker or bridge.
@@ -321,7 +321,7 @@ Foundations first; missing or ambiguous daemon identities hold deployment.
 These checks inspect only the installation's Docker containers and never prune
 unrelated resources.
 
-BuildKit garbage collection retains approximately 16 GB in Foundry and 4 GB in
+BuildKit garbage collection retains approximately 16 GB in Studio and 4 GB in
 Local. These are GC targets, not filesystem quotas. Persistent Cargo registry
 and target caches remain available across attempts. After Deliver starts,
 configure its runtime disk control:
@@ -341,13 +341,13 @@ Existing manually adjusted cache settings survive configuration refresh.
 Before publishing a new artifact, the publisher must run the scoped gate:
 
 ```sh
-system local artifact-admission foundry "$HOME/.local/share/hamster-system/foundry"
+system local artifact-admission studio "$HOME/.local/share/hamster-system/studio"
 system local artifact-admission local "$HOME/.local/share/hamster-system/local"
 ```
 
 Run only the scope being published. The command measures that registry’s actual
 volume, then reserves 2 GiB for the incoming artifact. New publication pauses
-above 12 GiB in Foundry or 6 GiB in Local. The operator may adjust these
+above 12 GiB in Studio or 6 GiB in Local. The operator may adjust these
 positive numbers in private `config/artifact-policy.json` after measuring
 artifact sizes. Reusing an existing digest and deploying a locked image do not
 pass through this gate. A single push larger than the allowance can exceed the
@@ -362,7 +362,7 @@ accepted Release records. Registry blob reclamation then needs an operator
 maintenance window with the registry stopped. Neither deployment nor a healthy
 Compose status implies artifacts have been reclaimed.
 
-Foundry's initial Signals component preview writes its small SQLite control
+Studio's initial Signals component preview writes its small SQLite control
 file under `/tmp` inside the nonroot application container. Its preview target
 has no named `/data` volume, so a fresh root-owned Docker volume cannot block
 startup. Preview data is disposable; this stage does not promise persistence

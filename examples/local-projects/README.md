@@ -96,5 +96,5 @@ Local state directory without printing them. Give it one stable `--key` and
 
 Every completed stage records timing in Signals. Secret-free private receipts
 record identities and timings. A published artifact alone does not prove that
-an agent performed the changes or that Foundry promoted Local; the driver keeps
+an agent performed the changes or that Studio promoted Local; the driver keeps
 its overall readiness flag false until those separate gates have evidence.

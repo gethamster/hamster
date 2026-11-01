@@ -24,9 +24,9 @@ pub struct Config {
 pub(crate) struct TenantConfig {
     pub tenant_id: String,
     pub ingress_token_sha256: String,
-    pub foundry_url: String,
-    pub foundry_ca_pem: String,
-    pub foundry_authority_file: PathBuf,
+    pub studio_url: String,
+    pub studio_ca_pem: String,
+    pub studio_authority_file: PathBuf,
     pub connections: Vec<ConnectionConfig>,
 }
 #[derive(Deserialize)]
@@ -192,7 +192,7 @@ impl Config {
                     endpoint,
                 });
             }
-            let authority_token = private_file(&tenant.foundry_authority_file, 256)?;
+            let authority_token = private_file(&tenant.studio_authority_file, 256)?;
             let authority_hash = hex::encode(Sha256::digest(authority_token.trim().as_bytes()));
             ensure!(
                 !ingress_hashes.contains(&authority_hash),
@@ -206,8 +206,8 @@ impl Config {
                 id: tenant.tenant_id,
                 ingress_hash: tenant.ingress_token_sha256,
                 authority: crate::authority::Authority::new(
-                    &tenant.foundry_url,
-                    &tenant.foundry_ca_pem,
+                    &tenant.studio_url,
+                    &tenant.studio_ca_pem,
                     authority_token,
                 )?,
                 connections,

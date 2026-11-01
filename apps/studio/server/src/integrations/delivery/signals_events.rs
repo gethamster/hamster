@@ -294,7 +294,7 @@ pub(crate) async fn signal_event_ref(
     if !items.is_empty()
         || finding["source_ref"]
             != format!(
-                "foundry:{}:checkpoint:{}",
+                "studio:{}:checkpoint:{}",
                 scope.id,
                 binding["acceptedValidationId"]
                     .as_str()

@@ -32,7 +32,7 @@ async fn lock_scope(tx: &mut Transaction<'_, Postgres>, org: Uuid, thread: Uuid)
             .await?
             .ok_or(AppError::Forbidden)?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(format!("foundry-run-command:{thread}"))
+        .bind(format!("studio-run-command:{thread}"))
         .execute(&mut **tx)
         .await?;
     // Retain explicit admission revision evidence under the same transaction.

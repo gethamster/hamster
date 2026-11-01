@@ -11,13 +11,13 @@ The CLI entrypoint is in `apps/cli`, with its orchestration library in
 `packages/system`. Install it from the repository root with
 `cargo install --locked --path packages/system --bin system`.
 Studio (`apps/studio`) owns shared product state and authorization; the native
-agent (`apps/agent`) calls those APIs. Adam, Horde, Releases, and Signals remain
-upstream services with their own state. The six component directories and
+agent (`apps/agent`) calls those APIs. Adam is the agent SDK; Releases and Signals are upstream services with their own
+state. Horde runs independently on OpenShell. The six component directories and
 `distribution` declare how the services are composed; they do not grant access
 to another component's database.
 
-`foundry` and `local` remain installation scopes. Studio's executable and
-`FOUNDRY_*` environment variables keep their compatibility names. A source move
+`standalone` and `local` are installation scopes. Studio's executable and
+`STUDIO_*` environment variables name the application. A source move
 does not replace stored project bindings, credentials, volumes, or receipts.
 Keep all private installation data outside the complete System checkout,
 including outside sibling application directories.
@@ -27,7 +27,7 @@ including outside sibling application directories.
 The Rust `system` CLI uses Delivery's dedicated authenticated administration
 listener. This listener is separate from the project-scoped agent bridge.
 Compose puts it on a dedicated bridge network with no other service attached
-and publishes port 8091 only on host loopback (Foundry 17307, Local 17407).
+and publishes port 8091 only on host loopback (Studio 17307, Local 17407).
 The bridge is not marked `internal`: Docker Desktop can suppress published
 ports on internal networks. Separation from worker networks, the explicit
 loopback binding, and administrator authentication protect this listener;
@@ -135,9 +135,9 @@ with one source entry per installation project. Set `enabled` and an explicit
 `start_cursor` for the desired source entries, then apply through Delivery:
 
 ```sh
-system setup local-plan foundry /private/installation operational-observations
-system setup local-apply foundry /private/installation operational-observations
-system setup local-status foundry /private/installation operational-observations
+system setup local-plan studio /private/installation operational-observations
+system setup local-apply studio /private/installation operational-observations
+system setup local-status studio /private/installation operational-observations
 ```
 
 The default `all` selection leaves this policy untouched. System binds the
@@ -174,18 +174,18 @@ against the independent packaged `legacy-bindings.v1.json`. There is no catalog
 file or environment override. The catalog separates owning repository identity,
 source subdirectory, Delivery repository slug, and WALGIT namespace/name.
 Component identity is not an artifact label. Local Hello, Calculator and Notes
-retain absent/null components; Foundry `system` retains the legacy Signals
+retain absent/null components; Studio `system` retains the legacy Signals
 canary UUID `cf138992-6bec-59f7-bbe8-8218a9ed3312`. This change does not touch its
 original Run `f4ffa6a3-8351-467a-a170-7c7576cf12fc`.
 
-Select only the proposed owning Foundry entries `discover` (gethamster/adam),
+Select only the proposed owning Studio entries `discover` (gethamster/adam),
 `deliver` (gethamster/horde), `signals` (gethamster/signals), and `system-source`
 (gethamster/system):
 
 ```sh
-system setup component-plan foundry <state-dir> deliver system-source
-system setup component-apply foundry <state-dir> deliver system-source
-system setup component-status foundry <state-dir> deliver system-source
+system setup component-plan studio <state-dir> deliver system-source
+system setup component-apply studio <state-dir> deliver system-source
+system setup component-status studio <state-dir> deliver system-source
 ```
 
 Plan needs no token. Apply and status use the existing private loopback endpoint
@@ -242,11 +242,11 @@ A registered owning component can receive a separate Horde-only Studio repositor
 connection through System's private installation owner:
 
 ```sh
-system setup component-connection-enroll foundry <state-dir> discover
-system setup component-connection-status foundry <state-dir> discover
+system setup component-connection-enroll studio <state-dir> discover
+system setup component-connection-status studio <state-dir> discover
 ```
 
-These commands currently support the installed Foundry host-Docker profile. They
+These commands currently support the installed Studio host-Docker profile. They
 select one owning entry from the compiled component catalog and require its
 existing successful authenticated Delivery registration receipt. They do not
 register a missing project. Run enrollment during quiescent installation

@@ -1,12 +1,12 @@
 # Local runtime
 
-Foundry and Local run as isolated candidates alongside the existing system installations. Foundry serves the React build and API from a native Rust process, while each candidate has separate PostgreSQL, Adam, Horde, Releases, and Signals state. The candidate containers reuse the existing installation's private networks, build daemon, deployment daemon, registry admission, Git proxy, and caches.
+Studio and Local run as isolated candidates alongside the existing system installations. Studio serves the React build and API from a native Rust process, while each candidate has separate PostgreSQL, Adam, Horde, Releases, and Signals state. The candidate containers reuse the existing installation's private networks, build daemon, deployment daemon, registry admission, Git proxy, and caches.
 
 This runbook describes the local candidates assembled on October 2, 2026. It does not authorize a production cutover. Keep the original `17300..17308` and `17400..17408` endpoints available until the replacement passes the installation's readiness gates.
 
 ## Addresses and dependencies
 
-| Service | Foundry candidate | Local candidate |
+| Service | Studio candidate | Local candidate |
 | --- | --- | --- |
 | Workspace, API, and documents | `http://localhost:17310` | `http://localhost:17410` |
 | Headless Adam | loopback `17311` | loopback `17411` |
@@ -18,26 +18,26 @@ This runbook describes the local candidates assembled on October 2, 2026. It doe
 
 The browser origin includes its hostname and port. Session cookie names, CSRF, document connection grants, and authentication callbacks must use the same canonical origin. A request to `127.0.0.1` is not interchangeable with a browser request to `localhost`.
 
-Horde has no public candidate port; the bridge accesses its candidate data and coordination socket. Releases reaches `deploy-docker:2375` on the existing deployment network. Its candidate project names and ports differ from the original deployments. Signals currently uses the existing installation's ClickHouse service with a separate candidate Signals database and scoped credentials. Foundry verifies server-configured backend project, organization, and tenant associations before dispatch.
+Horde has no public candidate port; the bridge accesses its candidate data and coordination socket. Releases reaches `deploy-docker:2375` on the existing deployment network. Its candidate project names and ports differ from the original deployments. Signals currently uses the existing installation's ClickHouse service with a separate candidate Signals database and scoped credentials. Studio verifies server-configured backend project, organization, and tenant associations before dispatch.
 
 ## Private configuration and state
 
-The assembled runtime uses `$HOME/.local/share/hamster-foundry/{foundry,local}` for trusted private configuration and logs. Each directory contains `backend.env`, `postgres.env`, `adam.env`, `horde.env`, `bridge.env`, `releases.env`, `signals.env`, and `release.json`. Shared access metadata lives under `$HOME/.local/share/hamster-foundry/shared`. Existing Git and registry configuration remains under `$HOME/.local/share/hamster-system/{foundry,local}/config`.
+The assembled runtime uses `$HOME/.local/share/hamster-studio/{studio,local}` for trusted private configuration and logs. Each directory contains `backend.env`, `postgres.env`, `adam.env`, `horde.env`, `bridge.env`, `releases.env`, `signals.env`, and `release.json`. Shared access metadata lives under `$HOME/.local/share/hamster-studio/shared`. Existing Git and registry configuration remains under `$HOME/.local/share/hamster-system/{studio,local}/config`.
 
 Create private directories with mode `700` and credential files with mode `600`. Do not copy these directories into the repository, include them in build contexts, print environment values, or attach model transcripts to a PR. Keep immutable candidate image references in a private `candidate.env`; the checked-in [template](../../../distribution/studio/candidate.env.example) contains no image lock or credential.
 
 Each candidate uses these Docker volumes:
 
-| Volume suffix under `hamster-foundry-workspace-<candidate>-` | Contents |
+| Volume suffix under `hamster-studio-workspace-<candidate>-` | Contents |
 | --- | --- |
-| `postgres-data` | Foundry product database and migrations |
+| `postgres-data` | Studio product database and migrations |
 | `adam-data` | Agent sessions and conversation history |
 | `horde-data` | Horde SQLite database and coordination state |
 | `workspaces` | Candidate execution checkouts |
 | `releases-data` | Preview, acceptance, and release records |
 | `signals-data` | Candidate findings and resolutions |
 
-Both Adam candidates also mount `hamster-foundry-workspace-adam-access` read-only at `/run/foundry`. This volume holds an access-only model credential, not a refresh credential.
+Both Adam candidates also mount `hamster-studio-workspace-adam-access` read-only at `/run/studio`. This volume holds an access-only model credential, not a refresh credential.
 
 The [candidate Compose file](..//private/path/system-resources/studio-candidate.compose.json) declares these data volumes and the existing system networks as external. Startup fails when a dependency is missing rather than silently initializing replacement state. For a fresh candidate, create its empty product volumes explicitly; provision Horde through its normal workflow or restore a quiesced, SQLite-backup-API snapshot and matching workspaces. Do not copy a live SQLite file or activate two credential refresh owners. Existing candidate volumes are already populated and must survive restarts.
 
@@ -49,17 +49,17 @@ Copy [the backend template](../deploy/backend.env.example) into the private runt
 | --- | --- |
 | `DATABASE_URL` | Candidate PostgreSQL database and credentials from `postgres.env` |
 | `STUDIO_BIND`, `STUDIO_PUBLIC_ORIGIN`, `STUDIO_WEB_DIR` | Loopback listener, exact browser origin, and absolute `web/dist` path |
-| `STUDIO_HARNESS_SERVICE_SECRET`, `STUDIO_HARNESS_SERVICE_AUDIENCE` | Match Adam's `ADAM_FOUNDRY_SERVICE_SECRET` and `ADAM_FOUNDRY_SERVICE_AUDIENCE` |
+| `STUDIO_HARNESS_SERVICE_SECRET`, `STUDIO_HARNESS_SERVICE_AUDIENCE` | Match Adam's `ADAM_STUDIO_SERVICE_SECRET` and `ADAM_STUDIO_SERVICE_AUDIENCE` |
 | `STUDIO_BACKEND_CREDENTIALS_JSON` | Server-owned backend project map with organization, tenant, scoped service tokens, and trusted repository |
-| `STUDIO_ACCEPTANCE_KEY` | Base64-encoded 32-byte key matching `RELEASES_FOUNDRY_ACCEPTANCE_KEY` |
+| `STUDIO_ACCEPTANCE_KEY` | Base64-encoded 32-byte key matching `RELEASES_STUDIO_ACCEPTANCE_KEY` |
 | `STUDIO_MAINTENANCE_AUTHORITY_TOKEN` | Optional private service credential, at least 32 bytes, matching the operator-owned Horde maintenance policy; see [upstream maintenance](../../../docs/upstream-maintenance.md) |
-| `RELEASES_FOUNDRY_PROJECTS_JSON` | Exact migrated tenant/project pairs that require Foundry v2 acceptance |
+| `RELEASES_STUDIO_PROJECTS_JSON` | Exact migrated tenant/project pairs that require Studio v2 acceptance |
 | Signals' `RELEASES_RESOLUTION_PROJECTS_JSON` | Exact tenant/project pairs, private Releases URL, and matching coordinator token used to verify repair resolutions |
 | Horde Run attestation key | Match Releases' configured Horde attestation verifier |
-| Adam Foundry grants | Allow only the intended project/organization scope and Foundry tools adapter |
-| `ADAM_FOUNDRY_TOOLS_URL` | Reach the native Foundry process from the candidate container, currently `http://host.docker.internal:17310` or `:17410` |
+| Adam Studio grants | Allow only the intended project/organization scope and Studio tools adapter |
+| `ADAM_STUDIO_TOOLS_URL` | Reach the native Studio process from the candidate container, currently `http://host.docker.internal:17310` or `:17410` |
 
-Keep backend project credentials on the server. A browser-selected project does not establish its organization/tenant association. Adam's model tool calls must use their scoped Foundry conversation grants; user cookies never become service credentials.
+Keep backend project credentials on the server. A browser-selected project does not establish its organization/tenant association. Adam's model tool calls must use their scoped Studio conversation grants; user cookies never become service credentials.
 
 ## Start or restart the candidates
 
@@ -77,28 +77,28 @@ For each installation, copy `../../distribution/studio/candidate.env.example` ou
 Export the installed distribution resources once with `system resources export /private/path/system-resources`. Validate without changing containers or printing resolved secrets:
 
 ```sh
-bash ../../distribution/studio/validate-candidate.sh "$HOME/.local/share/hamster-foundry/foundry/candidate.env"
-docker compose --env-file "$HOME/.local/share/hamster-foundry/foundry/candidate.env" \
+bash ../../distribution/studio/validate-candidate.sh "$HOME/.local/share/hamster-studio/studio/candidate.env"
+docker compose --env-file "$HOME/.local/share/hamster-studio/studio/candidate.env" \
   -f /private/path/system-resources/studio-candidate.compose.json config --quiet
 ```
 
 Start candidate services, then the native backend in separate supervised terminals:
 
 ```sh
-docker compose --env-file "$HOME/.local/share/hamster-foundry/foundry/candidate.env" \
+docker compose --env-file "$HOME/.local/share/hamster-studio/studio/candidate.env" \
   -f /private/path/system-resources/studio-candidate.compose.json up -d
-./scripts/run-local.sh "$HOME/.local/share/hamster-foundry/foundry/backend.env"
+./scripts/run-local.sh "$HOME/.local/share/hamster-studio/studio/backend.env"
 ```
 
 Repeat with Local's private files. A manually created candidate container with the same name must be stopped and removed before Compose can manage its replacement; retain its named volumes and remove only candidate containers. Never run a broad installation teardown or `down -v`. The original installation containers are not part of this Compose project.
 
-Foundry applies checked-in PostgreSQL migrations before opening the listener. Preserve applied migration checksums; add a new migration for subsequent schema changes. The build tracks the migration directory so a newly added migration is embedded in the next binary. SQLx rejects an older binary when its embedded migration set omits a version already applied to the database. Roll back with a compatible binary, or quiesce the installation and restore a consistent backup of PostgreSQL, native execution state, encrypted connector vault/key, and the corresponding runtime configuration and artifact manifest. An old executable alone is not a rollback. Restart the native process after rebuilding it, and check `GET /healthz` for `204` on both candidate origins before browser smoke. A successful listener or container restart proves availability only; qualify the workflows below separately.
+Studio applies checked-in PostgreSQL migrations before opening the listener. Preserve applied migration checksums; add a new migration for subsequent schema changes. The build tracks the migration directory so a newly added migration is embedded in the next binary. SQLx rejects an older binary when its embedded migration set omits a version already applied to the database. Roll back with a compatible binary, or quiesce the installation and restore a consistent backup of PostgreSQL, native execution state, encrypted connector vault/key, and the corresponding runtime configuration and artifact manifest. An old executable alone is not a rollback. Restart the native process after rebuilding it, and check `GET /healthz` for `204` on both candidate origins before browser smoke. A successful listener or container restart proves availability only; qualify the workflows below separately.
 
 ## Model credential ownership
 
-The existing managed Horde account and its normal Codex/account access service own credential refresh. Adam reads `ADAM_CHATGPT_ACCESS_FILE=/run/foundry/borrowed-access.json`; its borrowed JSON contains `auth_mode` and only `tokens.access_token`/`tokens.account_id`. Adam derives JWT expiration, rejects expired or invalid access, and never refreshes or writes the file. Do not copy refresh tokens, ID tokens, or a complete Codex authentication profile into Adam.
+The existing managed Horde account and its normal Codex/account access service own credential refresh. Adam reads `ADAM_CHATGPT_ACCESS_FILE=/run/studio/borrowed-access.json`; its borrowed JSON contains `auth_mode` and only `tokens.access_token`/`tokens.account_id`. Adam derives JWT expiration, rejects expired or invalid access, and never refreshes or writes the file. Do not copy refresh tokens, ID tokens, or a complete Codex authentication profile into Adam.
 
-When the borrowed access expires, let the existing owner refresh through its normal process. Privately export only the access fields, atomically replace the staged access-only file inside the shared volume, and preserve readability by Adam's runtime user. Directory/volume mounts observe atomic replacement; a file bind mount may require an Adam restart. Verify a real model reply after replacement. Do not run a second refresh loop in Foundry, Adam, or a cloned Horde account, and do not report an expired model credential as a successful empty response.
+When the borrowed access expires, let the existing owner refresh through its normal process. Privately export only the access fields, atomically replace the staged access-only file inside the shared volume, and preserve readability by Adam's runtime user. Directory/volume mounts observe atomic replacement; a file bind mount may require an Adam restart. Verify a real model reply after replacement. Do not run a second refresh loop in Studio, Adam, or a cloned Horde account, and do not report an expired model credential as a successful empty response.
 
 ## Browser preview forwarding
 
@@ -107,30 +107,30 @@ Releases runs preview/deployment containers inside the installation's Docker dae
 [The forwarder Compose file](../../../releases/compose/preview-forwarder.yaml) captures that pattern. Put `PREVIEW_FORWARDER_IMAGE` (qualified immutable socat image), `PREVIEW_FORWARDER_NETWORK`, and `PREVIEW_FORWARDER_PORT` in a private environment file, then use a distinct project name for every port:
 
 ```sh
-docker compose --project-name foundry-preview-17370 \
+docker compose --project-name studio-preview-17370 \
   --env-file /private/path/preview-17370.env \
   -f ../../releases/compose/preview-forwarder.yaml config --quiet
-docker compose --project-name foundry-preview-17370 \
+docker compose --project-name studio-preview-17370 \
   --env-file /private/path/preview-17370.env \
   -f ../../releases/compose/preview-forwarder.yaml up -d
 ```
 
-For that example, set network `hamster-foundry_deployment` and port `17370`. Use Local's deployment network for `17470..17472`, and create separate forwarders for candidate deployment ports when needed. The listener must remain `127.0.0.1`; do not publish a wildcard port range. Existing task-owned forwarders occupy these ports, so retain them or replace only the matching forwarder before adopting the Compose declaration. Stopping a forwarder does not stop or delete the underlying preview.
+For that example, set network `hamster-studio_deployment` and port `17370`. Use Local's deployment network for `17470..17472`, and create separate forwarders for candidate deployment ports when needed. The listener must remain `127.0.0.1`; do not publish a wildcard port range. Existing task-owned forwarders occupy these ports, so retain them or replace only the matching forwarder before adopting the Compose declaration. Stopping a forwarder does not stop or delete the underlying preview.
 
 Verify the actual reported preview URL from the browser and with HTTP. The forwarder does not produce checkpoint evidence, acceptance, health checks, or a release receipt.
 
-The local preview port can be reused by a later deployment. Foundry renders the iframe only when the active coordinator evidence matches the selected validation, commit, preview ID, digest, and URL. Historical source changes remain available; an old port does not establish historical preview content.
+The local preview port can be reused by a later deployment. Studio renders the iframe only when the active coordinator evidence matches the selected validation, commit, preview ID, digest, and URL. Historical source changes remain available; an old port does not establish historical preview content.
 
 ## Smoke qualification
 
-Use an isolated smoke identity only with an explicitly configured random `STUDIO_SMOKE_TOKEN` of at least 32 characters and a loopback Foundry listener. HTTP `.localhost` subdomains require this smoke configuration; literal `localhost` and loopback IP origins also support real Google authentication as described below. The `/auth/smoke` request must carry `X-Foundry-Smoke-Token`; subsequent writes use the session's `X-Foundry-CSRF` and exact `Origin`. Keep each installation's token, cookies, and evidence separate.
+Use an isolated smoke identity only with an explicitly configured random `STUDIO_SMOKE_TOKEN` of at least 32 characters and a loopback Studio listener. HTTP `.localhost` subdomains require this smoke configuration; literal `localhost` and loopback IP origins also support real Google authentication as described below. The `/auth/smoke` request must carry `X-Studio-Smoke-Token`; subsequent writes use the session's `X-Studio-CSRF` and exact `Origin`. Keep each installation's token, cookies, and evidence separate.
 
 Run the committed browser smoke with the private environment inherited in a subshell:
 
 ```sh
 (
   set -a
-  source "$HOME/.local/share/hamster-foundry/foundry/backend.env"
+  source "$HOME/.local/share/hamster-studio/studio/backend.env"
   set +a
   npm --prefix web run test:browser
 )
@@ -143,7 +143,7 @@ Run document protocol smoke against the same candidate:
 ```sh
 (
   set -a
-  source "$HOME/.local/share/hamster-foundry/foundry/backend.env"
+  source "$HOME/.local/share/hamster-studio/studio/backend.env"
   set +a
   STUDIO_SMOKE_BASE=http://127.0.0.1:17310 node web/src/documents/smoke.mjs
 )
@@ -156,7 +156,7 @@ Run the focused policy smoke against the migrated isolated candidate database; i
 ```sh
 (
   set -a
-  source "$HOME/.local/share/hamster-foundry/foundry/backend.env"
+  source "$HOME/.local/share/hamster-studio/studio/backend.env"
   set +a
   TEST_DATABASE_URL="$DATABASE_URL" cargo test --manifest-path server/Cargo.toml --locked postgres_policy_smoke -- --ignored
 )
@@ -193,7 +193,7 @@ Do not promote this table to a full-workflow claim until the final source, resta
 
 ## Real Google authentication
 
-Configure the exact public origin and register `<origin>/auth/callback` with the Google OAuth client. For local authentication, Foundry accepts HTTP on literal `localhost` or a loopback IP only when `STUDIO_BIND` also uses a loopback address. For example, `STUDIO_PUBLIC_ORIGIN=http://localhost:17310` and `STUDIO_BIND=127.0.0.1:17310` use callback `http://localhost:17310/auth/callback`. Use a different port for each installation to separate browser origins and cookie names. Cookies ignore ports, so other services on the same localhost hostname can receive them. HTTP `.localhost` subdomains remain smoke-only and cannot start Google login. Public origins require HTTPS; use a trusted local HTTPS terminator when choosing that path.
+Configure the exact public origin and register `<origin>/auth/callback` with the Google OAuth client. For local authentication, Studio accepts HTTP on literal `localhost` or a loopback IP only when `STUDIO_BIND` also uses a loopback address. For example, `STUDIO_PUBLIC_ORIGIN=http://localhost:17310` and `STUDIO_BIND=127.0.0.1:17310` use callback `http://localhost:17310/auth/callback`. Use a different port for each installation to separate browser origins and cookie names. Cookies ignore ports, so other services on the same localhost hostname can receive them. HTTP `.localhost` subdomains remain smoke-only and cannot start Google login. Public origins require HTTPS; use a trusted local HTTPS terminator when choosing that path.
 
 Provide both Google credentials privately and remove `STUDIO_SMOKE_TOKEN` for real authentication qualification. Invitations or `STUDIO_BOOTSTRAP_SUBJECT` bind membership to the Google subject; an email address alone does not grant admission. HTTP loopback cookies retain HttpOnly, SameSite, origin isolation, and CSRF checks; HTTPS cookies additionally use Secure and the `__Host-` prefix.
 
@@ -201,7 +201,7 @@ Qualify the full redirect, state/PKCE, callback, cookie, session, logout, invita
 
 ## Native intelligence knowledge retrieval
 
-Foundry's knowledge API supports lexical retrieval without an embedding service.
+Studio's knowledge API supports lexical retrieval without an embedding service.
 For semantic retrieval, install the PostgreSQL `vector` extension before applying
 the intelligence migrations. They create a 1536-dimensional cosine HNSW index
 when the extension is present. Applied migration checksums are immutable: an
@@ -228,7 +228,7 @@ transport and storage only; it does not establish semantic model quality.
 
 A native `automation.request` can propose `intent: "routine"`,
 `action: "agent.invoke"` and `trigger: {"kind":"signals.finding.created.v1"}`
-without calendar fields. Foundry freezes the existing verified work, release,
+without calendar fields. Studio freezes the existing verified work, release,
 sources and event cursor before assigned human authorization. The model cannot
 supply that binding. Read-only proposals prohibit feedback; authorized feedback
 remains limited to the exact finding and original work. Acceptance, release and
@@ -290,15 +290,13 @@ an existing approval effective. Personal credentials and their provider hashes
 remain compatible. Organization ownership never turns a user into an App
 principal or bypasses a missing source permission.
 
-Migration 0028 adds the organization grant and binding reference. Quiesce Foundry
+Migration 0028 adds the organization grant and binding reference. Quiesce Studio
 and back up PostgreSQL before installing it. A binary embedding only migrations
 through 0027 cannot reopen the advanced ledger; restore the consistent backup or
 use a compatible binary for rollback. The PostgreSQL/HTTP and native SDK OAuth
 fixtures qualify guarded failure boundaries, not a live provider journey.
 
 ## System source migration qualification (2026-10-03)
-
-The application imported reviewed Foundry commit `6a7f76f2fb5d143ec1d36aa9a6c1d3ead63a4962` and the isolated settings-layout change from `d216d79d846704c212836d45e9e1b0efe5697f78`. `source-import.json` records every source and destination content hash, the relocated composition sources, and explicit edits. Cargo and npm dependency locks remain byte-for-byte unchanged.
 
 `apps/studio/scripts/check.sh --qualify` passed with a dedicated scratch PostgreSQL database and Studio listener: 45 ordinary Rust tests, 224 frontend tests, 29 PostgreSQL regressions, TypeScript/Vite build, and the real browser/document suites. A separately staged PostgreSQL challenge-lifecycle test also passed. The supported suite excludes only the explicitly deferred Slack outreach fixture; it does not claim provider or Google-login qualification.
 

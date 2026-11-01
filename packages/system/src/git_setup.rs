@@ -8,9 +8,9 @@ const MAX_BODY: u64 = 1024 * 1024;
 
 pub fn register(scope: &str, state: &Path) -> Result<Value> {
     let port = match scope {
-        "foundry" => 17305,
+        "standalone" => 17305,
         "local" => 17405,
-        _ => bail!("scope must be foundry or local"),
+        _ => bail!("scope must be standalone or local"),
     };
     let file = fs::File::open(state.join("credentials.json"))
         .map_err(|_| anyhow::anyhow!("cannot read installation credentials"))?;
@@ -36,9 +36,9 @@ pub fn register(scope: &str, state: &Path) -> Result<Value> {
 
 pub(crate) fn register_at(scope: &str, token: &str, endpoint: &str) -> Result<Value> {
     let projects: &[&str] = match scope {
-        "foundry" => &["system"],
+        "standalone" => &["system"],
         "local" => &["hello", "calculator", "notes"],
-        _ => bail!("scope must be foundry or local"),
+        _ => bail!("scope must be standalone or local"),
     };
     let client = Client::builder()
         .redirect(Policy::none())
@@ -188,12 +188,12 @@ mod tests {
         policy["rules"][0]["match"]["paths"] = json!([]);
         policy["rules"][0]["unused_optional"] = Value::Null;
         let (endpoint, server) = serve(vec![(409, json!({})), (200, json!({})), (200, policy)]);
-        let result = register_at("foundry", "operator-secret", &endpoint).unwrap();
+        let result = register_at("standalone", "operator-secret", &endpoint).unwrap();
         assert_eq!(result["projects"][0]["policy_verified"], true);
         let requests = server.join().unwrap();
-        assert!(requests[0].starts_with("PUT /foundry/system/api HTTP/1.1"));
-        assert!(requests[1].starts_with("PUT /foundry/system/api/policy HTTP/1.1"));
-        assert!(requests[2].starts_with("GET /foundry/system/api/policy HTTP/1.1"));
+        assert!(requests[0].starts_with("PUT /standalone/system/api HTTP/1.1"));
+        assert!(requests[1].starts_with("PUT /standalone/system/api/policy HTTP/1.1"));
+        assert!(requests[2].starts_with("GET /standalone/system/api/policy HTTP/1.1"));
         assert!(
             requests
                 .iter()
@@ -209,7 +209,7 @@ mod tests {
             (200, json!({})),
             (200, json!({"secret":"server-secret"})),
         ]);
-        let error = register_at("foundry", "operator-secret", &endpoint)
+        let error = register_at("standalone", "operator-secret", &endpoint)
             .unwrap_err()
             .to_string();
         assert!(error.contains("verification"));
@@ -224,7 +224,7 @@ mod tests {
             vec![(409, json!({})), (409, json!({"secret":"server-secret"}))],
         ] {
             let (endpoint, server) = serve(responses);
-            let error = register_at("foundry", "operator-secret", &endpoint)
+            let error = register_at("standalone", "operator-secret", &endpoint)
                 .unwrap_err()
                 .to_string();
             assert!(error.contains("HTTP"));
@@ -236,7 +236,7 @@ mod tests {
     #[test]
     fn oversized_success_body_is_rejected() {
         let (endpoint, server) = serve(vec![(200, json!("x".repeat(MAX_BODY as usize + 1)))]);
-        let error = register_at("foundry", "operator-secret", &endpoint)
+        let error = register_at("standalone", "operator-secret", &endpoint)
             .unwrap_err()
             .to_string();
         assert!(error.contains("size limit"));

@@ -2,7 +2,6 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const ARTIFACT_BUCKET: &str = "oss-foundry-system-artifacts";
 pub const MAX_MANIFEST_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_ARTIFACT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
@@ -91,15 +90,44 @@ pub fn hex(value: &str, size: usize) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
+/// Check an operator-selected GCS bucket without embedding an installation name.
+pub fn bucket_name(value: &str) -> bool {
+    (3..=63).contains(&value.len())
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .as_bytes()
+            .last()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
+        && !value.contains("..")
+}
+
+/// Resolve an immutable object in the configured release bucket.
+pub fn release_object(configured: &str, relative: &str) -> Result<String> {
+    let (bucket, _) = object_uri(configured)?;
+    let value = format!("gs://{bucket}/releases/{relative}");
+    object_uri(&value)?;
+    Ok(value)
+}
+
+/// Resolve a channel in the configured release bucket.
+pub fn channel_object(configured: &str, channel: &str) -> Result<String> {
+    ensure!(identifier(channel), "invalid channel name");
+    let (bucket, _) = object_uri(configured)?;
+    Ok(format!("gs://{bucket}/channels/{channel}.json"))
+}
+
 pub fn object_uri(uri: &str) -> Result<(&str, &str)> {
     let (bucket, key) = uri
         .strip_prefix("gs://")
         .and_then(|s| s.split_once('/'))
         .ok_or_else(|| anyhow::anyhow!("artifact URI must name a GCS object"))?;
-    ensure!(
-        bucket == ARTIFACT_BUCKET,
-        "artifact URI is outside the approved bucket"
-    );
+    ensure!(bucket_name(bucket), "invalid artifact bucket");
     ensure!(
         !key.is_empty()
             && key.len() <= 2048
@@ -205,10 +233,8 @@ impl ReleaseManifest {
         );
         if let Some(image) = &self.image {
             ensure!(
-                image.self_link.starts_with(
-                    "https://www.googleapis.com/compute/v1/projects/oss-foundry/global/images/"
-                ) && image.self_link.rsplit('/').next().is_some_and(identifier),
-                "image is outside Foundry"
+                valid_compute_image(&image.self_link),
+                "invalid compute image identity"
             );
             ensure!(
                 ["e2-micro", "e2-small"].contains(&image.minimum_machine_type.as_str())
@@ -219,6 +245,16 @@ impl ReleaseManifest {
         }
         Ok(())
     }
+}
+
+fn valid_compute_image(value: &str) -> bool {
+    let Some(path) = value.strip_prefix("https://www.googleapis.com/compute/v1/projects/") else {
+        return false;
+    };
+    let Some((project, image)) = path.split_once("/global/images/") else {
+        return false;
+    };
+    identifier(project) && identifier(image)
 }
 
 #[cfg(test)]
@@ -264,7 +300,7 @@ mod tests {
             ("v0.1.13", "system-studio-darwin-arm64.tar.gz")
         );
         assert!(
-            artifact_uri("gs://oss-foundry-system-artifacts/releases/r1/manifest.json").is_ok()
+            artifact_uri("gs://system-test-system-artifacts/releases/r1/manifest.json").is_ok()
         );
         for invalid in [
             "http://github.com/gethamster/system/releases/download/v1/a.tgz",
@@ -279,7 +315,7 @@ mod tests {
             "https://github.com/gethamster/system/releases/download/v1/a/b.tgz",
             "https://github.com/gethamster/system/releases/download/v1/a.tgz?token=secret",
             "https://github.com/gethamster/system/releases/download/v1/%2e%2e",
-            "gs://other-bucket/releases/r1/a.tgz",
+            "gs://../releases/r1/a.tgz",
         ] {
             assert!(
                 artifact_uri(invalid).is_err(),

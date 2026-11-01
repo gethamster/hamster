@@ -35,7 +35,7 @@ pub(super) async fn exercise(
         arguments
             .as_object_mut()
             .unwrap()
-            .remove("_foundryExternalGrantId");
+            .remove("_studioExternalGrantId");
         arguments
     } else {
         json!({"prompt":"Maintain Adam from the exact upstream ledger.","upstreamMaintenance":marker})

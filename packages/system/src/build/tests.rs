@@ -2,7 +2,7 @@ use super::*;
 use serde_json::json;
 use std::{fs, process::Command};
 fn request() -> Request {
-    serde_json::from_value(json!({"repo":"/tmp/source","revision":"a".repeat(40),"registry":"127.0.0.1:17350","name":"system/signals","dockerfile":"Dockerfile","target":"runtime","component":"signals","receipt":"/tmp/receipt.json","state_dir":"/tmp/foundry"})).unwrap()
+    serde_json::from_value(json!({"repo":"/tmp/source","revision":"a".repeat(40),"registry":"127.0.0.1:17350","name":"system/signals","dockerfile":"Dockerfile","target":"runtime","component":"signals","receipt":"/tmp/receipt.json","state_dir":"/tmp/studio"})).unwrap()
 }
 fn git(repo: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -52,7 +52,7 @@ fn untrusted_paths_and_registry_scopes_are_rejected() {
     ] {
         assert!(registry::scope(host).is_err());
     }
-    assert_eq!(registry::scope("localhost:17350").unwrap(), "foundry");
+    assert_eq!(registry::scope("localhost:17350").unwrap(), "standalone");
     assert_eq!(registry::scope("127.0.0.1:17450").unwrap(), "local");
 }
 #[test]
@@ -94,7 +94,7 @@ fn fixture() -> (tempfile::TempDir, Request, String) {
     fs::create_dir(&r.state_dir).unwrap();
     fs::write(
         r.state_dir.join("credentials.json"),
-        r#"{"scope":"foundry"}"#,
+        r#"{"scope":"standalone"}"#,
     )
     .unwrap();
     let tree = git(&r.repo, &["rev-parse", "HEAD^{tree}"]);

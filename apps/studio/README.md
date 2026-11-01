@@ -9,7 +9,7 @@ Build and check the source with `./scripts/check.sh`. Follow [the local runtime 
 
 Runtime configuration, service credentials, model tokens, databases, image locks, and smoke transcripts live outside this repository. Local smoke identities do not prove Google sign-in; a working preview does not prove a verified release. The runbook keeps those qualification gates separate.
 
-The server is a standalone Cargo project in `server/`, with its original lockfile and `foundry` executable identity. Run `cargo build --manifest-path server/Cargo.toml --locked` from this directory. The Docker build context is `apps/studio`. Existing `FOUNDRY_*` configuration, cookies, storage keys, deployment names, and installation scopes remain compatible. System is now the development source for this application. Source provenance and content hashes are recorded in [source-import.json](source-import.json).
+The server is a standalone Cargo project in `server/`, with its original lockfile and `studio` executable identity. Run `cargo build --manifest-path server/Cargo.toml --locked` from this directory. The Docker build context is `apps/studio`. Existing `STUDIO_*` configuration, cookies, storage keys, deployment names, and installation scopes remain compatible. System is now the development source for this application.
 
 Run `./scripts/check.sh --qualify` only with an isolated migrated scratch PostgreSQL database (`TEST_DATABASE_URL`) and an isolated loopback Studio process (`STUDIO_PUBLIC_ORIGIN`, `STUDIO_SMOKE_TOKEN`, and matching `STUDIO_SMOKE_BASE`). This mode runs serialized PostgreSQL regression tests, the real browser smoke, and concurrent document/checkpoint/revocation checks. It does not replace Google-login or native-agent-to-release qualification.
 

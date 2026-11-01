@@ -97,7 +97,7 @@ function WorkspaceApp() {
   const [newParent,setNewParent] = useState<string|null>(null);
   const [recordTarget,setRecordTarget] = useState<PinTarget|null>(null);
   const hierarchyFeedback = useActionFeedback();
-  const userStorage={getItem:(key:string)=>localStorage.getItem(`foundry:${session!.user.id}:${key}`),setItem:(key:string,value:string)=>localStorage.setItem(`foundry:${session!.user.id}:${key}`,value)};
+  const userStorage={getItem:(key:string)=>localStorage.getItem(`studio:${session!.user.id}:${key}`),setItem:(key:string,value:string)=>localStorage.setItem(`studio:${session!.user.id}:${key}`,value)};
   const [listPreference,setListPreference] = useState(()=>readThreadListPreference(()=>userStorage));
 
   function changeListPreference(patch:{view?:string;type?:string}) {

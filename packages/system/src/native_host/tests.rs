@@ -1,6 +1,6 @@
 use super::*;
 fn config() -> Config {
-    serde_json::from_value(json!({"schema_version":1,"installation_id":"","tenant_id":"1h31c","public_origin":"https://1h31c.tryhamster.dev","state_dir":"/var/lib/system","release_dir":"/opt/system/distribution","catalog_path":"/opt/system/distribution/native.json","enrollment":"deferred","artifact_bucket":"oss-foundry-system-artifacts","status_bucket":"oss-foundry-tenant-state","status_prefix":"runtime-status/1h31c/","update_manifest_uri":"gs://oss-foundry-system-artifacts/channels/stable.json","trusted_public_key":"/etc/system/releases-public-key.pem"})).unwrap()
+    serde_json::from_value(json!({"schema_version":1,"installation_id":"","tenant_id":"1h31c","public_origin":"https://1h31c.tryhamster.dev","state_dir":"/var/lib/system","release_dir":"/opt/system/distribution","catalog_path":"/opt/system/distribution/native.json","enrollment":"deferred","artifact_bucket":"system-test-system-artifacts","status_bucket":"system-test-tenant-state","status_prefix":"runtime-status/1h31c/","update_manifest_uri":"gs://system-test-system-artifacts/channels/stable.json","trusted_public_key":"/etc/system/releases-public-key.pem"})).unwrap()
 }
 
 #[test]
@@ -490,7 +490,7 @@ fn immutable_image_preparation_verifies_signed_seed_without_tenant_state() -> Re
     let pem = key.verifying_key().to_public_key_pem(LineEnding::LF)?;
     fs::write(&config.trusted_public_key, pem)?;
     let payload = serde_json::to_vec(
-        &json!({"schema_version":1,"generation":1,"release_id":"r1","system_version":"1","platform":"linux-x86_64","catalog":{"uri":"gs://oss-foundry-system-artifacts/r1/catalog.json","sha256":format!("{:x}",Sha256::digest(&catalog_bytes)),"bytes":catalog_bytes.len()},"artifacts":{"service":{"kind":"dependency","version":"1","uri":"gs://oss-foundry-system-artifacts/r1/service.tar.gz","sha256":artifact["sha256"],"bytes":artifact["bytes"],"source_commit":artifact["sourceCommit"]},"zitadel":{"kind":"dependency","version":"1","uri":"gs://oss-foundry-system-artifacts/r1/service.tar.gz","sha256":artifact["sha256"],"bytes":artifact["bytes"],"source_commit":artifact["sourceCommit"]}},"compatibility":{"host_protocol_min":1,"host_protocol_max":1,"backward_compatible":true,"store_schema_ranges":{}}}),
+        &json!({"schema_version":1,"generation":1,"release_id":"r1","system_version":"1","platform":"linux-x86_64","catalog":{"uri":"gs://system-test-system-artifacts/r1/catalog.json","sha256":format!("{:x}",Sha256::digest(&catalog_bytes)),"bytes":catalog_bytes.len()},"artifacts":{"service":{"kind":"dependency","version":"1","uri":"gs://system-test-system-artifacts/r1/service.tar.gz","sha256":artifact["sha256"],"bytes":artifact["bytes"],"source_commit":artifact["sourceCommit"]},"zitadel":{"kind":"dependency","version":"1","uri":"gs://system-test-system-artifacts/r1/service.tar.gz","sha256":artifact["sha256"],"bytes":artifact["bytes"],"source_commit":artifact["sourceCommit"]}},"compatibility":{"host_protocol_min":1,"host_protocol_max":1,"backward_compatible":true,"store_schema_ranges":{}}}),
     )?;
     let signature: Signature = key.sign(&payload);
     let envelope = json!({"schema_version":1,"key_id":"test","payload":STANDARD.encode(payload),"signature":STANDARD.encode(signature.to_der().as_bytes())});

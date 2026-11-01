@@ -138,7 +138,7 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
     let mut proof_payload = payload.clone();
     for (field, value) in [
         ("schema_version", json!(2)),
-        ("issuer", json!("foundry")),
+        ("issuer", json!("studio")),
         ("organization_id", json!(org)),
         ("decision", json!("accept")),
         ("actor_id", json!(actor)),

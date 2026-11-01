@@ -88,7 +88,7 @@ fn release(
     let mut catalog = json!({"completeSystem":true,"profile":{"schemaVersion":1,"name":"system-native","artifacts":{"studio":{"archive":"studio.tgz","sha256":hash(studio),"bytes":studio.len(),"sourceCommit":"a".repeat(40),"platform":{"os":"linux","architecture":"x86_64"}},"postgresql":{"archive":"pg.tgz","sha256":hash(db),"bytes":db.len(),"sourceCommit":"b".repeat(40),"platform":{"os":"linux","architecture":"x86_64"}}},"services":{"studio":{"artifact":"studio","arguments":[]},"database":{"artifact":"postgresql","arguments":[]}}},"order":["database","studio"],"files":[],"initialise":[],"readiness":{}});
     catalog["applications"] = json!({"studioArtifact":"studio","studioPath":format!("studio/{id}"),"manifest":{"version":id,"applications":{"studio":{"asset":"studio.tgz","revision":id}},"assets":{"studio.tgz":{"sha256":hash(studio),"bytes":studio.len()},"pg.tgz":{"sha256":hash(db),"bytes":db.len()}}}});
     let bytes = serde_json::to_vec(&catalog).expect("catalog");
-    let manifest = json!({"schema_version":1,"generation":generation,"release_id":id,"system_version":id,"platform":"linux-x86_64","catalog":{"uri":format!("gs://oss-foundry-system-artifacts/releases/{id}/catalog.json"),"sha256":hash(&bytes),"bytes":bytes.len()},"artifacts":{"studio":{"kind":"application","version":id,"uri":format!("gs://oss-foundry-system-artifacts/releases/{id}/studio.tgz"),"sha256":hash(studio),"bytes":studio.len(),"source_commit":"a".repeat(40)},"postgresql":{"kind":"dependency","version":"17","uri":format!("gs://oss-foundry-system-artifacts/releases/{id}/pg.tgz"),"sha256":hash(db),"bytes":db.len(),"source_commit":"b".repeat(40)}},"compatibility":{"host_protocol_min":1,"host_protocol_max":1,"backward_compatible":true,"store_schema_ranges":{}}});
+    let manifest = json!({"schema_version":1,"generation":generation,"release_id":id,"system_version":id,"platform":"linux-x86_64","catalog":{"uri":format!("gs://system-test-system-artifacts/releases/{id}/catalog.json"),"sha256":hash(&bytes),"bytes":bytes.len()},"artifacts":{"studio":{"kind":"application","version":id,"uri":format!("gs://system-test-system-artifacts/releases/{id}/studio.tgz"),"sha256":hash(studio),"bytes":studio.len(),"source_commit":"a".repeat(40)},"postgresql":{"kind":"dependency","version":"17","uri":format!("gs://system-test-system-artifacts/releases/{id}/pg.tgz"),"sha256":hash(db),"bytes":db.len(),"source_commit":"b".repeat(40)}},"compatibility":{"host_protocol_min":1,"host_protocol_max":1,"backward_compatible":true,"store_schema_ranges":{}}});
     let envelope = sign(key, &manifest);
     let objects = BTreeMap::from([
         (format!("releases/{id}/manifest.json"), envelope.clone()),
@@ -136,10 +136,10 @@ impl Fixture {
             release_dir: image.clone(),
             catalog_path: image.join("catalog.json"),
             enrollment: "deferred".into(),
-            artifact_bucket: "oss-foundry-system-artifacts".into(),
-            status_bucket: "oss-foundry-tenant-state".into(),
+            artifact_bucket: "system-test-system-artifacts".into(),
+            status_bucket: "system-test-tenant-state".into(),
             status_prefix: "runtime-status/tenant/".into(),
-            update_manifest_uri: "gs://oss-foundry-system-artifacts/channels/stable.json".into(),
+            update_manifest_uri: "gs://system-test-system-artifacts/channels/stable.json".into(),
             trusted_public_key: root.join("key.pem"),
             initial_track: None,
             initial_track_digest: None,

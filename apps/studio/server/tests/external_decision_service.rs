@@ -27,13 +27,13 @@ fn public_view_does_not_leak_grant_and_external_cannot_respond() {
         &witness,
         ChallengeState::Pending,
         None,
-        "https://foundry.example",
+        "https://studio.example",
         false,
     );
     assert_eq!(value["canRespond"], false);
     assert_eq!(
         value["decisionUrl"],
-        format!("https://foundry.example/#decision={}", Uuid::nil())
+        format!("https://studio.example/#decision={}", Uuid::nil())
     );
     assert!(!value.to_string().contains(&secret_grant.to_string()));
     assert!(value.get("authRevision").is_none());

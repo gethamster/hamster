@@ -1,15 +1,15 @@
-// Real isolated Foundry/PostgreSQL flow; enrollment attestation is a fixture, not provider-login evidence.
+// Real isolated Studio/PostgreSQL flow; enrollment attestation is a fixture, not provider-login evidence.
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-const base = (process.env.STUDIO_PUBLIC_ORIGIN ?? process.env.FOUNDRY_PUBLIC_ORIGIN);
-const smoke = (process.env.STUDIO_SMOKE_TOKEN ?? process.env.FOUNDRY_SMOKE_TOKEN);
-const authority = (process.env.STUDIO_MODEL_BROKER_AUTHORITY ?? process.env.FOUNDRY_MODEL_BROKER_AUTHORITY);
-assert.ok(base && smoke && authority, 'Provide an isolated loopback Foundry and its fixture configuration.');
+const base = (process.env.STUDIO_PUBLIC_ORIGIN ?? process.env.STUDIO_PUBLIC_ORIGIN);
+const smoke = (process.env.STUDIO_SMOKE_TOKEN ?? process.env.STUDIO_SMOKE_TOKEN);
+const authority = (process.env.STUDIO_MODEL_BROKER_AUTHORITY ?? process.env.STUDIO_MODEL_BROKER_AUTHORITY);
+assert.ok(base && smoke && authority, 'Provide an isolated loopback Studio and its fixture configuration.');
 assert.ok(new URL(base).hostname === 'localhost' || new URL(base).hostname === '127.0.0.1');
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const context = await browser.newContext({ baseURL: base, viewport: { width: 1440, height: 1000 } });
 try {
-  const login = await context.request.post('/auth/smoke', { headers: { 'X-Foundry-Smoke-Token': smoke, Origin: base }, data: { identity: `model-browser-${crypto.randomUUID()}`, name: 'Model connection browser' } });
+  const login = await context.request.post('/auth/smoke', { headers: { 'X-Studio-Smoke-Token': smoke, Origin: base }, data: { identity: `model-browser-${crypto.randomUUID()}`, name: 'Model connection browser' } });
   assert.equal(login.status(), 200);
   const session = await (await context.request.get('/auth/session')).json();
   const org = session.organizations[0].id;
@@ -26,7 +26,7 @@ try {
   await panel.getByText('Setup required', { exact: true }).waitFor();
   const reference = await panel.getByRole('textbox', { name: 'Setup reference' }).inputValue();
   const now = new Date(Date.now() - 1000).toISOString();
-  const enrollment = { tenant_id: (process.env.STUDIO_MODEL_TENANT_ID ?? process.env.FOUNDRY_MODEL_TENANT_ID), organization_id: org, connection_id: reference, connection_revision: 1, provider: 'openai.responses', ownership: 'customer', enrollment_id: 'isolated-browser-no-provider-call', google_subject: '103490330938874148679', exchange_verified_at: now, inference_verified_at: now };
+  const enrollment = { tenant_id: (process.env.STUDIO_MODEL_TENANT_ID ?? process.env.STUDIO_MODEL_TENANT_ID), organization_id: org, connection_id: reference, connection_revision: 1, provider: 'openai.responses', ownership: 'customer', enrollment_id: 'isolated-browser-no-provider-call', google_subject: '103490330938874148679', exchange_verified_at: now, inference_verified_at: now };
   const denied = await context.request.post('/internal/models/connections/enroll', { data: enrollment });
   assert.equal(denied.status(), 401, 'A browser session cannot attest provider verification.');
   const admitted = await context.request.post('/internal/models/connections/enroll', { headers: { Authorization: `Bearer ${authority}` }, data: enrollment });
@@ -35,7 +35,7 @@ try {
   await panel.getByText('Available', { exact: true }).waitFor();
   await panel.getByRole('button', { name: 'Use connection', exact: true }).click();
   await panel.getByText('Selected', { exact: true }).waitFor();
-  await page.screenshot({ path: process.env.MODEL_CONNECTION_SCREENSHOT || '/Users/andrew/.codex/tmp/model-foundry-connections.png' });
+  await page.screenshot({ path: process.env.MODEL_CONNECTION_SCREENSHOT || '/Users/andrew/.codex/tmp/model-studio-connections.png' });
   await panel.getByRole('button', { name: 'Revoke', exact: true }).click();
   await panel.getByText('Revoked', { exact: true }).waitFor();
   const persisted = await (await context.request.get(`/api/v1/organizations/${org}/model-connections`)).json();

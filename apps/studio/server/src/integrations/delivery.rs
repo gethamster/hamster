@@ -216,7 +216,7 @@ async fn dispatch_as(
         if !payload.is_object() {
             return Err(AppError::Invalid("Provide question arguments.".into()));
         }
-        reserved["_foundryAnswerOrigin"] = json!(origin.key());
+        reserved["_studioAnswerOrigin"] = json!(origin.key());
     }
     if let Some(receipt) =
         operations::begin(state, scope.org, id, actor, operation_id, action, &reserved).await?
@@ -225,7 +225,7 @@ async fn dispatch_as(
     }
     let mut guard = state.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(format!("foundry-run-command:{id}"))
+        .bind(format!("studio-run-command:{id}"))
         .execute(&mut *guard)
         .await?;
     // Keep authorization revisions fixed throughout nested database work and
@@ -342,7 +342,7 @@ async fn execute(
                 .ok_or_else(|| AppError::Invalid("Describe the finding.".into()))?;
             let run_id = run(state, scope).await.unwrap_or_default();
             let source = if run_id.is_empty() {
-                format!("foundry:{}", scope.id)
+                format!("studio:{}", scope.id)
             } else {
                 let current = summary(state, scope, &clients).await?;
                 match checkpoint(&current) {
@@ -360,14 +360,14 @@ async fn execute(
                         .map(|(accepted, _, _)| accepted)
                         .unwrap_or(cp);
                         format!(
-                            "foundry:{}:checkpoint:{}",
+                            "studio:{}:checkpoint:{}",
                             scope.id,
                             cp["payload"]["validation_id"].as_str().ok_or_else(|| {
                                 AppError::Unavailable("Checkpoint identity is missing.".into())
                             })?
                         )
                     }
-                    Err(_) => format!("foundry:{}:run:{run_id}", scope.id),
+                    Err(_) => format!("studio:{}:run:{run_id}", scope.id),
                 }
             };
             let proposed = json!({"project_id":scope.backend_project,"thread_id":scope.id,"brief_id":scope.id,"run_id":run_id,"kind":payload["kind"].as_str().unwrap_or("bug"),"severity":payload["severity"].as_str().unwrap_or("medium"),"risk":"unknown","summary":text,"source_ref":source});
@@ -513,7 +513,7 @@ async fn execute(
 }
 fn upstream_key(actor: Uuid, operation: &str) -> String {
     format!(
-        "foundry:{}",
+        "studio:{}",
         hex::encode(Sha256::digest(format!("{actor}:{operation}")))
     )
 }

@@ -4,9 +4,9 @@ ARG RUNTIME_IMAGE
 FROM ${BUILDER_IMAGE} AS build
 WORKDIR /source
 COPY . .
-RUN --mount=type=cache,id=foundry-examples-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=foundry-examples-cargo-git,target=/usr/local/cargo/git,sharing=locked \
-    --mount=type=cache,id=foundry-examples-cargo-target,target=/source/target,sharing=locked \
+RUN --mount=type=cache,id=studio-examples-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=studio-examples-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=studio-examples-cargo-target,target=/source/target,sharing=locked \
     cargo test --locked && cargo build --release --locked && \
     mkdir /artifact && \
     cp "target/release/$(sed -n 's/^name = "\([^"]*\)"/\1/p' Cargo.toml | head -1)" /artifact/app

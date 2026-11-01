@@ -57,7 +57,7 @@ async fn promote(State(mock): State<Mock>, Json(body): Json<Value>) -> Json<Valu
             .unwrap(),
     )
     .unwrap();
-    verifier.update(b"foundry-run-acceptance-v2\0");
+    verifier.update(b"studio-run-acceptance-v2\0");
     let accepted_bytes = STANDARD
         .decode(body["acceptance_payload_b64"].as_str().unwrap())
         .unwrap();
@@ -351,7 +351,7 @@ async fn postgres_guarded_acceptance_recovery() -> anyhow::Result<()> {
     let signed = fresh["backend"]["acceptance"].clone();
     use hmac::{Hmac, Mac};
     let mut signer = Hmac::<Sha256>::new_from_slice(&signing_key).unwrap();
-    signer.update(b"foundry-run-acceptance-v2\0");
+    signer.update(b"studio-run-acceptance-v2\0");
     signer.update(&STANDARD.decode(signed["payload_b64"].as_str().unwrap())?);
     signer
         .verify_slice(&hex::decode(signed["signature_hex"].as_str().unwrap())?)

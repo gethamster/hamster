@@ -55,19 +55,19 @@ impl Fixture {
         let image_archive = release.join("image.tar.gz");
         fs::write(&image_archive, b"synthetic image archive; never loaded").unwrap();
         let asset = |path: &PathBuf| json!({"bytes":path.metadata().unwrap().len(),"sha256":digest(fs::File::open(path).unwrap()).unwrap()});
-        let prior = json!({"schemaVersion":1,"repository":"gethamster/system","compositionProfile":"host-docker","applications":{"agent":{"foundry":{"asset":"package.tar.gz","nativeDeploymentId":deployment,"binarySha256":native["artifacts"]["binarySha256"],"compiledManifestSha256":native["artifacts"]["compiledManifestSha256"],"sourceGraphSha256":native["artifacts"]["sourceGraphSha256"],"sourceRevision":native["application"]["revision"],"sourceCommit":native["source"]["gitCommit"],"adamSdk":native["adamSdk"]}}},"images":{"foundry/core/discover":{"imageId":format!("sha256:{}", "f".repeat(64)),"nativePackageManifestSha256":digest(fs::File::open(package.join("manifest.json")).unwrap()).unwrap(),"nativeDeploymentId":deployment}},"imageArchives":[{"asset":"image.tar.gz","imageIds":[format!("sha256:{}", "f".repeat(64))]}],"assets":{"package.tar.gz":asset(&archive),"image.tar.gz":asset(&image_archive)}});
+        let prior = json!({"schemaVersion":1,"repository":"gethamster/system","compositionProfile":"host-docker","applications":{"agent":{"standalone":{"asset":"package.tar.gz","nativeDeploymentId":deployment,"binarySha256":native["artifacts"]["binarySha256"],"compiledManifestSha256":native["artifacts"]["compiledManifestSha256"],"sourceGraphSha256":native["artifacts"]["sourceGraphSha256"],"sourceRevision":native["application"]["revision"],"sourceCommit":native["source"]["gitCommit"],"adamSdk":native["adamSdk"]}}},"images":{"standalone/core/discover":{"imageId":format!("sha256:{}", "f".repeat(64)),"nativePackageManifestSha256":digest(fs::File::open(package.join("manifest.json")).unwrap()).unwrap(),"nativeDeploymentId":deployment}},"imageArchives":[{"asset":"image.tar.gz","imageIds":[format!("sha256:{}", "f".repeat(64))]}],"assets":{"package.tar.gz":asset(&archive),"image.tar.gz":asset(&image_archive)}});
         private_json(&release.join("distribution-manifest.json"), &prior).unwrap();
         let owner = RetainedNative { package_root:package, deployment_id:deployment, url:"http://127.0.0.1:31999".into(), environment:Environment::from([
             ("SYSTEM_AGENT_STATE_DIR".into(),state.join("apps/native").to_str().unwrap().into()),
             ("SYSTEM_OBSERVATION_SPOOL".into(),state.join("apps/spool").to_str().unwrap().into()),
-            ("ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(),json!({"org":{"applicationId":"system-agent","revision":"source:old","url":"http://127.0.0.1:31999"}}).to_string()),
-            ("ADAM_FOUNDRY_TOOLS_URL".into(),"http://127.0.0.1:old".into()),
+            ("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON".into(),json!({"org":{"applicationId":"system-agent","revision":"source:old","url":"http://127.0.0.1:31999"}}).to_string()),
+            ("ADAM_STUDIO_TOOLS_URL".into(),"http://127.0.0.1:old".into()),
             ("TUARA_API_KEY".into(),"synthetic-private-key".into()),
         ]) };
         let p = PreparedInstall {
             options: InstallOptions {
                 track: None,
-                scope: "foundry".into(),
+                scope: "standalone".into(),
                 state: state.clone(),
                 source: ReleaseSource::Directory(state.clone()),
                 port_offset: 0,
@@ -114,17 +114,17 @@ fn retained_plan_preserves_logical_authority_and_uses_prior_payload() {
     let plan = plan(&f.p, &f.owner).unwrap();
     assert_eq!(f.owner.environment, original);
     assert_eq!(
-        plan.environment["ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"],
-        original["ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"]
+        plan.environment["ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON"],
+        original["ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON"]
     );
     assert_eq!(plan.environment["TUARA_API_KEY"], "synthetic-private-key");
     assert_eq!(
-        plan.environment["ADAM_FOUNDRY_TOOLS_URL"],
+        plan.environment["ADAM_STUDIO_TOOLS_URL"],
         "http://studio.system.svc.cluster.local:8080"
     );
     assert_eq!(
         plan.service["image"],
-        f.prior["images"]["foundry/core/discover"]["imageId"]
+        f.prior["images"]["standalone/core/discover"]["imageId"]
     );
     assert_eq!(
         plan.service["depends_on"]["discover"]["condition"],
@@ -156,11 +156,11 @@ fn retained_plan_preserves_logical_authority_and_uses_prior_payload() {
 fn retained_provenance_rejects_missing_and_changed_artifacts() {
     let f = Fixture::new();
     for pointer in [
-        "/images/foundry~1core~1discover/nativePackageManifestSha256",
-        "/applications/agent/foundry/nativeDeploymentId",
-        "/applications/agent/foundry/sourceRevision",
-        "/applications/agent/foundry/sourceGraphSha256",
-        "/images/foundry~1core~1discover/imageId",
+        "/images/studio~1core~1discover/nativePackageManifestSha256",
+        "/applications/agent/studio/nativeDeploymentId",
+        "/applications/agent/studio/sourceRevision",
+        "/applications/agent/studio/sourceGraphSha256",
+        "/images/studio~1core~1discover/imageId",
     ] {
         let mut changed = f.prior.clone();
         *changed.pointer_mut(pointer).unwrap() = json!("foreign");
@@ -272,7 +272,7 @@ fn retained_template_is_checked_before_container_effects() {
     let plan = plan(&f.p, &f.owner).unwrap();
     let plans = vec![plan];
     let valid =
-        json!({"name":"hamster-foundry","services":{"discover":{}},"networks":{"control":{}}});
+        json!({"name":"hamster-studio","services":{"discover":{}},"networks":{"control":{}}});
     super::validate_template(&f.p, &valid, &plans).unwrap();
     for pointer in ["/name", "/services", "/networks/control"] {
         let mut changed = valid.clone();
@@ -561,7 +561,7 @@ fn real_fixture_prepared(state: &Path) -> PreparedInstall {
     PreparedInstall {
         options: InstallOptions {
             track: None,
-            scope: "foundry".into(),
+            scope: "standalone".into(),
             state: state.into(),
             source: ReleaseSource::Directory(state.into()),
             port_offset: 48731,
@@ -601,8 +601,8 @@ fn prepare_real_fixture(state: &Path) {
             .unwrap();
     let p = real_fixture_prepared(state);
     private_json(&p.release_root.join("distribution-manifest.json"), &prior).unwrap();
-    let app = &prior["applications"]["agent"]["foundry"];
-    let image = &prior["images"]["foundry/core/discover"]["imageId"];
+    let app = &prior["applications"]["agent"]["standalone"];
+    let image = &prior["images"]["standalone/core/discover"]["imageId"];
     let binding = prior["imageArchives"]
         .as_array()
         .unwrap()
@@ -643,8 +643,8 @@ fn prepare_real_fixture(state: &Path) {
     private_json(&access,&json!({"auth_mode":"chatgpt","tokens":{"access_token":token,"account_id":"synthetic-fixture"}})).unwrap();
     let mut environment=Environment::from([
         ("SYSTEM_AGENT_STATE_DIR".into(),state.join("apps/native").to_str().unwrap().into()),("SYSTEM_OBSERVATION_SPOOL".into(),state.join("apps/spool").to_str().unwrap().into()),
-        ("SYSTEM_AGENT_CHATGPT_ACCESS_FILE".into(),access.to_str().unwrap().into()),("ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(),json!({"synthetic-fixture":{"applicationId":"system-agent","revision":app["sourceRevision"],"url":url}}).to_string()),
-        ("ADAM_FOUNDRY_TOOLS_URL".into(),"http://127.0.0.1:1".into()),("SYSTEM_AGENT_INTERNAL_SECRET".into(),"synthetic-fixture-internal-secret".into()),("ADAM_OAUTH_SECRET".into(),"synthetic-fixture-oauth-secret".into()),("ADAM_LOCAL_MODE".into(),"loopback-compose".into()),("ADAM_PUBLIC_URL".into(),url.clone()),("ADAM_FOUNDRY_SERVICE_SECRET".into(),"synthetic-fixture-service-secret".into()),("ADAM_FOUNDRY_SERVICE_AUDIENCE".into(),"adam-foundry".into()),
+        ("SYSTEM_AGENT_CHATGPT_ACCESS_FILE".into(),access.to_str().unwrap().into()),("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON".into(),json!({"synthetic-fixture":{"applicationId":"system-agent","revision":app["sourceRevision"],"url":url}}).to_string()),
+        ("ADAM_STUDIO_TOOLS_URL".into(),"http://127.0.0.1:1".into()),("SYSTEM_AGENT_INTERNAL_SECRET".into(),"synthetic-fixture-internal-secret".into()),("ADAM_OAUTH_SECRET".into(),"synthetic-fixture-oauth-secret".into()),("ADAM_LOCAL_MODE".into(),"loopback-compose".into()),("ADAM_PUBLIC_URL".into(),url.clone()),("ADAM_STUDIO_SERVICE_SECRET".into(),"synthetic-fixture-service-secret".into()),("ADAM_STUDIO_SERVICE_AUDIENCE".into(),"adam-studio".into()),
     ]);
     for (env, key) in [
         ("SYSTEM_AGENT_SANDBOX_BACKEND", "sandboxBackend"),
@@ -714,7 +714,7 @@ fn recorded_nondefault_socket_is_used_for_host_docker_commands() {
     let p = PreparedInstall {
         options: InstallOptions {
             track: None,
-            scope: "foundry".into(),
+            scope: "standalone".into(),
             state: state.clone(),
             source: ReleaseSource::Directory(state.clone()),
             port_offset: 0,
@@ -752,7 +752,7 @@ fn linux_retained_owner_never_executes_its_launcher_on_darwin() {
     let p = PreparedInstall {
         options: InstallOptions {
             track: None,
-            scope: "foundry".into(),
+            scope: "standalone".into(),
             state: state.clone(),
             source: ReleaseSource::Directory(state.clone()),
             port_offset: 0,

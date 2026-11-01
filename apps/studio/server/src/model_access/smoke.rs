@@ -46,7 +46,7 @@ async fn http(
         .header("content-type", "application/json")
         .header("origin", "http://localhost:18782")
         .header("cookie", cookie)
-        .header("x-foundry-csrf", csrf);
+        .header("x-studio-csrf", csrf);
     if let Some(a) = auth {
         r = r.header("authorization", format!("Bearer {a}"));
     }
@@ -101,7 +101,7 @@ pub(super) async fn seed(pool: PgPool) -> anyhow::Result<(AppState, Router, Stri
                 .uri("/auth/smoke")
                 .header("content-type", "application/json")
                 .header(
-                    "x-foundry-smoke-token",
+                    "x-studio-smoke-token",
                     "isolated-smoke-identity-token-0000000000",
                 )
                 .body(Body::from(
@@ -116,7 +116,7 @@ pub(super) async fn seed(pool: PgPool) -> anyhow::Result<(AppState, Router, Stri
         .iter()
         .find_map(|v| {
             let s = v.to_str().ok()?;
-            s.contains("foundry-session-")
+            s.contains("studio-session-")
                 .then(|| s.split(';').next().unwrap().to_owned())
         })
         .unwrap();

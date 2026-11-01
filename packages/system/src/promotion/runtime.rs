@@ -42,15 +42,18 @@ fn command(args: &[&str]) -> Result<String> {
 fn fetch_release(state: &Path, key: &str, origin: &str) -> Result<Value> {
     ensure!(validation::key(key), "invalid release key");
     let credentials = read(&state.join("credentials.json"))?;
-    ensure!(credentials["scope"] == "foundry", "Foundry state mismatch");
-    let project = uuid::Uuid::new_v5(
-        &uuid::Uuid::NAMESPACE_URL,
-        b"https://horde.sh/installations/foundry/projects/system",
+    ensure!(
+        credentials["scope"] == "standalone",
+        "Studio state mismatch"
     );
+    let project = uuid::Uuid::parse_str(&crate::component_catalog::project_id(
+        "standalone",
+        "system",
+    ))?;
     let response = registry::client()?
         .get(format!("{origin}/v1/releases/{key}"))
         .query(&[
-            ("tenant_id", "foundry"),
+            ("tenant_id", "standalone"),
             ("project_id", &project.to_string()),
         ])
         .bearer_auth(text(&credentials, "release")?)
@@ -108,7 +111,7 @@ fn verify_running(
 }
 
 pub fn promote(
-    foundry: &Path,
+    studio: &Path,
     local: &Path,
     component: &str,
     release_key: &str,
@@ -117,7 +120,7 @@ pub fn promote(
     promotion_key: &str,
 ) -> Result<Value> {
     promote_with(
-        foundry,
+        studio,
         local,
         component,
         release_key,
@@ -130,7 +133,7 @@ pub fn promote(
 }
 #[allow(clippy::too_many_arguments)]
 fn promote_with(
-    foundry: &Path,
+    studio: &Path,
     local: &Path,
     component: &str,
     release_key: &str,
@@ -144,7 +147,7 @@ fn promote_with(
         validation::key(promotion_key) && validation::hex(expected_hash, 64),
         "invalid promotion key or manifest hash"
     );
-    let release = fetch_release(foundry, release_key, origin)?;
+    let release = fetch_release(studio, release_key, origin)?;
     ensure!(
         release["idempotency_key"] == release_key,
         "release identity changed"
@@ -266,7 +269,7 @@ fn artifact_admission_with(
     state: &Path,
     usage: impl Fn(&str) -> Result<String>,
 ) -> Result<Value> {
-    ensure!(["local", "foundry"].contains(&scope), "invalid scope");
+    ensure!(["local", "standalone"].contains(&scope), "invalid scope");
     let credentials = read(&state.join("credentials.json"))?;
     ensure!(credentials["scope"] == scope, "state scope mismatch");
     let policy = read(&state.join("config/artifact-policy.json"))?;

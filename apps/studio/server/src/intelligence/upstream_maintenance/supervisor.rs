@@ -83,7 +83,7 @@ async fn approved(state: &AppState, ctx: &ExecutionContext) -> AppResult<Option<
         .ok_or(AppError::Forbidden)?
         .clone();
     expected_arguments.insert(
-        "_foundryExternalGrantId".into(),
+        "_studioExternalGrantId".into(),
         json!(ctx.external_grant_id),
     );
 

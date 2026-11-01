@@ -1,4 +1,4 @@
--- Execution ownership is selected by Foundry, never by a model command.
+-- Execution ownership is selected by Studio, never by a model command.
 -- Retained rows deliberately stay NULL until an actual origin conversation or
 -- an explicitly configured retained runtime establishes their owner.
 ALTER TABLE intelligence_invocations ADD COLUMN runtime_owner jsonb;

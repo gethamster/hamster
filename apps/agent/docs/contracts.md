@@ -243,10 +243,10 @@ The agent uses `studio-service` and `studio_*` attributes, tools audience
 
 Upgrade the Studio service, agent package, and installation configuration together.
 Legacy network assertions are rejected. Canonical environment names take precedence;
-when absent, their `ADAM_FOUNDRY_*` and `FOUNDRY_TUARA_API_KEY` counterparts
-remain readable. Persisted `foundry` execution profiles map to the same Studio
+when absent, their `ADAM_STUDIO_*` and `STUDIO_TUARA_API_KEY` counterparts
+remain readable. Persisted `studio` execution profiles map to the same Studio
 execution configuration. New packages default to `studio`. Persisted authentication
-contexts are used as stored; current code does not rewrite Foundry identities into Studio identities.
+contexts are used as stored; current code does not rewrite Studio identities into Studio identities.
 An active turn's original authority remains unchanged. Settle active turns before
 a coordinated identity namespace cutover and obtain fresh canonical Studio
 assertions for new turns. Do not rewrite stored active-turn identities to bypass

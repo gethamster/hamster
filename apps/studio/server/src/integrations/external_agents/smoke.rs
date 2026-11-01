@@ -63,7 +63,7 @@ async fn callback(
     external: bool,
 ) -> anyhow::Result<StatusCode> {
     let now = chrono::Utc::now().timestamp();
-    let mut claims = json!({"iss":"adam","aud":"foundry-tools","sub":format!("foundry:{}:{conversation}",grant.org_id),"iat":now,"exp":now+60,"organization_id":grant.org_id,"conversation_id":conversation,"actor_id":grant.actor_id,"session_id":"callback-smoke"});
+    let mut claims = json!({"iss":"adam","aud":"studio-tools","sub":format!("studio:{}:{conversation}",grant.org_id),"iat":now,"exp":now+60,"organization_id":grant.org_id,"conversation_id":conversation,"actor_id":grant.actor_id,"session_id":"callback-smoke"});
     if external {
         claims["external_grant_id"] = json!(grant.id);
     }

@@ -32,7 +32,7 @@ try{
   assert.equal(await preview.evaluate(()=>window.opener),null);
   const hostname=new URL(preview.url()).hostname;
   assert(previewRequests.some(request=>request.path==='/__preview/launch'&&request.method==='POST'&&request.origin==='https://tenant-a.tryhamster.dev'));
-  assert(previewRequests.every(request=>!request.cookie.includes('foundry-session')));
+  assert(previewRequests.every(request=>!request.cookie.includes('studio-session')));
   const before=await context.cookies('https://tenant-a.tryhamster.dev');
   await preview.evaluate(({cookieName})=>{
     document.cookie=`${cookieName}=evil; Domain=.tryhamster.dev; Path=/; Secure`;
@@ -42,7 +42,7 @@ try{
   assert.deepEqual(after,before);
   const previewCookies=await context.cookies(preview.url());
   assert(previewCookies.some(cookie=>cookie.name==='__Host-preview'&&cookie.httpOnly&&cookie.secure&&cookie.domain===hostname));
-  assert(previewCookies.every(cookie=>!cookie.name.includes('foundry-session')));
+  assert(previewCookies.every(cookie=>!cookie.name.includes('studio-session')));
   await page.getByRole('button',{name:'Revoke preview',exact:true}).click();
   await page.getByRole('button',{name:'Revoke preview',exact:true}).waitFor({state:'detached'});
   await preview.reload();

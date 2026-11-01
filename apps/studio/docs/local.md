@@ -42,9 +42,9 @@ Backend URLs: `STUDIO_HARNESS_URL`, `STUDIO_HORDE_URL`, `STUDIO_RELEASES_URL`, `
 
 ## Local candidate layout
 
-| Service | Foundry | Local |
+| Service | Studio | Local |
 | --- | --- | --- |
-| Foundry backend / frontend | 17310 | 17410 |
+| Studio backend / frontend | 17310 | 17410 |
 | Headless Adam | 17311 | 17411 |
 | Horde bridge | 17312 | 17412 |
 | PostgreSQL | 17313 | 17413 |

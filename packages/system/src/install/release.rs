@@ -423,19 +423,19 @@ pub(super) fn selected_assets_for_features(
         ),
         (native.into(), Some("native".into())),
     ]);
-    if scope == "foundry" {
-        let source = &manifest["bootstrapSources"]["foundry"];
+    if scope == "standalone" {
+        let source = &manifest["bootstrapSources"]["standalone"];
         ensure!(
             source["repository"] == "gethamster/signals"
                 && source["sourceCommit"]
                     .as_str()
                     .is_some_and(|commit| commit.len() == 40
                         && commit.bytes().all(|c| c.is_ascii_hexdigit())),
-            "missing qualified Foundry bootstrap source identity"
+            "missing qualified Studio bootstrap source identity"
         );
         let asset = source["asset"]
             .as_str()
-            .ok_or_else(|| anyhow::anyhow!("missing Foundry source archive"))?;
+            .ok_or_else(|| anyhow::anyhow!("missing Studio source archive"))?;
         assets.insert(asset.into(), Some("bootstrap-source".into()));
     }
     let images = required_images_for_features(manifest, scope, clickstack)?;

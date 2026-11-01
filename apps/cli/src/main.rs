@@ -253,7 +253,7 @@ fn run() -> Result<()> {
     {
         if args.len() != 5 {
             bail!(
-                "component connection requires action, foundry, state directory and one owning slug; use --help"
+                "component connection requires action, studio, state directory and one owning slug; use --help"
             );
         }
         let action = if args[1] == "component-connection-enroll" {
@@ -286,7 +286,7 @@ fn run() -> Result<()> {
     let (action, manifest) = if let Some(action) = args[1].strip_prefix("component-") {
         if args.len() < 5 || !["plan", "apply", "status"].contains(&action) {
             bail!(
-                "component setup requires action, foundry, state directory and selected slugs; use --help"
+                "component setup requires action, studio, state directory and selected slugs; use --help"
             );
         }
         (

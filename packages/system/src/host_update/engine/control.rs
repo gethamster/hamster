@@ -50,11 +50,11 @@ impl Engine<'_> {
             return Ok(json!({"status":"held","reason":"tenant updates paused"}));
         }
         let manifest = if desired.channel == "candidate" {
-            "gs://oss-foundry-system-artifacts/channels/candidate.json"
+            super::super::model::channel_object(&self.config.update_manifest_uri, "candidate")?
         } else {
-            &self.config.update_manifest_uri
+            self.config.update_manifest_uri.clone()
         };
-        let outcome = self.apply_desired_locked(&desired, manifest);
+        let outcome = self.apply_desired_locked(&desired, &manifest);
         match outcome {
             Ok(value) => {
                 self.acknowledge(&desired, desired.operation_id.clone())?;
@@ -156,12 +156,15 @@ impl Engine<'_> {
                     }
                 }
                 let manifest = if desired.channel == "candidate" {
-                    "gs://oss-foundry-system-artifacts/channels/candidate.json"
+                    super::super::model::channel_object(
+                        &self.config.update_manifest_uri,
+                        "candidate",
+                    )?
                 } else {
-                    &self.config.update_manifest_uri
+                    self.config.update_manifest_uri.clone()
                 };
                 if !desired.paused
-                    && let Err(error) = self.apply_desired_locked(desired, manifest)
+                    && let Err(error) = self.apply_desired_locked(desired, &manifest)
                 {
                     self.state.write(
                         "quiesced.json",

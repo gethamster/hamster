@@ -23,7 +23,7 @@ configuration and data live under `~/.local/share/hamster-system/local`, outside
 the source checkout. It verifies distribution assets, acquires the selected profile’s pinned
 artifacts, initializes service credentials, starts the services and applications, and
 creates the canonical repositories and execution workspaces, and reports the
-Studio URL. Local starts with Hello, Calculator, and Notes. Foundry preserves its
+Studio URL. Local starts with Hello, Calculator, and Notes. Studio preserves its
 existing System project identity and uses the qualified Signals source as its
 starter repository. The distribution bundles include upstream dependencies, so a
 fresh machine does not need the publisher's local registry.
@@ -66,11 +66,11 @@ configuration to select another model offered by your Codex account. Studio's
 conversation model remains the one declared by its agent package.
 
 A qualified Tuara agent package uses provider `tuara`, default model
-`google/gemini-4-argon`, and an explicit private `FOUNDRY_TUARA_API_KEY`.
+`google/gemini-4-argon`, and an explicit private `STUDIO_TUARA_API_KEY`.
 The installer supplies that key only to the native agent and its matching
 managed Tuara Delivery account at `https://tuara.com/router/v1`; it does not
 replace a Codex account's credentials. Fresh projects route their coding roles
-through that account. Its provider recipe declares `FOUNDRY_TUARA_API_KEY` and
+through that account. Its provider recipe declares `STUDIO_TUARA_API_KEY` and
 `stream = false`, while
 credential bytes are transferred privately to Horde's managed credential store.
 `SYSTEM_DELIVERY_MODEL` selects an exact coding model independently of the
@@ -94,8 +94,8 @@ Before installation, use Delivery's owning `account grant` and
 `project configure <project> --file <reviewed-profile.toml>` commands if needed.
 Every installed coding role (`planner`, `worker`, `reviewer`, `native`, and
 `codex`) and its configured fallback chain must already select that account,
-the exact model, `FOUNDRY_TUARA_API_KEY`, and `stream = false`, without program or
-request-body overrides. A named provider such as `foundry-tuara-argon` is accepted;
+the exact model, `STUDIO_TUARA_API_KEY`, and `stream = false`, without program or
+request-body overrides. A named provider such as `studio-tuara-argon` is accepted;
 unrelated settings and roles stay unchanged. An explicit legacy Codex role still
 holds adoption, even when the generic roles use Tuara; change it only through a
 reviewed Delivery profile. Invalid selections fail without account or profile
@@ -104,9 +104,9 @@ Preserve the existing native authored-owner upgrade gate: changing the agent
 source revision requires a separate state directory or an explicitly supported
 ownership migration. A package rebuild alone does not migrate retained sessions.
 
-Optional Google sign-in needs `FOUNDRY_GOOGLE_CLIENT_ID`,
-`FOUNDRY_GOOGLE_CLIENT_SECRET`, and an explicitly authorized Google subject
-(`FOUNDRY_BOOTSTRAP_SUBJECT` for the bootstrap owner). Register Studio's
+Optional Google sign-in needs `STUDIO_GOOGLE_CLIENT_ID`,
+`STUDIO_GOOGLE_CLIENT_SECRET`, and an explicitly authorized Google subject
+(`STUDIO_BOOTSTRAP_SUBJECT` for the bootstrap owner). Register Studio's
 `/auth/callback` URL with that client. Hosted and tenant profiles retain their
 required identity policy. The current native packages use their declared
 ChatGPT execution profile and an explicitly
@@ -181,7 +181,7 @@ system update --rollback
 ```
 
 Run these as the installation owner. Local is the default scope; add
-`--scope foundry` or `--state-dir PATH` to select another installation. The
+`--scope standalone` or `--state-dir PATH` to select another installation. The
 updater preserves persistent data, existing credentials, and the recorded port
 offset. It verifies signed release metadata and restarts only affected services.
 Unsupported schema or authored-agent ownership changes remain held.
@@ -229,7 +229,7 @@ validation; another socket requires explicit installation configuration.
 Native installations retain their authored revision during
 ordinary upgrades; changing that revision requires an explicit ownership migration.
 
-Use `--scope foundry` for Foundry. Use `--state-dir` to choose another private
+Use `--scope standalone` for Studio. Use `--state-dir` to choose another private
 location. For a fresh installation alongside the default scope, select a
 separate state directory and `--port-offset 1000`; this also selects separate
 Compose resource names. Register the corresponding Studio callback URL before
@@ -237,7 +237,7 @@ signing in. Existing lower-level `system local` and component setup commands
 remain available to operators.
 
 Native installations seed their canonical repositories from the catalog's source
-files without requiring or injecting a Dockerfile. Foundry consumes the verified
+files without requiring or injecting a Dockerfile. Studio consumes the verified
 `sourceArtifact`, using its root when the catalog omits `sourcePath`; Local uses
 the bundled example sources. Existing clean repositories retain their commits,
 and source seeding refuses to overwrite uncommitted work.
@@ -251,7 +251,39 @@ Select the private distribution release for your platform. Publication requires
 its artifact and installation qualification to pass. Published 0.1.1 retains
 its Docker behavior; existing installations keep their recorded profile.
 
-### Native tenant VM hosts
+### Naming upgrade
+
+The application contract uses `STUDIO_*`, `ADAM_STUDIO_*`, `studio-service`,
+`studio_*` authorization attributes, and the `studio` acceptance issuer. The
+self-hosted installation profile is `standalone`; its tenant identity, public
+origin, cloud project, service account, storage buckets, and release catalog
+remain operator configuration. Changing the profile name does not rename cloud
+resources or create a new tenant.
+
+Upgrade producers and consumers together. Supply the current installation's
+public Vertex binding and publication locations explicitly. Keep its private
+state directory and existing project, organization, account, and deployment
+UUIDs. The packaged component catalog preserves its established UUIDs.
+The Studio database migrator accepts only the exact recorded historical SQL
+checksums and applies the canonical schema names in a forward migration.
+
+Private installer receipts and environment files require an operator migration
+before this version can adopt an older installation. Update their profile and
+configuration field names while preserving the stored identities, credentials,
+resource URLs, and artifact hashes. Do not initialize a replacement installation
+over existing data. Retained agent sessions still require the existing authored
+owner compatibility procedure.
+
+The browser uses the `studio` storage namespace and session cookie. On startup,
+it migrates recognized drafts, preferences, and pending command records to the
+canonical namespace, preserving their values and operation IDs. It removes a
+source record only after verifying the copied value; conflicting records or
+unavailable writes stop startup for recovery. An existing canonical value wins
+and conflicting prior data is archived for recovery without reviving completed
+commands. The migration never
+replays a command.
+
+## Native tenant VM hosts
 
 Ubuntu 24.04 LTS Minimal AMD64 tenant images use systemd and the complete native
 catalog, including helper processes. No container runtime is needed. `system host

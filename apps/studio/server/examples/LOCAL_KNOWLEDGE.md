@@ -8,7 +8,7 @@ executed by these scenarios.
 Private configuration lives outside Git, for example at
 `/tmp/supabuild-local-foundation-runtime`. `knowledge-env.json` contains the
 explicit scratch `TEST_DATABASE_URL` and `SYSTEM_KNOWLEDGE_S3_*` configuration.
-`mcp-service.env.json` contains `ADAM_FOUNDRY_SERVICE_SECRET` (at least 32 bytes).
+`mcp-service.env.json` contains `ADAM_STUDIO_SERVICE_SECRET` (at least 32 bytes).
 Use private permissions. The fixture saves scoped grants in
 `knowledge-fixture/clients.json`. On restart it requires that saved schema to
 exist and preserves its identity; ordinary shutdown no longer drops it.

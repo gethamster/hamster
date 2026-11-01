@@ -141,7 +141,7 @@ def valid_execution(execution):
     fields = {"profile", "modelProvider", "modelId", "contextWindowTokens"}
     if (set(execution) not in (fields, fields | {"sandboxBackend"})
             or execution.get("sandboxBackend", "docker") not in ("docker", "process", "ax", "openshell")
-            or execution.get("profile") not in ("studio", "foundry", "local")
+            or execution.get("profile") not in ("studio", "studio", "local")
             or execution.get("modelProvider") not in ("chatgpt", "openai", "anthropic", "tuara", "vertex")
             or not valid_model_id(execution.get("modelId"), execution.get("modelProvider"))
             or type(execution.get("contextWindowTokens")) is not int
@@ -149,7 +149,7 @@ def valid_execution(execution):
         return False
     return execution["modelProvider"] != "vertex" or (
         execution["modelId"] == "gemini-4-argon" and (
-            (execution.get("sandboxBackend") == "openshell" and execution["profile"] in ("studio", "foundry"))
+            (execution.get("sandboxBackend") == "openshell" and execution["profile"] in ("studio", "studio"))
             or (execution.get("sandboxBackend") == "process" and execution["profile"] == "local")))
 
 
@@ -466,7 +466,7 @@ def execution_environment(execution):
 def validate_owner_routes(manifest, env):
     require(env.get("SYSTEM_SETUP_ONLY", "0") in ("0", "1"), "SYSTEM_SETUP_ONLY must be 0 or 1")
     raw = env.get("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON",
-                  env.get("ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON", ""))
+                  env.get("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON", ""))
     if not raw and env.get("SYSTEM_SETUP_ONLY") == "1":
         return
     require(0 < len(raw) <= 64 * 1024, "Owning organization revision configuration required")
@@ -530,7 +530,7 @@ def main():
     package.add_argument("--profile", choices=("release", "dev"), default="release")
     package.add_argument("--allow-dirty", action="store_true")
     package.add_argument("--sandbox-backend", choices=("docker", "process", "ax", "openshell"), default="docker")
-    package.add_argument("--execution-profile", choices=("studio", "foundry", "local"), default="studio")
+    package.add_argument("--execution-profile", choices=("studio", "studio", "local"), default="studio")
     package.add_argument("--model-provider", choices=("openai", "chatgpt", "anthropic", "tuara", "vertex"), default="chatgpt")
     package.add_argument("--model-id")
     package.add_argument("--context-window", type=int, default=32768)

@@ -4,7 +4,9 @@ use reqwest::cookie::{CookieStore, Jar};
 #[test]
 fn cookie_jar_separates_installations_and_preview_hosts() {
     let jar = Jar::default();
-    let own = "http://foundry.localhost:17300/auth/login".parse().unwrap();
+    let own = "http://standalone.localhost:17300/auth/login"
+        .parse()
+        .unwrap();
     jar.add_cookie_str("session=private; Path=/; HttpOnly", &own);
     assert!(jar.cookies(&own).is_some());
     for url in [
@@ -20,7 +22,10 @@ fn cookie_jar_separates_installations_and_preview_hosts() {
 
 #[test]
 fn scopes_use_distinct_browser_hostnames() {
-    assert_eq!(origin("foundry").unwrap(), "http://foundry.localhost:17300");
+    assert_eq!(
+        origin("standalone").unwrap(),
+        "http://standalone.localhost:17300"
+    );
     assert_eq!(origin("local").unwrap(), "http://local.localhost:17400");
     assert!(origin("cloud").is_err());
 }
@@ -40,14 +45,14 @@ fn fixture(
     };
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let own = format!("http://foundry.localhost:{}", addr.port());
+    let own = format!("http://standalone.localhost:{}", addr.port());
     let other = format!("http://local.localhost:{}", addr.port());
     let jar = Arc::new(Jar::default());
     let client = Client::builder()
         .no_proxy()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(3))
-        .resolve("foundry.localhost", SocketAddr::new(addr.ip(), 0))
+        .resolve("standalone.localhost", SocketAddr::new(addr.ip(), 0))
         .resolve("local.localhost", SocketAddr::new(addr.ip(), 0))
         .cookie_provider(jar.clone())
         .build()
@@ -81,7 +86,7 @@ fn good_responses() -> Vec<(u16, String, String)> {
             "Set-Cookie: session=private-cookie; Path=/; HttpOnly\r\n".into(),
             r#"{"csrf_token":"private-csrf"}"#.into(),
         ),
-        (200, "".into(), r#"{"subject":"foundry-operator"}"#.into()),
+        (200, "".into(), r#"{"subject":"standalone-operator"}"#.into()),
         (401, "".into(), "{}".into()),
         (403, "".into(), "{}".into()),
         (403, "".into(), "{}".into()),
@@ -97,7 +102,7 @@ fn good_responses() -> Vec<(u16, String, String)> {
 #[test]
 fn full_browser_protocol_checks_isolation_csrf_logout_and_revocation() {
     let (own, other, client, jar, handle) = fixture(good_responses());
-    let result = probe("foundry", "private-login", &own, &other, &client, &jar).unwrap();
+    let result = probe("standalone", "private-login", &own, &other, &client, &jar).unwrap();
     assert_eq!(result["verified"], true);
     assert_eq!(result["checks"].as_object().unwrap().len(), 11);
     let requests = handle.join().unwrap();
@@ -117,7 +122,7 @@ fn every_security_denial_is_required_to_pass() {
         replies[index].0 = 200;
         let (own, other, client, jar, handle) = fixture(replies);
         assert_eq!(
-            probe("foundry", "private-login", &own, &other, &client, &jar).unwrap()["verified"],
+            probe("standalone", "private-login", &own, &other, &client, &jar).unwrap()["verified"],
             false
         );
         handle.join().unwrap();
@@ -135,7 +140,7 @@ fn insecure_cookie_or_wrong_subject_cannot_pass() {
         (
             1,
             r#"{"csrf_token":"private-csrf"}"#,
-            "Set-Cookie: session=private-cookie; Path=/; HttpOnly; Domain=foundry.localhost\r\n",
+            "Set-Cookie: session=private-cookie; Path=/; HttpOnly; Domain=standalone.localhost\r\n",
         ),
         (
             1,
@@ -149,7 +154,7 @@ fn insecure_cookie_or_wrong_subject_cannot_pass() {
         replies[index].2 = body.into();
         let (own, other, client, jar, handle) = fixture(replies);
         assert_eq!(
-            probe("foundry", "private-login", &own, &other, &client, &jar).unwrap()["verified"],
+            probe("standalone", "private-login", &own, &other, &client, &jar).unwrap()["verified"],
             false
         );
         handle.join().unwrap();

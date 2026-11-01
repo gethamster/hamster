@@ -48,20 +48,20 @@ fn candidate(root: &Path) -> PreparedInstall {
     fs::write(
         root.join("apps/runtime.json"),
         serde_json::to_vec(&json!({"native_env":{
-        "FOUNDRY_TUARA_API_KEY":"synthetic-tuara-key","OPENAI_API_KEY":"unrelated-openai-key"}}))
+        "STUDIO_TUARA_API_KEY":"synthetic-tuara-key","OPENAI_API_KEY":"unrelated-openai-key"}}))
         .unwrap(),
     )
     .unwrap();
     PreparedInstall {
         options: super::super::InstallOptions {
             track: None,
-            scope: "foundry".into(),
+            scope: "standalone".into(),
             state: root.into(),
             source: super::super::ReleaseSource::Directory(root.into()),
             port_offset: 0,
             config: Some(config),
         },
-        manifest: json!({"applications":{"agent":{"foundry":{"execution":{"modelProvider":"tuara","modelId":"google/gemini-4-argon"}}}}}),
+        manifest: json!({"applications":{"agent":{"standalone":{"execution":{"modelProvider":"tuara","modelId":"google/gemini-4-argon"}}}}}),
         release_root: root.into(),
         studio_root: root.into(),
         agent_root: root.into(),
@@ -159,7 +159,7 @@ fn tuara_enrollment_uses_owning_api_account_and_routes_every_coding_role() {
         let config = value.as_str().unwrap();
         assert!(config.contains("[providers.tuara]\nkind = \"tuara\""));
         assert!(config.contains("model = \"google/gemini-4-argon\""));
-        assert!(config.contains("api_key_env = \"FOUNDRY_TUARA_API_KEY\""));
+        assert!(config.contains("api_key_env = \"STUDIO_TUARA_API_KEY\""));
         assert!(config.contains("stream = false"));
         assert!(!config.contains("[providers.codex]"));
         assert_eq!(config.matches("provider = \"tuara\"").count(), 5);

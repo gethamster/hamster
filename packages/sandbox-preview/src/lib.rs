@@ -1,4 +1,4 @@
-//! Browser previews confined to one current Foundry user and sandbox generation.
+//! Browser previews confined to one current Studio user and sandbox generation.
 mod backend;
 pub mod config;
 mod limits;

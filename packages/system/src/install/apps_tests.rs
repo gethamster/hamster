@@ -5,7 +5,7 @@ fn candidate(root: &Path) -> PreparedInstall {
     let key = root.join("fixture-identity-key.json");
     fs::write(&key, "synthetic-key-fixture").unwrap();
     fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
-    private_json(&config,&json!({"FOUNDRY_GOOGLE_CLIENT_ID":"fixture-client","FOUNDRY_GOOGLE_CLIENT_SECRET":"fixture-secret","FOUNDRY_BOOTSTRAP_SUBJECT":"fixture-owner","OPENAI_API_KEY":"fixture-model","STUDIO_ZITADEL_API_URL":"http://127.0.0.1:18881","STUDIO_OIDC_ISSUER":"http://localhost:18881","STUDIO_OIDC_CLIENT_ID":"fixture-client","STUDIO_ZITADEL_ORG_ID":"fixture-org","STUDIO_IDENTITY_MODE":"local","STUDIO_ZITADEL_SERVICE_KEY_FILE":key})).unwrap();
+    private_json(&config,&json!({"STUDIO_GOOGLE_CLIENT_ID":"fixture-client","STUDIO_GOOGLE_CLIENT_SECRET":"fixture-secret","STUDIO_BOOTSTRAP_SUBJECT":"fixture-owner","OPENAI_API_KEY":"fixture-model","STUDIO_ZITADEL_API_URL":"http://127.0.0.1:18881","STUDIO_OIDC_ISSUER":"http://localhost:18881","STUDIO_OIDC_CLIENT_ID":"fixture-client","STUDIO_ZITADEL_ORG_ID":"fixture-org","STUDIO_IDENTITY_MODE":"local","STUDIO_ZITADEL_SERVICE_KEY_FILE":key})).unwrap();
     private_json(&root.join("credentials.json"),&json!({"bridge":{"hello":"a","calculator":"b","notes":"c"},"release":"r","signals":"s","acceptance":"key"})).unwrap();
     PreparedInstall {
         options: InstallOptions {
@@ -43,7 +43,7 @@ fn explicit_maintenance_authority_credential_stays_only_with_studio_and_survives
     let p = candidate(temp.path());
     let path = p.options.config.as_ref().unwrap();
     let mut input: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    input["FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN"] =
+    input["STUDIO_MAINTENANCE_AUTHORITY_TOKEN"] =
         json!("synthetic-owning-authority-token-1234567890");
     private_json(path, &input).unwrap();
     configure(&p).unwrap();
@@ -51,34 +51,34 @@ fn explicit_maintenance_authority_credential_stays_only_with_studio_and_survives
     assert_eq!(
         first
             .studio_env
-            .get("FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN")
+            .get("STUDIO_MAINTENANCE_AUTHORITY_TOKEN")
             .map(String::as_str),
         Some("synthetic-owning-authority-token-1234567890")
     );
     assert!(
         !first
             .native_env
-            .contains_key("FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN")
+            .contains_key("STUDIO_MAINTENANCE_AUTHORITY_TOKEN")
     );
     input
         .as_object_mut()
         .unwrap()
-        .remove("FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN");
+        .remove("STUDIO_MAINTENANCE_AUTHORITY_TOKEN");
     private_json(path, &input).unwrap();
     configure(&p).unwrap();
     assert_eq!(
-        read(&p).unwrap().studio_env["FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN"],
-        first.studio_env["FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN"]
+        read(&p).unwrap().studio_env["STUDIO_MAINTENANCE_AUTHORITY_TOKEN"],
+        first.studio_env["STUDIO_MAINTENANCE_AUTHORITY_TOKEN"]
     );
-    input["FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN"] =
+    input["STUDIO_MAINTENANCE_AUTHORITY_TOKEN"] =
         json!("explicit-replacement-authority-token-1234567890");
     private_json(path, &input).unwrap();
     configure(&p).unwrap();
     assert_eq!(
-        read(&p).unwrap().studio_env["FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN"],
+        read(&p).unwrap().studio_env["STUDIO_MAINTENANCE_AUTHORITY_TOKEN"],
         "explicit-replacement-authority-token-1234567890"
     );
-    input["FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN"] = json!("short-secret");
+    input["STUDIO_MAINTENANCE_AUTHORITY_TOKEN"] = json!("short-secret");
     private_json(path, &input).unwrap();
     let error = configure(&p).unwrap_err().to_string();
     assert!(!error.contains("short-secret"));
@@ -91,16 +91,16 @@ fn refresh_retains_added_component_binding_and_its_scoped_credential() {
     configure(&p).unwrap();
     let before = read(&p).unwrap();
     let component = "79d83c80-4c88-56b3-a722-4d8246d18b8c";
-    let binding = json!({"organizationId":before.organization_id,"tenantId":"foundry","repo":"/private/installation/workspaces/discover","hordeToken":"synthetic-distinct-discover-token"});
+    let binding = json!({"organizationId":before.organization_id,"tenantId":"standalone","repo":"/private/installation/workspaces/discover","hordeToken":"synthetic-distinct-discover-token"});
     enroll_component(&temp.path().canonicalize().unwrap(), component, &binding).unwrap();
     configure(&p).unwrap();
     let refreshed = read(&p).unwrap();
     let bindings: Value =
-        serde_json::from_str(&refreshed.studio_env["FOUNDRY_BACKEND_CREDENTIALS_JSON"]).unwrap();
+        serde_json::from_str(&refreshed.studio_env["STUDIO_BACKEND_CREDENTIALS_JSON"]).unwrap();
     assert_eq!(bindings[component], binding);
     assert_eq!(refreshed.native_env, before.native_env);
     let release: Value = serde_json::from_str(
-        &release_environment(&refreshed.studio_env).unwrap()["RELEASES_FOUNDRY_PROJECTS_JSON"],
+        &release_environment(&refreshed.studio_env).unwrap()["RELEASES_STUDIO_PROJECTS_JSON"],
     )
     .unwrap();
     assert!(
@@ -119,12 +119,12 @@ fn tuara_configuration_passes_only_its_explicit_key_to_the_native_consumer() {
     p.manifest["applications"]["agent"]["local"]["execution"]["modelProvider"] = json!("tuara");
     let path = p.options.config.as_ref().unwrap();
     let mut values: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    values["FOUNDRY_TUARA_API_KEY"] = json!("synthetic-tuara-owner-key");
+    values["STUDIO_TUARA_API_KEY"] = json!("synthetic-tuara-owner-key");
     private_json(path, &values).unwrap();
     configure(&p).unwrap();
     let runtime = read(&p).unwrap();
     assert_eq!(
-        runtime.native_env["FOUNDRY_TUARA_API_KEY"],
+        runtime.native_env["STUDIO_TUARA_API_KEY"],
         "synthetic-tuara-owner-key"
     );
     assert!(!runtime.native_env.contains_key("OPENAI_API_KEY"));
@@ -133,7 +133,7 @@ fn tuara_configuration_passes_only_its_explicit_key_to_the_native_consumer() {
             .native_env
             .contains_key("SYSTEM_AGENT_CHATGPT_ACCESS_FILE")
     );
-    assert!(!runtime.studio_env.contains_key("FOUNDRY_TUARA_API_KEY"));
+    assert!(!runtime.studio_env.contains_key("STUDIO_TUARA_API_KEY"));
 }
 
 #[test]
@@ -143,10 +143,10 @@ fn tuara_configuration_does_not_substitute_an_openai_key() {
     p.manifest["applications"]["agent"]["local"]["execution"]["modelProvider"] = json!("tuara");
     let path = p.options.config.as_ref().unwrap();
     let mut values: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    values["FOUNDRY_TUARA_API_KEY"] = json!("");
+    values["STUDIO_TUARA_API_KEY"] = json!("");
     private_json(path, &values).unwrap();
     let error = configure(&p).unwrap_err().to_string();
-    assert!(error.contains("FOUNDRY_TUARA_API_KEY"));
+    assert!(error.contains("STUDIO_TUARA_API_KEY"));
     assert!(!runtime_path(&p).exists());
 }
 
@@ -158,12 +158,12 @@ fn refresh_selects_only_the_new_explicit_provider_credential() {
     p.manifest["applications"]["agent"]["local"]["execution"]["modelProvider"] = json!("tuara");
     let path = p.options.config.as_ref().unwrap();
     let mut values: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    values["FOUNDRY_TUARA_API_KEY"] = json!("synthetic-new-tuara-key");
+    values["STUDIO_TUARA_API_KEY"] = json!("synthetic-new-tuara-key");
     private_json(path, &values).unwrap();
     configure(&p).unwrap();
     let runtime = read(&p).unwrap();
     assert_eq!(
-        runtime.native_env["FOUNDRY_TUARA_API_KEY"],
+        runtime.native_env["STUDIO_TUARA_API_KEY"],
         "synthetic-new-tuara-key"
     );
     assert!(!runtime.native_env.contains_key("OPENAI_API_KEY"));
@@ -178,19 +178,19 @@ fn fresh_configuration_has_exact_organization_routes_and_preserves_identity_on_r
     assert_eq!(runtime.studio_url, "http://127.0.0.1:18410");
     assert_eq!(runtime.native_url, "http://127.0.0.1:18416");
     let routes: Value =
-        serde_json::from_str(&runtime.studio_env["FOUNDRY_ORGANIZATION_EXECUTION_JSON"]).unwrap();
+        serde_json::from_str(&runtime.studio_env["STUDIO_ORGANIZATION_EXECUTION_JSON"]).unwrap();
     assert_eq!(routes.as_object().unwrap().len(), 1);
     assert_eq!(
         routes[&runtime.organization_id]["revision"],
         "source:fixture"
     );
     assert_eq!(
-        runtime.native_env["ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"],
+        runtime.native_env["ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON"],
         routes.to_string()
     );
     assert!(runtime.studio_env["DATABASE_URL"].contains(":18413/"));
     assert_eq!(
-        runtime.studio_env["FOUNDRY_BOOTSTRAP_ORGANIZATION_ID"],
+        runtime.studio_env["STUDIO_BOOTSTRAP_ORGANIZATION_ID"],
         runtime.organization_id
     );
     assert_eq!(
@@ -222,7 +222,7 @@ fn rejects_public_credentials_before_writing_application_state() {
     assert!(configure(&p).is_err());
     assert!(!runtime_path(&p).exists());
     assert!(port(65530, 16).is_err());
-    assert!(project_credentials("foundry", "org", &json!({})).is_err());
+    assert!(project_credentials("standalone", "org", &json!({})).is_err());
 }
 #[test]
 fn receipt_does_not_treat_an_unrelated_process_as_owned() {
@@ -253,7 +253,7 @@ fn new_release_paths_preserve_workspace_and_require_real_native_compatibility() 
         updated.studio_env["DATABASE_URL"]
     );
     assert_eq!(
-        updated.studio_env["FOUNDRY_WEB_DIR"],
+        updated.studio_env["STUDIO_WEB_DIR"],
         p.studio_root.join("web").to_str().unwrap()
     );
     assert!(
@@ -292,9 +292,9 @@ fn canonical_projects_supply_repository_bindings_for_studio() {
         assert_eq!(local[id]["tenantId"], "local");
         assert!(local[id]["hordeToken"].is_string());
     }
-    let foundry = project_credentials("foundry", "organization", &core).unwrap();
+    let studio = project_credentials("standalone", "organization", &core).unwrap();
     assert_eq!(
-        foundry["cf138992-6bec-59f7-bbe8-8218a9ed3312"]["repo"],
+        studio["cf138992-6bec-59f7-bbe8-8218a9ed3312"]["repo"],
         "/workspace/system"
     );
 }
@@ -333,10 +333,10 @@ fn host_profile_exports_private_child_configuration_without_changing_host_record
     let recorded = read(&p).unwrap();
     let text = fs::read_to_string(temp.path().join("config/studio.env")).unwrap();
     assert!(text.contains("@postgres:5432/studio"));
-    assert!(text.contains("FOUNDRY_WEB_DIR=/app/web\n"));
-    assert!(text.contains("FOUNDRY_PUBLIC_ORIGIN=http://127.0.0.1:18410\n"));
+    assert!(text.contains("STUDIO_WEB_DIR=/app/web\n"));
+    assert!(text.contains("STUDIO_PUBLIC_ORIGIN=http://127.0.0.1:18410\n"));
     assert!(text.contains("http://127.0.0.1:18416/"));
-    assert!(text.contains("FOUNDRY_RUNTIME_OWNER_ALIASES_JSON=[]\n"));
+    assert!(text.contains("STUDIO_RUNTIME_OWNER_ALIASES_JSON=[]\n"));
     assert!(!text.contains("discover.system.svc.cluster.local:17510/"));
     assert!(recorded.studio_env["DATABASE_URL"].contains("@127.0.0.1:18413/studio"));
     assert_eq!(recorded.native_deployment_id, "build:fixture");
@@ -352,8 +352,8 @@ fn host_profile_exports_private_child_configuration_without_changing_host_record
     }
     let release = fs::read_to_string(temp.path().join("config/release.env")).unwrap();
     assert!(release.contains("RELEASES_ADAM_ACCEPTANCE_KEY=legacy-key\n"));
-    assert!(release.contains("RELEASES_FOUNDRY_ACCEPTANCE_KEY=key\n"));
-    assert!(release.contains("RELEASES_FOUNDRY_PROJECTS_JSON="));
+    assert!(release.contains("RELEASES_STUDIO_ACCEPTANCE_KEY=key\n"));
+    assert!(release.contains("RELEASES_STUDIO_PROJECTS_JSON="));
     let signals = fs::read_to_string(temp.path().join("config/signals.env")).unwrap();
     assert!(signals.contains("DATABASE_PATH=/existing/signals.sqlite\n"));
     assert!(signals.contains("RELEASES_RESOLUTION_PROJECTS_JSON="));
@@ -416,7 +416,7 @@ fn native_configuration_retry_preserves_identity_without_docker_image_metadata()
     p.manifest.as_object_mut().unwrap().remove("images");
     let first = configure_native(&p).unwrap();
     let grants: Value = serde_json::from_str(
-        first["studio"]["FOUNDRY_BACKEND_CREDENTIALS_JSON"]
+        first["studio"]["STUDIO_BACKEND_CREDENTIALS_JSON"]
             .as_str()
             .unwrap(),
     )
@@ -444,18 +444,17 @@ fn native_configuration_retry_preserves_identity_without_docker_image_metadata()
     assert!(read(&p).unwrap().postgres_image.is_empty());
     let mut runtime = read(&p).unwrap();
     let mut grants: Value =
-        serde_json::from_str(&runtime.studio_env["FOUNDRY_BACKEND_CREDENTIALS_JSON"]).unwrap();
+        serde_json::from_str(&runtime.studio_env["STUDIO_BACKEND_CREDENTIALS_JSON"]).unwrap();
     let projects = canonical_projects("local");
     grants[projects[0].1]["repo"] = json!("/private/custom-repository");
     grants[projects[1].1]["repo"] = json!("/workspace/calculator");
-    runtime.studio_env.insert(
-        "FOUNDRY_BACKEND_CREDENTIALS_JSON".into(),
-        grants.to_string(),
-    );
+    runtime
+        .studio_env
+        .insert("STUDIO_BACKEND_CREDENTIALS_JSON".into(), grants.to_string());
     write(&p, &runtime).unwrap();
     let refreshed = configure_native(&p).unwrap();
     let grants: Value = serde_json::from_str(
-        refreshed["studio"]["FOUNDRY_BACKEND_CREDENTIALS_JSON"]
+        refreshed["studio"]["STUDIO_BACKEND_CREDENTIALS_JSON"]
             .as_str()
             .unwrap(),
     )
@@ -499,17 +498,16 @@ fn changed_authored_owner_retains_original_listener_state_and_selects_new_defaul
     assert_eq!(r.organization_id, old.organization_id);
     assert_eq!(r.studio_env["DATABASE_URL"], old.studio_env["DATABASE_URL"]);
     let current: Value =
-        serde_json::from_str(&r.studio_env["FOUNDRY_ORGANIZATION_EXECUTION_JSON"]).unwrap();
+        serde_json::from_str(&r.studio_env["STUDIO_ORGANIZATION_EXECUTION_JSON"]).unwrap();
     let retained: Value =
-        serde_json::from_str(&r.studio_env["FOUNDRY_RETAINED_ORGANIZATION_EXECUTION_JSON"])
-            .unwrap();
+        serde_json::from_str(&r.studio_env["STUDIO_RETAINED_ORGANIZATION_EXECUTION_JSON"]).unwrap();
     assert_eq!(current[&r.organization_id]["revision"], "source:new");
     assert_eq!(
         retained[&r.organization_id]["applicationRevision"],
         "source:fixture"
     );
     let transport: Value =
-        serde_json::from_str(&r.studio_env["FOUNDRY_RETAINED_RUNTIME_TRANSPORT_JSON"]).unwrap();
+        serde_json::from_str(&r.studio_env["STUDIO_RETAINED_RUNTIME_TRANSPORT_JSON"]).unwrap();
     assert_eq!(
         transport["http://127.0.0.1:18416/"],
         "http://host.docker.internal:18416/"
@@ -560,11 +558,11 @@ fn prior_linux_render_records_exact_dns_owner_compatibility_before_retention() {
     core_environment(temp.path());
     let mut rendered = old.native_env.clone();
     let mut route: Value =
-        serde_json::from_str(&rendered["ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"]).unwrap();
+        serde_json::from_str(&rendered["ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON"]).unwrap();
     route[&old.organization_id]["runtimeUrl"] =
         json!("http://discover.system.svc.cluster.local:17510/");
     rendered.insert(
-        "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(),
+        "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON".into(),
         route.to_string(),
     );
     super::super::archive::private_write(
@@ -583,7 +581,7 @@ fn prior_linux_render_records_exact_dns_owner_compatibility_before_retention() {
     configure(&p).unwrap();
     let r = read(&p).unwrap();
     let aliases: Value =
-        serde_json::from_str(&r.studio_env["FOUNDRY_RUNTIME_OWNER_ALIASES_JSON"]).unwrap();
+        serde_json::from_str(&r.studio_env["STUDIO_RUNTIME_OWNER_ALIASES_JSON"]).unwrap();
     assert_eq!(aliases.as_array().unwrap().len(), 1);
     assert_eq!(aliases[0]["organizationId"], old.organization_id);
     assert_eq!(
@@ -600,16 +598,16 @@ fn prior_linux_render_records_exact_dns_owner_compatibility_before_retention() {
     );
     let configured = super::super::container::studio_environment(&r.studio_env).unwrap();
     let current: Value =
-        serde_json::from_str(&configured["FOUNDRY_ORGANIZATION_EXECUTION_JSON"]).unwrap();
+        serde_json::from_str(&configured["STUDIO_ORGANIZATION_EXECUTION_JSON"]).unwrap();
     assert_eq!(
         current[&r.organization_id]["runtimeUrl"],
         format!("{}/", r.native_url)
     );
     assert_eq!(r.retained_native[0].environment, old.native_env);
-    let aliases_before = r.studio_env["FOUNDRY_RUNTIME_OWNER_ALIASES_JSON"].clone();
+    let aliases_before = r.studio_env["STUDIO_RUNTIME_OWNER_ALIASES_JSON"].clone();
     configure(&p).unwrap();
     assert_eq!(
-        read(&p).unwrap().studio_env["FOUNDRY_RUNTIME_OWNER_ALIASES_JSON"],
+        read(&p).unwrap().studio_env["STUDIO_RUNTIME_OWNER_ALIASES_JSON"],
         aliases_before,
         "repeated configuration preserves exact captured compatibility without duplicating it"
     );
@@ -649,14 +647,14 @@ fn historical_owner_capture_requires_private_exact_linux_provenance() {
         owner.native_package_root = p.agent_root.clone();
         let mut rendered = owner.native_env.clone();
         let mut routes: Value =
-            serde_json::from_str(&rendered["ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"]).unwrap();
+            serde_json::from_str(&rendered["ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON"]).unwrap();
         routes[&owner.organization_id]["runtimeUrl"] =
             json!("http://discover.system.svc.cluster.local:17510/");
         if invalid == "foreign-revision" {
             routes[&owner.organization_id]["revision"] = json!("source:foreign");
         }
         rendered.insert(
-            "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(),
+            "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON".into(),
             routes.to_string(),
         );
         let path = temp.path().join("config/native-agent.env");
@@ -679,13 +677,13 @@ fn historical_owner_capture_requires_private_exact_linux_provenance() {
         if invalid == "ambiguous" {
             owner_compat::capture(&p, &mut owner).unwrap();
             let mut aliases: Value =
-                serde_json::from_str(&owner.studio_env["FOUNDRY_RUNTIME_OWNER_ALIASES_JSON"])
+                serde_json::from_str(&owner.studio_env["STUDIO_RUNTIME_OWNER_ALIASES_JSON"])
                     .unwrap();
             let mut conflicting = aliases[0].clone();
             conflicting["canonicalOwner"]["runtimeUrl"] = json!("http://127.0.0.1:19999/");
             aliases.as_array_mut().unwrap().push(conflicting);
             owner.studio_env.insert(
-                "FOUNDRY_RUNTIME_OWNER_ALIASES_JSON".into(),
+                "STUDIO_RUNTIME_OWNER_ALIASES_JSON".into(),
                 aliases.to_string(),
             );
         }
@@ -713,7 +711,7 @@ fn absent_or_canonical_render_never_synthesizes_a_legacy_alias() {
     assert!(
         !owner
             .studio_env
-            .contains_key("FOUNDRY_RUNTIME_OWNER_ALIASES_JSON")
+            .contains_key("STUDIO_RUNTIME_OWNER_ALIASES_JSON")
     );
     super::super::archive::private_write(
         &temp.path().join("config/native-agent.env"),
@@ -726,7 +724,7 @@ fn absent_or_canonical_render_never_synthesizes_a_legacy_alias() {
     assert!(
         !owner
             .studio_env
-            .contains_key("FOUNDRY_RUNTIME_OWNER_ALIASES_JSON")
+            .contains_key("STUDIO_RUNTIME_OWNER_ALIASES_JSON")
     );
 }
 
@@ -741,11 +739,11 @@ fn historical_dns_capture_preserves_existing_optional_owner_field_recovery() {
     let mut owner = read(&p).unwrap();
     let mut rendered = owner.native_env.clone();
     let mut routes: Value =
-        serde_json::from_str(&rendered["ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"]).unwrap();
+        serde_json::from_str(&rendered["ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON"]).unwrap();
     routes[&owner.organization_id]["runtimeUrl"] =
         json!("http://discover.system.svc.cluster.local:17510/");
     rendered.insert(
-        "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(),
+        "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON".into(),
         routes.to_string(),
     );
     super::super::archive::private_write(
@@ -784,7 +782,7 @@ fn historical_dns_capture_preserves_existing_optional_owner_field_recovery() {
         temp.path().join("agent").canonicalize().unwrap()
     );
     let aliases: Value =
-        serde_json::from_str(&current.studio_env["FOUNDRY_RUNTIME_OWNER_ALIASES_JSON"]).unwrap();
+        serde_json::from_str(&current.studio_env["STUDIO_RUNTIME_OWNER_ALIASES_JSON"]).unwrap();
     assert_eq!(
         aliases[0]["profile"]["applicationRevision"],
         "source:fixture"
@@ -799,7 +797,7 @@ fn dedicated_identity_is_retained_without_generating_native_password_capability(
     let before = read(&p).unwrap();
     let key = PathBuf::from(&before.studio_env["STUDIO_ZITADEL_SERVICE_KEY_FILE"]);
     let bytes = fs::read(&key).unwrap();
-    assert!(!before.studio_env.contains_key("FOUNDRY_LOCAL_AUTH"));
+    assert!(!before.studio_env.contains_key("STUDIO_LOCAL_AUTH"));
     assert!(!temp.path().join("config/studio-local-setup-token").exists());
     configure(&p).unwrap();
     let after = read(&p).unwrap();
@@ -815,7 +813,7 @@ fn dedicated_identity_is_retained_without_generating_native_password_capability(
 fn missing_dedicated_identity_fails_closed_without_requesting_google_credentials() {
     let temp = tempfile::tempdir().unwrap();
     let p = candidate(temp.path());
-    private_json(p.options.config.as_ref().unwrap(), &json!({"SYSTEM_CONFIG_INPUT_ONLY":"1", "FOUNDRY_LOCAL_AUTH":"false", "OPENAI_API_KEY":"fixture-model"})).unwrap();
+    private_json(p.options.config.as_ref().unwrap(), &json!({"SYSTEM_CONFIG_INPUT_ONLY":"1", "STUDIO_LOCAL_AUTH":"false", "OPENAI_API_KEY":"fixture-model"})).unwrap();
     assert!(
         configure(&p)
             .unwrap_err()

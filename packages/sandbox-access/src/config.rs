@@ -11,18 +11,15 @@ pub enum DeploymentProfile {
     /// Existing multi-tenant hosted deployment.
     #[default]
     Hosted,
-    /// One native Foundry with fixed loopback TLS authorities.
-    StandaloneFoundry,
+    /// One operator-named instance with fixed loopback TLS authorities.
+    Standalone,
 }
 impl DeploymentProfile {
     /// Validate an ID within the operator-selected deployment boundary.
     pub fn tenant_name(self, tenant: &str) -> anyhow::Result<String> {
         match self {
             Self::Hosted => tenant_name(tenant),
-            Self::StandaloneFoundry => {
-                ensure!(tenant == "foundry", "standalone Foundry tenant required");
-                Ok(tenant.to_owned())
-            }
+            Self::Standalone => instance_name(tenant),
         }
     }
 }
@@ -38,16 +35,16 @@ pub enum SandboxResourceProfile {
     /// Qualified lightweight local Kata capacity.
     #[serde(rename = "local-1cpu-2gib")]
     Local1Cpu2Gib,
-    /// Native Foundry build capacity; requires the standalone deployment boundary.
-    #[serde(rename = "foundry-32cpu-128gib")]
-    Foundry32Cpu128Gib,
+    /// Native build capacity; requires the standalone deployment boundary.
+    #[serde(rename = "standalone-32cpu-128gib")]
+    Standalone32Cpu128Gib,
 }
 impl SandboxResourceProfile {
     pub(crate) fn resources(self) -> crate::proto::openshell::v1::SandboxResources {
         let (cpu, memory) = match self {
             Self::Hosted2Cpu4Gib => ("2", "4Gi"),
             Self::Local1Cpu2Gib => ("1", "2Gi"),
-            Self::Foundry32Cpu128Gib => ("32", "128Gi"),
+            Self::Standalone32Cpu128Gib => ("32", "128Gi"),
         };
         crate::proto::openshell::v1::SandboxResources {
             cpu: cpu.into(),
@@ -64,6 +61,9 @@ pub struct Config {
     /// Defaults to the hosted tenant and destination boundary.
     #[serde(default)]
     pub deployment_profile: DeploymentProfile,
+    /// The single tenant served by a standalone deployment, supplied by its operator.
+    #[serde(default)]
+    pub instance_id: Option<String>,
     pub listen: std::net::SocketAddr,
     pub issuer: String,
     pub audience: String,
@@ -79,7 +79,7 @@ pub struct Config {
     /// Validated profile captured once at startup, never read from request data.
     #[serde(skip)]
     pub network_profile: Option<crate::network_profile::Profile>,
-    pub foundry_endpoint_template: String,
+    pub studio_endpoint_template: String,
     pub google_audience: String,
     pub provisioner_emails: BTreeSet<String>,
     pub state_dir: PathBuf,
@@ -95,6 +95,16 @@ fn default_recheck() -> u64 {
     30
 }
 impl Config {
+    /// Validate and derive placement for a tenant within this deployment.
+    pub fn tenant_name(&self, tenant: &str) -> anyhow::Result<String> {
+        let name = self.deployment_profile.tenant_name(tenant)?;
+        ensure!(
+            self.deployment_profile != DeploymentProfile::Standalone
+                || self.instance_id.as_deref() == Some(tenant),
+            "tenant differs from the configured standalone instance"
+        );
+        Ok(name)
+    }
     /// Load and validate operator configuration without logging its contents.
     pub fn load(path: &std::path::Path) -> anyhow::Result<Self> {
         let config: Self =
@@ -113,11 +123,18 @@ impl Config {
     }
     /// Reject insecure or ambiguous production endpoints.
     pub fn validate(&self) -> anyhow::Result<()> {
+        match (self.deployment_profile, self.instance_id.as_deref()) {
+            (DeploymentProfile::Hosted, None) => {}
+            (DeploymentProfile::Standalone, Some(instance)) => {
+                instance_name(instance)?;
+            }
+            _ => anyhow::bail!("standalone deployments require an explicit instance_id"),
+        }
         validate_image(&self.sandbox_image)?;
         ensure!(
-            self.sandbox_resource_profile != SandboxResourceProfile::Foundry32Cpu128Gib
-                || self.deployment_profile == DeploymentProfile::StandaloneFoundry,
-            "Foundry build capacity requires the standalone deployment profile"
+            self.sandbox_resource_profile != SandboxResourceProfile::Standalone32Cpu128Gib
+                || self.deployment_profile == DeploymentProfile::Standalone,
+            "native build capacity requires the standalone deployment profile"
         );
         ensure!(
             self.network_profile_file
@@ -142,25 +159,25 @@ impl Config {
         match self.deployment_profile {
             DeploymentProfile::Hosted => {
                 ensure!(
-                    self.foundry_endpoint_template.matches("{tenant}").count()
+                    self.studio_endpoint_template.matches("{tenant}").count()
                         + self
-                            .foundry_endpoint_template
+                            .studio_endpoint_template
                             .matches("{team_namespace}")
                             .count()
                         == 1,
                     "one tenant placeholder required"
                 );
                 let endpoint = self
-                    .foundry_endpoint_template
+                    .studio_endpoint_template
                     .replace("{tenant}", "example")
                     .replace("{team_namespace}", "team-example");
                 secure_url(&endpoint)?;
                 ensure!(
                     endpoint.ends_with("/internal/sandbox/authorize"),
-                    "fixed Foundry authorization path required"
+                    "fixed Studio authorization path required"
                 );
             }
-            DeploymentProfile::StandaloneFoundry => {
+            DeploymentProfile::Standalone => {
                 ensure!(
                     self.listen == "127.0.0.1:17320".parse()?,
                     "fixed standalone listener required"
@@ -170,7 +187,7 @@ impl Config {
                     "fixed standalone gateway required"
                 );
                 ensure!(
-                    self.foundry_endpoint_template
+                    self.studio_endpoint_template
                         == "https://127.0.0.1:17311/internal/sandbox/authorize",
                     "fixed standalone authorization endpoint required"
                 );
@@ -232,6 +249,24 @@ fn secure_url(value: &str) -> anyhow::Result<()> {
 
 /// Stable tenant names accepted by the platform catalog.
 pub fn tenant_name(tenant: &str) -> anyhow::Result<String> {
+    let name = instance_name(tenant)?;
+    ensure!(
+        ![
+            "master",
+            "network",
+            "dashboard",
+            "studio",
+            "platform",
+            "default",
+            "kube-system"
+        ]
+        .contains(&tenant),
+        "reserved tenant ID"
+    );
+    Ok(name)
+}
+
+fn instance_name(tenant: &str) -> anyhow::Result<String> {
     ensure!(
         !tenant.is_empty() && tenant.len() <= 63,
         "invalid tenant ID"
@@ -243,19 +278,6 @@ pub fn tenant_name(tenant: &str) -> anyhow::Result<String> {
             && !tenant.starts_with('-')
             && !tenant.ends_with('-'),
         "invalid tenant ID"
-    );
-    ensure!(
-        ![
-            "master",
-            "network",
-            "dashboard",
-            "foundry",
-            "platform",
-            "default",
-            "kube-system"
-        ]
-        .contains(&tenant),
-        "reserved tenant ID"
     );
     if tenant.len() <= 55 {
         Ok(tenant.to_owned())
@@ -304,7 +326,7 @@ mod tests {
             "listen":"127.0.0.1:8080", "issuer":"https://localhost",
             "audience":"openshell-cli", "gateway_endpoint":"https://localhost:29670",
             "sandbox_image":format!("registry.example/guest@sha256:{}", "a".repeat(64)),
-            "foundry_endpoint_template":"https://localhost/tenant/{tenant}/internal/sandbox/authorize",
+            "studio_endpoint_template":"https://localhost/tenant/{tenant}/internal/sandbox/authorize",
             "google_audience":"https://localhost", "provisioner_emails":["manager@example.iam.gserviceaccount.com"],
             "state_dir":"/tmp/state", "service_identity_file":"/tmp/service-identity",
             "policy_identity_file":"/tmp/policy-identity", "private_ca_file":"/tmp/ca",
@@ -339,7 +361,7 @@ mod tests {
         let mut value = serde_json::json!({
             "listen":"127.0.0.1:8080", "issuer":"https://localhost", "audience":"openshell-cli",
             "gateway_endpoint":"https://localhost:29670", "sandbox_image":format!("registry.example/guest@sha256:{}", "a".repeat(64)),
-            "foundry_endpoint_template":"https://localhost/tenant/{tenant}/internal/sandbox/authorize",
+            "studio_endpoint_template":"https://localhost/tenant/{tenant}/internal/sandbox/authorize",
             "google_audience":"https://localhost", "provisioner_emails":["manager@example.iam.gserviceaccount.com"],
             "state_dir":"/tmp/state", "service_identity_file":"/tmp/service-identity", "policy_identity_file":"/tmp/policy-identity", "private_ca_file":"/tmp/ca", "admin_client_cert_file":"/tmp/cert",
             "admin_client_key_file":"/tmp/key", "network_profile_file":profile
@@ -388,27 +410,22 @@ mod standalone_tests {
     async fn explicit_profile_pins_listeners_authorities_and_identity_destinations() {
         let fixture = crate::test_fixture::fixture().await;
         let config = Config {
-            deployment_profile: DeploymentProfile::StandaloneFoundry,
+            deployment_profile: DeploymentProfile::Standalone,
+            instance_id: Some("studio".into()),
             listen: "127.0.0.1:17320".parse().expect("loopback address"),
             issuer: "https://127.0.0.1:17321".into(),
             google_audience: "https://127.0.0.1:17321".into(),
             gateway_endpoint: "https://127.0.0.1:29670".into(),
-            foundry_endpoint_template: "https://127.0.0.1:17311/internal/sandbox/authorize".into(),
+            studio_endpoint_template: "https://127.0.0.1:17311/internal/sandbox/authorize".into(),
             ..fixture.app.config.as_ref().clone()
         };
         config
             .validate()
             .expect("explicit standalone operator config");
-        assert_eq!(
-            config
-                .deployment_profile
-                .tenant_name("foundry")
-                .expect("own tenant"),
-            "foundry"
-        );
-        assert!(config.deployment_profile.tenant_name("tenant-a").is_err());
+        assert_eq!(config.tenant_name("studio").expect("own tenant"), "studio");
+        assert!(config.tenant_name("tenant-a").is_err());
         assert!(
-            tenant_name("foundry").is_err(),
+            tenant_name("studio").is_err(),
             "hosted reserved ID guard is unchanged"
         );
         assert!(
@@ -423,12 +440,12 @@ mod standalone_tests {
             "http://127.0.0.1:17311/internal/sandbox/authorize",
             "https://localhost:17311/internal/sandbox/authorize",
             "https://127.0.0.1:17312/internal/sandbox/authorize",
-            "https://127.0.0.1:17311/internal/sandbox/authorize?tenant=foundry",
+            "https://127.0.0.1:17311/internal/sandbox/authorize?tenant=other-instance",
             "https://attacker.test/{tenant}/internal/sandbox/authorize",
         ] {
             assert!(
                 Config {
-                    foundry_endpoint_template: endpoint.into(),
+                    studio_endpoint_template: endpoint.into(),
                     ..config.clone()
                 }
                 .validate()
@@ -457,13 +474,13 @@ mod standalone_tests {
 }
 
 #[cfg(test)]
-mod foundry_resource_tests {
+mod standalone_resource_tests {
     use super::*;
 
     #[tokio::test]
-    async fn foundry_build_capacity_requires_the_operator_standalone_profile() {
-        let profile = serde_json::from_str::<SandboxResourceProfile>("\"foundry-32cpu-128gib\"")
-            .expect("closed Foundry build profile");
+    async fn build_capacity_requires_the_operator_standalone_profile() {
+        let profile = serde_json::from_str::<SandboxResourceProfile>("\"standalone-32cpu-128gib\"")
+            .expect("closed standalone build profile");
         let resources = profile.resources();
         assert_eq!(resources.cpu, "32");
         assert_eq!(resources.memory, "128Gi");
@@ -475,26 +492,25 @@ mod foundry_resource_tests {
         };
         assert!(
             hosted.validate().is_err(),
-            "a hosted deployment cannot select Foundry capacity"
+            "a hosted deployment cannot select standalone capacity"
         );
         let standalone = Config {
-            deployment_profile: DeploymentProfile::StandaloneFoundry,
+            deployment_profile: DeploymentProfile::Standalone,
+            instance_id: Some("studio".into()),
             listen: "127.0.0.1:17320".parse().expect("loopback"),
             issuer: "https://127.0.0.1:17321".into(),
             google_audience: "https://127.0.0.1:17321".into(),
             gateway_endpoint: "https://127.0.0.1:29670".into(),
-            foundry_endpoint_template: "https://127.0.0.1:17311/internal/sandbox/authorize".into(),
+            studio_endpoint_template: "https://127.0.0.1:17311/internal/sandbox/authorize".into(),
             ..hosted
         };
         standalone
             .validate()
-            .expect("explicit operator Foundry capacity");
-        assert!(
-            serde_json::from_str::<SandboxResourceProfile>("\"foundry-64cpu-256gib\"").is_err()
-        );
+            .expect("explicit operator standalone capacity");
+        assert!(serde_json::from_str::<SandboxResourceProfile>("\"studio-64cpu-256gib\"").is_err());
         assert!(
             serde_json::from_value::<crate::provision::Enrollment>(
-                serde_json::json!({"sandbox_resource_profile":"foundry-32cpu-128gib"})
+                serde_json::json!({"sandbox_resource_profile":"standalone-32cpu-128gib"})
             )
             .is_err(),
             "enrollment callers cannot raise capacity"

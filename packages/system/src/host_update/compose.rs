@@ -113,14 +113,13 @@ pub fn compose(mut base: Resolved, pins: &BTreeMap<String, Resolved>) -> Result<
     validate_catalog(&base.catalog, &base.release)?;
     Ok(base)
 }
-pub fn immutable_manifest(release: &str) -> Result<String> {
+pub fn immutable_manifest(release: &str, configured: &str) -> Result<String> {
     ensure!(
         super::model::identifier(release),
         "invalid pinned release identity"
     );
-    Ok(format!(
-        "gs://oss-foundry-system-artifacts/releases/{release}/manifest.json"
-    ))
+    let (bucket, _) = super::model::object_uri(configured)?;
+    Ok(format!("gs://{bucket}/releases/{release}/manifest.json"))
 }
 #[cfg(test)]
 mod tests {
@@ -128,11 +127,15 @@ mod tests {
     #[test]
     fn immutable_pin_paths_cannot_escape() {
         assert_eq!(
-            immutable_manifest("r1").expect("uri"),
-            "gs://oss-foundry-system-artifacts/releases/r1/manifest.json"
+            immutable_manifest("r1", "gs://system-test-artifacts/channels/stable.json")
+                .expect("uri"),
+            "gs://system-test-artifacts/releases/r1/manifest.json"
         );
         for invalid in ["../x", "a/b", "", "r?x"] {
-            assert!(immutable_manifest(invalid).is_err());
+            assert!(
+                immutable_manifest(invalid, "gs://system-test-artifacts/channels/stable.json")
+                    .is_err()
+            );
         }
     }
 }

@@ -33,7 +33,7 @@ class IdentityPreparation(unittest.TestCase):
 
     def test_missing_identity_fails_even_if_legacy_local_auth_disabled(self):
         for key in self.env:
-            env = self.env | {"FOUNDRY_LOCAL_AUTH":"false"}
+            env = self.env | {"STUDIO_LOCAL_AUTH":"false"}
             del env[key]
             with self.assertRaises(ValueError):
                 module.prepare(str(self.config), env)

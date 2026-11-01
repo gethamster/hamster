@@ -22,7 +22,7 @@ mod smoke;
 mod tests;
 
 pub use studio_core::model_access_vertex_config::{
-    Binding, Config, MODEL, PROVIDER, SERVICE_ACCOUNT, from_env,
+    Binding, Config, MODEL, PROVIDER, from_env,
 };
 
 /// Authorize the configured VM model through the same organization-admin operation as other connections.

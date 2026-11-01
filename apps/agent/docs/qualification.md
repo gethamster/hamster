@@ -12,11 +12,11 @@ size. Keep private transcripts and credentials outside Git.
 | Memory | Cross-session explicit preference, sourced decision, deletion, private/shared separation |
 | Delivery | Real Horde Run, worker question, exact preview, revision, acceptance and verified release |
 | Repair | Real finding, bounded authorized remediation, verified resolution and scope escalation |
-| People | Slack and email live continuity deferred by Andrew until October4; retain Foundry human-continuation evidence |
+| People | Slack and email live continuity deferred by Andrew until October4; retain Studio human-continuation evidence |
 | Connections | Missing authorization, original-work wakeup, effective revocation |
 | Durability | Browser close, process restart, duplicate event and lost command response |
 | Authority | Other organization, restricted source, changed audience, revoked user, expired decision, child ceiling |
-| Shared integration | External agent and Foundry observe the same persisted work and decisions |
+| Shared integration | External agent and Studio observe the same persisted work and decisions |
 
 Failure-boundary tests may use mocks; label them explicitly. Real model/service
 journeys must use the assembled native application. Cloud deployment is outside
@@ -24,7 +24,7 @@ this qualification.
 
 ## Candidate evidence, October 2, 2026
 
-The isolated candidate uses Foundry on port17510, the native application on17511,
+The isolated candidate uses Studio on port17510, the native application on17511,
 and a fresh PostgreSQL database on17513. Its users and organization are labeled
 synthetic fixtures. Existing installations on17310 and17410 remain separate.
 
@@ -33,7 +33,7 @@ synthetic fixtures. Existing installations on17310 and17410 remain separate.
   and restart survival. The database has no vector extension; these checks prove
   lexical operation without embeddings.
 - A real `codex/gpt-6.1-sol` native conversation called `system_orient`, read the
-  owning Foundry response, and completed its response. Two model steps recorded
+  owning Studio response, and completed its response. Two model steps recorded
   6561/6873 input tokens and15/17 output tokens. This proves native execution and
   the scoped tool round, not the remaining journeys.
 - A real multi-artifact request created work thread
@@ -81,7 +81,7 @@ evidence, not successful conversational continuation. The original accepted hook
 pinned to Adam3d4db7d and using a frozen compiled snapshot, admitted only the
 reviewed original deployment. The already accepted reply resolved exactly once,
 Chief completed its second model turn, and the same original native session
-returned to waiting. Foundry retained the resolved input state. Earlier failed
+returned to waiting. Studio retained the resolved input state. Earlier failed
 continuation evidence remains preserved; no answer was redelivered or history
 replayed. A subsequent restart retained the exact binary and snapshot digests and the
 same current deployment ID. A new message continued that original session and
@@ -106,7 +106,7 @@ read-only observation now retains that exact SDK failure, one attempt and zero
 model calls. The observer independently verifies the retained SDK owner because
 terminal sessions release their continuation hook. SDK command idempotency IDs
 and channel stream attribution IDs differ; this observation does not pretend to
-prove stream delivery acceptance. Foundry requires the already-persisted original
+prove stream delivery acceptance. Studio requires the already-persisted original
 dispatch receipt and revalidates its grant, sources and target before recording
 terminal evidence. Abstract work remains unknown unless explicit completion and
 usage settlement confirm it. No original input was replayed or failed run revived.
@@ -137,7 +137,7 @@ completion. Those three settled calls and the failure remain recorded.
 The missing same-work human continuation path now has focused source qualification.
 A real PostgreSQL fixture checks the signed broker, canonical grant/invocation/
 initiator binding, original SDK delivery fence, scope refusal and revoked
-execution authority. An HTTP peer exercises Foundry's actual message transport
+execution authority. An HTTP peer exercises Studio's actual message transport
 and an independent owning proof connection; native admission is mocked in that
 fixture and no provider runs. Native helper tests cover exact immutable session
 ownership and the distinction between command IDs and SDK delivery IDs. Retained
@@ -150,7 +150,7 @@ The remaining two real provider calls settled against the same invocation and
 attempt. The model nevertheless looked up the human authorization request from
 the separate work conversation and received the intentional403; it did not read
 the requested sources or submit completion. All five permitted calls are spent.
-Foundry still records running work and Adam records a waiting session; neither
+Studio still records running work and Adam records a waiting session; neither
 constitutes completed work. No replacement invocation, budget increase or failed
 session revival was used.
 
@@ -195,7 +195,7 @@ Alice approved request `37011245-b3c1-4c9f-89c6-406851fae949` with the saved
 `readOnly: true` effect bound and five-call limit. Its new invocation
 `24bea876-5fc2-47ed-965c-d7ebb0759f6a` read the work at version 4 and Brief at
 version 5, submitted exactly those source references, and reached authoritative
-Foundry completion on attempt 1. Three real `codex.responses` / `gpt-6.1-sol`
+Studio completion on attempt 1. Three real `codex.responses` / `gpt-6.1-sol`
 calls settled: 28,656 input and 505 output tokens, no pending calls and no exceeded
 budget. Two tool rounds performed the independent source reads and explicit
 finish. The native turn completed normally and waits for the next user message;
@@ -253,7 +253,7 @@ references without replaying the failed session. The real ChatGPT6.1 provider
 completed context compaction with the corrected SDK. Planner saved linked Plan
 `b8818287-dfb7-4473-bdbf-9697b0e0fb17` version1. Authenticated synthetic browser
 reviews approved Brief version2, Specification version1 and Plan version1 through
-Foundry; the first two documents were unchanged. Chief received its specialist's
+Studio; the first two documents were unchanged. Chief received its specialist's
 persisted callback and continued after restart. Delivery steward then stopped
 before dispatch: full context responses did not expose complete review receipts,
 and the generic command schema did not make the owning execution contract clear.
@@ -288,10 +288,10 @@ There were no browser errors and no replacement Run.
 
 Candidate0038 adds a Chief-only public clock through the published Adam clock
 contract. The actual retained Chief called `system_clock` and received UTC and
-Unix time; Foundry continues to enforce its own expiry checks. This candidate
+Unix time; Studio continues to enforce its own expiry checks. This candidate
 retains the original conversation, compiled application affinity and encrypted
 connector vault. Chief created an exact revision2 `release.accept` permission
-proposal, and the assigned synthetic owner authorized it through Foundry. The
+proposal, and the assigned synthetic owner authorized it through Studio. The
 resulting original invocation then waited for separate product approval. The live
 journey found that its ordinary originating Chief could not yet request the
 assigned immutable product decision: creation returned403. That failure is
@@ -305,7 +305,7 @@ isolation controls creation deduplication, not the originating Chief's authority
 No product decision or release was created by that diagnosis. The failed0038/0039
 attempts remain in their original history.
 
-Candidate0040 uses Foundry source `9f2b395` and unchanged native source
+Candidate0040 uses Studio source `9f2b395` and unchanged native source
 `885eb4bc44de2d68bf83ce2ab8cec62e83e13e44`, published Adam0.1.13 at
 `a642f5ee561619ab6c04a79c8e020bdaffb02eb6`, and frozen native deployment
 `build:03ecd0cc1fc27adc14f441e096bce252`. Its corrected owning path admitted an
@@ -325,7 +325,7 @@ rejection; the owning receipt's broader reason alone does not establish which
 condition failed. Acceptance is verified, but no application release or successful
 promotion is claimed. The original Run, invocation and release identities remain
 intact. Metadata evidence is retained in `candidate-0040-manifest.json`,
-`foundry-origin-decision-source-0040.json`,
+`studio-origin-decision-source-0040.json`,
 `chief-product-approval-0040-browser-proof.json` and
 `chief-real-delivery-owning-state-0040.json`; the prior refusal diagnosis is in
 `origin-decision-isolated-diagnosis-0039.json`.
@@ -342,12 +342,12 @@ the exact original signed request/hash/key, preserves the Held audit, records
 recovery intent before effects, and reconciles an uncertain push against the saved
 merge before another effect. Normal promotion still preserves Held receipts.
 
-The exact original release request matched its persisted hash. Current Foundry
+The exact original release request matched its persisted hash. Current Studio
 reads confirmed release permission and eligible reviews for the unchanged
 acceptance. One owning recovery succeeded under the original key, retaining the
 same Run, validation, preview and artifact digest. Main advanced to merge
 `3ace3e21073c6e5d817ddb0625afc835f2888e80`; the Run remained at accepted commit
-`236950b1490ba96ddfc62e92b5072fcbdb07f7ff`. Foundry now projects revision2 as
+`236950b1490ba96ddfc62e92b5072fcbdb07f7ff`. Studio now projects revision2 as
 Released/Verified. The deployed application on17560 reports the accepted commit
 and exact `9f78d68e...` image digest. Actual Chrome verified interaction, reload,
 exact released-process restart, reset preserving labels/order, mobile layout,
@@ -356,23 +356,13 @@ read-only tool rounds on the original session and reported Verified from owning
 work evidence. Its compact reads did not return the merge/deployment receipt,
 and it explicitly reported that limitation rather than inventing those values.
 
-[Foundry PR9](https://github.com/gethamster/foundry/pull/9) and
-[PR10](https://github.com/gethamster/foundry/pull/10) merged; merged-source CI
-passed. An actual optimized Linux image from the matching merged tree started
-as UID10001 against a fresh isolated database, embedded every migration through
-0025, served assets/health, denied anonymous sessions and disabled smoke login.
-Its local registry digest is
-`localhost:17450/system/foundry-intelligence-candidate-0041@sha256:481d16504eebbf8c39d694e5ec9c10b88bdd685b07e842d2e5b21f309be2a720`.
-This image smoke did not use the live database or model credentials. The existing
-local host runtime was retained. No cloud installation is claimed.
-
 Private evidence includes `release-recovery-0041-prepared.json`,
 `release-recovery-0041-owning-result.private.json`,
 `release-recovery-0041-git-outcome.json`,
 `chief-real-delivery-owning-state-0041.json`,
 `released-revision2-0041-browser-proof.json`,
 `chief-verified-release-0041-native-proof.json` and
-`foundry-image-0041-proof.json`. After release qualification, mutation ownership
+`studio-image-0041-proof.json`. After release qualification, mutation ownership
 of the original Run and preview was handed to the external integration owner for
 the shared-client journey; root retained read-only access.
 
@@ -429,13 +419,6 @@ its exact versions and artifact digest and qualify the journeys above after the
 integration freeze. Private logs and receipts remain outside this repository in
 the operator's `system-intelligence` evidence directory.
 
-Candidate0042 installed the merged [Foundry PR11](https://github.com/gethamster/foundry/pull/11)
-tree `f4b87cf5de0bd05d6f8166896dcdaf01e37f65a5`. An authorized owning read
-confirmed revision2's successful release, `inputsPending:false`, the legitimate
-current merge checkpoint, and the separate immutable accepted source checkpoint.
-Public summary projection omitted the private execution credential bindings.
-This qualification performed no new acceptance, feedback, Run or promotion.
-
 [Signals PR14](https://github.com/gethamster/signals/pull/14) merged at
 `0f1c448f6633615ff96d849c8bff6b278c5762f3`, adding an exact authorized finding
 read to version0.1.8. Its actual Linux image passed an isolated HTTP fixture:
@@ -446,18 +429,6 @@ locally at
 The fixture used synthetic records and no model; it did not create a real
 application finding, install the live repair dispatcher or publish a cloud image.
 
-The shared integration owner completed a new revision on the same real Horde Run
-through installed Claude, immutable document review, browser human acceptance,
-and verified release. The deployed commit was
-`d77ccd1bf8b7f068d8d94b549845850ecbef5617`; promotion produced merge
-`3c7a9079d06f97a2ddab0553506d35ccec4198e5` and the deployed artifact digest was
-`sha256:effcb1ab8a102826edffa4c4c20f21a4bbe2932a6ae0f78e5ec7b344cfdc45a0`.
-The strict client checker initially rejected stale prior acceptance/preview
-readback. [Foundry PR13](https://github.com/gethamster/foundry/pull/13) corrected
-that read projection, merged at `6787f77bb149e8feed7d3e71b75e78ff518e8a5d`, and
-passed CI. Its four scoped files match the reviewed local schema 25 candidate 0045
-at `9d7c888`; the local candidate is not a full merged-main schema 26 artifact.
-
 Installed Claude then read the original completed decision and coherent
 acceptance, preview and successful release. The unchanged strict checker passed
 without another approval, Run, build or promotion. A separate installed OpenAI
@@ -466,18 +437,6 @@ external-client/model and owning-service results against synthetic member/projec
 identities. They do not qualify the new Signals repair dispatcher, Slack, or the
 final native package. The raw Run status and stale-current-checkpoint flag remain
 truthful; refreshing immutable release evidence grants no new delivery authority.
-
-
-Candidate0048 qualified parallel native ownership through the Foundry browser.
-[Foundry PR14](https://github.com/gethamster/foundry/pull/14) merged at
-`bb8510a8d57655d56a62f33f188c0b6ba3e2b6b8`; its tree exactly matches the
-locally installed schema27 candidate. The retained Chief used its original
-Adam session/history to read the verified revision3 release. A new organization
-Chief used the separate native runtime without a project or repository, created
-one goal, and read its returned reference back. Four actual model rounds used
-37,134 input and 243 output tokens in 22.9 seconds. The initial cold-session
-message failed; reconciliation used the original message operation and preserved
-the same session, with one goal write and one authoritative matching result.
 
 The original0046 package mislabeled its native deployment and private application
 directory: packaging hashed the compiled manifest where pinned Adam uses the
@@ -496,7 +455,7 @@ Fresh relocation/startup/tamper smoke verified the actual SDK identity with no
 model or owner credentials. At a completed-turn barrier, the complete private
 application directory moved to that SDK namespace with a consistent state backup.
 Native run owners, session, OAuth secret and history were preserved without an
-alias or replay. The Foundry browser then showed the retained answer and sent a
+alias or replay. The Studio browser then showed the retained answer and sent a
 read-only continuation in the same session; an actual model read the existing
 goal at version1, with no write. Package inventory stayed unchanged afterward.
 This is a local operator correction, not a new build or published release.
@@ -525,9 +484,9 @@ established. A controlled fault or mock record must be labeled as such and canno
 be reported as an organically discovered defect.
 
 
-Candidate0051 qualified organization-owned OAuth through real local Foundry
+Candidate0051 qualified organization-owned OAuth through real local Studio
 browser input and the native application, using an explicitly synthetic provider.
-Foundry source19b9e0e embeds schema28; native source da414e0 is the frozen0050
+Studio source19b9e0e embeds schema28; native source da414e0 is the frozen0050
 package, deployment `build:da85be5eb334380811dacd069147a0c5`, revision
 `source:95682daa4cfd5024df40c854d8f66d7a6c2bd8314c156c6b72bf2544452ee1d9`.
 The archive checksum is
@@ -568,16 +527,7 @@ no failing check is bypassed.
 
 ## Controlled repair fixture, October 3, 2026 (candidate0051)
 
-[Foundry PR16](https://github.com/gethamster/foundry/pull/16) merged at `6a7f76`
-and passed CI. The installed schema28 source `dc064fe`, tree `33f923`, matches
-the qualified change; the same binary was retained after merge. Ordinary
-already-observed context now remains readable after a legitimate source-version
-advance, while current actor and destination permissions, provenance closure,
-deletion and supersession checks remain enforced. Fresh knowledge, automation
-and immutable approval validation remain strict. Isolated PostgreSQL and mocked
-history regressions qualify those boundaries, not another model journey.
-
-The earlier Chief failed terminally after a Foundry403. Its history was preserved;
+The earlier Chief failed terminally after a Studio403. Its history was preserved;
 the pinned SDK provides no failed-session revival. A new conversation
 `43633e41-4352-4249-9031-52978948be35`, native session
 `wrun_01M40YHK09JGK0QR7TH3WN20NY`, continued the same work
@@ -660,7 +610,7 @@ The controlled calculator baseline subsequently completed on the original Run
 `9d9b4921-c70e-457a-a8fe-77d55ede49df`. Its immutable preview used commit
 `61499d7c80c9bc7e8ac86e3c2869bc4445401831` and image digest
 `sha256:f5a31a8bc896422afb7e72a7b57bc5a6748803e1b291bc175f328df778f7dbf8`.
-An actual Foundry UI acceptance, operation
+An actual Studio UI acceptance, operation
 `738834bb-79bb-4f97-aa97-24348d9a17cd`, produced the signed acceptance and
 an owning Releases receipt in `Succeeded` state. The current signed merge
 checkpoint verifies commit `d6c5ff8b59eea66fb0ef493543a1cb7f6404b67a`.
@@ -669,7 +619,7 @@ positive sum `5`, and the deliberately defective negative sum `0`. This is an
 intentional synthetic baseline, not evidence of a repaired finding.
 
 The compact native application built from `dcd5159` is installed separately at
-local port 17542. New Foundry conversations select it; the original controlled
+local port 17542. New Studio conversations select it; the original controlled
 conversation retains port 17539 and its original history. A new organization
 Chief conversation made one real `system_checkpoint_evidence` call against an
 approved Brief checkpoint and completed in two model rounds. The tool returned

@@ -43,7 +43,7 @@ replace an existing version's manifest or relabel older artifacts as SDK26.
    SDK references and the resolved lockfile on protected
    `8f1527e09477d4bc0e516dd4e9ce1e551705e330`. Run `./scripts/check.sh`, required
    CI and normal protected integration. Use the first clean protected
-   Foundry/process production package as the exact seven-agent consumer proof,
+   Studio/process production package as the exact seven-agent consumer proof,
    avoiding a duplicate private-candidate build. Component asset qualification
    does not establish this consumer or installed adoption.
 3. **Produce, assemble, upgrade and publish System 0.1.11.** Reuse compatible
@@ -172,7 +172,7 @@ to an unrelated Run.
 ## Private authority boundary
 
 Provision a separate random service credential of at least 32 bytes in private
-Studio configuration as `FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN`. Configure the same
+Studio configuration as `STUDIO_MAINTENANCE_AUTHORITY_TOKEN`. Configure the same
 credential in Horde's operator-owned environment through the policy's
 `authority_token_env` reference. Keep it out of repositories, prompts, and worker
 environments. Do not use a browser session or model credential for this service.
@@ -351,7 +351,7 @@ alone does not change Studio's repository catalog or the bridge's credentials.
 Preserve the existing System project and its history.
 
 The private installer `--config` JSON can explicitly supply
-`FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN` as 32–4096 printable ASCII bytes. Installation
+`STUDIO_MAINTENANCE_AUTHORITY_TOKEN` as 32–4096 printable ASCII bytes. Installation
 and refresh pass that credential only to Studio; it is absent from the native
 model environment. Omitting it on refresh preserves the existing Studio value.
 An invalid explicit value fails without printing it. This configures the callback

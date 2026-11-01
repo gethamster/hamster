@@ -356,7 +356,7 @@ async fn ensure_internal(
     let mut tx = state.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!(
-            "foundry-conversation:{org}:{actor}:{}",
+            "studio-conversation:{org}:{actor}:{}",
             thread
                 .map(|x| x.to_string())
                 .unwrap_or_else(|| operation.into())
@@ -691,9 +691,9 @@ async fn send_upstream_once(
             // each later generation has its own key.
             let generation = transcripts::next_generation(&state.pool, conversation.id).await?;
             let prewarm = if generation == 1 {
-                format!("foundry-prewarm:{}", conversation.id)
+                format!("studio-prewarm:{}", conversation.id)
             } else {
-                format!("foundry-prewarm:{}:{generation}", conversation.id)
+                format!("studio-prewarm:{}:{generation}", conversation.id)
             };
             let warm = clients
                 .conversation_request(

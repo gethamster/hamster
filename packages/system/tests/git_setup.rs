@@ -18,7 +18,7 @@ fn mismatched_credentials_fail_before_network_access() {
         r#"{"scope":"local","git_operator":"secret-value"}"#,
     )
     .unwrap();
-    let error = git_setup::register("foundry", &directory)
+    let error = git_setup::register("standalone", &directory)
         .unwrap_err()
         .to_string();
     std::fs::remove_dir_all(directory).unwrap();

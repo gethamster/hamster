@@ -499,4 +499,4 @@ and finding-write checks do not satisfy these gates.
    finding-to-Thread-to-Run loop with stable IDs, replay, and policy denial tests.
 
 These steps do not replace the outstanding subscription, worker-loss, preview,
-and promotion gates in the [handoff](handoff.md).
+and promotion evidence recorded for the selected release.

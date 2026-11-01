@@ -128,7 +128,7 @@ impl Registration {
     }
     pub fn validate(&self) -> Result<()> {
         if self.schema_version != 1
-            || self.scope != "foundry"
+            || self.scope != "standalone"
             || !(1..=100).contains(&self.projects.len())
         {
             bail!("invalid registration boundary");
@@ -141,7 +141,7 @@ impl Registration {
                 || p.name.trim().is_empty()
                 || p.name.len() > 256
                 || p.name.chars().any(char::is_control)
-                || p.tenant_id != "foundry"
+                || p.tenant_id != "standalone"
                 || p.runtime != "local"
                 || !(1..=64).contains(&p.concurrency)
                 || !["native", "vm"].contains(&p.isolation.as_str())

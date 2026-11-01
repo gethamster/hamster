@@ -128,7 +128,7 @@ fn lease_serializes_installation_and_rejects_symlink() {
 fn state_scope_and_json_errors_are_redacted() {
     let state = fixture();
     assert!(state_dir("local", state.path()).is_ok());
-    assert!(state_dir("foundry", state.path()).is_err());
+    assert!(state_dir("standalone", state.path()).is_err());
     assert!(state_dir("unknown", state.path()).is_err());
     fs::write(
         state.path().join("credentials.json"),
@@ -354,7 +354,7 @@ fn status_reports_endpoint_failures_without_claiming_end_to_end_success() {
     assert_eq!(result["endpoints"]["clickhouse"]["status"], 503);
     assert!(runner.calls()[0].ends_with(&args(&["ps", "--all", "--format", "json"])));
     let all = status_with(
-        "foundry",
+        "standalone",
         state.path(),
         &Mock::new(vec![Ok("[]".into())]),
         |_| Some(204),

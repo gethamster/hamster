@@ -241,7 +241,7 @@ def package_native_catalogs(catalog_inputs, out, version, overridden_targets=())
         platforms = {artifact['platform']['os'] + '-' + artifact['platform']['architecture'] for artifact in profile['artifacts'].values()}
         assert len(platforms) == 1, 'Native catalog mixes host platforms'
         platform_key = platforms.pop()
-        assert scope in ('foundry', 'local') and platform_key in ('darwin-arm64', 'darwin-x86_64', 'linux-arm64', 'linux-x86_64'), 'Unsupported native catalog identity'
+        assert scope in ('standalone', 'local') and platform_key in ('darwin-arm64', 'darwin-x86_64', 'linux-arm64', 'linux-x86_64'), 'Unsupported native catalog identity'
         key = scope + '/' + platform_key
         assert key not in native_catalogs, 'Duplicate native catalog'
         for name, artifact in profile['artifacts'].items():
@@ -289,7 +289,7 @@ def main():
     parser.add_argument('--agent-package', required=True, action='append', help='Qualified native archive for each execution profile, built from this clean source commit')
     parser.add_argument('--image-archive', action='append', default=[], help='Qualified changed image archive, retained for reproducible local installation')
     parser.add_argument('--studio-binary', required=True, help='Qualified native Studio backend for existing local installation')
-    parser.add_argument('--foundry-source-repo', required=True, help='Signals checkout containing the qualified Foundry starter source commit')
+    parser.add_argument('--studio-source-repo', required=True, help='Signals checkout containing the qualified Studio starter source commit')
     parser.add_argument('--cli-archive', action='append', default=[], help='Verified TARGET=/path/production-evidence.json CLI override; does not alter Native catalogs')
     parser.add_argument('--native-catalog', action='append', default=[], help='Qualified scope=/path/catalog.json and adjacent verified native archives')
     parser.add_argument('--include-runtime-images', action='store_true', help='Bundle every pinned runtime image for a fresh offline installation')
@@ -366,20 +366,20 @@ def main():
                     assert gzip.wait() == 0 and save.wait() == 0, 'Image export failed'
             assert (out / asset).stat().st_size < 2_000_000_000, 'Runtime image archive exceeds release asset limit'
             image_archives.append({'asset': asset, 'imageIds': [image_id]})
-    bootstrap = images.get('bootstrapSources', {}).get('foundry')
+    bootstrap = images.get('bootstrapSources', {}).get('standalone')
     if bootstrap is not None:
-        assert bootstrap['repository'] == 'gethamster/signals', 'Invalid Foundry bootstrap source owner'
-        foundry_source = bootstrap['sourceCommit']
+        assert bootstrap['repository'] == 'gethamster/signals', 'Invalid Studio bootstrap source owner'
+        studio_source = bootstrap['sourceCommit']
         source_image = bootstrap['sourceImageId']
     else:
-        foundry_source = images['images']['foundry/core/signals']['sourceCommit']
-        source_image = images['images']['foundry/core/signals']['imageId']
+        studio_source = images['images']['studio/core/signals']['sourceCommit']
+        source_image = images['images']['studio/core/signals']['imageId']
     assert source_image.startswith('sha256:') and len(source_image) == 71, 'Invalid bootstrap image identity'
-    assert run('docker', 'image', 'inspect', '--format', '{{ index .Config.Labels "org.opencontainers.image.revision" }}', source_image) == foundry_source, 'Signals bootstrap source differs from its qualified upstream image'
-    assert len(foundry_source) == 40 and all(c in '0123456789abcdef' for c in foundry_source), 'Invalid qualified Signals source commit'
-    bootstrap_asset = f'system-{metadata["version"]}-foundry-source.tar.gz'
-    subprocess.run(['git', '-C', str(Path(args.foundry_source_repo).resolve()), 'archive', '--format=tar.gz', '--output', str(out / bootstrap_asset), foundry_source], check=True)
-    bootstrap_sources = {'foundry': {'asset': bootstrap_asset, 'repository': 'gethamster/signals', 'sourceCommit': foundry_source}}
+    assert run('docker', 'image', 'inspect', '--format', '{{ index .Config.Labels "org.opencontainers.image.revision" }}', source_image) == studio_source, 'Signals bootstrap source differs from its qualified upstream image'
+    assert len(studio_source) == 40 and all(c in '0123456789abcdef' for c in studio_source), 'Invalid qualified Signals source commit'
+    bootstrap_asset = f'system-{metadata["version"]}-studio-source.tar.gz'
+    subprocess.run(['git', '-C', str(Path(args.studio_source_repo).resolve()), 'archive', '--format=tar.gz', '--output', str(out / bootstrap_asset), studio_source], check=True)
+    bootstrap_sources = {'standalone': {'asset': bootstrap_asset, 'repository': 'gethamster/signals', 'sourceCommit': studio_source}}
     studio_source = images['images']['studio']['sourceCommit']
     assert not run('git', 'diff', studio_source, 'HEAD', '--', 'apps/studio'), 'Qualified Studio authored source differs from this distribution'
     studio = out / f'studio-{metadata["version"]}-{platform}.tar.gz'
@@ -400,7 +400,7 @@ def main():
     assert 'local/' + host_platforms[platform] in native_catalogs, 'Missing default native host catalog'
     manifest = {'schemaVersion': 1, 'version': metadata['version'], 'repository': metadata['repository'], 'sourceCommit': source, 'cliPlatforms': cli_archives,
                 'sourceTree': run('git', 'rev-parse', 'HEAD^{tree}'), 'platform': platform, 'nativeCatalogs': native_catalogs,
-                'applications': {'studio': {'asset': studio.name, 'sourceCommit': studio_source, 'binarySha256': sha(Path(args.studio_binary)), 'importedSourceCommit': json.loads((ROOT / 'apps/studio/source-import.json').read_text())['sourceCommit']},
+                'applications': {'studio': {'asset': studio.name, 'sourceCommit': studio_source, 'binarySha256': sha(Path(args.studio_binary))},
                                  'agent': native_packages}, **images, 'imageArchives': image_archives, 'bootstrapSources': bootstrap_sources,
                 'assets': {f.name: {'sha256': sha(f), 'bytes': f.stat().st_size} for f in sorted(out.iterdir()) if f.is_file()}}
     (out / 'distribution-manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')

@@ -14,7 +14,7 @@ fn credentials_are_scoped_and_bounded() {
         credentials(dir.path(), "local").unwrap()["human"],
         "private"
     );
-    assert!(credentials(dir.path(), "foundry").is_err());
+    assert!(credentials(dir.path(), "standalone").is_err());
     fs::write(&path, "x".repeat(1024 * 1024 + 1)).unwrap();
     assert!(
         credentials(dir.path(), "local")

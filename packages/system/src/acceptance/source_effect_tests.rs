@@ -43,7 +43,7 @@ impl SourceIo for Effects {
         identity: Value,
     ) -> Result<Value> {
         self.calls.borrow_mut().push(format!("record {stage}"));
-        if driver.scope == "foundry" {
+        if driver.scope == "standalone" {
             driver.receipt["identity"] = identity.clone();
         } else {
             driver.receipt["projects"][&driver.project] = identity.clone();
@@ -79,7 +79,7 @@ fn driver(scope: &str) -> (tempfile::TempDir, Acceptance) {
     .unwrap();
     (directory, driver)
 }
-fn foundry_fixture(driver: &Acceptance) -> String {
+fn studio_fixture(driver: &Acceptance) -> String {
     let source = driver.state.join("fixture-source");
     fs::create_dir(&source).unwrap();
     fs::write(source.join("main.go"), "package main\nfunc main() {}\n").unwrap();
@@ -171,26 +171,28 @@ fn failed_seed_push_cannot_record_success() {
 }
 
 #[test]
-fn foundry_workspace_binds_seed_commit_receipt_remote_and_scoped_git_proxy() {
-    let (_directory, mut driver) = driver("foundry");
-    let head = foundry_fixture(&driver);
+fn studio_workspace_binds_seed_commit_receipt_remote_and_scoped_git_proxy() {
+    let (_directory, mut driver) = driver("standalone");
+    let head = studio_fixture(&driver);
     let io = effects(&head);
     assert_eq!(driver.workspace_with(&io).unwrap()["commit_sha"], head);
     let calls = io.calls.borrow();
     assert!(
         calls.iter().any(|call| call
-            == "git ls-remote http://127.0.0.1:17305/foundry/system.git refs/heads/main")
+            == "git ls-remote http://127.0.0.1:17305/standalone/system.git refs/heads/main")
     );
-    assert!(calls.iter().any(
-        |call| call.contains("compose foundry exec -T deliver sh -c")
-            && call.ends_with("-- /workspace/system http://deliver-bridge:8090/git/system")
-    ));
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.contains("compose studio exec -T deliver sh -c")
+                && call.ends_with("-- /workspace/system http://deliver-bridge:8090/git/system"))
+    );
     assert_eq!(driver.receipt["stages"][0]["stage"], "seed_verified");
     assert_eq!(driver.receipt["stages"][1]["stage"], "workspace_ready");
 }
 
 #[test]
-fn foundry_seed_and_workspace_mismatch_gates_never_record_ready() {
+fn studio_seed_and_workspace_mismatch_gates_never_record_ready() {
     for kind in [
         "remote",
         "receipt-project",
@@ -201,8 +203,8 @@ fn foundry_seed_and_workspace_mismatch_gates_never_record_ready() {
         "recipe",
         "missing",
     ] {
-        let (_directory, mut driver) = driver("foundry");
-        let head = foundry_fixture(&driver);
+        let (_directory, mut driver) = driver("standalone");
+        let head = studio_fixture(&driver);
         let mut io = effects(&head);
         let repo = driver.state.join("repositories/system");
         match kind {
@@ -296,7 +298,7 @@ fn local_workspace_and_read_only_tree_commands_keep_exact_project_and_run_paths(
 
 #[test]
 fn command_generation_binds_compose_scope_and_keeps_git_credentials_out_of_arguments() {
-    let (_directory, driver) = driver("foundry");
+    let (_directory, driver) = driver("standalone");
     let command = compose_command(
         &driver,
         &["exec", "-T", "deliver", "git", "status", "--porcelain"],
@@ -308,14 +310,14 @@ fn command_generation_binds_compose_scope_and_keeps_git_credentials_out_of_argum
         .collect::<Vec<_>>();
     assert_eq!(
         &args[..4],
-        &["compose", "--project-name", "hamster-foundry", "--file"]
+        &["compose", "--project-name", "hamster-studio", "--file"]
     );
     assert_eq!(Path::new(args[4]), driver.state.join("compose.json"));
     assert_eq!(
         &args[5..],
         &["exec", "-T", "deliver", "git", "status", "--porcelain"]
     );
-    let head = foundry_fixture(&driver);
+    let head = studio_fixture(&driver);
     // This authenticates only a local rev-parse; no remote or provider is contacted.
     assert_eq!(
         git(

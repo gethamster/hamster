@@ -9,7 +9,7 @@ use std::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
-    foundry_state: PathBuf,
+    studio_state: PathBuf,
     local_state: PathBuf,
     component: String,
     release_key: String,
@@ -35,7 +35,7 @@ pub fn run(path: &Path) -> Result<Value> {
         serde_json::from_slice(&read(path)?).map_err(|_| anyhow!("invalid promotion request"))?;
     let base = path.parent().unwrap_or(Path::new("."));
     for path in [
-        &mut request.foundry_state,
+        &mut request.studio_state,
         &mut request.local_state,
         &mut request.build_receipt,
     ] {
@@ -46,7 +46,7 @@ pub fn run(path: &Path) -> Result<Value> {
     let build: Value = serde_json::from_slice(&read(&request.build_receipt)?)
         .map_err(|_| anyhow!("invalid build receipt"))?;
     super::promote(
-        &request.foundry_state,
+        &request.studio_state,
         &request.local_state,
         &request.component,
         &request.release_key,
@@ -72,7 +72,7 @@ mod tests {
         std::fs::write(&build, "{}").unwrap();
         let path = root.path().join("request.json");
         for receipt in [PathBuf::from("build.json"), build] {
-            let value = serde_json::json!({"foundry_state":"foundry","local_state":"local","component":"signals","release_key":"release-1","build_receipt":receipt,"expected_manifest_hash":"invalid","promotion_key":"promotion-1"});
+            let value = serde_json::json!({"studio_state":"standalone","local_state":"local","component":"signals","release_key":"release-1","build_receipt":receipt,"expected_manifest_hash":"invalid","promotion_key":"promotion-1"});
             std::fs::write(&path, value.to_string()).unwrap();
             assert_eq!(
                 run(&path).unwrap_err().to_string(),

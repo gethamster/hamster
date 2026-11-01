@@ -2,7 +2,7 @@
 
 Read and apply the [shared contributor guide](.agents/oss-delivery/AGENTS.md)
 from [oss-delivery](https://github.com/gethamster/oss-delivery), pinned at
-`ef446872dcc901a498ed302b7befe9dca4623e1c` in [.agents/oss-delivery/lock.json](.agents/oss-delivery/lock.json).
+`a683026752e57e988703349766fb02451a1971d0` in [.agents/oss-delivery/lock.json](.agents/oss-delivery/lock.json).
 The complete pack is available locally in `.agents/skills/`; `.claude/skills/`
 contains regular-file entrypoints to the same instructions.
 
@@ -24,7 +24,7 @@ its managed files locally.
 
 ## Repository scope
 
-This repository composes Studio, the Adam harness, Horde delivery, Releases,
+This repository composes Studio, the Adam harness, native thread delivery, Releases,
 Signals, and their installation resources. Product code and authoritative data
 stay in their owning components. Keep installation configuration declarative
 and pin deployable images by digest. Releases owns promotion of validated source

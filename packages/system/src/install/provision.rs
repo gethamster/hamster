@@ -56,12 +56,12 @@ pub fn reconcile(p: &PreparedInstall) -> Result<()> {
         if refs.is_empty() {
             crate::acceptance::source::git(&repository, &["push", &remote, "main"], Some(token))?;
         }
-        if scope == "foundry" && !p.options.state.join("system-seed.json").exists() {
+        if scope == "standalone" && !p.options.state.join("system-seed.json").exists() {
             let commit = crate::acceptance::source::git(&repository, &["rev-parse", "HEAD"], None)?;
             archive::private_write(
                 &p.options.state.join("system-seed.json"),
                 &serde_json::to_vec_pretty(
-                    &json!({"project_id":projects[0].1,"seed_commit":commit,"upstream":p.manifest["bootstrapSources"]["foundry"]}),
+                    &json!({"project_id":projects[0].1,"seed_commit":commit,"upstream":p.manifest["bootstrapSources"]["standalone"]}),
                 )?,
             )?;
         }

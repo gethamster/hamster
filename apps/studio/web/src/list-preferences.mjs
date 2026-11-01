@@ -1,4 +1,4 @@
-export const LIST_LAYOUT_KEY = 'foundry.artifact-layout';
+export const LIST_LAYOUT_KEY = 'studio.artifact-layout';
 export const normalizeListLayout = value => ['grid', 'list', 'cloud'].includes(value) ? value : 'cloud';
 export function readListLayout(storage) {
   try { return normalizeListLayout(storage?.getItem(LIST_LAYOUT_KEY)); }

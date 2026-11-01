@@ -107,7 +107,7 @@ fn private_directory(path: &Path) -> Result<()> {
 fn application_environment(command: &mut Command, values: &Environment) {
     for (key, _) in std::env::vars_os() {
         if key.to_str().is_some_and(|key| {
-            key.starts_with("FOUNDRY_")
+            key.starts_with("STUDIO_")
                 || key.starts_with("ADAM_")
                 || key.starts_with("SYSTEM_AGENT_")
                 || key == "SYSTEM_OBSERVATION_SPOOL"
@@ -143,16 +143,16 @@ pub(crate) fn input(p: &PreparedInstall) -> Result<Environment> {
     }
     for key in [
         service_identity::INPUT,
-        "FOUNDRY_GOOGLE_CLIENT_ID",
-        "FOUNDRY_GOOGLE_CLIENT_SECRET",
-        "FOUNDRY_BOOTSTRAP_SUBJECT",
-        "FOUNDRY_LOCAL_AUTH",
-        "FOUNDRY_LOCAL_SETUP_TOKEN_FILE",
-        "FOUNDRY_FEDERATION_MODE",
-        "FOUNDRY_OIDC_PROVIDERS_JSON",
+        "STUDIO_GOOGLE_CLIENT_ID",
+        "STUDIO_GOOGLE_CLIENT_SECRET",
+        "STUDIO_BOOTSTRAP_SUBJECT",
+        "STUDIO_LOCAL_AUTH",
+        "STUDIO_LOCAL_SETUP_TOKEN_FILE",
+        "STUDIO_FEDERATION_MODE",
+        "STUDIO_OIDC_PROVIDERS_JSON",
         "SYSTEM_AGENT_CHATGPT_ACCESS_FILE",
         "OPENAI_API_KEY",
-        "FOUNDRY_TUARA_API_KEY",
+        "STUDIO_TUARA_API_KEY",
     ] {
         if !values.contains_key(key)
             && let Ok(value) = std::env::var(key)
@@ -203,7 +203,7 @@ fn secret() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 fn base(p: &PreparedInstall) -> Result<u16> {
-    (if p.options.scope == "foundry" {
+    (if p.options.scope == "standalone" {
         17300u16
     } else {
         17400u16
@@ -239,11 +239,11 @@ pub fn configure_native(p: &PreparedInstall) -> Result<Value> {
 
 fn studio_project_bindings(studio: &Environment) -> Result<BTreeMap<String, Value>> {
     let organization = studio
-        .get("FOUNDRY_BOOTSTRAP_ORGANIZATION_ID")
+        .get("STUDIO_BOOTSTRAP_ORGANIZATION_ID")
         .context("Studio organization unavailable")?;
     let projects: BTreeMap<String, Value> = serde_json::from_str(
         studio
-            .get("FOUNDRY_BACKEND_CREDENTIALS_JSON")
+            .get("STUDIO_BACKEND_CREDENTIALS_JSON")
             .context("Studio project bindings unavailable")?,
     )?;
     for (project, binding) in &projects {
@@ -266,12 +266,12 @@ pub(super) use component_connection_owner::{
 };
 
 fn maintenance_authority(values: &Environment, studio: &mut Environment) -> Result<()> {
-    if let Some(token) = values.get("FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN") {
+    if let Some(token) = values.get("STUDIO_MAINTENANCE_AUTHORITY_TOKEN") {
         ensure!(
             (32..=4096).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic()),
             "invalid explicit maintenance authority credential"
         );
-        studio.insert("FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN".into(), token.clone());
+        studio.insert("STUDIO_MAINTENANCE_AUTHORITY_TOKEN".into(), token.clone());
     }
     Ok(())
 }
@@ -289,14 +289,14 @@ pub(crate) fn release_environment(studio: &Environment) -> Result<Environment> {
         .collect();
     Ok(Environment::from([
         (
-            "RELEASES_FOUNDRY_ACCEPTANCE_KEY".into(),
+            "RELEASES_STUDIO_ACCEPTANCE_KEY".into(),
             studio
-                .get("FOUNDRY_ACCEPTANCE_KEY")
+                .get("STUDIO_ACCEPTANCE_KEY")
                 .context("Studio acceptance key unavailable")?
                 .clone(),
         ),
         (
-            "RELEASES_FOUNDRY_PROJECTS_JSON".into(),
+            "RELEASES_STUDIO_PROJECTS_JSON".into(),
             serde_json::to_string(&scopes)?,
         ),
     ]))
@@ -305,7 +305,7 @@ pub(crate) fn release_environment(studio: &Environment) -> Result<Environment> {
 pub(crate) fn signals_environment(studio: &Environment) -> Result<Environment> {
     let projects = studio_project_bindings(studio)?;
     let base_url = studio
-        .get("FOUNDRY_RELEASES_URL")
+        .get("STUDIO_RELEASES_URL")
         .context("Studio Releases endpoint unavailable")?;
     let bindings = projects.iter().filter(|(_, binding)| binding["releasesToken"].as_str().is_some_and(|token| !token.is_empty())).map(|(project, binding)| {
         let token = binding["releasesToken"].as_str().filter(|token| !token.is_empty())
@@ -361,7 +361,7 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
     }
     let base = base(p)?;
     let studio_url = values
-        .get("FOUNDRY_PUBLIC_ORIGIN")
+        .get("STUDIO_PUBLIC_ORIGIN")
         .cloned()
         .unwrap_or(origin(base, 10)?);
     let studio_bind = format!("127.0.0.1:{}", port(base, 10)?);
@@ -408,43 +408,49 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
                 port(base, 13)?
             ),
         ),
-        ("FOUNDRY_BIND".into(), studio_bind.clone()),
-        ("FOUNDRY_PUBLIC_ORIGIN".into(), studio_url.clone()),
+        ("STUDIO_BIND".into(), studio_bind.clone()),
+        ("STUDIO_PUBLIC_ORIGIN".into(), studio_url.clone()),
         (
-            "FOUNDRY_WEB_DIR".into(),
+            "STUDIO_WEB_DIR".into(),
             p.studio_root.join("web").to_string_lossy().into_owned(),
         ),
-        ("FOUNDRY_INSTALLATION".into(), p.options.scope.clone()),
-        ("FOUNDRY_BOOTSTRAP_ORGANIZATION_ID".into(), org.clone()),
-        ("FOUNDRY_ADAM_URL".into(), format!("{}/", origin(base, 0)?)),
+        ("STUDIO_INSTALLATION".into(), p.options.scope.clone()),
+        ("STUDIO_BOOTSTRAP_ORGANIZATION_ID".into(), org.clone()),
+        (
+            "STUDIO_HARNESS_URL".into(),
+            format!("{}/", origin(base, 0)?),
+        ),
         // Studio serves System MCP at its public origin and forwards it here.
         ("STUDIO_SYSTEM_AGENT_URL".into(), format!("{native_url}/")),
-        ("FOUNDRY_ADAM_SERVICE_SECRET".into(), service_secret.clone()),
         (
-            "FOUNDRY_ADAM_SERVICE_AUDIENCE".into(),
-            "adam-foundry".into(),
+            "STUDIO_HARNESS_SERVICE_SECRET".into(),
+            service_secret.clone(),
         ),
-        ("FOUNDRY_HORDE_URL".into(), format!("{}/", origin(base, 2)?)),
         (
-            "FOUNDRY_RELEASES_URL".into(),
+            "STUDIO_HARNESS_SERVICE_AUDIENCE".into(),
+            "adam-studio".into(),
+        ),
+        ("STUDIO_HORDE_URL".into(), format!("{}/", origin(base, 2)?)),
+        (
+            "STUDIO_RELEASES_URL".into(),
             format!("{}/", origin(base, 3)?),
         ),
         (
-            "FOUNDRY_SIGNALS_URL".into(),
+            "STUDIO_SIGNALS_URL".into(),
             format!("{}/", origin(base, 4)?),
         ),
         (
-            "FOUNDRY_BACKEND_CREDENTIALS_JSON".into(),
+            "STUDIO_BACKEND_CREDENTIALS_JSON".into(),
             project_credentials.to_string(),
         ),
         (
-            "FOUNDRY_ACCEPTANCE_KEY".into(),
+            "STUDIO_ACCEPTANCE_KEY".into(),
             credentials["acceptance"]
                 .as_str()
                 .context("core acceptance key unavailable")?
                 .into(),
         ),
-        ("FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(), route.clone()),
+        ("STUDIO_ORGANIZATION_EXECUTION_JSON".into(), route.clone()),
     ]);
     studio_env.extend(google);
     studio_env.extend(local_auth::configure(
@@ -454,15 +460,15 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
         &studio_url,
         &studio_bind,
     )?);
-    for key in ["FOUNDRY_FEDERATION_MODE", "FOUNDRY_OIDC_PROVIDERS_JSON"] {
+    for key in ["STUDIO_FEDERATION_MODE", "STUDIO_OIDC_PROVIDERS_JSON"] {
         if let Some(value) = values.get(key) {
             studio_env.insert(key.into(), value.clone());
         }
     }
     // Explicit existing Studio smoke mode is limited by Studio itself to loopback.
     // It is useful for isolated qualification and is never generated by installation.
-    if let Some(token) = values.get("FOUNDRY_SMOKE_TOKEN") {
-        studio_env.insert("FOUNDRY_SMOKE_TOKEN".into(), token.clone());
+    if let Some(token) = values.get("STUDIO_SMOKE_TOKEN") {
+        studio_env.insert("STUDIO_SMOKE_TOKEN".into(), token.clone());
     }
     maintenance_authority(&values, &mut studio_env)?;
     let native_state = directory(p).join("native");
@@ -482,13 +488,10 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
         ("ADAM_OAUTH_SECRET".into(), secret()),
         ("ADAM_LOCAL_MODE".into(), "loopback-compose".into()),
         ("ADAM_PUBLIC_URL".into(), native_url.clone()),
-        ("ADAM_FOUNDRY_TOOLS_URL".into(), studio_url.clone()),
-        ("ADAM_FOUNDRY_SERVICE_SECRET".into(), service_secret),
-        (
-            "ADAM_FOUNDRY_SERVICE_AUDIENCE".into(),
-            "adam-foundry".into(),
-        ),
-        ("ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(), route),
+        ("ADAM_STUDIO_TOOLS_URL".into(), studio_url.clone()),
+        ("ADAM_STUDIO_SERVICE_SECRET".into(), service_secret),
+        ("ADAM_STUDIO_SERVICE_AUDIENCE".into(), "adam-studio".into()),
+        ("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON".into(), route),
         (model_key.into(), model),
     ]);
     if let Some(value) = values.get("SYSTEM_AGENT_NATIVE_BUDGETS") {
@@ -587,7 +590,7 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
     }
     let bind = r
         .studio_env
-        .get("FOUNDRY_BIND")
+        .get("STUDIO_BIND")
         .context("Studio listener missing")?;
     let local = local_auth::configure(
         &p.options.scope,
@@ -596,15 +599,15 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
         &r.studio_url,
         bind,
     )?;
-    r.studio_env.remove("FOUNDRY_LOCAL_AUTH");
-    r.studio_env.remove("FOUNDRY_LOCAL_SETUP_TOKEN_FILE");
+    r.studio_env.remove("STUDIO_LOCAL_AUTH");
+    r.studio_env.remove("STUDIO_LOCAL_SETUP_TOKEN_FILE");
     r.studio_env.extend(local);
     let selected = deployment_id(p)?;
     let revision = p.manifest["applications"]["agent"][&p.options.scope]["sourceRevision"]
         .as_str()
         .context("native application revision unavailable")?;
     let route: Value =
-        serde_json::from_str(&r.native_env["ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"])?;
+        serde_json::from_str(&r.native_env["ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON"])?;
     let changed_owner = route[&r.organization_id]["revision"] != revision;
     ensure!(
         !native || !changed_owner,
@@ -663,16 +666,16 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
     for key in [
         "OPENAI_API_KEY",
         "SYSTEM_AGENT_CHATGPT_ACCESS_FILE",
-        "FOUNDRY_TUARA_API_KEY",
+        "STUDIO_TUARA_API_KEY",
     ] {
         r.native_env.remove(key);
     }
     r.native_env.insert(model_key.into(), model_credential);
     let mut credentials: Value =
-        serde_json::from_str(&r.studio_env["FOUNDRY_BACKEND_CREDENTIALS_JSON"])?;
+        serde_json::from_str(&r.studio_env["STUDIO_BACKEND_CREDENTIALS_JSON"])?;
     repository_paths(p, &mut credentials, native);
     r.studio_env.insert(
-        "FOUNDRY_BACKEND_CREDENTIALS_JSON".into(),
+        "STUDIO_BACKEND_CREDENTIALS_JSON".into(),
         credentials.to_string(),
     );
     r.native_deployment_id = selected.into();
@@ -681,7 +684,7 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
         r.postgres_image = postgres_image(p)?;
     }
     r.studio_env.insert(
-        "FOUNDRY_WEB_DIR".into(),
+        "STUDIO_WEB_DIR".into(),
         p.studio_root.join("web").to_string_lossy().into_owned(),
     );
     Ok(())
@@ -694,7 +697,7 @@ fn model_credential_kind(execution: &Value) -> Result<(&'static str, &'static st
             "ChatGPT access-only credential file (absolute path)",
         )),
         Some("openai") => Ok(("OPENAI_API_KEY", "OpenAI API key")),
-        Some("tuara") => Ok(("FOUNDRY_TUARA_API_KEY", "Foundry Tuara API key")),
+        Some("tuara") => Ok(("STUDIO_TUARA_API_KEY", "Studio Tuara API key")),
         _ => anyhow::bail!("unsupported packaged model provider"),
     }
 }
@@ -703,7 +706,7 @@ fn validate_model_credential(key: &str, credential: &str) -> Result<()> {
         !credential.trim().is_empty(),
         "configure {key} explicitly before selecting this provider"
     );
-    if key == "FOUNDRY_TUARA_API_KEY" {
+    if key == "STUDIO_TUARA_API_KEY" {
         ensure!(
             credential.len() <= 48 * 1024 && credential.bytes().all(|byte| byte.is_ascii_graphic()),
             "{key} must be a private valid API key"
@@ -757,7 +760,7 @@ fn retain_owner(p: &PreparedInstall, r: &mut Runtime, route: Value, revision: &s
     });
     if !r
         .studio_env
-        .contains_key("FOUNDRY_RETAINED_ORGANIZATION_EXECUTION_JSON")
+        .contains_key("STUDIO_RETAINED_ORGANIZATION_EXECUTION_JSON")
     {
         let mut old = route[&r.organization_id].clone();
         let object = old
@@ -768,14 +771,14 @@ fn retain_owner(p: &PreparedInstall, r: &mut Runtime, route: Value, revision: &s
             .context("retained revision missing")?;
         object.insert("applicationRevision".into(), revision);
         r.studio_env.insert(
-            "FOUNDRY_RETAINED_ORGANIZATION_EXECUTION_JSON".into(),
+            "STUDIO_RETAINED_ORGANIZATION_EXECUTION_JSON".into(),
             json!({&r.organization_id:old}).to_string(),
         );
     }
     if super::container::enabled(p) {
         let mut map: BTreeMap<String, String> = serde_json::from_str(
             r.studio_env
-                .get("FOUNDRY_RETAINED_RUNTIME_TRANSPORT_JSON")
+                .get("STUDIO_RETAINED_RUNTIME_TRANSPORT_JSON")
                 .map(String::as_str)
                 .unwrap_or("{}"),
         )?;
@@ -799,7 +802,7 @@ fn retain_owner(p: &PreparedInstall, r: &mut Runtime, route: Value, revision: &s
             format!("http://host.docker.internal:{}/", old.port().unwrap()),
         );
         r.studio_env.insert(
-            "FOUNDRY_RETAINED_RUNTIME_TRANSPORT_JSON".into(),
+            "STUDIO_RETAINED_RUNTIME_TRANSPORT_JSON".into(),
             serde_json::to_string(&map)?,
         );
     }
@@ -813,11 +816,11 @@ fn retain_owner(p: &PreparedInstall, r: &mut Runtime, route: Value, revision: &s
     next[&r.organization_id]["revision"] = json!(revision);
     next[&r.organization_id]["runtimeUrl"] = json!(format!("{}/", r.native_url));
     r.studio_env.insert(
-        "FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(),
+        "STUDIO_ORGANIZATION_EXECUTION_JSON".into(),
         next.to_string(),
     );
     r.native_env.insert(
-        "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(),
+        "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON".into(),
         next.to_string(),
     );
     r.studio_env.insert(
@@ -889,7 +892,7 @@ fn repository_paths(p: &PreparedInstall, credentials: &mut Value, native: bool) 
     }
 }
 fn canonical_projects(scope: &str) -> &'static [(&'static str, &'static str)] {
-    if scope == "foundry" {
+    if scope == "standalone" {
         &[("system", "cf138992-6bec-59f7-bbe8-8218a9ed3312")]
     } else {
         &[

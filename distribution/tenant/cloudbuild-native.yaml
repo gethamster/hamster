@@ -7,7 +7,7 @@ steps:
       - build
       - --target=runtime
       - --build-arg=SYSTEM_SOURCE_COMMIT=${_SOURCE_COMMIT}
-      - --build-arg=EXECUTION_PROFILE=foundry
+      - --build-arg=EXECUTION_PROFILE=studio
       - --build-arg=SANDBOX_BACKEND=openshell
       - --build-arg=MODEL_PROVIDER=${_MODEL_PROVIDER}
       - --build-arg=MODEL_ID=${_MODEL_ID}

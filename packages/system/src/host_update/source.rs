@@ -11,13 +11,9 @@ use url::Url;
 
 pub trait Storage {
     /// Signed private track selection; false means no bridge publication yet.
-    fn fetch_tracks(&self, limit: u64, output: &mut dyn Write) -> Result<bool> {
-        self.fetch(
-            "oss-foundry-system-artifacts",
-            "channels/tracks.json",
-            limit,
-            output,
-        )
+    fn fetch_tracks(&self, configured: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
+        let (bucket, _) = super::model::object_uri(configured)?;
+        self.fetch(bucket, "channels/tracks.json", limit, output)
     }
     fn channel_manifest_uri(&self, configured: &str) -> Result<String> {
         Ok(configured.into())
@@ -29,8 +25,8 @@ pub trait Storage {
         self.fetch(bucket, key, limit, output)
     }
     /// Resolve an immutable release identity within this adapter's release source.
-    fn immutable_manifest_uri(&self, release: &str) -> Result<String> {
-        super::compose::immutable_manifest(release)
+    fn immutable_manifest_uri(&self, release: &str, configured: &str) -> Result<String> {
+        super::compose::immutable_manifest(release, configured)
     }
 
     /// Return false for an absent object; never follow redirects or exceed the byte bound.
@@ -142,10 +138,7 @@ impl MetadataStorage {
 }
 fn valid_object(bucket: &str, key: &str) -> Result<()> {
     ensure!(
-        matches!(
-            bucket,
-            "oss-foundry-system-artifacts" | "oss-foundry-tenant-state"
-        ),
+        super::model::bucket_name(bucket),
         "storage bucket outside host scope"
     );
     ensure!(
@@ -219,7 +212,7 @@ impl Storage for MetadataStorage {
     }
     fn report(&self, bucket: &str, key: &str, bytes: &[u8]) -> Result<()> {
         ensure!(
-            bucket == "oss-foundry-tenant-state"
+            super::model::bucket_name(bucket)
                 && key.starts_with("runtime-status/")
                 && key.ends_with("/current.json")
                 && bytes.len() <= 256 * 1024,

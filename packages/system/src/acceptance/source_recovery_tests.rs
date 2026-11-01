@@ -35,20 +35,20 @@ fn driver() -> (tempfile::TempDir, Acceptance) {
     let dir = tempfile::tempdir().unwrap();
     fs::write(
         dir.path().join("credentials.json"),
-        r#"{"scope":"foundry"}"#,
+        r#"{"scope":"standalone"}"#,
     )
     .unwrap();
-    let mut driver = Acceptance::new("foundry", "system", dir.path(), "fixture").unwrap();
+    let mut driver = Acceptance::new("standalone", "system", dir.path(), "fixture").unwrap();
     driver.receipt["identity"] = json!({"run_id":"run-1","branch_ref":"refs/heads/run"});
     (dir, driver)
 }
 
 #[test]
-fn foundry_allows_implementation_and_exact_saved_revision_only() {
+fn studio_allows_implementation_and_exact_saved_revision_only() {
     let (_dir, mut driver) = driver();
     let inspected = json!({"steps":[{"id":"1","name":"implement","state":"failed"},{"id":"2","name":"plan","state":"failed"}]});
     assert_eq!(
-        allowed_foundry_step(&driver, &inspected, None).unwrap(),
+        allowed_studio_step(&driver, &inspected, None).unwrap(),
         "implement"
     );
     for revision in [
@@ -58,12 +58,12 @@ fn foundry_allows_implementation_and_exact_saved_revision_only() {
         "implement.followup-deadbeef/escape",
     ] {
         driver.receipt["identity"]["revision_step_id"] = json!(revision);
-        assert!(allowed_foundry_step(&driver, &inspected, None).is_err());
+        assert!(allowed_studio_step(&driver, &inspected, None).is_err());
     }
     driver.receipt["identity"]["revision_step_id"] = json!("review.followup-deadbeef");
     let inspected = json!({"steps":[{"id":"1","name":"implement","state":"succeeded"},{"id":"2","name":"review.followup-deadbeef","state":"failed"}]});
     assert_eq!(
-        allowed_foundry_step(&driver, &inspected, None).unwrap(),
+        allowed_studio_step(&driver, &inspected, None).unwrap(),
         "review.followup-deadbeef"
     );
 }
@@ -76,28 +76,28 @@ fn native_revision_requires_delivered_feedback_on_same_run_and_one_new_failed_im
     let run = json!({"run_id":"run-1","branch_ref":"refs/heads/run","feedback":[{"feedback_id":"fixture-system-feedback","target_commit_sha":"a".repeat(40),"delivery_state":"delivered"}]});
     let inspected = json!({"steps":[{"id":"old","name":"implement","state":"succeeded"},{"id":"new","name":"implement.followup-deadbeef","state":"failed"},{"id":"other","name":"plan.followup-deadbeef","state":"failed"}]});
     assert_eq!(
-        allowed_foundry_step(&driver, &inspected, Some(&run)).unwrap(),
+        allowed_studio_step(&driver, &inspected, Some(&run)).unwrap(),
         "implement.followup-deadbeef"
     );
     for key in ["run_id", "branch_ref"] {
         let mut bad = run.clone();
         bad[key] = json!("other");
-        assert!(allowed_foundry_step(&driver, &inspected, Some(&bad)).is_err());
+        assert!(allowed_studio_step(&driver, &inspected, Some(&bad)).is_err());
     }
     for key in ["feedback_id", "target_commit_sha", "delivery_state"] {
         let mut bad = run.clone();
         bad["feedback"][0][key] = json!("other");
-        assert!(allowed_foundry_step(&driver, &inspected, Some(&bad)).is_err());
+        assert!(allowed_studio_step(&driver, &inspected, Some(&bad)).is_err());
     }
     let mut multiple = inspected.clone();
     multiple["steps"]
         .as_array_mut()
         .unwrap()
         .push(json!({"id":"another","name":"implement.followup-cafebabe","state":"failed"}));
-    assert!(allowed_foundry_step(&driver, &multiple, Some(&run)).is_err());
+    assert!(allowed_studio_step(&driver, &multiple, Some(&run)).is_err());
     driver.receipt["feedback_prior_steps"]
         .as_array_mut()
         .unwrap()
         .push(json!("implement.followup-deadbeef"));
-    assert!(allowed_foundry_step(&driver, &inspected, Some(&run)).is_err());
+    assert!(allowed_studio_step(&driver, &inspected, Some(&run)).is_err());
 }

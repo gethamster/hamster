@@ -107,7 +107,7 @@ pub(crate) async fn run_lock(conn: &mut PgConnection, org: Uuid, thread: Uuid) -
         .await?
         .ok_or(AppError::NotFound)?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(format!("foundry-run-command:{thread}"))
+        .bind(format!("studio-run-command:{thread}"))
         .execute(conn)
         .await?;
     Ok(())

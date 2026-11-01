@@ -106,7 +106,7 @@ fn rewrite_release(
             let object = pin["uri"]
                 .as_str()
                 .expect("uri")
-                .strip_prefix("gs://oss-foundry-system-artifacts/")
+                .strip_prefix("gs://system-test-system-artifacts/")
                 .expect("bucket");
             fs::write(fixture.config.release_dir.join(filename), &objects[object])
                 .expect("baked archive");
@@ -145,7 +145,7 @@ fn node_fixture() -> Fixture {
                     "d".repeat(40)
                 };
                 catalog["profile"]["artifacts"][name] = json!({"archive":format!("{name}.tgz"),"sha256":sha,"bytes":bytes.len(),"sourceCommit":source,"platform":{"os":"linux","architecture":"x86_64"}});
-                manifest["artifacts"][name] = json!({"kind":kind,"version":id,"uri":format!("gs://oss-foundry-system-artifacts/releases/{id}/{name}.tgz"),"sha256":sha,"bytes":bytes.len(),"source_commit":source});
+                manifest["artifacts"][name] = json!({"kind":kind,"version":id,"uri":format!("gs://system-test-system-artifacts/releases/{id}/{name}.tgz"),"sha256":sha,"bytes":bytes.len(),"source_commit":source});
                 objects.insert(format!("releases/{id}/{name}.tgz"), bytes.to_vec());
             }
             for name in ["clickstack-api", "clickstack-web"] {

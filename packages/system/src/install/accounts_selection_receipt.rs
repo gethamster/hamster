@@ -165,7 +165,7 @@ mod tests {
         let state = directory.path().canonicalize().unwrap();
         let first = Binding {
             schema_version: 1,
-            scope: "foundry".into(),
+            scope: "standalone".into(),
             account: "first".into(),
             owner: "owner".into(),
             provider: "tuara".into(),

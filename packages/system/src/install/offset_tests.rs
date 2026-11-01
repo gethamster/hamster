@@ -61,7 +61,7 @@ fn reconciliation_rejects_invalid_offsets_and_interrupted_receipts() {
     for invalid in [
         json!({"schemaVersion":1,"scope":"local","ready":false,"portOffset":10000}),
         json!({"schemaVersion":2,"scope":"local","ready":true,"portOffset":10000}),
-        json!({"schemaVersion":1,"scope":"foundry","ready":true,"portOffset":10000}),
+        json!({"schemaVersion":1,"scope":"standalone","ready":true,"portOffset":10000}),
     ] {
         private(&path, &invalid);
         assert!(docker_reconcile_options(options.clone()).is_err());
@@ -71,7 +71,7 @@ fn reconciliation_rejects_invalid_offsets_and_interrupted_receipts() {
 fn prepare_until_missing_release(state: &Path, source: &Path, offset: u16) {
     let result = release::prepare(InstallOptions {
         track: None,
-        scope: "foundry".into(),
+        scope: "standalone".into(),
         state: state.into(),
         source: ReleaseSource::Directory(source.into()),
         port_offset: offset,
@@ -95,7 +95,7 @@ fn check_offset(state: &Path, offset: u16) {
         let env = config(state, file);
         assert!(
             env.contains(&format!(
-                "ADAM_BROWSER_PUBLIC_ORIGIN='http://foundry.localhost:{}'",
+                "ADAM_BROWSER_PUBLIC_ORIGIN='http://standalone.localhost:{}'",
                 17300 + offset
             )),
             "{file} public origin"
@@ -123,7 +123,7 @@ fn preinitialized_offset_survives_interrupted_prepare_and_plain_init() {
     for offset in [1, 2000] {
         let state = tempfile::tempdir().unwrap();
         let missing = tempfile::tempdir().unwrap();
-        crate::bootstrap::init::initialize("foundry", state.path()).unwrap();
+        crate::bootstrap::init::initialize("standalone", state.path()).unwrap();
         assert!(
             !state.path().join("bootstrap-offset.json").exists(),
             "plain init remains unbound"
@@ -138,7 +138,7 @@ fn preinitialized_offset_survives_interrupted_prepare_and_plain_init() {
         for _ in 0..3 {
             prepare_until_missing_release(state.path(), missing.path(), offset);
             check_offset(state.path(), offset);
-            crate::bootstrap::init::initialize("foundry", state.path()).unwrap();
+            crate::bootstrap::init::initialize("standalone", state.path()).unwrap();
             check_offset(state.path(), offset);
             let actual: Value =
                 serde_json::from_str(&config(state.path(), "storage-policy.json")).unwrap();
@@ -172,7 +172,7 @@ fn private(path: &Path, value: &Value) {
 fn marker(state: &Path, offset: u16, phase: &str) {
     private(
         &state.join("bootstrap-offset.json"),
-        &json!({"schemaVersion":1,"scope":"foundry","portOffset":offset,"state":phase}),
+        &json!({"schemaVersion":1,"scope":"standalone","portOffset":offset,"state":phase}),
     );
 }
 
@@ -193,20 +193,20 @@ fn snapshot(state: &Path) -> BTreeMap<String, Vec<u8>> {
 fn pending_offset_recovers_mixed_pristine_and_selected_fields_without_drift() {
     for offset in [1, 2000] {
         let state = tempfile::tempdir().unwrap();
-        crate::bootstrap::init::initialize("foundry", state.path()).unwrap();
+        crate::bootstrap::init::initialize("standalone", state.path()).unwrap();
         let path = state.path().join("config/release.json");
         let mut release: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         release["projects"][0]["docker_compose"]["port"] = json!(17320 + offset);
         private(&path, &release);
         marker(state.path(), offset, "pending");
-        crate::bootstrap::init::initialize("foundry", state.path()).unwrap();
+        crate::bootstrap::init::initialize("standalone", state.path()).unwrap();
         check_offset(state.path(), offset);
         let bound: Value =
             serde_json::from_slice(&fs::read(state.path().join("bootstrap-offset.json")).unwrap())
                 .unwrap();
         assert_eq!(bound["state"], "ready");
         let before = snapshot(state.path());
-        crate::bootstrap::init::initialize("foundry", state.path()).unwrap();
+        crate::bootstrap::init::initialize("standalone", state.path()).unwrap();
         assert_eq!(snapshot(state.path()), before);
     }
 }
@@ -215,7 +215,7 @@ fn pending_offset_recovers_mixed_pristine_and_selected_fields_without_drift() {
 fn pending_publication_recovers_missing_files_only_with_retained_complete_credentials() {
     for phase in ["pending", "ready", "unbound", "incomplete-credentials"] {
         let state = tempfile::tempdir().unwrap();
-        crate::bootstrap::init::initialize("foundry", state.path()).unwrap();
+        crate::bootstrap::init::initialize("standalone", state.path()).unwrap();
         if phase != "unbound" {
             marker(
                 state.path(),
@@ -238,7 +238,7 @@ fn pending_publication_recovers_missing_files_only_with_retained_complete_creden
         }
         let before = snapshot(state.path());
         let credentials = fs::read(state.path().join("credentials.json")).unwrap();
-        let result = crate::bootstrap::init::initialize("foundry", state.path());
+        let result = crate::bootstrap::init::initialize("standalone", state.path());
         if phase == "pending" {
             result.unwrap();
             check_offset(state.path(), 1);
@@ -257,11 +257,11 @@ fn pending_publication_recovers_missing_files_only_with_retained_complete_creden
 fn custom_operator_origins_and_release_fields_survive_selection_and_later_init() {
     let state = tempfile::tempdir().unwrap();
     let missing = tempfile::tempdir().unwrap();
-    crate::bootstrap::init::initialize("foundry", state.path()).unwrap();
+    crate::bootstrap::init::initialize("standalone", state.path()).unwrap();
     for name in ["discover.env", "discover-runs.env"] {
         let path = state.path().join("config").join(name);
         let custom = config(state.path(), name)
-            .replace("http://foundry.localhost:17300", "http://custom.localhost:17300/operator")
+            .replace("http://standalone.localhost:17300", "http://custom.localhost:17300/operator")
             .replace("[\"http://127.0.0.1:17330\",\"http://127.0.0.1:17331\",\"http://127.0.0.1:17332\"]", "[\"https://preview.example.test\"]");
         fs::write(path, custom).unwrap();
     }
@@ -290,11 +290,11 @@ fn custom_operator_origins_and_release_fields_survive_selection_and_later_init()
     // A ready binding must not reinterpret an operator's later intentional default.
     let env = config(state.path(), "discover.env").replace(
         "http://custom.localhost:17300/operator",
-        "http://foundry.localhost:17300",
+        "http://standalone.localhost:17300",
     );
     fs::write(state.path().join("config/discover.env"), env).unwrap();
     let before = snapshot(state.path());
-    crate::bootstrap::init::initialize("foundry", state.path()).unwrap();
+    crate::bootstrap::init::initialize("standalone", state.path()).unwrap();
     assert_eq!(snapshot(state.path()), before);
 }
 
@@ -345,10 +345,10 @@ fn malformed_private_marker_or_conflicting_selection_cannot_change_configuration
         "receipt",
     ] {
         let state = tempfile::tempdir().unwrap();
-        crate::bootstrap::init::initialize("foundry", state.path()).unwrap();
+        crate::bootstrap::init::initialize("standalone", state.path()).unwrap();
         let path = state.path().join("bootstrap-offset.json");
         let mut value =
-            json!({"schemaVersion":1,"scope":"foundry","portOffset":2000,"state":"pending"});
+            json!({"schemaVersion":1,"scope":"standalone","portOffset":2000,"state":"pending"});
         match invalid {
             "schema" => value["schemaVersion"] = json!(2),
             "scope" => value["scope"] = json!("local"),
@@ -363,18 +363,18 @@ fn malformed_private_marker_or_conflicting_selection_cannot_change_configuration
         match invalid {
             "public" => fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap(),
             "oversized" => fs::write(&path, " ".repeat(4097)).unwrap(),
-            "duplicate" => fs::write(&path, "{\"schemaVersion\":1,\"scope\":\"foundry\",\"portOffset\":2000,\"portOffset\":1,\"state\":\"pending\"}").unwrap(),
+            "duplicate" => fs::write(&path, "{\"schemaVersion\":1,\"scope\":\"studio\",\"portOffset\":2000,\"portOffset\":1,\"state\":\"pending\"}").unwrap(),
             "symlink" => {
                 fs::remove_file(&path).unwrap();
                 symlink(state.path().join("credentials.json"), &path).unwrap();
             }
-            "receipt" => private(&state.path().join("installation.json"), &json!({"schemaVersion":1,"scope":"foundry","portOffset":1})),
+            "receipt" => private(&state.path().join("installation.json"), &json!({"schemaVersion":1,"scope":"standalone","portOffset":1})),
             _ => {}
         }
         let before = snapshot(state.path());
         let offset = if invalid == "request" { 1 } else { 2000 };
         assert!(
-            crate::bootstrap::init::initialize_for_install("foundry", state.path(), offset)
+            crate::bootstrap::init::initialize_for_install("standalone", state.path(), offset)
                 .is_err(),
             "{invalid}"
         );
@@ -386,13 +386,13 @@ fn malformed_private_marker_or_conflicting_selection_cannot_change_configuration
 fn legacy_docker_receipt_is_imported_but_native_and_cloud_keep_their_owners() {
     for profile in [None, Some("docker"), Some("native"), Some("cloud")] {
         let state = tempfile::tempdir().unwrap();
-        crate::bootstrap::init::initialize("foundry", state.path()).unwrap();
-        let mut receipt = json!({"schemaVersion":1,"scope":"foundry","portOffset":2000});
+        crate::bootstrap::init::initialize("standalone", state.path()).unwrap();
+        let mut receipt = json!({"schemaVersion":1,"scope":"standalone","portOffset":2000});
         if let Some(profile) = profile {
             receipt["profile"] = json!(profile);
         }
         private(&state.path().join("installation.json"), &receipt);
-        crate::bootstrap::init::initialize("foundry", state.path()).unwrap();
+        crate::bootstrap::init::initialize("standalone", state.path()).unwrap();
         if matches!(profile, Some("native" | "cloud")) {
             assert!(!state.path().join("bootstrap-offset.json").exists());
             check_offset(state.path(), 0);
@@ -400,7 +400,8 @@ fn legacy_docker_receipt_is_imported_but_native_and_cloud_keep_their_owners() {
             check_offset(state.path(), 2000);
             let before = snapshot(state.path());
             assert!(
-                crate::bootstrap::init::initialize_for_install("foundry", state.path(), 1).is_err()
+                crate::bootstrap::init::initialize_for_install("standalone", state.path(), 1)
+                    .is_err()
             );
             assert_eq!(snapshot(state.path()), before);
         }

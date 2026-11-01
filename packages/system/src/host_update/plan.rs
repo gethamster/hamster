@@ -90,7 +90,7 @@ fn artifact_sha<'a>(catalog: &'a Value, id: &str) -> Option<&'a str> {
 }
 fn authored_source(catalog: &Value) -> Option<&str> {
     let agent = &catalog["applications"]["manifest"]["applications"]["agent"];
-    let mut sources = ["local", "foundry"]
+    let mut sources = ["local", "standalone"]
         .into_iter()
         .filter_map(|scope| agent[scope]["sourceRevision"].as_str());
     let source = sources.next()?;

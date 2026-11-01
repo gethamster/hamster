@@ -132,8 +132,8 @@ pub async fn broker(state: &AppState, args: Value) -> AppResult<Value> {
     let mut auth =
         crate::intelligence::channels::auth(state, &identity.context, conversation.id).await?;
     // Keep the immutable original work principal; continuation metadata does not change ownership.
-    auth["attributes"]["foundry_invocation_id"] = identity.attributes["invocationId"].clone();
-    auth["attributes"]["foundry_initiating_actor_id"] =
+    auth["attributes"]["studio_invocation_id"] = identity.attributes["invocationId"].clone();
+    auth["attributes"]["studio_initiating_actor_id"] =
         identity.attributes["initiatingActorId"].clone();
     if mode == "context" || mode == "history" {
         return Ok(json!({"auth":auth,"attributes":identity.attributes}));

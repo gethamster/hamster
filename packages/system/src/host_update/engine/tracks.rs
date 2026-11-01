@@ -41,7 +41,10 @@ impl Engine<'_> {
             } else {
                 ensure!(
                     self.source.fetch_uri(
-                        &format!("gs://oss-foundry-system-artifacts/releases/tracks/{digest}.json"),
+                        &super::super::model::release_object(
+                            &self.config.update_manifest_uri,
+                            &format!("tracks/{digest}.json")
+                        )?,
                         super::super::model::MAX_MANIFEST_BYTES as u64,
                         &mut envelope
                     )?,
@@ -49,6 +52,7 @@ impl Engine<'_> {
                 );
             }
         } else if !self.source.fetch_tracks(
+            &self.config.update_manifest_uri,
             super::super::model::MAX_MANIFEST_BYTES as u64,
             &mut envelope,
         )? {

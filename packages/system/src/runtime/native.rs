@@ -133,7 +133,7 @@ fn paths(arguments: &[String]) -> Result<Paths> {
         "unsupported native build platform"
     );
     ensure!(
-        matches!(profile.as_str(), "foundry" | "local"),
+        matches!(profile.as_str(), "standalone" | "local"),
         "unsupported native execution profile"
     );
     let root = PathBuf::from(&options["--repository"]).canonicalize()?;

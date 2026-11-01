@@ -163,7 +163,7 @@ impl Backend for LiveBackend {
     async fn session(&self, tenant: &Tenant, cookie: &str) -> Result<User> {
         let response = tenant
             .http
-            .get(format!("{}/auth/session", tenant.foundry_origin))
+            .get(format!("{}/auth/session", tenant.studio_origin))
             .header("cookie", cookie)
             .send()
             .await
@@ -206,7 +206,7 @@ impl Backend for LiveBackend {
     async fn conversations(&self, tenant: &Tenant, cookie: &str, org: Uuid) -> Result<Value> {
         let response = tenant
             .http
-            .get(format!("{}/api/v1/conversations", tenant.foundry_origin))
+            .get(format!("{}/api/v1/conversations", tenant.studio_origin))
             .header("cookie", cookie)
             .query(&[("orgId", org.to_string()), ("chief", "true".into())])
             .send()
@@ -238,7 +238,7 @@ impl Backend for LiveBackend {
             .http
             .get(format!(
                 "{}/api/v1/conversations/{id}",
-                tenant.foundry_origin
+                tenant.studio_origin
             ))
             .header("cookie", cookie)
             .send()
@@ -256,7 +256,7 @@ impl Backend for LiveBackend {
         uuid(&value["orgId"])
     }
     async fn authorize(&self, tenant: &Tenant, target: &Target) -> Result<()> {
-        let response = tenant.http.post(format!("{}/internal/sandbox/authorize",tenant.foundry_origin)).bearer_auth(tenant.identity.bearer().await.map_err(|_| Error::unavailable())?)
+        let response = tenant.http.post(format!("{}/internal/sandbox/authorize",tenant.studio_origin)).bearer_auth(tenant.identity.bearer().await.map_err(|_| Error::unavailable())?)
             .json(&json!({"tenant_id":tenant.id,"actor_id":target.actor,"organization_id":target.organization,
                 "conversation_id":target.conversation,"operation_id":Uuid::new_v4(),"backend_project":null,
                 "action":"execute","sandbox_ref":target.sandbox,"external_grant_id":null}))

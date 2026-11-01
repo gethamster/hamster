@@ -36,7 +36,7 @@ pub struct ExecutionConfig {
 impl ExecutionConfig {
     pub fn parse(profile: &str, provider: &str, model_id: Option<&str>) -> anyhow::Result<Self> {
         let profile = match profile {
-            "studio" | "foundry" => ExecutionProfile::Studio,
+            "studio" => ExecutionProfile::Studio,
             "local" => ExecutionProfile::Local,
             _ => anyhow::bail!("SYSTEM_AGENT_PROFILE must be studio or local"),
         };
@@ -261,41 +261,6 @@ pub fn sandbox() -> Export {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn persisted_foundry_profile_retains_the_same_execution() {
-        let canonical = ExecutionConfig::parse("studio", "tuara", None).unwrap();
-        let legacy = ExecutionConfig::parse("foundry", "tuara", None).unwrap();
-        assert_eq!(canonical.profile, legacy.profile);
-        assert_eq!(canonical.provider, legacy.provider);
-        assert_eq!(canonical.model_id, legacy.model_id);
-    }
-
-    #[test]
-    #[ignore = "requires isolated synthetic legacy Tuara environment"]
-    fn legacy_tuara_environment_resolves_the_configured_model() {
-        assert!(std::env::var_os("STUDIO_TUARA_API_KEY").is_none());
-        assert_eq!(
-            std::env::var("FOUNDRY_TUARA_API_KEY").unwrap(),
-            "synthetic-legacy-tuara-key"
-        );
-        let config = ExecutionConfig::parse("foundry", "tuara", None).unwrap();
-        let adam::AgentModel::Static(adam::StaticModel::Instance(instance)) =
-            config.definition("supervisor", false).model
-        else {
-            panic!("Tuara requires an explicit model instance");
-        };
-        assert_eq!(
-            instance.api_key_env.as_deref(),
-            Some("FOUNDRY_TUARA_API_KEY")
-        );
-        assert_eq!(
-            crate::integration_config::var(TUARA_KEY_ENV).unwrap(),
-            "synthetic-legacy-tuara-key"
-        );
-        let resolver = adam::model::resolve::DefaultModelResolver::from_env();
-        assert!(resolver.resolve_instance(&instance).is_ok());
-    }
 
     #[test]
     fn vertex_uses_the_native_pinned_google_model_without_a_key_environment() {

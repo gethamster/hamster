@@ -39,7 +39,7 @@
           "scope": {
             "enum": [
               "local",
-              "foundry"
+              "standalone"
             ]
           },
           "slug": {
@@ -190,7 +190,7 @@
                   "const": "bootstrap-planning"
                 },
                 "scope": {
-                  "const": "foundry"
+                  "const": "standalone"
                 },
                 "component": {
                   "enum": [

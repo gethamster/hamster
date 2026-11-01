@@ -57,7 +57,7 @@ fn cookie_name(state: &AppState, kind: &str) -> String {
         ""
     };
     format!(
-        "{prefix}foundry-{kind}-{}",
+        "{prefix}studio-{kind}-{}",
         &hash(&state.config.public_origin)[..12]
     )
 }
@@ -121,7 +121,7 @@ fn origin_check(
     }
     if !safe {
         let supplied = headers
-            .get("x-foundry-csrf")
+            .get("x-studio-csrf")
             .and_then(|v| v.to_str().ok())
             .ok_or(AppError::Forbidden)?;
         if origin != Some(&state.config.public_origin)
@@ -558,7 +558,7 @@ async fn smoke(
         .filter(|v| state.config.bind.ip().is_loopback() && v.len() >= 32)
         .ok_or(AppError::NotFound)?;
     let supplied = headers
-        .get("x-foundry-smoke-token")
+        .get("x-studio-smoke-token")
         .and_then(|v| v.to_str().ok())
         .ok_or(AppError::Unauthorized)?;
     if hash(supplied)

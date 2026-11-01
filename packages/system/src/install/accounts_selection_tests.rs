@@ -9,13 +9,13 @@ fn selected(root: &Path) -> (PreparedInstall, Fake) {
     )
     .unwrap();
     let recipe = ProviderRecipe::select(
-        &p.manifest["applications"]["agent"]["foundry"]["execution"],
+        &p.manifest["applications"]["agent"]["standalone"]["execution"],
         &Default::default(),
     )
     .unwrap();
     let config = provider_configuration(SELECTED, &recipe, &recipe.model)
-        .replace("providers.tuara", "providers.foundry-tuara-argon")
-        .replace("provider = \"tuara\"", "provider = \"foundry-tuara-argon\"");
+        .replace("providers.tuara", "providers.studio-tuara-argon")
+        .replace("provider = \"tuara\"", "provider = \"studio-tuara-argon\"");
     let backend = Fake {
         existing: vec![
             json!({"id":SELECTED,"owner_project":"owner","name":"operator-existing-tuara","provider":"tuara","auth_mode":"api","base_url":"https://tuara.com/router/v1","state":"active","authenticated":1,"credential_version":2,"expires_at":null}),
@@ -135,7 +135,7 @@ fn selected_account_identity_grants_and_profile_mismatches_hold_without_effects(
                         }
                         "typed-provider" => config["executors"]["worker"]["provider"] = 42.into(),
                         "typed-provider-account" => {
-                            config["providers"]["foundry-tuara-argon"]["account"] = 42.into()
+                            config["providers"]["studio-tuara-argon"]["account"] = 42.into()
                         }
                         _ => {
                             config
@@ -171,7 +171,7 @@ fn selected_account_identity_grants_and_profile_mismatches_hold_without_effects(
             "codex-override" => {
                 backend.configuration = backend.configuration.map(|c| {
                     c.replace(
-                        "[executors.codex]\nprovider = \"foundry-tuara-argon\"",
+                        "[executors.codex]\nprovider = \"studio-tuara-argon\"",
                         "[executors.codex]\nprovider = \"codex\"",
                     )
                 })
@@ -204,7 +204,7 @@ fn invalid_selector_or_wrong_provider_fails_before_inventory() {
     for (provider, id) in [("tuara", "not-an-id"), ("chatgpt", SELECTED), ("tuara", "")] {
         let directory = tempfile::tempdir().unwrap();
         let (mut p, backend) = selected(directory.path());
-        p.manifest["applications"]["agent"]["foundry"]["execution"]["modelProvider"] =
+        p.manifest["applications"]["agent"]["standalone"]["execution"]["modelProvider"] =
             json!(provider);
         fs::write(
             p.options.config.as_ref().unwrap(),
@@ -317,7 +317,7 @@ fn retained_selection_corruption_identity_changes_and_aliases_never_fall_back() 
             )
             .unwrap(),
             "package" => {
-                p.manifest["applications"]["agent"]["foundry"]["execution"]["modelId"] =
+                p.manifest["applications"]["agent"]["standalone"]["execution"]["modelId"] =
                     json!("google/new-package-model")
             }
             "new-grant" => backend.ungranted = Some("child".into()),

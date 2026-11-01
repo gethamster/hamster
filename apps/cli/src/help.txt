@@ -5,8 +5,8 @@ Local development (complete Supabuild stack, one command):
 
 Complete System installation:
   system install [native|docker|cloud] [--config <private.json>] [--version <version> | --release-dir <directory>]
-                 [--scope <foundry|local>] [--state-dir <directory>] [--port-offset <number>]
-  system <start|stop|status> [--scope <foundry|local>] [--state-dir <directory>]
+                 [--scope <standalone|local>] [--state-dir <directory>] [--port-offset <number>]
+  system <start|stop|status> [--scope <standalone|local>] [--state-dir <directory>]
 
 Install defaults to native services. Use `system install docker` for the local
 container composition or `system install cloud` with an explicit cloud stack.
@@ -23,15 +23,15 @@ No Docker or new supervisor is used. See docs/native-sandbox-plan.md for pending
 native build, preview, release and dependency qualification.
 
 Local installations:
-  system local init <foundry|local> <state-dir>
-  system local <render|up|foundations|status|down> <foundry|local> <state-dir> [minimum-free-gib]
-  system local <artifact-admission|probe-sandbox> <foundry|local> <state-dir>
+  system local init <standalone|local> <state-dir>
+  system local <render|up|foundations|status|down> <standalone|local> <state-dir> [minimum-free-gib]
+  system local <artifact-admission|probe-sandbox> <standalone|local> <state-dir>
 
 Component setup:
-  system setup <component-plan|component-apply|component-status> foundry <state-dir> <slug> [<slug> ...]
-  system setup <component-connection-enroll|component-connection-status> foundry <state-dir> <slug>
-  system setup git <foundry|local> <state-dir>
-  system setup <local-plan|local-apply|local-status> <foundry|local> <state-dir> [execution|workspaces|storage|account-pool|operational-observations|all]
+  system setup <component-plan|component-apply|component-status> studio <state-dir> <slug> [<slug> ...]
+  system setup <component-connection-enroll|component-connection-status> studio <state-dir> <slug>
+  system setup git <standalone|local> <state-dir>
+  system setup <local-plan|local-apply|local-status> <standalone|local> <state-dir> [execution|workspaces|storage|account-pool|operational-observations|all]
   system setup <plan|apply|status> <manifest.json>
 
 Artifacts:
@@ -43,12 +43,12 @@ Release tracks:
   system tracks validate <manifest.json>
   system tracks show <manifest.json>
   system tracks resolve <manifest.json> <general-release|early-release|developer-preview> <target>
-  system update --track <general-release|early-release|developer-preview> [--scope <local|foundry>] [--state-dir <directory>]
-  system reconcile --scope <local|foundry> --state-dir <directory>
+  system update --track <general-release|early-release|developer-preview> [--scope <local|standalone>] [--state-dir <directory>]
+  system reconcile --scope <local|standalone> --state-dir <directory>
 
 Verified runtime candidates:
   system runtime build-native --repository <checkout> --sdk-repository <adam-checkout>
-         --execution-profile <foundry|local> [--platform linux/arm64|linux/amd64]
+         --execution-profile <studio|local> [--platform linux/arm64|linux/amd64]
          [--sandbox-backend docker|process|ax] --output <new-directory>
   system runtime build-images --repository <checkout> --inputs <images.json>
          --native-package <directory> --output <new-file.json>
@@ -60,11 +60,11 @@ Runtime commands build verified candidates or exec one process with an isolated
 environment. They do not publish artifacts or supervise services.
 
 Acceptance:
-  system acceptance <local|foundry> <operation> --state-dir <path> --key <id> [options]
+  system acceptance <local|standalone> <operation> --state-dir <path> --key <id> [options]
   system acceptance local <attach|preview|feedback|release|status|verify-suite> --scenario browser-local-v2 --state-dir <path> --key <id> --project <slug> [options]
   system acceptance local faults --state-dir <path> --key <id>
-  system acceptance browser <foundry|local> <state-dir>
-  system acceptance git <foundry|local> <state-dir> <releases-repo> <receipt-path>
+  system acceptance browser <standalone|local> <state-dir>
+  system acceptance git <standalone|local> <state-dir> <releases-repo> <receipt-path>
   system acceptance examples <binary-directory>
   system storage-canary <workspace> <output-path>  # requires 64 GiB free; allocates 30 GiB
   system clickstack-canary <loopback-origin> <private-config.json> [--bootstrap]
@@ -87,7 +87,7 @@ Native component updates (macOS installations and Linux tenant hosts):
   system update [--plan|--status|--apply|--rollback] [--component ID|--dependency ID]
   system update --pin --component ID --version RELEASE
   system update --unpin --component ID
-  system update --adopt --version RELEASE [--scope local|foundry] [--state-dir DIRECTORY]
+  system update --adopt --version RELEASE [--scope local|standalone] [--state-dir DIRECTORY]
 Mac installations use signed platform releases; adoption is for existing installations.
 Pins select immutable releases. Rollback retains schema and authored-owner protections.
 

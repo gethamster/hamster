@@ -1,7 +1,7 @@
 # shadcn Tailwind stylesheet
 
 `shadcn-tailwind.css` is the unchanged `dist/tailwind.css` from the existing
-`shadcn` 4.21.1 dependency. Foundry imports only this stylesheet; its checked-in
+`shadcn` 4.21.1 dependency. Studio imports only this stylesheet; its checked-in
 components do not need the shadcn CLI at build or runtime.
 
 - Source: [published shadcn 4.21.1 archive](https://registry.npmjs.org/shadcn/-/shadcn-4.21.1.tgz), `package/dist/tailwind.css`

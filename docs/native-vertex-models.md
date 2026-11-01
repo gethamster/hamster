@@ -1,21 +1,22 @@
 # Native Vertex model access
 
-Foundry's native Agent uses the VM metadata credential source for the
-`foundry-vertex@oss-foundry.iam.gserviceaccount.com` service account. It calls
-`gemini-4-argon` through Vertex AI in `oss-foundry`, location `global`.
+Studio's native Agent uses the VM metadata credential source for the operator's
+configured attached service account. It calls `gemini-4-argon` through Vertex AI
+in the configured project, location `global`.
 The Agent checks the returned principal and credential expiry before inference.
 Google web sign-in supplies only the human's Studio identity; it never supplies
 or refreshes model credentials. OpenShell sandboxing is independent of model
 credential lookup.
 
 Studio stores only the public model identity, selected connection and usage
-ledger. Configure it with these nonsecret installation inputs:
+ledger. Configure it with these nonsecret installation inputs, replacing the
+example tenant, project, and account with the installation's values:
 
 ```text
-FOUNDRY_VERTEX_BINDING_JSON={"tenant_id":"oss-foundry","binding":{"project_id":"oss-foundry","location":"global","model_id":"gemini-4-argon","service_account":"foundry-vertex@oss-foundry.iam.gserviceaccount.com"}}
+STUDIO_VERTEX_BINDING_JSON={"tenant_id":"example-project","binding":{"project_id":"example-project","location":"global","model_id":"gemini-4-argon","service_account":"example-vertex@example-project.iam.gserviceaccount.com"}}
 ```
 
-`FOUNDRY_VERTEX_POLICY_JSON` contains a finite policy, for example:
+`STUDIO_VERTEX_POLICY_JSON` contains a finite policy, for example:
 
 ```json
 {
@@ -33,23 +34,23 @@ FOUNDRY_VERTEX_BINDING_JSON={"tenant_id":"oss-foundry","binding":{"project_id":"
 }
 ```
 
-The existing private `FOUNDRY_ADAM_SERVICE_SECRET` authenticates native Agent
+The existing private `STUDIO_HARNESS_SERVICE_SECRET` authenticates native Agent
 callbacks. Vertex adds no enrollment authority, API key, operator certificate or
 consumer-model OAuth flow. Credential export from an OpenShell provider is not
 part of this path. The old model credential-broker configuration is incompatible
 with native Vertex configuration.
 
-The Agent uses these public target settings alongside the normal Foundry profile:
+The Agent uses these public target settings alongside the normal Studio profile:
 
 ```text
-SYSTEM_AGENT_PROFILE=foundry
+SYSTEM_AGENT_PROFILE=studio
 SYSTEM_AGENT_SANDBOX_BACKEND=openshell
 SYSTEM_AGENT_MODEL_PROVIDER=vertex
 SYSTEM_AGENT_MODEL_ID=gemini-4-argon
 SYSTEM_AGENT_NATIVE_BUDGETS=1
-SYSTEM_AGENT_VERTEX_PROJECT=oss-foundry
+SYSTEM_AGENT_VERTEX_PROJECT=example-project
 SYSTEM_AGENT_VERTEX_LOCATION=global
-SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT=foundry-vertex@oss-foundry.iam.gserviceaccount.com
+SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT=example-vertex@example-project.iam.gserviceaccount.com
 ```
 
 ## Authorize the configured model
@@ -60,7 +61,7 @@ HTTP operations are:
 
 ```text
 POST /api/v1/organizations/<org>/model-connections
-{"operationId":"<new UUID>","provider":"google.vertex.chat","label":"Foundry Vertex"}
+{"operationId":"<new UUID>","provider":"google.vertex.chat","label":"Studio Vertex"}
 
 POST /api/v1/organizations/<org>/model-connections/<connection>
 {"action":"select","revision":1}

@@ -220,7 +220,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .bind(project).bind(org).bind(actor).bind(thread)
         .bind(json!({"backendVersions":[{"id":"validation","artifactVersions":[]}]})).execute(&pool).await?;
     let finding = json!({"id":Uuid::new_v4(),"tenant_id":"signals-smoke","project_id":"signals-project",
-        "thread_id":thread,"run_id":"original-run","source_ref":format!("foundry:{thread}:checkpoint:validation"),
+        "thread_id":thread,"run_id":"original-run","source_ref":format!("studio:{thread}:checkpoint:validation"),
         "summary":"Fixture regression","kind":"test_failure","severity":"high"});
     let owner = Owner {
         state: state.clone(),
@@ -292,7 +292,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         sqlx::query("UPDATE resources SET data=$2 WHERE id=$1").bind(thread)
             .bind(json!({"backendVersions":[{"id":"validation","artifactVersions":[]}]})).execute(&pool).await?;
         assert!(revalidate_feedback_refs(&state,actor,&scope,&clients,"different-run",&saved["horde"]).await.is_err());
-        owner.finding.lock().unwrap()["source_ref"]=json!(format!("foundry:{thread}:checkpoint:replacement"));
+        owner.finding.lock().unwrap()["source_ref"]=json!(format!("studio:{thread}:checkpoint:replacement"));
         assert!(revalidate_feedback_refs(&state,actor,&scope,&clients,"original-run",&saved["horde"]).await.is_err());
         *owner.finding.lock().unwrap()=finding.clone();
         let resolution=json!({"id":Uuid::new_v4(),"tenant_id":"signals-smoke","project_id":"signals-project",

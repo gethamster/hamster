@@ -117,10 +117,10 @@ pub fn checkpoint_artifact(
         prefixes.iter().any(|prefix| image.starts_with(prefix)),
         "artifact belongs to another registry or project"
     );
-    if scope == "foundry" {
+    if scope == "standalone" {
         ensure!(
             build["component"] == "signals" && image.starts_with(&prefixes[0]),
-            "Foundry receipt must identify internal Signals artifact"
+            "Studio receipt must identify internal Signals artifact"
         );
     }
     Ok(format!(

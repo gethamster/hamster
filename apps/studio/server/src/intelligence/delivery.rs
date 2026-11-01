@@ -272,7 +272,7 @@ async fn dispatch_reserved(
     // source locks first could deadlock another acceptance holding this mutex.
     if ["release.accept", "release.promote"].contains(&action.as_str()) {
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-            .bind(format!("foundry-run-command:{target}"))
+            .bind(format!("studio-run-command:{target}"))
             .execute(&mut *guard)
             .await?;
     }
@@ -391,7 +391,7 @@ async fn dispatch_reserved(
                 ));
             }
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-                .bind(format!("foundry-run-command:{target}"))
+                .bind(format!("studio-run-command:{target}"))
                 .execute(&mut *guard)
                 .await?;
             let scoped = ExecutionContext {

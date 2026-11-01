@@ -49,7 +49,7 @@
 }
 
 /* Core palette from Hamster Studio: apps/web/styles/shadcn-ui.css.
-   Foundry uses opaque hover/border aliases and visible info-colored focus. */
+   Studio uses opaque hover/border aliases and visible info-colored focus. */
 :root {
   color-scheme: light;
   --color-white: oklch(1 0 0);
@@ -73,7 +73,7 @@
   --hover: var(--hover-solid);
   /* Opaque twin of --muted so chips match hovered-card fills. */
   --hover-solid: var(--muted);
-  /* Foundry keeps hover surfaces opaque. */
+  /* Studio keeps hover surfaces opaque. */
   --hover-secondary: var(--secondary);
   --destructive: oklch(0.577 0.245 27.325);
   --destructive-foreground: var(--color-white);
@@ -111,7 +111,7 @@
   --neutral-800: oklch(0.27 0 0);
   --neutral-700: oklch(0.371 0 0); /* Tailwind neutral-700 */
 
-  /* Foundry surface roles map to Studio’s named palette. */
+  /* Studio surface roles map to Studio’s named palette. */
   --surface-canvas: var(--secondary);
   --surface-navigation: var(--sidebar);
   --surface-page: var(--background);

@@ -78,13 +78,13 @@ pub(crate) fn catalog_admitted(
         None => {
             matches!(
                 auth.authenticator.as_str(),
-                "studio-service" | "foundry-service"
+                "studio-service"
             ) && auth.principal_type == "service"
                 && ![
                     "studio_automation_grant_id",
                     "studio_external_grant_id",
-                    "foundry_automation_grant_id",
-                    "foundry_external_grant_id",
+                    "studio_automation_grant_id",
+                    "studio_external_grant_id",
                 ]
                 .iter()
                 .any(|key| auth.attributes.contains_key(*key))

@@ -68,8 +68,8 @@ impl Fixture {
 
 #[test]
 fn telemetry_credential_volume_is_separate_from_controller_and_workers() {
-    let fixture = Fixture::new("foundry");
-    let stack = fixture.render("foundry", &lock(), false).unwrap();
+    let fixture = Fixture::new("standalone");
+    let stack = fixture.render("standalone", &lock(), false).unwrap();
     let services = stack["services"].as_object().unwrap();
     let mounts = services["deliver-observations"]["volumes"]
         .as_array()
@@ -134,7 +134,7 @@ fn nested_docker_uses_the_vendor_restart_cleanup_before_starting() {
 
 #[test]
 fn setup_bridge_publishes_loopback_without_worker_network_membership() {
-    for (scope, port) in [("foundry", 17307), ("local", 17407)] {
+    for (scope, port) in [("standalone", 17307), ("local", 17407)] {
         let fixture = Fixture::new(scope);
         let stack = fixture.render(scope, &lock(), false).unwrap();
         let network = &stack["networks"]["setup"];
@@ -202,13 +202,13 @@ fn full_stack_retains_digest_isolation_and_private_mounts() {
 }
 #[test]
 fn foundations_need_only_build_images_and_used_volumes() {
-    let fixture = Fixture::new("foundry");
+    let fixture = Fixture::new("standalone");
     let mut images = lock();
     images["images"]
         .as_object_mut()
         .unwrap()
         .retain(|key, _| ["registry", "sandbox-docker"].contains(&key.as_str()));
-    let stack = fixture.render("foundry", &images, true).unwrap();
+    let stack = fixture.render("standalone", &images, true).unwrap();
     assert_eq!(stack["services"].as_object().unwrap().len(), 3);
     assert_eq!(
         stack["services"]["registry"]["ports"][0],
@@ -216,7 +216,7 @@ fn foundations_need_only_build_images_and_used_volumes() {
     );
     assert!(stack["volumes"].get("discover-data").is_none());
     assert!(stack["volumes"].get("build-socket").is_some());
-    assert!(fixture.render("foundry", &images, false).is_err());
+    assert!(fixture.render("standalone", &images, false).is_err());
 }
 #[test]
 fn changed_private_content_changes_only_affected_service_fingerprint() {
@@ -237,7 +237,7 @@ fn changed_private_content_changes_only_affected_service_fingerprint() {
 #[test]
 fn scope_and_private_parse_errors_do_not_expose_inputs() {
     let fixture = Fixture::new("local");
-    assert!(fixture.render("foundry", &lock(), false).is_err());
+    assert!(fixture.render("standalone", &lock(), false).is_err());
     assert!(fixture.render("typo", &lock(), false).is_err());
     fs::write(
         fixture.state.join("credentials.json"),

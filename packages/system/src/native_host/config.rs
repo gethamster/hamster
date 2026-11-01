@@ -141,16 +141,14 @@ impl Config {
             "software and tenant data must be separate"
         );
         ensure!(
-            self.artifact_bucket == "oss-foundry-system-artifacts"
-                && self.status_bucket == "oss-foundry-tenant-state"
+            crate::host_update::model::bucket_name(&self.artifact_bucket)
+                && crate::host_update::model::bucket_name(&self.status_bucket)
                 && self.status_prefix == format!("runtime-status/{}/", self.tenant_id),
             "host storage scopes differ from its tenant"
         );
         ensure!(
-            self.update_manifest_uri
-                .starts_with("gs://oss-foundry-system-artifacts/")
-                && !self.update_manifest_uri.contains("..")
-                && !self.update_manifest_uri.chars().any(char::is_control),
+            crate::host_update::model::object_uri(&self.update_manifest_uri)?.0
+                == self.artifact_bucket,
             "invalid release manifest URI"
         );
         Ok(())

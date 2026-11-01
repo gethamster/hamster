@@ -119,12 +119,12 @@ fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<Co
                 .encoded_seed(),
         ),
         (
-            "ADAM_FOUNDRY_TOOLS_URL",
+            "ADAM_STUDIO_TOOLS_URL",
             format!("http://127.0.0.1:{}", ports::STUDIO),
         ),
         ("ADAM_PUBLIC_URL", origin),
         (
-            "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON",
+            "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON",
             secrets::execution(secrets, None).to_string(),
         ),
         ("SYSTEM_AGENT_PROFILE", "local".into()),
@@ -208,10 +208,7 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
             "SYSTEM_TEAM_FIXTURE_DIR",
             layout.path("fixture").to_string_lossy().into_owned(),
         ),
-        (
-            "ADAM_FOUNDRY_SERVICE_SECRET",
-            secrets.service_secret.clone(),
-        ),
+        ("ADAM_STUDIO_SERVICE_SECRET", secrets.service_secret.clone()),
         (
             "STUDIO_HARNESS_SERVICE_SECRET",
             secrets.service_secret.clone(),
@@ -255,9 +252,7 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         ),
     ]);
     // Optional shorter idle window for exercising workspace sleep and wake.
-    if let Some(idle) = env::var_os("STUDIO_WORKSPACE_IDLE_SECONDS")
-        .or_else(|| env::var_os("FOUNDRY_WORKSPACE_IDLE_SECONDS"))
-    {
+    if let Some(idle) = env::var_os("STUDIO_WORKSPACE_IDLE_SECONDS") {
         studio.env("STUDIO_WORKSPACE_IDLE_SECONDS", idle);
     }
     studio

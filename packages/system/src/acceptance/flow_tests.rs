@@ -45,7 +45,7 @@ fn app_identity(driver: &Acceptance) -> Value {
 fn checkpoint_rejects_foreign_artifact_before_mutating_delivery() {
     let (_dir, mut driver) = setup("local");
     script(&mut driver, vec![]);
-    assert!(driver.checkpoint(&json!({"scope":"foundry"})).is_err());
+    assert!(driver.checkpoint(&json!({"scope":"standalone"})).is_err());
     drained(&driver);
     let identity = driver.identity();
     let build = json!({"schema_version":1,"scope":"local","project_id":driver.project_id,"project_slug":"hello","run_id":"run-1","built_commit":identity["head_sha"],"tree_sha":identity["tree_sha"],"platform":"linux/arm64","image":identity["artifact_digest"]});
@@ -199,8 +199,8 @@ fn legacy_model_agent_sets_authorized_project_headers_and_current_tool_input() {
     drained(&driver);
 }
 #[test]
-fn initial_foundry_agent_requires_explicit_model_permission_and_workspace() {
-    let (_dir, mut driver) = setup("foundry");
+fn initial_studio_agent_requires_explicit_model_permission_and_workspace() {
+    let (_dir, mut driver) = setup("standalone");
     script(&mut driver, vec![]);
     assert!(driver.agent(0, false).is_err());
     assert!(driver.agent(0, true).is_err());
@@ -215,8 +215,8 @@ fn malformed_command_options_do_not_trigger_work() {
 }
 
 #[test]
-fn foundry_wait_keeps_branch_identity_and_records_agent_stage() {
-    let (_dir, mut driver) = setup("foundry");
+fn studio_wait_keeps_branch_identity_and_records_agent_stage() {
+    let (_dir, mut driver) = setup("standalone");
     script(
         &mut driver,
         vec![(
@@ -288,7 +288,7 @@ fn feedback_run(driver: &mut Acceptance, delivered: bool) -> Value {
 }
 #[test]
 fn native_feedback_wake_prevents_a_duplicate_explicit_step() {
-    for scope in ["local", "foundry"] {
+    for scope in ["local", "standalone"] {
         let (_dir, mut driver) = setup(scope);
         let run = feedback_run(&mut driver, true);
         script(
@@ -310,7 +310,7 @@ fn native_feedback_wake_prevents_a_duplicate_explicit_step() {
 }
 #[test]
 fn undelivered_and_notified_feedback_cannot_schedule_explicit_work() {
-    for scope in ["local", "foundry"] {
+    for scope in ["local", "standalone"] {
         let (_dir, mut driver) = setup(scope);
         let run = feedback_run(&mut driver, false);
         script(&mut driver, vec![("GET", "/runs/run-1?", run)]);

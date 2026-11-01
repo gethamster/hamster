@@ -366,7 +366,7 @@ fn plan(p: &PreparedInstall, owner: &RetainedNative) -> Result<Plan> {
     let routes: Value = serde_json::from_str(
         owner
             .environment
-            .get("ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON")
+            .get("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON")
             .context("retained owner routes missing")?,
     )?;
     ensure!(
@@ -424,7 +424,7 @@ fn plan(p: &PreparedInstall, owner: &RetainedNative) -> Result<Plan> {
     let env_file = directory(p).join(format!("{name}.env"));
     let mut environment = owner.environment.clone();
     environment.insert(
-        "ADAM_FOUNDRY_TOOLS_URL".into(),
+        "ADAM_STUDIO_TOOLS_URL".into(),
         "http://studio.system.svc.cluster.local:8080".into(),
     );
     environment.insert(
