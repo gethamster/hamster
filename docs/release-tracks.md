@@ -13,6 +13,11 @@ checked against those pins. A missing target holds installation or update;
 another platform's artifacts are never substituted. Dependencies required by
 only one target are listed in that target's component set.
 
+Foundry target metadata retains its native schema 3 and existing Foundry
+signing authority, pinned in `distribution/native/foundry-release-public-key.pem`.
+Verification checks the signed native component inventory against the track;
+it does not reinterpret native archives as container images.
+
 The SHA-256 of an entry's compact, recursively key-sorted JSON is its
 `manifest_digest`. Another track's update does not change that digest. An entry
 generation prevents replay within the track; it does not authorize a software
