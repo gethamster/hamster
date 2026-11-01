@@ -121,6 +121,10 @@ System-signed Eve sessions accepted the original scope and rejected another
 actor or conversation. These checks used disposable local identities and no
 model inference.
 
+A separate Delivery sandbox read that knowledge and persisted a progress result
+through the same gateway path. System denied direct knowledge publication from
+Delivery and rejected a Discovery-signed proof on the Delivery binding.
+
 Hosted candidate publication records a version-2 principal receipt in its own
 namespace, using conditional creation and verified readback. It does not exchange
 the retired shared federation token. Dedicated Zitadel installations disable the
