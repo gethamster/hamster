@@ -1,6 +1,7 @@
 """Focused contracts for production tenant orchestration without remote effects."""
 import copy
 import json
+import io
 import os
 from pathlib import Path
 import tempfile
@@ -150,7 +151,10 @@ class ProductionTests(unittest.TestCase):
             return {'enrollment': {'release_id': release}, 'operation_id': operations[tenant]}
         manager = mock.Mock()
         manager.call.side_effect = call
+        class BusyMutation(RuntimeError):
+            pass
         rollout = types.SimpleNamespace(PREFIX='gs://test-artifacts',
+            publisher=types.SimpleNamespace(BusyMutation=BusyMutation),
             tracks=types.SimpleNamespace(encoded=lambda value: json.dumps(value).encode()),
             release=types.SimpleNamespace(sign=mock.Mock()), complete_cleanup=mock.Mock(return_value={'status': 'release_complete'}))
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(production, 'stable_selection', return_value={'stable': 'b' * 64}):
@@ -246,6 +250,69 @@ class MutationRetryTests(unittest.TestCase):
         rollout.release.sign.assert_called_once()
         self.assertEqual(rollout.baseline_proof.call_count, 2)
         self.assertEqual(rollout.baseline_proof.call_args_list[0], rollout.baseline_proof.call_args_list[1])
+
+
+class ManagerLockRetryTests(unittest.TestCase):
+    def setUp(self):
+        self.manager = production.Manager({'manager_url': 'https://manager.example'})
+        self.clock = 0
+        self.delays = []
+
+    def sleep(self, seconds):
+        self.delays.append(seconds)
+        self.clock += seconds
+
+    def error(self, status=423, payload=None):
+        value = payload if payload is not None else {'success': False, 'error': {'code':'mutation_locked','retryable':True}}
+        body = value if isinstance(value, bytes) else json.dumps(value).encode()
+        return production.urllib.error.HTTPError('https://manager.example/v1/tenants/test',status,'busy',{},io.BytesIO(body))
+
+    def success(self):
+        response = mock.MagicMock()
+        response.status = 202
+        response.read.return_value = b'{"success":true,"data":{"operation_id":"same-operation"}}'
+        response.__enter__.return_value = response
+        return response
+
+    def test_confirmed_423_retries_identical_request_with_one_token(self):
+        with mock.patch.object(production.subprocess,'check_output',return_value='fixture-token') as token, \
+             mock.patch.object(production.urllib.request,'urlopen',side_effect=[self.error(),self.error(),self.success()]) as request, \
+             mock.patch.object(production.time,'monotonic',side_effect=lambda:self.clock), \
+             mock.patch.object(production.time,'sleep',side_effect=self.sleep):
+            result=self.manager.call('PUT','/v1/tenants/test',{'initial_track':'general-release'})
+        self.assertEqual(result,{'operation_id':'same-operation'})
+        token.assert_called_once()
+        requests=[call.args[0] for call in request.call_args_list]
+        self.assertTrue(all(value is requests[0] for value in requests))
+        self.assertEqual(json.loads(requests[0].data),{'initial_track':'general-release'})
+        self.assertEqual(self.delays,[3,3])
+
+    def test_423_retry_expires_without_another_request_at_deadline(self):
+        def busy(*args,**kwargs):
+            raise self.error()
+        with mock.patch.object(production.subprocess,'check_output',return_value='fixture-token'), \
+             mock.patch.object(production.urllib.request,'urlopen',side_effect=busy) as request, \
+             mock.patch.object(production.time,'monotonic',side_effect=lambda:self.clock), \
+             mock.patch.object(production.time,'sleep',side_effect=self.sleep):
+            with self.assertRaises(production.ManagerError) as failure:
+                self.manager.call('DELETE','/v1/tenants/test/release-test',{'release_id':'same-release'})
+        self.assertEqual(failure.exception.status,423)
+        self.assertEqual(self.clock,120)
+        self.assertEqual(request.call_count,40)
+
+    def test_authorization_conflict_and_unconfirmed_423_fail_without_retry(self):
+        cases=[(403,None),(409,None),(423,{'success':False,'error':{'code':'other','retryable':True}}),
+               (423,{'success':False,'error':{'code':'mutation_locked','retryable':False}}),(423,[]),(423,b'not-json')]
+        for status,payload in cases:
+            with self.subTest(status=status,payload=payload), \
+                 mock.patch.object(production.subprocess,'check_output',return_value='fixture-token'), \
+                 mock.patch.object(production.urllib.request,'urlopen',side_effect=self.error(status,payload)) as request, \
+                 mock.patch.object(production.time,'sleep') as sleep:
+                with self.assertRaises(production.ManagerError) as failure:
+                    self.manager.call('PUT','/v1/tenants/test',{})
+                self.assertEqual(failure.exception.status,status)
+                request.assert_called_once()
+                sleep.assert_not_called()
 
 
 if __name__ == '__main__':

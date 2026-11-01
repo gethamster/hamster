@@ -29,19 +29,23 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def retry_mutation(rollout, operation, *args, **kwargs):
-    """Wait only for a busy fence; never replay an uncertain or failed mutation."""
+def retry_busy(busy_error, operation, *args, **kwargs):
+    """Wait only for a confirmed busy fence, never an uncertain mutation."""
     deadline = time.monotonic() + 120
     while True:
         try:
             return operation(*args, **kwargs)
-        except rollout.publisher.BusyMutation:
+        except busy_error:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise
             time.sleep(min(3, remaining))
             if time.monotonic() >= deadline:
                 raise
+
+
+def retry_mutation(rollout, operation, *args, **kwargs):
+    return retry_busy(rollout.publisher.BusyMutation, operation, *args, **kwargs)
 
 
 def configuration():
@@ -79,24 +83,44 @@ class Manager:
         request = urllib.request.Request(self.url + path, method=method,
             headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'},
             data=None if body is None else json.dumps(body).encode())
-        try:
-            with urllib.request.urlopen(request, timeout=140) as response:
-                status, raw = response.status, response.read(2 * 1024**2)
-        except urllib.error.HTTPError as error:
-            if missing and error.code == 404:
-                return None
-            # Avoid echoing service bodies or credentials into public job logs.
-            raise ManagerError(error.code, method) from None
-        value = json.loads(raw)
-        require(status in (200, 202) and value.get('success') is True,
-                'Tenant manager did not confirm operation')
-        return value['data']
+        def send():
+            try:
+                with urllib.request.urlopen(request, timeout=140) as response:
+                    status, raw = response.status, response.read(2 * 1024**2)
+            except urllib.error.HTTPError as error:
+                if missing and error.code == 404:
+                    error.close()
+                    return None
+                locked = False
+                if error.code == 423:
+                    try:
+                        raw_error = error.read(65537)
+                        payload = json.loads(raw_error) if len(raw_error) <= 65536 else None
+                        detail = payload.get('error') if isinstance(payload, dict) else None
+                        locked = (isinstance(payload, dict) and payload.get('success') is False and isinstance(detail, dict)
+                                  and detail.get('code') == 'mutation_locked' and detail.get('retryable') is True)
+                    except (ValueError, UnicodeError):
+                        pass
+                error.close()
+                # Do not echo service bodies or credentials into job logs.
+                if locked:
+                    raise ManagerMutationLocked(error.code, method) from None
+                raise ManagerError(error.code, method) from None
+            value = json.loads(raw)
+            require(status in (200, 202) and value.get('success') is True,
+                    'Tenant manager did not confirm operation')
+            return value['data']
+        return retry_busy(ManagerMutationLocked, send)
 
 
 class ManagerError(RuntimeError):
     def __init__(self, status, method):
         self.status = status
         super().__init__(f'Tenant manager {method} failed with HTTP {status}')
+
+
+class ManagerMutationLocked(ManagerError):
+    """The manager confirmed that its mutation fence was busy before effects."""
 
 
 def stable_selection(manager, config):
@@ -122,6 +146,7 @@ def stable_selection(manager, config):
                 'Protected stable installation is not verified on general release')
         result[tenant] = observed['manifest_digest']
     return result
+
 
 
 def protected_report(config):
