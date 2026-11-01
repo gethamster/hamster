@@ -15,7 +15,9 @@ subject, and a `user` with its normal sign-in credentials. Federated sign-in
 also supplies the provider's displayed name and exact `issuer_origin`; the
 browser checks that origin before submitting credentials. Each identity must
 be distinct. The workflow uses the ordinary tenant creation and authentication
-paths.
+paths. Enrollment retains its original workflow run for retry identity; each
+signed smoke also binds the executing run, attempt, and source commit in its
+private evidence.
 
 `protected_standalone` maps each separately operated protected installation to
 its operator-supplied project, `report_uri`, and expected instance and

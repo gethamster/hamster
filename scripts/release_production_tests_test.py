@@ -90,6 +90,17 @@ class ProductionTests(unittest.TestCase):
                                {'protected_tenant_ids': ['stable-installation']}, manager)
         self.assertTrue(all(call.args[0] == 'GET' for call in manager.call.call_args_list))
 
+    def test_smoke_evidence_binds_the_executing_run_and_retry_attempt(self):
+        environment = {'GITHUB_WORKFLOW_REF': production.PRODUCER, 'GITHUB_RUN_ID': '456',
+                       'GITHUB_RUN_ATTEMPT': '2', 'GITHUB_SHA': 'c' * 40}
+        with mock.patch.dict(os.environ, environment, clear=True):
+            self.assertEqual(production.workflow_execution(), {
+                'run_id': 456, 'run_attempt': 2, 'source_commit': 'c' * 40,
+                'url': 'https://github.com/gethamster/oss-system/actions/runs/456'})
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(ValueError, 'workflow execution'):
+                production.workflow_execution()
+
     def test_nonworkflow_invocation_has_no_remote_effects(self):
         with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(production, 'Manager') as manager:
             with self.assertRaisesRegex(ValueError, 'protected main'):
