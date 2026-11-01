@@ -294,6 +294,27 @@ class PackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"ambiguous postgres component pins"):
             recipe.plan(self.manifest,"general-release",self.catalog,self.baseline)
 
+    def test_owning_identity_augmentation_retains_canonical_postgres_reference(self):
+        path = Path(__file__).resolve().parents[1] / "apps/studio/deploy/identity/assemble-native.py"
+        spec = importlib.util.spec_from_file_location("identity_assembler",path)
+        identity = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(identity)
+        archive = self.root / "identity.tar.gz"
+        receipt = {"upstreamCommit":identity.boot.REVISION,"loopbackOnly":True,
+                   "binarySha256":hashlib.sha256(MACHO).hexdigest(),"platform":recipe.PLATFORM}
+        with tarfile.open(archive,"w:gz") as output:
+            for name, content in {"bin/zitadel":MACHO,"bin/run.py":b"# fixture\n",
+                                  "identity-build.json":json.dumps(receipt).encode()}.items():
+                member = tarfile.TarInfo(name)
+                member.size, member.mode = len(content), 0o755
+                output.addfile(member,io.BytesIO(content))
+        augmented = identity.assemble(self.catalog,archive,"http://localhost:17410",17481)
+        normalized = recipe.normalized_catalog(augmented)
+        self.assertIn("{artifact:postgres}/bin/psql",normalized["profile"]["services"]["identity"]["arguments"])
+        self.assertIn("{artifact:postgresql}/bin/psql",augmented["profile"]["services"]["identity"]["arguments"])
+        self.assertEqual(normalized["files"],augmented["files"])
+        self.assertIn("password={config:postgres.POSTGRES_PASSWORD}",normalized["files"][-1]["content"])
+
     def test_agent_cannot_change_the_existing_local_model_identity(self):
         root, path = self.changed_payload()
         package = root / "agent-package"

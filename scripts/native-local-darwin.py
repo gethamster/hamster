@@ -131,6 +131,9 @@ def normalized_catalog(catalog):
     for reference in [*profile.get("services", {}).values(), *result.get("initialise", [])]:
         if reference.get("artifact") == "postgresql":
             reference["artifact"] = "postgres"
+        if "arguments" in reference:
+            reference["arguments"] = [value.replace("{artifact:postgresql}", "{artifact:postgres}")
+                                      if isinstance(value, str) else value for value in reference["arguments"]]
     return result
 
 
