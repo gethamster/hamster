@@ -1374,6 +1374,7 @@ struct ProviderCallback {
     idp_intent_id: Option<String>,
     idp_intent_token: Option<String>,
     error: Option<String>,
+    #[serde(alias = "user")]
     user_id: Option<String>,
 }
 async fn provider_callback(
@@ -1417,7 +1418,10 @@ async fn provider_callback_inner(
             &format!("/v2/idp_intents/{}", segment(id)?),
             Some(json!({"idpIntentToken":token})),
         )
-        .await?;
+        .await
+        .inspect_err(|_| {
+            tracing::warn!(stage = "provider-intent", "Provider sign-in failed");
+        })?;
     let (subject, newly_created) = if let Some(subject) = intent["userId"]
         .as_str()
         .or(i.user_id.as_deref())
@@ -1429,7 +1433,11 @@ async fn provider_callback_inner(
         let created = z.create_external_account(path, create).await?;
         (created_subject(&created)?.to_owned(), true)
     };
-    let session = external_session(&z, &subject, id, token, newly_created).await?;
+    let session = external_session(&z, &subject, id, token, newly_created)
+        .await
+        .inspect_err(|_| {
+            tracing::warn!(stage = "provider-session", "Provider sign-in failed");
+        })?;
     let r = complete(
         s,
         &z,
@@ -1438,7 +1446,10 @@ async fn provider_callback_inner(
         row.get::<Option<String>, _>("auth_request").as_deref(),
         &binding,
     )
-    .await?;
+    .await
+    .inspect_err(|_| {
+        tracing::warn!(stage = "provider-completion", "Provider sign-in failed");
+    })?;
     redirect_completion(r).await
 }
 async fn external_session(
@@ -1743,6 +1754,15 @@ mod local_account_tests;
 #[cfg(test)]
 mod creation_tests {
     use super::*;
+
+    #[test]
+    fn accepts_zitadel_callback_user_parameter() {
+        let uri = axum::http::Uri::from_static(
+            "/auth/providers/callback?flow=flow&id=intent&token=opaque&user=linked-user",
+        );
+        let query = axum::extract::Query::<ProviderCallback>::try_from_uri(&uri).unwrap();
+        assert_eq!(query.user_id.as_deref(), Some("linked-user"));
+    }
     #[test]
     fn dedicated_jwks_rejects_conflicting_key_metadata_and_duplicate_ids() {
         let key = json!({"kty":"RSA","kid":"test-key","n":"AQAB","e":"AQAB","alg":"RS256","use":"sig","key_ops":["verify"]});
