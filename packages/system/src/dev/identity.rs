@@ -32,8 +32,8 @@ pub fn ensure(layout: &Layout) -> Result<()> {
     eprintln!("==> Start the identity service (Zitadel)");
     network()?;
     let state = layout.path("identity");
+    // The helper imports its sibling modules, so it runs with its own directory on the path.
     let output = Command::new("python3")
-        .arg("-I")
         .arg(layout.system.join("apps/studio/deploy/identity/run.py"))
         .arg("--state-dir")
         .arg(&state)
@@ -78,14 +78,15 @@ fn network() -> Result<()> {
     if services::docker(&["network", "inspect", NETWORK]).is_err() {
         services::docker(&["network", "create", NETWORK])?;
     }
-    let attached = services::docker(&[
+    let networks: serde_json::Value = serde_json::from_str(&services::docker(&[
         "container",
         "inspect",
         "--format",
-        &format!("{{{{index .NetworkSettings.Networks \"{NETWORK}\"}}}}"),
+        "{{json .NetworkSettings.Networks}}",
         services::POSTGRES,
-    ])?;
-    if attached == "<no value>" {
+    ])?)?;
+    // A recreated PostgreSQL container starts on the default bridge only.
+    if networks.get(NETWORK).is_none() {
         services::docker(&["network", "connect", NETWORK, services::POSTGRES])?;
     }
     Ok(())
