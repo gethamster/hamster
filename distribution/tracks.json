@@ -210,8 +210,8 @@
       }
     },
     "developer-preview": {
-      "generation": 13,
-      "release_id": "system-1e22281c8fcf97619721ed3b",
+      "generation": 14,
+      "release_id": "system-8f412689dd9be83cc5a8aa6a",
       "components": {
         "agent": {
           "version": "5152076a9e28d3c37be596484177bf8e33fd44e2",
@@ -289,35 +289,35 @@
           }
         },
         "studio": {
-          "version": "46426bc4782ac75b30d320348cac1d913a7d9de5",
-          "source_commit": "46426bc4782ac75b30d320348cac1d913a7d9de5",
           "artifacts": {
-            "kubernetes-linux-x86_64": {
-              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/platform-studio@sha256:a98d2c8d788036e0e37cf795a21f107c3cc0a45ec6df91318f4845a3a82c0106",
-              "sha256": "a98d2c8d788036e0e37cf795a21f107c3cc0a45ec6df91318f4845a3a82c0106",
-              "bytes": 1162
-            },
             "docker-linux-arm64": {
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.14-tracks.1/system-docker-linux-arm64-studio-fd2770f6f94fad34.tar.gz",
-              "sha256": "fd2770f6f94fad3407a1d41eb37ef4bc362b088bc91a09a52dbbed50952496ef",
-              "bytes": 18319088
+              "bytes": 18328761,
+              "sha256": "ea130e2bcc64549c8051af80d8a1957a2a4505f84cb302dcc40d9937d9e3afec",
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.14-tracks.1/system-docker-linux-arm64-studio-ea130e2bcc64549c.tar.gz"
+            },
+            "kubernetes-linux-x86_64": {
+              "bytes": 1162,
+              "sha256": "4382a883173355c819579a5d8193b65b86e95916023d43cf4be73b756b92c989",
+              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/platform-studio@sha256:4382a883173355c819579a5d8193b65b86e95916023d43cf4be73b756b92c989"
             },
             "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-studio-7e299332b69aa289.tar.gz",
-              "sha256": "7e299332b69aa289d8c1e5cdd9cef14a6e4310827a657d831729417522665d88",
-              "bytes": 16983750
+              "bytes": 16993289,
+              "sha256": "4c21ba86d33763ab5e59a07005bc498eececd1df94c149bd249aa1d210e5a1f3",
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.16-tracks.6/system-native-local-darwin-arm64-studio-4c21ba86d33763ab.tar.gz"
             },
             "local-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-studio-845520e9fc5f3853.tar.gz",
-              "sha256": "845520e9fc5f3853f8ef0e6ec1e4f7db41ab20744af63a9ef885873f31b0b047",
-              "bytes": 19086783
+              "bytes": 19149615,
+              "sha256": "ac62cd3e9f89be480f4436c086fce758084c3deb3471f0f65ccff1c637143efc",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.16-tracks.6/system-native-local-linux-x86_64-studio-ac62cd3e9f89be48.tar.gz"
             },
             "standalone-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/studio-60ff07dbc4ee79b3.tar.gz",
-              "sha256": "60ff07dbc4ee79b38113addb6d14dec3572411f77d351df0c9388949e5cddaa4",
-              "bytes": 19086762
+              "bytes": 19149000,
+              "sha256": "ce638ccef77b16f915df59475db8f9b38964e1b3270b5aad27a5a40df4f9fe6d",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.16/studio-ce638ccef77b16f9.tar.gz"
             }
-          }
+          },
+          "source_commit": "aa8e9bd9cc88d212f13c5a2a21507fd16c887554",
+          "version": "aa8e9bd9cc88d212f13c5a2a21507fd16c887554"
         },
         "zitadel": {
           "version": "5212a7380abc0e8e8e50949b690bf16248267071",
@@ -733,18 +733,18 @@
       },
       "targets": {
         "kubernetes-linux-x86_64": {
-          "manifest": {
-            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/kubernetes-5152076/aa6eb569d56d5467fd92f6a721a648d87f2bfc9f198f0a296c87e6c3b1ee09ad.json",
-            "sha256": "aa6eb569d56d5467fd92f6a721a648d87f2bfc9f198f0a296c87e6c3b1ee09ad",
-            "bytes": 1435
-          },
           "components": [
             "agent",
             "nginx",
             "postgres",
             "studio",
             "zitadel"
-          ]
+          ],
+          "manifest": {
+            "bytes": 1435,
+            "sha256": "6de5608184168c72d9ed99103ffc90bc0a5d2096908d88e9d8802d9722d772eb",
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.16-tracks.6/kubernetes-linux-x86_64.json"
+          }
         },
         "docker-linux-arm64": {
           "components": [
@@ -768,9 +768,9 @@
             "walgit"
           ],
           "manifest": {
-            "bytes": 32277,
-            "sha256": "fab5fd5fb701449bc18dbfe9f9773625b015f0ef107a5c3d8152e441abdf2e4c",
-            "uri": "https://github.com/gethamster/system/releases/download/v0.1.16-tracks.5-metadata.1/docker-linux-arm64.json"
+            "bytes": 32312,
+            "sha256": "405d6a1b5e204eac5dcfb95e700c08b4f3e0c36d11115f3e76b234d7db4438ab",
+            "uri": "https://github.com/gethamster/system/releases/download/v0.1.16-tracks.6-metadata.1/docker-linux-arm64.json"
           }
         },
         "local-darwin-arm64": {
@@ -796,9 +796,9 @@
             "zitadel"
           ],
           "manifest": {
-            "bytes": 10071,
-            "sha256": "f267a04be180917c5fec9f166e66149ee8b4bc4c887ae3e0550df425dc6593b1",
-            "uri": "https://github.com/gethamster/system/releases/download/v0.1.16-tracks.5/system-update-local-darwin-arm64.json"
+            "bytes": 10075,
+            "sha256": "b7657b817f6691bfb7768ba549860103a125924b4ed85b23c89671e6ad7f7d57",
+            "uri": "https://github.com/gethamster/system/releases/download/v0.1.16-tracks.6/system-update-local-darwin-arm64.json"
           }
         },
         "local-linux-x86_64": {
@@ -828,16 +828,11 @@
           ],
           "manifest": {
             "bytes": 11543,
-            "sha256": "c85eed15acb3393d7427f41626fb1335d197b68d8a44a4b48cd02a55107e8fc9",
-            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.16-tracks.5/manifest.json"
+            "sha256": "cf6f91810be974b67149c9f539f2b82a11cfe96e3241e18b29150896e260845e",
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.16-tracks.6/manifest.json"
           }
         },
         "standalone-linux-x86_64": {
-          "manifest": {
-            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/manifest.json",
-            "sha256": "9d8af72c5a822e1749faee7ed6361397118a36f6937d23c797a0f1ca23a384d2",
-            "bytes": 7379
-          },
           "components": [
             "agent",
             "openshell",
@@ -846,7 +841,12 @@
             "sandbox-preview",
             "studio",
             "zitadel"
-          ]
+          ],
+          "manifest": {
+            "bytes": 6075,
+            "sha256": "f89383e9bd61cd0d27ec59cb9dcce6ba9dd49b61d835cc358fb89f850c7daf9c",
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/component-targets/dd643353f15508b2efb5c9a6464a91110bde1017aef72aa08453666f782744b1/manifest.json"
+          }
         }
       },
       "feature_flags": {
