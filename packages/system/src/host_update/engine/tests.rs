@@ -104,6 +104,7 @@ struct Fixture {
     source: Store,
     host: MockHost,
 }
+mod initial;
 impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("temp");
@@ -140,6 +141,8 @@ impl Fixture {
             status_prefix: "runtime-status/tenant/".into(),
             update_manifest_uri: "gs://oss-foundry-system-artifacts/channels/stable.json".into(),
             trusted_public_key: root.join("key.pem"),
+            initial_track: None,
+            initial_track_digest: None,
         };
         Self {
             _dir: dir,

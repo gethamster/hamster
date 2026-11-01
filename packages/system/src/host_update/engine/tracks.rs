@@ -25,7 +25,7 @@ impl Engine<'_> {
         self.state.write("selection.json", &selection)
     }
 
-    fn track_release(
+    pub(in crate::host_update) fn track_release(
         &self,
         track: Track,
         snapshot: Option<&str>,

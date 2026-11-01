@@ -291,6 +291,12 @@ fn write_units(config: &Config, catalog: &Value) -> Result<()> {
     Ok(())
 }
 pub(super) fn bootstrap(path: &Path) -> Result<Value> {
+    bootstrap_with_source(path, &crate::host_update::MetadataStorage::new()?)
+}
+pub(super) fn bootstrap_with_source(
+    path: &Path,
+    source: &dyn crate::host_update::Storage,
+) -> Result<Value> {
     root()?;
     let mut config = Config::read(path)?;
     let mounted = || -> Result<bool> {
@@ -308,9 +314,24 @@ pub(super) fn bootstrap(path: &Path) -> Result<Value> {
         mounted()?,
         "tenant state must be an independently mounted persistent data disk"
     );
+    let installed = config.state_dir.join("host-catalog.json");
+    let initial_host = crate::host_update::NativeHost {
+        config_path: config.service_config(),
+    };
+    if !installed.exists() {
+        crate::host_update::verify_initial_catalog(&config, source, &initial_host)?;
+    }
     crate::native_profile::paths::state(&config.state_dir, false)?;
     host::verify_update_parents(&config)?;
     let _lease = maintenance::lease(&config)?;
+    let initial_catalog = if !installed.exists() {
+        crate::host_update::prepare_initial_catalog(&config, source, &initial_host)?
+    } else {
+        None
+    };
+    if let Some(catalog) = &initial_catalog {
+        host::prepare_updates(&config, catalog)?;
+    }
     account()?;
     let identity = config.state_dir.join("installation-id");
     if !identity.exists() {
@@ -326,12 +347,19 @@ pub(super) fn bootstrap(path: &Path) -> Result<Value> {
     }
     config::private_json(&config.service_config(), &config)?;
     // Render only once on retained data. Stable updates own subsequent selected catalogs.
-    let installed = config.state_dir.join("host-catalog.json");
     if !installed.exists() {
-        let value = host::render(&config, &config.catalog_path)?;
+        let value = host::render(
+            &config,
+            initial_catalog.as_deref().unwrap_or(&config.catalog_path),
+        )?;
         config::private_json(&installed, &value)?;
     }
     let catalog = catalog(&config)?;
+    if config.initial_track.is_some()
+        || config.state_dir.join("updates/initial-track.json").exists()
+    {
+        crate::host_update::record_initial_catalog(&config, source, &initial_host)?;
+    }
     protect_state(&config, &catalog)?;
     write_units(&config, &catalog)?;
     maintenance::configure()?;

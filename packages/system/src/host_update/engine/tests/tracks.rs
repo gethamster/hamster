@@ -1,7 +1,7 @@
 use super::*;
 use crate::release_tracks::Track;
 
-fn publish(fixture: &Fixture, native_id: &str, generation: u64, enabled: bool) -> Value {
+pub(super) fn publish(fixture: &Fixture, native_id: &str, generation: u64, enabled: bool) -> Value {
     let envelope =
         fixture.source.objects.borrow()[&format!("releases/{native_id}/manifest.json")].clone();
     let native = super::super::super::verify::verify_envelope(

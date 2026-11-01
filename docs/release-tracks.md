@@ -75,6 +75,14 @@ open Studio browser. Explicit manual, nightly, and paused policies survive
 migration. Existing component pins hold track adoption until explicitly
 migrated.
 
+Managed native VMs explicitly select general release on their first boot. The
+controller preflights a full `local-linux-x86_64` native target and freezes its
+entry digest before creating infrastructure. The verified reader stages that
+exact catalog and publishes its feature defaults before any service starts;
+the baked image is only a bootstrap source. Missing or incompatible targets
+hold installation. Foundry's separate build environment keeps its existing
+bootstrap path. Retained installations keep their selected track and policy.
+
 `system tracks validate distribution/tracks.json` checks the source contract.
 `system tracks resolve distribution/tracks.json general-release TARGET` shows
 the exact entry and digest without installing anything. Runtime reports

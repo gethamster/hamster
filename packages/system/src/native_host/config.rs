@@ -21,6 +21,10 @@ pub struct Config {
     pub status_prefix: String,
     pub update_manifest_uri: String,
     pub trusted_public_key: PathBuf,
+    #[serde(default)]
+    pub initial_track: Option<crate::release_tracks::Track>,
+    #[serde(default)]
+    pub initial_track_digest: Option<String>,
 }
 pub(super) fn safe_path(path: &Path) -> Result<()> {
     let text = path.to_str().context("host path must be UTF-8")?;
@@ -85,6 +89,13 @@ impl Config {
         Ok(config)
     }
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.initial_track_digest
+                .as_ref()
+                .is_none_or(|digest| self.initial_track.is_some()
+                    && crate::host_update::model::hex(digest, 64)),
+            "initial track digest requires an explicit track and SHA256"
+        );
         ensure!(
             self.schema_version == 1 && self.enrollment == "deferred",
             "host requires schema 1 and explicit deferred enrollment"
