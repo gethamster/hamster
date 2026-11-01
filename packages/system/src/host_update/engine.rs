@@ -168,6 +168,7 @@ pub struct Acknowledgement {
 #[derive(Clone, Debug)]
 pub struct UpdateConfig {
     pub settings_updates_enabled: bool,
+    pub general_release_only: bool,
     pub state_dir: PathBuf,
     pub release_dir: PathBuf,
     pub catalog_path: PathBuf,
@@ -181,6 +182,7 @@ impl From<&crate::native_host::Config> for UpdateConfig {
     fn from(config: &crate::native_host::Config) -> Self {
         Self {
             settings_updates_enabled: config.settings_updates_enabled,
+            general_release_only: config.general_release_only,
             state_dir: config.state_dir.clone(),
             release_dir: config.release_dir.clone(),
             catalog_path: config.catalog_path.clone(),
@@ -241,6 +243,7 @@ impl<'a> Engine<'a> {
         )
     }
     pub fn pin(&self, id: &str, release: Option<&str>) -> Result<Value> {
+        self.require_unrestricted_update()?;
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
         ensure!(super::model::identifier(id), "invalid component identity");
         let mut selection = self.initialise()?;

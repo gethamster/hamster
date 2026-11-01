@@ -206,6 +206,26 @@ fn checked_config(path: &Path) -> Result<crate::native_host::Config> {
     crate::native_install::host::verify_update_parents(&config)?;
     Ok(config)
 }
+fn check_policy(config: &crate::native_host::Config, options: &Options) -> Result<()> {
+    if config.general_release_only {
+        ensure!(
+            options
+                .track
+                .is_none_or(|track| track == crate::release_tracks::Track::GeneralRelease),
+            "operator policy permits only general-release"
+        );
+        ensure!(
+            options.version.is_none()
+                && options.request.artifact.is_none()
+                && !matches!(
+                    options.action,
+                    Action::Pin | Action::Unpin | Action::InstallReader
+                ),
+            "operator policy requires a complete signed general-release track update"
+        );
+    }
+    Ok(())
+}
 pub(super) fn run(args: &[String]) -> Result<Value> {
     let options = options(args)?;
     ensure!(
@@ -213,6 +233,7 @@ pub(super) fn run(args: &[String]) -> Result<Value> {
         "native host updates require root on Linux"
     );
     let config = checked_config(&options.config)?;
+    check_policy(&config, &options)?;
     let source = MetadataStorage::new()?;
     let host = NativeHost {
         config_path: options.config,
@@ -288,6 +309,31 @@ mod tests {
     use super::*;
     fn args(s: &[&str]) -> Vec<String> {
         s.iter().map(|s| (*s).into()).collect()
+    }
+    #[test]
+    fn protected_cli_rejects_track_and_direct_release_bypasses_before_engine_creation() -> Result<()>
+    {
+        let config: crate::native_host::Config = serde_json::from_value(serde_json::json!({
+            "schema_version":1,"settings_updates_enabled":false,"general_release_only":true,
+            "tenant_id":"tenant","public_origin":"https://tenant.example.com",
+            "state_dir":"/var/lib/system","release_dir":"/opt/system","catalog_path":"/opt/system/catalog.json",
+            "enrollment":"deferred","artifact_bucket":"system-artifacts","status_bucket":"system-status",
+            "status_prefix":"runtime-status/tenant/","update_manifest_uri":"gs://system-artifacts/channels/stable.json",
+            "trusted_public_key":"/etc/system/key.pem","initial_track":"general-release"
+        }))?;
+        for input in [
+            vec!["--track", "early-release"],
+            vec!["--track", "developer-preview"],
+            vec!["--version", "r2"],
+            vec!["--component", "studio"],
+            vec!["--install-reader", "--version", "r2"],
+        ] {
+            assert!(check_policy(&config, &options(&args(&input))?).is_err());
+        }
+        assert!(options(&args(&["--track", "unknown"])).is_err());
+        check_policy(&config, &options(&args(&["--track", "general-release"]))?)?;
+        check_policy(&config, &options(&[])?)?;
+        Ok(())
     }
     #[test]
     fn reader_install_requires_an_explicit_release_and_separate_source_expectation() {

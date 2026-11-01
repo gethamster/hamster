@@ -194,6 +194,7 @@ impl Fixture {
         fs::write(image.join("manifest.json"), Self::sign(&key, &old)).unwrap();
         let config = UpdateConfig {
             settings_updates_enabled: false,
+            general_release_only: false,
             state_dir: state.clone(),
             release_dir: image.clone(),
             catalog_path: image.join("catalog.json"),

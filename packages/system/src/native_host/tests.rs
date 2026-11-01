@@ -4,6 +4,75 @@ fn config() -> Config {
 }
 
 #[test]
+fn protected_host_policy_is_strict_and_requires_explicit_general() -> Result<()> {
+    let mut value = serde_json::to_value(config())?;
+    value["general_release_only"] = json!("true");
+    assert!(serde_json::from_value::<Config>(value.clone()).is_err());
+    value["general_release_only"] = json!(true);
+    for track in [
+        json!(null),
+        json!("developer-preview"),
+        json!("early-release"),
+        json!("unknown"),
+    ] {
+        value["initial_track"] = track;
+        if let Ok(config) = serde_json::from_value::<Config>(value.clone()) {
+            assert!(config.validate().is_err());
+        }
+    }
+    value["initial_track"] = json!("general-release");
+    serde_json::from_value::<Config>(value)?.validate()?;
+    Ok(())
+}
+
+#[test]
+fn alternate_host_config_cannot_remove_enrolled_general_policy() -> Result<()> {
+    let _backend = mock::Guard::new();
+    let (_temporary, path, mut protected) = host_fixture()?;
+    protected.general_release_only = true;
+    protected.initial_track = Some(crate::release_tracks::Track::GeneralRelease);
+    config::private_json(&protected.service_config(), &protected)?;
+    let before = fs::read(protected.service_config())?;
+    protected.general_release_only = false;
+    config::private_json(&path, &protected)?;
+    assert!(Config::read(&path).is_err());
+    assert_eq!(fs::read(protected.service_config())?, before);
+    protected.general_release_only = true;
+    config::private_json(&path, &protected)?;
+    assert!(Config::read(&path)?.general_release_only);
+    Ok(())
+}
+
+#[test]
+fn protected_rebootstrap_rejects_unqualified_state_before_host_writes() -> Result<()> {
+    struct Unused;
+    impl crate::host_update::Storage for Unused {
+        fn fetch(&self, _: &str, _: &str, _: u64, _: &mut dyn std::io::Write) -> Result<bool> {
+            anyhow::bail!("unqualified state must fail before fetching")
+        }
+        fn report(&self, _: &str, _: &str, _: &[u8]) -> Result<()> {
+            anyhow::bail!("unqualified state must fail before reporting")
+        }
+    }
+    let _backend = mock::Guard::new();
+    let (_temporary, path, mut config) = host_fixture()?;
+    config.general_release_only = true;
+    config.initial_track = Some(crate::release_tracks::Track::GeneralRelease);
+    config::private_json(&path, &config)?;
+    fs::write(config.state_dir.join("host-catalog.json"), b"{}")?;
+    fs::write(&config.trusted_public_key, b"unused")?;
+    let before = mock::commands();
+    let error = lifecycle::bootstrap_with_source(&path, &Unused).unwrap_err();
+    assert!(error.to_string().contains("already qualified"), "{error:#}");
+    assert_eq!(mock::commands(), before);
+    assert!(!config.service_config().exists());
+    assert!(!config.state_dir.join("updates/selection.json").exists());
+    assert!(!config.state_dir.join(".maintenance.lock").exists());
+    assert!(!config.state_dir.join("installation-id").exists());
+    Ok(())
+}
+
+#[test]
 fn managed_firstboot_missing_track_writes_no_identity_or_units() -> Result<()> {
     struct Missing;
     impl crate::host_update::Storage for Missing {

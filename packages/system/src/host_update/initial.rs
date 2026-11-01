@@ -21,6 +21,25 @@ struct InitialTrack {
     digest: String,
 }
 
+/// Check retained protected state before replacing host configuration or services.
+pub(crate) fn verify_protected_installation(
+    config: &Config,
+    source: &dyn Storage,
+    host: &dyn Host,
+) -> Result<()> {
+    let engine = Engine {
+        config: config.into(),
+        state: super::state::State {
+            root: config.state_dir.join("updates"),
+        },
+        source,
+        host,
+        pem: fs::read_to_string(&config.trusted_public_key)?,
+    };
+    engine.initialise()?;
+    Ok(())
+}
+
 fn initial_envelope(
     config: &UpdateConfig,
     requested_track: Option<Track>,
@@ -44,6 +63,10 @@ fn initial_envelope(
     let track = requested_track
         .or_else(|| pending.as_ref().map(|value| value.track))
         .unwrap_or_default();
+    ensure!(
+        !config.general_release_only || track == Track::GeneralRelease,
+        "operator policy permits only general-release initial selection"
+    );
     ensure!(
         pending.as_ref().is_none_or(|value| value.track == track),
         "initial track intent changed"
@@ -108,6 +131,11 @@ fn initial_envelope(
         manifest.resolve(track, &target)?
     };
     let digest = entry.digest()?;
+    ensure!(
+        !config.general_release_only
+            || digest == manifest.resolve(Track::GeneralRelease, &target)?.digest()?,
+        "initial digest is not the signed general-release entry"
+    );
     Ok((envelope, InitialTrack { track, digest }))
 }
 

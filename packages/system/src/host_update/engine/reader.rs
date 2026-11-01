@@ -51,6 +51,22 @@ fn compatible_upgrade(next: &ArtifactPin, prior: &ArtifactPin) -> Result<bool> {
 }
 
 impl Engine<'_> {
+    pub(super) fn verify_protected_reader(&self, selected: &Applied) -> Result<()> {
+        if self.config.general_release_only
+            && let Some(reader) = self.state.read::<Reader>(RECORD)?
+        {
+            let helper = selected
+                .artifacts
+                .get("system-helper")
+                .context("qualified general-release helper is missing")?;
+            ensure!(
+                !compatible_upgrade(&reader.artifact, helper)? || helper == &reader.artifact,
+                "protected host has an independent reader outside its qualified general-release; existing state is unchanged"
+            );
+        }
+        Ok(())
+    }
+
     fn verify_reader(&self, reader: &Reader) -> Result<Resolved> {
         ensure!(reader.schema_version == 1, "unsupported reader receipt");
         let resolved = self.resolve_release(&reader.release_id)?;
@@ -109,6 +125,7 @@ impl Engine<'_> {
         release_id: &str,
         expected_source: Option<&str>,
     ) -> Result<Value> {
+        self.require_unrestricted_update()?;
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
         ensure!(
             !self.state.path("journal.json")?.exists()
