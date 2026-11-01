@@ -1,0 +1,365 @@
+#!/usr/bin/env python3
+"""Packaging fixtures are integrity checks, never Mac runtime qualification."""
+import copy
+import hashlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+def module(name, filename):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(filename))
+    value = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(value)
+    return value
+
+
+recipe = module("mac_recipe", "native-local-darwin.py")
+portable = module("portable_fixtures", "portable-native-release-test.py")
+MACHO = b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01" + b"\x00" * 24
+
+
+def bundle(path, name="bin/service", payload=MACHO):
+    with tarfile.open(path, "w:gz") as archive:
+        header = tarfile.TarInfo(name)
+        header.size, header.mode = len(payload), 0o755
+        archive.addfile(header, io.BytesIO(payload))
+
+
+class PackagingTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.repo = self.root / "source"
+        self.repo.mkdir()
+        for args in [["init", "-q"], ["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"]]:
+            subprocess.run(["git", *args], cwd=self.repo, check=True)
+        (self.repo / "source.txt").write_text("original source\n")
+        self.commit()
+        self.baseline = portable.catalog()
+        self.inputs = {}
+        for name, artifact in self.baseline["profile"]["artifacts"].items():
+            path = self.root / (name + ".tar.gz")
+            bundle(path)
+            artifact.update(sourceCommit=self.sha, sha256=recipe.sha(path), bytes=path.stat().st_size)
+            self.inputs[name] = {"archive": str(path)}
+        self.catalog = copy.deepcopy(self.baseline)
+        components = {("postgres" if name == "postgresql" else name): {"version": "1.0.0", "source_commit": self.sha, "artifacts": {}}
+                      for name in self.inputs}
+        release = {"release_id": "r1", "generation": 1, "components": components, "feature_flags": {}, "targets": {}}
+        self.manifest = {"schema_version": 1, "tracks": {name: copy.deepcopy(release) for name in recipe.TRACKS}}
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def commit(self):
+        subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "fixture"], cwd=self.repo, check=True)
+        self.sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        self.tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=self.repo, text=True).strip()
+
+    def changed_payload(self, name="studio", payload=MACHO):
+        (self.repo / "source.txt").write_text("changed source\n")
+        self.commit()
+        self.manifest["tracks"]["general-release"]["components"][name]["source_commit"] = self.sha
+        root = self.root / "payload"
+        (root / "bin").mkdir(parents=True)
+        (root / "bin/service").write_bytes(payload)
+        (root / "bin/service").chmod(0o755)
+        receipt = {"schemaVersion": 1, "artifact": name, "platform": recipe.PLATFORM,
+                   "sourceCommit": self.sha, "inputs": [{"sourceCommit": self.sha, "sourceTree": self.tree}],
+                   "files": recipe.files(root)}
+        path = self.root / "receipt.json"
+        path.write_text(json.dumps(receipt))
+        self.inputs[name] = {"payload": str(root), "receipt": str(path), "repository": str(self.repo)}
+        return root, path
+
+    def test_plan_retains_the_complete_existing_product(self):
+        before = copy.deepcopy(self.catalog)
+        with patch.object(subprocess, "run", side_effect=AssertionError("plan executed a build")):
+            result = recipe.plan(self.manifest, "general-release", self.catalog, self.baseline)
+        self.assertEqual(set(result["components"]),
+                         (set(self.baseline["profile"]["artifacts"]) - {"postgresql"}) | {"postgres"})
+        self.assertEqual(self.catalog, before)
+        self.assertTrue(all(row["action"] == "reuse" for row in result["components"].values()))
+        self.assertFalse(result["runtime_qualified"])
+
+    def test_missing_pin_or_removed_service_does_not_reduce_scope(self):
+        self.manifest["tracks"]["general-release"]["components"].pop("studio")
+        with self.assertRaisesRegex(ValueError, "omits catalog components: studio"):
+            recipe.plan(self.manifest, "general-release", self.catalog, self.baseline)
+        self.catalog["profile"]["services"].pop("discovery")
+        self.catalog["order"].remove("discovery")
+        with self.assertRaisesRegex(ValueError, "remove existing services"):
+            recipe.plan(self.manifest, "general-release", self.catalog, self.baseline)
+
+    def test_reused_archives_are_identical_and_topology_stays_owned_by_catalog(self):
+        output = self.root / "release"
+        result = recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, output)
+        expected_services = copy.deepcopy(self.baseline["profile"]["services"])
+        expected_services["postgres"]["artifact"] = "postgres"
+        self.assertEqual(result["profile"]["services"], expected_services)
+        self.assertEqual(result["applications"]["manifest"]["applications"]["agent"]["local"]["sourceRevision"],
+                         self.baseline["applications"]["manifest"]["applications"]["agent"]["local"]["sourceRevision"])
+        self.assertEqual(set(result["applications"]["manifest"]["assets"]),
+                         {item["archive"] for item in result["profile"]["artifacts"].values()})
+        self.assertEqual(result["order"], self.baseline["order"])
+        for name, artifact in result["profile"]["artifacts"].items():
+            self.assertEqual((output / artifact["archive"]).read_bytes(), Path(self.inputs["postgresql" if name == "postgres" else name]["archive"]).read_bytes())
+        self.assertFalse(recipe.load(output / "assembly-receipt.json")["runtime_qualified"])
+        with self.assertRaisesRegex(ValueError, "new absolute directory"):
+            recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, output)
+
+    def test_all_input_checks_precede_output_creation(self):
+        Path(self.inputs["studio"]["archive"]).write_bytes(b"changed")
+        output = self.root / "release"
+        with self.assertRaisesRegex(ValueError, "checksum or size"):
+            recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, output)
+        self.assertFalse(output.exists())
+
+    def test_same_source_does_not_override_an_existing_target_digest(self):
+        pin = self.manifest["tracks"]["general-release"]["components"]["studio"]
+        pin["artifacts"][recipe.TARGET] = {"sha256":"f" * 64,"bytes":1}
+        result = recipe.plan(self.manifest,"general-release",self.catalog,self.baseline)
+        self.assertEqual(result["components"]["studio"]["action"],"assemble-owning-build")
+        with self.assertRaisesRegex(ValueError,"owning build receipt"):
+            recipe.assemble(self.manifest,"general-release",self.catalog,self.baseline,self.inputs,self.root / "wrong-pin")
+        self.assertFalse((self.root / "wrong-pin").exists())
+
+    def test_changed_component_requires_owning_source_and_inventory(self):
+        root, receipt_path = self.changed_payload()
+        output = self.root / "release"
+        result = recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, output)
+        self.assertEqual(result["profile"]["artifacts"]["studio"]["sourceCommit"], self.sha)
+        self.assertEqual((output / result["profile"]["artifacts"]["agent"]["archive"]).read_bytes(), Path(self.inputs["agent"]["archive"]).read_bytes())
+        receipt = recipe.load(receipt_path)
+        receipt["inputs"][0]["sourceTree"] = "0" * 40
+        receipt_path.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(ValueError, "source tree differs"):
+            recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, self.root / "wrong-source")
+        receipt["inputs"][0]["sourceTree"] = self.tree
+        receipt_path.write_text(json.dumps(receipt))
+        (root / "bin/service").write_bytes(MACHO + b"unrecorded")
+        with self.assertRaisesRegex(ValueError, "recorded inventory"):
+            recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, self.root / "changed-files")
+
+    def test_foreign_executables_private_state_and_links_are_rejected(self):
+        root, _ = self.changed_payload(payload=b"\x7fELF" + b"\0" * 32)
+        with self.assertRaisesRegex(ValueError, "foreign or universal"):
+            recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, self.root / "foreign")
+        (root / "state.sqlite").write_bytes(b"private")
+        with self.assertRaisesRegex(ValueError, "private runtime"):
+            recipe.files(root)
+        (root / "state.sqlite").unlink()
+        (root / "link").symlink_to(self.root)
+        with self.assertRaisesRegex(ValueError, "link or special"):
+            recipe.files(root)
+
+    def test_new_archives_have_deterministic_bytes(self):
+        self.changed_payload()
+        outputs = [self.root / "one", self.root / "two"]
+        results = [recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, output) for output in outputs]
+        self.assertEqual(results[0], results[1])
+        artifact = results[0]["profile"]["artifacts"]["studio"]["archive"]
+        self.assertEqual((outputs[0] / artifact).read_bytes(), (outputs[1] / artifact).read_bytes())
+
+    def test_changed_payload_during_archiving_is_not_published(self):
+        root, _ = self.changed_payload()
+        original = recipe.archive
+        def concurrent_change(payload, inventory, output):
+            (root / "bin/service").write_bytes(b"\x00" + MACHO[1:])
+            return original(payload, inventory, output)
+        with patch.object(recipe, "archive", concurrent_change), self.assertRaisesRegex(ValueError, "size differs|changed during"):
+            recipe.assemble(self.manifest,"general-release",self.catalog,self.baseline,self.inputs,self.root / "changed-during")
+        self.assertFalse((self.root / "changed-during").exists())
+
+    def openshell_payload(self, version="0.1.6-system.1"):
+        root = self.root / "openshell"
+        (root / "bin").mkdir(parents=True)
+        inputs = []
+        for role, executable in (("cli", "openshell"), ("gateway", "openshell-gateway")):
+            asset = executable + "-aarch64-apple-darwin.tar.gz"
+            path = self.root / asset
+            bundle(path, executable)
+            (root / "bin" / executable).write_bytes(MACHO)
+            (root / "bin" / executable).chmod(0o755)
+            inputs.append({"role":role,"asset":asset,"path":str(path),
+                           "sha256":recipe.sha(path),"bytes":path.stat().st_size})
+        row = {"version":version,"source_commit":self.sha,"artifacts":{}}
+        receipt = {"schemaVersion":1,"artifact":"openshell","platform":recipe.PLATFORM,
+                   "version":version,"sourceCommit":self.sha,"inputs":inputs,"files":recipe.files(root)}
+        return root, row, receipt
+
+    def test_openshell_normalization_is_bound_to_both_owning_release_archives(self):
+        root, row, receipt = self.openshell_payload()
+        recipe.owning_payload("openshell", row, root, receipt, self.repo, self.catalog)
+        (root / "bin/openshell").write_bytes(MACHO + b"changed")
+        receipt["files"] = recipe.files(root)
+        with self.assertRaisesRegex(ValueError, "differs from owning archive"):
+            recipe.owning_payload("openshell", row, root, receipt, self.repo, self.catalog)
+
+    def test_changed_openshell_release_uses_selected_manifest_version_and_source(self):
+        (self.repo / "source.txt").write_text("future OpenShell source")
+        self.commit()
+        root, row, receipt = self.openshell_payload(version="0.2.0-system.2")
+        self.manifest["tracks"]["general-release"]["components"]["openshell"] = row
+        self.catalog["profile"]["artifacts"]["openshell"] = {}
+        self.catalog["profile"]["services"]["openshell"] = {"artifact":"openshell","executable":"bin/openshell"}
+        self.catalog["order"].append("openshell")
+        path = self.root / "openshell-receipt.json"
+        path.write_text(json.dumps(receipt))
+        self.inputs["openshell"] = {"payload":str(root),"receipt":str(path),"repository":str(self.repo)}
+        output = self.root / "future-release"
+        result = recipe.assemble(self.manifest,"general-release",self.catalog,self.baseline,self.inputs,output)
+        self.assertEqual(result["profile"]["artifacts"]["openshell"]["sourceCommit"],self.sha)
+        proof = recipe.load(output / "assembly-receipt.json")["artifacts"]["openshell"]
+        self.assertEqual(proof["version"],"0.2.0-system.2")
+        self.assertFalse(recipe.load(output / "assembly-receipt.json")["runtime_qualified"])
+
+    def test_openshell_provenance_must_match_selected_version_source_and_both_roles(self):
+        root, row, receipt = self.openshell_payload()
+        for field, value in (("version","other-version"),("sourceCommit","0" * 40)):
+            changed = {**receipt,field:value}
+            with self.assertRaisesRegex(ValueError,"identity differs|version differs"):
+                recipe.owning_payload("openshell",row,root,changed,self.repo,self.catalog)
+        for acquisitions in (receipt["inputs"][:1], [receipt["inputs"][0]] * 2):
+            with self.assertRaisesRegex(ValueError,"CLI and gateway"):
+                recipe.owning_payload("openshell",row,root,{**receipt,"inputs":acquisitions},self.repo,self.catalog)
+        changed = copy.deepcopy(receipt)
+        changed["inputs"][0]["sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError,"checksum or size"):
+            recipe.owning_payload("openshell",row,root,changed,self.repo,self.catalog)
+
+    def legacy_postgres(self):
+        archive = Path(self.inputs["postgresql"]["archive"])
+        self.baseline["profile"]["services"]["postgres"] = {
+            "artifact":"postgresql", "executable":"bin/service", "arguments":["-D","{state}/data/postgresql"],
+            "stateDirectories":["data/postgresql"]}
+        self.baseline["initialise"] = [{"artifact":"postgresql","arguments":["{state}/data/postgresql"],
+                                        "unlessExists":"data/postgresql/PG_VERSION"}]
+        self.catalog = copy.deepcopy(self.baseline)
+        self.manifest["tracks"]["general-release"]["components"]["postgres"] = {
+            "version":"17.11","source_commit":self.sha,"artifacts":{}}
+        self.inputs["postgresql"] = {"archive":str(archive)}
+        return archive
+
+    def test_postgres_alias_preserves_archive_bytes_and_storage_paths(self):
+        original = self.legacy_postgres()
+        before = copy.deepcopy(self.catalog)
+        output = self.root / "postgres-release"
+        result = recipe.assemble(self.manifest,"general-release",self.catalog,self.baseline,self.inputs,output)
+        self.assertEqual(self.catalog,before)
+        self.assertNotIn("postgresql",result["profile"]["artifacts"])
+        archive = result["profile"]["artifacts"]["postgres"]
+        self.assertEqual((output / archive["archive"]).read_bytes(),original.read_bytes())
+        self.assertEqual(result["profile"]["services"]["postgres"],
+                         {**before["profile"]["services"]["postgres"],"artifact":"postgres"})
+        self.assertEqual(result["initialise"],[{**before["initialise"][0],"artifact":"postgres"}])
+        proof = recipe.load(output / "assembly-receipt.json")
+        self.assertEqual(proof["artifact_aliases"],{"postgresql":"postgres"})
+        self.assertEqual(proof["artifacts"]["postgres"]["artifact_id"],"postgresql")
+
+    def test_canonical_postgres_keeps_its_dependency_kind_in_portable_release(self):
+        payload = portable.build(recipe.normalized_catalog(self.catalog))
+        self.assertEqual(payload["artifacts"]["postgres"]["kind"],"dependency")
+
+    def test_postgres_alias_preserves_owning_receipt_identity(self):
+        self.legacy_postgres()
+        root, path = self.changed_payload(name="postgres")
+        receipt = recipe.load(path)
+        receipt["artifact"] = "postgresql"
+        path.write_text(json.dumps(receipt))
+        del self.inputs["postgresql"]
+        output = self.root / "new-postgres"
+        result = recipe.assemble(self.manifest,"general-release",self.catalog,self.baseline,self.inputs,output)
+        self.assertEqual(result["profile"]["artifacts"]["postgres"]["sourceCommit"],self.sha)
+        receipt["artifact"] = "unrelated-database"
+        path.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(ValueError,"identity differs"):
+            recipe.assemble(self.manifest,"general-release",self.catalog,self.baseline,self.inputs,self.root / "wrong-db")
+
+    def test_postgres_alias_rejects_ambiguous_catalog_or_inputs(self):
+        self.legacy_postgres()
+        self.catalog["profile"]["artifacts"]["postgres"] = copy.deepcopy(self.catalog["profile"]["artifacts"]["postgresql"])
+        with self.assertRaisesRegex(ValueError,"ambiguous.*postgres"):
+            recipe.plan(self.manifest,"general-release",self.catalog,self.baseline)
+        del self.catalog["profile"]["artifacts"]["postgres"]
+        self.inputs["postgres"] = self.inputs["postgresql"]
+        with self.assertRaisesRegex(ValueError,"ambiguous.*postgres"):
+            recipe.assemble(self.manifest,"general-release",self.catalog,self.baseline,self.inputs,self.root / "both")
+        components = self.manifest["tracks"]["general-release"]["components"]
+        components["postgresql"] = components["postgres"]
+        with self.assertRaisesRegex(ValueError,"ambiguous postgres component pins"):
+            recipe.plan(self.manifest,"general-release",self.catalog,self.baseline)
+
+    def test_owning_identity_augmentation_retains_canonical_postgres_reference(self):
+        path = Path(__file__).resolve().parents[1] / "apps/studio/deploy/identity/assemble-native.py"
+        spec = importlib.util.spec_from_file_location("identity_assembler",path)
+        identity = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(identity)
+        archive = self.root / "identity.tar.gz"
+        receipt = {"upstreamCommit":identity.boot.REVISION,"loopbackOnly":True,
+                   "binarySha256":hashlib.sha256(MACHO).hexdigest(),"platform":recipe.PLATFORM}
+        with tarfile.open(archive,"w:gz") as output:
+            for name, content in {"bin/zitadel":MACHO,"bin/run.py":b"# fixture\n",
+                                  "identity-build.json":json.dumps(receipt).encode()}.items():
+                member = tarfile.TarInfo(name)
+                member.size, member.mode = len(content), 0o755
+                output.addfile(member,io.BytesIO(content))
+        augmented = identity.assemble(self.catalog,archive,"http://localhost:17410",17481)
+        normalized = recipe.normalized_catalog(augmented)
+        self.assertIn("{artifact:postgres}/bin/psql",normalized["profile"]["services"]["identity"]["arguments"])
+        self.assertIn("{artifact:postgresql}/bin/psql",augmented["profile"]["services"]["identity"]["arguments"])
+        self.assertEqual(normalized["files"],augmented["files"])
+        self.assertIn("password={config:postgres.POSTGRES_PASSWORD}",normalized["files"][-1]["content"])
+
+    def test_agent_cannot_change_the_existing_local_model_identity(self):
+        root, path = self.changed_payload()
+        package = root / "agent-package"
+        package.mkdir()
+        execution = {"profile":"local","sandboxBackend":"process","modelProvider":"chatgpt",
+                     "modelId":"gpt-6.1-sol","contextWindowTokens":32768}
+        manifest = {"source":{"gitCommit":self.sha,"dirty":False},
+                    "platform":{"os":"Darwin","architecture":"arm64","rustTarget":"aarch64-apple-darwin"},
+                    "build":{"execution":{**execution,"modelProvider":"vertex"}}}
+        (package / "manifest.json").write_text(json.dumps(manifest))
+        receipt = recipe.load(path)
+        receipt.update(artifact="agent",files=recipe.files(root))
+        catalog = copy.deepcopy(self.catalog)
+        catalog["applications"]["agentPath"] = "agent-package"
+        catalog["applications"]["manifest"]["applications"]["agent"]["local"]["execution"] = execution
+        with self.assertRaisesRegex(ValueError,"execution identity differs"):
+            recipe.owning_payload("agent",{"version":"1.0.0","source_commit":self.sha},root,receipt,self.repo,catalog)
+
+    def test_mac_controller_does_not_claim_a_missing_or_mislabeled_linux_node(self):
+        root, path = self.changed_payload()
+        receipt = recipe.load(path)
+        receipt["artifact"] = "openshell-kata"
+        row = {"version":"1.0.0","source_commit":self.sha}
+        with self.assertRaisesRegex(ValueError,"Linux ARM64 node identity"):
+            recipe.owning_payload("openshell-kata",row,root,receipt,self.repo,self.catalog)
+        receipt["node"] = {"platform":recipe.PLATFORM,"source_commit":self.sha,"archive":"node.tar.gz"}
+        with self.assertRaisesRegex(ValueError,"Linux ARM64 node identity"):
+            recipe.owning_payload("openshell-kata",row,root,receipt,self.repo,self.catalog)
+
+    def test_duplicate_metadata_and_partial_inputs_are_rejected(self):
+        path = self.root / "duplicate.json"
+        path.write_text('{"track":1,"track":2}')
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            recipe.load(path)
+        inputs = {key:value for key,value in self.inputs.items() if key != "agent"}
+        with self.assertRaisesRegex(ValueError, "exactly the complete"):
+            recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, inputs, self.root / "partial")
+        self.catalog["profile"]["artifacts"]["../outside"] = {}
+        with self.assertRaisesRegex(ValueError, "archive identifier"):
+            recipe.plan(self.manifest,"general-release",self.catalog,self.baseline)
+
+
+if __name__ == "__main__":
+    unittest.main()

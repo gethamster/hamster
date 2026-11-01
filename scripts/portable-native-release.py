@@ -21,7 +21,7 @@ HEX = re.compile(r'[0-9a-f]+\Z')
 MAX_MANIFEST = 2 * 1024 * 1024
 MAX_ARTIFACT = 2 * 1024 * 1024 * 1024
 APPLICATIONS = {'agent', 'bridge', 'clickstack', 'discovery', 'horde', 'openshell', 'openshell-kata', 'releases', 'runs', 'sandbox-access', 'sandbox-preview', 'signals', 'studio', 'system-helper', 'walgit'}
-DEPENDENCIES = {'clickhouse', 'codex', 'go', 'mongodb', 'native-tools', 'node', 'postgresql', 'rust', 'rustfs', 'zitadel'}
+DEPENDENCIES = {'clickhouse', 'codex', 'go', 'mongodb', 'native-tools', 'node', 'postgres', 'postgresql', 'rust', 'rustfs', 'zitadel'}
 REQUIRED_SERVICES = {'admission', 'agent', 'bridge', 'clickhouse', 'clickstack', 'clickstack-api', 'discovery', 'horde', 'horde-setup', 'mongodb', 'postgres', 'releases', 'runs', 'rustfs', 'signals', 'studio', 'walgit', 'identity'}
 
 
