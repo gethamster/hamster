@@ -176,28 +176,62 @@ class PackagingTests(unittest.TestCase):
             recipe.assemble(self.manifest,"general-release",self.catalog,self.baseline,self.inputs,self.root / "changed-during")
         self.assertFalse((self.root / "changed-during").exists())
 
-    def test_openshell_normalization_is_bound_to_both_owning_release_archives(self):
+    def openshell_payload(self, version="0.1.6-system.1"):
         root = self.root / "openshell"
         (root / "bin").mkdir(parents=True)
-        archives = {}
         inputs = []
-        for executable in ("openshell", "openshell-gateway"):
+        for role, executable in (("cli", "openshell"), ("gateway", "openshell-gateway")):
             asset = executable + "-aarch64-apple-darwin.tar.gz"
             path = self.root / asset
             bundle(path, executable)
             (root / "bin" / executable).write_bytes(MACHO)
             (root / "bin" / executable).chmod(0o755)
-            archives[asset] = recipe.sha(path), path.stat().st_size
-            inputs.append({"asset":asset,"path":str(path)})
-        row = {"version":"0.1.6-system.1","source_commit":self.sha}
+            inputs.append({"role":role,"asset":asset,"path":str(path),
+                           "sha256":recipe.sha(path),"bytes":path.stat().st_size})
+        row = {"version":version,"source_commit":self.sha,"artifacts":{}}
         receipt = {"schemaVersion":1,"artifact":"openshell","platform":recipe.PLATFORM,
-                   "sourceCommit":self.sha,"inputs":inputs,"files":recipe.files(root)}
-        with patch.object(recipe, "OPENSHELL", {**row,"archives":archives}):
+                   "version":version,"sourceCommit":self.sha,"inputs":inputs,"files":recipe.files(root)}
+        return root, row, receipt
+
+    def test_openshell_normalization_is_bound_to_both_owning_release_archives(self):
+        root, row, receipt = self.openshell_payload()
+        recipe.owning_payload("openshell", row, root, receipt, self.repo, self.catalog)
+        (root / "bin/openshell").write_bytes(MACHO + b"changed")
+        receipt["files"] = recipe.files(root)
+        with self.assertRaisesRegex(ValueError, "differs from owning archive"):
             recipe.owning_payload("openshell", row, root, receipt, self.repo, self.catalog)
-            (root / "bin/openshell").write_bytes(MACHO + b"changed")
-            receipt["files"] = recipe.files(root)
-            with self.assertRaisesRegex(ValueError, "differs from owning archive"):
-                recipe.owning_payload("openshell", row, root, receipt, self.repo, self.catalog)
+
+    def test_changed_openshell_release_uses_selected_manifest_version_and_source(self):
+        (self.repo / "source.txt").write_text("future OpenShell source")
+        self.commit()
+        root, row, receipt = self.openshell_payload(version="0.2.0-system.2")
+        self.manifest["tracks"]["general-release"]["components"]["openshell"] = row
+        self.catalog["profile"]["artifacts"]["openshell"] = {}
+        self.catalog["profile"]["services"]["openshell"] = {"artifact":"openshell","executable":"bin/openshell"}
+        self.catalog["order"].append("openshell")
+        path = self.root / "openshell-receipt.json"
+        path.write_text(json.dumps(receipt))
+        self.inputs["openshell"] = {"payload":str(root),"receipt":str(path),"repository":str(self.repo)}
+        output = self.root / "future-release"
+        result = recipe.assemble(self.manifest,"general-release",self.catalog,self.baseline,self.inputs,output)
+        self.assertEqual(result["profile"]["artifacts"]["openshell"]["sourceCommit"],self.sha)
+        proof = recipe.load(output / "assembly-receipt.json")["artifacts"]["openshell"]
+        self.assertEqual(proof["version"],"0.2.0-system.2")
+        self.assertFalse(recipe.load(output / "assembly-receipt.json")["runtime_qualified"])
+
+    def test_openshell_provenance_must_match_selected_version_source_and_both_roles(self):
+        root, row, receipt = self.openshell_payload()
+        for field, value in (("version","other-version"),("sourceCommit","0" * 40)):
+            changed = {**receipt,field:value}
+            with self.assertRaisesRegex(ValueError,"identity differs|version differs"):
+                recipe.owning_payload("openshell",row,root,changed,self.repo,self.catalog)
+        for acquisitions in (receipt["inputs"][:1], [receipt["inputs"][0]] * 2):
+            with self.assertRaisesRegex(ValueError,"CLI and gateway"):
+                recipe.owning_payload("openshell",row,root,{**receipt,"inputs":acquisitions},self.repo,self.catalog)
+        changed = copy.deepcopy(receipt)
+        changed["inputs"][0]["sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError,"checksum or size"):
+            recipe.owning_payload("openshell",row,root,changed,self.repo,self.catalog)
 
     def test_agent_cannot_change_the_existing_local_model_identity(self):
         root, path = self.changed_payload()

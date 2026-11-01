@@ -12,8 +12,10 @@ existing ``archive`` path or ``payload``, ``receipt``, ``repository`` paths. New
 payloads use the owning native builder's schemaVersion/artifact/platform/
 sourceCommit/inputs/files receipt. Source inputs must include the selected
 sourceCommit and sourceTree. OpenShell release inputs retain both original asset
-paths; OpenShell-Kata receipts additionally identify the separate Linux ARM64
-node archive. Receipt validation is build evidence, never runtime qualification.
+paths plus role (cli/gateway), asset name, sha256 and bytes. Their enclosing
+receipt must match the selected version/source. OpenShell-Kata receipts also
+identify the separate Linux ARM64 node archive. Receipt validation is build
+evidence, never runtime qualification.
 """
 import argparse
 import copy
@@ -44,14 +46,6 @@ RECIPES = {
     "sandbox-preview": "packages/sandbox-preview/Cargo.toml",
     "openshell-kata": "oss-openshell-kata/Cargo.toml (Mac controller; Linux ARM64 node separately)",
     "openshell": "qualified OpenShell release archives",
-}
-OPENSHELL = {
-    "version": "0.1.6-system.1",
-    "source_commit": "c3d710e6149b2481c1188ee2a270c02109d08d5e",
-    "archives": {
-        "openshell-aarch64-apple-darwin.tar.gz": ("d7a2d3019ee7b0dfd5559a2272a7173eeef0a4275c9ad7f99dab9c2c14e0e7a5", 9619450),
-        "openshell-gateway-aarch64-apple-darwin.tar.gz": ("4b48caa9506eb669c7c71e027784cf7690b3c590a27cec17f35477e8e5213d1f", 36949750),
-    },
 }
 
 
@@ -208,15 +202,18 @@ def owning_payload(name, row, root, receipt, repository, catalog):
     inventory = files(root)
     require(receipt.get("files") == inventory, "owning build payload differs from its recorded inventory")
     if name == "openshell":
-        require(row["version"] == OPENSHELL["version"] and row["source_commit"] == OPENSHELL["source_commit"],
-                "OpenShell must use the qualified owning release")
-        acquisitions = {item.get("asset"):item for item in receipt.get("inputs", [])}
-        require(len(acquisitions) == len(receipt.get("inputs", []))
-                and set(acquisitions) == set(OPENSHELL["archives"]), "both qualified OpenShell Mac archives required")
-        for asset, (digest, size) in OPENSHELL["archives"].items():
-            source = Path(acquisitions[asset].get("path", ""))
-            check_file(source, digest, size)
-            executable = "openshell-gateway" if asset.startswith("openshell-gateway-") else "openshell"
+        require(receipt.get("version") == row["version"], "owning OpenShell release version differs")
+        inputs = receipt.get("inputs", [])
+        require(isinstance(inputs, list) and len(inputs) == 2 and all(isinstance(item, dict) for item in inputs),
+                "owning OpenShell CLI and gateway provenance required")
+        acquisitions = {item.get("role"):item for item in inputs}
+        require(set(acquisitions) == {"cli", "gateway"}, "owning OpenShell CLI and gateway provenance required")
+        require(all(relative(item.get("asset")) for item in inputs)
+                and len({item["asset"] for item in inputs}) == 2, "distinct owning OpenShell assets required")
+        for role, executable in (("cli", "openshell"), ("gateway", "openshell-gateway")):
+            acquisition = acquisitions[role]
+            source = Path(acquisition.get("path", ""))
+            check_file(source, acquisition.get("sha256"), acquisition.get("bytes"))
             with tarfile.open(source) as bundle:
                 members = bundle.getmembers()
                 require(all(relative(member.name.rstrip("/")) and (member.isdir() or member.isfile())
