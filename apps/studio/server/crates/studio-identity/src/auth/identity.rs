@@ -842,13 +842,13 @@ async fn passkey_begin(
     Json(i): Json<PasskeyBegin>,
 ) -> AppResult<Response> {
     preauth(&s, &h, &i.login_token)?;
-    // The discovered handle is only a selector; ZITADEL must verify a fresh assertion.
-    let user = match (i.user_id.as_deref(), i.login_name.as_deref()) {
+    let checks = match (i.user_id.as_deref(), i.login_name.as_deref()) {
         (Some(id), None) => {
             segment(id)?;
-            json!({"userId": id})
+            json!({"user": {"userId": id}})
         }
-        (None, Some(email)) => json!({"loginName": email_address(email)?}),
+        (None, Some(email)) => json!({"user": {"loginName": email_address(email)?}}),
+        (None, None) => json!({}),
         _ => return Err(AppError::Invalid("Choose one sign-in account.".into())),
     };
     let z = ZitadelClient::for_state(&s)?;
@@ -857,7 +857,7 @@ async fn passkey_begin(
         .host_str()
         .ok_or(AppError::Unauthorized)?
         .to_owned();
-    let v=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":user},"challenges":{"webAuthN":{"domain":domain,"userVerificationRequirement":"USER_VERIFICATION_REQUIREMENT_REQUIRED"}},"lifetime":"300s"}))).await?;
+    let v=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":checks,"challenges":{"webAuthN":{"domain":domain,"userVerificationRequirement":"USER_VERIFICATION_REQUIREMENT_REQUIRED"}},"lifetime":"300s"}))).await?;
     let flow = random()?;
     sqlx::query("DELETE FROM identity_login_flows WHERE expires_at<=now()")
         .execute(&s.pool)

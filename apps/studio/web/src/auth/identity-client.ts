@@ -78,17 +78,3 @@ export function assertionOptions(value: any): PublicKeyCredentialRequestOptions 
   return { ...options, challenge: decode(options.challenge), allowCredentials: options.allowCredentials?.map((c: any) => ({ ...c, id: decode(c.id) })) };
 }
 export function expiry(expiresIn?: number) { return Date.now() + Math.min(Math.max(expiresIn || 300, 1), 300) * 1000; }
-
-// Discovery identifies an account; only the subsequent provider assertion authenticates it.
-export async function discoverPasskey(signal: AbortSignal, mediation: CredentialMediationRequirement = 'optional'): Promise<string> {
-  if (!window.PublicKeyCredential || !navigator.credentials) throw new Error('Passkeys are unavailable in this browser. Use your password or another sign-in option.');
-  const credential = await navigator.credentials.get({
-    publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: window.location.hostname, allowCredentials: [], userVerification: 'required', timeout: 300_000 },
-    mediation, signal,
-  }) as PublicKeyCredential | null;
-  const handle = (credential?.response as AuthenticatorAssertionResponse | undefined)?.userHandle;
-  if (!handle) throw new Error('This passkey cannot identify your account. Enter your email to use it, or choose another sign-in option.');
-  const userId = new TextDecoder('utf-8', { fatal: true }).decode(handle);
-  if (!/^[a-zA-Z0-9_-]{1,200}$/.test(userId)) throw new Error('This passkey cannot identify your account.');
-  return userId;
-}
