@@ -1,9 +1,9 @@
+import { HamsterLogo } from "./HamsterLogo";
 import { AccountMenu } from "./AccountMenu";
 import { PinnedNavigationItem } from "./PinnedNavigationItem";
 import { ResizeHandle } from "./ResizeHandle";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
-  Layers2,
   Library,
   Mail,
   Menu,
@@ -218,7 +218,7 @@ export function WorkspaceNavigation({
           <Menu size={20} />
         </Button>
         <div className="nav-brand">
-          <Layers2 size={21} aria-hidden="true" />
+          <HamsterLogo width={21} height={20} aria-hidden="true" />
           <span>Studio</span>
         </div>
         <Button
@@ -240,7 +240,7 @@ export function WorkspaceNavigation({
           >
             <div className="mobile-navigation-drawer-header">
               <Dialog.Title className="nav-brand">
-                <Layers2 size={21} aria-hidden="true" />Studio
+                <HamsterLogo width={21} height={20} aria-hidden="true" />Studio
               </Dialog.Title>
               <Dialog.Close
                 render={<Button variant="ghost" size="icon" aria-label="Close navigation" />}
@@ -264,7 +264,7 @@ export function WorkspaceNavigation({
             title="Open menu"
             onClick={() => changeCollapsed(false)}
           >
-            <Layers2 className="nav-logo-icon" size={21} aria-hidden="true" />
+            <HamsterLogo className="nav-logo-icon" width={21} height={20} aria-hidden="true" />
             <PanelLeftOpen
               className="nav-open-icon"
               size={21}
@@ -274,7 +274,7 @@ export function WorkspaceNavigation({
           </div>
         ) : (
           <div className="nav-brand">
-            <Layers2 size={21} aria-hidden="true" />
+            <HamsterLogo width={21} height={20} aria-hidden="true" />
             <span>Studio</span>
           </div>
         )}
