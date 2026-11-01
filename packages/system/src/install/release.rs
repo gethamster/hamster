@@ -100,6 +100,17 @@ pub(super) fn cache_asset(
     cache: &Path,
     downloads: &Path,
 ) -> Result<PathBuf> {
+    cache_asset_with(source, asset, manifest, cache, downloads, download_asset)
+}
+
+fn cache_asset_with(
+    source: &ReleaseSource,
+    asset: &str,
+    manifest: &Value,
+    cache: &Path,
+    downloads: &Path,
+    download: impl FnOnce(&str, &Path, &str, u64) -> Result<PathBuf>,
+) -> Result<PathBuf> {
     safe_name(asset)?;
     let cached = cache.join(asset);
     if let Ok(metadata) = fs::symlink_metadata(&cached) {
@@ -124,9 +135,9 @@ pub(super) fn cache_asset(
             pin.validate()?;
             ensure!(
                 uri.starts_with("https://github.com/gethamster/"),
-                "distribution assets require public immutable System repository URLs"
+                "distribution assets require immutable GitHub release URLs"
             );
-            download_public(uri, downloads, asset, limit)?
+            download(uri, downloads, asset, limit)?
         } else {
             fetch(source, asset, downloads, limit)?
         };
@@ -138,6 +149,47 @@ pub(super) fn cache_asset(
     archive::verify(&cached, &manifest["assets"][asset])?;
     Ok(cached)
 }
+
+fn download_asset(uri: &str, directory: &Path, asset: &str, limit: u64) -> Result<PathBuf> {
+    download_asset_with(
+        uri,
+        directory,
+        asset,
+        limit,
+        download_public,
+        crate::host_update::fetch_release_asset,
+    )
+}
+
+fn download_asset_with(
+    uri: &str,
+    directory: &Path,
+    asset: &str,
+    limit: u64,
+    public: impl FnOnce(&str, &Path, &str, u64) -> Result<PathBuf>,
+    authenticated: impl FnOnce(&str, u64, &mut dyn std::io::Write) -> Result<()>,
+) -> Result<PathBuf> {
+    use std::io::Write;
+    if let Ok(path) = public(uri, directory, asset, limit) {
+        return Ok(path);
+    }
+    // Credentials remain scoped to the two existing System repository aliases.
+    crate::host_update::model::github_asset(uri)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+    authenticated(uri, limit, temporary.as_file_mut())?;
+    ensure!(
+        temporary.as_file().metadata()?.len() <= limit,
+        "release asset exceeds declared size"
+    );
+    temporary.flush()?;
+    let destination = directory.join(asset);
+    temporary.persist(&destination)?;
+    Ok(destination)
+}
+
+#[cfg(test)]
+#[path = "release_transport_tests.rs"]
+mod transport_tests;
 fn fetch(source: &ReleaseSource, asset: &str, directory: &Path, limit: u64) -> Result<PathBuf> {
     safe_name(asset)?;
     match source {
