@@ -29,11 +29,12 @@ jobs:
     timeout-minutes: 12
     steps:
       - name: Create release proposal token
+        if: github.event_name != 'workflow_dispatch' || !inputs.validate_only
         id: release-proposal-token
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
         with:
-          app-id: ${{ vars.OSS_CI_APP_ID }}
-          private-key: ${{ secrets.OSS_CI_APP_PRIVATE_KEY }}
+          app-id: ${{ vars.SYSTEM_RELEASE_APP_ID }}
+          private-key: ${{ secrets.SYSTEM_RELEASE_APP_PRIVATE_KEY }}
           owner: gethamster
           repositories: oss-system
           permission-contents: write
@@ -42,7 +43,7 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
-          token: ${{ steps.release-proposal-token.outputs.token }}
+          token: ${{ steps.release-proposal-token.outputs.token || github.token }}
       - name: Create read-only release tooling token
         id: release-tools-token
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
@@ -55,7 +56,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: gethamster/oss-sre
-          ref: 3ca523223f2f3bccceaba173447081e4522fef64
+          ref: e420b5a07af1c59968cb1b2331ffca45b43cc5b1
           path: release-tools
           token: ${{ steps.release-tools-token.outputs.token }}
           persist-credentials: false
@@ -76,7 +77,7 @@ jobs:
       - name: Verify private release inputs without publication
         if: steps.operation.outputs.kind == 'preflight'
         env:
-          GH_TOKEN: ${{ steps.release-proposal-token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
         run: python3 scripts/release-track-automation.py preflight --tools-dir release-tools/scripts
       - name: Propose authenticated component update
         if: steps.operation.outputs.kind == 'component'
