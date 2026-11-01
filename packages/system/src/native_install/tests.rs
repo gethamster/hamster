@@ -146,6 +146,17 @@ fn installs_reconciles_and_stops_verified_native_services() -> Result<()> {
         ..options.clone()
     };
     assert_eq!(run("start", &lifecycle)?["ready"], true);
+    let before_reinstall = fs::read(&receipt_path)?;
+    let default_reinstall = InstallOptions {
+        source: ReleaseSource::Github("latest".into()),
+        ..lifecycle.clone()
+    };
+    assert_eq!(run("install", &default_reinstall)?["ready"], true);
+    assert_eq!(
+        fs::read(&receipt_path)?,
+        before_reinstall,
+        "ordinary reinstall must retain installed selection"
+    );
     assert_eq!(recorded_offset(&receipt)?, 1000);
     let conflict = InstallOptions {
         port_offset: 1001,
@@ -270,5 +281,59 @@ fn native_git_proxy_uses_owning_credentials_and_declared_walgit_port() -> Result
     configure::git_proxy(&mut catalog, "local", &state)?;
     let actual: Value = serde_json::from_slice(&fs::read(&target)?)?;
     assert_eq!(actual["projects"][0], customized["projects"][0]);
+    Ok(())
+}
+
+#[test]
+fn explicit_native_track_never_falls_back_to_an_unsigned_catalog() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    fs::write(source.path().join("native.json"), b"{}")?;
+    for track in [
+        crate::release_tracks::Track::EarlyRelease,
+        crate::release_tracks::Track::DeveloperPreview,
+    ] {
+        let options = InstallOptions {
+            track: Some(track),
+            scope: "local".into(),
+            state: state.path().canonicalize()?,
+            source: ReleaseSource::Directory(source.path().into()),
+            port_offset: 0,
+            config: None,
+        };
+        let error = acquire(&options, &options.state)
+            .err()
+            .context("explicit track bypassed signed acquisition")?;
+        assert!(
+            error
+                .to_string()
+                .contains("initial signed track is unavailable"),
+            "{error:#}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn default_native_track_authenticates_present_policy_before_legacy_catalog() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    fs::write(source.path().join("tracks.json"), b"invalid signed policy")?;
+    fs::write(source.path().join("native.json"), b"{}")?;
+    let options = InstallOptions {
+        track: None,
+        scope: "local".into(),
+        state: state.path().canonicalize()?,
+        source: ReleaseSource::Directory(source.path().into()),
+        port_offset: 0,
+        config: None,
+    };
+    let error = acquire(&options, &options.state)
+        .err()
+        .context("default track bypassed signed acquisition")?;
+    assert!(
+        error.to_string().contains("invalid release envelope"),
+        "{error:#}"
+    );
     Ok(())
 }

@@ -107,7 +107,7 @@ fn validate_scope(scope: &str) -> Result<()> {
     Ok(())
 }
 
-fn verified(
+pub(super) fn verified(
     envelope: &[u8],
     scope: &str,
     version: Option<&str>,
@@ -160,3 +160,51 @@ fn hash(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests;
+
+/// The existing directory installer stores all immutable assets next to its catalog.
+pub(super) struct DirectoryStorage {
+    root: PathBuf,
+}
+impl DirectoryStorage {
+    pub(super) fn new(root: &Path) -> Result<Self> {
+        let root = root.canonicalize()?;
+        ensure!(root.is_dir(), "native release directory is missing");
+        Ok(Self { root })
+    }
+    fn copy(&self, name: &str, limit: u64, out: &mut dyn std::io::Write) -> Result<bool> {
+        let file = match fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(paths::under(&self.root, name)?)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        let metadata = file.metadata()?;
+        ensure!(
+            metadata.is_file() && metadata.len() <= limit,
+            "native directory asset exceeds its bound"
+        );
+        ensure!(
+            std::io::copy(&mut file.take(limit + 1), out)? == metadata.len(),
+            "native directory asset changed while reading"
+        );
+        Ok(true)
+    }
+}
+impl Storage for DirectoryStorage {
+    fn fetch_uri(&self, uri: &str, limit: u64, out: &mut dyn std::io::Write) -> Result<bool> {
+        let (_, asset) = github_asset(uri)?;
+        self.copy(asset, limit, out)
+    }
+    fn fetch_tracks(&self, _: &str, limit: u64, out: &mut dyn std::io::Write) -> Result<bool> {
+        self.copy("tracks.json", limit, out)
+    }
+    fn fetch(&self, _: &str, _: &str, _: u64, _: &mut dyn std::io::Write) -> Result<bool> {
+        anyhow::bail!("native directory installation cannot read cloud objects")
+    }
+    fn report(&self, _: &str, _: &str, _: &[u8]) -> Result<()> {
+        anyhow::bail!("native directory installation cannot report to cloud storage")
+    }
+}

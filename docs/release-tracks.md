@@ -158,6 +158,13 @@ installed even when all logical component archives remain unchanged. Resources,
 application configuration, full service composition, and persistent data retain
 their existing installation paths and ownership.
 
+Fresh native installations resolve General release by default, or the explicitly
+selected track, before staging service archives. The signed entry determines the
+initial versions and flag defaults, and a retry retains that same entry. An
+ordinary restart or reinstall retains the installed selection; explicit historical
+release versions remain available for reader migration. The installer CLI may be
+newer than the selected System helper without replacing that service component.
+
 ## Existing native reader migration
 
 The migration generator requires Python 3.11 or newer.

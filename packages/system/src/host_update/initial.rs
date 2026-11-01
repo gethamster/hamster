@@ -1,6 +1,6 @@
 //! Select the managed host's signed track before its first service is installed.
 use super::{
-    engine::{Engine, Host},
+    engine::{Engine, Host, UpdateConfig},
     plan,
     source::Storage,
     stage,
@@ -22,13 +22,12 @@ struct InitialTrack {
 }
 
 fn initial_envelope(
-    config: &Config,
+    config: &UpdateConfig,
+    requested_track: Option<Track>,
+    expected_digest: Option<&str>,
     source: &dyn Storage,
     host: &dyn Host,
-) -> Result<Option<(Vec<u8>, InitialTrack)>> {
-    let Some(track) = config.initial_track else {
-        return Ok(None);
-    };
+) -> Result<(Vec<u8>, InitialTrack)> {
     let pending_path =
         crate::native_profile::paths::under(&config.state_dir, "updates/initial-track.json")?;
     let pending: Option<InitialTrack> = match fs::symlink_metadata(&pending_path) {
@@ -42,21 +41,23 @@ fn initial_envelope(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
     };
+    let track = requested_track
+        .or_else(|| pending.as_ref().map(|value| value.track))
+        .unwrap_or_default();
     ensure!(
         pending.as_ref().is_none_or(|value| value.track == track),
         "initial track intent changed"
     );
     ensure!(
-        pending.as_ref().is_none_or(|value| config
-            .initial_track_digest
+        pending
             .as_ref()
-            .is_none_or(|digest| digest == &value.digest)),
+            .is_none_or(|value| expected_digest.is_none_or(|digest| digest == value.digest)),
         "initial track snapshot changed"
     );
     let expected = pending
         .as_ref()
         .map(|value| value.digest.as_str())
-        .or(config.initial_track_digest.as_deref());
+        .or(expected_digest);
     let mut envelope = Vec::new();
     let found = if let Some(digest) = expected {
         ensure!(
@@ -107,7 +108,7 @@ fn initial_envelope(
         manifest.resolve(track, &target)?
     };
     let digest = entry.digest()?;
-    Ok(Some((envelope, InitialTrack { track, digest })))
+    Ok((envelope, InitialTrack { track, digest }))
 }
 
 pub(crate) fn verify_initial_catalog(
@@ -115,7 +116,15 @@ pub(crate) fn verify_initial_catalog(
     source: &dyn Storage,
     host: &dyn Host,
 ) -> Result<()> {
-    initial_envelope(config, source, host)?;
+    if config.initial_track.is_some() {
+        initial_envelope(
+            &config.into(),
+            config.initial_track,
+            config.initial_track_digest.as_deref(),
+            source,
+            host,
+        )?;
+    }
     Ok(())
 }
 
@@ -124,10 +133,29 @@ pub(crate) fn prepare_initial_catalog(
     source: &dyn Storage,
     host: &dyn Host,
 ) -> Result<Option<PathBuf>> {
-    let Some((envelope, initial)) = initial_envelope(config, source, host)? else {
+    if config.initial_track.is_none() {
         return Ok(None);
-    };
-    let InitialTrack { track, digest } = initial;
+    }
+    prepare_initial_selection(
+        &config.into(),
+        config.initial_track,
+        config.initial_track_digest.as_deref(),
+        source,
+        host,
+    )
+    .map(|(catalog, _)| Some(catalog))
+}
+
+/// Shared initial selection for installer front ends; no services are launched.
+pub(super) fn prepare_initial_selection(
+    config: &UpdateConfig,
+    requested_track: Option<Track>,
+    expected_digest: Option<&str>,
+    source: &dyn Storage,
+    host: &dyn Host,
+) -> Result<(PathBuf, Vec<u8>)> {
+    let (envelope, InitialTrack { track, digest }) =
+        initial_envelope(config, requested_track, expected_digest, source, host)?;
     // Missing/invalid target policy has failed above, before creating host state.
     let engine = Engine::new(config, source, host)?;
     ensure!(
@@ -148,21 +176,27 @@ pub(crate) fn prepare_initial_catalog(
     let (_, resolved) = engine
         .track_release(track, Some(&digest))?
         .context("initial track target is unavailable")?;
-    Ok(Some(stage::catalog(
+    let catalog = stage::catalog(
         source,
         &engine.state,
         &resolved.catalog,
         &resolved.release.artifacts,
         &config.release_dir,
-    )?))
+    )?;
+    let signed = engine
+        .state
+        .read::<serde_json::Value>(&format!("release-{}.json", resolved.release.release_id))?
+        .context("initial signed release receipt is unavailable")?;
+    Ok((catalog, serde_json::to_vec(&signed)?))
 }
 
 pub(crate) fn record_initial_catalog(
-    config: &Config,
+    config: impl Into<UpdateConfig>,
     source: &dyn Storage,
     host: &dyn Host,
 ) -> Result<()> {
-    let engine = Engine::new(config, source, host)?;
+    let config = config.into();
+    let engine = Engine::new(&config, source, host)?;
     let Some(initial) = engine.state.read::<InitialTrack>("initial-track.json")? else {
         return Ok(());
     };
