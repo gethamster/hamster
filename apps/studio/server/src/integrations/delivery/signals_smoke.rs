@@ -178,6 +178,7 @@ async fn component_projection(
 }
 
 async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
     studio_db::migrate(&pool).await?;
     let actor = Uuid::new_v4();
     let outsider = Uuid::new_v4();

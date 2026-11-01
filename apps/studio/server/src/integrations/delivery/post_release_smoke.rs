@@ -23,6 +23,7 @@ async fn postgres_postrelease_held_receipt_with_current_merge_checkpoint() -> an
     result
 }
 async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
     studio_db::migrate(&pool).await?;
     let actor = Uuid::new_v4();
     let project = Uuid::new_v4();

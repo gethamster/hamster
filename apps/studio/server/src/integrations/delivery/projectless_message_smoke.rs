@@ -98,6 +98,7 @@ async fn postgres_projectless_thread_message_uses_organization_native_owner() ->
     result
 }
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
     let _environment = Environment::capture();
     studio_db::migrate(&pool).await?;
     let actor = Uuid::new_v4();

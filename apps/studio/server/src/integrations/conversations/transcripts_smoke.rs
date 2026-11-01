@@ -129,6 +129,7 @@ async fn postgres_history_and_continuation_survive_workspace_replacement() -> an
 }
 
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
     let _environment = Environment::capture();
     let actor = Uuid::new_v4();
     let thread = Uuid::new_v4();
