@@ -100,6 +100,14 @@ pub(super) async fn project(
             return Err(mismatch());
         }
     }
+    // This authenticated successful release already verified its acceptance at
+    // promotion. The stored issuer is historical metadata here, not authority
+    // to issue another acceptance or promote with an obsolete signing contract.
+    if acceptance["issuer"].as_str().is_none_or(|issuer| {
+        issuer.trim().is_empty() || issuer.len() > 256 || issuer.chars().any(char::is_control)
+    }) {
+        return Err(mismatch());
+    }
     if release["merge_commit_sha"]
         .as_str()
         .is_none_or(str::is_empty)
@@ -118,7 +126,6 @@ pub(super) async fn project(
         || acceptance["expected_main_head"] != payload["expected_main_head"]
         || acceptance["passed_checks"] != payload["passed_checks"]
         || acceptance["schema_version"] != 2
-        || acceptance["issuer"] != "studio"
         || acceptance["decision"] != "accept"
         || acceptance["organization_id"] != scope.org.to_string()
         || acceptance["actor_id"] != row.get::<Uuid, _>("actor_id").to_string()

@@ -280,7 +280,10 @@ release needs reconciliation before rollout. Studio's `decisions.get` tool with
 Preserve stored proof bytes, signatures, operation IDs, and immutable request
 hashes. Re-signing an existing acceptance changes the request identity and is
 not a migration. A restart or configuration rename does not migrate accepted
-proofs. **Production preflight is pending:** inventory retained acceptances,
+proofs. Completed successful releases support historical readback through the
+authenticated Releases receipt and the exact stored acceptance; readback retains
+the original issuer, payload, and signature and grants no new promotion authority.
+**Production preflight is pending:** inventory retained acceptances,
 resolve any that still require promotion, and record the completed release
 reconciliation before deploying the new producer/verifier pair. Source checks
 alone do not establish that production state is ready.
