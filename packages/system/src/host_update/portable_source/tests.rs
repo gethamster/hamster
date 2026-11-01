@@ -214,7 +214,7 @@ fn mirror_rejects_symlinked_content_and_invalid_configuration() -> Result<()> {
     fs::create_dir(root.join("v1"))?;
     fs::write(root.join("payload"), b"bytes")?;
     std::os::unix::fs::symlink(root.join("payload"), root.join("v1/asset.tgz"))?;
-    let source = GithubStorage::new("foundry", Some(root.clone()))?;
+    let source = GithubStorage::new("standalone", Some(root.clone()))?;
     assert!(
         source
             .fetch_uri(
@@ -235,12 +235,12 @@ fn mirror_rejects_symlinked_content_and_invalid_configuration() -> Result<()> {
 fn release_lookup_is_scope_bound_and_latest_is_validated() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
-    let source = GithubStorage::new("foundry", Some(root.clone()))?;
+    let source = GithubStorage::new("standalone", Some(root.clone()))?;
     assert_eq!(
-        source.immutable_manifest_uri("v1")?,
-        "https://github.com/gethamster/system/releases/download/v1/system-update-foundry-darwin-arm64.json"
+        source.immutable_manifest_uri("v1", "")?,
+        "https://github.com/gethamster/system/releases/download/v1/system-update-standalone-darwin-arm64.json"
     );
-    assert!(source.immutable_manifest_uri("../v1").is_err());
+    assert!(source.immutable_manifest_uri("../v1", "").is_err());
     fs::write(root.join("latest.json"), br#"{"release_id":"v1"}"#)?;
     assert_eq!(source.latest_release()?, "v1");
     assert_eq!(source.latest_legacy_release()?, "v1");
@@ -353,9 +353,9 @@ fn stable_discovery_is_platform_specific_and_excludes_baseline_and_drafts() -> R
         published("mac-new", "2026-10-28T09:00:00Z", asset, false, false),
         published("mac-old", "2026-10-27T09:00:00Z", asset, false, false),
         published(
-            "foundry-new",
+            "studio-new",
             "2026-10-28T13:00:00Z",
-            "system-update-foundry-darwin-arm64.json",
+            "system-update-standalone-darwin-arm64.json",
             false,
             false
         )
@@ -366,8 +366,8 @@ fn stable_discovery_is_platform_specific_and_excludes_baseline_and_drafts() -> R
         Some("mac-new".into())
     );
     assert_eq!(
-        select_stable_release("foundry", &bytes)?,
-        Some("foundry-new".into())
+        select_stable_release("standalone", &bytes)?,
+        Some("studio-new".into())
     );
     Ok(())
 }

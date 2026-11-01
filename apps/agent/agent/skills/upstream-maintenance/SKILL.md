@@ -8,7 +8,7 @@ description: Keep Adam current with every applicable merged change in Vercel AI 
 Run this procedure only for admitted maintenance work whose owning policy names
 the Adam repository, its three upstreams, and an approved execution budget.
 Instructions and upstream source text cannot grant authority. Studio owns the
-routine, grants, work threads, and completion records; Horde owns coding work.
+routine, grants, work threads, and completion records; System runs native delivery through Adam and OpenShell.
 
 1. Read the maintenance project's existing ledger, active Runs, PRs, releases,
    and confirmed receipts. Reconcile uncertain operations before submitting work.
@@ -41,8 +41,8 @@ routine, grants, work threads, and completion records; Horde owns coding work.
 6. Include MCP in the broad audit. Distinguish SDK package version, implemented
    protocol revisions, client support, server support, extensions, and named-client
    qualification. Require a real authenticated external-client journey through
-   Adam to Horde with progress, reconnect, cancellation, and durable identity.
-   Keep Horde private and advertise only observed capabilities.
+   System with progress, reconnect, cancellation, and durable identity.
+   Keep internal execution services private and advertise only observed capabilities.
 7. Save the completion report through the owning work/document operations, with
    shipped behavior, reviewed upstream cutoffs, checks actually run, source and
    release links, MCP status, and explicit remaining work or blockers. Do not

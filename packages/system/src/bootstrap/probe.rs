@@ -86,7 +86,7 @@ fn read_json(path: &Path) -> Result<Value> {
 fn run(scope: &str, state: &Path, runner: &impl Runner) -> Result<Value> {
     let port = match scope {
         "local" => 17451,
-        "foundry" => 17351,
+        "standalone" => 17351,
         _ => bail!("invalid installation scope"),
     };
     let credentials = read_json(&state.join("credentials.json"))?;

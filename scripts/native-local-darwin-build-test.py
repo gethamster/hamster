@@ -129,7 +129,7 @@ class BuildTests(unittest.TestCase):
         self.assertFalse((self.source / 'apps/studio/web/dist').exists())
         self.assertEqual(builder.git(self.source,'status','--porcelain'),'')
         baseline = copy.deepcopy(self.catalog)
-        baseline['profile']['services']['studio']['executable'] = 'studio/bin/foundry'
+        baseline['profile']['services']['studio']['executable'] = 'studio/bin/studio'
         baseline['profile']['artifacts']['studio']['sourceCommit'] = 'b' * 40
         inputs, components = {}, {}
         for name, artifact in baseline['profile']['artifacts'].items():

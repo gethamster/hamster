@@ -2,7 +2,7 @@
 
 Read and apply the [shared contributor guide](.agents/oss-delivery/AGENTS.md)
 from [oss-delivery](https://github.com/gethamster/oss-delivery), pinned at
-`ef446872dcc901a498ed302b7befe9dca4623e1c` in [.agents/oss-delivery/lock.json](.agents/oss-delivery/lock.json).
+`a683026752e57e988703349766fb02451a1971d0` in [.agents/oss-delivery/lock.json](.agents/oss-delivery/lock.json).
 The complete pack is available locally in `.agents/skills/`; `.claude/skills/`
 contains regular-file entrypoints to the same instructions.
 
@@ -24,11 +24,25 @@ its managed files locally.
 
 ## Repository scope
 
-This repository composes Studio, the Adam harness, Horde delivery, Releases,
+This repository composes Studio, the Adam harness, native thread delivery, Releases,
 Signals, and their installation resources. Product code and authoritative data
 stay in their owning components. Keep installation configuration declarative
 and pin deployable images by digest. Releases owns promotion of validated source
 and artifacts; do not add a GitHub-triggered promotion bypass.
+
+Current team work uses `system-agent` with separate Discovery and Delivery
+manifests, the Adam runtime, and OpenShell sandboxes. New execution starts through
+accepted native team scopes and `team.delegate`. The old Run/bridge APIs and
+portable catalog assemblers are retained installation and history interfaces;
+do not use them to recreate the retired Build workflow or restore
+`system-worker`, `system-admission`, or a separate `system-minion` executable.
+“Native” describes process packaging, not a service topology: inspect the explicit
+host or tenant catalog. Keep the [runtime and installer distinction](README.md)
+accurate in documentation, examples, and agent instructions. Instance names and
+resource identifiers belong in operator configuration outside the source tree.
+Renaming a scope or product must preserve stored project, principal, and binding
+identities. Resolve packaged project IDs through the component catalog instead
+of deriving replacements from renamed labels.
 
 Never commit credentials, Kubernetes Secrets, local image locks, tfvars, state,
 SQLite databases, or worker transcripts. Google Cloud access uses CLI tools with

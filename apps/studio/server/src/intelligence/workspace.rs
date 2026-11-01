@@ -271,6 +271,19 @@ pub async fn execute(
                 )
                 .await?;
             }
+            if action == "build" {
+                let operation = request["operationId"]
+                    .as_str()
+                    .ok_or_else(|| AppError::Invalid("Provide a stable operation ID.".into()))?;
+                crate::workspace::commands::require_recorded_build(
+                    &state.pool,
+                    context.organization_id,
+                    context.actor_id,
+                    thread,
+                    operation,
+                )
+                .await?;
+            }
             let maintenance =
                 super::upstream_maintenance::for_command(state, context, action).await?;
             request

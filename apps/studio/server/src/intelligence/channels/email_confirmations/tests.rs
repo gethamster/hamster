@@ -48,7 +48,7 @@ async fn browser_headers(
     sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'fixture','smoke',now()+interval '1 hour')")
             .bind(session).bind(actor).bind(&hash).execute(&state.pool).await.unwrap();
     let cookie = format!(
-        "foundry-session-{}={token}",
+        "studio-session-{}={token}",
         &hex::encode(Sha256::digest(state.config.public_origin.as_bytes()))[..12]
     );
     let mut request = Request::builder()
@@ -61,7 +61,7 @@ async fn browser_headers(
         request = request.header("origin", origin);
     }
     if csrf {
-        request = request.header("x-foundry-csrf", "fixture");
+        request = request.header("x-studio-csrf", "fixture");
     }
     let response = router()
         .with_state(state.clone())

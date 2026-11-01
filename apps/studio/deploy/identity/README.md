@@ -1,6 +1,6 @@
 # Dedicated Studio identity
 
-Every independent, local, Foundry and hosted Studio installation requires its own
+Every independent, local, Studio and hosted Studio installation requires its own
 Zitadel instance and identity database. Zitadel owns passwords, passkeys, MFA,
 recovery and upstream identity providers. Studio owns the login/security screens,
 application identity mapping, opaque sessions and workspace authorization. The

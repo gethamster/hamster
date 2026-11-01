@@ -1,7 +1,7 @@
 //! Studio's PostgreSQL schema (ADR 0008).
 //!
-//! Fresh installations use the frozen baseline. Existing installations retain the original
-//! SQLx history and apply its missing, additive migrations. Production verifies instead of
+//! Fresh installations use the canonical baseline. Existing installations retain the original
+//! SQLx receipts and apply missing migrations. Production verifies instead of
 //! migrating on startup; `studio migrate` is the explicit deploy step.
 
 use std::borrow::Cow;
@@ -9,6 +9,8 @@ use std::str::FromStr;
 
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::{Connection, PgConnection, PgPool};
+
+mod revisions;
 
 #[cfg(feature = "test-util")]
 pub mod test_util;
@@ -167,26 +169,32 @@ fn migrator(applied: &[Applied]) -> Result<Migrator, Error> {
         .find(|row| row.0 == 1)
         .map(|row| row.2.as_slice());
     // The deployed hosted history shares versions 1 and 2 with the original
-    // history. Its unchanged version-3 receipt identifies the distinct chain.
+    // local history. Its unchanged version-3 receipt identifies the distinct chain.
     let hosted = applied.iter().any(|(version, _, checksum)| {
         *version == 3
             && HOSTED_MIGRATOR
                 .iter()
                 .find(|migration| migration.version == 3)
-                .is_some_and(|migration| migration.checksum.as_ref() == checksum)
+                .is_some_and(|migration| {
+                    revisions::accepts("hosted_migrations", migration, checksum)
+                })
     });
     let prefix = match checksum {
         None => &MIGRATOR,
         Some(_) if hosted => &HOSTED_MIGRATOR,
-        Some(checksum) => [&MIGRATOR, &LEGACY_MIGRATOR]
-            .into_iter()
-            .find(|candidate| {
-                candidate
-                    .iter()
-                    .next()
-                    .is_some_and(|first| first.checksum.as_ref() == checksum)
-            })
-            .ok_or(MigrateError::VersionMismatch(1))?,
+        Some(checksum) => [
+            (&MIGRATOR, "migrations"),
+            (&LEGACY_MIGRATOR, "legacy_migrations"),
+        ]
+        .into_iter()
+        .find(|(candidate, history)| {
+            candidate
+                .iter()
+                .next()
+                .is_some_and(|first| revisions::accepts(history, first, checksum))
+        })
+        .map(|(candidate, _)| candidate)
+        .ok_or(MigrateError::VersionMismatch(1))?,
     };
     let mut migrations: Vec<_> = prefix.iter().cloned().collect();
     if !std::ptr::eq(prefix, &MIGRATOR) {
@@ -208,6 +216,26 @@ fn migrator(applied: &[Applied]) -> Result<Migrator, Error> {
         );
     }
     migrations.sort_by_key(|migration| migration.version);
+    for migration in &mut migrations {
+        let history = if std::ptr::eq(prefix, &MIGRATOR)
+            || migration.version
+                > if hosted {
+                    HOSTED_LAST_VERSION
+                } else {
+                    LEGACY_LAST_VERSION
+                } {
+            "migrations"
+        } else if hosted {
+            "hosted_migrations"
+        } else {
+            "legacy_migrations"
+        };
+        if let Some((_, _, checksum)) = applied.iter().find(|row| row.0 == migration.version)
+            && revisions::accepts(history, migration, checksum)
+        {
+            migration.checksum = Cow::Owned(checksum.clone());
+        }
+    }
     Ok(Migrator {
         migrations: Cow::Owned(migrations),
         ..Migrator::DEFAULT
@@ -284,6 +312,32 @@ mod tests {
             );
             assert_eq!(legacy.checksum, current.checksum);
         }
+    }
+
+    #[test]
+    fn known_previous_baseline_receipt_remains_valid_without_rewriting_history() {
+        let row = include_str!("../migration_revisions.csv")
+            .lines()
+            .find(|line| line.starts_with("migrations/0001_baseline.sql,"))
+            .unwrap();
+        let previous = row.split(',').nth(1).unwrap();
+        let checksum: Vec<_> = previous
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect();
+        let history = vec![(1, true, checksum.clone())];
+        let selected = migrator(&history).unwrap();
+        validate(&history, &selected).unwrap();
+        assert_eq!(selected.iter().next().unwrap().checksum.as_ref(), checksum);
+        assert!(selected.iter().any(|migration| migration.version == 64));
+        let unknown = vec![(1, true, vec![0; 48])];
+        assert!(matches!(
+            migrator(&unknown),
+            Err(Error::Migrate(MigrateError::VersionMismatch(1)))
+        ));
     }
 
     #[tokio::test]

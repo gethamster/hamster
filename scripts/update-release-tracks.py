@@ -16,9 +16,9 @@ import subprocess
 import sys
 import tempfile
 from urllib.parse import urlsplit
+import track_catalog
 
-# This existing authority retains its historical filename; no key is replaced.
-STANDALONE_PUBLIC_KEY = Path(__file__).resolve().parents[1] / 'distribution/native/foundry-release-public-key.pem'
+STANDALONE_PUBLIC_KEY = Path(__file__).resolve().parents[1] / 'distribution/native/standalone-release-public-key.pem'
 
 
 def fetch_event(uri, destination):
@@ -27,7 +27,7 @@ def fetch_event(uri, destination):
     bucket = operator_config.bucket('SYSTEM_ARTIFACT_BUCKET')
     url = urlsplit(uri)
     if url.scheme == 'gs':
-        if not re.fullmatch(r'gs://' + re.escape(bucket) + r'/releases/component-events/[0-9a-f]{64}\.json', uri):
+        if not re.fullmatch(re.escape('gs://' + bucket) + r'/releases/component-events/[0-9a-f]{64}\.json', uri):
             raise ValueError('event must name an immutable component publication object')
         metadata = json.loads(subprocess.check_output([
             'gcloud', 'storage', 'objects', 'describe', uri, '--project', project,
@@ -81,8 +81,8 @@ def propose(manifest, event, contracts):
     preview = result['tracks']['developer-preview']
     preview['components'][name] = replacement
     for target, descriptor in event['targets'].items():
-        if target == 'foundry-linux-x86_64':
-            raise ValueError('Legacy Foundry target is read-only; migrate to the standalone target before publishing components')
+        if target != 'standalone-linux-x86_64' and track_catalog.is_standalone_target(target):
+            raise ValueError('The configured instance target is read-only; qualify a new standalone target before publishing components')
         if target not in preview['targets'] or name not in descriptor['components']:
             raise ValueError('publication cannot enroll a new deployment target')
         if set(descriptor['components']) != set(preview['targets'][target]['components']):
@@ -101,7 +101,7 @@ def verify_target(data, manifest, target, contracts, releases, key):
     pin = selected['targets'][target]['manifest']
     if len(data) != pin['bytes'] or hashlib.sha256(data).hexdigest() != pin['sha256']:
         raise ValueError('target metadata differs from the proposed immutable pin')
-    if target in ('standalone-linux-x86_64', 'foundry-linux-x86_64'):
+    if track_catalog.is_standalone_target(target):
         # This native adapter has its own existing signing authority and schema.
         # Do not infer trust or interpret native components as OCI images.
         path = Path(releases.__file__).resolve().parents[1] / 'standalone/runtime.py'
@@ -111,10 +111,10 @@ def verify_target(data, manifest, target, contracts, releases, key):
         def validate(value):
             if type(value.get('schema_version')) is not int or value['schema_version'] != 3:
                 raise ValueError('Standalone target requires the current schema 3 native manifest')
-            expected_kind = 'foundry-native-openshell-vertex' if target == 'foundry-linux-x86_64' else 'standalone-native-openshell-vertex'
-            if value.get('kind') != expected_kind:
+            canonical = target == 'standalone-linux-x86_64'
+            if canonical != (value.get('kind') == 'standalone-native-openshell-vertex'):
                 raise ValueError('Native target identity differs from its signed deployment kind')
-            validator = runtime.validate_installed_manifest if target == 'foundry-linux-x86_64' else runtime.validate_manifest
+            validator = runtime.validate_manifest if canonical else runtime.validate_installed_manifest
             return validator(value)
         value = releases.verify(data, STANDALONE_PUBLIC_KEY, validator=validate)
         contracts.validate_native(selected, target, value)
@@ -193,11 +193,11 @@ def main():
         data = path.read_bytes()
         releases.verify(data, args.public_key, validator=lambda value: value)
         event = json.loads(releases.decode(data)[1], object_pairs_hook=contracts.unique)
-        manifest = contracts.validate(operator_config.resolve_catalog(json.loads(args.manifest.read_bytes(), object_pairs_hook=contracts.unique)))
+        manifest = contracts.parse(json.dumps(track_catalog.load(args.manifest)).encode())
         output = propose(manifest, event, contracts)
         if output != manifest:
             verify_targets(output, event, contracts, releases, args.public_key, Path(temporary))
-    args.output.write_text(json.dumps(output, indent=2, ensure_ascii=False) + '\n')
+    args.output.write_text(json.dumps(track_catalog.template(output), indent=2, ensure_ascii=False) + '\n')
     print(json.dumps({'changed': output != manifest, 'manifest_digest': contracts.digest(output['tracks']['developer-preview'])}))
 
 

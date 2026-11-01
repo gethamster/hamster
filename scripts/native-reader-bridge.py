@@ -29,7 +29,6 @@ mac = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(mac)
 require = mac.require
 PREFIX = "https://github.com/gethamster/system/releases/download/"
-GCS_PREFIX = "gs://oss-foundry-system-artifacts/releases/"
 PUBLIC_KEY = Path(__file__).resolve().parents[1] / "distribution/native/release-public-key.pem"
 CATALOG = "system-native-local-darwin-arm64.json"
 PAYLOAD = "system-update-local-darwin-arm64.payload.json"
@@ -44,8 +43,13 @@ def names(platform):
     return "system-native-local-linux-x86_64.json", "manifest.payload.json"
 
 
-def location(platform, release_id, filename):
-    return (PREFIX if platform == "darwin-arm64" else GCS_PREFIX) + release_id + "/" + filename
+def location(platform, release_id, filename, baseline_uri=None):
+    prefix = PREFIX
+    if platform != "darwin-arm64":
+        require(isinstance(baseline_uri, str) and baseline_uri.startswith("gs://")
+                and "/releases/" in baseline_uri, "native baseline must select its artifact bucket")
+        prefix = baseline_uri.split("/releases/", 1)[0] + "/releases/"
+    return prefix + release_id + "/" + filename
 
 
 def identifier(value):
@@ -78,7 +82,7 @@ def authenticated(path, public_key):
             and identifier(release.get("release_id")) and identifier(release.get("system_version")),
             "invalid baseline release identity")
     filename, _ = names(release["platform"])
-    require(release["catalog"]["uri"] == location(release["platform"], release["release_id"], filename),
+    require(release["catalog"]["uri"] == location(release["platform"], release["release_id"], filename, release["catalog"]["uri"]),
             "baseline catalog must retain its signed scope and legacy release source")
     return release
 
@@ -196,11 +200,11 @@ def generate(envelope, catalog_path, helper_path, release_id, generation, system
     catalog_bytes = mac.encoded(next_catalog)
     next_release = copy.deepcopy(release)
     next_release.update(release_id=release_id, generation=generation, system_version=system_version)
-    next_release["catalog"] = {"uri": location(platform, release_id, catalog_name),
+    next_release["catalog"] = {"uri": location(platform, release_id, catalog_name, release["catalog"]["uri"]),
         "sha256": hashlib.sha256(catalog_bytes).hexdigest(), "bytes": len(catalog_bytes)}
     next_release["artifacts"]["system-helper"] = {**release["artifacts"]["system-helper"],
         "version": version, "source_commit": commit, "sha256": helper["sha256"], "bytes": helper["bytes"],
-        "uri": location(platform, release_id, artifact["archive"])}
+        "uri": location(platform, release_id, artifact["archive"], release["catalog"]["uri"])}
     require(len(catalog_bytes) <= LIMIT and len(mac.encoded(next_release)) <= LIMIT, "bridge exceeds reader metadata limit")
     proof = {"schema_version": 1, "platform": platform, "signed": False, "runtime_qualified": False, "migration_only": True,
         "baseline_envelope_sha256": mac.sha(envelope), "baseline_catalog_sha256": mac.sha(catalog_path),

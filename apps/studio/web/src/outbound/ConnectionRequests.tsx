@@ -35,7 +35,7 @@ export function ConnectionRequests({ conversationId, active }: { conversationId?
   const revoke = async (connection: Connection) => {
     if (busy) return;
     setBusy(connection.id); setError("");
-    const key = `foundry:outbound:${connection.credentialOwnerId}:${connection.id}:revoke`;
+    const key = `studio:outbound:${connection.credentialOwnerId}:${connection.id}:revoke`;
     try {
       let operationId = sessionStorage.getItem(key);
       if (!operationId) { operationId = crypto.randomUUID(); sessionStorage.setItem(key, operationId); }

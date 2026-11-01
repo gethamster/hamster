@@ -108,8 +108,8 @@
         }
       ],
       "environment": {
-        "FOUNDRY_BIND": "0.0.0.0:8080",
-        "FOUNDRY_WEB_DIR": "/app/web"
+        "STUDIO_BIND": "0.0.0.0:8080",
+        "STUDIO_WEB_DIR": "/app/web"
       },
       "ports": [
         "127.0.0.1:$PORT:10:8080"

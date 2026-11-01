@@ -77,13 +77,20 @@ fn initial_envelope(
             true
         } else {
             source.fetch_uri(
-                &format!("gs://oss-foundry-system-artifacts/releases/tracks/{digest}.json"),
+                &super::model::release_object(
+                    &config.update_manifest_uri,
+                    &format!("tracks/{digest}.json"),
+                )?,
                 super::model::MAX_MANIFEST_BYTES as u64,
                 &mut envelope,
             )?
         }
     } else {
-        source.fetch_tracks(super::model::MAX_MANIFEST_BYTES as u64, &mut envelope)?
+        source.fetch_tracks(
+            &config.update_manifest_uri,
+            super::model::MAX_MANIFEST_BYTES as u64,
+            &mut envelope,
+        )?
     };
     ensure!(found, "initial signed track is unavailable");
     let metadata = fs::symlink_metadata(&config.trusted_public_key)?;

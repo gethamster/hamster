@@ -18,7 +18,7 @@ export function DecisionRequest({ decisionId }: { decisionId: string }) {
   const generation = useRef(0);
   const locked = useRef(false);
   const storageBlocked = useRef(false);
-  const storageKey = `foundry:${session.user.id}:decision:${decisionId}`;
+  const storageKey = `studio:${session.user.id}:decision:${decisionId}`;
   const path = `/api/v1/decision-requests/${encodeURIComponent(decisionId)}`;
   useEffect(() => {
     const current = ++generation.current;

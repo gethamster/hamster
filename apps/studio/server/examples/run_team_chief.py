@@ -29,9 +29,9 @@ environment['ADAM_COMPATIBLE_DEPLOYMENTS_JSON'] = json.dumps(args.compatible_dep
 environment.update(json.loads((foundation / 'mcp-service.env.json').read_text()))
 origin = f'http://127.0.0.1:{args.port}'
 environment.update({
-    'ADAM_FOUNDRY_TOOLS_URL': f'http://127.0.0.1:{args.system_port}',
+    'ADAM_STUDIO_TOOLS_URL': f'http://127.0.0.1:{args.system_port}',
     'ADAM_PUBLIC_URL': origin,
-    'ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON': json.dumps({config['organization']: {
+    'ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON': json.dumps({config['organization']: {
         'tenantId': 'local-team', 'projectId': 'coordination',
         'applicationId': 'system-agent', 'revision': args.revision
     }}),
@@ -47,7 +47,7 @@ environment.update({
     'SYSTEM_OPENSHELL_TLS_DIR': str(foundation / 'tls'),
     'SYSTEM_OPENSHELL_IMAGE': args.workspace_image,
     'SYSTEM_OBSERVATION_SPOOL': str(root / 'observations'),
-    'SYSTEM_AGENT_INTERNAL_SECRET': environment['ADAM_FOUNDRY_SERVICE_SECRET'],
+    'SYSTEM_AGENT_INTERNAL_SECRET': environment['ADAM_STUDIO_SERVICE_SECRET'],
 })
 binary = str(Path(args.binary).resolve())
 source = Path(args.source).resolve()

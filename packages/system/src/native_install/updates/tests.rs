@@ -187,7 +187,7 @@ fn portable_adapter_rejects_unselected_service_changes_and_mismatched_baselines(
     revised["profile"]["artifacts"]["one"]["sha256"] = json!("a".repeat(64));
     fs::write(&candidate, serde_json::to_vec(&revised)?)?;
     assert!(validate_baseline(&installation.state, "local", &candidate).is_err());
-    assert!(installed(&installation.state, "foundry").is_err());
+    assert!(installed(&installation.state, "standalone").is_err());
     Ok(())
 }
 
@@ -464,7 +464,7 @@ fn historical_complete_receipt_can_stop_adopt_and_add_identity_without_replacing
         old["order"].as_array_mut().unwrap().push(json!(name));
     }
     old["profile"]["services"]["studio"]["environment"] =
-        json!({"FOUNDRY_PUBLIC_ORIGIN":"http://localhost:18410"});
+        json!({"STUDIO_PUBLIC_ORIGIN":"http://localhost:18410"});
     receipt["catalog"] = old.clone();
     super::write_json(&receipt_path, &receipt)?;
     fs::write(&installation.baseline, serde_json::to_vec(&old)?)?;

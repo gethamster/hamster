@@ -90,7 +90,7 @@ async fn serve(pool: PgPool, origin: &str, schema: &str) -> anyhow::Result<()> {
                 .method("POST")
                 .uri("/auth/smoke")
                 .header("content-type", "application/json")
-                .header("x-foundry-smoke-token", secret)
+                .header("x-studio-smoke-token", secret)
                 .body(Body::from(
                     json!({"identity":"decision-smoke-owner"}).to_string(),
                 ))

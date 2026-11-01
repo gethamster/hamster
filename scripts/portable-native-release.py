@@ -143,7 +143,7 @@ def verified_native_baseline(path, public_key, tools):
 def build_payload(catalog, *, scope, release_id, generation, system_version,
                   asset_release=None, artifacts=None, artifact_overrides=None,
                   backward_compatible=False, schema_ranges=None, platform='darwin-arm64', native_baseline=None):
-    require(scope in {'local', 'foundry'}, 'invalid native installation scope')
+    require(scope in {'local', 'standalone'}, 'invalid native installation scope')
     require(identifier(release_id) and identifier(system_version), 'invalid release identity')
     require(positive(generation, 2**64 - 1), 'invalid release generation')
     require(type(backward_compatible) is bool, 'explicit compatibility value required')
@@ -157,7 +157,12 @@ def build_payload(catalog, *, scope, release_id, generation, system_version,
         require(native_baseline.get('platform') == platform and native_baseline.get('image') is not None,
                 'native baseline platform or qualified image differs')
         require(generation > native_baseline['generation'], 'native generation must advance the signed baseline')
-    prefix = 'gs://oss-foundry-system-artifacts/releases/' if native_baseline is not None else PREFIX
+    prefix = PREFIX
+    if native_baseline is not None:
+        baseline_uri = native_baseline['catalog']['uri']
+        require(baseline_uri.startswith('gs://') and '/releases/' in baseline_uri,
+                'Native baseline must select its artifact bucket')
+        prefix = baseline_uri.split('/releases/', 1)[0] + '/releases/'
     overrides = {} if artifact_overrides is None else artifact_overrides
     require(isinstance(overrides, dict) and set(overrides).issubset(catalog_artifacts), 'unknown artifact override')
     ranges = {} if schema_ranges is None else schema_ranges
@@ -217,7 +222,7 @@ def signed_envelope(payload, signature, public_key, key_id):
 
 
 def write_release(output, catalog, payload, *, scope, signature=None, public_key=None, key_id='system-release', platform='darwin-arm64'):
-    require(scope in {'local', 'foundry'}, 'invalid native installation scope')
+    require(scope in {'local', 'standalone'}, 'invalid native installation scope')
     require((signature is None) == (public_key is None), 'signature and public key must be supplied together')
     require(platform in PLATFORMS and payload.get('platform') == platform, 'payload platform differs from output platform')
     validate_catalog(catalog, platform)
@@ -254,7 +259,7 @@ def write_release(output, catalog, payload, *, scope, signature=None, public_key
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--catalog', type=Path, required=True)
-    parser.add_argument('--scope', choices=['local', 'foundry'], default='local')
+    parser.add_argument('--scope', choices=['local', 'standalone'], default='local')
     parser.add_argument('--platform', choices=tuple(PLATFORMS), default='darwin-arm64')
     parser.add_argument('--release-id', required=True)
     parser.add_argument('--generation', type=int, required=True)

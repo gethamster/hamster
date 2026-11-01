@@ -171,7 +171,10 @@ impl Engine<'_> {
                                 .and_then(Value::as_str)
                                 .map(str::to_owned);
                             let track = self.desired_track(desired)?;
-                            let uri = self.source.immutable_manifest_uri(&release_id)?;
+                            let uri = self.source.immutable_manifest_uri(
+                                &release_id,
+                                &self.config.update_manifest_uri,
+                            )?;
                             let plan = if let Some(digest) = &track_digest {
                                 self.plan_track_locked(track, &desired.pins, Some(digest))?
                                     .context("checked track manifest unavailable")?
@@ -299,7 +302,7 @@ impl Engine<'_> {
     }
     fn settings_manifest(&self, desired: &Desired) -> Result<String> {
         if desired.channel == "candidate" {
-            Ok("gs://oss-foundry-system-artifacts/channels/candidate.json".into())
+            super::model::channel_object(&self.config.update_manifest_uri, "candidate")
         } else {
             self.source
                 .channel_manifest_uri(&self.config.update_manifest_uri)

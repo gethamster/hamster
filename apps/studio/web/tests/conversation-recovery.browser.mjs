@@ -10,9 +10,9 @@ const server = await createServer({ root, server: { host: '127.0.0.1', port: 0 }
 await server.listen();
 const origin = server.resolvedUrls.local[0];
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
-const draftKey = id => `foundry:draft:${JSON.stringify(['recovery-user','org','chief',id,'composer'])}`;
-const operationKey = 'foundry:recovery-user:operation:chief-message:old';
-const selectedKey = 'foundry:recovery-user:org:chief';
+const draftKey = id => `studio:draft:${JSON.stringify(['recovery-user','org','chief',id,'composer'])}`;
+const operationKey = 'studio:recovery-user:operation:chief-message:old';
+const selectedKey = 'studio:recovery-user:org:chief';
 
 async function fixture({ scope = 'organization', status = 410, code = 'agent_session_ended', failCreate = false } = {}) {
   const context = await browser.newContext();

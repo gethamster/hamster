@@ -16,11 +16,11 @@ export class ApiError extends Error {
 export async function request<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
   if (options.body) headers.set('Content-Type', 'application/json');
-  if (options.method && options.method !== 'GET') headers.set('X-Foundry-CSRF', session?.csrfToken || '');
+  if (options.method && options.method !== 'GET') headers.set('X-Studio-CSRF', session?.csrfToken || '');
   const response = await fetch(path, { ...options, headers, credentials: 'same-origin' });
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    if (response.status === 401) window.dispatchEvent(new Event('foundry-session-expired'));
+    if (response.status === 401) window.dispatchEvent(new Event('studio-session-expired'));
     throw new ApiError(error.error || `Request failed (${response.status})`, response.status, typeof error.code === "string" ? error.code : undefined);
   }
   if (response.status === 204) return undefined as T;
@@ -33,7 +33,7 @@ export function post<T = any>(path: string, body: unknown) {
 const pendingCommands = new Map<string,{operationId:string;expectedVersion?:number;action:string;payload:Record<string,unknown>}>();
 export async function command(id: string, version: number | undefined, action: string, payload: Record<string, unknown> = {}) {
   const key=JSON.stringify([session?.user.id,id,action,payload]);
-  const storageKey=`foundry:${session?.user.id}:pending:${key}`;
+  const storageKey=`studio:${session?.user.id}:pending:${key}`;
   let body=pendingCommands.get(key);
   if(!body){try{body=JSON.parse(sessionStorage.getItem(storageKey)||"null")||undefined;}catch{}}
   if(!body){body={operationId:operationId(),expectedVersion:version,action,payload};}

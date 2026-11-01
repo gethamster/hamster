@@ -39,10 +39,10 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   useEffect(() => {
     const check = () => { if (document.visibilityState === 'visible') void refresh() }
     document.addEventListener('visibilitychange', check)
-    window.addEventListener('foundry-session-expired', check)
+    window.addEventListener('studio-session-expired', check)
     return () => {
       document.removeEventListener('visibilitychange', check)
-      window.removeEventListener('foundry-session-expired', check)
+      window.removeEventListener('studio-session-expired', check)
     }
   }, [refresh])
   const logout = useCallback(async () => {
@@ -50,7 +50,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
     ++generation.current
     const response = await fetch('/auth/session/end', {
       method: 'POST', credentials: 'same-origin',
-      headers: { 'X-Foundry-CSRF': session.csrfToken },
+      headers: { 'X-Studio-CSRF': session.csrfToken },
     })
     ++generation.current
     if (!response.ok && response.status !== 401) throw new Error('Could not sign out. Try again.')

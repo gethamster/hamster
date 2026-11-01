@@ -409,7 +409,7 @@ fn linux_packaging_rejects_non_scoped_profile_and_existing_outputs() {
         ]
     };
     assert!(super::native::package(&args("production")).is_err());
-    assert!(super::native::package(&args("foundry")).is_err());
+    assert!(super::native::package(&args("studio")).is_err());
 }
 
 #[test]
@@ -486,7 +486,7 @@ fn linux_packaging_binds_real_bundle_commands_and_verifies_exported_identity() {
                     _ => "docker",
                 };
                 assert!(args.contains(&format!("SANDBOX_BACKEND={sandbox}")));
-                let mut manifest = json!({"source":{"gitCommit":self.commit,"dirty":false},"platform":{"os":"Linux","architecture":architecture},"build":{"execution":{"profile":if self.stage == "profile" {"local"} else {"foundry"},"sandboxBackend":if self.stage == "backend" {"process"} else {sandbox},"modelProvider":if self.stage=="provider" {"chatgpt"} else {provider},"modelId":if self.stage=="model" {"gpt-6.1-sol"} else {model}}},"artifacts":{"nativeDeploymentId":format!("build:{}", "c".repeat(32))}});
+                let mut manifest = json!({"source":{"gitCommit":self.commit,"dirty":false},"platform":{"os":"Linux","architecture":architecture},"build":{"execution":{"profile":if self.stage == "profile" {"local"} else {"studio"},"sandboxBackend":if self.stage == "backend" {"process"} else {sandbox},"modelProvider":if self.stage=="provider" {"chatgpt"} else {provider},"modelId":if self.stage=="model" {"gpt-6.1-sol"} else {model}}},"artifacts":{"nativeDeploymentId":format!("build:{}", "c".repeat(32))}});
                 if self.stage == "missing-model" {
                     manifest["build"]["execution"]
                         .as_object_mut()
@@ -548,7 +548,7 @@ fn linux_packaging_binds_real_bundle_commands_and_verifies_exported_identity() {
             "--sdk-repository".into(),
             root.display().to_string(),
             "--execution-profile".into(),
-            "foundry".into(),
+            "studio".into(),
             "--output".into(),
             dir.path().join("output").display().to_string(),
         ];
@@ -656,7 +656,7 @@ fn linux_packaging_refuses_invalid_model_options_before_any_external_effects() {
         "--sdk-repository".into(),
         root.display().to_string(),
         "--execution-profile".into(),
-        "foundry".into(),
+        "studio".into(),
         "--output".into(),
         dir.path().join("output").display().to_string(),
     ];
@@ -714,7 +714,7 @@ fn linux_packaging_rejects_checkout_outputs_and_unsafe_export_paths() {
             "--sdk-repository".into(),
             root.display().to_string(),
             "--execution-profile".into(),
-            "foundry".into(),
+            "studio".into(),
             "--output".into(),
             output.display().to_string(),
         ];

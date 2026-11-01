@@ -76,9 +76,9 @@ fn render_with_offset(
     port_offset: u16,
 ) -> Result<Value> {
     let base = match scope {
-        "foundry" => 17300,
+        "standalone" => 17300,
         "local" => 17400,
-        _ => bail!("scope must be foundry or local"),
+        _ => bail!("scope must be standalone or local"),
     };
     let base = (base as u16)
         .checked_add(port_offset)

@@ -455,8 +455,8 @@ pub(crate) fn parse(args: &[String]) -> Result<(String, InstallOptions)> {
         }
         index += 2;
     }
-    if !["foundry", "local"].contains(&scope.as_str()) {
-        bail!("scope must be foundry or local");
+    if !["standalone", "local"].contains(&scope.as_str()) {
+        bail!("scope must be standalone or local");
     }
     anyhow::ensure!(
         track.is_none() || action == "install",

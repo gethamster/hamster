@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { LIST_LAYOUT_KEY, readListLayout, saveListLayout } from "../list-preferences.mjs";
 import { useActionFeedback } from "./ActionFeedback";
 type Layout = "grid" | "list" | "cloud";
-const eventName = "foundry:list-layout";
+const eventName = "studio:list-layout";
 function storage() { try { return window.localStorage; } catch { return undefined; } }
 const snapshot = () => readListLayout(storage()) as Layout;
 function subscribe(notify: () => void) {

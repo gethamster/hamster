@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Acquire verified upstream AMD64 artifacts on the Foundry builder."""
+"""Acquire verified upstream AMD64 artifacts on the Studio builder."""
 import argparse
 import base64
 import hashlib
@@ -314,7 +314,7 @@ def main():
     parser.add_argument("--horde-source")
     parser.add_argument("--package-only",action="store_true",help="PostgreSQL only: reuse attested compiled prefix or verified existing source/work via incremental make install")
     args=parser.parse_args()
-    producer.require(platform.system()=="Linux" and platform.machine() in ("x86_64","amd64"),"Acquire and qualify on the native AMD64 Foundry builder")
+    producer.require(platform.system()=="Linux" and platform.machine() in ("x86_64","amd64"),"Acquire and qualify on the native AMD64 Studio builder")
     assets,plan=producer.load(args.assets)["assets"],producer.load(args.plan)
     cache,work,output=(Path(getattr(args,key)).resolve() for key in ("cache","work","output"))
     producer.require(not args.package_only or args.asset==["postgresql"],"Dependency package-only supports PostgreSQL alone")

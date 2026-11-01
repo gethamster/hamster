@@ -84,7 +84,7 @@ async fn main() -> anyhow::Result<()> {
             local_container: false,
             agent_mcp_url: Some(mcp),
             agent_oauth_clients: vec![],
-            harness_service_secret: Some(std::env::var("ADAM_FOUNDRY_SERVICE_SECRET")?),
+            harness_service_secret: Some(std::env::var("ADAM_STUDIO_SERVICE_SECRET")?),
         }),
         authz: Arc::new(Authorization::new(pool.clone()).await?),
     };

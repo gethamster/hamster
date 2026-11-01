@@ -216,7 +216,33 @@ async fn dispatch_as(
         if !payload.is_object() {
             return Err(AppError::Invalid("Provide question arguments.".into()));
         }
-        reserved["_foundryAnswerOrigin"] = json!(origin.key());
+        reserved["_studioAnswerOrigin"] = json!(origin.key());
+    }
+    if action == "build" {
+        // Read only: retirement cannot resubmit a lost response or rewrite its receipt.
+        let stored = sqlx::query("SELECT request_hash,state,result FROM backend_operations WHERE org_id=$1 AND resource_id=$2 AND actor_id=$3 AND operation_id=$4 AND action='build'")
+            .bind(scope.org).bind(id).bind(actor).bind(operation_id).fetch_optional(&state.pool).await?;
+        let Some(stored) = stored else {
+            return Err(AppError::Invalid(
+                "Start delivery from an accepted scope.".into(),
+            ));
+        };
+        let hash = hex::encode(Sha256::digest(
+            serde_json::to_vec(&(id, action, &reserved)).map_err(anyhow::Error::from)?,
+        ));
+        if stored.get::<String, _>("request_hash") != hash {
+            return Err(AppError::Conflict(
+                "This operation ID already names a different request.".into(),
+            ));
+        }
+        if stored.get::<String, _>("state") == "complete" {
+            return stored.get::<Option<Value>, _>("result").ok_or_else(|| {
+                AppError::Unavailable("The recorded submission result is unavailable.".into())
+            });
+        }
+        return Err(AppError::Unavailable(
+            "This work submission is awaiting reconciliation. Inspect the recorded work.".into(),
+        ));
     }
     if let Some(receipt) =
         operations::begin(state, scope.org, id, actor, operation_id, action, &reserved).await?
@@ -225,7 +251,7 @@ async fn dispatch_as(
     }
     let mut guard = state.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(format!("foundry-run-command:{id}"))
+        .bind(format!("studio-run-command:{id}"))
         .execute(&mut *guard)
         .await?;
     // Keep authorization revisions fixed throughout nested database work and
@@ -283,7 +309,7 @@ async fn execute(
     state: &AppState,
     actor: Uuid,
     scope: &Scope,
-    thread: &Value,
+    _thread: &Value,
     action: &str,
     payload: &Value,
     operation: &str,
@@ -306,18 +332,6 @@ async fn execute(
         }
     }
     match action {
-        "build" => {
-            build(
-                state,
-                actor,
-                scope,
-                &clients,
-                thread,
-                operation,
-                maintenance,
-            )
-            .await
-        }
         "feedback" => feedback(state, actor, scope, &clients, payload, operation).await,
         "stop" => cancellation::stop(state, actor, scope, &clients, operation).await,
         "retry" => {
@@ -342,7 +356,7 @@ async fn execute(
                 .ok_or_else(|| AppError::Invalid("Describe the finding.".into()))?;
             let run_id = run(state, scope).await.unwrap_or_default();
             let source = if run_id.is_empty() {
-                format!("foundry:{}", scope.id)
+                format!("studio:{}", scope.id)
             } else {
                 let current = summary(state, scope, &clients).await?;
                 match checkpoint(&current) {
@@ -360,14 +374,14 @@ async fn execute(
                         .map(|(accepted, _, _)| accepted)
                         .unwrap_or(cp);
                         format!(
-                            "foundry:{}:checkpoint:{}",
+                            "studio:{}:checkpoint:{}",
                             scope.id,
                             cp["payload"]["validation_id"].as_str().ok_or_else(|| {
                                 AppError::Unavailable("Checkpoint identity is missing.".into())
                             })?
                         )
                     }
-                    Err(_) => format!("foundry:{}:run:{run_id}", scope.id),
+                    Err(_) => format!("studio:{}:run:{run_id}", scope.id),
                 }
             };
             let proposed = json!({"project_id":scope.backend_project,"thread_id":scope.id,"brief_id":scope.id,"run_id":run_id,"kind":payload["kind"].as_str().unwrap_or("bug"),"severity":payload["severity"].as_str().unwrap_or("medium"),"risk":"unknown","summary":text,"source_ref":source});
@@ -513,88 +527,8 @@ async fn execute(
 }
 fn upstream_key(actor: Uuid, operation: &str) -> String {
     format!(
-        "foundry:{}",
+        "studio:{}",
         hex::encode(Sha256::digest(format!("{actor}:{operation}")))
-    )
-}
-async fn build(
-    state: &AppState,
-    actor: Uuid,
-    scope: &Scope,
-    clients: &Clients,
-    thread: &Value,
-    operation: &str,
-    maintenance: Option<&crate::intelligence::upstream_maintenance::Binding>,
-) -> AppResult<Value> {
-    if let Some(existing) =
-        sqlx::query("SELECT run_id,submission_operation FROM backend_runs WHERE thread_id=$1")
-            .bind(scope.id)
-            .fetch_optional(&state.pool)
-            .await?
-        && existing.get::<String, _>("submission_operation") != upstream_key(actor, operation)
-    {
-        return Err(AppError::Conflict(
-            "This thread already has a Run. Submit feedback to revise its branch.".into(),
-        ));
-    }
-    let repo = clients
-        .grant(&scope.backend_project, &scope.tenant)?
-        .repo
-        .as_deref()
-        .ok_or_else(|| {
-            AppError::Unavailable("This project's repository has not been provisioned.".into())
-        })?;
-    let submission = frozen_submission(state, actor, scope, thread, operation).await?;
-    let mut audience = state.pool.begin().await?;
-    for version in submission["artifactVersions"]
-        .as_array()
-        .ok_or_else(|| AppError::Conflict("Frozen build inputs are unavailable.".into()))?
-    {
-        let source = version["documentId"]
-            .as_str()
-            .and_then(|v| v.parse::<Uuid>().ok())
-            .ok_or(AppError::NotFound)?;
-        state.authz.check(actor, scope.org, source, "read").await?;
-        state
-            .authz
-            .ensure_audience_subset_in_tx(&mut audience, scope.org, source, scope.id)
-            .await?;
-    }
-    audience.commit().await?;
-    state
-        .authz
-        .check(actor, scope.org, scope.id, "execute")
-        .await?;
-    let key = upstream_key(actor, operation);
-    let mut request = json!({"objective":submission["objective"],"repo":repo,"request_id":key,"thread_id":scope.id,"brief_id":scope.id});
-    if let Some(binding) = maintenance {
-        request["upstream_maintenance"] =
-            serde_json::to_value(binding).map_err(|e| AppError::Internal(e.into()))?;
-    }
-    let evidence = clients
-        .horde(
-            &scope.backend_project,
-            &scope.tenant,
-            "submit_task",
-            &request,
-        )
-        .await?;
-    let run = evidence["id"]
-        .as_str()
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| {
-            AppError::Unavailable(
-                "Delivery returned no task identity; reconcile the same operation.".into(),
-            )
-        })?;
-    let mut retained =
-        json!({"submission":evidence,"artifactVersions":submission["artifactVersions"]});
-    if let Some(binding) = maintenance {
-        retained["upstreamMaintenance"] = json!(binding);
-    }
-    sqlx::query("INSERT INTO backend_runs(thread_id,org_id,project_id,run_id,submission_operation,evidence) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(thread_id) DO UPDATE SET evidence=EXCLUDED.evidence,updated_at=now() WHERE backend_runs.run_id=EXCLUDED.run_id AND backend_runs.submission_operation=EXCLUDED.submission_operation").bind(scope.id).bind(scope.org).bind(scope.project).bind(run).bind(&key).bind(retained).execute(&state.pool).await?;
-    Ok(
-        json!({"runId":run,"phase":"building","backend":{"submission":evidence,"artifactVersions":submission["artifactVersions"]}}),
     )
 }
 async fn frozen_submission(

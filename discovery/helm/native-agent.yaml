@@ -68,7 +68,7 @@ spec:
             - {name: SYSTEM_AGENT_AX_REVISION, value: {{ $agent.axRevision | quote }}}
             - {name: SYSTEM_AGENT_AX_ATESPACE, value: {{ $agent.atespace | quote }}}
             - {name: SYSTEM_AGENT_AX_IMAGE, value: {{ $agent.actorImage | quote }}}
-            - {name: ADAM_FOUNDRY_TOOLS_URL, value: "http://studio.{{ .Values.global.namespace }}.svc.cluster.local:8080"}
+            - {name: ADAM_STUDIO_TOOLS_URL, value: "http://studio.{{ .Values.global.namespace }}.svc.cluster.local:8080"}
           readinessProbe:
             httpGet: {path: /eve/v1/health, port: http}
           livenessProbe:

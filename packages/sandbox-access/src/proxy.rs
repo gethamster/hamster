@@ -345,7 +345,7 @@ struct PreflightSpec {
     policy: Option<Vec<u8>>,
 }
 
-/// Re-read enrollment and ask the owning Foundry for current authorization.
+/// Re-read enrollment and ask the owning Studio for current authorization.
 pub async fn authorize(
     app: &App,
     binding: &Binding,
@@ -364,7 +364,7 @@ pub async fn authorize(
     object.insert("sandbox_ref".into(), json!(operation.sandbox_ref));
     object.insert("tenant_id".into(), json!(binding.tenant_id));
     let certificate = binding
-        .foundry_ca_pem
+        .studio_ca_pem
         .as_ref()
         .context("tenant authorization certificate missing")?;
     let client = reqwest::Client::builder()
@@ -375,7 +375,7 @@ pub async fn authorize(
         .timeout(Duration::from_secs(5))
         .build()?;
     let response = client
-        .post(foundry_endpoint(&app.config, binding))
+        .post(studio_endpoint(&app.config, binding))
         .bearer_auth(token)
         .json(&body)
         .timeout(Duration::from_secs(5))
@@ -432,9 +432,9 @@ impl Framed {
 }
 
 /// Resolve a fixed tenant authorization destination from registered placement.
-pub fn foundry_endpoint(config: &crate::config::Config, binding: &Binding) -> String {
+pub fn studio_endpoint(config: &crate::config::Config, binding: &Binding) -> String {
     config
-        .foundry_endpoint_template
+        .studio_endpoint_template
         .replace("{tenant}", &binding.tenant_id)
         .replace("{team_namespace}", &binding.team_namespace)
 }

@@ -17,7 +17,7 @@ function Previews(){
   const [opened,setOpened]=useState<{host:string;url:string}|null>(null);
   async function request(path:string,body?:unknown){
     const response=await fetch(`${base}${path}`,{credentials:'same-origin',method:body?'POST':'GET',
-      headers:body?{'Content-Type':'application/json','X-Foundry-CSRF':session?.csrfToken||''}:{},body:body?JSON.stringify(body):undefined});
+      headers:body?{'Content-Type':'application/json','X-Studio-CSRF':session?.csrfToken||''}:{},body:body?JSON.stringify(body):undefined});
     if(!response.ok)throw new Error((await response.json().catch(()=>({}))).error||'Preview access is unavailable.');
     return response.status===204?null:response.json();
   }

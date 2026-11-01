@@ -450,7 +450,7 @@ async fn post(
     body: &Value,
 ) -> anyhow::Result<(StatusCode, Value)> {
     let cookie = format!(
-        "foundry-session-{:x}",
+        "studio-session-{:x}",
         Sha256::digest("http://localhost".as_bytes())
     );
     let mut request = Request::builder()
@@ -463,7 +463,7 @@ async fn post(
             format!("{}={token}", &cookie[..cookie.len() - 52]),
         );
     if let Some(csrf) = csrf {
-        request = request.header("X-Foundry-CSRF", csrf);
+        request = request.header("X-Studio-CSRF", csrf);
     }
     let response = app
         .clone()

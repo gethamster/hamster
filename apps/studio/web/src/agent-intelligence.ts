@@ -41,7 +41,7 @@ export function useIntelligence(orgId:string,resourceId?:string,conversationId?:
 }
 export type PendingOperation<T=unknown>={operationId:string;value:T};
 const pendingOperations=new Map<string,PendingOperation<any>>();
-function operationKey(identity:string){return `foundry:${apiSession()?.user.id}:operation:${identity}`;}
+function operationKey(identity:string){return `studio:${apiSession()?.user.id}:operation:${identity}`;}
 export function pendingOperation<T>(identity:string):PendingOperation<T>|null {
   const cached=pendingOperations.get(operationKey(identity));if(cached)return cached;
   try {const saved=JSON.parse(sessionStorage.getItem(operationKey(identity))||"null");return saved&&typeof saved.operationId==="string"?saved:null;}catch{return null;}

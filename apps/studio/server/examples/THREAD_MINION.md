@@ -1,10 +1,10 @@
-# Thread minion inside OpenShell — ADR 0005 placement slice
+# Thread delivery inside OpenShell
 
-The actual System agent (Adam) runs as each managed thread's minion inside its own
-persistent OpenShell sandbox. The top-level System MCP bridge stays on the host.
+The `system-agent` executable runs the Delivery role for each managed thread
+inside its own persistent OpenShell sandbox. The top-level System MCP bridge stays on the host.
 System keeps messages, questions, bindings and suspension receipts in Postgres,
-outside sleeping sandboxes. See the umbrella `docs/thread-minion-handoff.md` for
-observed results and limits. This is local evidence, not release qualification.
+outside sleeping sandboxes. See the [agent integration contract](../../../../docs/agent-integrations.md)
+for the current runtime boundary. This example describes local placement, not release qualification.
 
 ## Boundaries
 
@@ -14,7 +14,7 @@ observed results and limits. This is local evidence, not release qualification.
 | Top-level Chief (`system-agent serve`) | host | MCP bridge and renewable runtime identity |
 | Lifecycle owner (`system-agent minion-owner`) | host | Renewable owner identity and OpenShell CLI state |
 | Callback relay (`system-agent system-relay`) | sandbox loopback | Bounded callback queue; no host credential |
-| Thread minion (`system-minion-entry`) | thread sandbox | One generation's session context |
+| Delivery role (`system-agent` through the `system-minion-entry` shell launcher) | thread sandbox | One generation's session context |
 
 System registers a persistent Delivery principal for each thread and records
 short-lived Zitadel tokens against the current binding and generation. The host
@@ -57,8 +57,8 @@ The runtime directory holds `execution.json`, the owner's records
 members' Codex sign-ins under `credentials/<member>/`. Use immutable image IDs,
 never tags. Images contain `/usr/local/share/system-minion/{source,binary}.sha256`.
 
-Minions use the gateway's `anthropic` provider; the workload never receives the
-provider key. `policy.yaml` permits the configured model route and denies direct System
+The authored agent uses Vertex through the gateway's configured `vertex-local`
+provider; the workload never receives the provider credential. `policy.yaml` permits the configured model route and denies direct System
 egress. The guest uses its loopback callback relay. Confirm with `openshell policy get NAME --full -o json`.
 
 ## Exercise it
@@ -76,7 +76,7 @@ Private Adam history lives in the sleeping sandbox; a transcript read returns
 unavailable rather than waking it. The lifecycle contract itself is covered by
 `team_work::minion_tests` (run with `TEST_DATABASE_URL`).
 
-## Coding subscriptions and the team workspace (ADR 0006)
+## Coding subscriptions and the team workspace
 
 Members connect their own Claude Code or Codex sign-in in Studio (Settings,
 Coding subscriptions). Threads a member starts get that member's `claude-sub-…`
@@ -91,9 +91,9 @@ place as its next generation; drafts restore from checkpoints after replacement.
 
 ## Not covered here
 
-The owner drives OpenShell through its CLI against one local gateway. Hosted
-placement through the tenant `sandbox-access` service, and the single-template
-guest image it requires, are not yet implemented. Recipient inbox acknowledgement
+The owner drives OpenShell through its CLI against one local gateway. This example does not qualify hosted
+placement through the tenant `sandbox-access` service or its immutable guest
+image. Those belong to the separate production-backend qualification. Recipient inbox acknowledgement
 and crash-after-send recovery, external channels and Studio acceptance are unrun.
 Committed-runtime observations from minions stay in the sandbox spool because
 minions have no broker authority.

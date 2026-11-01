@@ -61,15 +61,23 @@ fn track_manifest_uses_existing_private_gcs_identity() -> Result<()> {
         (404, "".into()),
     ]);
     let mut bytes = Vec::new();
-    assert!(source.fetch_tracks(64, &mut bytes)?);
+    assert!(source.fetch_tracks(
+        "gs://system-test-system-artifacts/channels/stable.json",
+        64,
+        &mut bytes
+    )?);
     assert_eq!(bytes, b"signed-tracks");
-    assert!(!source.fetch_tracks(64, &mut Vec::new())?);
+    assert!(!source.fetch_tracks(
+        "gs://system-test-system-artifacts/channels/stable.json",
+        64,
+        &mut Vec::new()
+    )?);
     let requests = handle.join().expect("requests");
     assert_eq!(requests.len(), 3);
     assert!(requests[0].contains("/computeMetadata/v1/instance/service-accounts/default/token"));
     for request in &requests[1..] {
         assert!(request.contains(
-            "/storage/v1/b/oss-foundry-system-artifacts/o/channels%2Ftracks.json?alt=media"
+            "/storage/v1/b/system-test-system-artifacts/o/channels%2Ftracks.json?alt=media"
         ));
         assert!(
             request
@@ -84,20 +92,28 @@ fn track_manifest_uses_existing_private_gcs_identity() -> Result<()> {
 #[test]
 fn private_track_authorization_failure_is_not_missing_public_metadata() {
     let (source, handle) = server(vec![token(), (403, "denied".into())]);
-    assert!(source.fetch_tracks(64, &mut Vec::new()).is_err());
+    assert!(
+        source
+            .fetch_tracks(
+                "gs://system-test-system-artifacts/channels/stable.json",
+                64,
+                &mut Vec::new()
+            )
+            .is_err()
+    );
     assert_eq!(handle.join().expect("requests").len(), 2);
 }
 #[test]
 fn object_names_are_encoded_without_redirect_or_path_injection() {
-    let url = object_url("oss-foundry-system-artifacts", "r1/a b.tar.gz", false).expect("url");
+    let url = object_url("system-test-system-artifacts", "r1/a b.tar.gz", false).expect("url");
     assert_eq!(
         url.as_str(),
-        "https://storage.googleapis.com/storage/v1/b/oss-foundry-system-artifacts/o/r1%2Fa%20b.tar.gz"
+        "https://storage.googleapis.com/storage/v1/b/system-test-system-artifacts/o/r1%2Fa%20b.tar.gz"
     );
     for key in ["../x", "a//b", "a/./b", "/x", "x\\y"] {
-        assert!(object_url("oss-foundry-system-artifacts", key, false).is_err())
+        assert!(object_url("system-test-system-artifacts", key, false).is_err())
     }
-    assert!(object_url("evil", "x", false).is_err());
+    assert!(object_url("../evil", "x", false).is_err());
 }
 #[test]
 fn downloads_use_metadata_adc_cache_bound_and_no_redirects() {
@@ -111,14 +127,14 @@ fn downloads_use_metadata_adc_cache_bound_and_no_redirects() {
     let mut bytes = Vec::new();
     assert!(
         source
-            .fetch("oss-foundry-system-artifacts", "r/a b", 3, &mut bytes)
+            .fetch("system-test-system-artifacts", "r/a b", 3, &mut bytes)
             .expect("fetch")
     );
     assert_eq!(bytes, b"abc");
     assert!(
         !source
             .fetch(
-                "oss-foundry-system-artifacts",
+                "system-test-system-artifacts",
                 "missing",
                 3,
                 &mut Vec::new()
@@ -128,7 +144,7 @@ fn downloads_use_metadata_adc_cache_bound_and_no_redirects() {
     assert!(
         source
             .fetch(
-                "oss-foundry-system-artifacts",
+                "system-test-system-artifacts",
                 "redirect",
                 3,
                 &mut Vec::new()
@@ -138,7 +154,7 @@ fn downloads_use_metadata_adc_cache_bound_and_no_redirects() {
     assert!(
         source
             .fetch(
-                "oss-foundry-system-artifacts",
+                "system-test-system-artifacts",
                 "oversize",
                 3,
                 &mut Vec::new()
@@ -176,7 +192,7 @@ fn reports_are_conditional_and_conflicts_fail() {
     ]);
     source
         .report(
-            "oss-foundry-tenant-state",
+            "system-test-tenant-state",
             "runtime-status/tenant/current.json",
             b"{}",
         )
@@ -184,7 +200,7 @@ fn reports_are_conditional_and_conflicts_fail() {
     assert!(
         source
             .report(
-                "oss-foundry-tenant-state",
+                "system-test-tenant-state",
                 "runtime-status/tenant/current.json",
                 b"{}"
             )
@@ -193,7 +209,7 @@ fn reports_are_conditional_and_conflicts_fail() {
     assert!(
         source
             .report(
-                "oss-foundry-system-artifacts",
+                "system-test-system-artifacts",
                 "channels/stable.json",
                 b"{}"
             )
@@ -213,13 +229,13 @@ fn invalid_metadata_is_rejected_and_instance_identity_is_read() {
     handle.join().expect("join");
     let (source, handle) = server(vec![
         (200, "12345".into()),
-        (200, "projects/oss-foundry/global/images/native-1".into()),
+        (200, "projects/system-test/global/images/native-1".into()),
     ]);
     let (id, image) = source.instance().expect("identity");
     assert_eq!(id, "12345");
     assert_eq!(
         image,
-        "https://www.googleapis.com/compute/v1/projects/oss-foundry/global/images/native-1"
+        "https://www.googleapis.com/compute/v1/projects/system-test/global/images/native-1"
     );
     handle.join().expect("join");
 }

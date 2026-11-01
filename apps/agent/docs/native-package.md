@@ -41,8 +41,8 @@ Studio's OpenShell deployment uses `--sandbox-backend openshell
 `gemini-4-argon` and the native Google Vertex transport. Runtime startup requires
 `SYSTEM_AGENT_NATIVE_BUDGETS=1` and the public operator settings
 `SYSTEM_AGENT_VERTEX_PROJECT`, `SYSTEM_AGENT_VERTEX_LOCATION`, and
-`SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT`. Studio sets these to `oss-foundry`,
-`global`, and `foundry-vertex@oss-foundry.iam.gserviceaccount.com`.
+`SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT`. The operator supplies the project and
+attached service account; the native model uses location `global`.
 Every provider send obtains a short-lived OAuth access token from GCE metadata
 for that named attached account, after checking its identity and cloud-platform
 scope. Metadata requests disable proxies and redirects and validate token expiry;

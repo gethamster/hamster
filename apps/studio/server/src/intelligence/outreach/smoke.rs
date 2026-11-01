@@ -464,7 +464,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     for row in listed["events"].as_array().unwrap() {
         if row["producer"]
             .as_str()
-            .is_some_and(|p| p.starts_with("foundry:") || p.starts_with("system-agent:"))
+            .is_some_and(|p| p.starts_with("studio:") || p.starts_with("system-agent:"))
         {
             assert!(row.get("payload").is_none() && row.get("receipt").is_none());
         }

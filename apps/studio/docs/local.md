@@ -36,22 +36,16 @@ Required: `DATABASE_URL`, canonical `STUDIO_PUBLIC_ORIGIN`. Optional listener an
 
 Configure optional Google or Hamster sign-in through the dedicated identity service and Studio’s **Settings → Identity**. Register the provider’s exact callback with the upstream authority. Email equality does not link accounts or establish membership. Authenticated sessions remain bound to active membership and current policy.
 
-Backend URLs: `STUDIO_HARNESS_URL`, `STUDIO_HORDE_URL`, `STUDIO_RELEASES_URL`, `STUDIO_SIGNALS_URL`. Transport is HTTPS or explicitly supported private service/loopback HTTP. `STUDIO_HARNESS_SERVICE_SECRET` and `STUDIO_HARNESS_SERVICE_AUDIENCE` must match the configured Adam service adapter. `STUDIO_BACKEND_CREDENTIALS_JSON` maps installed backend project IDs to trusted `organizationId`, `tenantId`, optional `hordeToken`, `releasesToken`, `signalsToken` and server-owned `repo`. Organization administrators cannot bind another organization's backend scope.
+Current service URLs include `STUDIO_HARNESS_URL`, `STUDIO_RELEASES_URL`, and `STUDIO_SIGNALS_URL`. The retained Run adapter uses `STUDIO_HORDE_URL` and `hordeToken`; configure these only for an installation that still uses that integration. Transport is HTTPS or explicitly supported private service/loopback HTTP. `STUDIO_HARNESS_SERVICE_SECRET` and `STUDIO_HARNESS_SERVICE_AUDIENCE` must match the configured Adam service adapter. `STUDIO_BACKEND_CREDENTIALS_JSON` maps installed backend project IDs to trusted `organizationId`, `tenantId`, optional `hordeToken`, `releasesToken`, `signalsToken` and server-owned `repo`. Organization administrators cannot bind another organization's backend scope.
 
 `STUDIO_ACCEPTANCE_KEY` is a base64-encoded 32-byte key matching Releases' `RELEASES_STUDIO_ACCEPTANCE_KEY`. Configure `RELEASES_STUDIO_PROJECTS_JSON` for the migrated tenant/project pairs; these projects reject legacy Adam acceptance proofs. Other projects retain their existing v1 behavior.
 
-## Local candidate layout
+## Runtime layout
 
-| Service | Foundry | Local |
-| --- | --- | --- |
-| Foundry backend / frontend | 17310 | 17410 |
-| Headless Adam | 17311 | 17411 |
-| Horde bridge | 17312 | 17412 |
-| PostgreSQL | 17313 | 17413 |
-| Releases | 17314 | 17414 |
-| Signals | 17315 | 17415 |
-
-Candidates use separate PostgreSQL, Adam, Releases and Signals data. Horde is quiesced before copying its SQLite database with the backup API and its workspaces. Its original volumes remain available for recovery. Keep one owner of model credential refresh active. Run previews and deployments use separate candidate names and ports; a successful preview or Helm rollout does not establish production readiness.
+Use the selected installation's recorded ports and state paths. The native
+System agent runs in OpenShell; Studio and its data remain independently owned.
+Do not reproduce former candidate port tables or copy a live execution database.
+See [runtime operation](local-runtime.md) for restart and ownership boundaries.
 
 ## Verification
 

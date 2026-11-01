@@ -8,7 +8,7 @@ pub(in crate::install) fn component_environment(state: &Path) -> Result<(String,
     )
     .map_err(|_| anyhow::anyhow!("installed application configuration unavailable"))?;
     ensure!(
-        runtime.studio_env.get("FOUNDRY_BOOTSTRAP_ORGANIZATION_ID")
+        runtime.studio_env.get("STUDIO_BOOTSTRAP_ORGANIZATION_ID")
             == Some(&runtime.organization_id),
         "installed organization binding differs"
     );
@@ -25,7 +25,7 @@ pub(in crate::install) fn component_binding(
     ensure!(
         binding["organizationId"].as_str()
             == studio
-                .get("FOUNDRY_BOOTSTRAP_ORGANIZATION_ID")
+                .get("STUDIO_BOOTSTRAP_ORGANIZATION_ID")
                 .map(String::as_str),
         "component organization differs"
     );
@@ -39,7 +39,7 @@ pub(in crate::install) fn component_binding(
     }
     let mut result = studio.clone();
     result.insert(
-        "FOUNDRY_BACKEND_CREDENTIALS_JSON".into(),
+        "STUDIO_BACKEND_CREDENTIALS_JSON".into(),
         serde_json::to_string(&entries)?,
     );
     Ok(result)
@@ -56,7 +56,7 @@ pub(in crate::install) fn enroll_component(
     )
     .map_err(|_| anyhow::anyhow!("installed application configuration unavailable"))?;
     ensure!(
-        runtime.studio_env.get("FOUNDRY_BOOTSTRAP_ORGANIZATION_ID")
+        runtime.studio_env.get("STUDIO_BOOTSTRAP_ORGANIZATION_ID")
             == Some(&runtime.organization_id),
         "installed organization binding differs"
     );

@@ -2,7 +2,7 @@
   "services": {
     "horde": {
       "image": "${CANDIDATE_HORDE_IMAGE:?Set qualified digest-pinned Horde image}",
-      "container_name": "hamster-foundry-workspace-${CANDIDATE}-horde",
+      "container_name": "hamster-studio-workspace-${CANDIDATE}-horde",
       "command": [
         "--data-dir",
         "/data/horde",
@@ -24,7 +24,7 @@
     },
     "bridge": {
       "image": "${CANDIDATE_BRIDGE_IMAGE:?Set qualified digest-pinned bridge image}",
-      "container_name": "hamster-foundry-workspace-${CANDIDATE}-bridge",
+      "container_name": "hamster-studio-workspace-${CANDIDATE}-bridge",
       "env_file": "${CANDIDATE_RUNTIME_ROOT}/bridge.env",
       "ports": [
         "127.0.0.1:${CANDIDATE_BRIDGE_PORT:?Set candidate bridge port}:8090"

@@ -59,7 +59,7 @@ impl Fixture {
     }
     fn refresh(&mut self) -> Result<()> {
         self.objects
-            .insert(self.immutable_manifest_uri("v1")?, self.envelope()?);
+            .insert(self.immutable_manifest_uri("v1", "")?, self.envelope()?);
         self.objects.insert(
             self.manifest["catalog"]["uri"]
                 .as_str()
@@ -97,7 +97,7 @@ impl Storage for Fixture {
             None => Ok(false),
         }
     }
-    fn immutable_manifest_uri(&self, id: &str) -> Result<String> {
+    fn immutable_manifest_uri(&self, id: &str, _configured: &str) -> Result<String> {
         Ok(format!(
             "https://github.com/gethamster/system/releases/download/{id}/system-update-local-darwin-arm64.json"
         ))
@@ -153,7 +153,7 @@ fn signature_platform_release_and_scope_fail_before_catalog_fetch() -> Result<()
             "signature" => {
                 fixture
                     .objects
-                    .insert(fixture.immutable_manifest_uri("v1")?, b"{}".to_vec());
+                    .insert(fixture.immutable_manifest_uri("v1", "")?, b"{}".to_vec());
             }
             "platform" => {
                 fixture.manifest["platform"] = "linux-x86_64".into();
@@ -164,7 +164,7 @@ fn signature_platform_release_and_scope_fail_before_catalog_fetch() -> Result<()
                 fixture.refresh()?;
             }
             "scope" => {
-                fixture.manifest["catalog"]["uri"] = "https://github.com/gethamster/system/releases/download/v1/system-native-foundry-darwin-arm64.json".into();
+                fixture.manifest["catalog"]["uri"] = "https://github.com/gethamster/system/releases/download/v1/system-native-standalone-darwin-arm64.json".into();
                 fixture.refresh()?;
             }
             _ => unreachable!(),
@@ -221,7 +221,7 @@ fn directory_verifies_signed_catalog_and_retains_original_envelope() -> Result<(
         result.catalog_path,
         root.join("system-native-local-darwin-arm64.json")
     );
-    assert!(directory_with_key(&root, "foundry", &fixture.pem)?.is_none());
+    assert!(directory_with_key(&root, "standalone", &fixture.pem)?.is_none());
     fs::write(&result.catalog_path, b"tampered")?;
     assert!(directory_with_key(&root, "local", &fixture.pem).is_err());
     Ok(())

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Produce native AMD64 catalogs from pinned source builds and verified payloads.
 
-Runs on the Foundry builder, never on a tenant. The existing native catalog owns
+Runs on the Studio builder, never on a tenant. The existing native catalog owns
 service commands. This producer only replaces measured component archives and
 architecture-specific paths. It never downloads an unverified distribution.
 """

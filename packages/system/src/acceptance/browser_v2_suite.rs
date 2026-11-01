@@ -147,8 +147,8 @@ fn aggregate_browser(receipt: &Value) -> Result<()> {
     Ok(())
 }
 
-fn verify_foundry(foundry: &Value, pins: &Value) -> Result<()> {
-    let stage = foundry["stages"]
+fn verify_studio(studio: &Value, pins: &Value) -> Result<()> {
+    let stage = studio["stages"]
         .as_array()
         .and_then(|stages| {
             stages
@@ -156,11 +156,11 @@ fn verify_foundry(foundry: &Value, pins: &Value) -> Result<()> {
                 .rev()
                 .find(|stage| stage["stage"] == "local_component_promoted")
         })
-        .ok_or_else(|| anyhow::anyhow!("Foundry component promotion receipt missing"))?;
+        .ok_or_else(|| anyhow::anyhow!("Studio component promotion receipt missing"))?;
     ensure!(
-        foundry["component_promotion_verified"] == true
+        studio["component_promotion_verified"] == true
             && stage["artifact_digest"] == pins["images"]["signals"],
-        "current Signals digest differs from verified Foundry promotion"
+        "current Signals digest differs from verified Studio promotion"
     );
     Ok(())
 }
@@ -254,23 +254,23 @@ impl Acceptance {
     }
     pub(super) fn verify_browser_suite(
         &mut self,
-        foundry_state: &Path,
-        foundry_key: &str,
+        studio_state: &Path,
+        studio_key: &str,
     ) -> Result<Value> {
-        ensure!(valid_key(foundry_key), "invalid Foundry acceptance key");
+        ensure!(valid_key(studio_key), "invalid Studio acceptance key");
         aggregate_browser(&self.receipt)?;
-        let foundry = read_json(
-            &foundry_state
+        let studio = read_json(
+            &studio_state
                 .join("acceptance")
-                .join(format!("{foundry_key}.json")),
+                .join(format!("{studio_key}.json")),
         )?;
         let pins = read_json(&self.state.join("images.json"))?;
         ensure!(
             pins == self.receipt["runtime_pins"],
             "runtime pins changed during browser acceptance"
         );
-        verify_foundry(&foundry, &pins)?;
-        let mut report = json!({"schema_version":1,"scenario":SCENARIO,"scope":"local","foundry_key":foundry_key,"runtime":self.runtime_snapshot(&pins)?,"projects":{}});
+        verify_studio(&studio, &pins)?;
+        let mut report = json!({"schema_version":1,"scenario":SCENARIO,"scope":"local","studio_key":studio_key,"runtime":self.runtime_snapshot(&pins)?,"projects":{}});
         for project in PROJECTS {
             let driver =
                 Acceptance::new_with_scenario("local", project, &self.state, &self.key, SCENARIO)?;

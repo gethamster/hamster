@@ -1,3 +1,4 @@
+-- Original local authorization history.
 ALTER TABLE resources ADD CONSTRAINT resources_registered_kind CHECK(kind IN ('organization','business_unit','project','thread','document','conversation','attachment','run','preview','release','finding'));
 CREATE TABLE authz_roles (
  id UUID PRIMARY KEY, org_id UUID NOT NULL REFERENCES organizations(id), name TEXT NOT NULL,
@@ -31,7 +32,7 @@ CREATE TABLE authz_invalidation_outbox (
  id BIGSERIAL PRIMARY KEY, org_id UUID NOT NULL REFERENCES organizations(id), revision BIGINT NOT NULL,
  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE OR REPLACE FUNCTION foundry_security_parent_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION studio_security_parent_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE cyclic BOOLEAN;
 BEGIN
  IF NEW.parent_id IS NOT NULL THEN
@@ -50,5 +51,5 @@ BEGIN
  END IF;
  RETURN NEW;
 END $$;
-CREATE TRIGGER resources_security_parent_guard BEFORE INSERT OR UPDATE OF parent_id ON resources FOR EACH ROW EXECUTE FUNCTION foundry_security_parent_guard();
-CREATE TRIGGER business_units_security_parent_guard BEFORE INSERT OR UPDATE OF parent_id ON business_units FOR EACH ROW EXECUTE FUNCTION foundry_security_parent_guard();
+CREATE TRIGGER resources_security_parent_guard BEFORE INSERT OR UPDATE OF parent_id ON resources FOR EACH ROW EXECUTE FUNCTION studio_security_parent_guard();
+CREATE TRIGGER business_units_security_parent_guard BEFORE INSERT OR UPDATE OF parent_id ON business_units FOR EACH ROW EXECUTE FUNCTION studio_security_parent_guard();

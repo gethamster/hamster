@@ -18,7 +18,7 @@ mod routes;
 mod smoke;
 pub use reply::resume_identity_in_tx;
 pub use routes::{attach_input_in_tx, respondent_for_request};
-const PRODUCER: &str = "foundry:teammate-outreach";
+const PRODUCER: &str = "studio:teammate-outreach";
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

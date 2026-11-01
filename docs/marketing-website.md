@@ -26,7 +26,7 @@ that later public launch, not authorization to publish the local preview.
 Use Studio for the human application. System remains the working platform name;
 its final brand, repository visibility, and public marketing launch remain
 deferred. Studio and the native agent are developed in this repository, while
-Adam, Horde, Releases, and Signals remain upstream components. This source
+Adam, Releases, and Signals remain upstream components. Native System execution runs in OpenShell; retained Run adapters are implementation boundaries, not separate product capabilities. This source
 organization does not establish public availability or change the local
 website's launch status. The website remains a separate repository and deployment.
 

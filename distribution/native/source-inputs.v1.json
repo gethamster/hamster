@@ -63,7 +63,7 @@
     },
     "signals": {
       "repository": "https://github.com/gethamster/signals",
-      "revision": "37dfd167fbcdd218acefa7dc836dd5107cb2f7b0",
+      "revision": "689a6330d5780e770efd4cdef166b0b87dea5d92",
       "build": [
         "go",
         "build",
@@ -81,7 +81,7 @@
     },
     "releases": {
       "repository": "https://github.com/gethamster/releases",
-      "revision": "1219a6a27c89353463e5829f59d9b230736a9de1",
+      "revision": "0df3dc2650cec3769cb4b03033fcd25980c3b016",
       "build": [
         "cargo",
         "build",

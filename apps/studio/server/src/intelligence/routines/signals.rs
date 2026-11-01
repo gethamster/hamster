@@ -52,7 +52,7 @@ pub(crate) async fn admit_signal_event_in_tx(
     let payload: Value = event.get("payload");
     let owner = &payload["event"];
     if event.get::<Uuid, _>("resource_id") != binding.target_id
-        || event.get::<String, _>("producer") != "foundry:signals"
+        || event.get::<String, _>("producer") != "studio:signals"
         || event.get::<String, _>("direction") != "inbox"
         || event.get::<String, _>("kind") != "signal.finding.created.v1"
         || event.get::<Option<Uuid>, _>("connection_id") != Some(routine_id)
@@ -85,7 +85,7 @@ pub(crate) async fn admit_signal_event_in_tx(
         (
             "sourceRef",
             json!(format!(
-                "foundry:{}:checkpoint:{}",
+                "studio:{}:checkpoint:{}",
                 binding.target_id, binding.accepted_validation_id
             )),
         ),
@@ -116,7 +116,7 @@ pub(crate) async fn admit_signal_event_in_tx(
             let mut a = arguments.clone();
             a.as_object_mut()
                 .ok_or(AppError::Forbidden)?
-                .remove("_foundryExternalGrantId");
+                .remove("_studioExternalGrantId");
             a
         },
         max_tokens: row.get("max_tokens"),

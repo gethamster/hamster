@@ -36,12 +36,12 @@ spec:
             - secretRef: {name: {{ .Values.secrets.studioEnvironment | quote }}}
           env:
             - {name: DATABASE_URL, valueFrom: {secretKeyRef: {name: {{ .Values.secrets.database | quote }}, key: DATABASE_URL}}}
-            - {name: FOUNDRY_BIND, value: "0.0.0.0:8080"}
-            - {name: FOUNDRY_WEB_DIR, value: /app/web}
-            - {name: FOUNDRY_INSTALLATION, value: cloud}
-            - {name: FOUNDRY_PUBLIC_ORIGIN, value: {{ .Values.publicOrigin | quote }}}
+            - {name: STUDIO_BIND, value: "0.0.0.0:8080"}
+            - {name: STUDIO_WEB_DIR, value: /app/web}
+            - {name: STUDIO_INSTALLATION, value: cloud}
+            - {name: STUDIO_PUBLIC_ORIGIN, value: {{ .Values.publicOrigin | quote }}}
             - {name: STUDIO_SYSTEM_AGENT_URL, value: "http://native-agent.{{ .Release.Namespace }}.svc.cluster.local:8080/"}
-            - {name: FOUNDRY_FEDERATION_TENANT_ID, value: {{ .Values.tenantId | quote }}}
+            - {name: STUDIO_FEDERATION_TENANT_ID, value: {{ .Values.tenantId | quote }}}
             - {name: STUDIO_SANDBOX_ACCESS_TENANT, value: {{ .Values.tenantId | quote }}}
             - {name: SYSTEM_SERVICE_IDENTITY_FILE, value: /run/system-identity/studio.json}
             - {name: STUDIO_ZITADEL_SERVICE_KEY_FILE, value: /run/system-identity/service-key.json}
@@ -129,7 +129,7 @@ spec:
             - {name: SYSTEM_AGENT_STATE_DIR, value: /data/native}
             - {name: ADAM_DB, value: /data/native/native-adam.db}
             - {name: SYSTEM_OBSERVATION_SPOOL, value: /data/native/observations.jsonl}
-            - {name: ADAM_FOUNDRY_TOOLS_URL, value: "http://studio-app.{{ .Release.Namespace }}.svc.cluster.local:8080"}
+            - {name: ADAM_STUDIO_TOOLS_URL, value: "http://studio-app.{{ .Release.Namespace }}.svc.cluster.local:8080"}
             - {name: SYSTEM_AGENT_OPENSHELL_ENDPOINT, value: {{ .Values.native.sandboxEndpoint | quote }}}
             - {name: SYSTEM_AGENT_OPENSHELL_WORKSPACE, value: {{ .Values.native.workspace | default .Values.tenantId | quote }}}
             - {name: SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE, value: {{ .Values.native.workloadTemplate | quote }}}

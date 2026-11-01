@@ -236,12 +236,7 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
             .profile
             .services
             .get("studio")
-            .and_then(|service| {
-                service
-                    .environment
-                    .get("STUDIO_PUBLIC_ORIGIN")
-                    .or_else(|| service.environment.get("FOUNDRY_PUBLIC_ORIGIN"))
-            })
+            .and_then(|service| service.environment.get("STUDIO_PUBLIC_ORIGIN"))
             .context("Studio identity origin missing")?
             .clone();
         let parsed = url::Url::parse(&studio_origin)?;
@@ -427,7 +422,7 @@ mod service_identity_projection_tests {
         let mut catalog: Catalog = serde_json::from_value(value)?;
         let options = InstallOptions {
             track: None,
-            scope: "foundry".into(),
+            scope: "standalone".into(),
             state: state.clone(),
             source: ReleaseSource::Directory(state.clone()),
             port_offset: 0,

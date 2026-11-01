@@ -55,7 +55,7 @@ pub(crate) async fn original(
 }
 fn strip_internal(mut arguments: Value) -> Value {
     if let Some(map) = arguments.as_object_mut() {
-        map.remove("_foundryExternalGrantId");
+        map.remove("_studioExternalGrantId");
     }
     arguments
 }

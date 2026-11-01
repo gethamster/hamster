@@ -1,7 +1,7 @@
 # Shared hosted sign-in
 
 Studio owns external identity, browser sessions, and Casbin authorization. The
-hosted dashboard uses the same `foundry` binary with its own PostgreSQL database.
+hosted dashboard uses the same `studio` binary with its own PostgreSQL database.
 Customer instances use their own database and receive a host-only session from
 the dashboard. There is one registered OAuth callback per configured provider:
 `https://tryhamster.dev/auth/callback`. Tenant hosts do not need OAuth clients.

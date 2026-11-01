@@ -7,7 +7,7 @@ fn reader_version_cannot_go_backwards_or_change_contents() {
     let pin = ArtifactPin {
         kind: crate::host_update::model::ArtifactKind::Application,
         version: "0.1.4".into(),
-        uri: "gs://oss-foundry-system-artifacts/releases/r/helper.tgz".into(),
+        uri: "gs://test-system-artifacts/releases/r/helper.tgz".into(),
         sha256: "a".repeat(64),
         bytes: 10,
         source_commit: "b".repeat(40),

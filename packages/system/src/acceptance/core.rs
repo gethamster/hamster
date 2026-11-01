@@ -75,7 +75,7 @@ impl Acceptance {
         );
         ensure!(
             (scope == "local" && ["hello", "calculator", "notes"].contains(&project))
-                || (scope == "foundry" && project == "system"),
+                || (scope == "standalone" && project == "system"),
             "invalid acceptance installation or project"
         );
         ensure!(
@@ -119,10 +119,10 @@ impl Acceptance {
                     .is_some_and(|stages| stages.iter().all(Value::is_object)),
             "receipt identity or shape changed"
         );
-        if scope == "foundry" {
+        if scope == "standalone" {
             ensure!(
                 receipt["project_id"] == id && receipt["component"] == "signals",
-                "Foundry receipt scope changed"
+                "Studio receipt scope changed"
             );
         }
         ensure!(

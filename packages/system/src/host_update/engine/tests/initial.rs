@@ -133,7 +133,7 @@ fn build_environment_without_managed_track_keeps_existing_path() -> Result<()> {
 }
 
 #[test]
-fn foundry_only_root_never_substitutes_for_full_native_product() -> Result<()> {
+fn studio_only_root_never_substitutes_for_full_native_product() -> Result<()> {
     let mut fixture = Fixture::new();
     fixture.config.initial_track = Some(Track::GeneralRelease);
     let mut root = super::tracks::publish(&fixture, "r2", 2, false);
@@ -143,14 +143,14 @@ fn foundry_only_root_never_substitutes_for_full_native_product() -> Result<()> {
             .unwrap()
             .remove("local-linux-x86_64")
             .unwrap();
-        entry["targets"]["foundry-linux-x86_64"] = target;
+        entry["targets"]["standalone-linux-x86_64"] = target;
         for component in entry["components"].as_object_mut().unwrap().values_mut() {
             let pin = component["artifacts"]
                 .as_object_mut()
                 .unwrap()
                 .remove("local-linux-x86_64")
                 .unwrap();
-            component["artifacts"]["foundry-linux-x86_64"] = pin;
+            component["artifacts"]["standalone-linux-x86_64"] = pin;
         }
     }
     let key = SigningKey::from_bytes((&[11u8; 32]).into())?;

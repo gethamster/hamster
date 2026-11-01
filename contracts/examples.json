@@ -299,7 +299,7 @@
         "automatic_eligible": false
       },
       {
-        "scope": "foundry",
+        "scope": "standalone",
         "slug": "system",
         "id": "cf138992-6bec-59f7-bbe8-8218a9ed3312",
         "name": "System",
@@ -311,7 +311,7 @@
         "source_subdirectory": "",
         "repository_slug": "system",
         "walgit": {
-          "namespace": "foundry",
+          "namespace": "standalone",
           "name": "system"
         },
         "role": "legacy",
@@ -320,7 +320,7 @@
         "automatic_eligible": false
       },
       {
-        "scope": "foundry",
+        "scope": "standalone",
         "slug": "discover",
         "id": "79d83c80-4c88-56b3-a722-4d8246d18b8c",
         "name": "Discover",
@@ -332,7 +332,7 @@
         "source_subdirectory": "",
         "repository_slug": "discover",
         "walgit": {
-          "namespace": "foundry",
+          "namespace": "standalone",
           "name": "discover"
         },
         "role": "owning",
@@ -341,7 +341,7 @@
         "automatic_eligible": false
       },
       {
-        "scope": "foundry",
+        "scope": "standalone",
         "slug": "deliver",
         "id": "f96eaa6a-2463-5e9a-afcc-4cf8359acdc7",
         "name": "Deliver",
@@ -353,7 +353,7 @@
         "source_subdirectory": "",
         "repository_slug": "deliver",
         "walgit": {
-          "namespace": "foundry",
+          "namespace": "standalone",
           "name": "deliver"
         },
         "role": "owning",
@@ -362,7 +362,7 @@
         "automatic_eligible": false
       },
       {
-        "scope": "foundry",
+        "scope": "standalone",
         "slug": "signals",
         "id": "20179fad-0c47-5503-8d90-3abfb44d5245",
         "name": "Signals",
@@ -374,7 +374,7 @@
         "source_subdirectory": "",
         "repository_slug": "signals",
         "walgit": {
-          "namespace": "foundry",
+          "namespace": "standalone",
           "name": "signals"
         },
         "role": "owning",
@@ -383,7 +383,7 @@
         "automatic_eligible": false
       },
       {
-        "scope": "foundry",
+        "scope": "standalone",
         "slug": "system-source",
         "id": "8cd23796-0c58-5562-951b-0947c5096559",
         "name": "System source",
@@ -395,7 +395,7 @@
         "source_subdirectory": "",
         "repository_slug": "system-source",
         "walgit": {
-          "namespace": "foundry",
+          "namespace": "standalone",
           "name": "system-source"
         },
         "role": "owning",
@@ -407,13 +407,13 @@
   },
   "project-registration": {
     "schema_version": 1,
-    "scope": "foundry",
+    "scope": "standalone",
     "projects": [
       {
         "id": "79d83c80-4c88-56b3-a722-4d8246d18b8c",
         "slug": "discover",
         "name": "Discover",
-        "tenant_id": "foundry",
+        "tenant_id": "standalone",
         "concurrency": 1,
         "isolation": "native",
         "repository_slug": "discover",

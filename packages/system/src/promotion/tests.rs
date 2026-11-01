@@ -1,13 +1,9 @@
 use super::*;
 use serde_json::{Value, json};
 pub(super) fn inputs() -> (Value, Value, Value) {
-    let project = uuid::Uuid::new_v5(
-        &uuid::Uuid::NAMESPACE_URL,
-        b"https://horde.sh/installations/foundry/projects/system",
-    )
-    .to_string();
-    let release = json!({"schema_version":1,"state":"succeeded","tenant_id":"foundry","project_id":project,"idempotency_key":"release-system-1","thread_id":"thread","brief_id":"brief","run_id":"run","branch_ref":"refs/heads/run","validation_id":"valid","preview_id":"preview","actor_id":"operator","commit_sha":"b".repeat(40),"validated_tree_sha":"c".repeat(40),"expected_main_head":"d".repeat(40),"merge_commit_sha":"e".repeat(40),"artifact_digest":format!("registry:5000/foundry/system@sha256:{}","a".repeat(64))});
-    let build = json!({"schema_version":1,"component":"signals","built_commit":"b".repeat(40),"tree_sha":"c".repeat(40),"image":format!("127.0.0.1:17350/foundry/system@sha256:{}","a".repeat(64)),"artifact_digest":format!("sha256:{}","a".repeat(64)),"platform":"linux/arm64","recipe_hash":"f".repeat(64)});
+    let project = crate::component_catalog::project_id("standalone", "system");
+    let release = json!({"schema_version":1,"state":"succeeded","tenant_id":"standalone","project_id":project,"idempotency_key":"release-system-1","thread_id":"thread","brief_id":"brief","run_id":"run","branch_ref":"refs/heads/run","validation_id":"valid","preview_id":"preview","actor_id":"operator","commit_sha":"b".repeat(40),"validated_tree_sha":"c".repeat(40),"expected_main_head":"d".repeat(40),"merge_commit_sha":"e".repeat(40),"artifact_digest":format!("registry:5000/standalone/system@sha256:{}","a".repeat(64))});
+    let build = json!({"schema_version":1,"component":"signals","built_commit":"b".repeat(40),"tree_sha":"c".repeat(40),"image":format!("127.0.0.1:17350/standalone/system@sha256:{}","a".repeat(64)),"artifact_digest":format!("sha256:{}","a".repeat(64)),"platform":"linux/arm64","recipe_hash":"f".repeat(64)});
     let mut images = serde_json::Map::new();
     for name in [
         "discover",

@@ -1,6 +1,6 @@
 ---
 name: delivery-supervision
-description: Dispatch and steer authorized Horde work, diagnose failed operations, and verify progress without duplicate jobs or investigations.
+description: Dispatch and steer authorized System delivery work, diagnose failed operations, and verify progress without duplicate jobs or investigations.
 ---
 
 # Delivery Supervision

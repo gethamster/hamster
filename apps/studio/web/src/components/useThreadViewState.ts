@@ -15,7 +15,7 @@ export function useThreadViewState<T extends string>(
   initialView: T,
 ) {
   const scopedId = `${apiSession()?.user.id || "anonymous"}:${id}`;
-  const key = `foundry-thread-view:${scopedId}`;
+  const key = `studio-thread-view:${scopedId}`;
   const [initial] = useState<ViewState>(() => {
     if (sessions.has(scopedId)) return sessions.get(scopedId)!;
     try {

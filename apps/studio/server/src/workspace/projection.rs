@@ -113,7 +113,7 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
                 doc["revision"] = json!(row.get::<i32, _>("revision"));
                 doc["at"] = json!(reference.get::<chrono::DateTime<chrono::Utc>, _>("created_at"));
                 doc["messages"] = json!(context_messages.remove(&doc_id).unwrap_or_default());
-                doc["producer"] = json!("Foundry");
+                doc["producer"] = json!("Studio");
                 doc["pinned"] = json!(pins.contains(&doc_id));
                 // Reviewed versions are exact knowledge revisions of the same file.
                 let reviewed=sqlx::query("SELECT checkpoint_id,document_version,min(created_at) AS at FROM workspace_reviews WHERE document_id=$1 GROUP BY checkpoint_id,document_version ORDER BY min(created_at),checkpoint_id").bind(doc_id).fetch_all(&state.pool).await?;
@@ -456,7 +456,7 @@ async fn project_delivery(
             !restricted_versions.iter().any(|version| {
                 finding["source_ref"].as_str()
                     == Some(&format!(
-                        "foundry:{id}:checkpoint:{}",
+                        "studio:{id}:checkpoint:{}",
                         version["id"].as_str().unwrap_or("")
                     ))
                     || (finding["commit_sha"].is_string()
@@ -485,11 +485,11 @@ async fn project_delivery(
     }
     let findings=visible_findings.into_iter().map(|finding|{
         let merge_validation = backend["mergeCheckpoint"]["payload"]["validation_id"].as_str();
-        let released_merge_source = merge_validation.is_some_and(|validation| finding["source_ref"].as_str() == Some(&format!("foundry:{id}:checkpoint:{validation}")));
+        let released_merge_source = merge_validation.is_some_and(|validation| finding["source_ref"].as_str() == Some(&format!("studio:{id}:checkpoint:{validation}")));
         let version = if released_merge_source {
             versions.iter().find(|version| version["id"] == backend["checkpoint"]["payload"]["validation_id"] && version["commit"] == backend["checkpoint"]["payload"]["commit_sha"] && version["artifactDigest"] == backend["preview"]["artifact_digest"])
         } else {
-            versions.iter().find(|version|finding["source_ref"].as_str()==Some(&format!("foundry:{id}:checkpoint:{}",version["id"].as_str().unwrap_or(""))) || finding["commit_sha"]==version["commit"])
+            versions.iter().find(|version|finding["source_ref"].as_str()==Some(&format!("studio:{id}:checkpoint:{}",version["id"].as_str().unwrap_or(""))) || finding["commit_sha"]==version["commit"])
         };
         let resolutions=finding["resolutions"].as_array().cloned().unwrap_or_default();
         json!({"id":finding["id"],"versionId":version.map(|v|v["id"].clone()).unwrap_or(Value::Null),"stage":"runtime","title":finding["summary"],"evidence":finding["source_ref"],"status":finding["status"],"scope":finding["scope"].as_str().unwrap_or("unknown"),"resolution":resolutions.last().and_then(|r|r["summary"].as_str()).unwrap_or(""),"at":finding["created_at"],"receipt":finding})

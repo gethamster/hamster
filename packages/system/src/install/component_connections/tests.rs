@@ -23,19 +23,19 @@ fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
     );
     private(
         &root.join("installation.json"),
-        &json!({"schemaVersion":1,"scope":"foundry","portOffset":0,"manifest":{"compositionProfile":"host-docker"}}),
+        &json!({"schemaVersion":1,"scope":"standalone","portOffset":0,"manifest":{"compositionProfile":"host-docker"}}),
     );
     private(
         &root.join("config/bridge.json"),
         &json!({"projects":[{"project_id":"legacy","token_sha256":"b".repeat(64)}]}),
     );
     let studio = json!({"DATABASE_URL":"postgres://system:synthetic@127.0.0.1:17313/studio",
-        "FOUNDRY_BOOTSTRAP_ORGANIZATION_ID":ORGANIZATION,
-        "FOUNDRY_ORGANIZATION_EXECUTION_JSON":json!({ORGANIZATION:{"runtimeUrl":"http://127.0.0.1:17316/","revision":"old-owner"}}).to_string(),
-        "FOUNDRY_BACKEND_CREDENTIALS_JSON":json!({"legacy":{"organizationId":ORGANIZATION,"tenantId":"foundry","repo":"/workspace/system","hordeToken":"legacy-horde","releasesToken":"legacy-release"}}).to_string()});
+        "STUDIO_BOOTSTRAP_ORGANIZATION_ID":ORGANIZATION,
+        "STUDIO_ORGANIZATION_EXECUTION_JSON":json!({ORGANIZATION:{"runtimeUrl":"http://127.0.0.1:17316/","revision":"old-owner"}}).to_string(),
+        "STUDIO_BACKEND_CREDENTIALS_JSON":json!({"legacy":{"organizationId":ORGANIZATION,"tenantId":"standalone","repo":"/workspace/system","hordeToken":"legacy-horde","releasesToken":"legacy-release"}}).to_string()});
     private(
         &root.join("apps/runtime.json"),
-        &json!({"organization_id":ORGANIZATION,"studio_url":"http://127.0.0.1:17310","native_url":"http://127.0.0.1:17316","postgres_name":"existing","postgres_image":"existing-image","studio_env":studio,"native_env":{"FOUNDRY_TUARA_API_KEY":"retained-private-model"},"retained_native":[{"package_root":"/existing/package","deployment_id":"old","url":"http://old/","environment":{"owner":"original"}}]}),
+        &json!({"organization_id":ORGANIZATION,"studio_url":"http://127.0.0.1:17310","native_url":"http://127.0.0.1:17316","postgres_name":"existing","postgres_image":"existing-image","studio_env":studio,"native_env":{"STUDIO_TUARA_API_KEY":"retained-private-model"},"retained_native":[{"package_root":"/existing/package","deployment_id":"old","url":"http://old/","environment":{"owner":"original"}}]}),
     );
     fs::write(root.join("config/studio.env"), b"EXISTING=fixture\n").unwrap();
     fs::set_permissions(
@@ -49,7 +49,7 @@ fn read(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 fn invoke(root: &Path, action: &str) -> Value {
-    run_with(action, "foundry", root, "discover", |manifest| {
+    run_with(action, "standalone", root, "discover", |manifest| {
         assert_eq!(manifest.operations.len(), 1);
         assert_eq!(manifest.operations[0].payload["projects"][0]["id"], PROJECT);
         Ok(())
@@ -68,13 +68,13 @@ fn enrollment_is_private_stable_and_preserves_existing_owners() {
     assert_eq!(runtime["native_env"], before["native_env"]);
     assert_eq!(runtime["retained_native"], before["retained_native"]);
     let bindings: Value = serde_json::from_str(
-        runtime["studio_env"]["FOUNDRY_BACKEND_CREDENTIALS_JSON"]
+        runtime["studio_env"]["STUDIO_BACKEND_CREDENTIALS_JSON"]
             .as_str()
             .unwrap(),
     )
     .unwrap();
     let prior: Value = serde_json::from_str(
-        before["studio_env"]["FOUNDRY_BACKEND_CREDENTIALS_JSON"]
+        before["studio_env"]["STUDIO_BACKEND_CREDENTIALS_JSON"]
             .as_str()
             .unwrap(),
     )
@@ -82,7 +82,7 @@ fn enrollment_is_private_stable_and_preserves_existing_owners() {
     assert_eq!(bindings["legacy"], prior["legacy"]);
     let grant = &bindings[PROJECT];
     assert_eq!(grant["organizationId"], ORGANIZATION);
-    assert_eq!(grant["tenantId"], "foundry");
+    assert_eq!(grant["tenantId"], "standalone");
     assert_eq!(
         grant["repo"],
         root.join("workspaces/discover").to_str().unwrap()
@@ -128,14 +128,18 @@ fn status_of_an_unenrolled_component_is_read_only() {
 fn missing_registration_and_legacy_selection_fail_before_private_writes() {
     let (_temp, root) = fixture();
     assert!(
-        run_with("enroll", "foundry", &root, "discover", |_| anyhow::bail!(
-            "registration absent"
-        ))
+        run_with(
+            "enroll",
+            "standalone",
+            &root,
+            "discover",
+            |_| anyhow::bail!("registration absent")
+        )
         .is_err()
     );
     for slug in ["system", "unknown", "../discover"] {
         assert!(
-            run_with("enroll", "foundry", &root, slug, |_| panic!(
+            run_with("enroll", "standalone", &root, slug, |_| panic!(
                 "must reject selection before RPC"
             ))
             .is_err()
@@ -156,7 +160,7 @@ fn interrupted_phases_resume_with_the_original_credential() {
     for phase in ["receipt", "bridge", "runtime", "render"] {
         let (_temp, root) = fixture();
         FAIL_AFTER.with(|fail| *fail.borrow_mut() = Some(phase));
-        let interrupted = run_with("enroll", "foundry", &root, "discover", |_| Ok(()));
+        let interrupted = run_with("enroll", "standalone", &root, "discover", |_| Ok(()));
         FAIL_AFTER.with(|fail| *fail.borrow_mut() = None);
         assert!(interrupted.is_err());
         let retained = read(&root.join("config/component-connections/discover.json"));
@@ -188,14 +192,14 @@ fn derived_environment_keeps_owner_updates_between_validation_and_enrollment() {
             let path = changed_root.join("apps/runtime.json");
             let mut runtime = read(&path);
             runtime["studio_env"]["EXISTING_OWNER_SETTING"] = json!("newly-rotated-owner-value");
-            runtime["native_env"]["FOUNDRY_TUARA_API_KEY"] = json!("rotated-model-owner");
+            runtime["native_env"]["STUDIO_TUARA_API_KEY"] = json!("rotated-model-owner");
             private(&path, &runtime);
         }))
     });
     invoke(&root, "enroll");
     let runtime = read(&root.join("apps/runtime.json"));
     assert_eq!(
-        runtime["native_env"]["FOUNDRY_TUARA_API_KEY"],
+        runtime["native_env"]["STUDIO_TUARA_API_KEY"],
         "rotated-model-owner"
     );
     let environment = fs::read_to_string(root.join("config/studio.env")).unwrap();
@@ -212,13 +216,13 @@ fn changed_connections_and_checkout_identity_hold_without_overwriting() {
             "studio" => {
                 let mut runtime = read(&root.join("apps/runtime.json"));
                 let mut bindings: Value = serde_json::from_str(
-                    runtime["studio_env"]["FOUNDRY_BACKEND_CREDENTIALS_JSON"]
+                    runtime["studio_env"]["STUDIO_BACKEND_CREDENTIALS_JSON"]
                         .as_str()
                         .unwrap(),
                 )
                 .unwrap();
                 bindings[PROJECT]["repo"] = json!("/other/repository");
-                runtime["studio_env"]["FOUNDRY_BACKEND_CREDENTIALS_JSON"] =
+                runtime["studio_env"]["STUDIO_BACKEND_CREDENTIALS_JSON"] =
                     json!(bindings.to_string());
                 private(&root.join("apps/runtime.json"), &runtime);
             }
@@ -244,7 +248,7 @@ fn changed_connections_and_checkout_identity_hold_without_overwriting() {
         let before = fs::read(root.join("apps/runtime.json")).unwrap();
         for action in ["enroll", "status"] {
             assert!(
-                run_with(action, "foundry", &root, "discover", |_| Ok(())).is_err(),
+                run_with(action, "standalone", &root, "discover", |_| Ok(())).is_err(),
                 "{target}"
             );
         }
@@ -294,7 +298,7 @@ fn private_file_and_git_indirection_are_rejected_before_enrollment() {
             .unwrap(),
         }
         assert!(
-            run_with("enroll", "foundry", &root, "discover", |_| Ok(())).is_err(),
+            run_with("enroll", "standalone", &root, "discover", |_| Ok(())).is_err(),
             "{target}"
         );
         assert!(!root.join("config/component-connections").exists());
@@ -304,7 +308,7 @@ fn private_file_and_git_indirection_are_rejected_before_enrollment() {
 #[test]
 fn changed_identity_after_registration_readback_cannot_create_a_connection() {
     let (_temp, root) = fixture();
-    let result = run_with("enroll", "foundry", &root, "discover", |_| {
+    let result = run_with("enroll", "standalone", &root, "discover", |_| {
         fs::rename(
             root.join("workspaces/discover/.git"),
             root.join("workspaces/discover/.git-old"),
@@ -323,7 +327,7 @@ fn registration_readback_is_authenticated_exact_and_never_submits() {
         net::TcpListener,
     };
     let (_temp, root) = fixture();
-    crate::bootstrap::init::initialize("foundry", &root).unwrap();
+    crate::bootstrap::init::initialize("standalone", &root).unwrap();
     fs::write(
         root.join("config/delivery-admin-token"),
         "synthetic-private-setup-token-1234567890",
@@ -342,9 +346,9 @@ fn registration_readback_is_authenticated_exact_and_never_submits() {
     let mut installation = read(&root.join("installation.json"));
     installation["portOffset"] = json!(port.checked_sub(17307).unwrap());
     private(&root.join("installation.json"), &installation);
-    let ctx = Context::load("foundry", &root, "discover").unwrap();
-    let receipt = json!({"id":ctx.identity.registration,"kind":"project-registration","state":"succeeded","result":{"schema_version":1,"scope":"foundry","projects":[{
-        "id":PROJECT,"slug":"discover","name":"Discover","tenant_id":"foundry","concurrency":1,"isolation":"native","runtime":"local",
+    let ctx = Context::load("standalone", &root, "discover").unwrap();
+    let receipt = json!({"id":ctx.identity.registration,"kind":"project-registration","state":"succeeded","result":{"schema_version":1,"scope":"standalone","projects":[{
+        "id":PROJECT,"slug":"discover","name":"Discover","tenant_id":"standalone","concurrency":1,"isolation":"native","runtime":"local",
         "repository":{"id":"33333333-3333-4333-8333-333333333333","slug":"discover"},"disposition":"created"}]}});
     let server = std::thread::spawn(move || {
         for turn in 0..4 {
@@ -378,11 +382,11 @@ fn registration_readback_is_authenticated_exact_and_never_submits() {
         }
     });
     assert_eq!(
-        run("enroll", "foundry", &root, "discover").unwrap()["configured"],
+        run("enroll", "standalone", &root, "discover").unwrap()["configured"],
         true
     );
     assert_eq!(
-        run("status", "foundry", &root, "discover").unwrap()["configured"],
+        run("status", "standalone", &root, "discover").unwrap()["configured"],
         true
     );
     server.join().unwrap();
@@ -391,7 +395,7 @@ fn registration_readback_is_authenticated_exact_and_never_submits() {
 #[test]
 fn actual_bootstrap_modes_and_reinitialization_preserve_enrolled_component_authority() {
     let (_temp, root) = fixture();
-    crate::bootstrap::init::initialize("foundry", &root).unwrap();
+    crate::bootstrap::init::initialize("standalone", &root).unwrap();
     let bridge_path = root.join("config/bridge.json");
     assert_eq!(
         fs::metadata(&bridge_path).unwrap().permissions().mode() & 0o777,
@@ -401,7 +405,7 @@ fn actual_bootstrap_modes_and_reinitialization_preserve_enrolled_component_autho
     invoke(&root, "enroll");
     let receipt = read(&root.join("config/component-connections/discover.json"));
     let enrolled = read(&bridge_path);
-    crate::bootstrap::init::initialize("foundry", &root).unwrap();
+    crate::bootstrap::init::initialize("standalone", &root).unwrap();
     assert_eq!(read(&bridge_path), enrolled);
     assert_eq!(
         read(&root.join("config/component-connections/discover.json")),

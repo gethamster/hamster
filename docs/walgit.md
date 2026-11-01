@@ -7,8 +7,8 @@ to the selected registry, and record the resulting digest. The upstream
 
 On a new cluster, OpenTofu creates a versioned GCS bucket and a GCP service
 account for the `hamster-system/walgit` Kubernetes ServiceAccount. It grants
-that identity object access only to the WALGIT bucket. On the existing
-`horde-fleet/horde-workers` cluster, provide an equivalent bucket, identity,
+that identity object access only to the WALGIT bucket. On an existing
+cluster, provide an equivalent bucket, identity,
 and Workload Identity binding before `system install`. Do not use node-wide
 storage credentials.
 
@@ -22,8 +22,9 @@ least 32 bytes. Keep both Secrets outside Git. Preflight reads their key names
 and validates these settings without printing values.
 
 The chart retains the local cache PVC, but the GCS bucket holds Git data. The
-private ClusterIP Service and ingress policy admit only Adam, Horde, Releases,
-and the intended AX/Substrate runtime peers. They do not expose Git to a laptop
+private ClusterIP Service and ingress policy admit only the explicitly configured
+source consumers. Review the selected catalog and authenticated principals; do
+not infer current System/OpenShell access from an older cluster allowlist. They do not expose Git to a laptop
 or the tailnet. Add a reviewed authenticated network path for human pushes
 before declaring WALGIT a usable source for remote users.
 

@@ -93,7 +93,7 @@ pub(crate) async fn run(
     approved_args
         .as_object_mut()
         .unwrap()
-        .remove("_foundryExternalGrantId");
+        .remove("_studioExternalGrantId");
     let create = json!({"grantId":grant,"targetId":target,"action":"agent.invoke","timezone":null,"localTime":null,"weekdays":null,"trigger":routine_row.get::<Value,_>("trigger"),"arguments":approved_args,"maxTokens":routine_row.get::<i64,_>("max_tokens"),"maxAttempts":1,"operationId":routine_row.get::<String,_>("operation_id")});
     let grant_ctx = ExecutionContext {
         automation_grant_id: Some(grant),

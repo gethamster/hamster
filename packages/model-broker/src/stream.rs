@@ -101,7 +101,7 @@ pub(crate) async fn complete(
         .await
         .is_err()
     {
-        // Foundry retains the conservative reservation. Never fabricate success or refund.
+        // Studio retains the conservative reservation. Never fabricate success or refund.
         tracing::warn!(call_id=%lease.call_id,"Model accounting needs reconciliation");
     }
 }

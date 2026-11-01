@@ -12,7 +12,7 @@ fn owner_update_provenance_failure_preserves_routes_history_and_runtime() {
         postgres_image: String::new(),
         native_deployment_id: f.owner.deployment_id.clone(),
         studio_env: Environment::from([(
-            "FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(),
+            "STUDIO_ORGANIZATION_EXECUTION_JSON".into(),
             "old-route".into(),
         )]),
         native_env: f.owner.environment.clone(),
@@ -28,7 +28,12 @@ fn owner_update_provenance_failure_preserves_routes_history_and_runtime() {
     )
     .unwrap();
     let mut broken = f.prior.clone();
-    broken["images"]["foundry/core/discover"]["nativeDeploymentId"] = json!("foreign-owner");
+    *broken
+        .pointer_mut(&format!(
+            "/images/{}~1core~1discover/nativeDeploymentId",
+            f.p.options.scope
+        ))
+        .unwrap() = json!("foreign-owner");
     f.save_prior(&broken);
     assert!(super::super::validate_owner_update(&f.p, &runtime).is_err());
     assert_eq!(serde_json::to_value(&runtime).unwrap(), before);

@@ -30,7 +30,7 @@ async fn prewarm(
     let conversation = claims["conversation_id"].as_str().unwrap();
     assert_eq!(
         body["operationId"],
-        format!("foundry-prewarm:{conversation}")
+        format!("studio-prewarm:{conversation}")
     );
     native
         .requests
@@ -263,7 +263,7 @@ async fn command(
     input: &Value,
 ) -> anyhow::Result<(StatusCode, Value)> {
     let cookie = format!(
-        "foundry-session-{:x}",
+        "studio-session-{:x}",
         Sha256::digest("http://localhost".as_bytes())
     );
     let response = app
@@ -274,7 +274,7 @@ async fn command(
                 .uri(format!("/api/v1/threads/{thread}/commands"))
                 .header("Content-Type", "application/json")
                 .header("Origin", "http://localhost")
-                .header("X-Foundry-CSRF", "synthetic-csrf")
+                .header("X-Studio-CSRF", "synthetic-csrf")
                 .header(
                     "Cookie",
                     format!("{}={token}", &cookie[..cookie.len() - 52]),

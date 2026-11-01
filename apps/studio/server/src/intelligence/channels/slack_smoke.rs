@@ -84,7 +84,7 @@ pub async fn exercise(
                         body["deliveryId"]
                             .as_str()
                             .unwrap()
-                            .starts_with("foundry-input:")
+                            .starts_with("studio-input:")
                     );
                     let delivery = body["deliveryId"].as_str().unwrap().to_owned();
                     let mut identity = delivery_identity.lock().unwrap();

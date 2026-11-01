@@ -184,7 +184,7 @@ class Probe:
         assert not inspection['HostConfig']['Privileged'] and inspection['HostConfig']['NetworkMode'] == 'none'
         names = {value.split('=', 1)[0] for value in inspection['Config']['Env']}
         forbidden = {'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'GOOGLE_APPLICATION_CREDENTIALS',
-                     'ADAM_FOUNDRY_SERVICE_SECRET', 'SYSTEM_KNOWLEDGE_S3_SECRET_KEY', 'POSTGRES_PASSWORD'}
+                     'ADAM_STUDIO_SERVICE_SECRET', 'SYSTEM_KNOWLEDGE_S3_SECRET_KEY', 'POSTGRES_PASSWORD'}
         assert names.isdisjoint(forbidden)
         self.cli('sandbox', 'exec', self.args.name, '--no-tty', '--no-login-shell', '--timeout', '15',
                  '--', '/bin/sh', '-c', 'test ! -S /var/run/docker.sock && test ! -S /run/docker.sock && test ! -d /Users && test ! -e /sandbox/rustfs.env && test ! -e /sandbox/postgres.env')

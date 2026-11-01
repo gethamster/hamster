@@ -8,7 +8,7 @@ by its original version-3 checksum.
 `studio migrate` recognizes the original version-1 checksum and continues this
 append-only history. It never edits, deletes, or baselines migration ledger rows.
 
-- 0001–0033 are byte-for-byte copies of the released history at System
+- 0001–0033 follow the released history at System
   `27e6cc21671f71efe5ccf45650d53873de604bc2`, including native Vertex at 0033.
 - 0034–0045 apply the knowledge/team changes squashed from the parallel history
   at `3e412b12bb1008fa49b2579c96a512a34044e692^` (its 0033–0044).
@@ -17,7 +17,10 @@ append-only history. It never edits, deletes, or baselines migration ledger rows
   upgrade positions.
   Baseline 0004 is already present as historical 0033; it is not reapplied.
 
-Keep both historical prefixes immutable. Append each new migration once in
+Terminology-only source revisions have exact previous/current SHA-384 pairs in
+`../migration_revisions.csv`. The reader accepts those recorded receipts without
+changing the database ledger. Every other checksum difference remains an error.
+Append each new behavior migration once in
 `migrations/`, numbered above 0053. All installation histories then apply that
 same common suffix through SQLx.
 Do not reintroduce old document-store deletion: legacy checkpoint/update/grant

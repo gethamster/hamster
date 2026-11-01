@@ -59,7 +59,7 @@ async fn target(
     let key = system_identity::proof::SigningKey::derive(secret, "agent-to-system")
         .map_err(|_| AppError::Unauthorized)?;
     let claims: Claims =
-        system_identity::proof::verify(token, &key.public_key(), &principal, "foundry-tools", now)
+        system_identity::proof::verify(token, &key.public_key(), &principal, "studio-tools", now)
             .map_err(|_| AppError::Unauthorized)?;
     if claims.conversation_id != id {
         return Err(AppError::Unauthorized);

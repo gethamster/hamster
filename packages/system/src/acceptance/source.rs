@@ -27,7 +27,7 @@ impl Acceptance {
         self.seed_with(&Native)
     }
     fn seed_with(&mut self, io: &impl SourceIo) -> Result<Value> {
-        if self.scope == "foundry" {
+        if self.scope == "standalone" {
             return self.verify_seed_with(io);
         }
         let started = Instant::now();
@@ -74,18 +74,18 @@ impl Acceptance {
         let repo = self.state.join("repositories/system");
         ensure!(
             repo.join(".git").is_dir(),
-            "Foundry system seed repository is missing"
+            "Studio system seed repository is missing"
         );
         ensure!(
             io.git(&repo, &["status", "--porcelain"], None)?.is_empty(),
-            "Foundry seed has uncommitted changes"
+            "Studio seed has uncommitted changes"
         );
         ensure!(
             io.git(&repo, &["branch", "--show-current"], None)? == "main",
-            "Foundry seed must be on main"
+            "Studio seed must be on main"
         );
         let head = io.git(&repo, &["rev-parse", "HEAD"], None)?;
-        let remote = format!("http://127.0.0.1:{}/foundry/system.git", self.base + 5);
+        let remote = format!("http://127.0.0.1:{}/standalone/system.git", self.base + 5);
         let remote_main = io.git(
             &repo,
             &["ls-remote", &remote, "refs/heads/main"],
@@ -93,12 +93,12 @@ impl Acceptance {
         )?;
         ensure!(
             remote_main.split_whitespace().next() == Some(head.as_str()),
-            "Foundry seed and WALGIT main differ"
+            "Studio seed and WALGIT main differ"
         );
         let seeded = read_json(&self.state.join("system-seed.json"))?;
         ensure!(
             seeded["project_id"] == self.project_id && seeded["seed_commit"] == head,
-            "Foundry seed receipt does not match the system source"
+            "Studio seed receipt does not match the system source"
         );
         pinned_images(&fs::read_to_string(repo.join("Dockerfile"))?)?;
         let tree = io.git(&repo, &["rev-parse", "HEAD^{tree}"], None)?;
@@ -114,7 +114,7 @@ impl Acceptance {
     }
     fn workspace_with(&mut self, io: &impl SourceIo) -> Result<Value> {
         let started = Instant::now();
-        if self.scope == "foundry" {
+        if self.scope == "standalone" {
             self.verify_seed_with(io)?;
         }
         ensure!(
@@ -134,10 +134,10 @@ impl Acceptance {
             valid_sha(&head),
             "workspace did not report a valid commit identity"
         );
-        if self.scope == "foundry" {
+        if self.scope == "standalone" {
             ensure!(
                 self.identity()["commit_sha"] == head,
-                "Foundry workspace differs from seeded source"
+                "Studio workspace differs from seeded source"
             );
         }
         io.record(self, "workspace_ready", started, json!({"commit_sha":head}))

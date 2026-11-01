@@ -426,7 +426,7 @@ async fn post(
     body: &Value,
 ) -> anyhow::Result<(StatusCode, Value)> {
     let cookie = format!(
-        "foundry-session-{:x}",
+        "studio-session-{:x}",
         Sha256::digest("http://localhost".as_bytes())
     );
     let response = app
@@ -437,7 +437,7 @@ async fn post(
                 .uri(format!("/api/v1/outbound-connections/{id}/challenge"))
                 .header("Content-Type", "application/json")
                 .header("Origin", "http://localhost")
-                .header("X-Foundry-CSRF", "synthetic-csrf")
+                .header("X-Studio-CSRF", "synthetic-csrf")
                 .header(
                     "Cookie",
                     format!("{}={token}", &cookie[..cookie.len() - 52]),
@@ -452,7 +452,7 @@ async fn post(
 
 async fn browser_get(app: &Router, id: Uuid, token: &str) -> anyhow::Result<(StatusCode, String)> {
     let cookie = format!(
-        "foundry-session-{:x}",
+        "studio-session-{:x}",
         Sha256::digest("http://localhost".as_bytes())
     );
     let response = app

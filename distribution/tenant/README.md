@@ -1,6 +1,6 @@
 # Tenant System on shared Kubernetes
 
-This profile runs the same Foundry and native System application packages in a
+This profile runs the same Studio and native System application packages in a
 pre-provisioned tenant namespace. Infrastructure owns `team-<tenant>`, its
 PostgreSQL server, namespace policies, public standalone NEG/backend and the
 corresponding `sandbox-<tenant>` namespace. Do not apply this chart and the
@@ -86,7 +86,7 @@ There is no worker node-pool selector; Autopilot can schedule these workloads.
 The nginx sidecar exposes public port 8081 (blocking `/internal`) and private
 TLS port 8443. The public `studio` Service maps 8080 to the public listener;
 `studio-internal` maps 443 to TLS. `studio-app` preserves the existing
-same-tenant native-to-Foundry HTTP transport on port 8080. Infrastructure must
+same-tenant native-to-Studio HTTP transport on port 8080. Infrastructure must
 restrict that direct application port to the native-agent Pod and allow the
 private TLS port only from the enrolled sandbox access proxy. Do not grant
 broad namespace or cross-cluster ingress to the direct application port.
@@ -115,7 +115,7 @@ process, or network subpolicy fields. It keeps the selected workload template
 and its externally enforced VM controls authoritative.
 
 The initial backend handle performs no remote provisioning until the verified
-Foundry session hook supplies actor, organization, conversation and project
+Studio session hook supplies actor, organization, conversation and project
 routing identity. Each RPC carries that context and a fresh operation UUID;
 mutating operations also have OpenShell request IDs. The proxy resolves the
 conversation to its actual Casbin resource and derives tenant/workspace from
@@ -125,7 +125,7 @@ The pinned Adam SDK skips an already completed `on_session` hook after process
 restart. Therefore reconnect metadata persists the verified **initiating**
 identity as well as the exact sandbox UUID, template version and guest image.
 Reconnection and every later operation reauthorize that identity at the access
-proxy/Foundry. A handle cannot switch initiating actors. External-agent grant IDs are retained
+proxy/Studio. A handle cannot switch initiating actors. External-agent grant IDs are retained
 and passed to the proxy for fresh revocation checks. Automation-grant sessions
 remain rejected until the access service implements their distinct authority. This is delegated-work
 semantics, not a claim that a new human caller automatically replaces its actor.

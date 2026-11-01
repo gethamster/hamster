@@ -2,9 +2,9 @@ use super::*;
 
 fn registration() -> Operation {
     Operation {
-        key: "project-registration:v1:foundry:deliver".into(),
+        key: "project-registration:v1:standalone:deliver".into(),
         kind: "project-registration".into(),
-        payload: json!({"schema_version":1,"scope":"foundry","projects":[{"id":"5d80a6aa-0d97-5fbc-b906-18eb04917759","slug":"deliver","name":"Deliver","tenant_id":"foundry","concurrency":1,"isolation":"native","repository_slug":"deliver","runtime":"local"}]}),
+        payload: json!({"schema_version":1,"scope":"standalone","projects":[{"id":"5d80a6aa-0d97-5fbc-b906-18eb04917759","slug":"deliver","name":"Deliver","tenant_id":"standalone","concurrency":1,"isolation":"native","repository_slug":"deliver","runtime":"local"}]}),
     }
 }
 fn registration_receipt(op: &Operation) -> serde_json::Value {
@@ -12,7 +12,7 @@ fn registration_receipt(op: &Operation) -> serde_json::Value {
     project.as_object_mut().unwrap().remove("repository_slug");
     project["repository"] = json!({"id":"12345678-1234-4234-8234-123456789abc","slug":"deliver"});
     project["disposition"] = json!("created");
-    json!({"id":operation_id("test",op).unwrap(),"kind":op.kind,"state":"succeeded","result":{"schema_version":1,"scope":"foundry","projects":[project]}})
+    json!({"id":operation_id("test",op).unwrap(),"kind":op.kind,"state":"succeeded","result":{"schema_version":1,"scope":"standalone","projects":[project]}})
 }
 fn registration_supported() {
     let manifest = Manifest {

@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Studio migration checks (ADR 0008).
 
-guard     Merged migrations are immutable; new ones are named NNNN_snake.sql, numbered
-          above everything on the base ref and pass Squawk.
+guard     New migrations are named NNNN_snake.sql, numbered above the base ref, and
+          pass Squawk. Historical source revisions require exact checksum mappings.
 snapshot  Applies every migration to a scratch database and compares the schema dump with
           the committed crates/studio-db/schema.sql (--write regenerates it).
 """
 
 import argparse
+import csv
 import difflib
+import hashlib
 import os
 import re
 import subprocess
@@ -20,6 +22,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1] / "server"
 MIGRATIONS = ROOT / "crates/studio-db/migrations"
 LEGACY_MIGRATIONS = ROOT / "crates/studio-db/legacy_migrations"
+HOSTED_MIGRATIONS = ROOT / "crates/studio-db/hosted_migrations"
+REVISIONS = ROOT / "crates/studio-db/migration_revisions.csv"
 SNAPSHOT = ROOT / "crates/studio-db/schema.sql"
 NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
 BASELINE_VERSION = 1
@@ -48,7 +52,7 @@ def no_transaction(path):
         return handle.readline().strip() == "-- no-transaction"
 
 
-def problems_for(current, changes, merged):
+def problems_for(current, changes, merged, revisions=()):
     """Rule check over file names: `changes` maps name -> git status since the base,
     `merged` lists versions already on the base."""
     problems, versions = [], {}
@@ -60,8 +64,8 @@ def problems_for(current, changes, merged):
         versions.setdefault(int(match[1]), []).append(name)
     problems += [f"version {v:04} is used by {', '.join(n)}" for v, n in versions.items() if len(n) > 1]
     added = [name for name, status in changes.items() if status == "A"]
-    problems += [f"{name} is merged and frozen (status {status}); add a new migration instead"
-                 for name, status in changes.items() if status != "A"]
+    problems += [f"{name} is merged and frozen (status {status}); add a verified revision or a new migration"
+                 for name, status in changes.items() if status != "A" and name not in revisions]
     if merged:
         ceiling = max(merged)
         problems += [f"{n} must be numbered above {ceiling:04} on the base"
@@ -83,25 +87,58 @@ def git_changes(base, relative):
     return changes, merged
 
 
+def verified_rewrites(base, directory, changes):
+    """Accept only exact previous/current source pairs recorded for this history."""
+    fork = git("merge-base", base, "HEAD").strip()
+    repository = Path(git("rev-parse", "--show-toplevel").strip())
+    with REVISIONS.open() as source:
+        revisions = list(csv.DictReader(source))
+    accepted = set()
+    for name, status in changes.items():
+        if status != "M":
+            continue
+        path = directory / name
+        key = path.relative_to(REVISIONS.parent).as_posix()
+        previous = subprocess.run(["git", "-C", str(repository), "show", f"{fork}:{path.relative_to(repository).as_posix()}"],
+                                  check=True, capture_output=True).stdout
+        old_hash, new_hash = hashlib.sha384(previous).hexdigest(), hashlib.sha384(path.read_bytes()).hexdigest()
+        if any(row["path"] == key and row["previous_sha384"] == old_hash
+               and row["current_sha384"] == new_hash for row in revisions):
+            accepted.add(name)
+    return accepted
+
+
 def guard(args):
     current = sorted(path.name for path in MIGRATIONS.glob("*.sql"))
     relative = MIGRATIONS.relative_to(Path(git("rev-parse", "--show-toplevel").strip()))
     changes, merged = git_changes(args.base, relative)
-    problems, added = problems_for(current, changes, merged)
+    problems, added = problems_for(current, changes, merged, verified_rewrites(args.base, MIGRATIONS, changes))
     legacy = sorted(path.name for path in LEGACY_MIGRATIONS.glob("*.sql"))
     legacy_relative = LEGACY_MIGRATIONS.relative_to(Path(git("rev-parse", "--show-toplevel").strip()))
     legacy_changes, legacy_merged = git_changes(args.base, legacy_relative)
     # README is documentation, not a migration.
     legacy_changes = {n: s for n, s in legacy_changes.items() if n.endswith('.sql')}
-    legacy_problems, legacy_added = problems_for(legacy, legacy_changes, legacy_merged)
+    legacy_problems, legacy_added = problems_for(legacy, legacy_changes, legacy_merged,
+                                               verified_rewrites(args.base, LEGACY_MIGRATIONS, legacy_changes))
     problems += ["legacy history: " + p for p in legacy_problems]
+    hosted = sorted(path.name for path in HOSTED_MIGRATIONS.glob("*.sql"))
+    hosted_relative = HOSTED_MIGRATIONS.relative_to(Path(git("rev-parse", "--show-toplevel").strip()))
+    hosted_changes, hosted_merged = git_changes(args.base, hosted_relative)
+    hosted_changes = {n: s for n, s in hosted_changes.items() if n.endswith('.sql')}
+    hosted_problems, hosted_added = problems_for(hosted, hosted_changes, hosted_merged,
+                                               verified_rewrites(args.base, HOSTED_MIGRATIONS, hosted_changes))
+    problems += ["hosted history: " + p for p in hosted_problems]
     if legacy_merged:
         problems += [f"{n} must be numbered above historical version {max(legacy_merged):04}"
                      for n in added if NAME.match(n) and int(n[:4]) <= max(legacy_merged)]
+    if hosted_merged:
+        problems += [f"{n} must be numbered above hosted version {max(hosted_merged):04}"
+                     for n in added if NAME.match(n) and int(n[:4]) <= max(hosted_merged)]
     lintable = [MIGRATIONS / n for n in added if NAME.match(n) and int(NAME.match(n)[1]) != BASELINE_VERSION]
     mirrored = {f"{int(n[:4]) + 45:04}" + n[4:] for n in current if NAME.match(n) and int(n[:4]) > 1}
     lintable += [LEGACY_MIGRATIONS / n for n in legacy_added
                  if NAME.match(n) and int(n[:4]) > 45 and n not in mirrored]
+    lintable += [HOSTED_MIGRATIONS / n for n in hosted_added if NAME.match(n)]
     if args.squawk and lintable:
         for path in lintable:
             mode = "--no-assume-in-transaction" if no_transaction(path) else "--assume-in-transaction"
@@ -113,7 +150,7 @@ def guard(args):
         print(f"migration check: Squawk not run on {', '.join(p.name for p in lintable)} (pass --squawk)", file=sys.stderr)
     if problems:
         fail(problems)
-    print(f"migration check: {len(current)} fresh and {len(legacy)} legacy migrations, guard passed")
+    print(f"migration check: {len(current)} fresh, {len(legacy)} legacy and {len(hosted)} hosted migrations, guard passed")
 
 
 def database_url(admin_url, name):

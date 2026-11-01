@@ -1,10 +1,10 @@
-// Real isolated Foundry + Adam services only. Never mock auth, grants, or handshake state.
+// Real isolated Studio + Adam services only. Never mock auth, grants, or handshake state.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 
-const environment = (process.env.STUDIO_SMOKE_ENV_FILE ?? process.env.FOUNDRY_SMOKE_ENV_FILE)
-  ? JSON.parse(await readFile((process.env.STUDIO_SMOKE_ENV_FILE ?? process.env.FOUNDRY_SMOKE_ENV_FILE), 'utf8')) : process.env;
+const environment = (process.env.STUDIO_SMOKE_ENV_FILE)
+  ? JSON.parse(await readFile((process.env.STUDIO_SMOKE_ENV_FILE), 'utf8')) : process.env;
 const base = environment.STUDIO_PUBLIC_ORIGIN;
 const token = environment.STUDIO_SMOKE_TOKEN;
 assert.ok(base && token, 'Provide the explicitly isolated origin and smoke identity configuration.');
@@ -13,7 +13,7 @@ const context = await browser.newContext({ baseURL: base, viewport: { width: 144
 const failures = [];
 try {
   const login = await context.request.post('/auth/smoke', {
-    headers: { 'X-Foundry-Smoke-Token': token, Origin: base },
+    headers: { 'X-Studio-Smoke-Token': token, Origin: base },
     data: { identity: `agent-connection-browser-${crypto.randomUUID()}`, name: 'Agent connection browser' },
   }).catch(() => { throw new Error('Could not reach the isolated authentication endpoint.'); });
   assert.equal(login.status(), 200, 'Isolated smoke identity must authenticate.');
@@ -21,7 +21,7 @@ try {
   if (!session.projects.length) {
     assert.ok(session.organizations.length, 'The isolated smoke identity must have an organization.');
     const project = await context.request.post(`/api/v1/admin/organizations/${session.organizations[0].id}/projects`, {
-      headers: { 'X-Foundry-CSRF': session.csrfToken, Origin: base },
+      headers: { 'X-Studio-CSRF': session.csrfToken, Origin: base },
       data: { name: 'Agent integration canary' },
     }).catch(() => { throw new Error('Could not reach the isolated project endpoint.'); });
     assert.equal(project.status(), 200, 'Create a real isolated project through the authorized organization API.');
@@ -29,7 +29,7 @@ try {
   }
   assert.ok(session.projects.length, 'The isolated smoke identity must have a project.');
   const nativePost = (path, data) => context.request.post(path, {
-    headers: { 'X-Foundry-CSRF': session.csrfToken, Origin: base }, data,
+    headers: { 'X-Studio-CSRF': session.csrfToken, Origin: base }, data,
   });
   const operation = () => `browser-review-${crypto.randomUUID()}`;
   const projectScope = session.projects[0];
@@ -54,13 +54,13 @@ try {
   const otherActor = await browser.newContext({ baseURL: base });
   try {
     const otherLogin = await otherActor.request.post('/auth/smoke', {
-      headers: { 'X-Foundry-Smoke-Token': token, Origin: base },
+      headers: { 'X-Studio-Smoke-Token': token, Origin: base },
       data: { identity: `unassigned-reviewer-${crypto.randomUUID()}`, name: 'Unassigned isolated reviewer' },
     });
     assert.equal(otherLogin.status(), 200);
     const otherSession = await (await otherActor.request.get('/auth/session')).json();
     const wrongActor = await otherActor.request.post(`/api/v1/threads/${fixture.id}/commands`, {
-      headers: { 'X-Foundry-CSRF': otherSession.csrfToken, Origin: base },
+      headers: { 'X-Studio-CSRF': otherSession.csrfToken, Origin: base },
       data: { operationId: operation(), action: 'review', payload: {
         artifactId, version: reviewVersion, decision: 'approved', reviewerId: session.user.id,
       } },
@@ -80,7 +80,7 @@ try {
     approvalEvidence.push({ actorId: session.user.id, threadId: fixture.id, artifactId, version: reviewVersion, decision });
   }
   console.log(JSON.stringify({ ok: true, nativeApprovalEvidence: approvalEvidence, staleVersionStatus: 409, wrongActorStatus: 403 }));
-  if ((process.env.STUDIO_NATIVE_APPROVAL_ONLY ?? process.env.FOUNDRY_NATIVE_APPROVAL_ONLY) === '1') process.exitCode = 0;
+  if ((process.env.STUDIO_NATIVE_APPROVAL_ONLY) === '1') process.exitCode = 0;
   else {
   const page = await context.newPage();
   page.on('pageerror', error => failures.push(error.message));
@@ -102,7 +102,7 @@ try {
   await panel.getByRole('button', { name: 'Other MCP client', exact: true }).click();
   const selectedProject = await panel.getByRole('combobox', { name: 'Project', exact: true }).inputValue();
   assert.ok(session.projects.some(project => project.id === selectedProject));
-  if ((process.env.STUDIO_AGENT_SCREENSHOT ?? process.env.FOUNDRY_AGENT_SCREENSHOT)) await page.screenshot({ path: (process.env.STUDIO_AGENT_SCREENSHOT ?? process.env.FOUNDRY_AGENT_SCREENSHOT).replace(/\.png$/, '-setup.png'), fullPage: true });
+  if ((process.env.STUDIO_AGENT_SCREENSHOT)) await page.screenshot({ path: (process.env.STUDIO_AGENT_SCREENSHOT).replace(/\.png$/, '-setup.png'), fullPage: true });
   const createdPromise = page.waitForResponse(response => response.url().endsWith('/api/v1/agent-connections') && response.request().method() === 'POST');
   await panel.getByRole('button', { name: 'Create MCP access token', exact: true }).click();
   const created = await (await createdPromise).json();
@@ -118,7 +118,7 @@ try {
 
   const handshake = accessToken => context.request.post(initial.mcpUrl, {
     headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json, text/event-stream' },
-    data: { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'foundry-browser-smoke', version: '1.0' } } },
+    data: { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'studio-browser-smoke', version: '1.0' } } },
   }).catch(() => { throw new Error('Could not complete the real MCP request.'); });
   assert.equal((await handshake(firstToken)).status(), 200, 'Real authenticated MCP handshake must succeed.');
   await panel.getByRole('button', { name: 'Refresh connections' }).click();
@@ -138,7 +138,7 @@ try {
   assert.equal((await handshake(secondToken)).status(), 200);
   await panel.getByRole('button', { name: 'Refresh connections' }).click();
   await panel.getByText(/^Connected · /).first().waitFor();
-  if ((process.env.STUDIO_AGENT_SCREENSHOT ?? process.env.FOUNDRY_AGENT_SCREENSHOT)) await page.screenshot({ path: (process.env.STUDIO_AGENT_SCREENSHOT ?? process.env.FOUNDRY_AGENT_SCREENSHOT), fullPage: true });
+  if ((process.env.STUDIO_AGENT_SCREENSHOT)) await page.screenshot({ path: (process.env.STUDIO_AGENT_SCREENSHOT), fullPage: true });
   await panel.getByRole('button', { name: 'Revoke', exact: true }).first().click();
   const revokedPromise = page.waitForResponse(response => response.url().endsWith(`/${replaced.connection.id}`) && response.request().method() === 'DELETE');
   await panel.getByRole('button', { name: 'Revoke access', exact: true }).click();
@@ -153,7 +153,7 @@ try {
   await page.getByRole('combobox', { name: 'Settings page', exact: true }).selectOption('agents');
   await panel.getByRole('button', { name: 'Other MCP client', exact: true }).click();
   assert.equal(await panel.evaluate(element => element.scrollWidth > element.clientWidth), false, 'Mobile panel should not overflow horizontally.');
-  if ((process.env.STUDIO_AGENT_SCREENSHOT ?? process.env.FOUNDRY_AGENT_SCREENSHOT)) await page.screenshot({ path: (process.env.STUDIO_AGENT_SCREENSHOT ?? process.env.FOUNDRY_AGENT_SCREENSHOT).replace(/\.png$/, '-mobile.png'), fullPage: true });
+  if ((process.env.STUDIO_AGENT_SCREENSHOT)) await page.screenshot({ path: (process.env.STUDIO_AGENT_SCREENSHOT).replace(/\.png$/, '-mobile.png'), fullPage: true });
   assert.deepEqual(failures, []);
   console.log(JSON.stringify({ ok: true, origin: base, checks: ['current settings preserved', 'real pending grant', 'MCP handshake', 'rotation', 'revocation', 'memory-only token', 'mobile layout'], identityEvidence: 'isolated smoke identity, not Google or native provider qualification' }));
   }

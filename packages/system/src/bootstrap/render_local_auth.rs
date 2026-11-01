@@ -169,7 +169,7 @@ mod service_identity_tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         let lock = json!({"application_runtime":{"rustfs_oidc":{"env_file":path,"issuer":"http://localhost:18883"}}});
         let mut composition = json!({"services":{"rustfs":{"environment":{"RUSTFS_ACCESS_KEY":"existing-machine-access","RUSTFS_SECRET_KEY":"existing-machine-secret","RUSTFS_OUTBOUND_ALLOW_ORIGINS":"https://existing.example"},"volumes":["existing-data:/data"]},"studio":{"environment":{}}}});
-        apply("foundry", &lock, &mut composition)?;
+        apply("standalone", &lock, &mut composition)?;
         let service = &composition["services"]["rustfs"];
         assert_eq!(
             service["environment"]["RUSTFS_ACCESS_KEY"],
@@ -187,7 +187,7 @@ mod service_identity_tests {
         assert_eq!(service["env_file"], json!([{"path":path,"format":"raw"}]));
         assert_eq!(composition["services"]["studio"]["environment"], json!({}));
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
-        assert!(apply("foundry", &lock, &mut composition).is_err());
+        assert!(apply("standalone", &lock, &mut composition).is_err());
         Ok(())
     }
 }

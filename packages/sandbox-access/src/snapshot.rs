@@ -44,7 +44,6 @@ async fn authorized_snapshot(
         .provisioner(&app.config, &app.http, headers)
         .await?;
     app.config
-        .deployment_profile
         .tenant_name(tenant)
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant"))?;
     snapshot(app, tenant).await
@@ -53,11 +52,11 @@ async fn authorized_snapshot(
 async fn snapshot(app: &App, tenant: &str) -> Result<Value, ApiError> {
     let _guard = app.store.mutation.lock().await;
     let binding = verified_binding(app, tenant)?;
-    let foundry_ca = binding
-        .foundry_ca_pem
+    let studio_ca = binding
+        .studio_ca_pem
         .as_deref()
-        .ok_or(unavailable("foundry_trust_unavailable"))?;
-    validate_ca(foundry_ca.as_bytes())?;
+        .ok_or(unavailable("studio_trust_unavailable"))?;
+    validate_ca(studio_ca.as_bytes())?;
     let gateway_ca =
         std::fs::read(&app.config.private_ca_file).map_err(|_| unavailable("trust_unavailable"))?;
     validate_ca(&gateway_ca)?;
@@ -159,10 +158,10 @@ fn evidence(
     version: &str,
     gateway_ca: &[u8],
 ) -> Result<Value, ApiError> {
-    let foundry_ca = binding
-        .foundry_ca_pem
+    let studio_ca = binding
+        .studio_ca_pem
         .as_deref()
-        .ok_or(unavailable("foundry_trust_unavailable"))?;
+        .ok_or(unavailable("studio_trust_unavailable"))?;
     let metadata = workspace
         .metadata
         .as_ref()
@@ -186,8 +185,8 @@ fn evidence(
     let result = json!({
         "schema_version":2,"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,
         "team_namespace":binding.team_namespace,"sandbox_namespace":binding.sandbox_namespace,
-        "tenant_principal":binding.tenant_principal,"foundry_endpoint":crate::proxy::foundry_endpoint(&app.config,binding),
-        "foundry_ca_sha256":hash(foundry_ca.as_bytes()),"principal":registration.principal,"owner_principal":binding.owner_principal,"policy_principal":binding.policy_principal,
+        "tenant_principal":binding.tenant_principal,"studio_endpoint":crate::proxy::studio_endpoint(&app.config,binding),
+        "studio_ca_sha256":hash(studio_ca.as_bytes()),"principal":registration.principal,"owner_principal":binding.owner_principal,"policy_principal":binding.policy_principal,
         "workload_template":templates::NAME,"workload_template_version":version,"sandbox_image":app.config.sandbox_image,
         "gateway_endpoint":app.config.gateway_endpoint,"gateway_ca_sha256":hash(gateway_ca),
         "gateway_issuer":registration.principal.issuer(),"gateway_audience":registration.audience,

@@ -4,7 +4,11 @@ pub(crate) mod wire;
 use crate::{Manifest, Operation};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::LazyLock,
+};
 use uuid::Uuid;
 
 const PACKAGED: &str = include_str!("../../../distribution/catalogs/component-catalog.v1.json");
@@ -44,7 +48,19 @@ pub struct Catalog {
     pub schema_version: u32,
     pub entries: Vec<Entry>,
 }
+/// Resolves persisted catalog identities before deriving IDs for new projects.
 pub fn project_id(scope: &str, slug: &str) -> String {
+    static IDENTITIES: LazyLock<HashMap<(String, String), String>> = LazyLock::new(|| {
+        let catalog: Catalog = serde_json::from_str(PACKAGED).expect("compiled component catalog");
+        catalog
+            .entries
+            .into_iter()
+            .map(|entry| ((entry.scope, entry.slug), entry.id))
+            .collect()
+    });
+    if let Some(id) = IDENTITIES.get(&(scope.to_owned(), slug.to_owned())) {
+        return id.clone();
+    }
     Uuid::new_v5(
         &Uuid::NAMESPACE_URL,
         format!("https://horde.sh/installations/{scope}/projects/{slug}").as_bytes(),
@@ -70,7 +86,7 @@ impl Catalog {
             HashSet::new(),
         );
         for e in &self.entries {
-            if !["local", "foundry"].contains(&e.scope.as_str())
+            if !["local", "standalone"].contains(&e.scope.as_str())
                 || !wire::slug(&e.slug)
                 || e.id != project_id(&e.scope, &e.slug)
                 || !wire::slug(&e.repository_slug)
@@ -93,7 +109,7 @@ impl Catalog {
                     (e.role.as_str(), e.task_mode.as_str()),
                     ("legacy", "browser-run") | ("owning", "bootstrap-planning")
                 )
-                || (e.role == "owning" && (e.scope != "foundry" || e.component.is_none()))
+                || (e.role == "owning" && (e.scope != "standalone" || e.component.is_none()))
                 || !ids.insert(&e.id)
                 || !slugs.insert((&e.scope, &e.slug))
                 || !repos.insert((&e.scope, &e.repository_slug))
@@ -118,8 +134,8 @@ pub fn packaged() -> Result<Catalog> {
 }
 
 pub fn manifest_for(scope: &str, state: &Path, selected: &[String]) -> Result<Manifest> {
-    if scope != "foundry" || selected.is_empty() {
-        bail!("component setup requires foundry and explicit owning slugs");
+    if scope != "standalone" || selected.is_empty() {
+        bail!("component setup requires standalone and explicit owning slugs");
     }
     let catalog = packaged()?;
     let mut unique = HashSet::new();
@@ -141,7 +157,7 @@ pub fn manifest_for(scope: &str, state: &Path, selected: &[String]) -> Result<Ma
     }
     entries.sort_by(|a, b| a.id.cmp(&b.id));
     let key = format!(
-        "project-registration:v1:foundry:{}",
+        "project-registration:v1:standalone:{}",
         entries
             .iter()
             .map(|e| e.id.as_str())
@@ -172,7 +188,7 @@ pub fn manifest_for(scope: &str, state: &Path, selected: &[String]) -> Result<Ma
         bail!("setup state directory is unavailable");
     }
     let manifest = Manifest {
-        installation_id: "hamster-foundry".into(),
+        installation_id: "hamster-standalone".into(),
         endpoint: "http://127.0.0.1:17307".into(),
         token_file: state.join("config/delivery-admin-token"),
         operations: vec![Operation {

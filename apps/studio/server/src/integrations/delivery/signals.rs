@@ -115,7 +115,7 @@ fn source_versions<'a>(
 ) -> Option<&'a Vec<Value>> {
     let Some(validation) = item["source_ref"]
         .as_str()
-        .and_then(|s| s.strip_prefix(&format!("foundry:{}:checkpoint:", scope.id)))
+        .and_then(|s| s.strip_prefix(&format!("studio:{}:checkpoint:", scope.id)))
     else {
         return evidence["artifactVersions"].as_array();
     };
@@ -139,21 +139,21 @@ async fn visible(
     history: &Value,
 ) -> AppResult<bool> {
     let source = item["source_ref"].as_str().ok_or(AppError::Forbidden)?;
-    if source.starts_with("foundry:")
-        && source != format!("foundry:{}", scope.id)
+    if source.starts_with("studio:")
+        && source != format!("studio:{}", scope.id)
         && source
             != format!(
-                "foundry:{}:run:{}",
+                "studio:{}:run:{}",
                 scope.id,
                 item["run_id"].as_str().unwrap_or("")
             )
-        && !source.starts_with(&format!("foundry:{}:checkpoint:", scope.id))
+        && !source.starts_with(&format!("studio:{}:checkpoint:", scope.id))
     {
         return Ok(false);
     }
     let Some(_) = item["source_ref"]
         .as_str()
-        .and_then(|s| s.strip_prefix(&format!("foundry:{}:checkpoint:", scope.id)))
+        .and_then(|s| s.strip_prefix(&format!("studio:{}:checkpoint:", scope.id)))
     else {
         return Ok(true);
     };
@@ -295,14 +295,14 @@ fn requested_ids(payload: &Value) -> AppResult<Vec<Uuid>> {
 }
 
 fn repair_ref(item: &Value, scope: &Scope, run: &str, validation: &str) -> AppResult<Value> {
-    let checkpoint = format!("foundry:{}:checkpoint:{validation}", scope.id);
-    let run_ref = format!("foundry:{}:run:{run}", scope.id);
+    let checkpoint = format!("studio:{}:checkpoint:{validation}", scope.id);
+    let run_ref = format!("studio:{}:run:{run}", scope.id);
     if !scoped(item, scope)
         || item["run_id"] != run
         || ![
             checkpoint.as_str(),
             run_ref.as_str(),
-            &format!("foundry:{}", scope.id),
+            &format!("studio:{}", scope.id),
         ]
         .contains(&item["source_ref"].as_str().unwrap_or(""))
         || item["status"] != "open"
@@ -419,7 +419,7 @@ mod tests {
             backend_project: "project".into(),
         };
         let finding = json!({"id":Uuid::new_v4(),"thread_id":scope.id,"project_id":"project","tenant_id":"tenant",
-            "run_id":"run","source_ref":format!("foundry:{}:checkpoint:validation",scope.id),"status":"open","artifactVersions":[]});
+            "run_id":"run","source_ref":format!("studio:{}:checkpoint:validation",scope.id),"status":"open","artifactVersions":[]});
         let original = repair_ref(&finding, &scope, "run", "validation").unwrap();
         assert_eq!(original["source_ref"], finding["source_ref"]);
         assert!(repair_ref(&finding, &scope, "run", "new-validation").is_err());

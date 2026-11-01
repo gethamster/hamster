@@ -65,12 +65,12 @@ approved tenant/project. Fixed query predicates and row checks do not establish
 isolation against forged source mappings or broader database credentials.
 
 The earlier temporary live probe passed against the private operator canary;
-its receipt is in [observability](../../docs/observability.md#go-mcp-client-probe-2026-09-27-utc).
+See [observability](../../../docs/observability.md) for current access and qualification boundaries.
 That temporary probe also read the source catalog. This harness skips catalog
 discovery and uses the operator's explicit known source, so its normal sequence
 has four POSTs rather than the temporary probe's five.
 This checked-in harness has separate mocked validation. It has not been rerun
-against the live installation. Neither success certifies Adam/Horde client
+against the live installation. Neither success certifies native System client
 compatibility, worker permissions, a curated adapter, private TLS for workers,
 or a feedback/release flow. Successful upstream reads can update ClickStack's
 operator onboarding metadata.

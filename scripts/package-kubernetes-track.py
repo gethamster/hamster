@@ -5,6 +5,7 @@ Images must already be available to Docker. This does not pull, build, start,
 sign, publish, or change a release track. Only owned stopped containers are used.
 """
 import argparse
+import track_catalog
 import hashlib
 import importlib.util
 import json
@@ -204,7 +205,7 @@ def main():
     args = parser.parse_args()
     require(args.manifest.is_file() and not args.manifest.is_symlink() and args.manifest.stat().st_size <= LIMIT,
             'Root manifest must be a bounded regular file')
-    root = json.loads(args.manifest.read_bytes(), object_pairs_hook=unique)
+    root = track_catalog.resolve(json.loads(args.manifest.read_bytes(), object_pairs_hook=unique))
     require(not args.output.exists() and not args.output.is_symlink(), 'Refusing to overwrite target metadata')
     with DockerImages() as images:
         result = generate(root, args.track, images)

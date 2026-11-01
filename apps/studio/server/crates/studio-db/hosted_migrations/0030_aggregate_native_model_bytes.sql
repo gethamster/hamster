@@ -1,6 +1,3 @@
--- Preserve the current trigger while adopting the canonical function name.
-ALTER FUNCTION studio_security_parent_guard() RENAME TO foundry_security_parent_guard;
-
 -- Byte accounting is independent of verified provider token accounting. NULL on
 -- older calls means unknown output: callers must conservatively retain the full
 -- invocation allowance rather than infer a refund from a legacy token receipt.

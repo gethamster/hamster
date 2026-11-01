@@ -5,7 +5,7 @@ oss-delivery policy. Local notes add domain facts, not tests or approval gates.
 
 Use native Adam definitions and execution. Studio owns identity, authorization,
 work, documents, policy, knowledge, and continuing-work records. Never access
-another product's database. Coding execution belongs to Horde. Preserve audience
+another product's database. Thread delivery runs through the System agent in OpenShell. Preserve audience
 limits and stable operation identities; runtime skills cannot grant privileges.
 
 Use focused smoke/evals for the changed behavior. When work is delegated, keep
