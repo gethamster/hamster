@@ -678,12 +678,23 @@ pub(crate) async fn delegate(
             .as_array()
             .into_iter()
             .flatten()
-            .map(|d| format!("- {} ({}, file {})", d["title"], d["path"], d["fileId"]))
+            .map(|d| {
+                let why = d["why"]
+                    .as_array()
+                    .and_then(|w| w.first())
+                    .and_then(|w| w["kind"].as_str())
+                    .map(|k| format!("; applies by {k}"))
+                    .unwrap_or_default();
+                format!(
+                    "- {} ({}, file {}{why})",
+                    d["title"], d["path"], d["fileId"]
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n")
     };
     let work = format!(
-        "{message}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nApplicable accepted decisions:\n{}\nMethod:\n{}\nThe published knowledge tree at exactly this revision is on disk read-only at {}; the files above (and any references below) are paths in it. Read them there. Do not substitute a newer, proposed or unaccepted revision.{}",
+        "{message}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods:\n{}\nThe published knowledge tree at exactly this revision is on disk read-only at {}; the files above (and any references below) are paths in it. Read them there. Do not substitute a newer, proposed or unaccepted revision.{}",
         binding["revision"],
         binding["scope"]["title"],
         binding["scope"]["path"],

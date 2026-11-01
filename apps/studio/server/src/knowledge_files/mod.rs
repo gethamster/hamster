@@ -9,6 +9,7 @@ pub(crate) mod graph;
 mod lifecycle_smoke;
 pub(crate) mod okf;
 mod retrieval;
+mod selection;
 pub(crate) mod storage;
 mod studio;
 #[cfg(test)]
@@ -227,7 +228,7 @@ fn empty_read(operation: &str) -> AppResult<Value> {
         "knowledge.read" => json!({"revision":null,"files":[]}),
         "knowledge.accepted" => json!({"decisions":[]}),
         "knowledge.context" => json!({"revision":null,"applicableDecisions":[],"method":[],
-            "openProposals":[],"documents":[],"historical":[],"openQuestions":[],"relatedWork":[]}),
+            "selection":{"complete":true,"unresolved":[]},"openProposals":[],"documents":[],"historical":[],"openQuestions":[],"relatedWork":[]}),
         _ => return Err(invalid("Select a project for filesystem knowledge.")),
     })
 }

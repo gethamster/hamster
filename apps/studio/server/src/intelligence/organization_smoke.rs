@@ -63,6 +63,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         (
             "knowledge.context",
             json!({"revision":null,"applicableDecisions":[],"method":[],
+            "selection":{"complete":true,"unresolved":[]},
             "openProposals":[],"documents":[],"historical":[],"openQuestions":[],"relatedWork":[]}),
         ),
     ] {

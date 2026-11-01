@@ -120,13 +120,30 @@ fn lexical_search_ranks_and_filters_by_standing() {
 fn traversal_is_bounded_by_depth_rel_and_direction() {
     let (old, new, feature, graph) = corpus();
     let one = graph.traverse(feature, 1, &[], "out", 10);
-    assert_eq!(one.len(), 1);
-    assert_eq!(one[0]["document"]["id"], json!(old));
+    assert_eq!(one.neighbors.len(), 1);
+    assert_eq!(one.neighbors[0]["document"]["id"], json!(old));
+    assert!(one.complete(), "outgoing closure of depth 1 is exhaustive");
     let two = graph.traverse(feature, 2, &[], "both", 10);
-    assert!(two.iter().any(|n| n["document"]["id"] == json!(new)));
+    assert!(
+        two.neighbors
+            .iter()
+            .any(|n| n["document"]["id"] == json!(new))
+    );
     let filtered = graph.traverse(old, 3, &["supersedes".into()], "in", 10);
-    assert_eq!(filtered.len(), 1);
-    assert_eq!(graph.traverse(old, 3, &[], "both", 1).len(), 1);
+    assert_eq!(filtered.neighbors.len(), 1);
+    let cut = graph.traverse(old, 3, &[], "both", 1);
+    assert_eq!(cut.neighbors.len(), 1);
+    assert!(
+        cut.limit_reached && !cut.complete(),
+        "limit cut is reported"
+    );
+    let (ids, chain) = chain_graph(3);
+    let shallow = chain.traverse(ids[0], 1, &[], "out", 10);
+    assert!(
+        shallow.depth_reached && !shallow.complete(),
+        "depth cut is reported"
+    );
+    assert!(chain.traverse(ids[0], 4, &[], "out", 10).complete());
 }
 
 #[test]
@@ -188,4 +205,384 @@ fn agents_cannot_claim_or_alter_decided_records() {
         ),
     };
     lifecycle_guard(&base, &[same, proposal]).expect("replacement proposals are allowed");
+}
+
+fn chain_graph(length: usize) -> (Vec<Uuid>, graph::Graph) {
+    let ids: Vec<Uuid> = (0..=length).map(|_| Uuid::new_v4()).collect();
+    let files = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let link = ids
+                .get(i + 1)
+                .map(|next| format!("  links:\n    - rel: depends_on\n      target: {next}\n"))
+                .unwrap_or_default();
+            (
+                *id,
+                format!("components/c{i}.md"),
+                format!(
+                    "---\ntype: Component\ntitle: Component {i}\nsupabuild:\n{link}---\nPart {i}.\n"
+                ),
+            )
+        })
+        .collect();
+    (ids, graph::Graph::build(Uuid::new_v4(), files))
+}
+
+fn concept(kind: &str, title: &str, extension: &str) -> String {
+    format!("---\ntype: {kind}\ntitle: {title:?}\nsupabuild:\n{extension}---\n{title}.\n")
+}
+
+struct Corpus {
+    graph: graph::Graph,
+    feature: Uuid,
+    ledger: Uuid,
+    component_rule: Uuid,
+    referenced: Uuid,
+    keyed: Vec<Uuid>,
+    general_method: Uuid,
+    billing_method: Uuid,
+    mobile_method: Uuid,
+    old_rule: Uuid,
+    new_rule: Uuid,
+    pending: Uuid,
+    control: Uuid,
+}
+
+/// CONTEXT-02 shape: a billing feature whose binding constraint shares no words
+/// with the request, more than eight keyed decisions, scoped methods, supersession,
+/// a pending replacement, an unreadable linked document and an unrelated control.
+fn billing_corpus(with_hidden_link: bool) -> Corpus {
+    let id = Uuid::new_v4;
+    let (feature, component, ledger, component_rule, referenced) = (id(), id(), id(), id(), id());
+    let (general_method, billing_method, mobile_method) = (id(), id(), id());
+    let (old_rule, new_rule, pending, control) = (id(), id(), id(), id());
+    let keyed: Vec<Uuid> = (0..11).map(|_| id()).collect();
+    let hidden = if with_hidden_link {
+        "    - rel: constrained_by\n      target: ../decisions/legal-hold.md\n"
+    } else {
+        ""
+    };
+    let mut files = vec![
+        (
+            feature,
+            "features/invoice-export.md".to_string(),
+            concept(
+                "Feature",
+                "Invoice CSV export",
+                &format!(
+                    "  applies_to: [billing-export]\n  links:\n    - rel: constrained_by\n      target: ../decisions/ledger.md\n    - rel: depends_on\n      target: ../components/exporter.md\n    - rel: references\n      target: ../decisions/report-cadence.md\n    - rel: constrained_by\n      target: ../decisions/old-rounding.md\n{hidden}"
+                ),
+            ),
+        ),
+        (
+            component,
+            "components/exporter.md".into(),
+            concept(
+                "Component",
+                "Exporter service",
+                "  links:\n    - rel: constrained_by\n      target: ../decisions/streaming.md\n",
+            ),
+        ),
+        (
+            ledger,
+            "decisions/ledger.md".into(),
+            concept(
+                "Decision",
+                "Monetary amounts are integers of minor units",
+                "  status: accepted\n",
+            ),
+        ),
+        (
+            component_rule,
+            "decisions/streaming.md".into(),
+            concept(
+                "Decision",
+                "Large responses stream with backpressure",
+                "  status: accepted\n",
+            ),
+        ),
+        (
+            referenced,
+            "decisions/report-cadence.md".into(),
+            concept("Decision", "Monthly report cadence", "  status: accepted\n"),
+        ),
+        (
+            general_method,
+            "methods/general.md".into(),
+            concept(
+                "Method",
+                "Validate every change with real tests",
+                "  status: accepted\n",
+            ),
+        ),
+        (
+            billing_method,
+            "methods/billing.md".into(),
+            concept(
+                "Method",
+                "Reconcile exported totals against the ledger",
+                "  status: accepted\n  applies_to: [billing-export]\n",
+            ),
+        ),
+        (
+            mobile_method,
+            "methods/mobile.md".into(),
+            concept(
+                "Method",
+                "Test on two device sizes",
+                "  status: accepted\n  applies_to: [mobile-app]\n",
+            ),
+        ),
+        (
+            old_rule,
+            "decisions/old-rounding.md".into(),
+            concept("Decision", "Round half up", "  status: superseded\n"),
+        ),
+        (
+            new_rule,
+            "decisions/new-rounding.md".into(),
+            concept(
+                "Decision",
+                "Round half to even",
+                &format!("  status: accepted\n  supersedes: {old_rule}\n"),
+            ),
+        ),
+        (
+            pending,
+            "decisions/rounding-proposal.md".into(),
+            concept(
+                "Decision",
+                "Round toward zero",
+                &format!("  status: proposed\n  supersedes: {new_rule}\n"),
+            ),
+        ),
+        (
+            control,
+            "decisions/spelling.md".into(),
+            concept(
+                "Decision",
+                "Release notes use British spelling",
+                "  status: accepted\n",
+            ),
+        ),
+    ];
+    for (i, k) in keyed.iter().enumerate() {
+        files.push((
+            *k,
+            format!("decisions/billing-{i}.md"),
+            concept(
+                "Decision",
+                &format!("Billing export rule {i}"),
+                "  status: accepted\n  applies_to: [billing-export]\n",
+            ),
+        ));
+    }
+    Corpus {
+        graph: graph::Graph::build(Uuid::new_v4(), files),
+        feature,
+        ledger,
+        component_rule,
+        referenced,
+        keyed,
+        general_method,
+        billing_method,
+        mobile_method,
+        old_rule,
+        new_rule,
+        pending,
+        control,
+    }
+}
+
+fn select_from(c: &Corpus, request: &str) -> selection::Selection {
+    let seeds = [selection::Seed {
+        id: c.feature,
+        why: json!({"kind":"explicit"}),
+    }];
+    let terms = graph::tokens(request).into_iter().collect();
+    selection::select(&c.graph, &seeds, &terms, &[])
+}
+
+#[test]
+fn required_guidance_follows_binding_links_and_keys_without_caps() {
+    let c = billing_corpus(false);
+    let s = select_from(&c, "Let finance download invoices as a spreadsheet");
+    let required: Vec<Uuid> = s.required.iter().map(|r| r.0).collect();
+    // The linked constraint shares no words with the request and is still required.
+    let ledger = s
+        .required
+        .iter()
+        .find(|r| r.0 == c.ledger)
+        .expect("linked constraint");
+    assert_eq!(ledger.1[0]["kind"], "link");
+    assert_eq!(ledger.1[0]["path"][0]["rel"], "constrained_by");
+    // Transitive dependency: feature depends_on component constrained_by rule.
+    let transitive = s
+        .required
+        .iter()
+        .find(|r| r.0 == c.component_rule)
+        .expect("transitive");
+    assert_eq!(transitive.1[0]["path"].as_array().unwrap().len(), 2);
+    assert!(
+        s.dependencies
+            .iter()
+            .any(|d| d.1["path"][0]["rel"] == "depends_on")
+    );
+    // All eleven keyed decisions bind: no eight-record cap.
+    for k in &c.keyed {
+        assert!(required.contains(k), "keyed decision {k} dropped");
+    }
+    assert!(required.len() > 8);
+    // A superseded link target resolves to its single accepted replacement.
+    let replaced = s
+        .required
+        .iter()
+        .find(|r| r.0 == c.new_rule)
+        .expect("replacement");
+    assert_eq!(replaced.1[0]["kind"], "replacement");
+    assert_eq!(replaced.1[0]["replaces"], json!(c.old_rule));
+    assert!(!required.contains(&c.old_rule) && !required.contains(&c.pending));
+    // An ordinary reference is not policy; the unrelated control stays out.
+    assert!(!required.contains(&c.referenced), "reference became policy");
+    assert!(!required.contains(&c.control), "unrelated control leaked");
+    assert!(s.complete(), "{:?}", s.unresolved);
+}
+
+#[test]
+fn methods_are_selected_by_scope_not_order() {
+    let c = billing_corpus(false);
+    let s = select_from(&c, "Let finance download invoices");
+    let methods: Vec<Uuid> = s.methods.iter().map(|m| m.0).collect();
+    assert!(methods.contains(&c.general_method));
+    assert!(methods.contains(&c.billing_method));
+    assert!(!methods.contains(&c.mobile_method));
+    let excluded = s
+        .excluded_methods
+        .iter()
+        .find(|m| m.0 == c.mobile_method)
+        .unwrap();
+    assert_eq!(excluded.1["appliesTo"], json!(["mobile-app"]));
+    let general = s.methods.iter().find(|m| m.0 == c.general_method).unwrap();
+    assert_eq!(general.1[0]["kind"], "general");
+}
+
+#[test]
+fn unreadable_links_deep_chains_and_overflow_are_explicit() {
+    let c = billing_corpus(true);
+    let s = select_from(&c, "Let finance download invoices");
+    assert!(!s.complete());
+    assert_eq!(s.unresolved[0]["gap"], "missing_or_unreadable");
+    assert_eq!(s.unresolved[0]["target"], "../decisions/legal-hold.md");
+    // Everything resolvable is still listed alongside the gap.
+    assert!(s.required.iter().any(|r| r.0 == c.ledger));
+
+    let (ids, chain) = chain_graph(selection::MAX_DEPTH + 1);
+    let seeds = [selection::Seed {
+        id: ids[0],
+        why: json!({}),
+    }];
+    let deep = selection::select(&chain, &seeds, &Default::default(), &[]);
+    assert_eq!(deep.unresolved[0]["gap"], "traversal_incomplete");
+
+    let many: Vec<_> = (0..=selection::MAX_REQUIRED)
+        .map(|i| {
+            (
+                Uuid::new_v4(),
+                format!("d/{i}.md"),
+                concept(
+                    "Decision",
+                    &format!("Rule {i}"),
+                    "  status: accepted\n  applies_to: [wide]\n",
+                ),
+            )
+        })
+        .collect();
+    let wide = graph::Graph::build(Uuid::new_v4(), many);
+    let over = selection::select(
+        &wide,
+        &[],
+        &graph::tokens("wide").into_iter().collect(),
+        &[],
+    );
+    assert_eq!(
+        over.required.len(),
+        selection::MAX_REQUIRED + 1,
+        "nothing is dropped"
+    );
+    assert_eq!(over.unresolved[0]["gap"], "required_overflow");
+}
+
+#[test]
+fn linked_records_without_effective_guidance_are_unresolved() {
+    let (feature, gone, a, b) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let graph = graph::Graph::build(
+        Uuid::new_v4(),
+        vec![
+            (
+                feature,
+                "f.md".into(),
+                concept(
+                    "Feature",
+                    "F",
+                    &format!("  links:\n    - rel: constrained_by\n      target: {gone}\n"),
+                ),
+            ),
+            (
+                gone,
+                "old.md".into(),
+                concept("Decision", "Old", "  status: superseded\n"),
+            ),
+            (
+                a,
+                "a.md".into(),
+                concept(
+                    "Decision",
+                    "A",
+                    &format!("  status: accepted\n  supersedes: {gone}\n"),
+                ),
+            ),
+            (
+                b,
+                "b.md".into(),
+                concept(
+                    "Decision",
+                    "B",
+                    &format!("  status: accepted\n  supersedes: {gone}\n"),
+                ),
+            ),
+        ],
+    );
+    let seeds = [selection::Seed {
+        id: feature,
+        why: json!({}),
+    }];
+    let s = selection::select(&graph, &seeds, &Default::default(), &[]);
+    assert_eq!(s.unresolved[0]["gap"], "multiple_replacements");
+    let rejected = graph::Graph::build(
+        Uuid::new_v4(),
+        vec![
+            (
+                feature,
+                "f.md".into(),
+                concept(
+                    "Feature",
+                    "F",
+                    &format!("  links:\n    - rel: constrained_by\n      target: {gone}\n"),
+                ),
+            ),
+            (
+                gone,
+                "old.md".into(),
+                concept("Decision", "Old", "  status: rejected\n"),
+            ),
+        ],
+    );
+    let s = selection::select(&rejected, &seeds, &Default::default(), &[]);
+    assert_eq!(s.unresolved[0]["gap"], "no_effective_guidance");
 }

@@ -504,6 +504,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .await;
     assert!(matches!(lost, Err(AppError::Conflict(_))), "{lost:?}");
 
+    graph_aware_context(&w, control).await?;
     linked_document_permissions(&w, &conversations[0], &conversations[2]).await?;
 
     // Revocation: B loses project access; drafts and publication stop at once.
@@ -734,5 +735,180 @@ async fn linked_document_permissions(
     assert!(!accepted.to_string().contains("Confidential proposal"));
     let accepted = acceptance::current(&w.state, w.owner, w.org, w.project, None).await?;
     assert!(accepted.to_string().contains("Confidential proposal"));
+    Ok(())
+}
+
+fn required(package: &Value, id: Uuid) -> Option<Value> {
+    package["applicableDecisions"]
+        .as_array()?
+        .iter()
+        .chain(package["method"].as_array()?)
+        .find(|d| d["id"] == json!(id))
+        .cloned()
+}
+
+/// CONTEXT-02: graph-aware required guidance at the service boundary. A billing
+/// feature binds an accepted constraint that shares no words with the request;
+/// eleven keyed decisions, scoped methods, a pending replacement, an unreadable
+/// linked decision and the unrelated control are all reported explicitly.
+async fn graph_aware_context(w: &World, control: Uuid) -> anyhow::Result<()> {
+    let id = Uuid::new_v4;
+    let (feature, ledger, hold, cadence, scope, proposal) = (id(), id(), id(), id(), id(), id());
+    let (billing_method, mobile_method) = (id(), id());
+    let keyed: Vec<Uuid> = (0..10).map(|_| id()).collect();
+    let mut files = vec![
+        json!({"id":feature,"path":"features/invoice-export.md","content":okf("Feature","Invoice CSV export","  applies_to: [invoice-export]\n  links:\n    - rel: constrained_by\n      target: ../decisions/minor-units.md\n    - rel: constrained_by\n      target: ../decisions/legal-hold.md\n    - rel: references\n      target: ../decisions/report-cadence.md\n","Exports invoices for finance.")}),
+        json!({"id":ledger,"path":"decisions/minor-units.md","content":okf("Decision","Monetary amounts are integers of minor units","  status: proposed\n","Never use floating point for money.")}),
+        json!({"id":hold,"path":"decisions/legal-hold.md","content":okf("Decision","Records under legal hold are withheld","  status: proposed\n","uniquelegalholdneedle")}),
+        json!({"id":cadence,"path":"decisions/report-cadence.md","content":okf("Decision","Monthly report cadence","  status: proposed\n","Reports are monthly.")}),
+        json!({"id":billing_method,"path":"methods/billing.md","content":okf("Method","Reconcile exported totals","  status: proposed\n  applies_to: [invoice-export]\n","Compare exported totals with the ledger.")}),
+        json!({"id":mobile_method,"path":"methods/mobile.md","content":okf("Method","Test on two device sizes","  status: proposed\n  applies_to: [mobile-app]\n","Use a phone and a tablet.")}),
+        json!({"id":scope,"path":"scope/finance-download.md","content":okf("Scope","Finance spreadsheet download","  status: proposed\n  applies_to: [invoice-export]\n  links:\n    - rel: depends_on\n      target: ../features/invoice-export.md\n","Finance downloads a spreadsheet.")}),
+    ];
+    for (i, k) in keyed.iter().enumerate() {
+        files.push(json!({"id":k,"path":format!("decisions/export-{i}.md"),"content":okf("Decision",&format!("Export rule {i}"),"  status: proposed\n  applies_to: [invoice-export]\n",&format!("Rule {i}."))}));
+    }
+    w.publish(&w.a, "context-02-seed", files).await?;
+    let accepted: Vec<Uuid> = [ledger, hold, cadence, billing_method, mobile_method, scope]
+        .into_iter()
+        .chain(keyed.iter().copied())
+        .collect();
+    for (i, file) in accepted.iter().enumerate() {
+        w.decide(
+            &format!("context-02-accept-{i}"),
+            *file,
+            w.head().await?,
+            "accept",
+        )
+        .await?;
+    }
+    w.publish(&w.b, "context-02-pending", vec![json!({"id":proposal,"path":"decisions/minor-units-v2.md","content":okf("Decision","Amounts use decimal strings",&format!("  status: proposed\n  supersedes: {ledger}\n"),"Proposed replacement.")})]).await?;
+
+    let request = "Let finance download each invoice as a spreadsheet";
+    let owner = w
+        .agent(&w.a, "knowledge.context", json!({"request":request}))
+        .await?;
+    assert_eq!(owner["selection"]["complete"], json!(true), "{owner}");
+    let linked = required(&owner, ledger).expect("linked constraint with different wording");
+    assert_eq!(linked["why"][0]["kind"], "link", "{linked}");
+    let hop = linked["why"][0]["path"]
+        .as_array()
+        .and_then(|p| p.last())
+        .cloned()
+        .unwrap();
+    assert_eq!(hop["rel"], "constrained_by", "{linked}");
+    assert_eq!(hop["from"], json!(feature));
+    assert_eq!(hop["to"], json!(ledger));
+    assert_eq!(linked["standing"], "accepted");
+    assert_eq!(linked["contentSha256"].as_str().map(str::len), Some(64));
+    assert_eq!(linked["pendingReplacements"][0]["id"], json!(proposal));
+    assert_eq!(linked["pendingReplacements"][0]["standing"], "proposed");
+    assert!(required(&owner, hold).is_some());
+    for k in &keyed {
+        assert!(
+            required(&owner, *k).is_some(),
+            "keyed decision {k} dropped: {owner}"
+        );
+    }
+    assert!(owner["applicableDecisions"].as_array().unwrap().len() > 8);
+    assert!(required(&owner, billing_method).is_some());
+    assert!(required(&owner, mobile_method).is_none());
+    assert!(ids(&owner["selection"]["excludedMethods"]).contains(&mobile_method.to_string()));
+    assert!(
+        required(&owner, cadence).is_none(),
+        "a reference became policy"
+    );
+    assert!(
+        required(&owner, control).is_none(),
+        "unrelated control leaked"
+    );
+    assert!(
+        required(&owner, proposal).is_none(),
+        "a proposal became guidance"
+    );
+
+    // B cannot read the hold decision: the gap is explicit and nothing leaks.
+    let hidden_thread = id();
+    let mut tx = w.state.pool.begin().await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'thread',true,$4)")
+        .bind(hidden_thread).bind(w.org).bind(w.project).bind(w.owner).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$4,'document',$5,$6)")
+        .bind(hold).bind(w.org).bind(w.project).bind(hidden_thread).bind(w.owner)
+        .bind(json!({"format":"okf","fileId":hold,"projectId":w.project})).execute(&mut *tx).await?;
+    w.state
+        .authz
+        .grant_owner_in_tx(&mut tx, w.org, hidden_thread, w.owner)
+        .await?;
+    tx.commit().await?;
+    let member = w
+        .agent(
+            &w.b,
+            "knowledge.context",
+            json!({"request":request,"seeds":[feature]}),
+        )
+        .await?;
+    assert_eq!(member["selection"]["complete"], json!(false), "{member}");
+    let gap = &member["selection"]["unresolved"][0];
+    assert_eq!(gap["gap"], "missing_or_unreadable");
+    assert_eq!(gap["target"], "../decisions/legal-hold.md");
+    assert!(!member.to_string().contains(&hold.to_string()));
+    assert!(!member.to_string().contains("uniquelegalholdneedle"));
+    assert!(
+        required(&member, ledger).is_some(),
+        "resolvable guidance stays listed"
+    );
+    let refused = context::bind(&w.state, &w.b, scope, "Build the finance download").await;
+    assert!(
+        matches!(&refused, Err(AppError::Conflict(m)) if m.contains("missing_or_unreadable")),
+        "{refused:?}"
+    );
+    // The owner's live permissions still bind everything, pinned by exact revision.
+    let binding = context::bind(&w.state, &w.a, scope, "Build the finance download").await?;
+    let head = w.head().await?;
+    assert_eq!(binding["revision"], json!(head));
+    let pinned: Vec<&Value> = binding["decisions"].as_array().unwrap().iter().collect();
+    for must in keyed.iter().chain([&ledger, &hold]) {
+        let pin = pinned
+            .iter()
+            .find(|d| d["fileId"] == json!(must))
+            .unwrap_or_else(|| panic!("{must} missing from {binding}"));
+        assert_eq!(pin["revision"], json!(head));
+        assert_eq!(pin["contentSha256"].as_str().map(str::len), Some(64));
+        assert!(pin["why"].as_array().is_some_and(|w| !w.is_empty()));
+    }
+    assert!(!pinned.iter().any(|d| d["fileId"] == json!(control)
+        || d["fileId"] == json!(cadence)
+        || d["fileId"] == json!(proposal)));
+    let methods: Vec<String> = binding["method"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["fileId"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        methods.contains(&billing_method.to_string())
+            && !methods.contains(&mobile_method.to_string()),
+        "{binding}"
+    );
+    assert_eq!(binding["selection"]["complete"], json!(true));
+
+    // A bounded walk says when it was cut short.
+    let walk = w
+        .agent(
+            &w.a,
+            "knowledge.neighbors",
+            json!({"id":feature,"direction":"out","limit":1}),
+        )
+        .await?;
+    assert_eq!(walk["complete"], json!(false));
+    assert_eq!(walk["limitReached"], json!(true));
+    let full = w
+        .agent(
+            &w.a,
+            "knowledge.neighbors",
+            json!({"id":feature,"direction":"out","depth":1,"limit":100}),
+        )
+        .await?;
+    assert_eq!(full["neighbors"].as_array().unwrap().len(), 3);
     Ok(())
 }

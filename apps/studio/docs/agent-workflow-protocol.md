@@ -29,8 +29,21 @@ Discovery agent; acceptance is a human decision in Studio.
 | `knowledge_search` | `{query, standing?, limit?, revision?}` lexical search |
 | `knowledge_list` | `{types?, standing?, limit?, revision?}`, e.g. `types: ["decision"]`, `standing: "accepted"` |
 | `knowledge_get` | `{id | path, revision?}` content, standing, rationale, links and backlinks |
-| `knowledge_links` | `{id, depth?, rels?, direction?, limit?, revision?}` typed link traversal |
-| `knowledge_context` | `{request, revision?}` applicable decisions, method, proposals, documents, questions and related work |
+| `knowledge_links` | `{id, depth?, rels?, direction?, limit?, revision?}` typed link traversal; `complete` is false when the depth bound or result limit cut the walk short |
+| `knowledge_context` | `{request, seeds?, revision?}` required decisions and methods with reasons, selection completeness, proposals, documents, questions and related work |
+
+`knowledge_context` separates required guidance from ranked supporting context.
+Required guidance is structural: accepted records reached from the seeded or
+matched feature/scope documents through `constrained_by` or `depends_on` (or a
+record that `constrains` them), accepted records whose `applies_to` key matches
+the seeds or is named by the request, and accepted methods that are unscoped or
+scoped to the work. A superseded link target resolves to its single accepted
+replacement. `references` and every other relation are supporting context, never
+policy. Required records are never truncated; excerpts shorten instead. When
+`selection.complete` is false, `selection.unresolved` lists each gap
+(`missing_or_unreadable`, `no_effective_guidance`, `multiple_replacements`,
+`traversal_incomplete`, `required_overflow`) and `team_delegate` refuses the scope
+until it is resolved.
 
 Standing is `accepted` (current guidance), `proposed`, `historical` (rejected or
 superseded) or `reference`. Every result names its exact revision.
