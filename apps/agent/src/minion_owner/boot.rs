@@ -138,9 +138,16 @@ pub fn codex_auth(root: &Path, member: &str) -> PathBuf {
 pub fn prepare(
     config: &Config,
     binding: &Binding,
-    key: &str,
+    activation: &Value,
     codex: Option<&Path>,
 ) -> Result<Files> {
+    let key = activation["key"].as_str().context("activation key")?;
+    let system: system_identity::Principal =
+        serde_json::from_value(activation["systemPrincipal"].clone())?;
+    let agent: system_identity::Principal =
+        serde_json::from_value(activation["agentPrincipal"].clone())?;
+    let session = system_identity::proof::SigningKey::derive(key, "system-to-agent")?;
+    let callback = system_identity::proof::SigningKey::derive(key, "agent-to-system")?;
     let directory = config
         .root
         .join(format!(".boot-{}", uuid::Uuid::new_v4().simple()));
@@ -157,6 +164,10 @@ pub fn prepare(
     let execution: Value = serde_json::from_slice(&execution)?;
     let environment = [
         ("ADAM_STUDIO_SERVICE_SECRET", key.to_owned()),
+        ("SYSTEM_SESSION_VERIFY_KEY", session.public_key()),
+        ("SYSTEM_SESSION_PRINCIPAL", serde_json::to_string(&system)?),
+        ("SYSTEM_CALLBACK_SIGNING_KEY", callback.encoded_seed()),
+        ("SYSTEM_AGENT_PRINCIPAL", serde_json::to_string(&agent)?),
         ("ADAM_STUDIO_TOOLS_URL", RELAY_URL.to_owned()),
         (
             "ADAM_PUBLIC_URL",

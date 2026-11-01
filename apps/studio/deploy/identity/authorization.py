@@ -99,6 +99,7 @@ def reconcile(state, issuer, org, project, request, write, check_private, ca_fil
         "SYSTEM_SERVICE_AUDIENCE": project,
         "SYSTEM_SERVICE_IDENTITY_FILE": str(state / "studio-identity.json"),
         "SYSTEM_STUDIO_IDENTITY_FILE": str(state / "studio-identity.json"),
+        "SYSTEM_SESSION_PRINCIPAL": json.dumps({"issuer": issuer, "subject": actors["studio"]["subject"]}, separators=(",", ":")),
         "SYSTEM_RUNTIME_IDENTITY_FILE": str(state / "runtime-identity.json"),
         "SYSTEM_OWNER_IDENTITY_FILE": str(state / "sandbox-owner-identity.json"),
         "SYSTEM_POLICY_IDENTITY_FILE": str(state / "network-policy-identity.json"),

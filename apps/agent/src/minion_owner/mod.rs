@@ -294,10 +294,7 @@ impl Owner {
         activation: &Value,
         codex: Option<&std::path::Path>,
     ) -> Result<()> {
-        let key = activation["key"]
-            .as_str()
-            .context("activation omitted key")?;
-        let files = boot::prepare(&self.config, binding, key, codex)?;
+        let files = boot::prepare(&self.config, binding, activation, codex)?;
         // The ready marker is uploaded last; the entry consumes this boot once.
         let (ready, rest) = files.names().split_last().context("boot files")?;
         for file in rest {

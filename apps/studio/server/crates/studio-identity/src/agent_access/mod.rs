@@ -180,6 +180,13 @@ pub async fn service_auth(
     service_role(state, headers, "SYSTEM_AGENT_SERVICE_SUBJECT").await
 }
 
+/// The canonical principal of this System service, from its private identity configuration.
+pub fn local_principal() -> AppResult<system_identity::Principal> {
+    let path = studio_core::env::var("SYSTEM_SERVICE_IDENTITY_FILE")
+        .map_err(|_| AppError::Unauthorized)?;
+    Ok(service_identity(&path)?.principal().clone())
+}
+
 /// Host lifecycle authority is separate from the agent runtime's service identity.
 pub async fn owner_auth(
     state: &AppState,

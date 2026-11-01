@@ -336,6 +336,19 @@ async fn binding_principal(
     Ok((principal, row.get("generation"), row.get("principal_id")))
 }
 
+/// Bind public session-proof identities to the same principals as callback access tokens.
+pub(super) async fn activation_identity(state: &AppState, mut value: Value) -> AppResult<Value> {
+    if let Some(binding) = value["bindingId"].as_str() {
+        let binding = binding.parse().map_err(|_| AppError::Unauthorized)?;
+        ensure_binding_principal(state, binding).await?;
+        let (principal, _, _) = binding_principal(state, binding).await?;
+        value["agentPrincipal"] = serde_json::to_value(principal).map_err(anyhow::Error::from)?;
+        value["systemPrincipal"] =
+            serde_json::to_value(agent_access::local_principal()?).map_err(anyhow::Error::from)?;
+    }
+    Ok(value)
+}
+
 /// A caller cannot combine its own token with another sandbox's binding.
 pub(crate) async fn authorize_binding(state: &AppState, headers: &HeaderMap) -> AppResult<Uuid> {
     let binding = requested_binding(headers)?.ok_or(AppError::Unauthorized)?;
@@ -580,7 +593,7 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
         _ => return Err(AppError::Invalid("Unknown lifecycle action.".into())),
     };
     tx.commit().await?;
-    Ok(result)
+    activation_identity(state, result).await
 }
 
 /// Work for the owner: provision, wake on a recorded request, or stop after quiescence.

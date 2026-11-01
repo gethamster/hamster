@@ -271,7 +271,7 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
         }
     };
     tx.commit().await?;
-    Ok(result)
+    minion::activation_identity(state, result).await
 }
 
 pub(crate) async fn pending(state: &AppState) -> AppResult<Vec<Value>> {
