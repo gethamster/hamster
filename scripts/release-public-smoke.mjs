@@ -42,7 +42,9 @@ export function validateConfig(input, mode) {
     assert.match(input.evidence_uri, /^gs:\/\/[^/]+\/[^?#]+$/);
     assert.match(input.initial_evidence_uri, /^gs:\/\/[^/]+\/[^?#]+$/);
     assert.notEqual(input.evidence_uri, input.initial_evidence_uri);
-    assert.equal(input.observation_seconds ?? (input.stage === 'developer-preview' ? 300 : 1800), input.stage === 'developer-preview' ? 300 : 1800);
+    const minimum = input.stage === 'developer-preview' ? 300 : 1800;
+    const observation = input.observation_seconds ?? minimum;
+    assert.ok(Number.isInteger(observation) && observation >= minimum && observation <= minimum + 300, 'Observation cannot shorten the stage window or exceed its five-minute alignment allowance.');
     const preview = input.preview;
     assert.ok(preview, 'A release-owned running sandbox preview fixture is required.');
     assert.match(preview.conversation_id, uuid);
@@ -109,6 +111,29 @@ async function authenticate(page, context, config) {
   const session = await json(await context.request.get('/auth/session'));
   assert.ok(uuid.test(session.user?.id) && session.organizations?.length && session.csrfToken); return session;
 }
+export function conversationContext(conversation, session, previous = {}) {
+  assert.match(session.user?.id, uuid);
+  assert.match(conversation.id, uuid); assert.match(conversation.orgId, uuid);
+  assert.ok(session.organizations.some(organization => organization.id === conversation.orgId));
+  assert.ok(conversation.projectId === null || uuid.test(conversation.projectId), 'Conversation project identity is invalid.');
+  if (previous.actor_id) assert.equal(previous.actor_id, session.user.id, 'Seed identity changed.');
+  if (previous.organization_id) assert.equal(previous.organization_id, conversation.orgId);
+  if (previous.conversation_id) assert.equal(previous.conversation_id, conversation.id);
+  if (Object.hasOwn(previous, 'project_id')) assert.equal(previous.project_id, conversation.projectId);
+  return {actor_id: session.user.id, organization_id: conversation.orgId, conversation_id: conversation.id, project_id: conversation.projectId};
+}
+async function ensureConversation(context, config, session, state) {
+  let conversation;
+  if (state.conversation_id) conversation = await json(await context.request.get(`/api/v1/conversations/${state.conversation_id}`));
+  else {
+    const id = sha(`${config.release_id}:${config.tenant_id}:conversation`);
+    const operationId = `${id.slice(0, 8)}-${id.slice(8, 12)}-4${id.slice(13, 16)}-8${id.slice(17, 20)}-${id.slice(20, 32)}`;
+    conversation = await json(await context.request.post('/api/v1/conversations', {headers: {Origin: publicOrigin(config.public_url), 'X-Studio-CSRF': session.csrfToken}, data: {orgId: session.organizations[0].id, scope: 'organization', operationId}}));
+  }
+  const saved = {...state, ...conversationContext(conversation, session, state)};
+  await save(config.state_file, saved);
+  return saved;
+}
 async function seed(page, context, config, session, state) {
   const marker = `Release qualification ${sha(`${config.release_id}:${config.tenant_id}`).slice(0, 24)}`;
   const threads = await json(await context.request.get(`/api/v1/threads?orgId=${encodeURIComponent(session.organizations[0].id)}`));
@@ -140,12 +165,6 @@ async function seed(page, context, config, session, state) {
 }
 async function agentOperation(page, context, config, session, state) {
   const marker = `release-smoke-${sha(`${config.release_id}:${config.stage}:${config.tenant_id}:${config.workflow_run_id}`).slice(0, 24)}`;
-  if (!state.conversation_id) {
-    const id = sha(`${config.release_id}:${config.tenant_id}:conversation`);
-    const operationId = `${id.slice(0, 8)}-${id.slice(8, 12)}-4${id.slice(13, 16)}-8${id.slice(17, 20)}-${id.slice(20, 32)}`;
-    const conversation = await json(await context.request.post('/api/v1/conversations', {headers: {Origin: publicOrigin(config.public_url), 'X-Studio-CSRF': session.csrfToken}, data: {orgId: session.organizations[0].id, scope: 'organization', operationId}}));
-    assert.match(conversation.id, uuid); state.conversation_id = conversation.id; await save(config.state_file, state);
-  }
   let conversation = await json(await context.request.get(`/api/v1/conversations/${state.conversation_id}`));
   const alreadySent = (conversation.events ?? []).some(event => event.type === 'message.received' && event.data?.message?.includes(marker));
   await page.goto(`${config.public_url}/#system`);
@@ -240,6 +259,8 @@ export async function execute(config, mode, output) {
     const before = await json(await context.request.get('/api/v1/system/updates'));
     if (mode === 'qualify') observed.installed = installedProof(before, await json(await context.request.get('/api/v1/system/features')), config);
     else { assert.equal(before.status?.installed_track, config.initial_track); assert.equal(before.status?.manifest_digest, config.initial_manifest_digest); }
+    state = await ensureConversation(context, config, session, state);
+    observed.conversation = {actor_id: state.actor_id, organization_id: state.organization_id, conversation_id: state.conversation_id, project_id: state.project_id};
     observed.thread = await seed(page, context, config, session, state); checks.push('thread-persistence');
     if (mode === 'qualify') {
       observed.agent = await agentOperation(page, context, config, session, state); checks.push('agent-openshell');

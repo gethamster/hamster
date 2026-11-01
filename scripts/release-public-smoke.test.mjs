@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {publicOrigin, validateConfig, installedProof, sandboxProof} from './release-public-smoke.mjs';
+import {publicOrigin, validateConfig, installedProof, sandboxProof, conversationContext} from './release-public-smoke.mjs';
 const hash = 'a'.repeat(64);
 const config = {schema_version: 1, producer: 'gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main', workflow_run_id: '123', release_id: 'candidate-1', stage: 'developer-preview', manifest_digest: hash, tenant_id: 'release-test-1', installation_id: 'install-1', instance_id: 'instance-1', target: 'linux-amd64', public_url: 'https://release-test.example', identity_file: '/private/identity.json', state_file: '/private/state.json', artifacts: {studio: '1.0.0'}, artifact_digests: {studio: hash}, feature_flags: {'studio.release-details': true}, initial_track: 'general-release', initial_manifest_digest: hash, initial_evidence_uri: 'gs://test-evidence/immutable/initial.json', evidence_uri: 'gs://test-evidence/immutable/final.json', preview: {conversation_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', sandbox_name: 'sandbox-1', port: 8080, body_marker: 'release-test-marker'}};
 function report() { return {status: {installed_track: config.stage, manifest_digest: hash, installed: {target: config.target, artifacts: config.artifacts}, artifact_digests: config.artifact_digests, feature_flags: config.feature_flags, phase: 'ready'}}; }
@@ -20,6 +20,8 @@ test('accepts only exact public origin and production stage inputs', () => {
   assert.throws(() => validateConfig({...config, preview: null}, 'qualify'));
   assert.throws(() => validateConfig({...config, stage: 'early-release'}, 'qualify'));
   assert.throws(() => validateConfig({...config, observation_seconds: 1}, 'qualify'));
+  assert.equal(validateConfig({...config, observation_seconds: 390}, 'qualify').observation_seconds, 390);
+  assert.throws(() => validateConfig({...config, observation_seconds: 601}, 'qualify'));
   assert.throws(() => validateConfig({...config, initial_evidence_uri: config.evidence_uri}, 'qualify'));
   assert.throws(() => validateConfig({...config, workflow_run_id: '1; echo bad'}, 'qualify'));
 });
@@ -39,4 +41,18 @@ test('requires completed matching native tool output, not self-reported text', (
   assert.equal(sandboxProof(change(2, event => { event.data.sequence = 1; return event; }), 'marker-1'), null);
   assert.equal(sandboxProof(change(1, event => { event.data.actions[0].input.action = 'edit'; return event; }), 'marker-1'), null);
   assert.throws(() => sandboxProof([...events, {type: 'turn.failed', data: {turnId: 't1'}}], 'marker-1'));
+});
+
+test('seed context preserves the actual authorized conversation and nullable project', () => {
+  const actor = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const org = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const conversation = {id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', orgId: org, projectId: null};
+  const session = {user: {id: actor}, organizations: [{id: org}]};
+  const context = conversationContext(conversation, session);
+  assert.deepEqual(context, {actor_id: actor, organization_id: org, conversation_id: conversation.id, project_id: null});
+  assert.deepEqual(conversationContext(conversation, session, context), context);
+  assert.throws(() => conversationContext(conversation, {...session, organizations: []}));
+  assert.throws(() => conversationContext({...conversation, projectId: 'invented'}, session));
+  assert.throws(() => conversationContext(conversation, session, {...context, actor_id: org}));
+  assert.throws(() => conversationContext({...conversation, projectId: actor}, session, context));
 });
