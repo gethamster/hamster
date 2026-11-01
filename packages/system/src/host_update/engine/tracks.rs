@@ -181,8 +181,15 @@ impl Engine<'_> {
             &self.host.installed()?,
             &Request::default(),
         )?;
+        let digest = entry.digest()?;
+        let no_change = planned.no_change
+            && selection.current.as_ref().is_some_and(|current| {
+                current.track == Some(track)
+                    && current.manifest_digest.as_deref() == Some(digest.as_str())
+                    && current.feature_flags == entry.feature_flags
+            });
         Ok(Some(
-            json!({"track":track,"manifest_digest":entry.digest()?,"feature_flags":entry.feature_flags,"release_id":planned.release_id,"catalog_sha256":planned.catalog_sha256,"versions":resolved.release.artifacts.iter().map(|(id,p)|(id,&p.version)).collect::<BTreeMap<_,_>>(),"artifacts":planned.artifacts,"services":planned.services,"no_change":planned.no_change}),
+            json!({"track":track,"manifest_digest":digest,"feature_flags":entry.feature_flags,"release_id":planned.release_id,"catalog_sha256":planned.catalog_sha256,"versions":resolved.release.artifacts.iter().map(|(id,p)|(id,&p.version)).collect::<BTreeMap<_,_>>(),"artifacts":planned.artifacts,"services":planned.services,"no_change":no_change}),
         ))
     }
 
