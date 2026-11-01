@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; run alone"]
-async fn completion_publishes_once_and_preserves_thread_visibility() -> anyhow::Result<()> {
+async fn postgres_completion_publishes_once_and_preserves_thread_visibility() -> anyhow::Result<()> {
     let identity = crate::identity_fixture::Fixture::start().await?;
     let scratch = studio_db::test_util::TestSchema::create("delivery_result", 8).await?;
     let pool = scratch.pool();
