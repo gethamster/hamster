@@ -765,14 +765,8 @@ fn request(f: &Fixture, method: &str, payload: Vec<u8>) -> http::Request<Body> {
         .header("content-type", "application/grpc")
         .header("authorization", format!("Bearer {}", f.token))
         .header("x-studio-actor-id", uuid::Uuid::new_v4().to_string())
-        .header(
-            "x-studio-organization-id",
-            uuid::Uuid::new_v4().to_string(),
-        )
-        .header(
-            "x-studio-conversation-id",
-            uuid::Uuid::new_v4().to_string(),
-        )
+        .header("x-studio-organization-id", uuid::Uuid::new_v4().to_string())
+        .header("x-studio-conversation-id", uuid::Uuid::new_v4().to_string())
         .header("x-studio-operation-id", operation)
         .header("x-openshell-sandbox-id", "fixture-sandbox-id")
         .body(Body::from(frame(payload)))
