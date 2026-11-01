@@ -210,8 +210,8 @@
       }
     },
     "developer-preview": {
-      "generation": 9,
-      "release_id": "system-a0e9ffcfce8ef8fca4c63428",
+      "generation": 10,
+      "release_id": "system-v0.1.14-tracks.1",
       "components": {
         "agent": {
           "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
@@ -226,6 +226,21 @@
               "uri": "oci://us-central1-docker.pkg.dev/oss-foundry/dashboard/native-agent@sha256:d0d43902d51c0c4f848bb7059c7b25b92e89a250b1409946996b6628f70c1e82",
               "sha256": "d0d43902d51c0c4f848bb7059c7b25b92e89a250b1409946996b6628f70c1e82",
               "bytes": 953
+            },
+            "docker-linux-arm64": {
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.14-tracks.1/system-docker-linux-arm64-agent-f534f43b4ca2028d.tar.gz",
+              "sha256": "f534f43b4ca2028d0a41387e737f999c7fb5457b8d2422572c78a748691f7199",
+              "bytes": 75173260
+            },
+            "local-darwin-arm64": {
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-agent-6595db70a4c88ca8.tar.gz",
+              "sha256": "6595db70a4c88ca8f8a468b38cef3db4bb310f6ce577be332c65a3f7e827536c",
+              "bytes": 34061347
+            },
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-agent-b9c609b72603fdbe.tar.gz",
+              "sha256": "b9c609b72603fdbe7555e29a81761865d5f38e6e8da11c31faa12396076cd018",
+              "bytes": 39706533
             }
           }
         },
@@ -286,6 +301,21 @@
               "uri": "oci://us-central1-docker.pkg.dev/oss-foundry/dashboard/platform-studio@sha256:a98d2c8d788036e0e37cf795a21f107c3cc0a45ec6df91318f4845a3a82c0106",
               "sha256": "a98d2c8d788036e0e37cf795a21f107c3cc0a45ec6df91318f4845a3a82c0106",
               "bytes": 1162
+            },
+            "docker-linux-arm64": {
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.14-tracks.1/system-docker-linux-arm64-studio-fd2770f6f94fad34.tar.gz",
+              "sha256": "fd2770f6f94fad3407a1d41eb37ef4bc362b088bc91a09a52dbbed50952496ef",
+              "bytes": 18319088
+            },
+            "local-darwin-arm64": {
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-studio-7e299332b69aa289.tar.gz",
+              "sha256": "7e299332b69aa289d8c1e5cdd9cef14a6e4310827a657d831729417522665d88",
+              "bytes": 16983750
+            },
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-studio-845520e9fc5f3853.tar.gz",
+              "sha256": "845520e9fc5f3853f8ef0e6ec1e4f7db41ab20744af63a9ef885873f31b0b047",
+              "bytes": 19086783
             }
           }
         },
@@ -302,6 +332,16 @@
               "uri": "oci://us-central1-docker.pkg.dev/oss-foundry/dashboard/zitadel@sha256:d9bdccf3ae352a456a475ad5adef921e1287a3cfd5f488b86c767f91ea32d521",
               "sha256": "d9bdccf3ae352a456a475ad5adef921e1287a3cfd5f488b86c767f91ea32d521",
               "bytes": 1609
+            },
+            "local-darwin-arm64": {
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-zitadel-d50829369721cae3.tar.gz",
+              "sha256": "d50829369721cae393c9af31b9f68b1510f1773d36d43e422aa0d88c47d290c3",
+              "bytes": 51137639
+            },
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-zitadel-b83bbc3d5a5feb2d.tar.gz",
+              "sha256": "b83bbc3d5a5feb2d2305d5937c7d13d2287eeb9bc6003db067452143d96b72d4",
+              "bytes": 52424995
             }
           }
         },
@@ -317,13 +357,376 @@
           }
         },
         "postgres": {
-          "version": "17.11-bookworm",
-          "source_commit": "2603e26e245e558218728ee14e0a42dcb020dc7f",
+          "version": "17.11",
+          "source_commit": "083ac033419f690758508e08c1736089384bbee8",
           "artifacts": {
             "kubernetes-linux-x86_64": {
               "uri": "oci://docker.io/library/postgres@sha256:839fbb5a4942a7758dd93e18b42ea5649807491a0545b5eeeb8f0b8bb11857a5",
               "sha256": "839fbb5a4942a7758dd93e18b42ea5649807491a0545b5eeeb8f0b8bb11857a5",
               "bytes": 6496
+            },
+            "docker-linux-arm64": {
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.11/system-native-local-linux-arm64-postgresql-275772ec67d21804.tar.gz",
+              "sha256": "275772ec67d2180400becff78350728a317f3e80aac86d6877dda18df3f966f5",
+              "bytes": 165491330
+            },
+            "local-darwin-arm64": {
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-postgres-ac5304c3c4b5798b.tar.gz",
+              "sha256": "ac5304c3c4b5798bfa8651286fcacb6d88e47c74c7e36c6b1d358cd60a728c2b",
+              "bytes": 37654762
+            },
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-postgresql-409296c0d85e1a16.tar.gz",
+              "sha256": "409296c0d85e1a16d17c500bf596ed99e7007bea0c9ddb2587ec0c45bc8d34b0",
+              "bytes": 29244059
+            }
+          }
+        },
+        "bridge": {
+          "artifacts": {
+            "docker-linux-arm64": {
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.11/system-native-local-linux-arm64-bridge-45471bda3cf72a65.tar.gz",
+              "sha256": "45471bda3cf72a6502e9f4df54506331b08be14450c3e75e233ed2530e311301",
+              "bytes": 2594990
+            },
+            "local-darwin-arm64": {
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-bridge-8a9137b72a79d8c0.tar.gz",
+              "sha256": "8a9137b72a79d8c0a37ad48cdf5b41523c7cf37b21c166de7d9eae365345cc89",
+              "bytes": 2673093
+            },
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-bridge-ab7995c181fc334e.tar.gz",
+              "sha256": "ab7995c181fc334ee4f9ec8b599072a8f93bd7efa3e1d725ca5834879877382a",
+              "bytes": 2890819
+            }
+          },
+          "version": "sha256-8a9137b72a79d8c0a37ad48cdf5b41523c7cf37b21c166de7d9eae365345cc89",
+          "source_commit": "95a4da8ca6653e809c0f47f2405c93d2a11dfb3f"
+        },
+        "clickhouse": {
+          "artifacts": {
+            "docker-linux-arm64": {
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.11/system-native-local-linux-arm64-clickhouse-2a8f8c9604cb6dec.tar.gz",
+              "sha256": "2a8f8c9604cb6dec8c0a0384a65029ae5ca914f33e06a788bdcd3de208295c44",
+              "bytes": 217895540
+            },
+            "local-darwin-arm64": {
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-clickhouse-eac8f7b924db5fbf.tar.gz",
+              "sha256": "eac8f7b924db5fbfdd6c75fee73339c7c656827c0914dd60ed90136d9425ef13",
+              "bytes": 215557788
+            },
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-clickhouse-14bc5b5dc7da2757.tar.gz",
+              "sha256": "14bc5b5dc7da27578f5d3914f423590843465e08769081de6761f01f252145f1",
+              "bytes": 234584736
+            }
+          },
+          "version": "26.8.17.4",
+          "source_commit": "20fcd0f7eb7ec2fdb7419f1c3c0f1d9b6669b8c9"
+        },
+        "clickstack": {
+          "artifacts": {
+            "docker-linux-arm64": {
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.11/system-native-local-linux-arm64-clickstack-4fd8b0d6d4cd1cda.tar.gz",
+              "sha256": "4fd8b0d6d4cd1cdaafe46c8772a82f8d65c1b2098038d603b83f88b9e3df30a2",
+              "bytes": 144295647
+            },
+            "local-darwin-arm64": {
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-clickstack-b2005f9b41f26d0d.tar.gz",
+              "sha256": "b2005f9b41f26d0d3f8c070d0103478b41aa293d3f94d292bd0b2b14d68bdfdf",
+              "bytes": 137215323
+            },
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-clickstack-93f469f258ef79eb.tar.gz",
+              "sha256": "93f469f258ef79ebd4c6630c090f8eef710a95ca642bed5876f52935f51a0157",
+              "bytes": 95986588
+            }
+          },
+          "version": "2.40.0",
+          "source_commit": "b52adf7189445882d73d1f769259b7ad6047b2d1"
+        },
+        "codex": {
+          "artifacts": {
+            "docker-linux-arm64": {
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.11/system-native-local-linux-arm64-codex-9580ec7da2585875.tar.gz",
+              "sha256": "9580ec7da258587571d80d8bc38955c65d9d38079a8ff3fc26008f6b4b7a1c5d",
+              "bytes": 117593088
+            },
+            "local-darwin-arm64": {
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-codex-3af542fba6630937.tar.gz",
+              "sha256": "3af542fba66309372a6f9cb4cd877f4bdb101cc1af9176b247835f6579a013f9",
+              "bytes": 111553741
+            },
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-codex-b3a7453e3fce9516.tar.gz",
+              "sha256": "b3a7453e3fce951605ef58f5e4105e69b7ff97ccf4c17a0a477a7648abac3b4b",
+              "bytes": 126275758
+            }
+          },
+          "version": "0.153.4",
+          "source_commit": "3d2ee51ca2d5db578f328aa75e20aa22c0197c9a"
+        },
+        "discovery": {
+          "artifacts": {
+            "docker-linux-arm64": {
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.11/system-native-local-linux-arm64-discovery-be531cf229137be8.tar.gz",
+              "sha256": "be531cf229137be8e339ec887d31b78622c236e0a3d2d2eade135cbbc52f8930",
+              "bytes": 30179830
+            },
+            "local-darwin-arm64": {
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-discovery-895c97ecac8b62dc.tar.gz",
+              "sha256": "895c97ecac8b62dc8866b847562d81c6ddcc4e41e1c00f1e4e2b03242688c395",
+              "bytes": 27808436
+            },
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-discovery-25fca0e79451ac8a.tar.gz",
+              "sha256": "25fca0e79451ac8a2f2223b43fbc2565124a0430d0c71a2746302d0d8e209007",
+              "bytes": 30212936
+            }
+          },
+          "version": "0.1.27",
+          "source_commit": "8f1527e09477d4bc0e516dd4e9ce1e551705e330"
+        },
+        "go": {
+          "artifacts": {
+            "docker-linux-arm64": {
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.14-tracks.1/system-docker-linux-arm64-go-6a6f3ffd054a75b5.tar.gz",
+              "sha256": "6a6f3ffd054a75b585fe8e68a7510594ca2220cef30bbc98962c69d7681ca28b",
+              "bytes": 48556349
+            },
+            "local-darwin-arm64": {
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-go-89715959376efe61.tar.gz",
+              "sha256": "89715959376efe613e8c7a3d4151d41698c741193f3c9b4800f88ef4622070f8",
+              "bytes": 47348392
+            },
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-go-103d349e6413fc19.tar.gz",
+              "sha256": "103d349e6413fc1975c5571501db510088aa41bf78c7a815b8899a75f8d878d9",
+              "bytes": 51761655
+            }
+          },
+          "version": "1.26.10",
+          "source_commit": "4e8c85f5319d999bfd7617fdc191631e5634e3c5"
+        },
+        "horde": {
+          "artifacts": {
+            "docker-linux-arm64": {
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.11/system-native-local-linux-arm64-horde-27d31e9ab573a78a.tar.gz",
+              "sha256": "27d31e9ab573a78a5e3d70bb9664f1b0fb4f7b3237f9fc3101799307bf9a0e26",
+              "bytes": 12765950
+            },
+            "local-darwin-arm64": {
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-horde-956b369caa2bd20c.tar.gz",
+              "sha256": "956b369caa2bd20c219113020c115635ba76d038bb27b52053fd012e4c82e8b1",
+              "bytes": 11616017
+            },
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-horde-2c40a64f23c4512a.tar.gz",
+              "sha256": "2c40a64f23c4512adf511cbbda99e42bf0df9ad0234782f91028c7f64791c9f6",
+              "bytes": 13161219
+            }
+          },
+          "version": "0.6.50",
+          "source_commit": "0726608f97d7dd002c4e9973d1c16c0e15c0e054"
+        },
+        "mongodb": {
+          "artifacts": {
+            "docker-linux-arm64": {
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.14-tracks.1/system-docker-linux-arm64-mongodb-3a2d2b4bdf78c0b9.tar.gz",
+              "sha256": "3a2d2b4bdf78c0b936c09b357f7c2b44a72b6b464c0c281dbd313b6cf5fd7595",
+              "bytes": 97048781
+            },
+            "local-darwin-arm64": {
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-mongodb-d9f171f7c05ea536.tar.gz",
+              "sha256": "d9f171f7c05ea5364b7714254ede65f210acfdf65e4fe35416f8ee3457fb4a3e",
+              "bytes": 45854171
+            },
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-mongodb-fd5941f7451e12fc.tar.gz",
+              "sha256": "fd5941f7451e12fc288223ba056711a0c1b8c66821b2ef7064e61b54bc9bb215",
+              "bytes": 110047723
+            }
+          },
+          "version": "8.0.16",
+          "source_commit": "ba70b6a13fda907977110bf46e6c8137f5de48f6"
+        },
+        "releases": {
+          "artifacts": {
+            "docker-linux-arm64": {
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.11/system-native-local-linux-arm64-releases-6eb3542f709a5720.tar.gz",
+              "sha256": "6eb3542f709a572017a086cf033eb1889d53635b36b7ec4769b27a5434572dde",
+              "bytes": 4061502
+            },
+            "local-darwin-arm64": {
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-releases-793ac46556969e52.tar.gz",
+              "sha256": "793ac46556969e52fee4e8c54fa8fbb547cfdfb93061378c68a204e0cafe793f",
+              "bytes": 3704636
+            },
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-releases-3de9563d072ab164.tar.gz",
+              "sha256": "3de9563d072ab164b87c6db45729612f71f1c0852d399b5aa9246a366b2c2854",
+              "bytes": 4196850
+            }
+          },
+          "version": "0.1.5",
+          "source_commit": "057686e4fe018779d62dab68900a31d5adf5520d"
+        },
+        "runs": {
+          "artifacts": {
+            "docker-linux-arm64": {
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.11/system-native-local-linux-arm64-runs-47f5c789bd969373.tar.gz",
+              "sha256": "47f5c789bd969373e16847cc23ffcf9dea9e328cf95caf4aca749bb1770d511a",
+              "bytes": 5251938
+            },
+            "local-darwin-arm64": {
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-runs-ba30fff0abcc36d8.tar.gz",
+              "sha256": "ba30fff0abcc36d879558ccd75eaca100e9ec97b45fba963109a3cd9876f2f62",
+              "bytes": 4810795
+            },
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-runs-6ff82e932a861826.tar.gz",
+              "sha256": "6ff82e932a8618268f215daf2360b84fd0b05ef5665b8b85069f1b2dea0780d0",
+              "bytes": 4800190
+            }
+          },
+          "version": "0.1.27",
+          "source_commit": "8f1527e09477d4bc0e516dd4e9ce1e551705e330"
+        },
+        "rust": {
+          "artifacts": {
+            "docker-linux-arm64": {
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.14-tracks.1/system-docker-linux-arm64-rust-b4d5c3a1f8c3b443.tar.gz",
+              "sha256": "b4d5c3a1f8c3b44333c7c9b8d0a4afa0268b9723a7085a70b59c7c0a71af7ad4",
+              "bytes": 176224636
+            },
+            "local-darwin-arm64": {
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-rust-6a5d340266c2ef99.tar.gz",
+              "sha256": "6a5d340266c2ef997726f6280bc64b06f3161af3d4faca5d8056b887a43b8870",
+              "bytes": 139157936
+            },
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-rust-b8925a2f76444fdf.tar.gz",
+              "sha256": "b8925a2f76444fdf38f595e4730907fcf00a1968bcfa4da7bda6cda02d1e5785",
+              "bytes": 199189377
+            }
+          },
+          "version": "1.98.0",
+          "source_commit": "88d9e12ae178fab0fb5cc050a94da85685d449ea"
+        },
+        "rustfs": {
+          "artifacts": {
+            "docker-linux-arm64": {
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.11/system-native-local-linux-arm64-rustfs-7f4b2c22cbe691df.tar.gz",
+              "sha256": "7f4b2c22cbe691df65eb7a71639a16a49482e9cae4aca82caf40f67b4a640dc4",
+              "bytes": 104066030
+            },
+            "local-darwin-arm64": {
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-rustfs-50c3d2ee29568624.tar.gz",
+              "sha256": "50c3d2ee29568624eca058caac41005c8ceabad47d1d1481688673afe97b5007",
+              "bytes": 88099360
+            },
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-rustfs-42186008cadd4b4f.tar.gz",
+              "sha256": "42186008cadd4b4f20ab9a5a2c0a892bc1a5b4f0028da4f4afb6ed54a7c239fb",
+              "bytes": 105793697
+            }
+          },
+          "version": "1.0.1",
+          "source_commit": "6de965ae3c965a78ff819fbcd7acd4aa44177d92"
+        },
+        "signals": {
+          "artifacts": {
+            "docker-linux-arm64": {
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.11/system-native-local-linux-arm64-signals-dbd3bfc6d582f306.tar.gz",
+              "sha256": "dbd3bfc6d582f306db1f4800c5e67cf7cd8ab21e9e2f6e7d179ac5adfee7b918",
+              "bytes": 4357963
+            },
+            "local-darwin-arm64": {
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-signals-3ffdb82251f763c6.tar.gz",
+              "sha256": "3ffdb82251f763c6f743fb8c9339daaacb04ce60546469555eb50afa54a9f58d",
+              "bytes": 4269676
+            },
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-signals-8373451418577b16.tar.gz",
+              "sha256": "8373451418577b16ffe3f67c630109cfda1722a1adc918faa14af9ab259062df",
+              "bytes": 4513890
+            }
+          },
+          "version": "sha256-3ffdb82251f763c6f743fb8c9339daaacb04ce60546469555eb50afa54a9f58d",
+          "source_commit": "0f1c448f6633615ff96d849c8bff6b278c5762f3"
+        },
+        "system-helper": {
+          "artifacts": {
+            "docker-linux-arm64": {
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.14-tracks.1/system-docker-linux-arm64-system-helper-cf84aef6915085f4.tar.gz",
+              "sha256": "cf84aef6915085f4a5876424cbadf80c5d822d4193a5f915e134b5699277451d",
+              "bytes": 8408019
+            },
+            "local-darwin-arm64": {
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-system-helper-5075d2d7b9781739.tar.gz",
+              "sha256": "5075d2d7b97817392eff9664242c8614ccc12fb77e6f3d973ec0cb977d9c4336",
+              "bytes": 7645078
+            },
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-system-helper-9e1cf08b63d1bc66.tar.gz",
+              "sha256": "9e1cf08b63d1bc66a4bb15eee061b82b51ff9000dac7bb3f5c42973fc20375e5",
+              "bytes": 9174414
+            }
+          },
+          "version": "0.1.4",
+          "source_commit": "c7d95512ca5a47539b6d861b51a421169f55b85c"
+        },
+        "walgit": {
+          "artifacts": {
+            "docker-linux-arm64": {
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.11/system-native-local-linux-arm64-walgit-3fdeab9ec618104c.tar.gz",
+              "sha256": "3fdeab9ec618104c63ee98485080d3439f46b91fb820e74f6428646e5a171418",
+              "bytes": 499105382
+            },
+            "local-darwin-arm64": {
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-walgit-10643b2e762a9659.tar.gz",
+              "sha256": "10643b2e762a96598e9714bb8a8987cc8ca38ab356bec0d5cca3eeeceb6353c6",
+              "bytes": 73581194
+            },
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-walgit-a857d0d187f4c282.tar.gz",
+              "sha256": "a857d0d187f4c282a0ea49196b85a75e99b1900d2340b975db21bf4235e5aff3",
+              "bytes": 482280847
+            }
+          },
+          "version": "0.1.0",
+          "source_commit": "80e9a20b29e29aefd16a4dae6f8e274cce85cca5"
+        },
+        "node": {
+          "version": "git-ce7aaf1cee78-b9f78106a5a5",
+          "source_commit": "ce7aaf1cee78b8cf0ce17364260535c418d3ed26",
+          "artifacts": {
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-node-b9f78106a5a5e602.tar.gz",
+              "sha256": "b9f78106a5a5e602b5a50d1e2d0d01d7907e49a74718483526fbd717ec398050",
+              "bytes": 59137925
+            }
+          }
+        },
+        "minio-client": {
+          "version": "git-7394ce0dd2a8-b26370236553",
+          "source_commit": "7394ce0dd2a80935aded936b09fa12cbb3cb8096",
+          "artifacts": {
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-minio-client-b26370236553f5e6.tar.gz",
+              "sha256": "b26370236553f5e6511db066b494e4f069e360eb5c03e4a269026cbfcfb55658",
+              "bytes": 10917112
+            }
+          }
+        },
+        "native-tools": {
+          "version": "git-67d8c828e7bd-d465ab6c5161",
+          "source_commit": "67d8c828e7bdc01ba93f8ff79765dd424da0c9d7",
+          "artifacts": {
+            "local-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-native-tools-d465ab6c5161fede.tar.gz",
+              "sha256": "d465ab6c5161fede07e35cfc2cd2e2270cbb513139f992662c43895298ca456b",
+              "bytes": 754261
             }
           }
         }
@@ -347,9 +750,9 @@
         },
         "kubernetes-linux-x86_64": {
           "manifest": {
-            "uri": "gs://oss-foundry-system-artifacts/releases/kubernetes-46426bc/f24bb8ebcba763265da64d0a4284aeb25e0383b03d4f7150ba3366b98ad380ce.json",
-            "sha256": "f24bb8ebcba763265da64d0a4284aeb25e0383b03d4f7150ba3366b98ad380ce",
-            "bytes": 1444
+            "uri": "gs://oss-foundry-system-artifacts/releases/kubernetes-46426bc/63b597dd91432134de8b1805b1602804c43cba5dc787c6ad64b1a1edf4e7a640.json",
+            "sha256": "63b597dd91432134de8b1805b1602804c43cba5dc787c6ad64b1a1edf4e7a640",
+            "bytes": 1435
           },
           "components": [
             "agent",
@@ -358,6 +761,92 @@
             "studio",
             "zitadel"
           ]
+        },
+        "docker-linux-arm64": {
+          "components": [
+            "agent",
+            "bridge",
+            "clickhouse",
+            "clickstack",
+            "codex",
+            "discovery",
+            "go",
+            "horde",
+            "mongodb",
+            "postgres",
+            "releases",
+            "runs",
+            "rust",
+            "rustfs",
+            "signals",
+            "studio",
+            "system-helper",
+            "walgit"
+          ],
+          "manifest": {
+            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.14-tracks.1/docker-linux-arm64.json",
+            "sha256": "be97680329c1aa496fc2dbf221fa955d1c28af4fa5a60f222f30d9377b94ea24",
+            "bytes": 34410
+          }
+        },
+        "local-darwin-arm64": {
+          "components": [
+            "agent",
+            "bridge",
+            "clickhouse",
+            "clickstack",
+            "codex",
+            "discovery",
+            "go",
+            "horde",
+            "mongodb",
+            "postgres",
+            "releases",
+            "runs",
+            "rust",
+            "rustfs",
+            "signals",
+            "studio",
+            "system-helper",
+            "walgit",
+            "zitadel"
+          ],
+          "manifest": {
+            "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-update-local-darwin-arm64.json",
+            "sha256": "a7cf79b3375ea1385855e745cb7c4284b0ee83eae43ce9ae73c8dd3bbcb4a779",
+            "bytes": 10067
+          }
+        },
+        "local-linux-x86_64": {
+          "components": [
+            "agent",
+            "bridge",
+            "clickhouse",
+            "clickstack",
+            "codex",
+            "discovery",
+            "go",
+            "horde",
+            "minio-client",
+            "mongodb",
+            "native-tools",
+            "node",
+            "postgres",
+            "releases",
+            "runs",
+            "rust",
+            "rustfs",
+            "signals",
+            "studio",
+            "system-helper",
+            "walgit",
+            "zitadel"
+          ],
+          "manifest": {
+            "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/manifest.json",
+            "sha256": "15b7fe0ce43fcec92797b6c7e492f1c22671af94491806d8cfed7a4d2f1ce55f",
+            "bytes": 11543
+          }
         }
       },
       "feature_flags": {
