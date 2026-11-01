@@ -548,6 +548,11 @@ class SourceComparisonTests(unittest.TestCase):
             with self.subTest(source=source),self.assertRaises(ValueError):
                 automation.production_prefix(source)
 
+    def test_attribute_text_in_production_comment_is_not_a_test_module(self):
+        source='fn active() { /*\n#[cfg(test)]\nmod tests {\n*/\n let production = 1;\n}\n'
+        with self.assertRaises(ValueError):
+            automation.production_prefix(source)
+
 
 class SmokeWorkflowTests(unittest.TestCase):
     def setUp(self):

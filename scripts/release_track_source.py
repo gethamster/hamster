@@ -54,6 +54,23 @@ def production_prefix(source):
     if len(matches) != 1:
         raise ValueError('Rust test footer is ambiguous')
     footer = matches[0]
+    # An attribute-like line inside a comment, string, or function is not a
+    # module boundary and cannot authorize excluding subsequent production.
+    depth, index = 0, 0
+    while index < footer.start():
+        end = skip_literal(source, index)
+        if end > footer.start():
+            raise ValueError('Rust test footer is inside a literal or comment')
+        if end != index:
+            index = end
+            continue
+        if source[index] == '{':
+            depth += 1
+        elif source[index] == '}':
+            depth -= 1
+        index += 1
+    if depth != 0:
+        raise ValueError('Rust test footer is not a top-level module')
     depth, index = 1, footer.end()
     while index < len(source):
         end = skip_literal(source, index)
