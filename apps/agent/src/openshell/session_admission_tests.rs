@@ -387,7 +387,7 @@ async fn transient_read_failures_preserve_the_created_sandbox() {
 #[tokio::test]
 async fn authorization_denial_is_not_retried() {
     let h = harness(Mode::ReadDenied).await;
-    let rpc = super::rpc::Rpc::connect(h.remote.config.clone(), h.context.clone())
+    let rpc = crate::openshell::rpc::Rpc::connect(h.remote.config.clone(), h.context.clone())
         .await
         .unwrap();
     assert!(rpc.find("system-test").await.is_err());
