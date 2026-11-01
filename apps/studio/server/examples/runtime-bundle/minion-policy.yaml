@@ -1,0 +1,46 @@
+version: 1
+filesystem_policy:
+  include_workdir: true
+  read_only: [/bin, /usr, /lib, /proc, /dev/urandom, /etc]
+  read_write: [/tmp, /dev/null]
+landlock:
+  compatibility: hard_requirement
+network_policies:
+  # The provider-composed rule admits only the provider's known binaries. The
+  # attached provider still supplies the credential; the workload never holds it.
+  google_vertex:
+    name: google_vertex
+    binaries:
+      - path: /sandbox/.system-runtime/bin/system-minion
+    endpoints:
+      - host: aiplatform.googleapis.com
+        port: 443
+        protocol: rest
+        access: read-write
+        enforcement: enforce
+
+  # Coding harnesses. Claude Code's subscription credential is injected by the
+  # member's claude-subscription provider; the sandbox holds a placeholder.
+  claude_code:
+    name: claude_code
+    binaries:
+      - path: /usr/local/bin/claude
+    endpoints:
+      - host: api.anthropic.com
+        port: 443
+        protocol: rest
+        access: read-write
+        enforcement: enforce
+  # Codex refreshes its own ChatGPT tokens, so its sign-in is in the sandbox
+  # (ax-bridge's documented exception) and its traffic passes uninspected.
+  codex:
+    name: codex
+    binaries:
+      - path: /usr/local/bin/codex
+    endpoints:
+      - host: chatgpt.com
+        port: 443
+        tls: skip
+      - host: auth.openai.com
+        port: 443
+        tls: skip

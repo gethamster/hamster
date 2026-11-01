@@ -272,6 +272,14 @@ impl OpenShell {
             .map(|_| ())
     }
 
+    /// Start only the verified, owner-staged runtime in a generic hosted guest.
+    pub async fn start_bundle(&self, name: &str, delivery: bool) -> Result<()> {
+        let role = if delivery { "minion" } else { "chief" };
+        self.run(&["sandbox", "exec", name, "--", "/bin/sh", "-c", &format!(
+            "chmod -R u+rx /sandbox/.system-runtime/bin; chmod u+x /sandbox/.system-runtime/entry.sh; nohup /sandbox/.system-runtime/entry.sh {role} >/sandbox/.system-runtime/runtime.log 2>&1 </dev/null &"
+        )]).await.map(|_| ())
+    }
+
     pub async fn has_provider(&self, provider: &str) -> Result<bool> {
         Ok(first_columns(&self.run(&["provider", "list"]).await?).any(|c| c == provider))
     }

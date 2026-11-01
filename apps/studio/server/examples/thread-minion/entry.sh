@@ -6,6 +6,17 @@ set -eu
 umask 077
 # The thread minion by default; the team workspace image passes Chief's binary.
 agent=${1:-/usr/local/bin/system-minion}
+case "$agent" in
+  chief|minion)
+    runtime=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+    role=$agent
+    if [ "$role" = chief ]; then agent="$runtime/bin/system-agent"; else agent="$runtime/bin/system-minion"; fi
+    rm -rf /sandbox/.adam
+    cp -R "$runtime/$role/.adam" /sandbox/.adam
+    PATH="$runtime/bin:$PATH"
+    export PATH
+    ;;
+esac
 state=/sandbox/.system-minion
 mkdir -p "$state/observations"
 chmod 700 "$state" "$state/observations"

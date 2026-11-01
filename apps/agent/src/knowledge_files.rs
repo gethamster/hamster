@@ -945,6 +945,14 @@ pub struct ContextRequest {
 pub struct Progress {
     pub progress: String,
 }
+/// Successful delivery, published by System with the current agent's provenance.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Complete {
+    pub operation_id: String,
+    pub summary: String,
+    pub validation: String,
+}
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Status {}
