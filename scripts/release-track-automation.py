@@ -377,10 +377,12 @@ def main():
                         raise ValueError('Smoke cycle did not advance')
                     continue
                 attempt += 1
-                if proposal.exists() or result.get('status') in ('current', 'held'):
+                busy = (result.get('status') == 'held' and result.get('reason') == 'mutation_busy'
+                        and result.get('retryable') is True)
+                if proposal.exists() or result.get('status') == 'current' or result.get('status') == 'held' and not busy:
                     break
                 if attempt < args.observations:
-                    time.sleep(60)
+                    time.sleep(5 if busy else 60)
         result = propose(proposal, repository) if proposal.exists() else result
         if args.operation == 'reconcile':
             # The qualified SRE cycle already publishes and reads back the signed
