@@ -1,0 +1,5 @@
+interface:
+  display_name: "Rust Build Disk"
+  short_description: "Bound Cargo disk use across parallel worktrees"
+policy:
+  allow_implicit_invocation: true
