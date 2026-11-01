@@ -402,7 +402,7 @@ class AutomationTests(unittest.TestCase):
                         return json.dumps(replies[len(cycles)-1])
                     return 'a' * 40
                 argv = ['automation', 'reconcile', '--tools-dir', '/tmp/tools', '--observations', '2']
-                with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', side_effect=run), mock.patch.object(automation, 'api', return_value={'object': {'sha': 'a' * 40}}), mock.patch.object(automation, 'integration_ready', return_value=True), mock.patch.object(automation, 'pending_component', return_value=None), mock.patch.object(automation, 'publish_private_mirror'), mock.patch.object(automation.time, 'sleep') as delay, mock.patch('builtins.print'):
+                with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', side_effect=run), mock.patch.object(automation, 'api', return_value={'object': {'sha': 'a' * 40}}), mock.patch.object(automation, 'integration_ready', return_value=True), mock.patch.object(automation, 'pending_component', return_value=None), mock.patch.object(automation, 'publish_private_mirror', return_value='verified-mirror'), mock.patch.object(automation.time, 'sleep') as delay, mock.patch('builtins.print'):
                     automation.main()
                 self.assertEqual(len(cycles), expected)
                 self.assertEqual([call.args[0] for call in delay.call_args_list], sleeps)
