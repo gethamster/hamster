@@ -2,7 +2,7 @@
 //! applicable accepted decisions, method, relevant documents, open questions and
 //! related work, each cited by exact revision. Derived without model inference.
 use super::graph::{self, Graph};
-use super::okf::Status;
+use super::okf::{self, Status};
 use super::selection;
 use super::*;
 use std::collections::BTreeSet;
@@ -143,7 +143,9 @@ pub(super) async fn prepare(
         .collect();
     for (id, score) in &relevant {
         let standing = graph.standing(*id);
-        if !matches!(kind(&graph, *id).as_str(), "decision" | "method")
+        let kind = kind(&graph, *id);
+        if kind != "decision"
+            && !okf::is_method_like(&kind)
             && matches!(standing, "accepted" | "reference")
             && !seeds.iter().any(|s| s.id == *id)
         {
@@ -197,7 +199,7 @@ pub(super) async fn prepare(
     let (documents, omitted_documents) = ranked(
         relevant.iter().filter(|(id, _)| {
             !required.contains(id)
-                && kind(&graph, *id) != "method"
+                && !okf::is_method_like(&kind(&graph, *id))
                 && matches!(graph.standing(*id), "reference" | "accepted")
         }),
         DOCUMENTS,

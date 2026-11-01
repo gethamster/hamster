@@ -14,6 +14,8 @@ pub enum Status {
     Accepted,
     Rejected,
     Superseded,
+    /// An accepted record an authorized person withdrew without a replacement.
+    Retired,
 }
 
 impl Status {
@@ -23,6 +25,7 @@ impl Status {
             "accepted" => Some(Self::Accepted),
             "rejected" => Some(Self::Rejected),
             "superseded" => Some(Self::Superseded),
+            "retired" => Some(Self::Retired),
             _ => None,
         }
     }
@@ -32,6 +35,7 @@ impl Status {
             Self::Accepted => "accepted",
             Self::Rejected => "rejected",
             Self::Superseded => "superseded",
+            Self::Retired => "retired",
         }
     }
 }
@@ -41,7 +45,7 @@ pub fn standing(status: Option<Status>) -> &'static str {
     match status {
         Some(Status::Accepted) => "accepted",
         Some(Status::Proposed) => "proposed",
-        Some(Status::Rejected | Status::Superseded) => "historical",
+        Some(Status::Rejected | Status::Superseded | Status::Retired) => "historical",
         None => "reference",
     }
 }
@@ -61,7 +65,16 @@ pub struct Concept {
     pub applies_to: Vec<String>,
     pub links: Vec<Link>,
     pub rationale: Option<String>,
+    /// Stable capture identity of a lesson's source correction or outcome.
+    pub capture_id: Option<String>,
+    /// Source event/evidence references a lesson was derived from.
+    pub sources: Vec<String>,
     pub body: String,
+}
+
+/// Lessons and methods are applied to delivery by scope, not as decisions.
+pub fn is_method_like(kind: &str) -> bool {
+    kind.eq_ignore_ascii_case("method") || kind.eq_ignore_ascii_case("lesson")
 }
 
 /// Splits normalized content into its YAML frontmatter mapping and Markdown body.
@@ -155,6 +168,12 @@ pub fn parse(content: &str) -> Result<Concept, &'static str> {
         applies_to: strings(field("applies_to")),
         links,
         rationale: field("rationale").and_then(Yaml::as_str).map(str::to_owned),
+        capture_id: field("capture_id")
+            .and_then(Yaml::as_str)
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned),
+        sources: strings(field("source")),
         body,
     })
 }

@@ -1800,8 +1800,7 @@ CREATE TABLE public.knowledge_file_acceptances (
     action text DEFAULT 'accept'::text NOT NULL,
     result_revision uuid,
     rationale text DEFAULT ''::text NOT NULL,
-    superseded jsonb DEFAULT '[]'::jsonb NOT NULL,
-    CONSTRAINT knowledge_file_acceptances_action_check CHECK ((action = ANY (ARRAY['accept'::text, 'reject'::text])))
+    superseded jsonb DEFAULT '[]'::jsonb NOT NULL
 );
 
 --
@@ -3216,6 +3215,13 @@ ALTER TABLE ONLY public.knowledge_draft_checkpoints
 
 ALTER TABLE ONLY public.knowledge_draft_checkpoints
     ADD CONSTRAINT knowledge_draft_checkpoints_pkey PRIMARY KEY (id);
+
+--
+-- Name: knowledge_file_acceptances knowledge_file_acceptances_action_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.knowledge_file_acceptances
+    ADD CONSTRAINT knowledge_file_acceptances_action_check CHECK ((action = ANY (ARRAY['accept'::text, 'reject'::text, 'retire'::text]))) NOT VALID;
 
 --
 -- Name: knowledge_file_acceptances knowledge_file_acceptances_pkey; Type: CONSTRAINT; Schema: public; Owner: -

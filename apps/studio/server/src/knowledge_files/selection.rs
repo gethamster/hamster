@@ -11,8 +11,12 @@
 //!   accepted replacement; a proposed replacement changes nothing until accepted.
 //! - `references` (including plain Markdown links) and every other relation are
 //!   supporting context, never policy.
+//!
+//! Methods and lessons bind by scope: an accepted method without `applies_to`
+//! binds all work; a lesson always carries `applies_to` and binds only matching
+//! work. Proposed, rejected, superseded and retired lessons never bind.
 use super::graph::Graph;
-use super::okf::Status;
+use super::okf::{Status, is_method_like};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use uuid::Uuid;
@@ -169,7 +173,7 @@ struct Builder {
 
 impl Builder {
     fn require(&mut self, graph: &Graph, id: Uuid, reason: Value) {
-        let (map, order) = if kind(graph, id) == "method" {
+        let (map, order) = if is_method_like(&kind(graph, id)) {
             (&mut self.methods, &mut self.method_order)
         } else {
             (&mut self.required, &mut self.required_order)
@@ -239,7 +243,7 @@ pub fn select(
                     queue.push_back((next, path, seed));
                 }
                 Some(Status::Proposed) => out.pending_constraints.push((next, reason)),
-                Some(Status::Superseded | Status::Rejected) => {
+                Some(Status::Superseded | Status::Rejected | Status::Retired) => {
                     match effective_replacements(graph, next).as_slice() {
                         [only] => {
                             b.require(
@@ -277,10 +281,11 @@ pub fn select(
             continue;
         }
         let keys = applies_to(graph, node.id);
-        let is_method = kind(graph, node.id) == "method";
+        let kind = kind(graph, node.id);
+        let is_method = is_method_like(&kind);
         if let Some(reason) = key_match(&keys, &work_keys, request_terms) {
             b.require(graph, node.id, reason);
-        } else if is_method && keys.is_empty() {
+        } else if kind == "method" && keys.is_empty() {
             b.require(graph, node.id, json!({"kind":"general","detail":"Accepted method without applies_to scope applies to all project work."}));
         } else if !is_method
             && keys.is_empty()

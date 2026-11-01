@@ -123,10 +123,41 @@ fn validate(files: &[File]) -> AppResult<()> {
         }
         // These are content claims only. They never assign acceptance or access rights.
     }
+    lessons(files)
+}
+
+/// A lesson (ADR 0010) is scoped guidance derived from a captured correction or
+/// verified outcome: it names its applicability, provenance and a stable capture
+/// ID, and one capture yields at most one lesson so retries cannot duplicate it.
+fn lessons(files: &[File]) -> AppResult<()> {
+    let mut captures = BTreeSet::new();
+    for file in files {
+        let Ok(concept) = okf::parse(&file.content) else {
+            continue;
+        };
+        if !concept.kind.eq_ignore_ascii_case("lesson") {
+            continue;
+        }
+        let Some(capture) = concept.capture_id.as_deref() else {
+            return Err(invalid(
+                "A lesson needs supabuild.capture_id, the stable ID of the correction or outcome it captures.",
+            ));
+        };
+        if concept.applies_to.is_empty() || concept.sources.is_empty() {
+            return Err(invalid(
+                "A lesson needs supabuild.applies_to (the work it changes) and supabuild.source (its evidence).",
+            ));
+        }
+        if !captures.insert(capture.to_owned()) {
+            return Err(AppError::Conflict(format!(
+                "Capture {capture} already has a lesson; revise that proposal instead of adding another."
+            )));
+        }
+    }
     Ok(())
 }
 
-/// Agents author proposals only. Decided files (accepted, rejected, superseded) keep
+/// Agents author proposals only. Decided files (accepted, rejected, superseded, retired) keep
 /// their exact bytes; lifecycle changes come from human acceptance (ADR 0007).
 fn lifecycle_guard(base: &[(Uuid, String, String, ObjectRef)], files: &[File]) -> AppResult<()> {
     for (id, path, content, _) in base {
