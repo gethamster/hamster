@@ -238,6 +238,7 @@ fn engine_config(state: &Path, config: &Configuration) -> Result<UpdateConfig> {
     )?;
     Ok(UpdateConfig {
         settings_updates_enabled: true,
+        general_release_only: false,
         state_dir: state.to_owned(),
         release_dir: baseline.clone(),
         catalog_path: baseline.join("catalog.json"),
@@ -266,6 +267,7 @@ pub(crate) fn acquire_track_install(
     write_private(&key, PUBLIC_KEY.as_bytes())?;
     let config = UpdateConfig {
         settings_updates_enabled: true,
+        general_release_only: false,
         state_dir: options.state.clone(),
         release_dir: staging.to_owned(),
         catalog_path: staging.join("catalog.json"),

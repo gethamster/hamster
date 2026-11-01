@@ -1,6 +1,6 @@
 use super::*;
 use serde::{Deserialize, Serialize};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -8,6 +8,9 @@ pub struct Config {
     pub schema_version: u32,
     #[serde(default)]
     pub settings_updates_enabled: bool,
+    /// Operator-owned policy; tenant settings and desired state cannot relax it.
+    #[serde(default)]
+    pub general_release_only: bool,
     #[serde(default)]
     pub installation_id: String,
     pub tenant_id: String,
@@ -71,6 +74,16 @@ impl Config {
             "host configuration must be a private regular file"
         );
         let mut config: Self = serde_json::from_slice(&fs::read(path)?)?;
+        if config.general_release_only {
+            #[cfg(test)]
+            let test_host = super::mock::enabled();
+            #[cfg(not(test))]
+            let test_host = false;
+            ensure!(
+                metadata.uid() == 0 || test_host,
+                "protected host configuration must be root-owned"
+            );
+        }
         config.validate()?;
         for configured_path in [
             &config.state_dir,
@@ -86,9 +99,28 @@ impl Config {
             config.installation_id = fs::read_to_string(identity)?.trim().into();
         }
         config.validate()?;
+        // Alternate --host-config paths must not relax an enrolled host's policy.
+        let enrolled_path = config.service_config();
+        if enrolled_path != path && enrolled_path.exists() {
+            no_symlinks(&enrolled_path)?;
+            ensure!(
+                fs::metadata(&enrolled_path)?.len() <= 65536,
+                "enrolled host configuration is too large"
+            );
+            let enrolled: Self = serde_json::from_slice(&fs::read(enrolled_path)?)?;
+            ensure!(
+                !enrolled.general_release_only || config.general_release_only,
+                "enrolled host requires general-release-only policy"
+            );
+        }
         Ok(config)
     }
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.general_release_only
+                || self.initial_track == Some(crate::release_tracks::Track::GeneralRelease),
+            "general-release-only hosts require an explicit general-release initial track"
+        );
         ensure!(
             self.initial_track_digest
                 .as_ref()

@@ -66,6 +66,12 @@ completion when production is requested, and creates no checkpoint or approval g
    Use clear successful tool results as evidence; investigate ambiguous outcomes
    instead of adding redundant readbacks solely to reconfirm success.
 
+For a System release-track request, publication alone does not finish delivery.
+Apply the [release-track completion contract](references/verification.md#release-track-completion):
+qualify the frozen candidate on enrolled production test tenants through early
+release, verify their cleanup, and stop before general release. Follow the owning
+runbook for exact target, identity, evidence, and observation requirements.
+
 Use [Checks and eval decisions](references/verification.md) when choosing proof,
 retaining a test, or deciding whether another check is warranted. If a normal
 fix is genuinely blocked by an unresolved incident or uncertain committed effect,

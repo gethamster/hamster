@@ -129,6 +129,17 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse((self.root / "output/system-update-local-darwin-arm64.json").exists())
         self.assertEqual((self.root / "output/helper-new.tar.gz").read_bytes(), self.archive.read_bytes())
 
+    def test_helper_bridge_preserves_false_application_compatibility(self):
+        self.release["compatibility"]["backward_compatible"] = False
+        self.sign_baseline()
+        self.generate()
+        result = mac.load(self.root / "output/system-update-local-darwin-arm64.payload.json")
+        self.assertEqual(result["compatibility"], self.release["compatibility"])
+        self.assertIs(result["compatibility"]["backward_compatible"], False)
+        for name, pin in self.release["artifacts"].items():
+            if name != "system-helper":
+                self.assertEqual(result["artifacts"][name], pin)
+
     def test_helper_update_retires_the_old_publication_service(self):
         self.catalog["profile"]["services"]["admission"]["executable"] = "bin/system-admission"
         self.catalog["readiness"]["admission"] = {"http": "http://127.0.0.1:8092/healthz"}

@@ -4,22 +4,41 @@ use crate::release_tracks::{Manifest, Track, TrackRelease};
 use sha2::{Digest, Sha256};
 
 impl Engine<'_> {
+    pub(in crate::host_update) fn require_track(&self, track: Track) -> Result<()> {
+        ensure!(
+            !self.config.general_release_only || track == Track::GeneralRelease,
+            "operator policy permits only general-release"
+        );
+        Ok(())
+    }
+
+    pub(in crate::host_update) fn require_unrestricted_update(&self) -> Result<()> {
+        ensure!(
+            !self.config.general_release_only,
+            "operator policy requires a complete signed general-release track update"
+        );
+        Ok(())
+    }
+
     pub(in crate::host_update) fn maybe_plan_track(&self) -> Result<Option<Value>> {
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
         self.plan_track_locked(self.requested_track("")?, &BTreeMap::new(), None)
     }
     pub(in crate::host_update) fn maybe_apply_track(&self) -> Result<Option<Value>> {
+        self.require_track(self.requested_track("")?)?;
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
         self.state.remove("held-release.json")?;
         self.apply_track_locked(self.requested_track("")?, &BTreeMap::new(), None)
     }
     pub fn select_track(&self, track: Track) -> Result<Value> {
+        self.require_track(track)?;
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
         self.select_track_locked(track)?;
         self.status()
     }
 
     pub(in crate::host_update) fn select_track_locked(&self, track: Track) -> Result<()> {
+        self.require_track(track)?;
         let mut selection = self.initialise()?;
         selection.track = Some(track);
         self.state.write("selection.json", &selection)
@@ -30,6 +49,7 @@ impl Engine<'_> {
         track: Track,
         snapshot: Option<&str>,
     ) -> Result<Option<(TrackRelease, Resolved)>> {
+        self.require_track(track)?;
         let mut envelope = Vec::new();
         if let Some(digest) = snapshot {
             ensure!(
@@ -66,6 +86,11 @@ impl Engine<'_> {
             None => manifest.resolve(track, &target)?,
         }
         .clone();
+        ensure!(
+            !self.config.general_release_only
+                || entry.digest()? == manifest.resolve(Track::GeneralRelease, &target)?.digest()?,
+            "requested digest is not the signed general-release entry"
+        );
         ensure!(
             snapshot.is_none_or(|expected| entry.digest().is_ok_and(|actual| actual == expected)),
             "qualification snapshot digest mismatch"
@@ -165,6 +190,7 @@ impl Engine<'_> {
         pins: &BTreeMap<String, String>,
         snapshot: Option<&str>,
     ) -> Result<Option<Value>> {
+        self.require_track(track)?;
         let selection = self.initialise()?;
         let Some((entry, resolved)) = self.track_release(track, snapshot)? else {
             ensure!(
@@ -199,6 +225,7 @@ impl Engine<'_> {
         pins: &BTreeMap<String, String>,
         snapshot: Option<&str>,
     ) -> Result<Option<Value>> {
+        self.require_track(track)?;
         ensure!(
             !self.state.path("quiesced.json")?.exists(),
             "installation is quiesced for maintenance"
@@ -264,6 +291,12 @@ impl Engine<'_> {
         applied: &Applied,
         native: &super::super::model::ReleaseManifest,
     ) -> Result<()> {
+        if self.config.general_release_only {
+            ensure!(
+                applied.track == Some(Track::GeneralRelease),
+                "protected installation is not qualified for general-release"
+            );
+        }
         if applied.track.is_none() {
             ensure!(
                 applied.manifest_digest.is_none() && applied.feature_flags.is_empty(),
@@ -288,6 +321,11 @@ impl Engine<'_> {
         let manifest = Manifest::parse(&payload)?;
         let target = self.host.release_target();
         let entry = manifest.resolve_digest(digest, &target)?;
+        ensure!(
+            !self.config.general_release_only
+                || entry.digest()? == manifest.resolve(Track::GeneralRelease, &target)?.digest()?,
+            "installed digest is not the signed general-release entry"
+        );
         ensure!(
             entry.digest()? == digest && entry.feature_flags == applied.feature_flags,
             "track receipt differs from signed feature configuration"

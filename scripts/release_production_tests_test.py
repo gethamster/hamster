@@ -1,0 +1,176 @@
+"""Focused contracts for production tenant orchestration without remote effects."""
+import copy
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+import types
+import unittest
+from unittest import mock
+
+import release_production_tests as production
+
+
+class ProductionTests(unittest.TestCase):
+    def test_deterministic_retry_identity_and_distinct_fresh_early_tenants(self):
+        release = 'a' * 64
+        names = [production.tenant_id(release, role) for role in ('preview', 'early-1', 'early-2')]
+        self.assertEqual(len(set(names)), 3)
+        self.assertTrue(all(len(name) <= 19 for name in names))
+        self.assertEqual(names[0], 'rt-' + release[:12] + '-p')
+        operation = production.operation_id(release, 123, names[0])
+        self.assertEqual(operation, production.operation_id(release, 123, names[0]))
+        self.assertNotEqual(operation, production.operation_id(release, 124, names[0]))
+
+    def test_kubernetes_retry_refreshes_candidate_observation_baseline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / 'state.json'
+            production.write_private(state, {'preview': {'sandbox_name': 'old'}})
+            context = {'identity': {'target': 'kubernetes-linux-x86_64'}}
+            with mock.patch.object(production.release_fixture_transport, 'prepare',
+                                   return_value={'sandbox_name': 'existing'}) as prepare:
+                result = production.prepare_fixture(Path(directory), context, state, time.time() + 60, None)
+                self.assertEqual(result, {'sandbox_name': 'existing'})
+                prepare.assert_called_once()
+                self.assertEqual(json.loads(state.read_bytes())['preview'], result)
+
+    def test_exact_runtime_attestation_rejects_wrong_digest_versions_flags_and_staleness(self):
+        entry = {'targets': {'standalone-linux-x86_64': {'components': ['studio']}},
+                 'components': {'studio': {'version': '1'}}, 'feature_flags': {'delivery': True}}
+        view = {'track': 'developer-preview', 'observed_at': int(time.time()), 'observed': {
+            'target': 'standalone-linux-x86_64', 'installed_track': 'developer-preview',
+            'manifest_digest': 'a' * 64, 'status': 'ready', 'artifacts': {'studio': '1'},
+            'feature_flags': {'delivery': True}}}
+        self.assertTrue(production.expected_report(view, 'developer-preview', 'a' * 64, entry))
+        for field, value in [('manifest_digest', 'b' * 64), ('artifacts', {'studio': '2'}),
+                             ('feature_flags', {'delivery': False}), ('status', 'failed')]:
+            changed = copy.deepcopy(view)
+            changed['observed'][field] = value
+            self.assertFalse(production.expected_report(changed, 'developer-preview', 'a' * 64, entry))
+        view['observed_at'] -= 91
+        self.assertFalse(production.expected_report(view, 'developer-preview', 'a' * 64, entry))
+
+    def test_protected_installation_must_be_observed_on_general(self):
+        manager = mock.Mock()
+        config = {'protected_tenant_ids': ['stable-installation']}
+        manager.call.return_value = {'track': 'general-release', 'observed': {
+            'installed_track': 'general-release', 'manifest_digest': 'a' * 64}}
+        self.assertEqual(production.stable_selection(manager, config), {'stable-installation': 'a' * 64})
+        manager.call.return_value['observed']['installed_track'] = 'early-release'
+        with self.assertRaisesRegex(ValueError, 'general release'):
+            production.stable_selection(manager, config)
+        self.assertTrue(all(call.args[0] == 'GET' for call in manager.call.call_args_list))
+
+    def test_private_configuration_requires_three_isolated_identities(self):
+        config = {'manager_url': 'https://manager.example', 'log_project': 'test-project',
+                  'protected_tenant_ids': ['stable-installation'], 'identities': {
+                      role: {'owner': {'subject': role}} for role in ('preview', 'early-1', 'early-2')}}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'config.json'
+            production.write_private(path, config)
+            with mock.patch.dict(os.environ, {'SYSTEM_RELEASE_TEST_CONFIG_FILE': str(path)}):
+                self.assertEqual(production.configuration(), config)
+                config['identities']['early-2']['owner']['subject'] = 'preview'
+                production.write_private(path, config)
+                with self.assertRaisesRegex(ValueError, 'isolated'):
+                    production.configuration()
+                path.chmod(0o644)
+                with self.assertRaisesRegex(ValueError, 'private'):
+                    production.configuration()
+
+    def test_cleanup_rejects_protected_identity_before_mutation(self):
+        manager = mock.Mock()
+        manager.call.return_value = {'track': 'general-release', 'observed': {
+            'installed_track': 'general-release', 'manifest_digest': 'a' * 64}}
+        record = {'production_test': {'stages': {'early-release': {'tenants': [
+            {'tenant_id': 'stable-installation', 'operation_id': 'one'}]}}}}
+        with self.assertRaisesRegex(ValueError, 'cleanup forbidden'):
+            production.cleanup(record, None, None, None, None,
+                               {'protected_tenant_ids': ['stable-installation']}, manager)
+        self.assertTrue(all(call.args[0] == 'GET' for call in manager.call.call_args_list))
+
+    def test_nonworkflow_invocation_has_no_remote_effects(self):
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(production, 'Manager') as manager:
+            with self.assertRaisesRegex(ValueError, 'protected main'):
+                production.next_step({}, None, None, None, None)
+            manager.assert_not_called()
+
+    def test_journal_errors_and_restarts_cannot_hide_behind_healthy_http(self):
+        self.assertTrue(production.unexpected_journal({'PRIORITY': '3', 'MESSAGE': 'service error'}))
+        self.assertTrue(production.unexpected_journal({'PRIORITY': '6', 'MESSAGE': 'Scheduled restart job, restart counter is 1.'}))
+        self.assertTrue(production.unexpected_journal({'PRIORITY': '6', 'MESSAGE': 'Main process exited, code=killed'}))
+        self.assertFalse(production.unexpected_journal({'PRIORITY': '6', 'MESSAGE': 'Started System native studio.'}))
+
+    def test_ready_tenant_retry_does_not_reapply_its_initial_track(self):
+        manager = mock.Mock()
+        manager.call.return_value = {'state': 'ready', 'operation_id': 'original-operation'}
+        result = production.provision(manager, 'release-owned-preview',
+                                      {'initial_track': 'general-release'}, time.time() + 5)
+        self.assertEqual(result['operation_id'], 'original-operation')
+        self.assertEqual(manager.call.call_count, 1)
+        self.assertEqual(manager.call.call_args.args[0], 'GET')
+
+    def test_incomplete_provisioning_reuses_the_same_tenant_request(self):
+        manager = mock.Mock()
+        manager.call.side_effect = [{'state': 'provisioning'}, {'state': 'interrupted'}, {'state': 'ready'}]
+        request = {'initial_track': 'general-release', 'initial_candidate_digest': 'a' * 64}
+        with mock.patch.object(production.time, 'sleep'):
+            production.provision(manager, 'release-owned-preview', request, time.time() + 5)
+        mutations = [call for call in manager.call.call_args_list if call.args[0] == 'PUT']
+        self.assertEqual(len(mutations), 1)
+        self.assertEqual(mutations[0].args, ('PUT', '/v1/tenants/release-owned-preview', request))
+
+    def test_cleanup_deduplicates_baseline_and_preview_ownership(self):
+        release = 'a' * 64
+        preview = {'tenant_id': 'release-owned-preview', 'operation_id': 'create-preview'}
+        early = [{'tenant_id': 'release-owned-early-' + str(i), 'operation_id': 'create-early-' + str(i)}
+                 for i in (1, 2)]
+        record = {'digest': release, 'production_test': {'workflow_run_id': 123, 'stages': {
+            'general-release': {'tenants': [preview]}, 'developer-preview': {'tenants': [preview]},
+            'early-release': {'tenants': early}}}}
+        operations = {tenant['tenant_id']: tenant['operation_id'] for tenant in [preview, *early]}
+        def call(method, path, body=None):
+            tenant = path.split('/')[3]
+            if method == 'DELETE':
+                return {'state': 'deleted', 'operation_id': 'delete-' + tenant}
+            if path.endswith('/deletion'):
+                return {'tenant_id': tenant, 'deleted': True}
+            return {'enrollment': {'release_id': release}, 'operation_id': operations[tenant]}
+        manager = mock.Mock()
+        manager.call.side_effect = call
+        rollout = types.SimpleNamespace(PREFIX='gs://test-artifacts',
+            tracks=types.SimpleNamespace(encoded=lambda value: json.dumps(value).encode()),
+            release=types.SimpleNamespace(sign=mock.Mock()), complete_cleanup=mock.Mock(return_value={'status': 'release_complete'}))
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(production, 'stable_selection', return_value={'stable': 'b' * 64}):
+            production.cleanup(record, rollout, mock.Mock(), None, Path(directory),
+                               {'protected_tenant_ids': ['stable']}, manager)
+            receipt = json.loads((Path(directory) / 'cleanup.json').read_bytes())
+        self.assertEqual(len(receipt['tenants']), 3)
+        self.assertEqual(sum(call.args[0] == 'DELETE' for call in manager.call.call_args_list), 3)
+
+    def test_protected_report_binds_generation_identity_and_freshness(self):
+        config = {'report_uri': 'gs://private-state/runtime-status/stable/current.json',
+                  'project': 'private-project', 'instance_id': '123', 'installation_id': 'installation'}
+        report = {'schema_version': 1, 'instance_id': '123', 'installation_id': 'installation',
+                  'quiesced': False, 'health': {'studio': True}}
+        raw = json.dumps(report).encode()
+        stamp = production.datetime.datetime.now(production.datetime.timezone.utc).isoformat()
+        metadata = json.dumps({'updated': stamp, 'size': str(len(raw)), 'generation': '99'})
+        with mock.patch.object(production.subprocess, 'check_output', side_effect=[metadata, raw]) as external:
+            self.assertEqual(production.protected_report(config), report)
+        self.assertIn(config['report_uri'] + '#99', external.call_args.args[0])
+        stale = production.datetime.datetime.fromtimestamp(time.time() - 91, production.datetime.timezone.utc).isoformat()
+        with mock.patch.object(production.subprocess, 'check_output', return_value=json.dumps(
+                {'updated': stale, 'size': str(len(raw)), 'generation': '99'})):
+            with self.assertRaisesRegex(ValueError, 'stale'):
+                production.protected_report(config)
+        changed = json.dumps(dict(report, instance_id='foreign')).encode()
+        with mock.patch.object(production.subprocess, 'check_output', side_effect=[json.dumps(
+                {'updated': stamp, 'size': str(len(changed)), 'generation': '100'}), changed]):
+            with self.assertRaisesRegex(ValueError, 'identity'):
+                production.protected_report(config)
+
+
+if __name__ == '__main__':
+    unittest.main()

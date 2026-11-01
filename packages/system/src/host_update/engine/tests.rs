@@ -138,6 +138,7 @@ impl Fixture {
         objects.insert("channels/stable.json".into(), next);
         let config = Config {
             settings_updates_enabled: false,
+            general_release_only: false,
             schema_version: 1,
             installation_id: "9cd0eda3-c8d7-4bb4-815b-2d6657b0c8bc".into(),
             tenant_id: "tenant".into(),
@@ -338,6 +339,7 @@ mod platform;
 mod rollback;
 
 mod settings;
+mod track_policy;
 mod tracks;
 
 mod retirement;

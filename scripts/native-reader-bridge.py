@@ -96,9 +96,11 @@ def bound_catalog(path, release):
     artifacts = catalog["profile"]["artifacts"]
     require(set(artifacts) == set(release["artifacts"]) and "system-helper" in artifacts,
             "signed baseline component set differs")
+    # This flag describes the baseline's application migration, not the reader.
+    # Preserve it exactly; a helper-only bridge cannot assert new compatibility.
     require(release["artifacts"]["system-helper"]["kind"] == "application"
-            and release["compatibility"]["backward_compatible"] is True,
-            "baseline must permit a compatible helper application update")
+            and type(release["compatibility"]["backward_compatible"]) is bool,
+            "baseline requires an application helper and an explicit compatibility claim")
     for name, artifact in artifacts.items():
         pin = release["artifacts"][name]
         require((artifact["sha256"], artifact["bytes"], artifact["sourceCommit"])

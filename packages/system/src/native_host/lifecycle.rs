@@ -323,6 +323,10 @@ pub(super) fn bootstrap_with_source(
     let initial_host = crate::host_update::NativeHost {
         config_path: config.service_config(),
     };
+    if config.general_release_only && installed.exists() {
+        host::verify_update_parents(&config)?;
+        crate::host_update::verify_protected_installation(&config, source, &initial_host)?;
+    }
     if !installed.exists() {
         crate::host_update::verify_initial_catalog(&config, source, &initial_host)?;
     }

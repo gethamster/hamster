@@ -25,6 +25,12 @@ SPEC.loader.exec_module(PACKAGE)
 
 
 class CliArchiveTests(unittest.TestCase):
+    def test_agent_execution_profile_maps_to_installation_scope(self):
+        self.assertEqual(PACKAGE.agent_scope('local'), 'local')
+        self.assertEqual(PACKAGE.agent_scope('studio'), 'standalone')
+        with self.assertRaisesRegex(ValueError, 'execution profile'):
+            PACKAGE.agent_scope('unconfigured')
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
@@ -80,6 +86,78 @@ class CliArchiveTests(unittest.TestCase):
 
     def load(self, values=None):
         return PACKAGE.load_cli_overrides(values or [self.target + '=' + str(self.path)], self.git('rev-parse', 'HEAD'), self.repo)
+
+    def test_reused_cli_keeps_its_verified_bytes_without_a_build(self):
+        overrides = self.load()
+        destination = self.root / 'staged'
+        destination.mkdir()
+        with mock.patch.object(PACKAGE, 'local_cli_target', return_value=self.target), \
+                mock.patch.object(PACKAGE.subprocess, 'run', side_effect=AssertionError('no build or execution')):
+            binary = PACKAGE.stage_reused_cli(self.target, overrides, destination)
+        self.assertEqual(binary.read_bytes(), self.members['bin/system'])
+        self.assertTrue(binary.stat().st_mode & 0o100)
+        self.assertEqual(overrides[self.target]['sourceCommit'], self.source)
+
+    def test_reused_cli_rejects_missing_evidence_wrong_host_and_changed_bytes(self):
+        overrides = self.load()
+        with mock.patch.object(PACKAGE, 'local_cli_target', return_value='x86_64-apple-darwin'):
+            with self.assertRaisesRegex(ValueError, 'packaging host'):
+                PACKAGE.stage_reused_cli(self.target, overrides, self.root)
+        with mock.patch.object(PACKAGE, 'local_cli_target', return_value=self.target):
+            with self.assertRaisesRegex(ValueError, 'evidence'):
+                PACKAGE.stage_reused_cli(self.target, {}, self.root)
+            self.members['bin/system'] += b'tampered'
+            self.write_archive()
+            with self.assertRaisesRegex(ValueError, 'changed after verification'):
+                PACKAGE.stage_reused_cli(self.target, overrides, self.root)
+
+    def test_application_source_is_independent_and_exact(self):
+        root, identity = PACKAGE.application_source(self.repo, self.source)
+        self.assertEqual(root, self.repo.resolve())
+        self.assertEqual(identity, {'commit': self.source, 'tree': self.git('rev-parse', 'HEAD^{tree}')})
+        with self.assertRaisesRegex(ValueError, 'selected commit'):
+            PACKAGE.application_source(self.repo, 'f' * 40)
+        (self.repo / 'compiled.rs').write_text('uncommitted')
+        with self.assertRaisesRegex(ValueError, 'clean committed'):
+            PACKAGE.application_source(self.repo, self.source)
+
+    def test_reuse_cli_main_reaches_export_without_cargo_or_rustc(self):
+        directory = self.repo / 'distribution'
+        directory.mkdir()
+        (directory / 'release.json').write_text(json.dumps({'version':'0.1.12-native.2','repository':'gethamster/system'}))
+        self.git('add', '.'); self.git('commit', '-qm', 'fixture release metadata')
+        self.source = self.git('rev-parse', 'HEAD'); self.write_archive()
+        images = self.root / 'images.json'; images.write_text('{"images":{}}')
+        argv = ['package-distribution', '--output', str(self.root/'output'), '--images', str(images),
+                '--agent-package', str(self.root/'agent.tar.gz'), '--studio-binary', str(self.root/'studio'),
+                '--studio-source-repo', str(self.repo), '--cli-archive', self.target+'='+str(self.path),
+                '--reuse-cli', self.target, '--version', '0.1.18-production.1']
+        run = PACKAGE.run
+        def in_fixture(*args, **kwargs):
+            return run(*args, cwd=kwargs.get('cwd', self.repo))
+        with mock.patch.object(PACKAGE, 'ROOT', self.repo), mock.patch.object(PACKAGE, 'run', side_effect=in_fixture) as commands, \
+                mock.patch.object(PACKAGE, 'local_cli_target', return_value=self.target), \
+                mock.patch.object(PACKAGE, 'export_resources', side_effect=RuntimeError('reached verified export')) as export, \
+                mock.patch.object(PACKAGE.subprocess, 'run', wraps=subprocess.run) as executed, \
+                mock.patch.object(sys, 'argv', argv):
+            with self.assertRaisesRegex(RuntimeError, 'reached verified export'):
+                PACKAGE.main()
+        self.assertEqual(export.call_args.args[2], '0.1.18-production.1')
+        self.assertFalse(any(call.args[0] in ('cargo', 'rustc') for call in commands.call_args_list))
+        self.assertFalse(any(call.args[0][0] in ('cargo', 'rustc') for call in executed.call_args_list))
+
+    def test_release_version_override_does_not_change_source_metadata(self):
+        directory = self.repo / 'distribution'
+        directory.mkdir()
+        path = directory / 'release.json'
+        original = {'version': '0.1.12-native.2', 'repository': 'gethamster/system'}
+        path.write_text(json.dumps(original))
+        self.assertEqual(PACKAGE.release_metadata(self.repo, '0.1.18-production.1'),
+                         {**original, 'version': '0.1.18-production.1'})
+        self.assertEqual(json.loads(path.read_text()), original)
+        for version in ('../old', '', 'v0.1.18', '0.1.18/unsafe'):
+            with self.assertRaisesRegex(ValueError, 'version'):
+                PACKAGE.release_metadata(self.repo, version)
 
     def test_cli_license_is_preserved_and_bound_to_its_source_commit(self):
         content = b'Apache 2.0 with Commons Clause fixture\n'
@@ -242,6 +320,16 @@ class CliArchiveTests(unittest.TestCase):
         self.git('add', '.')
         self.git('commit', '-qm', 'change binary input')
         with self.assertRaisesRegex(ValueError, 'source inputs'): self.load()
+
+    def test_known_release_tooling_keeps_the_frozen_cli_source(self):
+        for name in ('scripts/native-local-darwin-build.py', 'scripts/release_production_tests.py',
+                     '.github/workflows/release-tracks.yml', 'docs/release-tracks.md', 'AGENTS.md'):
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('noncompiled release tooling\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'release tooling only')
+        self.assertEqual(self.load()[self.target]['sourceCommit'], self.source)
 
     def test_packaging_only_ancestor_preserves_source_and_unrelated_docs_do_not_get_waived(self):
         path = self.repo / 'scripts/package-distribution.py'

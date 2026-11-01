@@ -5,8 +5,20 @@ impl Engine<'_> {
     pub fn initialise(&self) -> Result<Selection> {
         let mut selection = self.state.selection()?;
         plan::validate_selection(&selection)?;
+        if self.config.general_release_only {
+            ensure!(
+                selection.track == Some(crate::release_tracks::Track::GeneralRelease)
+                    && selection
+                        .current
+                        .as_ref()
+                        .is_some_and(|current| current.track
+                            == Some(crate::release_tracks::Track::GeneralRelease)),
+                "protected host requires an already qualified general-release installation; existing state is unchanged"
+            );
+        }
         if let Some(current) = &selection.current {
             self.verify_receipt(current)?;
+            self.verify_protected_reader(current)?;
             return Ok(selection);
         }
         ensure!(
@@ -95,6 +107,7 @@ impl Engine<'_> {
         request: &Request,
         pins: &BTreeMap<String, String>,
     ) -> Result<Value> {
+        self.require_unrestricted_update()?;
         let selection = self.initialise()?;
         let release = self.selected_release(uri, pins, &selection)?;
         let planned = plan::build(
@@ -114,6 +127,7 @@ impl Engine<'_> {
         request: &Request,
         pins: &BTreeMap<String, String>,
     ) -> Result<Value> {
+        self.require_unrestricted_update()?;
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
         self.state.remove("held-release.json")?;
         self.apply_locked(uri, request, pins)
@@ -124,6 +138,7 @@ impl Engine<'_> {
         request: &Request,
         pins: &BTreeMap<String, String>,
     ) -> Result<Value> {
+        self.require_unrestricted_update()?;
         ensure!(
             !self.state.path("quiesced.json")?.exists(),
             "tenant is quiesced for image replacement"
@@ -155,6 +170,13 @@ impl Engine<'_> {
         )>,
         migration: Option<super::super::state::Migration>,
     ) -> Result<Value> {
+        ensure!(
+            !self.config.general_release_only
+                || binding.as_ref().is_some_and(
+                    |(track, _)| *track == crate::release_tracks::Track::GeneralRelease
+                ),
+            "operator policy requires a complete signed general-release track update"
+        );
         ensure!(
             !self.state.path("reader-journal.json")?.exists(),
             "finish pending reader installation before application updates"
@@ -421,6 +443,19 @@ impl Engine<'_> {
         Ok(json!({"status":"ready","rolled_back_to":old.release_id}))
     }
     pub fn rollback(&self) -> Result<Value> {
+        if self.config.general_release_only {
+            let selection = self.state.selection()?;
+            if !self.state.path("journal.json")?.exists() {
+                ensure!(
+                    selection
+                        .previous
+                        .as_ref()
+                        .is_some_and(|previous| previous.track
+                            == Some(crate::release_tracks::Track::GeneralRelease)),
+                    "operator policy forbids rollback outside qualified general-release"
+                );
+            }
+        }
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
         ensure!(
             !self.state.path("reader-journal.json")?.exists(),
