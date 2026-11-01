@@ -163,12 +163,12 @@ class ProductionTests(unittest.TestCase):
             mock.call('PUT', '/v1/tenants/release-owned-preview', request),
             mock.call('GET', '/v1/tenants/release-owned-preview', missing=True)])
 
-    def test_repeated_transport_loss_reuses_exact_pending_request_and_operation(self):
+    def test_uncertain_and_busy_provisioning_reuses_exact_pending_request_and_operation(self):
         manager = mock.Mock()
         ready = {'state': 'ready', 'operation_id': 'original-operation'}
         manager.call.side_effect = [None, production.ManagerTransportUncertain('PUT'),
             {'state': 'provisioning', 'operation_id': 'original-operation'},
-            production.ManagerTransportUncertain('PUT'), ready]
+            production.ManagerMutationLocked(423, 'PUT'), ready]
         request = {'initial_track': 'general-release', 'identity_owner': {'subject': 'test-owner'},
                    'initial_candidate_digest': 'a' * 64}
         with mock.patch.object(production.time, 'sleep'):
@@ -205,7 +205,7 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(sum(call.args[0] == 'PUT' for call in manager.call.call_args_list), 3)
 
     def test_provision_failure_and_authorization_responses_do_not_retry(self):
-        for status in (400, 401, 403, 409, 502):
+        for status in (400, 401, 403, 409, 423, 502):
             with self.subTest(status=status):
                 manager = mock.Mock()
                 manager.call.side_effect = [None, production.ManagerError(status, 'PUT')]

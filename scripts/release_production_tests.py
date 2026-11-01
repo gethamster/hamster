@@ -226,7 +226,7 @@ def provision(manager, tenant, request, deadline):
             break
         try:
             current = manager.call('PUT', path, request)
-        except ManagerTransportUncertain:
+        except (ManagerTransportUncertain, ManagerMutationLocked):
             current = None
         except ManagerError as error:
             if error.status not in (429, 503, 504):
