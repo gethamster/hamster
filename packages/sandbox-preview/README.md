@@ -15,6 +15,14 @@ directory before startup. No secret payload enters Terraform, image layers or
 build arguments. The SRE materializer owns enrollment from trusted placement,
 certificate and native-template records.
 
+For hosted enrollment, select published tenant records whose public issuer is
+reachable. A staged tenant with publication disabled cannot renew tokens through
+that public issuer yet. Copy only its registered runtime identity and referenced
+credential files; do not copy the tenant's bootstrap or administrative keys.
+When using the SRE materializer, update `SANDBOX_PREVIEW_CONFIG_SHA256` to the hash
+of the exact new `config.json` bytes before restarting the workload. The
+materializer rejects a Secret revision that differs from that reviewed digest.
+
 ```json
 {
   "schema_version": 1,
@@ -49,6 +57,13 @@ its TLS sidecar. The control listener is reachable only through enrolled tenant
 TLS proxies. The public listener receives the isolated wildcard preview hosts.
 Do not expose the control listener through the public backend. No TLS bypass,
 ambient HTTP proxy, redirect following or caller-selected upstream is allowed.
+
+Network policy must allow DNS and HTTPS to the enrolled public Zitadel issuers,
+as well as the configured private System and Access endpoints. Private-endpoint
+rules alone cannot reach an issuer that resolves to public addresses. Preserve
+the blocks on metadata, loopback, and unrelated private networks when adding
+issuer HTTPS egress. Verify token issuance and introspection from the Preview
+network boundary; process readiness alone does not exercise those connections.
 
 `SANDBOX_PREVIEW_WEB_DIR` defaults to `/app/web`. The container runs as UID/GID
 65532. `/healthz` returns 200; control `/readyz` returns 503 until at least one
