@@ -5,6 +5,8 @@ The authenticated baseline owns every service, credential reference, component
 pin and compatibility claim. Only its system-helper artifact is replaced using
 an owning build receipt. The output still needs the existing release authority's
 signature and reader qualification; this command never installs or publishes.
+Publish it only as an explicitly selected migration prerelease, with no fresh
+installer or standalone CLI assets. Default discovery must not select it.
 """
 import argparse
 import base64
@@ -149,7 +151,7 @@ def generate(envelope, catalog_path, helper_path, release_id, generation, system
         "version": version, "source_commit": commit, "sha256": helper["sha256"], "bytes": helper["bytes"],
         "uri": PREFIX + release_id + "/" + artifact["archive"]}
     require(len(catalog_bytes) <= LIMIT and len(mac.encoded(next_release)) <= LIMIT, "bridge exceeds reader metadata limit")
-    proof = {"schema_version": 1, "signed": False, "runtime_qualified": False,
+    proof = {"schema_version": 1, "signed": False, "runtime_qualified": False, "migration_only": True,
         "baseline_envelope_sha256": mac.sha(envelope), "baseline_catalog_sha256": mac.sha(catalog_path),
         "helper_receipt_sha256": mac.sha(helper["receipt"]), "helper_archive_sha256": helper["sha256"],
         "helper_archive": artifact["archive"],
