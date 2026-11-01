@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""Build one owning Mac component and emit an assembler-compatible receipt.
+
+No release selection, publication, installation, or runtime qualification occurs
+here. The caller supplies the accepted source/version and retains build evidence.
+"""
+import argparse
+import ast
+import fcntl
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path, PurePosixPath
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+spec = importlib.util.spec_from_file_location('mac_assembly_contract', Path(__file__).with_name('native-local-darwin.py'))
+assembly = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(assembly)
+require = assembly.require
+COMPONENTS = ('studio', 'system-helper', 'agent', 'zitadel')
+ENVIRONMENT = ('PATH', 'HOME', 'CARGO_HOME', 'RUSTUP_HOME', 'TMPDIR', 'SDKROOT')
+RECIPES = {
+    'studio': ('apps/studio/web/package-lock.json', 'apps/studio/server/Cargo.lock'),
+    'system-helper': ('Cargo.lock', 'packages/system/Cargo.toml'),
+    'agent': ('apps/agent/scripts/package.sh', 'apps/agent/scripts/native_package.py', 'apps/agent/Cargo.lock'),
+    'zitadel': ('apps/studio/deploy/identity/build-native.py', 'apps/studio/deploy/identity/run.py',
+                'apps/studio/deploy/identity/authorization.py'),
+}
+
+
+def git(source, *arguments):
+    return subprocess.check_output(['git', '-C', str(source), *arguments], stderr=subprocess.PIPE).decode().strip()
+
+
+def source_identity(source, commit):
+    require(assembly.hexadecimal(commit, 40) and source.is_dir() and source == source.resolve(),
+            'Exact source commit and real source directory required')
+    require(git(source, 'rev-parse', 'HEAD') == commit and not git(source, 'status', '--porcelain', '--untracked-files=all'),
+            'Source must be clean and checked out at the accepted commit')
+    return git(source, 'rev-parse', 'HEAD^{tree}')
+
+
+def save(path, value):
+    data = assembly.encoded(value)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            os.fchmod(file.fileno(), 0o600)
+            file.write(data); file.flush(); os.fsync(file.fileno())
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def environment(cache, jobs):
+    require(type(jobs) is int and 1 <= jobs <= 32, 'Build jobs must be between 1 and 32')
+    return {**{name: os.environ[name] for name in ENVIRONMENT if name in os.environ},
+            'CARGO_TARGET_DIR': str(cache), 'CARGO_BUILD_JOBS': str(jobs), 'CARGO_INCREMENTAL': '0'}
+
+
+def execute(command, cwd, env, log):
+    with log.open('xb') as output:
+        os.chmod(log, 0o600)
+        result = subprocess.run(command, cwd=cwd, env=env, stdout=output, stderr=subprocess.STDOUT)
+    require(result.returncode == 0, 'Owning build command failed; retain the private build log')
+
+
+def probe(command, cwd, env):
+    value = subprocess.check_output(command, cwd=cwd, env=env, stderr=subprocess.STDOUT, timeout=30)
+    require(len(value) <= 65536, 'Tool output exceeds evidence limit')
+    return value.decode().strip()
+
+
+def execution(catalog):
+    require(catalog is not None, 'Agent build requires the existing native catalog execution configuration')
+    value = catalog['applications']['manifest']['applications']['agent']['local']['execution']
+    require(set(value) == {'profile', 'sandboxBackend', 'modelProvider', 'modelId', 'contextWindowTokens'}
+            and value['profile'] == 'local' and type(value['contextWindowTokens']) is int,
+            'Invalid existing Agent execution configuration')
+    return value
+
+
+def commands(component, source, cache, work, python, catalog=None):
+    require(component in COMPONENTS, 'Unsupported Mac component')
+    cargo = ['cargo', 'build', '--release', '--locked']
+    if component == 'studio':
+        return [(source / 'apps/studio/web', ['npm', 'ci', '--no-audit', '--no-fund']),
+                (source / 'apps/studio/web', ['npm', 'run', 'build']),
+                (source, [*cargo, '--manifest-path', 'apps/studio/server/Cargo.toml'])]
+    if component == 'system-helper':
+        return [(source, [*cargo, '--bin', 'system', '--bin', 'system-worker', '--bin', 'system-admission'])]
+    if component == 'agent':
+        configured = execution(catalog)
+        return [(source, ['apps/agent/scripts/package.sh', '--execution-profile', configured['profile'],
+            '--sandbox-backend', configured['sandboxBackend'], '--model-provider', configured['modelProvider'],
+            '--model-id', configured['modelId'], '--context-window', str(configured['contextWindowTokens']),
+            '--output', str(work / 'packages'), '--target-dir', str(cache)])]
+    return [(source, [python, 'apps/studio/deploy/identity/build-native.py', '--work-dir', str(work / 'identity'),
+                      '--output', str(work / 'identity-payload')])]
+
+
+def copy_plain(source, destination):
+    require(not source.is_symlink(), 'Owning output contains a symlink')
+    if source.is_dir():
+        destination.mkdir(parents=True)
+        for child in sorted(source.iterdir()):
+            copy_plain(child, destination / child.name)
+    else:
+        require(source.is_file(), 'Owning output must be a regular file or directory')
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
+
+
+def unpack_agent(archive, payload):
+    require(archive.is_file() and not archive.is_symlink() and archive.stat().st_size <= assembly.MAX_ARCHIVE,
+            'Owning Agent archive must be a bounded regular file')
+    roots, seen, total = set(), set(), 0
+    with tarfile.open(archive) as bundle:
+        for member in bundle:
+            path = PurePosixPath(member.name)
+            require(path.parts and assembly.relative(member.name) and member.name not in seen and member.size >= 0
+                    and not member.mode & 0o7000 and (member.isfile() or member.isdir()), 'Unsafe Agent package member')
+            roots.add(path.parts[0]); seen.add(member.name); total += member.size
+            require(len(roots) == 1 and len(seen) <= 100000 and total <= assembly.MAX_PAYLOAD, 'Agent package exceeds bounds')
+            target = payload.joinpath(*path.parts)
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with bundle.extractfile(member) as stream, target.open('xb') as output:
+                    shutil.copyfileobj(stream, output)
+                target.chmod(member.mode)
+    require(len(roots) == 1, 'Agent package is empty')
+    return payload / roots.pop()
+
+
+def identity_constants(source):
+    path = source / RECIPES['zitadel'][0]
+    wanted = {'REVISION', 'SOURCE_SHA256', 'BEFORE', 'AFTER'}
+    values = {}
+    for node in ast.parse(path.read_text()).body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+            if name in wanted:
+                values[name] = ast.literal_eval(node.value)
+    require(set(values) == wanted and assembly.hexadecimal(values['REVISION'], 40), 'Pinned identity recipe is incomplete')
+    return values
+
+
+def verify_helper(payload, version, source, work, env, probe_command):
+    cli = payload / 'bin/system'
+    require(probe_command([str(cli), '--version'], source, env) == 'system ' + version, 'Built helper version differs')
+    path = source / 'distribution/tracks.json'
+    manifest = assembly.load(path)
+    valid = json.loads(probe_command([str(cli), 'tracks', 'validate', str(path)], source, env))
+    require(valid == {'schema_version':1,'valid':True}, 'Built helper cannot validate tracks')
+    entry = manifest['tracks']['general-release']
+    target = sorted(entry['targets'])[0]
+    resolved = json.loads(probe_command([str(cli), 'tracks', 'resolve', str(path), 'general-release', target], source, env))
+    digest = hashlib.sha256(json.dumps(entry, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
+    require(resolved == {'track':'general-release','release':entry,'manifest_digest':digest}, 'Built helper track resolution differs')
+    bad = work / 'invalid-tracks.json'
+    save(bad, {**manifest, 'schema_version':99})
+    try:
+        probe_command([str(cli), 'tracks', 'validate', str(bad)], source, env)
+    except subprocess.CalledProcessError:
+        return {'version':version,'manifest_digest':digest,'invalid_schema_rejected':True}
+    raise ValueError('Built helper accepted an unsupported track schema')
+
+
+def stage(component, source, cache, work, payload, catalog, python, env, probe_command, upstream):
+    owning = {}
+    if component == 'studio':
+        copy_plain(cache / 'release/studio', payload / 'studio/bin/foundry')
+        copy_plain(source / 'apps/studio/web/dist', payload / 'studio/web')
+        copy_plain(source / 'apps/studio/server/crates/studio-db/migrations', payload / 'studio/migrations')
+    elif component == 'system-helper':
+        for name in ('system', 'system-worker', 'system-admission'):
+            copy_plain(cache / 'release' / name, payload / 'bin' / name)
+    elif component == 'agent':
+        archives = list((work / 'packages').glob('*.tar.gz'))
+        require(len(archives) == 1, 'Expected exactly one owning Agent archive')
+        package = unpack_agent(archives[0], payload)
+        probe_command([python, str(source / 'apps/agent/scripts/native_package.py'), 'verify', '--package', str(package)], source, env)
+        manifest = assembly.load(package / 'manifest.json')
+        require(manifest['source']['gitCommit'] == git(source, 'rev-parse', 'HEAD') and manifest['source']['dirty'] is False
+                and manifest['platform'] == {'os':'Darwin', 'architecture':'arm64', 'rustTarget':'aarch64-apple-darwin'}
+                and manifest['build']['execution'] == execution(catalog), 'Owning Agent identity or execution configuration differs')
+        owning = {'archive':str(archives[0]), 'sha256':assembly.sha(archives[0]), 'bytes':archives[0].stat().st_size,
+                  'packagePath':package.relative_to(payload).as_posix(), 'execution':manifest['build']['execution']}
+    else:
+        copy_plain(work / 'identity-payload', payload)
+        identity = assembly.load(payload / 'identity-build.json')
+        constants = identity_constants(source)
+        source_archive = work / 'identity/source.tar.gz'
+        require(identity.get('upstreamCommit') == constants['REVISION'] and identity.get('sourceSha256') == constants['SOURCE_SHA256']
+                and identity.get('platform') == assembly.PLATFORM and identity.get('loopbackOnly') is True
+                and identity.get('binarySha256') == assembly.sha(payload / 'bin/zitadel')
+                and assembly.sha(source_archive) == constants['SOURCE_SHA256'], 'Owning identity provenance differs')
+        require(upstream is not None and git(upstream, 'rev-parse', constants['REVISION'] + '^{tree}'), 'Pinned identity source repository required')
+        patch = hashlib.sha256((constants['BEFORE'] + '\n' + constants['AFTER']).encode()).hexdigest()
+        require(identity.get('listenerPatchSha256') == patch, 'Identity listener patch differs')
+        for helper in ('run.py', 'authorization.py'):
+            require(assembly.sha(payload / 'bin' / helper) == assembly.sha(source / 'apps/studio/deploy/identity' / helper),
+                    'Identity helper differs from owning recipe')
+        owning = {'sourceCommit':constants['REVISION'], 'sourceTree':git(upstream, 'rev-parse', constants['REVISION'] + '^{tree}'),
+                  'sourceArchive':{'path':str(source_archive),'sha256':assembly.sha(source_archive),'bytes':source_archive.stat().st_size},
+                  'listenerPatchSha256':patch}
+    return owning
+
+
+def build(component, source, commit, version, work, cache, output, *, catalog=None, upstream=None,
+          jobs=8, python=sys.executable, runner=execute, probe_command=probe):
+    require(platform.system() == 'Darwin' and platform.machine() == 'arm64', 'Build on a native Apple Silicon Mac')
+    require(component in COMPONENTS and isinstance(version, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', version),
+            'Supported component and explicit release version required')
+    source, work, cache, output = [Path(path).absolute() for path in (source, work, cache, output)]
+    tree = source_identity(source, commit)
+    require(not work.exists() and not output.exists() and not work.is_symlink() and not output.is_symlink(),
+            'Use new task-owned work and output directories; preserve earlier evidence')
+    require(all(path == path.resolve() for path in (work, cache, output))
+            and not work.is_relative_to(source) and not output.is_relative_to(source) and not output.is_relative_to(work)
+            and not work.is_relative_to(output) and not work.is_relative_to(cache) and not cache.is_relative_to(work)
+            and not output.is_relative_to(cache) and not cache.is_relative_to(output),
+            'Build paths must not overlap source, cache, or output')
+    expected_recipes = {name:assembly.sha(source / name) for name in RECIPES[component]}
+    if component == 'agent': execution(catalog)
+    if component == 'zitadel':
+        constants = identity_constants(source)
+        require(upstream is not None, 'Identity build requires its pinned upstream Git source')
+        git(upstream, 'rev-parse', constants['REVISION'] + '^{tree}')
+    cache.mkdir(parents=True, exist_ok=True)
+    require(cache == cache.resolve() and not cache.stat().st_mode & 0o022, 'Build cache must be a real directory not writable by others')
+    lock_path = cache / '.mac-component-build.lock'
+    require(not lock_path.is_symlink(), 'Build cache lock must not be a symlink')
+    with lock_path.open('a+') as lease:
+        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return build_locked(component, source, commit, tree, version, work, cache, output,
+                            expected_recipes, catalog, upstream, jobs, python, runner, probe_command)
+
+
+def build_locked(component, source, commit, tree, version, work, cache, output,
+                 expected_recipes, catalog, upstream, jobs, python, runner, probe_command):
+    work.mkdir(parents=True, mode=0o700)
+    checkout = work / 'source'
+    subprocess.run(['git', 'clone', '--quiet', '--shared', '--no-checkout', str(source), str(checkout)], check=True)
+    subprocess.run(['git', '-C', str(checkout), 'checkout', '--quiet', '--detach', commit], check=True)
+    require(source_identity(checkout, commit) == tree, 'Isolated checkout differs')
+    source_archive = work / 'source.tar'
+    subprocess.run(['git', '-C', str(checkout), 'archive', '--format=tar', '--output', str(source_archive), commit], check=True)
+    source_input = {'path':str(source_archive),'sha256':assembly.sha(source_archive),'bytes':source_archive.stat().st_size}
+    env = environment(cache, jobs)
+    tool_commands = {'python':[python,'--version']}
+    if component != 'zitadel': tool_commands['rustc'] = ['rustc','--version']
+    if component in ('studio','zitadel'): tool_commands.update(node=['node','--version'], npm=['npm','--version'])
+    if component == 'zitadel': tool_commands.update(go=['go','version'], pnpm=['pnpm','--version'])
+    tools = {name:probe_command(command, checkout, env) for name, command in tool_commands.items()}
+    if component == 'zitadel':
+        require(re.match(r'Python 3\.(1[2-9]|[2-9][0-9])\.', tools['python']), 'Identity recipe requires Python 3.12 or newer')
+    steps = []
+    for index, (cwd, command) in enumerate(commands(component, checkout, cache, work, python, catalog)):
+        step = {'command':command, 'cwd':str(cwd), 'started_at':time.time(), 'status':'running'}
+        steps.append(step); save(work / 'steps.json', steps)
+        try:
+            log = work / f'step-{index}.log'
+            runner(command, cwd, env, log)
+            require(log.is_file() and not log.is_symlink(), 'Build step lacks its actual log')
+        except Exception:
+            step.update(status='failed', finished_at=time.time()); save(work / 'steps.json', steps)
+            raise
+        step.update(status='passed', exit_code=0, finished_at=time.time(),
+                    log={'path':str(log),'sha256':assembly.sha(log),'bytes':log.stat().st_size})
+        save(work / 'steps.json', steps)
+    require(source_identity(source, commit) == tree and source_identity(checkout, commit) == tree
+            and all(assembly.sha(checkout / name) == digest for name, digest in expected_recipes.items())
+            and assembly.sha(source_archive) == source_input['sha256'],
+            'Source or recipe changed during build')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix='.mac-component-') as temporary:
+        staged = Path(temporary)
+        payload = staged / 'payload'
+        owning = stage(component, checkout, cache, work, payload, catalog, python, env, probe_command, upstream)
+        inventory = assembly.files(payload); assembly.host_binaries(payload, inventory)
+        if component == 'system-helper':
+            owning = verify_helper(payload, version, checkout, work, env, probe_command)
+        require(assembly.files(payload) == inventory, 'Payload changed during verification')
+        component_commit = owning.get('sourceCommit', commit)
+        component_tree = owning.get('sourceTree', tree)
+        inputs = [{'sourceCommit':component_commit,'sourceTree':component_tree,
+                   'recipeSourceCommit':commit,'recipes':expected_recipes,'toolVersions':tools,'buildSteps':steps,
+                   'builderSha256':assembly.sha(Path(__file__)),'owningBuild':owning,
+                   'sourceArchive':owning.get('sourceArchive', source_input),
+                   'recipeSource':{'sourceCommit':commit,'sourceTree':tree,'archive':source_input}}]
+        receipt = {'schemaVersion':1,'artifact':component,'version':version,'sourceCommit':component_commit,
+                   'platform':assembly.PLATFORM,'inputs':inputs,'files':inventory}
+        save(staged / 'provenance.json', receipt)
+        archive = staged / (component + '-darwin-arm64.tar.gz')
+        assembly.archive(payload, inventory, archive)
+        report = {'component':component,'version':version,'sourceCommit':component_commit,'sourceTree':component_tree,
+                  'payload':str(output / 'payload'),'receipt':str(output / 'provenance.json'),
+                  'archive':str(output / archive.name),'sha256':assembly.sha(archive),'bytes':archive.stat().st_size,
+                  'published':False,'installed':False,'runtime_qualified':False}
+        save(staged / 'build.json', report)
+        require(not output.exists() and not output.is_symlink(), 'Output appeared during build')
+        staged.rename(output)
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--component', choices=COMPONENTS, required=True)
+    for name in ('source', 'work', 'cache', 'output'):
+        parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--source-commit', required=True)
+    parser.add_argument('--version', required=True)
+    parser.add_argument('--catalog', type=Path)
+    parser.add_argument('--upstream-source', type=Path)
+    parser.add_argument('--jobs', type=int, default=8)
+    parser.add_argument('--python', default=sys.executable)
+    args = parser.parse_args()
+    report = build(args.component, args.source, args.source_commit, args.version, args.work, args.cache, args.output,
+        catalog=assembly.load(args.catalog) if args.catalog else None, upstream=args.upstream_source,
+        jobs=args.jobs, python=args.python)
+    print(json.dumps(report, sort_keys=True))
+
+
+if __name__ == '__main__': main()
