@@ -4,6 +4,71 @@ use sha2::{Digest, Sha256};
 use std::process::Command;
 
 #[test]
+fn complete_catalog_retains_product_services_with_openshell_consumers() -> Result<()> {
+    let names = [
+        "admission",
+        "agent",
+        "bridge",
+        "clickhouse",
+        "clickstack",
+        "clickstack-api",
+        "discovery",
+        "horde",
+        "horde-setup",
+        "mongodb",
+        "postgres",
+        "releases",
+        "runs",
+        "rustfs",
+        "signals",
+        "identity",
+        "studio",
+        "walgit",
+        "openshell",
+        "openshell-kata",
+        "sandbox-access",
+        "sandbox-preview",
+    ];
+    let artifact = json!({"archive":"component.tar.gz","sha256":"a".repeat(64),"bytes":1,
+        "platform":{"os":if cfg!(target_os="macos") {"darwin"}else{"linux"},"architecture":std::env::consts::ARCH},"sourceCommit":"b".repeat(40)});
+    let artifacts: BTreeMap<_, _> = names
+        .iter()
+        .map(|name| {
+            let key = match *name {
+                "identity" => "zitadel",
+                "postgres" => "postgresql",
+                other => other,
+            };
+            (key, artifact.clone())
+        })
+        .collect();
+    let services: BTreeMap<_, _> = names.iter().map(|name| {
+        let key = match *name { "identity" => "zitadel", "postgres" => "postgresql", other => other };
+        (*name, json!({"artifact":key,"role":if *name=="agent" {"agent"}else{"service"},
+            "executable":"bin/service","arguments":[],"ports":{},"stateDirectories":[],
+            "environment":if *name=="agent" {json!({"SYSTEM_AGENT_SANDBOX_BACKEND":"openshell"})} else {json!({})},"inheritEnvironment":[]}))
+    }).collect();
+    let mut catalog: Catalog = serde_json::from_value(
+        json!({"schemaVersion":1,"completeSystem":true,
+        "profile":{"schemaVersion":1,"name":"system-native","artifacts":artifacts,"services":services},
+        "order":names,"readiness":{"identity":{"http":"http://127.0.0.1:18081/debug/ready"}},
+        "applications":{"studioArtifact":"studio","studioPath":"studio","agentArtifact":"agent","agentPath":"agent","manifest":{}},
+        "previewPipeline":{"scope":"local","projects":[]}}),
+    )?;
+    validate(&catalog)?;
+    catalog.profile.validate()?;
+    assert!(catalog.applications.is_some());
+    assert!(catalog.preview_pipeline.is_some());
+    catalog.profile.services.remove("horde");
+    catalog.order.retain(|name| name != "horde");
+    assert!(
+        validate(&catalog).is_err(),
+        "OpenShell must not replace the existing complete product"
+    );
+    Ok(())
+}
+
+#[test]
 fn preview_setup_reconciles_changed_delivery_without_replaying_old_receipts() -> Result<()> {
     let policy = json!({"scope":"local","projects":[]});
     let artifact = json!({"archive":"service.tar.gz","sha256":"1".repeat(64),"bytes":1,"platform":{"os":"darwin","architecture":"arm64"},"sourceCommit":"1".repeat(40)});

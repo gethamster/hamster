@@ -33,6 +33,17 @@ def build(value=None, **extra):
 
 
 class ProducerTests(unittest.TestCase):
+    def test_openshell_consumers_are_additive_to_the_complete_product(self):
+        value = catalog()
+        for name in ('openshell', 'openshell-kata', 'sandbox-access', 'sandbox-preview'):
+            value['profile']['artifacts'][name] = dict(value['profile']['artifacts']['studio'], archive=name + '.tar.gz')
+            value['profile']['services'][name] = {'artifact': name, 'executable': 'bin/' + name, 'arguments': [], 'environment': {}}
+            value['order'].append(name)
+        payload = build(value)
+        self.assertTrue(set(SERVICES).issubset(value['profile']['services']))
+        for name in ('openshell', 'openshell-kata', 'sandbox-access', 'sandbox-preview'):
+            self.assertEqual(payload['artifacts'][name]['kind'], 'application')
+
     def test_preserves_catalog_and_owner_and_does_not_claim_compatibility(self):
         value = catalog()
         before = copy.deepcopy(value)

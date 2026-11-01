@@ -131,6 +131,45 @@ fn verified_archive_preparation_is_idempotent_and_native_service_runs() {
     );
 }
 #[test]
+fn openshell_agent_uses_the_declared_backend_without_process_substitution() {
+    let mut fixture = Fixture::new(
+        b"import os,json;print(json.dumps([os.environ['ADAM_SANDBOX'],os.environ['SYSTEM_AGENT_SANDBOX_BACKEND']]))",
+        None,
+    );
+    fixture.profile["services"]["agent"]["environment"]["SYSTEM_AGENT_SANDBOX_BACKEND"] =
+        json!("openshell");
+    fixture.profile["services"]["agent"]["environment"]["ADAM_SANDBOX"] = json!("openshell");
+    fixture.write();
+    prepare(&fixture.manifest, &fixture.state).unwrap();
+    let profile = read_profile(&fixture.manifest).unwrap();
+    let output = launch::command(&profile, "agent", &fixture.state)
+        .unwrap()
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        json!(["openshell", "openshell"])
+    );
+}
+
+#[test]
+fn native_agent_rejects_unsupported_or_conflicting_declared_backends() {
+    for backend in ["docker", "ax", "unknown"] {
+        let mut fixture = Fixture::new(b"print('not-run')", None);
+        fixture.profile["services"]["agent"]["environment"]["SYSTEM_AGENT_SANDBOX_BACKEND"] =
+            json!(backend);
+        fixture.write();
+        assert!(read_profile(&fixture.manifest).is_err());
+    }
+    let mut fixture = Fixture::new(b"print('not-run')", None);
+    fixture.profile["services"]["agent"]["environment"]["SYSTEM_AGENT_SANDBOX_BACKEND"] =
+        json!("openshell");
+    fixture.profile["services"]["agent"]["environment"]["ADAM_SANDBOX"] = json!("process");
+    fixture.write();
+    assert!(read_profile(&fixture.manifest).is_err());
+}
+#[test]
 fn mismatched_platform_and_archive_integrity_fail_before_extraction() {
     for field in ["sha256", "bytes", "platform"] {
         let mut fixture = Fixture::new(b"print('not-run')", None);

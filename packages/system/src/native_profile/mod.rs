@@ -49,6 +49,26 @@ pub(crate) struct Service {
     pub(crate) environment: BTreeMap<String, String>,
     inherit_environment: Vec<String>,
 }
+impl Service {
+    fn agent_backend(&self) -> Result<&str> {
+        let backend = self
+            .environment
+            .get("SYSTEM_AGENT_SANDBOX_BACKEND")
+            .map(String::as_str)
+            .unwrap_or("process");
+        ensure!(
+            matches!(backend, "process" | "openshell"),
+            "native agent backend must be process or openshell"
+        );
+        ensure!(
+            self.environment
+                .get("ADAM_SANDBOX")
+                .is_none_or(|value| value == backend),
+            "native agent backend declarations disagree"
+        );
+        Ok(backend)
+    }
+}
 fn identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
@@ -158,13 +178,7 @@ impl Profile {
                 ensure!(!value.contains('\0'), "invalid native environment value");
             }
             if service.role == "agent" {
-                ensure!(
-                    service
-                        .environment
-                        .get("ADAM_SANDBOX")
-                        .is_none_or(|value| value == "process"),
-                    "native agents require the process backend"
-                );
+                service.agent_backend()?;
             }
         }
         Ok(())
