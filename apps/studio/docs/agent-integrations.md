@@ -1,6 +1,6 @@
 # External agents
 
-Foundry owns the human identity, project grants, shared work, documents, and delivery decisions. Adam owns the authenticated external MCP transport and durable headless invocations. The System repository composes those services; its earlier dashboard is not the current workspace.
+Studio owns the human identity, project grants, shared work, documents, and delivery decisions. Adam owns the authenticated external MCP transport and durable headless invocations. The System repository composes those services; its earlier dashboard is not the current workspace.
 
 The native `system-agent` application supplies Chief, specialists, skills, memory,
 and continuing coordination. Browser conversations already use Adam sessions,
@@ -12,13 +12,13 @@ delivery requires an explicitly authorized project with a backend binding.
 
 ## Connection boundary
 
-The current workspace exposes **Connect your agent** in its main conversation and **Agents** in personal settings. Users keep their existing Foundry account and project permissions across connections. Each connection grants one project; its token cannot select another actor, organization, or project. Multiple connections do not create people or workspaces.
+The current workspace exposes **Connect your agent** in its main conversation and **Agents** in personal settings. Users keep their existing Studio account and project permissions across connections. Each connection grants one project; its token cannot select another actor, organization, or project. Multiple connections do not create people or workspaces.
 
-Foundry issues hashed, expiring access tokens after its existing session and CSRF checks. Configured OAuth clients use authorization-code flow with S256 PKCE, exact registered redirect URLs, explicit project consent, and an MCP resource binding. The existing Google login remains the identity authority. Claude, OpenAI, and Grok are client choices, not alternate identity providers. Internal model credentials remain separate.
+Studio issues hashed, expiring access tokens after its existing session and CSRF checks. Configured OAuth clients use authorization-code flow with S256 PKCE, exact registered redirect URLs, explicit project consent, and an MCP resource binding. The existing Google login remains the identity authority. Claude, OpenAI, and Grok are client choices, not alternate identity providers. Internal model credentials remain separate.
 
-Adam validates each external credential through the private Foundry adapter. Every workflow operation rechecks the grant and live resource policy in Foundry; private thread and document permissions still apply. Browser cookies are never forwarded to Adam. Reconnecting replaces the grant, and revoking removes further agent access. Work already accepted by an owning delivery service remains subject to that service’s lifecycle and permissions.
+Adam validates each external credential through the private Studio adapter. Every workflow operation rechecks the grant and live resource policy in Studio; private thread and document permissions still apply. Browser cookies are never forwarded to Adam. Reconnecting replaces the grant, and revoking removes further agent access. Work already accepted by an owning delivery service remains subject to that service’s lifecycle and permissions.
 
-An active external turn retains its admitted actor and grant. Adam rejects steering from a different actor or project without stopping the admitted turn, and records `delivery.rejected` in the existing session stream with the stable delivery IDs, current turn ID, and `actor_scope_conflict` reason. Foundry correlates that receipt to the sender and asks them to wait for the active turn before sending again. Rejected text never reaches the model or its tools.
+An active external turn retains its admitted actor and grant. Adam rejects steering from a different actor or project without stopping the admitted turn, and records `delivery.rejected` in the existing session stream with the stable delivery IDs, current turn ID, and `actor_scope_conflict` reason. Studio correlates that receipt to the sender and asks them to wait for the active turn before sending again. Rejected text never reaches the model or its tools.
 
 ## Configuration
 
@@ -30,18 +30,18 @@ Configure these values privately; never put access tokens or service secrets in 
 | `STUDIO_AGENT_MCP_URL` | Optional override of the advertised MCP URL. |
 | `STUDIO_AGENT_OAUTH_CLIENTS_JSON` | Array of registered clients: `client_id`, `name`, `provider` (`claude`, `openai`, `grok`, `other`), and exact `redirect_uris`. |
 | `STUDIO_HARNESS_SERVICE_SECRET` | Private service authentication shared with Adam. |
-| `ADAM_FOUNDRY_SERVICE_SECRET` | Same private service secret. |
-| `ADAM_FOUNDRY_TOOLS_URL` | Private Foundry origin accessible only by trusted services. |
+| `ADAM_STUDIO_SERVICE_SECRET` | Same private service secret. |
+| `ADAM_STUDIO_TOOLS_URL` | Private Studio origin accessible only by trusted services. |
 
 The authorization server publishes `/.well-known/oauth-authorization-server`, `/oauth/authorize`, and `/oauth/token`. This implementation requires registered clients; it does not offer dynamic registration or refresh tokens. A compatible client may instead use a manually issued access token. Settings display native OAuth as unconfigured when that provider has no registered client.
 
-Public installation routing must preserve the authenticated Adam ingress and keep downstream services private. Publishing Foundry OAuth authorization endpoints through the approved ingress requires explicit installation composition; adding these routes does not by itself expose another public service. Production composition and the System readiness gates remain required.
+Public installation routing must preserve the authenticated Adam ingress and keep downstream services private. Publishing Studio OAuth authorization endpoints through the approved ingress requires explicit installation composition; adding these routes does not by itself expose another public service. Production composition and the System readiness gates remain required.
 
 ## Shared workflow
 
 System's MCP tools (see [agent-workflow-protocol.md](agent-workflow-protocol.md)) call Studio's owning operations under the member's grant: `discovery_*` asks the Discovery agent, which runs in the team workspace sandbox; `knowledge_*` reads published knowledge; `thread_*` follows and steers delivery threads. The front door never runs an agent itself.
 
-The branch-agent example qualifies the adapter locally while the native System agent owns the application runtime. Its model tool set disables ambient shell, filesystem, web, and subagent tools. Connector discovery also rejects; document operations and delegated workflow calls use the existing Foundry authorization boundary. Publish reusable Adam transport/protocol changes and Foundry integration changes through their owning repositories, then coordinate native-agent adoption before changing an installed runtime.
+The branch-agent example qualifies the adapter locally while the native System agent owns the application runtime. Its model tool set disables ambient shell, filesystem, web, and subagent tools. Connector discovery also rejects; document operations and delegated workflow calls use the existing Studio authorization boundary. Publish reusable Adam transport/protocol changes and Studio integration changes through their owning repositories, then coordinate native-agent adoption before changing an installed runtime.
 
 Mutation callers retain the same operation ID after a timeout or lost response. A changed request needs a new operation ID. Document editing requires the observed sequence and an unambiguous text match; stale changes return a conflict rather than replacing concurrent work. An artifact, preview, or release exists only when the owning service returns its real reference and evidence. An unconnected project can collaborate but cannot claim a completed build.
 

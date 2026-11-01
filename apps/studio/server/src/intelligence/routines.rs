@@ -182,7 +182,7 @@ async fn create_bound_in_tx(
             "Provide routine arguments as an object.".into(),
         ));
     }
-    stored_arguments["_foundryExternalGrantId"] = json!(context.external_grant_id);
+    stored_arguments["_studioExternalGrantId"] = json!(context.external_grant_id);
     sqlx::query("INSERT INTO intelligence_routines(id,org_id,actor_id,grant_id,target_id,action,timezone,local_time,weekdays,arguments,audience,max_tokens,max_attempts,policy_revision,operation_id,request_hash,next_due_at,trigger,source_cursor,runtime_owner) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) ON CONFLICT(org_id,actor_id,operation_id) DO NOTHING").bind(routine).bind(context.organization_id).bind(context.actor_id).bind(input.grant_id).bind(input.target_id).bind(&input.action).bind(&input.timezone).bind(&input.local_time).bind(&input.weekdays).bind(&stored_arguments).bind(&context.audience).bind(input.max_tokens).bind(input.max_attempts).bind(context.policy_revision).bind(&input.operation_id).bind(&hash).bind(due).bind(json!(trigger)).bind(cursor).bind(runtime_owner.map(|p|json!(p))).execute(&mut *conn).await?;
     let row = sqlx::query(
         "SELECT * FROM intelligence_routines WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3",

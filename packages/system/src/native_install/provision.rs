@@ -168,7 +168,7 @@ pub(super) fn reconcile(catalog: &Catalog, options: &InstallOptions) -> Result<(
                     .source_artifact
                     .as_ref()
                     .and_then(|name| catalog.profile.artifacts.get(name))
-                    .context("Foundry native source archive missing")?;
+                    .context("Studio native source archive missing")?;
                 let root = paths::under(state, &format!("artifacts/{}", artifact.sha256))?;
                 let source = if let Some(path) = &catalog.source_path {
                     paths::under(&root, path)?

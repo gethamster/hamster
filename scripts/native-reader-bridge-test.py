@@ -239,9 +239,9 @@ class LinuxBridgeTests(unittest.TestCase):
         f.catalog["applications"]["manifest"]["assets"] = {a["archive"]:{"sha256":a["sha256"],"bytes":a["bytes"]}
                                                            for a in artifacts.values()}
         f.catalog_path.write_bytes(mac.encoded(f.catalog))
-        f.release.update(platform="linux-x86_64", image={"self_link":"https://www.googleapis.com/compute/v1/projects/oss-foundry/global/images/existing-image",
+        f.release.update(platform="linux-x86_64", image={"self_link":"https://www.googleapis.com/compute/v1/projects/system-test/global/images/existing-image",
                          "minimum_machine_type":"e2-small","boot_disk_gib":20,"data_disk_gib":10})
-        prefix = "gs://oss-foundry-system-artifacts/releases/old-release/"
+        prefix = "gs://system-test-system-artifacts/releases/old-release/"
         f.release["catalog"] = {"uri":prefix+"system-native-local-linux-x86_64.json",
                                 "sha256":mac.sha(f.catalog_path),"bytes":f.catalog_path.stat().st_size}
         f.release["artifacts"] = {name:{"kind":"application","version":"0.1.2","uri":prefix+a["archive"],
@@ -264,7 +264,7 @@ class LinuxBridgeTests(unittest.TestCase):
         restored["profile"]["artifacts"]["system-helper"] = f.catalog["profile"]["artifacts"]["system-helper"]
         restored["applications"]["manifest"]["assets"] = f.catalog["applications"]["manifest"]["assets"]
         self.assertEqual(restored, bridge.retire_publishers(f.catalog))
-        self.assertTrue(result["catalog"]["uri"].startswith("gs://oss-foundry-system-artifacts/releases/reader-bridge/"))
+        self.assertTrue(result["catalog"]["uri"].startswith("gs://system-test-system-artifacts/releases/reader-bridge/"))
         self.assertTrue(result["artifacts"]["system-helper"]["uri"].startswith("gs://"))
         self.assertTrue(proof["migration_only"])
         self.assertFalse((f.root / "output/manifest.json").exists())

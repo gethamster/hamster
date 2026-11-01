@@ -5,14 +5,14 @@ use sha2::{Digest, Sha256};
 fn selects_only_the_host_scoped_tenant_session_and_rejects_duplicates() {
     let origin = "https://tenant-a.tryhamster.dev";
     let name = format!(
-        "__Host-foundry-session-{}",
+        "__Host-studio-session-{}",
         &hex::encode(Sha256::digest(origin))[..12]
     );
     let mut headers = HeaderMap::new();
     let token = "a".repeat(43);
     headers.insert(
         "cookie",
-        format!("unrelated=private; {name}={token}; foundry-session=attacker")
+        format!("unrelated=private; {name}={token}; studio-session=attacker")
             .parse()
             .expect("fixture header"),
     );
@@ -36,7 +36,7 @@ fn rejects_cross_origin_csrf_cookie_tossing_and_ambiguous_headers() {
         "origin",
         "https://one.tryhamster.dev".parse().expect("fixture"),
     );
-    headers.insert("x-foundry-csrf", token.parse().expect("fixture"));
+    headers.insert("x-studio-csrf", token.parse().expect("fixture"));
     assert!(csrf(&headers, "https://one.tryhamster.dev", &token).is_ok());
     assert!(csrf(&headers, "https://two.tryhamster.dev", &token).is_err());
     assert!(csrf(&headers, "https://one.tryhamster.dev", &"x".repeat(43)).is_err());
@@ -62,7 +62,7 @@ fn strips_authority_in_both_directions_and_denies_tunnel_smuggling() {
     for key in [
         "cookie",
         "authorization",
-        "x-foundry-actor-id",
+        "x-studio-actor-id",
         "x-openshell-sandbox-id",
         "x-preview-ticket",
         "x-forwarded-host",

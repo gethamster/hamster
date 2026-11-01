@@ -21,7 +21,7 @@ use subtle::ConstantTimeEq;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-/// Broker uses immutable operator enrollment and Foundry's durable single-use admission.
+/// Broker uses immutable operator enrollment and Studio's durable single-use admission.
 #[derive(Clone)]
 pub struct Broker {
     pub(crate) tenants: Arc<Vec<Arc<Tenant>>>,

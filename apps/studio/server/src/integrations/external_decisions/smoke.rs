@@ -32,7 +32,7 @@ fn browser(
         .uri(path)
         .header("content-type", "application/json")
         .header("cookie", cookie)
-        .header("x-foundry-csrf", csrf);
+        .header("x-studio-csrf", csrf);
     if origin {
         request = request.header("origin", configured_origin());
     }
@@ -76,7 +76,7 @@ async fn login(
                 .method("POST")
                 .uri("/auth/smoke")
                 .header("content-type", "application/json")
-                .header("x-foundry-smoke-token", secret)
+                .header("x-studio-smoke-token", secret)
                 .body(Body::from(json!({"identity":identity}).to_string()))?,
         )
         .await?;
@@ -87,7 +87,7 @@ async fn login(
         .iter()
         .find_map(|v| {
             let text = v.to_str().ok()?;
-            text.contains("foundry-session-")
+            text.contains("studio-session-")
                 .then(|| text.split(';').next().unwrap().to_owned())
         })
         .unwrap();

@@ -41,12 +41,25 @@ hold until a complete matching target is available.
 
 ## Track contract
 
-`distribution/tracks.json` is the versioned source of truth for the whole
+`distribution/tracks.json` is the versioned release catalog template for the whole
 installation. It contains `general-release`, `early-release`, and
 `developer-preview`. General release is the default. Track selection belongs
 to the installation; all of its users share the same software and boolean
 feature defaults. There are no component or per-user flag overrides in this
 contract.
+
+The catalog keeps instance-owned locations out of reusable source. Its only
+placeholders are `${SYSTEM_ARTIFACT_BUCKET}`, `${SYSTEM_PROJECT_ID}`, and
+`${SYSTEM_INSTANCE_ID}`. The operator supplies the exact existing artifact
+bucket, cloud project, and instance identity; these values are not display-name
+renames. Resolution preserves the artifact filenames, SHA-256 hashes, and sizes.
+Missing or invalid values and unknown placeholders fail before publication.
+
+Release automation resolves the template before validation and signing. It
+converts resolved proposals back to the same placeholders before creating a
+source PR. Signed manifests and downloaded artifact metadata are verified as
+published; they are never expanded or rewritten. Source-template resolution
+therefore cannot make a differently named object exist or change its digest.
 
 Each entry binds component versions, source commits, immutable artifact URIs,
 digests, sizes, and supported deployment targets. Target-specific metadata is
@@ -54,8 +67,8 @@ checked against those pins. A missing target holds installation or update;
 another platform's artifacts are never substituted. Dependencies required by
 only one target are listed in that target's component set.
 
-Foundry target metadata retains its native schema 3 and existing Foundry
-signing authority, pinned in `distribution/native/foundry-release-public-key.pem`.
+Standalone target metadata retains its native schema 3 and dedicated
+signing authority, pinned in `distribution/native/standalone-release-public-key.pem`.
 Verification checks the signed native component inventory against the track;
 it does not reinterpret native archives as container images.
 
@@ -80,7 +93,7 @@ controller preflights a full `local-linux-x86_64` native target and freezes its
 entry digest before creating infrastructure. The verified reader stages that
 exact catalog and publishes its feature defaults before any service starts;
 the baked image is only a bootstrap source. Missing or incompatible targets
-hold installation. Foundry's separate build environment keeps its existing
+hold installation. Studio's separate build environment keeps its existing
 bootstrap path. Retained installations keep their selected track and policy.
 
 `system tracks validate distribution/tracks.json` checks the source contract.
@@ -92,7 +105,7 @@ installed digest and component versions.
 The updater verifies the signed `tracks.json` from the private release store,
 then verifies the selected immutable target metadata and artifacts. Cloud
 installations use their existing service-account access to
-`gs://oss-foundry-system-artifacts/channels/tracks.json`; private GitHub release
+`gs://<artifact-bucket>/channels/tracks.json`; private GitHub release
 mirrors use the installation's existing authenticated transport. The existing
 signing key and exact-payload verification remain in use. Source availability
 alone is not a substitute for artifact verification. During the reader-first bridge rollout,
@@ -121,7 +134,7 @@ not build, pull, publish, or change an installation. The owning publisher must
 still qualify and sign the generated target through the normal release flow.
 
 The placement input maps component IDs to image keys and relative paths, for
-example `{"horde":[{"image":"local/core/deliver","paths":{"bin/horde":"usr/local/bin/horde"}}]}`.
+example `{"signals":[{"image":"local/core/signals","paths":{"bin/signals":"usr/local/bin/signals"}}]}`.
 Large packages use `{"clickstack":[{"image":"local/core/signals","tree":{"archiveRoot":".","imageRoot":"app"}}]}`.
 The archive root `.` means the whole archive; other roots are canonical relative
 paths. The producer streams every image tree entry from a stopped container,
@@ -149,12 +162,41 @@ their existing installation paths and ownership.
 
 The migration generator requires Python 3.11 or newer.
 
-An existing Mac installation can receive a helper-only update through the
+For an existing installation whose reader cannot accept a newer service topology,
+use the current verified installer CLI to upgrade the reader first:
+
+```sh
+system update --install-reader --version READER_RELEASE --state-dir EXISTING_NATIVE_STATE
+```
+
+On managed Linux, retain `--host-config /etc/system/host.json` instead of the
+portable state argument. Use `--expected-source-commit COMMIT` when the release
+procedure supplies an expected helper source commit. The CLI verifies the signed
+release and helper archive through the existing transport and trust key, then
+replaces only the managed reader entrypoint. It does not apply the release's
+service catalog, alter component pins, select a track, or change flag defaults.
+Run this command from the verified new installer; an archived older binary does
+not acquire new command syntax. Use the installation-owned launcher returned by
+the command for subsequent manual native lifecycle operations; the automatic
+poller is registered to that same verified reader.
+
+The reader receipt retains its signed provenance independently of the installed
+components. Ordinary starts, process restarts, and cache cleanup retain the newer
+reader. `system update --status` reports that reader separately from installed
+component versions. Retry the same command after an interrupted reader activation;
+its journal prevents a competing reader operation or application update from
+replacing the unfinished operation. Existing pause and manual-update settings are
+preserved, so installing a reader alone does not resume automatic updates.
+
+Where the installed helper's service consumers remain compatible, an existing
+Mac installation can also receive a helper-only update through the
 schema-1 signed native release format before it reads track metadata. Prepare
 that release with `scripts/native-reader-bridge.py`, using the verified installed
 release's envelope and catalog plus the new helper's owning build receipt. The
-generator preserves every other component pin, service, private configuration
-reference, authored-agent identity, and data path. It writes an unsigned payload
+generator preserves other component pins, private configuration references,
+authored-agent identity, and data paths. Use the independent reader command above
+when moving across service retirement; the older reader must not be asked to
+apply the new service topology before its own upgrade. The generator writes an unsigned payload
 for the existing release authority to verify and sign; it does not publish or
 install anything. When using the component builder's `build.json`, supply its
 owning source checkout through `--helper-source` to verify the recorded source tree.
@@ -175,7 +217,7 @@ system update --version BRIDGE_RELEASE --state-dir EXISTING_NATIVE_STATE
 system update --status --state-dir EXISTING_NATIVE_STATE
 ```
 
-Retain the installation's `--scope foundry` when applicable. An authenticated
+Retain the installation's `--scope standalone` when applicable. An authenticated
 offline mirror can add `--release-dir ABSOLUTE_MIRROR`; it must contain the same
 signed release and immutable artifacts. Existing pause, manual-update, and pin
 choices remain in force. The qualification must show that only the helper and
@@ -274,7 +316,7 @@ track/digest, versions, flags, service readiness, and process-specific HTTP erro
 counters. Missing, stale, failed, or empty populations hold; errors, restarts,
 changes in population, and counter regressions restart the health window.
 Ordinary local/self-hosted installations gain no cloud credentials or mandatory
-reporter, and Foundry remains its own build environment.
+reporter, and Studio remains its own build environment.
 
 The scheduled workflow can take 32 observations one minute apart, enough to
 complete the default thirty-minute window within one run. Configuration smokes
@@ -329,9 +371,9 @@ holds publication. Preflight remains exempt because it does not publish.
 
 Configure the workflow's existing Google identity through repository variables
 `SYSTEM_RELEASE_WORKLOAD_IDENTITY_PROVIDER` and
-`SYSTEM_RELEASE_SERVICE_ACCOUNT`. `SYSTEM_RELEASE_CANARIES` is the explicitly
-enrolled target-to-environment mapping for each destination track. Keep
-credentials out of the manifest and repository variables. Repository checks
+`SYSTEM_RELEASE_SERVICE_ACCOUNT`. Set `SYSTEM_KATA_RESOURCE_PROFILE` to the
+`sandbox.resource_profile` in the signed native target. Keep credentials out of
+the manifest and repository variables. Repository checks
 and release authorization remain required; workflow dispatch alone cannot
 authorize an unsigned artifact or bypass protected source integration.
 

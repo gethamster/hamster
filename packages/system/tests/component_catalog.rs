@@ -32,13 +32,13 @@ fn packaged_identities_and_prior_bindings_are_independent() {
     let legacy = catalog
         .entries
         .iter()
-        .find(|e| e.scope == "foundry" && e.slug == "system")
+        .find(|e| e.scope == "standalone" && e.slug == "system")
         .unwrap();
     assert_eq!(legacy.id, "cf138992-6bec-59f7-bbe8-8218a9ed3312");
     assert_eq!(legacy.component.as_deref(), Some("signals"));
     assert_eq!(legacy.owning_repository.name, "signals");
     assert_eq!(legacy.repository_slug, "system");
-    assert_eq!(legacy.walgit.namespace, "foundry");
+    assert_eq!(legacy.walgit.namespace, "standalone");
     assert_eq!(legacy.walgit.name, "system");
     for (slug, owner) in [
         ("discover", "adam"),
@@ -65,7 +65,7 @@ fn packaged_identities_and_prior_bindings_are_independent() {
             let mut doc = document();
             doc["entries"][index][field] = match field {
                 "owning_repository" => json!({"owner":"gethamster","name":"wrong"}),
-                "walgit" => json!({"namespace":"foundry","name":"wrong"}),
+                "walgit" => json!({"namespace":"standalone","name":"wrong"}),
                 "component" => json!("deliver"),
                 _ => json!("wrong"),
             };
@@ -142,7 +142,7 @@ fn schema_identity_bounds_match_native_validation() {
     ] {
         let mut doc = document();
         doc["entries"][5]["slug"] = json!(slug);
-        doc["entries"][5]["id"] = json!(project_id("foundry", slug));
+        doc["entries"][5]["id"] = json!(project_id("standalone", slug));
         let valid = uuid::Uuid::parse_str(slug).is_err();
         assert_eq!(validator.is_valid(&doc), valid, "schema slug {slug}");
         assert_eq!(parse(&doc).is_ok(), valid, "native slug {slug}");
@@ -151,7 +151,7 @@ fn schema_identity_bounds_match_native_validation() {
         let mut doc = document();
         let slug = "a".repeat(len);
         doc["entries"][5]["slug"] = json!(slug);
-        doc["entries"][5]["id"] = json!(project_id("foundry", &slug));
+        doc["entries"][5]["id"] = json!(project_id("standalone", &slug));
         assert_eq!(validator.is_valid(&doc), len <= 64);
         assert_eq!(parse(&doc).is_ok(), len <= 64);
     }
@@ -191,7 +191,7 @@ fn selection_is_explicit_stable_and_independent() {
     let state = tempfile::tempdir().unwrap();
     let manifest = |slugs: &[&str]| {
         manifest_for(
-            "foundry",
+            "standalone",
             state.path(),
             &slugs.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
         )
@@ -219,7 +219,7 @@ fn selection_is_explicit_stable_and_independent() {
     assert!(
         a.operations[0]
             .key
-            .starts_with("project-registration:v1:foundry:")
+            .starts_with("project-registration:v1:standalone:")
     );
     for selected in [
         vec![],

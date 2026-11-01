@@ -1,5 +1,5 @@
-export const APPEARANCE_KEY = 'foundry.appearance'
-export const APPEARANCE_EVENT = 'foundry:appearance'
+export const APPEARANCE_KEY = 'studio.appearance'
+export const APPEARANCE_EVENT = 'studio:appearance'
 const modes = ['system', 'light', 'dark']
 const normalize = value => modes.includes(value) ? value : 'system'
 

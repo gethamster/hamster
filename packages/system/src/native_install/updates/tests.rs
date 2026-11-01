@@ -187,7 +187,7 @@ fn portable_adapter_rejects_unselected_service_changes_and_mismatched_baselines(
     revised["profile"]["artifacts"]["one"]["sha256"] = json!("a".repeat(64));
     fs::write(&candidate, serde_json::to_vec(&revised)?)?;
     assert!(validate_baseline(&installation.state, "local", &candidate).is_err());
-    assert!(installed(&installation.state, "foundry").is_err());
+    assert!(installed(&installation.state, "standalone").is_err());
     Ok(())
 }
 
@@ -464,7 +464,7 @@ fn historical_complete_receipt_can_stop_adopt_and_add_identity_without_replacing
         old["order"].as_array_mut().unwrap().push(json!(name));
     }
     old["profile"]["services"]["studio"]["environment"] =
-        json!({"FOUNDRY_PUBLIC_ORIGIN":"http://localhost:18410"});
+        json!({"STUDIO_PUBLIC_ORIGIN":"http://localhost:18410"});
     receipt["catalog"] = old.clone();
     super::write_json(&receipt_path, &receipt)?;
     fs::write(&installation.baseline, serde_json::to_vec(&old)?)?;
@@ -548,5 +548,59 @@ fn historical_complete_receipt_can_stop_adopt_and_add_identity_without_replacing
     let adopted = super::read_receipt(&installation.state, "local")?;
     assert_eq!(adopted.port_offset, Some(1250));
     assert!(adopted.catalog.profile.services.contains_key("identity"));
+    Ok(())
+}
+
+#[test]
+fn explicit_retirement_stops_only_old_owned_process_and_preserves_state() -> Result<()> {
+    let installation = installation()?;
+    let before: Value =
+        serde_json::from_slice(&fs::read(installation.state.join("processes.json"))?)?;
+    let data = fs::read(installation.state.join("config/private"))?;
+    let mut next = installation.catalog.clone();
+    next["profile"]["services"]
+        .as_object_mut()
+        .unwrap()
+        .remove("two");
+    next["order"] = json!(["one"]);
+    let candidate = installation
+        .root
+        .path()
+        .canonicalize()?
+        .join("release/retired.json");
+    fs::write(&candidate, serde_json::to_vec(&next)?)?;
+    assert!(apply(&installation.state, "local", &candidate, &[], None).is_err());
+    let retired = BTreeSet::from(["two".to_owned()]);
+    assert_eq!(
+        transition(
+            &installation.state,
+            "local",
+            &candidate,
+            &[],
+            None,
+            &installation.catalog,
+            &retired
+        )?["healthy"],
+        true
+    );
+    let after: Value =
+        serde_json::from_slice(&fs::read(installation.state.join("processes.json"))?)?;
+    assert_eq!(before["one"], after["one"]);
+    assert!(after.get("two").is_none());
+    assert_eq!(data, fs::read(installation.state.join("config/private"))?);
+    assert_eq!(
+        super::read_receipt(&installation.state, "local")?.port_offset,
+        Some(1250)
+    );
+    // Interrupted post-receipt retry is idempotent against the same original catalog.
+    transition(
+        &installation.state,
+        "local",
+        &candidate,
+        &[],
+        None,
+        &installation.catalog,
+        &retired,
+    )?;
     Ok(())
 }

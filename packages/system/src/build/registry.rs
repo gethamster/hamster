@@ -13,7 +13,7 @@ pub(super) fn scope(registry: &str) -> Result<&'static str> {
         "publisher requires a scoped loopback registry"
     );
     match port {
-        "17350" => Ok("foundry"),
+        "17350" => Ok("standalone"),
         "17450" => Ok("local"),
         _ => Err(anyhow!(
             "publisher requires a scoped installation registry port"

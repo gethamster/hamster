@@ -49,7 +49,7 @@ pub(super) fn copy_artifact(build: &Value) -> Result<String> {
     let (source, repository, digest) = image_parts(text(build, "image")?)?;
     ensure!(
         ["localhost:17350", "127.0.0.1:17350"].contains(&source),
-        "copy source must be Foundry registry"
+        "copy source must be Studio registry"
     );
     copy_with(
         &client()?,

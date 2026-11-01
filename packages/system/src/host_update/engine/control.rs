@@ -29,6 +29,11 @@ impl Engine<'_> {
         if self.state.path("quiesced.json")?.exists() {
             return Ok(json!({"status":"quiesced","reason":"matching resume operation required"}));
         }
+        if self.state.path("reader-journal.json")?.exists() {
+            return Ok(
+                json!({"status":"recovery_required","reason":"finish pending reader installation"}),
+            );
+        }
         if self.state.path("journal.json")?.exists() {
             self.settings_recovery()?;
             return Ok(json!({"status":"recovery_required"}));
@@ -50,11 +55,11 @@ impl Engine<'_> {
             return Ok(json!({"status":"held","reason":"tenant updates paused"}));
         }
         let manifest = if desired.channel == "candidate" {
-            "gs://oss-foundry-system-artifacts/channels/candidate.json"
+            super::super::model::channel_object(&self.config.update_manifest_uri, "candidate")?
         } else {
-            &self.config.update_manifest_uri
+            self.config.update_manifest_uri.clone()
         };
-        let outcome = self.apply_desired_locked(&desired, manifest);
+        let outcome = self.apply_desired_locked(&desired, &manifest);
         match outcome {
             Ok(value) => {
                 self.acknowledge(&desired, desired.operation_id.clone())?;
@@ -95,7 +100,8 @@ impl Engine<'_> {
     }
     fn maintenance(&self, desired: &Desired, operation: &Maintenance) -> Result<Value> {
         ensure!(
-            !self.state.path("journal.json")?.exists(),
+            !self.state.path("journal.json")?.exists()
+                && !self.state.path("reader-journal.json")?.exists(),
             "cannot replace VM during an unfinished application update"
         );
         self.initialise()?;
@@ -156,12 +162,15 @@ impl Engine<'_> {
                     }
                 }
                 let manifest = if desired.channel == "candidate" {
-                    "gs://oss-foundry-system-artifacts/channels/candidate.json"
+                    super::super::model::channel_object(
+                        &self.config.update_manifest_uri,
+                        "candidate",
+                    )?
                 } else {
-                    &self.config.update_manifest_uri
+                    self.config.update_manifest_uri.clone()
                 };
                 if !desired.paused
-                    && let Err(error) = self.apply_desired_locked(desired, manifest)
+                    && let Err(error) = self.apply_desired_locked(desired, &manifest)
                 {
                     self.state.write(
                         "quiesced.json",

@@ -23,8 +23,8 @@ fn input(directory: &std::path::Path) -> Value {
     let token =
         system_identity::test_util::configuration(directory, "http://127.0.0.1:9", "tenant-a");
     json!({"schema_version":1,"domain":"tryhamster.dev","access_origin":"https://sandbox-access.internal.tryhamster.dev","access_ca_pem":certificate,
-        "tenants":[{"tenant_id":"tenant-a","origin":"https://tenant-a.tryhamster.dev","foundry_origin":"https://studio-internal.team-tenant-a.svc.cluster.local",
-            "foundry_ca_pem":certificate,"service_identity_file":token,"workspace_id":"tenant-a","sandbox_image":format!("registry.test/guest@sha256:{}","a".repeat(64)),
+        "tenants":[{"tenant_id":"tenant-a","origin":"https://tenant-a.tryhamster.dev","studio_origin":"https://studio-internal.team-tenant-a.svc.cluster.local",
+            "studio_ca_pem":certificate,"service_identity_file":token,"workspace_id":"tenant-a","sandbox_image":format!("registry.test/guest@sha256:{}","a".repeat(64)),
             "workload_template":"system-agent","workload_template_version":"1"}]})
 }
 fn load(directory: &std::path::Path, value: &Value) -> anyhow::Result<Config> {
@@ -80,21 +80,21 @@ fn invalid_origin_identity_template_and_broad_destinations_never_load() {
         ("tenant_id", json!("../other")),
         ("workspace_id", json!("tenant-b")),
         ("origin", json!("http://tenant-a.tryhamster.dev")),
-        ("foundry_origin", json!("https://attacker.test")),
+        ("studio_origin", json!("https://attacker.test")),
         (
-            "foundry_origin",
+            "studio_origin",
             json!("https://studio-internal.team-tenant-a.svc.cluster.local:9000"),
         ),
         (
-            "foundry_origin",
+            "studio_origin",
             json!("https://user:password@studio-internal.team-tenant-a.svc.cluster.local"),
         ),
         (
-            "foundry_origin",
+            "studio_origin",
             json!("https://studio-internal.team-tenant-a.svc.cluster.local/other"),
         ),
         (
-            "foundry_origin",
+            "studio_origin",
             json!("https://studio-internal.team-tenant-a.svc.cluster.local?q=1"),
         ),
         ("sandbox_image", json!("registry.test/guest:latest")),
@@ -105,7 +105,7 @@ fn invalid_origin_identity_template_and_broad_destinations_never_load() {
         ("workload_template", json!("foreign-template")),
         ("workload_template_version", json!("0")),
         ("workload_template_version", json!("01")),
-        ("foundry_ca_pem", json!("bad certificate")),
+        ("studio_ca_pem", json!("bad certificate")),
         ("unrecognized", json!(true)),
     ] {
         let mut changed = original.clone();
@@ -122,7 +122,7 @@ fn invalid_origin_identity_template_and_broad_destinations_never_load() {
     second["tenant_id"] = json!("tenant-b");
     second["workspace_id"] = json!("tenant-b");
     second["origin"] = json!("https://tenant-b.tryhamster.dev");
-    second["foundry_origin"] = json!("https://studio-internal.team-tenant-b.svc.cluster.local");
+    second["studio_origin"] = json!("https://studio-internal.team-tenant-b.svc.cluster.local");
     duplicate["tenants"] = json!([original["tenants"][0], second]);
     assert!(
         load(directory.path(), &duplicate).is_err(),
@@ -162,16 +162,17 @@ fn runtime_secret_files_reject_public_modes_symlinks_special_files_and_oversize(
 }
 
 #[test]
-fn standalone_foundry_requires_explicit_profile_and_exact_private_origins() {
+fn standalone_studio_requires_explicit_profile_and_exact_private_origins() {
     let directory = tempfile::tempdir().expect("fixture directory");
     let mut value = input(directory.path());
-    value["deployment_profile"] = json!("standalone-foundry");
-    value["domain"] = json!("foundry.tryhamster.dev");
+    value["deployment_profile"] = json!("standalone");
+    value["instance_id"] = json!("studio");
+    value["domain"] = json!("studio.tryhamster.dev");
     value["access_origin"] = json!("https://127.0.0.1:17321");
-    value["tenants"][0]["tenant_id"] = json!("foundry");
-    value["tenants"][0]["workspace_id"] = json!("foundry");
-    value["tenants"][0]["origin"] = json!("https://foundry.tryhamster.dev");
-    value["tenants"][0]["foundry_origin"] = json!("https://127.0.0.1:17311");
+    value["tenants"][0]["tenant_id"] = json!("studio");
+    value["tenants"][0]["workspace_id"] = json!("studio");
+    value["tenants"][0]["origin"] = json!("https://studio.tryhamster.dev");
+    value["tenants"][0]["studio_origin"] = json!("https://127.0.0.1:17311");
     let config = load(directory.path(), &value).expect("explicit standalone enrollment");
     assert!(
         config
@@ -188,12 +189,29 @@ fn standalone_foundry_requires_explicit_profile_and_exact_private_origins() {
     }
     assert_eq!(
         config
-            .tenant("foundry.tryhamster.dev")
+            .tenant("studio.tryhamster.dev")
             .expect("own tenant")
             .workspace,
-        "foundry"
+        "studio"
     );
     assert!(config.tenant("tenant-a.tryhamster.dev").is_none());
+    let mut renamed = value.clone();
+    renamed["instance_id"] = json!("research");
+    renamed["domain"] = json!("research.example.test");
+    renamed["tenants"][0]["tenant_id"] = json!("research");
+    renamed["tenants"][0]["workspace_id"] = json!("research");
+    renamed["tenants"][0]["origin"] = json!("https://research.example.test");
+    let renamed = load(directory.path(), &renamed).expect("operator-selected instance");
+    assert_eq!(
+        renamed.tenant("research.example.test").unwrap().workspace,
+        "research"
+    );
+    let mut missing_instance = value.clone();
+    missing_instance
+        .as_object_mut()
+        .unwrap()
+        .remove("instance_id");
+    assert!(load(directory.path(), &missing_instance).is_err());
     for endpoint in [
         "http://127.0.0.1:17321",
         "https://localhost:17321",
@@ -209,9 +227,9 @@ fn standalone_foundry_requires_explicit_profile_and_exact_private_origins() {
         ("tenant_id", "tenant-a"),
         ("workspace_id", "tenant-a"),
         ("origin", "https://tenant-a.tryhamster.dev"),
-        ("foundry_origin", "https://localhost:17311"),
-        ("foundry_origin", "https://127.0.0.1:17312"),
-        ("foundry_origin", "https://127.0.0.1:17311/?q=1"),
+        ("studio_origin", "https://localhost:17311"),
+        ("studio_origin", "https://127.0.0.1:17312"),
+        ("studio_origin", "https://127.0.0.1:17311/?q=1"),
     ] {
         let mut changed = value.clone();
         changed["tenants"][0][field] = json!(bad);

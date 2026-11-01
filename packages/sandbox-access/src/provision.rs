@@ -38,8 +38,8 @@ pub struct Enrollment {
     pub team_namespace: Option<String>,
     pub sandbox_namespace: Option<String>,
     pub identity: Option<crate::store::Registration>,
-    pub foundry_endpoint: Option<String>,
-    pub foundry_ca_pem: Option<String>,
+    pub studio_endpoint: Option<String>,
+    pub studio_ca_pem: Option<String>,
 }
 impl Enrollment {
     fn validate(&self, b: &Binding) -> Result<(), ApiError> {
@@ -138,7 +138,6 @@ pub async fn enroll(
         .provisioner(&app.config, &app.http, &headers)
         .await?;
     app.config
-        .deployment_profile
         .tenant_name(&tenant)
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant"))?;
     let _guard = app.store.mutation.lock().await;
@@ -176,40 +175,40 @@ pub async fn enroll(
         app.config.network_profile.is_some(),
         app.config.deployment_profile,
     )?;
-    let endpoint = crate::proxy::foundry_endpoint(&app.config, &binding);
+    let endpoint = crate::proxy::studio_endpoint(&app.config, &binding);
     if input
-        .foundry_endpoint
+        .studio_endpoint
         .as_ref()
         .is_some_and(|given| given != &endpoint)
     {
-        return Err(ApiError(StatusCode::CONFLICT, "foundry_endpoint_mismatch"));
+        return Err(ApiError(StatusCode::CONFLICT, "studio_endpoint_mismatch"));
     }
-    if let Some(certificate) = input.foundry_ca_pem {
+    if let Some(certificate) = input.studio_ca_pem {
         if certificate.len() > 65536
             || certificate.contains("PRIVATE KEY")
             || reqwest::Certificate::from_pem(certificate.as_bytes()).is_err()
         {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
-                "invalid_foundry_certificate",
+                "invalid_studio_certificate",
             ));
         }
         if binding
-            .foundry_ca_pem
+            .studio_ca_pem
             .as_ref()
             .is_some_and(|existing| existing != &certificate)
         {
             return Err(ApiError(
                 StatusCode::CONFLICT,
-                "foundry_certificate_mismatch",
+                "studio_certificate_mismatch",
             ));
         }
-        binding.foundry_ca_pem = Some(certificate);
+        binding.studio_ca_pem = Some(certificate);
     }
-    if binding.foundry_ca_pem.is_none() {
+    if binding.studio_ca_pem.is_none() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "foundry_certificate_required",
+            "studio_certificate_required",
         ));
     }
 
@@ -402,7 +401,6 @@ pub async fn verify_removed(
         .provisioner(&app.config, &app.http, &headers)
         .await?;
     app.config
-        .deployment_profile
         .tenant_name(&tenant)
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant"))?;
     let _guard = app.store.mutation.lock().await;
@@ -470,7 +468,6 @@ async fn idle_workspace(
         .provisioner(&app.config, &app.http, headers)
         .await?;
     app.config
-        .deployment_profile
         .tenant_name(tenant)
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant"))?;
     let _guard = app.store.mutation.lock().await;
@@ -653,7 +650,7 @@ mod tests {
         let app = crate::router(fixture.app.clone());
         let cert = std::fs::read_to_string(&fixture.app.config.private_ca_file)
             .expect("public certificate");
-        let body = json!({"foundry_ca_pem":cert,"identity":{"principal":{"issuer":fixture.app.config.issuer,"subject":"tenant:tenant-c"},"audience":fixture.app.config.audience,"issuer_ca_pem":cert}});
+        let body = json!({"studio_ca_pem":cert,"identity":{"principal":{"issuer":fixture.app.config.issuer,"subject":"tenant:tenant-c"},"audience":fixture.app.config.audience,"issuer_ca_pem":cert}});
         let call = |method: &str, credential: &str, body: &serde_json::Value| {
             Request::builder()
                 .method(method)
@@ -822,7 +819,7 @@ mod tests {
             );
         }
         let untrusted =
-            json!({"foundry_ca_pem":body["foundry_ca_pem"],"sandbox_image":"caller-controlled"});
+            json!({"studio_ca_pem":body["studio_ca_pem"],"sandbox_image":"caller-controlled"});
         assert_eq!(
             app.clone()
                 .oneshot(call("PUT", &token, &untrusted))
@@ -845,7 +842,7 @@ mod tests {
             .lock()
             .await
             .insert(template_key.into(), original);
-        let bad = json!({"foundry_ca_pem":body["foundry_ca_pem"],"identity":body["identity"],"workspace_id":"another-tenant"});
+        let bad = json!({"studio_ca_pem":body["studio_ca_pem"],"identity":body["identity"],"workspace_id":"another-tenant"});
         assert_eq!(
             app.clone()
                 .oneshot(call("PUT", &token, &bad))

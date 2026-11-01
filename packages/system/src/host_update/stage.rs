@@ -357,7 +357,7 @@ mod tests {
         let path = acquire(
             &source,
             &state,
-            "gs://oss-foundry-system-artifacts/r/a",
+            "gs://system-test-system-artifacts/r/a",
             &sha,
             8,
             None,
@@ -367,7 +367,7 @@ mod tests {
         acquire(
             &source,
             &state,
-            "gs://oss-foundry-system-artifacts/r/a",
+            "gs://system-test-system-artifacts/r/a",
             &sha,
             8,
             None,
@@ -378,7 +378,7 @@ mod tests {
         acquire(
             &source,
             &state,
-            "gs://oss-foundry-system-artifacts/r/a",
+            "gs://system-test-system-artifacts/r/a",
             &sha,
             8,
             None,
@@ -389,7 +389,7 @@ mod tests {
             acquire(
                 &source,
                 &state,
-                "gs://oss-foundry-system-artifacts/r/a",
+                "gs://system-test-system-artifacts/r/a",
                 &"0".repeat(64),
                 8,
                 None
@@ -400,7 +400,7 @@ mod tests {
             acquire(
                 &source,
                 &state,
-                "gs://oss-foundry-system-artifacts/r/a",
+                "gs://system-test-system-artifacts/r/a",
                 &sha,
                 7,
                 None
@@ -420,7 +420,7 @@ mod tests {
             acquire(
                 &source,
                 &state,
-                "gs://oss-foundry-system-artifacts/r/a",
+                "gs://system-test-system-artifacts/r/a",
                 &"a".repeat(64),
                 CACHE_BUDGET + 1,
                 None

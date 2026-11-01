@@ -260,66 +260,61 @@ async fn real_operator_enrollment_adds_exact_scoped_roles_and_rejects_role_drift
         .expect("idempotent partial-cleanup retry");
 }
 
-fn foundry_binding() -> Binding {
-    let mut value = Binding::for_profile(
-        "foundry",
-        crate::config::DeploymentProfile::StandaloneFoundry,
-    )
-    .expect("operator-approved standalone binding");
-    value.policy_principal = "tenant:foundry:network-policy".into();
+fn studio_binding() -> Binding {
+    let mut value = Binding::for_profile("studio", crate::config::DeploymentProfile::Standalone)
+        .expect("operator-approved standalone binding");
+    value.policy_principal = "tenant:studio:network-policy".into();
     value
 }
 
 #[test]
-fn standalone_foundry_without_network_has_only_its_user_membership() {
-    let binding = foundry_binding();
-    let members = expected_members(&binding, false, DeploymentProfile::StandaloneFoundry)
+fn standalone_studio_without_network_has_only_its_user_membership() {
+    let binding = studio_binding();
+    let members = expected_members(&binding, false, DeploymentProfile::Standalone)
         .expect("standalone memberships");
     assert_eq!(members.len(), 1);
-    assert_eq!(members[0].principal_subject, "tenant:foundry");
+    assert_eq!(members[0].principal_subject, "tenant:studio");
     assert_eq!(members[0].role, WorkspaceRole::User as i32);
 }
 
 #[test]
-fn standalone_foundry_network_has_only_its_scoped_policy_administrator() {
-    let binding = foundry_binding();
-    let members = expected_members(&binding, true, DeploymentProfile::StandaloneFoundry)
+fn standalone_studio_network_has_only_its_scoped_policy_administrator() {
+    let binding = studio_binding();
+    let members = expected_members(&binding, true, DeploymentProfile::Standalone)
         .expect("standalone network memberships");
     assert_eq!(members.len(), 2);
-    assert_eq!(members[0].principal_subject, "tenant:foundry");
+    assert_eq!(members[0].principal_subject, "tenant:studio");
     assert_eq!(members[0].role, WorkspaceRole::User as i32);
-    assert_eq!(
-        members[1].principal_subject,
-        "tenant:foundry:network-policy"
-    );
+    assert_eq!(members[1].principal_subject, "tenant:studio:network-policy");
     assert_eq!(members[1].role, WorkspaceRole::Admin as i32);
 }
 
 #[test]
-fn hosted_tenant_boundary_keeps_foundry_reserved() {
+fn hosted_tenant_boundary_keeps_studio_reserved() {
     assert!(
         crate::config::DeploymentProfile::Hosted
-            .tenant_name("foundry")
+            .tenant_name("studio")
             .is_err()
     );
-    assert!(crate::config::tenant_name("foundry").is_err());
-    assert!(Binding::for_tenant("foundry").is_err());
+    assert!(crate::config::tenant_name("studio").is_err());
+    assert!(Binding::for_tenant("studio").is_err());
 }
 
 #[test]
 fn trusted_membership_profile_cannot_adopt_another_deployment_tenant() {
-    let foundry = foundry_binding();
-    let hosted = binding("tenant-a");
-    assert!(network_policy_principal(&foundry, DeploymentProfile::Hosted).is_err());
+    let studio = studio_binding();
+    assert!(network_policy_principal(&studio, DeploymentProfile::Hosted).is_err());
     for network_enabled in [false, true] {
-        assert!(expected_members(&foundry, network_enabled, DeploymentProfile::Hosted).is_err());
-        assert!(
-            expected_members(
-                &hosted,
-                network_enabled,
-                DeploymentProfile::StandaloneFoundry
-            )
-            .is_err()
-        );
+        assert!(expected_members(&studio, network_enabled, DeploymentProfile::Hosted).is_err());
     }
+    let root = tempfile::tempdir().expect("private standalone state");
+    let store = crate::store::Store::open_for_profile(
+        root.path(),
+        DeploymentProfile::Standalone,
+        Some("instance-a"),
+    )
+    .expect("configured instance");
+    assert!(store.prepare("instance-a").is_ok());
+    assert!(store.prepare("tenant-a").is_err());
+    assert!(store.publish(binding("tenant-a")).is_err());
 }

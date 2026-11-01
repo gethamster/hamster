@@ -73,20 +73,20 @@ INSERT INTO authz_roles(id,org_id,name,actions,builtin)
  FROM organizations o CROSS JOIN unnest(ARRAY['read','create','comment','edit','review','approve','execute','release','manage_access','delegate']::text[]) a
  ON CONFLICT(org_id,name) DO NOTHING;
 -- Remove pre-cap owner policies before recreating rights against their parent.
-CREATE TEMP TABLE legacy_foundry_owners ON COMMIT DROP AS
+CREATE TEMP TABLE legacy_studio_owners ON COMMIT DROP AS
  SELECT DISTINCT g.org_id,g.resource_id,g.subject_id AS user_id,COALESCE(r.parent_id,r.org_id) AS parent_id
  FROM authz_grants g JOIN authz_roles role ON role.id=g.role_id AND role.org_id=g.org_id JOIN resources r ON r.id=g.resource_id AND r.org_id=g.org_id
  WHERE g.source='owner' AND r.kind<>'organization' AND (role.name='Content steward' OR role.name LIKE 'Owner: %');
-DELETE FROM authz_grants g USING legacy_foundry_owners old WHERE g.org_id=old.org_id AND g.resource_id=old.resource_id AND g.subject_id=old.user_id AND g.source='owner';
+DELETE FROM authz_grants g USING legacy_studio_owners old WHERE g.org_id=old.org_id AND g.resource_id=old.resource_id AND g.subject_id=old.user_id AND g.source='owner';
 INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source)
  SELECT md5(o.resource_id::text||o.user_id::text||r.name||':authored')::uuid,o.org_id,o.resource_id,'user',o.user_id,r.id,'allow','owner_authored'
- FROM legacy_foundry_owners o JOIN authz_roles r ON r.org_id=o.org_id AND r.name IN ('Owner: read','Owner: create','Owner: comment','Owner: edit')
+ FROM legacy_studio_owners o JOIN authz_roles r ON r.org_id=o.org_id AND r.name IN ('Owner: read','Owner: create','Owner: comment','Owner: edit')
  ON CONFLICT DO NOTHING;
 DO $$
 DECLARE owner RECORD; role RECORD; new_grant UUID; delegated BOOLEAN; action_value TEXT;
 BEGIN
  FOR owner IN WITH RECURSIVE path AS(
-  SELECT old.*,r.parent_id AS next,0 AS depth,ARRAY[r.id] AS seen FROM legacy_foundry_owners old JOIN resources r ON r.id=old.resource_id
+  SELECT old.*,r.parent_id AS next,0 AS depth,ARRAY[r.id] AS seen FROM legacy_studio_owners old JOIN resources r ON r.id=old.resource_id
   UNION ALL SELECT p.org_id,p.resource_id,p.user_id,p.parent_id,r.parent_id,p.depth+1,p.seen||r.id FROM path p JOIN resources r ON r.id=p.next AND r.org_id=p.org_id WHERE NOT r.id=ANY(p.seen) AND p.depth<128
  ) SELECT org_id,resource_id,user_id,parent_id,max(depth) AS depth FROM path GROUP BY org_id,resource_id,user_id,parent_id ORDER BY max(depth)
  LOOP

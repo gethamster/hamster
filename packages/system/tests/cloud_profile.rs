@@ -16,7 +16,7 @@ fn fixture() -> (Value, Value) {
     (stack, images)
 }
 fn environment() -> Value {
-    json!({"FOUNDRY_GOOGLE_CLIENT_ID":"test.apps.googleusercontent.com", "FOUNDRY_GOOGLE_CLIENT_SECRET":"fixture-only", "FOUNDRY_BOOTSTRAP_SUBJECT":"google-subject", "FOUNDRY_ADAM_SERVICE_SECRET":"c".repeat(32), "FOUNDRY_ADAM_URL":"http://adam.hamster-system.svc.cluster.local:3000", "FOUNDRY_BACKEND_CREDENTIALS_JSON":"{}", "FOUNDRY_ORGANIZATION_EXECUTION_JSON":json!({"b386b33a-0b26-4a75-adb0-62229541260f":{"tenantId":"tenant", "projectId":"project", "runtimeUrl":"http://native-agent.hamster-system.svc.cluster.local:8080", "applicationId":"system-agent", "revision":"qualified-native-revision"}}).to_string()})
+    json!({"STUDIO_GOOGLE_CLIENT_ID":"test.apps.googleusercontent.com", "STUDIO_GOOGLE_CLIENT_SECRET":"fixture-only", "STUDIO_BOOTSTRAP_SUBJECT":"google-subject", "STUDIO_HARNESS_SERVICE_SECRET":"c".repeat(32), "STUDIO_HARNESS_URL":"http://adam.hamster-system.svc.cluster.local:3000", "STUDIO_BACKEND_CREDENTIALS_JSON":"{}", "STUDIO_ORGANIZATION_EXECUTION_JSON":json!({"b386b33a-0b26-4a75-adb0-62229541260f":{"tenantId":"tenant", "projectId":"project", "runtimeUrl":"http://native-agent.hamster-system.svc.cluster.local:8080", "applicationId":"system-agent", "revision":"qualified-native-revision"}}).to_string()})
 }
 #[test]
 fn cloud_studio_requires_pin_private_native_and_separate_database_secret() {
@@ -52,9 +52,9 @@ fn cloud_studio_retains_real_auth_and_exact_organization_routes() {
     let database = json!({"DATABASE_URL":"postgres://studio:fixture@postgres.private:5432/studio?sslmode=require"});
     cloud::secrets(&stack, &env, &database).unwrap();
     for invalid in [
-        json!({"FOUNDRY_SMOKE_TOKEN":"fixture"}),
-        json!({"FOUNDRY_ORGANIZATION_EXECUTION_JSON":"{}"}),
-        json!({"FOUNDRY_ORGANIZATION_EXECUTION_JSON":json!({"*":{"runtimeUrl":"http://wrong.svc.cluster.local:8080"}}).to_string()}),
+        json!({"STUDIO_SMOKE_TOKEN":"fixture"}),
+        json!({"STUDIO_ORGANIZATION_EXECUTION_JSON":"{}"}),
+        json!({"STUDIO_ORGANIZATION_EXECUTION_JSON":json!({"*":{"runtimeUrl":"http://wrong.svc.cluster.local:8080"}}).to_string()}),
     ] {
         let mut candidate = env.clone();
         for (key, value) in invalid.as_object().unwrap() {
@@ -75,13 +75,13 @@ fn cloud_studio_retains_real_auth_and_exact_organization_routes() {
     ] {
         let mut candidate = env.clone();
         let mut routes: Value = serde_json::from_str(
-            candidate["FOUNDRY_ORGANIZATION_EXECUTION_JSON"]
+            candidate["STUDIO_ORGANIZATION_EXECUTION_JSON"]
                 .as_str()
                 .unwrap(),
         )
         .unwrap();
         routes["b386b33a-0b26-4a75-adb0-62229541260f"][key] = json!(value);
-        candidate["FOUNDRY_ORGANIZATION_EXECUTION_JSON"] = json!(routes.to_string());
+        candidate["STUDIO_ORGANIZATION_EXECUTION_JSON"] = json!(routes.to_string());
         assert!(cloud::secrets(&stack, &candidate, &database).is_err());
     }
     assert!(cloud::secrets(&stack, &env, &json!({"DATABASE_URL":"sqlite:/tmp/studio"})).is_err());
@@ -234,19 +234,19 @@ fn cloud_native_helm_uses_private_single_writer_state_and_exact_ax_tunnels() {
     }));
     let mut studio = environment();
     let mut routes: Value = serde_json::from_str(
-        studio["FOUNDRY_ORGANIZATION_EXECUTION_JSON"]
+        studio["STUDIO_ORGANIZATION_EXECUTION_JSON"]
             .as_str()
             .unwrap(),
     )
     .unwrap();
     routes["b386b33a-0b26-4a75-adb0-62229541260f"]["revision"] =
         images["applications"]["agent"]["application_revision"].clone();
-    studio["FOUNDRY_ORGANIZATION_EXECUTION_JSON"] = json!(routes.to_string());
-    let native = json!({"SYSTEM_AGENT_INTERNAL_SECRET":"private-fixture-internal-32-characters","ADAM_OAUTH_SECRET":"private-fixture-oauth-32-characters","SYSTEM_AGENT_AX_TOKEN_SECRET":"private-fixture-token-32-characters","ADAM_FOUNDRY_SERVICE_SECRET":studio["FOUNDRY_ADAM_SERVICE_SECRET"],"ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON":routes.to_string()});
+    studio["STUDIO_ORGANIZATION_EXECUTION_JSON"] = json!(routes.to_string());
+    let native = json!({"SYSTEM_AGENT_INTERNAL_SECRET":"private-fixture-internal-32-characters","ADAM_OAUTH_SECRET":"private-fixture-oauth-32-characters","SYSTEM_AGENT_AX_TOKEN_SECRET":"private-fixture-token-32-characters","ADAM_STUDIO_SERVICE_SECRET":studio["STUDIO_HARNESS_SERVICE_SECRET"],"ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON":routes.to_string()});
     let owner = json!({"access.json":json!({"auth_mode":"chatgpt","tokens":{"access_token":"fixture-only","account_id":"owner"}}).to_string()});
     system_setup::cluster::cloud_agent::secrets(&stack, &images, &native, &studio, &owner).unwrap();
     let mut mismatched = native.clone();
-    mismatched["ADAM_FOUNDRY_SERVICE_SECRET"] = json!("wrong");
+    mismatched["ADAM_STUDIO_SERVICE_SECRET"] = json!("wrong");
     assert!(
         system_setup::cluster::cloud_agent::secrets(&stack, &images, &mismatched, &studio, &owner)
             .is_err()
@@ -280,7 +280,7 @@ fn cloud_studio_is_optional_and_diagnostics_do_not_expose_credentials() {
     assert!(validate::validate(&candidate, &images).is_err());
     let mut env = environment();
     let secret = "private-invalid-json-credential";
-    env["FOUNDRY_BACKEND_CREDENTIALS_JSON"] = json!(secret);
+    env["STUDIO_BACKEND_CREDENTIALS_JSON"] = json!(secret);
     let err = cloud::secrets(&stack, &env, &json!({"DATABASE_URL":"postgres://studio:fixture@postgres.private/studio?sslmode=require"})).unwrap_err().to_string();
     assert!(!err.contains(secret));
 }

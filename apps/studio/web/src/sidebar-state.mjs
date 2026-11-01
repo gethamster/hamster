@@ -1,4 +1,4 @@
-const KEY = "foundry-sidebar";
+const KEY = "studio-sidebar";
 
 export function readSidebarCollapsed(storage) {
   try {

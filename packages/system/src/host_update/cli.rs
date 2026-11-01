@@ -20,6 +20,7 @@ pub(super) enum Action {
     Unpin,
     Rollback,
     Poll,
+    InstallReader,
 }
 #[derive(Debug)]
 pub(super) struct Options {
@@ -28,6 +29,9 @@ pub(super) struct Options {
     pub version: Option<String>,
     pub config: PathBuf,
     pub track: Option<crate::release_tracks::Track>,
+    pub retired_services: std::collections::BTreeSet<String>,
+    pub expected_manifest_digest: Option<String>,
+    pub reader_source: Option<String>,
 }
 pub(super) fn options(args: &[String]) -> Result<Options> {
     let mut action = None;
@@ -35,6 +39,9 @@ pub(super) fn options(args: &[String]) -> Result<Options> {
     let mut version = None;
     let mut config = None;
     let mut track = None;
+    let mut retired_services = std::collections::BTreeSet::new();
+    let mut expected_manifest_digest = None;
+    let mut reader_source = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let next = match arg.as_str() {
@@ -45,6 +52,18 @@ pub(super) fn options(args: &[String]) -> Result<Options> {
             "--unpin" | "unpin" => Some(Action::Unpin),
             "--rollback" | "rollback" => Some(Action::Rollback),
             "--poll" => Some(Action::Poll),
+            "--install-reader" => Some(Action::InstallReader),
+            "--expected-source-commit" => {
+                let value = args
+                    .next()
+                    .context("expected-source-commit requires a commit")?;
+                ensure!(
+                    reader_source.is_none() && super::model::hex(value, 40),
+                    "invalid reader source commit"
+                );
+                reader_source = Some(value.clone());
+                None
+            }
             "--component" | "--dependency" => {
                 ensure!(
                     component.is_none(),
@@ -74,6 +93,27 @@ pub(super) fn options(args: &[String]) -> Result<Options> {
             "--track" => {
                 ensure!(track.is_none(), "duplicate track selector");
                 track = Some(args.next().context("track requires an identity")?.parse()?);
+                None
+            }
+            "--retire-service" => {
+                let name = args
+                    .next()
+                    .context("retire-service requires a service identity")?;
+                ensure!(
+                    identifier(name) && retired_services.insert(name.clone()),
+                    "invalid or duplicate retired service"
+                );
+                None
+            }
+            "--expected-manifest-digest" => {
+                let digest = args
+                    .next()
+                    .context("expected-manifest-digest requires a digest")?;
+                ensure!(
+                    expected_manifest_digest.is_none() && super::model::hex(digest, 64),
+                    "invalid or duplicate expected manifest digest"
+                );
+                expected_manifest_digest = Some(digest.clone());
                 None
             }
             "--host-config" => {
@@ -118,6 +158,35 @@ pub(super) fn options(args: &[String]) -> Result<Options> {
         action != Action::Unpin || version.is_none(),
         "unpin does not accept a version"
     );
+    ensure!(
+        retired_services.is_empty()
+            || (matches!(action, Action::Plan | Action::Apply)
+                && component.is_none()
+                && version.is_none()),
+        "retirement requires a complete track plan or explicit apply"
+    );
+    ensure!(
+        expected_manifest_digest.is_none() || !retired_services.is_empty(),
+        "expected digest requires explicit retirement"
+    );
+    ensure!(
+        retired_services.is_empty()
+            || action != Action::Apply
+            || expected_manifest_digest.is_some(),
+        "retirement apply requires the reviewed expected manifest digest"
+    );
+    ensure!(
+        reader_source.is_none() || action == Action::InstallReader,
+        "expected source applies only to reader installation"
+    );
+    ensure!(
+        action != Action::InstallReader
+            || (version.is_some()
+                && component.is_none()
+                && track.is_none()
+                && retired_services.is_empty()),
+        "reader installation requires only an explicit release"
+    );
     Ok(Options {
         action,
         request: Request {
@@ -126,6 +195,9 @@ pub(super) fn options(args: &[String]) -> Result<Options> {
         version,
         config: config.unwrap_or_else(|| PathBuf::from("/etc/system/host.json")),
         track,
+        retired_services,
+        expected_manifest_digest,
+        reader_source,
     })
 }
 fn checked_config(path: &Path) -> Result<crate::native_host::Config> {
@@ -146,8 +218,24 @@ pub(super) fn run(args: &[String]) -> Result<Value> {
         config_path: options.config,
     };
     let engine = Engine::new(&config, &source, &host)?;
+    if options.action == Action::InstallReader {
+        return engine.install_reader(
+            options
+                .version
+                .as_deref()
+                .context("reader release required")?,
+            options.reader_source.as_deref(),
+        );
+    }
     if let Some(track) = options.track {
         engine.select_track(track)?;
+    }
+    if !options.retired_services.is_empty() {
+        return engine.retire_services(
+            options.action == Action::Plan,
+            &options.retired_services,
+            options.expected_manifest_digest.as_deref(),
+        );
     }
     if options.version.is_none() && options.request.artifact.is_none() {
         let selected = match options.action {
@@ -162,11 +250,14 @@ pub(super) fn run(args: &[String]) -> Result<Value> {
     let uri = options
         .version
         .as_ref()
-        .map(|v| super::compose::immutable_manifest(v))
+        .map(|v| super::compose::immutable_manifest(v, &config.update_manifest_uri))
         .transpose()?
         .unwrap_or_else(|| config.update_manifest_uri.clone());
     match options.action {
         Action::Status => engine.status(),
+        Action::InstallReader => {
+            unreachable!("reader installation handled before application update")
+        }
         Action::Plan => engine.plan(&uri, &options.request, &BTreeMap::new()),
         Action::Apply => engine.apply(&uri, &options.request, &BTreeMap::new()),
         Action::Rollback => engine.rollback(),
@@ -198,6 +289,40 @@ mod tests {
     fn args(s: &[&str]) -> Vec<String> {
         s.iter().map(|s| (*s).into()).collect()
     }
+    #[test]
+    fn reader_install_requires_an_explicit_release_and_separate_source_expectation() {
+        assert!(options(&args(&["--install-reader"])).is_err());
+        assert!(
+            options(&args(&[
+                "--install-reader",
+                "--version",
+                "reader",
+                "--component",
+                "agent"
+            ]))
+            .is_err()
+        );
+        assert!(
+            options(&args(&[
+                "--version",
+                "reader",
+                "--expected-source-commit",
+                &"a".repeat(40)
+            ]))
+            .is_err()
+        );
+        let selected = options(&args(&[
+            "--install-reader",
+            "--version",
+            "reader",
+            "--expected-source-commit",
+            &"a".repeat(40),
+        ]))
+        .unwrap();
+        assert_eq!(selected.action, Action::InstallReader);
+        assert_eq!(selected.reader_source, Some("a".repeat(40)));
+    }
+
     #[test]
     fn cli_selectors_are_explicit_and_unambiguous() {
         assert_eq!(options(&[]).expect("default").action, Action::Apply);
@@ -249,9 +374,9 @@ mod tests {
                 "schema_version":1,"installation_id":"","tenant_id":"1h31c",
                 "public_origin":"https://1h31c.tryhamster.dev","state_dir":state,
                 "release_dir":root.join("release"),"catalog_path":root.join("release/native.json"),
-                "enrollment":"deferred","artifact_bucket":"oss-foundry-system-artifacts",
-                "status_bucket":"oss-foundry-tenant-state","status_prefix":"runtime-status/1h31c/",
-                "update_manifest_uri":"gs://oss-foundry-system-artifacts/channels/stable.json",
+                "enrollment":"deferred","artifact_bucket":"system-test-system-artifacts",
+                "status_bucket":"system-test-tenant-state","status_prefix":"runtime-status/1h31c/",
+                "update_manifest_uri":"gs://system-test-system-artifacts/channels/stable.json",
                 "trusted_public_key":root.join("public.pem")
             });
             let path = root.join("host.json");
@@ -276,5 +401,50 @@ mod tests {
             assert!(!state.join(".maintenance.lock").exists());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod retirement_tests {
+    use super::*;
+    #[test]
+    fn retirement_flags_are_explicit_and_not_background_capabilities() {
+        let parse =
+            |args: &[&str]| options(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(parse(&["--plan", "--retire-service", "admission"]).is_ok());
+        assert!(parse(&["--apply", "--retire-service", "admission"]).is_err());
+        let digest = "a".repeat(64);
+        assert!(
+            parse(&[
+                "--apply",
+                "--retire-service",
+                "admission",
+                "--expected-manifest-digest",
+                &digest
+            ])
+            .is_ok()
+        );
+        for op in ["--poll", "--status", "--rollback"] {
+            assert!(
+                parse(&[
+                    op,
+                    "--retire-service",
+                    "admission",
+                    "--expected-manifest-digest",
+                    &digest
+                ])
+                .is_err()
+            );
+        }
+        assert!(
+            parse(&[
+                "--plan",
+                "--retire-service",
+                "admission",
+                "--retire-service",
+                "admission"
+            ])
+            .is_err()
+        );
     }
 }

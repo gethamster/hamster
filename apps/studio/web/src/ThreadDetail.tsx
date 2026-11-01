@@ -40,11 +40,11 @@ import { PinButton } from "./PinButton";
 import { Journey } from "./RecordsView";
 import {
   ContextPanel,
-  BuildSetup,
   ThreadArtifacts,
   ReleaseReview,
 } from "./ThreadJobs";
 import { jobsFor, handoffContext } from "./jobs.mjs";
+import { normalizeThreadView } from "./thread-view.mjs";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { createThread } from "./workflow.mjs";
@@ -138,8 +138,10 @@ export function Detail({
         : conversation.object?.kind === "release"
           ? "release"
           : conversation.parentId === null && homeArtifactId ? "artifacts" : "conversation";
-  const { view, setView, draft, setDraft, scrollRef, recordId, setRecordId } =
+  const { view: storedView, setView, draft, setDraft, scrollRef, recordId, setRecordId } =
     useThreadViewState<View>(conversation.id, defaultView);
+  const view = normalizeThreadView(storedView, thread.revision) as View;
+  useEffect(() => { if (storedView !== view) setView(view); }, [storedView, view, setView]);
   useEffect(() => {
     if (selectedRecordId) {
       setRecordId(selectedRecordId);
@@ -280,11 +282,8 @@ export function Detail({
       setMemberName("");setError("");return true;
     }catch(error){setError((error as Error).message);return false;}
   }
-  function openPrototype(){navigate(thread.revision?"prototype":"brief");}
   const pageTitle =
-    view === "brief"
-      ? "Build prototype"
-      : view === "prototype"
+    view === "prototype"
         ? "Prototype"
         : view === "release"
           ? "Release"
@@ -560,19 +559,17 @@ export function Detail({
                   active: view === "artifacts" && (artifactBrowsing || !primary.some(item => item.id === (recordId || conversation.object?.recordId || homeArtifactId))),
                   onClick: () => navigate("artifacts"),
                 },
-                {
+                ...(thread.revision > 0 ? [{
                   label: "Prototype",
                   icon: AppWindow,
-                  active: view === "prototype" || view === "brief",
-                  onClick: openPrototype,
-                },
-                {
+                  active: view === "prototype",
+                  onClick: () => navigate("prototype"),
+                }, {
                   label: "Release",
                   icon: Rocket,
                   active: view === "release",
-                  disabled: !thread.revision,
                   onClick: () => navigate("release"),
-                },
+                }] : []),
               ]}
             />
             <div className="artifact-toolbar-slot" ref={setArtifactToolbar} />
@@ -622,17 +619,6 @@ export function Detail({
           {view === "context" && (
             <PageContent spacing="responsive">
             <ContextPanel thread={thread} command={command} currentUserId={currentUserId} onError={setError} />
-            </PageContent>
-          )}
-          {view === "brief" && (
-            <PageContent spacing="responsive">
-            <BuildSetup
-              projects={projects}
-              thread={thread}
-              command={command} currentUserId={currentUserId}
-              onError={setError}
-              done={() => setView("conversation")}
-            />
             </PageContent>
           )}
           {thread.revision > 0 && (

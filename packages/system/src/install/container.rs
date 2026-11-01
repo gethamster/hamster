@@ -37,7 +37,7 @@ pub(super) fn configure_release(p: &PreparedInstall) -> Result<()> {
     let mut selected = original.clone();
     let base: u16 = match p.options.scope.as_str() {
         "local" => 17400,
-        "foundry" => 17300,
+        "standalone" => 17300,
         _ => anyhow::bail!("invalid release installation scope"),
     };
     let registry_port = base
@@ -151,42 +151,42 @@ pub(super) fn studio_environment(input: &Environment) -> Result<Environment> {
     result.insert("DATABASE_URL".into(), database.to_string());
     for (key, value) in [
         (
-            "FOUNDRY_ADAM_URL",
+            "STUDIO_HARNESS_URL",
             "http://discover.system.svc.cluster.local:3000/",
         ),
         (
-            "FOUNDRY_HORDE_URL",
+            "STUDIO_HORDE_URL",
             "http://deliver.system.svc.cluster.local:8090/",
         ),
         (
-            "FOUNDRY_RELEASES_URL",
+            "STUDIO_RELEASES_URL",
             "http://release.system.svc.cluster.local:8082/",
         ),
         (
-            "FOUNDRY_SIGNALS_URL",
+            "STUDIO_SIGNALS_URL",
             "http://signals.system.svc.cluster.local:8080/",
         ),
-        ("FOUNDRY_WEB_DIR", "/app/web"),
-        ("FOUNDRY_BIND", "0.0.0.0:8080"),
-        ("FOUNDRY_LOCAL_MODE", "loopback-compose"),
+        ("STUDIO_WEB_DIR", "/app/web"),
+        ("STUDIO_BIND", "0.0.0.0:8080"),
+        ("STUDIO_LOCAL_MODE", "loopback-compose"),
     ] {
         result.insert(key.into(), value.into());
     }
     if input
-        .get("FOUNDRY_LOCAL_AUTH")
+        .get("STUDIO_LOCAL_AUTH")
         .is_some_and(|value| matches!(value.as_str(), "true" | "1"))
     {
         ensure!(
-            input.contains_key("FOUNDRY_LOCAL_SETUP_TOKEN_FILE"),
+            input.contains_key("STUDIO_LOCAL_SETUP_TOKEN_FILE"),
             "local setup capability file is missing"
         );
         result.insert(
-            "FOUNDRY_LOCAL_SETUP_TOKEN_FILE".into(),
+            "STUDIO_LOCAL_SETUP_TOKEN_FILE".into(),
             "/run/studio-local-setup-token".into(),
         );
     }
     result
-        .entry("FOUNDRY_RUNTIME_OWNER_ALIASES_JSON".into())
+        .entry("STUDIO_RUNTIME_OWNER_ALIASES_JSON".into())
         .or_insert_with(|| "[]".into());
     Ok(result)
 }
@@ -259,7 +259,7 @@ pub(super) fn configure(
         native.insert(key.into(), path.to_string_lossy().into_owned());
     }
     native.insert(
-        "ADAM_FOUNDRY_TOOLS_URL".into(),
+        "ADAM_STUDIO_TOOLS_URL".into(),
         "http://studio.system.svc.cluster.local:8080".into(),
     );
     // The native public origin and execution route are authenticated logical identities.

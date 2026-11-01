@@ -514,14 +514,13 @@ fn workspace_action_descriptors(
     {
         return;
     }
-    for action in ["build", "answer_question"] {
-        if role.is_none_or(|role| specialist_workspace_action(role, action))
-            && grant_action.is_none_or(|grant| automation_workspace_action(grant, action))
-        {
-            context
-                .capabilities
-                .push(format!("workspace.action.{action}"));
-        }
+    let action = "answer_question";
+    if role.is_none_or(|role| specialist_workspace_action(role, action))
+        && grant_action.is_none_or(|grant| automation_workspace_action(grant, action))
+    {
+        context
+            .capabilities
+            .push(format!("workspace.action.{action}"));
     }
 }
 

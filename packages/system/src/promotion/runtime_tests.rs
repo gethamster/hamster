@@ -118,13 +118,13 @@ fn accepted_release_is_fetched_with_scope_and_credential_then_promoted_under_lea
         net::TcpListener,
     };
     let root = tempfile::tempdir().unwrap();
-    let foundry = root.path().join("foundry");
+    let studio = root.path().join("standalone");
     let local = root.path().join("local");
-    fs::create_dir(&foundry).unwrap();
+    fs::create_dir(&studio).unwrap();
     fs::create_dir(&local).unwrap();
     atomic(
-        &foundry.join("credentials.json"),
-        &json!({"scope":"foundry","release":"private-token"}),
+        &studio.join("credentials.json"),
+        &json!({"scope":"standalone","release":"private-token"}),
     )
     .unwrap();
     atomic(&local.join("credentials.json"), &json!({"scope":"local"})).unwrap();
@@ -138,7 +138,7 @@ fn accepted_release_is_fetched_with_scope_and_credential_then_promoted_under_lea
         let mut reader = BufReader::new(stream);
         let mut first = String::new();
         reader.read_line(&mut first).unwrap();
-        assert!(first.contains("/v1/releases/release-system-1?tenant_id=foundry&project_id="));
+        assert!(first.contains("/v1/releases/release-system-1?tenant_id=standalone&project_id="));
         let mut authorized = false;
         loop {
             let mut line = String::new();
@@ -166,7 +166,7 @@ fn accepted_release_is_fetched_with_scope_and_credential_then_promoted_under_lea
         fail: std::cell::Cell::new(false),
     };
     let result = promote_with(
-        &foundry,
+        &studio,
         &local,
         "signals",
         "release-system-1",
@@ -196,7 +196,7 @@ fn admission_reads_scoped_policy_and_rejects_bad_state_before_probe() {
     )
     .unwrap();
     assert!(
-        artifact_admission_with("foundry", root.path(), |_| panic!(
+        artifact_admission_with("standalone", root.path(), |_| panic!(
             "wrong scope must not probe"
         ))
         .is_err()

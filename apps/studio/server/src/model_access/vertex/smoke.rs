@@ -16,10 +16,10 @@ fn config() -> Config {
     Config::new(
         "tenant-fixture".into(),
         Binding {
-            project_id: "oss-foundry".into(),
+            project_id: "system-test".into(),
             location: "global".into(),
             model_id: MODEL.into(),
-            service_account: SERVICE_ACCOUNT.into(),
+            service_account: "test-vertex@system-test.iam.gserviceaccount.com".into(),
         },
         AUTH.into(),
         super::super::smoke::config().policy,
@@ -40,7 +40,7 @@ async fn post(
         .header("content-type", "application/json")
         .header("origin", "http://localhost:18782")
         .header("cookie", cookie)
-        .header("x-foundry-csrf", csrf);
+        .header("x-studio-csrf", csrf);
     if let Some(authority) = authority {
         request = request.header("authorization", format!("Bearer {authority}"));
     }
@@ -107,7 +107,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     let listed = body(listed).await;
     assert_eq!(listed["providers"], json!([PROVIDER]));
     assert_eq!(listed["configured"], true);
-    let create = json!({"operationId":connection,"provider":PROVIDER,"label":"Foundry Vertex"});
+    let create = json!({"operationId":connection,"provider":PROVIDER,"label":"Studio Vertex"});
     assert!(
         execute(&state, &cfg, "budget.policy", &json!({"scope":scope}))
             .await

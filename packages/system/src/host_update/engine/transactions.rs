@@ -50,7 +50,9 @@ impl Engine<'_> {
         )? {
             return self.checked_platform(cached);
         }
-        let uri = self.source.immutable_manifest_uri(id)?;
+        let uri = self
+            .source
+            .immutable_manifest_uri(id, &self.config.update_manifest_uri)?;
         let value = stage::resolve(self.source, &self.state, &uri, &self.pem)?;
         ensure!(
             value.release.release_id == id,
@@ -140,15 +142,49 @@ impl Engine<'_> {
         request: &Request,
         before: Selection,
     ) -> Result<Value> {
+        self.apply_resolved_policy(resolved, request, before, None, None)
+    }
+    pub(super) fn apply_resolved_policy(
+        &self,
+        resolved: Resolved,
+        request: &Request,
+        before: Selection,
+        binding: Option<(
+            crate::release_tracks::Track,
+            crate::release_tracks::TrackRelease,
+        )>,
+        migration: Option<super::super::state::Migration>,
+    ) -> Result<Value> {
+        ensure!(
+            !self.state.path("reader-journal.json")?.exists(),
+            "finish pending reader installation before application updates"
+        );
         let installed = self.host.installed()?;
-        let plan = plan::build(
+        let retired = migration
+            .as_ref()
+            .map(|m| m.retired_services.clone())
+            .unwrap_or_default();
+        let plan = plan::build_with_retirement(
             &resolved.release,
             &resolved.catalog,
             &before,
             &installed,
             request,
+            &retired,
         )?;
-        let proposed = plan::applied(&resolved.release, &plan, &before.current, &installed);
+        let mut proposed = plan::applied(&resolved.release, &plan, &before.current, &installed);
+        let track_observation = if let Some((track, entry)) = binding {
+            let digest = entry.digest()?;
+            proposed.track = Some(track);
+            proposed.manifest_digest = Some(digest.clone());
+            proposed.feature_flags = entry.feature_flags;
+            Some(super::super::state::TrackObservation {
+                generation: entry.generation,
+                digest,
+            })
+        } else {
+            None
+        };
         if let Some(held) = self
             .state
             .read::<super::super::state::HeldRelease>("held-release.json")?
@@ -163,11 +199,12 @@ impl Engine<'_> {
                 self.host.health()?["healthy"] == true,
                 "unchanged tenant is unhealthy"
             );
-            let selected = Selection {
+            let mut selected = Selection {
                 current: Some(proposed),
                 highest_generation: before.highest_generation.max(resolved.release.generation),
                 ..before
             };
+            Self::bind_observation(&mut selected, track_observation);
             self.state.write("selection.json", &selected)?;
             return Ok(
                 json!({"status":"ready","changed":false,"release_id":resolved.release.release_id}),
@@ -194,24 +231,65 @@ impl Engine<'_> {
             services: plan.services.clone(),
             before: before.clone(),
             proposed: proposed.clone(),
+            migration,
+            track_observation,
         };
         self.state.write("journal.json", &journal)?;
-        self.settings_progress("restarting", &plan.services)?;
-        let health = self.host.apply(&path, &plan.services).and_then(|health| {
-            self.settings_progress("verifying", &plan.services)?;
-            ensure!(
-                health["healthy"] == true,
-                "updated services failed readiness"
-            );
-            let all = self.host.health()?;
-            ensure!(
-                all["healthy"] == true,
-                "complete catalog failed post-update health"
-            );
-            Ok(all)
-        });
+        self.finish_journal(&journal, &path)
+    }
+    fn bind_observation(
+        selection: &mut Selection,
+        observation: Option<super::super::state::TrackObservation>,
+    ) {
+        if let Some(observation) = observation {
+            let track = selection
+                .current
+                .as_ref()
+                .and_then(|current| current.track)
+                .expect("track observation has a verified track");
+            selection.track = Some(track);
+            selection.track_observations.insert(track, observation);
+        }
+    }
+    pub(super) fn finish_journal(&self, journal: &Journal, path: &Path) -> Result<Value> {
+        let prior = journal
+            .before
+            .current
+            .as_ref()
+            .context("prior selection missing")?;
+        let retired = journal
+            .migration
+            .as_ref()
+            .map(|m| m.retired_services.clone())
+            .unwrap_or_default();
+        let controller_changed = prior.artifacts.get("system-helper")
+            != journal.proposed.artifacts.get("system-helper")
+            && self.reader_may_change_to(journal.proposed.artifacts.get("system-helper"))?;
+        self.settings_progress("restarting", &journal.services)?;
+        let health = self
+            .host
+            .transition(
+                path,
+                &journal.services,
+                &prior.catalog,
+                &retired,
+                controller_changed,
+            )
+            .and_then(|health| {
+                self.settings_progress("verifying", &journal.services)?;
+                ensure!(
+                    health["healthy"] == true,
+                    "updated services failed readiness"
+                );
+                let all = self.host.health()?;
+                ensure!(
+                    all["healthy"] == true,
+                    "complete catalog failed post-update health"
+                );
+                Ok(all)
+            });
         if let Err(error) = health {
-            let recovery = self.restore(&journal);
+            let recovery = self.restore(journal);
             if recovery.is_ok() {
                 self.state.write(
                     "held-release.json",
@@ -227,21 +305,27 @@ impl Engine<'_> {
                 "update failed and rollback requires recovery; journal retained: {error:#}"
             );
         }
-        let selected = Selection {
-            schema_version: 1,
-            highest_generation: before.highest_generation.max(resolved.release.generation),
-            current: Some(proposed),
-            previous: before.current.clone(),
-            pins: before.pins,
-            track: before.track,
-            track_observations: before.track_observations,
-        };
+        let selected = Self::committed_selection(journal);
         self.state.write("selection.json", &selected)?;
         self.state.remove("journal.json")?;
         let cleanup_held = self.cleanup().err().map(|error| error.to_string());
         Ok(
-            json!({"status":"ready","changed":true,"release_id":resolved.release.release_id,"services":plan.services,"cleanup_held":cleanup_held}),
+            json!({"status":"ready","changed":true,"release_id":journal.proposed.release_id,
+            "services":journal.services,"retired_services":retired,"cleanup_held":cleanup_held}),
         )
+    }
+    pub(super) fn committed_selection(journal: &Journal) -> Selection {
+        let mut selected = Selection {
+            current: Some(journal.proposed.clone()),
+            previous: journal.before.current.clone(),
+            highest_generation: journal
+                .before
+                .highest_generation
+                .max(journal.proposed.generation),
+            ..journal.before.clone()
+        };
+        Self::bind_observation(&mut selected, journal.track_observation.clone());
+        selected
     }
     pub(super) fn verify_receipt(&self, applied: &Applied) -> Result<()> {
         self.verified_receipt(applied).map(|_| ())
@@ -311,7 +395,24 @@ impl Engine<'_> {
             &self.config.release_dir,
         )?;
         ensure!(
-            self.host.apply(&path, &journal.services)?["healthy"] == true
+            self.host.transition(
+                &path,
+                &{
+                    let mut services = journal.services.clone();
+                    if let Some(migration) = &journal.migration {
+                        services.extend(migration.retired_services.iter().cloned());
+                        services.sort();
+                        services.dedup();
+                    }
+                    services
+                },
+                &journal.proposed.catalog,
+                &Default::default(),
+                old.artifacts.get("system-helper")
+                    != journal.proposed.artifacts.get("system-helper")
+                    && self.reader_may_change_to(old.artifacts.get("system-helper"))?
+            )?["healthy"]
+                == true
                 && self.host.health()?["healthy"] == true,
             "prior release failed rollback readiness"
         );
@@ -321,6 +422,10 @@ impl Engine<'_> {
     }
     pub fn rollback(&self) -> Result<Value> {
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+        ensure!(
+            !self.state.path("reader-journal.json")?.exists(),
+            "finish pending reader installation before application rollback"
+        );
         ensure!(
             !self.state.path("quiesced.json")?.exists(),
             "cannot roll back during image replacement"
@@ -349,7 +454,9 @@ impl Engine<'_> {
         let target = self.verified_receipt(previous)?;
         let services =
             plan::rollback_services(current, previous, &target, &self.host.installed()?)?;
-        if services.is_empty() {
+        if services.is_empty()
+            && current.artifacts.get("system-helper") == previous.artifacts.get("system-helper")
+        {
             ensure!(
                 current.artifacts == previous.artifacts && current.catalog == previous.catalog,
                 "rollback has binding changes without a restartable service; explicit reconciliation required"
@@ -381,6 +488,8 @@ impl Engine<'_> {
             services,
             before,
             proposed: current.clone(),
+            migration: None,
+            track_observation: None,
         };
         self.state.write("journal.json", &journal)?;
         self.restore(&journal)

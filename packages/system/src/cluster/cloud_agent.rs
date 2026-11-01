@@ -79,12 +79,12 @@ pub fn secrets(
         );
     }
     ensure!(
-        native["ADAM_FOUNDRY_SERVICE_AUDIENCE"]
+        native["ADAM_STUDIO_SERVICE_AUDIENCE"]
             .as_str()
-            .unwrap_or("adam-foundry")
-            == studio["FOUNDRY_ADAM_SERVICE_AUDIENCE"]
+            .unwrap_or("adam-studio")
+            == studio["STUDIO_HARNESS_SERVICE_AUDIENCE"]
                 .as_str()
-                .unwrap_or("adam-foundry"),
+                .unwrap_or("adam-studio"),
         "Studio/native assertion audience differs"
     );
     ensure!(
@@ -99,15 +99,14 @@ pub fn secrets(
         "native cloud runtime cannot override compiled AX backend"
     );
     ensure!(
-        native["ADAM_FOUNDRY_SERVICE_SECRET"] == studio["FOUNDRY_ADAM_SERVICE_SECRET"],
+        native["ADAM_STUDIO_SERVICE_SECRET"] == studio["STUDIO_HARNESS_SERVICE_SECRET"],
         "Studio/native service secret differs"
     );
     let routes: Value =
-        serde_json::from_str(text(native, "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON")?)
+        serde_json::from_str(text(native, "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON")?)
             .map_err(|_| anyhow::anyhow!("invalid native organization routes"))?;
-    let bindings: Value =
-        serde_json::from_str(text(studio, "FOUNDRY_ORGANIZATION_EXECUTION_JSON")?)
-            .map_err(|_| anyhow::anyhow!("invalid Studio organization routes"))?;
+    let bindings: Value = serde_json::from_str(text(studio, "STUDIO_ORGANIZATION_EXECUTION_JSON")?)
+        .map_err(|_| anyhow::anyhow!("invalid Studio organization routes"))?;
     ensure!(
         routes == bindings,
         "Studio/native organization routes differ"

@@ -174,7 +174,7 @@ impl ProviderRecipe {
                     "tuara",
                     "api",
                     "https://tuara.com/router/v1",
-                    "FOUNDRY_TUARA_API_KEY",
+                    "STUDIO_TUARA_API_KEY",
                     execution["modelId"]
                         .as_str()
                         .ok_or_else(|| anyhow::anyhow!("missing Tuara execution model"))?,

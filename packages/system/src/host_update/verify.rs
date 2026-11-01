@@ -69,7 +69,7 @@ mod tests {
             .verifying_key()
             .to_public_key_pem(LineEnding::LF)
             .expect("fixture public key");
-        let payload=serde_json::to_vec(&json!({"schema_version":1,"generation":1,"release_id":"r1","system_version":"0.1.12","platform":"linux-x86_64","catalog":{"uri":"gs://oss-foundry-system-artifacts/r1/catalog.json","sha256":"a".repeat(64),"bytes":12},"artifacts":{"studio":{"kind":"application","version":"0.1.12","uri":"gs://oss-foundry-system-artifacts/r1/studio.tar.gz","sha256":"b".repeat(64),"bytes":100,"source_commit":"c".repeat(40)}},"compatibility":{"host_protocol_min":1,"host_protocol_max":1,"backward_compatible":true,"store_schema_ranges":{},"authored_owner_revision":null}})).expect("payload");
+        let payload=serde_json::to_vec(&json!({"schema_version":1,"generation":1,"release_id":"r1","system_version":"0.1.12","platform":"linux-x86_64","catalog":{"uri":"gs://system-test-system-artifacts/r1/catalog.json","sha256":"a".repeat(64),"bytes":12},"artifacts":{"studio":{"kind":"application","version":"0.1.12","uri":"gs://system-test-system-artifacts/r1/studio.tar.gz","sha256":"b".repeat(64),"bytes":100,"source_commit":"c".repeat(40)}},"compatibility":{"host_protocol_min":1,"host_protocol_max":1,"backward_compatible":true,"store_schema_ranges":{},"authored_owner_revision":null}})).expect("payload");
         let signature: Signature = key.sign(&payload);
         let bytes=serde_json::to_vec(&json!({"schema_version":1,"key_id":"test-key","payload":STANDARD.encode(payload),"signature":STANDARD.encode(signature.to_der().as_bytes())})).expect("envelope");
         (bytes, pem)

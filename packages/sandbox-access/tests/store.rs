@@ -120,22 +120,22 @@ fn malformed_or_exposed_state_fails_closed() {
 }
 
 #[test]
-fn standalone_store_is_an_operator_selected_single_foundry_boundary() {
+fn standalone_store_is_an_operator_selected_single_studio_boundary() {
     use system_sandbox_access::config::DeploymentProfile;
     let root = tempfile::tempdir().expect("private test state");
     assert!(
         Store::open(root.path())
             .expect("hosted store")
-            .prepare("foundry")
+            .prepare("studio")
             .is_err()
     );
-    let store = Store::open_for_profile(root.path(), DeploymentProfile::StandaloneFoundry)
+    let store = Store::open_for_profile(root.path(), DeploymentProfile::Standalone, Some("studio"))
         .expect("explicit standalone store");
-    let binding = store.prepare("foundry").expect("own workspace");
-    assert_eq!(binding.workspace_id, "foundry");
-    assert_eq!(binding.team_namespace, "team-foundry");
-    assert_eq!(binding.sandbox_namespace, "sandbox-foundry");
-    assert_eq!(binding.tenant_principal, "tenant:foundry");
+    let binding = store.prepare("studio").expect("own workspace");
+    assert_eq!(binding.workspace_id, "studio");
+    assert_eq!(binding.team_namespace, "team-studio");
+    assert_eq!(binding.sandbox_namespace, "sandbox-studio");
+    assert_eq!(binding.tenant_principal, "tenant:studio");
     assert!(store.prepare("tenant-a").is_err());
     assert!(store.prepare("platform").is_err());
     store.publish(binding).expect("persist enrollment");
@@ -143,5 +143,38 @@ fn standalone_store_is_an_operator_selected_single_foundry_boundary() {
         Store::open(root.path()).is_err(),
         "hosted startup cannot adopt standalone state"
     );
-    assert!(Store::open_for_profile(root.path(), DeploymentProfile::StandaloneFoundry).is_ok());
+    assert!(
+        Store::open_for_profile(root.path(), DeploymentProfile::Standalone, Some("studio")).is_ok()
+    );
+}
+
+#[test]
+fn stored_authority_field_migrates_without_changing_tenant_or_principal() {
+    let root = tempfile::tempdir().expect("private state");
+    let store = Store::open(root.path()).expect("hosted store");
+    let mut binding = store.prepare("tenant-a").expect("tenant");
+    binding.studio_ca_pem = Some("retained public trust".into());
+    let mut stored = serde_json::to_value(&binding).expect("binding JSON");
+    let fields = stored.as_object_mut().expect("binding object");
+    let trust = fields.remove("studio_ca_pem").expect("stored public trust");
+    fields.insert("legacy_ca_pem".into(), trust);
+    let path = root.path().join("bindings.json");
+    fs::write(
+        &path,
+        serde_json::to_vec(&serde_json::json!({"tenant-a":stored})).expect("legacy binding JSON"),
+    )
+    .expect("write legacy binding");
+    let reopened = Store::open(root.path()).expect("migrate stored authority field");
+    assert_eq!(
+        reopened.binding("tenant-a").expect("read binding"),
+        Some(binding)
+    );
+    let canonical: serde_json::Value =
+        serde_json::from_slice(&fs::read(path).expect("read canonical state"))
+            .expect("canonical binding JSON");
+    assert_eq!(
+        canonical["tenant-a"]["studio_ca_pem"],
+        "retained public trust"
+    );
+    assert!(canonical["tenant-a"].get("legacy_ca_pem").is_none());
 }

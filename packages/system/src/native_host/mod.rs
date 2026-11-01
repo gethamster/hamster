@@ -21,12 +21,48 @@ pub fn installed_catalog(config_path: &Path) -> Result<Value> {
         config.state_dir.join("host-catalog.json"),
     )?)?)
 }
+/// Install a signature-verified reader without replacing the installed service catalog.
+pub(crate) fn install_reader(config_path: &Path, launcher: &Path) -> Result<()> {
+    lifecycle::root()?;
+    let config = Config::read(config_path)?;
+    crate::native_install::host::verify_update_parents(&config)?;
+    let target = PathBuf::from("/usr/local/bin/system");
+    #[cfg(test)]
+    let target = if mock::enabled() {
+        config
+            .state_dir
+            .parent()
+            .context("mock root missing")?
+            .join("bin/system")
+    } else {
+        target
+    };
+    crate::native_install::host::install_verified_cli(launcher, &target)
+}
+
 pub fn apply_catalog(
     config_path: &Path,
     catalog_path: &Path,
     services: &[String],
 ) -> Result<Value> {
     lifecycle::apply_catalog(config_path, catalog_path, services)
+}
+pub(crate) fn transition_catalog(
+    config_path: &Path,
+    catalog_path: &Path,
+    services: &[String],
+    previous: &Value,
+    retired: &std::collections::BTreeSet<String>,
+    controller_changed: bool,
+) -> Result<Value> {
+    lifecycle::transition_catalog(
+        config_path,
+        catalog_path,
+        services,
+        previous,
+        retired,
+        controller_changed,
+    )
 }
 pub fn health(config_path: &Path, services: &[String]) -> Result<Value> {
     lifecycle::health(config_path, services)

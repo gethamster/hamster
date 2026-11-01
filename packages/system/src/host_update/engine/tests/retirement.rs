@@ -1,0 +1,97 @@
+use super::*;
+use std::collections::BTreeSet;
+fn fixture() -> Fixture {
+    let f = Fixture::new();
+    rollback::rewrite_release(&f, "r2", |_, catalog, _| {
+        catalog["profile"]["services"]
+            .as_object_mut()
+            .unwrap()
+            .remove("studio");
+        catalog["order"] = json!(["database"]);
+    });
+    tracks::publish(&f, "r2", 2, true);
+    f
+}
+#[test]
+fn retirement_requires_exact_operator_digest_and_never_applies_from_poll() -> Result<()> {
+    let f = fixture();
+    let engine = f.engine();
+    assert_eq!(engine.poll()?["status"], "held");
+    assert!(f.host.calls.borrow().is_empty());
+    let retired = BTreeSet::from(["studio".into()]);
+    let plan = engine.retire_services(true, &retired, None)?;
+    let digest = plan["manifest_digest"].as_str().unwrap();
+    assert!(
+        engine
+            .retire_services(false, &retired, Some(&"0".repeat(64)))
+            .is_err()
+    );
+    assert!(
+        engine
+            .retire_services(true, &BTreeSet::from(["database".into()]), None)
+            .is_err()
+    );
+    assert!(f.host.calls.borrow().is_empty());
+    engine.retire_services(false, &retired, Some(digest))?;
+    assert!(
+        f.host.catalog.borrow()["profile"]["services"]
+            .get("studio")
+            .is_none()
+    );
+    assert_eq!(engine.status()?["manifest_digest"], digest);
+    assert_eq!(
+        engine.status()?["feature_flags"]["studio.release-details"],
+        true
+    );
+    Ok(())
+}
+#[test]
+fn interrupted_retirement_retains_complete_track_snapshot_and_resumes_exact_operation() -> Result<()>
+{
+    let f = fixture();
+    let engine = f.engine();
+    let retired = BTreeSet::from(["studio".into()]);
+    let plan = engine.retire_services(true, &retired, None)?;
+    let digest = plan["manifest_digest"].as_str().unwrap();
+    f.host.interrupt.set(true);
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.retire_services(
+            false,
+            &retired,
+            Some(digest)
+        )))
+        .is_err()
+    );
+    let journal = engine.state.read::<Journal>("journal.json")?.unwrap();
+    assert_eq!(journal.proposed.manifest_digest.as_deref(), Some(digest));
+    assert!(journal.proposed.feature_flags["studio.release-details"]);
+    assert!(journal.track_observation.is_some());
+    assert_eq!(engine.poll()?["status"], "recovery_required");
+    assert!(
+        engine
+            .retire_services(false, &retired, Some(&"0".repeat(64)))
+            .is_err()
+    );
+    engine.retire_services(false, &retired, Some(digest))?;
+    assert!(!engine.state.path("journal.json")?.exists());
+    assert_eq!(engine.status()?["manifest_digest"], digest);
+    engine.rollback()?;
+    assert!(
+        f.host.catalog.borrow()["profile"]["services"]
+            .get("studio")
+            .is_some()
+    );
+    Ok(())
+}
+#[test]
+fn ordinary_track_journal_binds_flags_before_host_mutation() -> Result<()> {
+    let f = Fixture::new();
+    tracks::publish(&f, "r2", 2, true);
+    let engine = f.engine();
+    f.host.interrupt.set(true);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.poll())).is_err());
+    let journal = engine.state.read::<Journal>("journal.json")?.unwrap();
+    assert!(journal.proposed.manifest_digest.is_some());
+    assert!(journal.proposed.feature_flags["studio.release-details"]);
+    Ok(())
+}

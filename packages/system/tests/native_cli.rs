@@ -31,7 +31,7 @@ fn success(args: &[&str]) -> Value {
 #[test]
 fn installed_cli_initializes_and_renders_both_scopes_without_docker() {
     let temp = tempfile::tempdir().unwrap();
-    for scope in ["local", "foundry"] {
+    for scope in ["local", "standalone"] {
         let state = temp.path().join(scope);
         let path = state.to_str().unwrap();
         assert_eq!(
@@ -89,7 +89,11 @@ fn installed_cli_initializes_and_renders_both_scopes_without_docker() {
                 .unwrap()
                 .starts_with("127.0.0.1:")
         );
-        let other = if scope == "local" { "foundry" } else { "local" };
+        let other = if scope == "local" {
+            "standalone"
+        } else {
+            "local"
+        };
         assert!(!run(&["local", "render", other, path]).status.success());
         assert_eq!(
             fs::read(state.join("credentials.json")).unwrap(),
@@ -161,7 +165,7 @@ fn component_plan_is_packaged_explicit_and_scope_bound() {
     let first = success(&[
         "setup",
         "component-plan",
-        "foundry",
+        "standalone",
         path,
         "deliver",
         "system-source",
@@ -169,7 +173,7 @@ fn component_plan_is_packaged_explicit_and_scope_bound() {
     let second = success(&[
         "setup",
         "component-plan",
-        "foundry",
+        "standalone",
         path,
         "system-source",
         "deliver",
@@ -179,7 +183,7 @@ fn component_plan_is_packaged_explicit_and_scope_bound() {
     assert_eq!(first[0]["kind"], "project-registration");
     for selection in ["all", "system", "hello", "forged", "Deliver", "../deliver"] {
         assert!(
-            !run(&["setup", "component-plan", "foundry", path, selection])
+            !run(&["setup", "component-plan", "standalone", path, selection])
                 .status
                 .success()
         );
@@ -190,7 +194,7 @@ fn component_plan_is_packaged_explicit_and_scope_bound() {
             .success()
     );
     assert!(
-        !run(&["setup", "component-plan", "foundry", path])
+        !run(&["setup", "component-plan", "standalone", path])
             .status
             .success()
     );
@@ -198,7 +202,7 @@ fn component_plan_is_packaged_explicit_and_scope_bound() {
         !run(&[
             "setup",
             "component-plan",
-            "foundry",
+            "standalone",
             path,
             "deliver",
             "deliver"
@@ -210,7 +214,7 @@ fn component_plan_is_packaged_explicit_and_scope_bound() {
         !run(&[
             "setup",
             "component-plan",
-            "foundry",
+            "standalone",
             path,
             "deliver",
             "--catalog",
@@ -227,7 +231,12 @@ fn component_connection_commands_are_explicit_and_never_fall_back_to_generic_set
     for command in ["component-connection-enroll", "component-connection-status"] {
         for args in [
             vec!["setup", command],
-            vec!["setup", command, "foundry", state.path().to_str().unwrap()],
+            vec![
+                "setup",
+                command,
+                "standalone",
+                state.path().to_str().unwrap(),
+            ],
             vec![
                 "setup",
                 command,
@@ -238,7 +247,7 @@ fn component_connection_commands_are_explicit_and_never_fall_back_to_generic_set
             vec![
                 "setup",
                 command,
-                "foundry",
+                "standalone",
                 state.path().to_str().unwrap(),
                 "system",
             ],

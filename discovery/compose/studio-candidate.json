@@ -2,7 +2,7 @@
   "services": {
     "adam": {
       "image": "${CANDIDATE_ADAM_IMAGE:?Set qualified digest-pinned Adam image}",
-      "container_name": "hamster-foundry-workspace-${CANDIDATE}-adam",
+      "container_name": "hamster-studio-workspace-${CANDIDATE}-adam",
       "command": [
         "branch-agent",
         "serve",
@@ -15,7 +15,7 @@
       ],
       "volumes": [
         "adam-data:/data",
-        "adam-access:/run/foundry:ro"
+        "adam-access:/run/studio:ro"
       ],
       "networks": [
         "control"

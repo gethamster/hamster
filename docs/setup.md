@@ -11,23 +11,28 @@ The CLI entrypoint is in `apps/cli`, with its orchestration library in
 `packages/system`. Install it from the repository root with
 `cargo install --locked --path packages/system --bin system`.
 Studio (`apps/studio`) owns shared product state and authorization; the native
-agent (`apps/agent`) calls those APIs. Adam, Horde, Releases, and Signals remain
-upstream services with their own state. The six component directories and
+agent (`apps/agent`) calls those APIs. Adam is the agent SDK; Releases and Signals are upstream services with their own
+state. System runs its native Discovery and Delivery roles through Adam and OpenShell. The older Horde Run integration remains separate and still has callers. The six component directories and
 `distribution` declare how the services are composed; they do not grant access
 to another component's database.
 
-`foundry` and `local` remain installation scopes. Studio's executable and
-`FOUNDRY_*` environment variables keep their compatibility names. A source move
+`standalone` and `local` are installation scopes. Studio's executable and
+`STUDIO_*` environment variables name the application. A source move
 does not replace stored project bindings, credentials, volumes, or receipts.
 Keep all private installation data outside the complete System checkout,
 including outside sibling application directories.
 
-## Delivery API
+## Retained Delivery administration API
+
+The following setup, observation, and registration instructions apply to the
+retained component composition. They are not prerequisites for the native
+System/OpenShell runtime and do not authorize a new Horde release. Preserve
+existing operation IDs and component-owned state when maintaining that composition.
 
 The Rust `system` CLI uses Delivery's dedicated authenticated administration
 listener. This listener is separate from the project-scoped agent bridge.
 Compose puts it on a dedicated bridge network with no other service attached
-and publishes port 8091 only on host loopback (Foundry 17307, Local 17407).
+and publishes port 8091 only on host loopback (Studio 17307, Local 17407).
 The bridge is not marked `internal`: Docker Desktop can suppress published
 ports on internal networks. Separation from worker networks, the explicit
 loopback binding, and administrator authentication protect this listener;
@@ -86,7 +91,7 @@ old settings as current: inspect the current configuration and use a new
 operation key to express the new intent. CLI reports contain operation IDs,
 kinds, and states, without settings or credentials.
 
-## Native CLI and bootstrap
+## Retained composition bootstrap
 
 `system` is the Rust installation CLI. It initializes private declarative
 configuration, renders Compose, manages local lifecycle operations, publishes
@@ -122,22 +127,22 @@ on upgrade without exposing them to the browser or agent process. The service
 owns its durable release observation outbox; a Signals outage does not change
 the result of a release.
 
-## Agent-owned builds
+## Retained composition builds
 
 The delivery agent builds, validates, and publishes artifacts from its OpenShell
 sandbox. Installation does not register a separate publisher executable or
 registry reservation service.
 
-## Operational observations
+## Retained composition observations
 
 Bootstrap creates a disabled `config/operational-observations.json` policy
 with one source entry per installation project. Set `enabled` and an explicit
 `start_cursor` for the desired source entries, then apply through Delivery:
 
 ```sh
-system setup local-plan foundry /private/installation operational-observations
-system setup local-apply foundry /private/installation operational-observations
-system setup local-status foundry /private/installation operational-observations
+system setup local-plan studio /private/installation operational-observations
+system setup local-apply studio /private/installation operational-observations
+system setup local-status studio /private/installation operational-observations
 ```
 
 The default `all` selection leaves this policy untouched. System binds the
@@ -167,25 +172,25 @@ unrestricted repair work. Worker failures and held previews are the initial
 coverage; service probes, controller heartbeat monitoring, and recovery of a
 failed host require separate evidence.
 
-## Explicit component registration
+## Retained component registration
 
 The native binary embeds `distribution/catalogs/component-catalog.v1.json` and validates it
 against the independent packaged `legacy-bindings.v1.json`. There is no catalog
 file or environment override. The catalog separates owning repository identity,
 source subdirectory, Delivery repository slug, and WALGIT namespace/name.
 Component identity is not an artifact label. Local Hello, Calculator and Notes
-retain absent/null components; Foundry `system` retains the legacy Signals
+retain absent/null components; Studio `system` retains the legacy Signals
 canary UUID `cf138992-6bec-59f7-bbe8-8218a9ed3312`. This change does not touch its
 original Run `f4ffa6a3-8351-467a-a170-7c7576cf12fc`.
 
-Select only the proposed owning Foundry entries `discover` (gethamster/adam),
+Select only the proposed owning Studio entries `discover` (gethamster/adam),
 `deliver` (gethamster/horde), `signals` (gethamster/signals), and `system-source`
 (gethamster/system):
 
 ```sh
-system setup component-plan foundry <state-dir> deliver system-source
-system setup component-apply foundry <state-dir> deliver system-source
-system setup component-status foundry <state-dir> deliver system-source
+system setup component-plan studio <state-dir> deliver system-source
+system setup component-apply studio <state-dir> deliver system-source
+system setup component-status studio <state-dir> deliver system-source
 ```
 
 Plan needs no token. Apply and status use the existing private loopback endpoint
@@ -236,17 +241,17 @@ owner must run the actual native System producer against the actual candidate
 Delivery server, package-context checks, coverage and full repository gates
 before publication. Fixtures do not qualify that producer/consumer boundary.
 
-## Connecting a registered component to Studio
+## Connecting a retained Run component to Studio
 
 A registered owning component can receive a separate Horde-only Studio repository
 connection through System's private installation owner:
 
 ```sh
-system setup component-connection-enroll foundry <state-dir> discover
-system setup component-connection-status foundry <state-dir> discover
+system setup component-connection-enroll studio <state-dir> discover
+system setup component-connection-status studio <state-dir> discover
 ```
 
-These commands currently support the installed Foundry host-Docker profile. They
+These commands currently support the installed Studio host-Docker profile. They
 select one owning entry from the compiled component catalog and require its
 existing successful authenticated Delivery registration receipt. They do not
 register a missing project. Run enrollment during quiescent installation

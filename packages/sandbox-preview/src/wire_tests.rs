@@ -117,7 +117,7 @@ fn grpc(body: Body) -> Response<Body> {
         .body(body)
         .expect("gRPC response")
 }
-async fn foundry(State(w): State<Wire>, request: Request<Body>) -> Response<Body> {
+async fn studio(State(w): State<Wire>, request: Request<Body>) -> Response<Body> {
     let path = request.uri().path().to_owned();
     if path == "/internal/sandbox/authorize" {
         assert_eq!(
@@ -246,7 +246,7 @@ async fn access(State(w): State<Wire>, request: Request<Body>) -> Response<Body>
             let Some(tcp_forward_frame::Payload::Data(data))=frame.payload else {panic!("expected data")};http.extend(data);
         }
         w.seen.lock().expect("fixture lock").push(String::from_utf8(http).expect("HTTP"));
-        let bytes=b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nContent-Type: text/plain\r\nSet-Cookie: foundry=evil; Domain=.tryhamster.dev\r\nConnection: close\r\n\r\npreview-ok";
+        let bytes=b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nContent-Type: text/plain\r\nSet-Cookie: studio=evil; Domain=.tryhamster.dev\r\nConnection: close\r\n\r\npreview-ok";
         for chunk in bytes.chunks(17) {yield Ok::<_,std::io::Error>(hyper::body::Frame::data(packed(TcpForwardFrame {payload:Some(tcp_forward_frame::Payload::Data(chunk.to_vec()))})));}
         let mut trailers=HeaderMap::new();trailers.insert("grpc-status","0".parse().expect("status"));yield Ok::<_,std::io::Error>(hyper::body::Frame::trailers(trailers));
     };
@@ -269,12 +269,12 @@ async fn actual_tls_session_authority_and_fragmented_forward_preserve_final_gues
             .image
             .clone(),
     };
-    let foundry = Server::new(Router::new().fallback(foundry).with_state(w.clone())).await;
+    let studio = Server::new(Router::new().fallback(studio).with_state(w.clone())).await;
     let access = Server::new(Router::new().fallback(access).with_state(w.clone())).await;
     let enrolled = &fixture.app.config.tenants["https://tenant-a.tryhamster.dev"];
     let tenant = Tenant {
-        foundry_origin: foundry.origin.clone(),
-        http: crate::config::client(&foundry.pem).expect("pinned client"),
+        studio_origin: studio.origin.clone(),
+        http: crate::config::client(&studio.pem).expect("pinned client"),
         id: enrolled.id.clone(),
         origin: enrolled.origin.clone(),
         identity: system_identity::ServiceClient::load(&identity.path).unwrap(),
@@ -330,7 +330,7 @@ async fn actual_tls_session_authority_and_fragmented_forward_preserve_final_gues
         .header("host", format!("pv-{}.tryhamster.dev", "0".repeat(32)))
         .header("cookie", &fixture.cookie)
         .header("authorization", "never-forward")
-        .header("x-foundry-private", "never-forward")
+        .header("x-studio-private", "never-forward")
         .body(Body::empty())
         .expect("request");
     let response = backend
@@ -350,10 +350,10 @@ async fn actual_tls_session_authority_and_fragmented_forward_preserve_final_gues
         assert!(seen[0].starts_with("GET /hello?x=1 HTTP/1.1"));
         for blocked in [
             "never-forward",
-            "foundry-session",
+            "studio-session",
             "authorization:",
             "cookie:",
-            "x-foundry-",
+            "x-studio-",
         ] {
             assert!(!seen[0].contains(blocked));
         }

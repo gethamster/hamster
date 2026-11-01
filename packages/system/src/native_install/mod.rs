@@ -97,7 +97,7 @@ struct Receipt {
 fn recorded_offset(receipt: &Receipt) -> Result<u16> {
     let base: u16 = match receipt.scope.as_str() {
         "local" => 17407,
-        "foundry" => 17307,
+        "standalone" => 17307,
         _ => bail!("invalid native installation scope"),
     };
     if let Some(offset) = receipt.port_offset {

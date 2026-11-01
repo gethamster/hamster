@@ -1,4 +1,4 @@
--- Foundry owns external-agent authority; Adam receives no browser credentials.
+-- Studio owns external-agent authority; Adam receives no browser credentials.
 CREATE TABLE agent_connections (
     id UUID PRIMARY KEY,
     actor_id UUID NOT NULL REFERENCES users(id),

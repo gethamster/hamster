@@ -1,6 +1,6 @@
 use super::{
     core::Acceptance,
-    flow::{FEEDBACK, FOUNDRY_FEEDBACK, again},
+    flow::{FEEDBACK, STUDIO_FEEDBACK, again},
     gates::*,
 };
 use anyhow::{Result, ensure};
@@ -20,10 +20,10 @@ impl Acceptance {
                 && url.fragment().is_none(),
             "application endpoint must be scoped loopback HTTP"
         );
-        if self.scope == "foundry" {
+        if self.scope == "standalone" {
             ensure!(
                 matches!(url.port(), Some(17320 | 17330)),
-                "Signals endpoint must use scoped Foundry port"
+                "Signals endpoint must use scoped Studio port"
             );
         }
         let health = self.bytes(
@@ -35,14 +35,14 @@ impl Acceptance {
             10,
         )?;
         ensure!(health.len() <= 65536, "health response exceeds limit");
-        if self.scope == "foundry" {
+        if self.scope == "standalone" {
             let value: Value = serde_json::from_slice(&health)?;
             ensure!(
                 value["status"] == "ok" && value["service"] == "signals",
                 "Signals lacks first agent change"
             );
             ensure!(
-                !revised || value["contract"] == "foundry-v1",
+                !revised || value["contract"] == "studio-v1",
                 "Signals lacks feedback revision"
             );
         } else {
@@ -86,10 +86,10 @@ impl Acceptance {
     pub(super) fn feedback(&mut self, wait: u64) -> Result<Value> {
         let started = Instant::now();
         let (run, preview) = self.ready_preview(wait)?;
-        if self.scope == "foundry" {
+        if self.scope == "standalone" {
             ensure!(
                 !self.has_stage("feedback"),
-                "Foundry feedback already delivered"
+                "Studio feedback already delivered"
             );
         }
         let inspection = self.bridge(
@@ -105,7 +105,7 @@ impl Acceptance {
             .ok_or_else(|| anyhow::anyhow!("workflow steps missing"))?;
         let prior = steps
             .iter()
-            .filter(|s| self.scope == "foundry" || s["kind"] == "agent")
+            .filter(|s| self.scope == "standalone" || s["kind"] == "agent")
             .map(|s| s["name"].clone())
             .collect::<Vec<_>>();
         ensure!(
@@ -129,17 +129,17 @@ impl Acceptance {
         let id = format!("{}-{}-feedback", self.key, self.project);
         let run_id = text(&run, "run_id")?;
         ensure!(valid_id(run_id), "invalid Run ID");
-        let response=self.request("POST",1,&format!("/adam/v1/runs/{run_id}/feedback"),Some(&json!({"tenant_id":self.scope,"project_id":self.project_id,"feedback_id":id,"idempotency_key":id,"target_commit_sha":preview["commit_sha"],"body":if self.scope=="local"{FEEDBACK[self.index()]}else{FOUNDRY_FEEDBACK},"path":if self.scope=="foundry"{json!("internal/signals/server.go")}else{Value::Null},"line":null})),"human",&[])?;
+        let response=self.request("POST",1,&format!("/adam/v1/runs/{run_id}/feedback"),Some(&json!({"tenant_id":self.scope,"project_id":self.project_id,"feedback_id":id,"idempotency_key":id,"target_commit_sha":preview["commit_sha"],"body":if self.scope=="local"{FEEDBACK[self.index()]}else{STUDIO_FEEDBACK},"path":if self.scope=="standalone"{json!("internal/signals/server.go")}else{Value::Null},"line":null})),"human",&[])?;
         let mut identity = safe_identity(&response)?;
         identity["target_commit_sha"] = preview["commit_sha"].clone();
         self.record("feedback", started, identity)
     }
     pub(super) fn release(&mut self, wait: u64) -> Result<Value> {
         let started = Instant::now();
-        if self.scope == "foundry" {
+        if self.scope == "standalone" {
             ensure!(
                 self.has_stage("feedback_revision_committed"),
-                "feedback revision must commit before Foundry release"
+                "feedback revision must commit before Studio release"
             );
         }
         let (run, preview) = self.ready_preview(wait)?;
@@ -174,7 +174,7 @@ impl Acceptance {
         self.verify_app(
             &format!("http://127.0.0.1:{}", self.base + 20 + self.index() as u16),
             &preview,
-            self.scope == "foundry",
+            self.scope == "standalone",
         )?;
         let replay = self.request(
             "POST",
@@ -189,7 +189,7 @@ impl Acceptance {
             "promotion replay changed verified identity"
         );
         self.record("released", started, response.clone())?;
-        if self.scope == "foundry" {
+        if self.scope == "standalone" {
             self.receipt["release_key"] = json!(key);
             self.save()?;
         }

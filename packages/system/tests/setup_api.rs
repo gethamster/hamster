@@ -30,7 +30,7 @@ fn identity_includes_installation_key_and_payload_without_disclosing_them() {
     };
     let id = operation_id("local", &op).unwrap();
     assert_eq!(id, operation_id("local", &op).unwrap());
-    assert_ne!(id, operation_id("foundry", &op).unwrap());
+    assert_ne!(id, operation_id("standalone", &op).unwrap());
     assert!(!id.contains("private-token"));
 }
 

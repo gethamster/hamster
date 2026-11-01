@@ -6,4 +6,4 @@ The Rust build assembles module-owned deployment inputs using `assembly.v1.json`
 
 After review and a clean merged commit, build and verify the native agent with `apps/agent/scripts/package.sh`. Run `python3 scripts/package-distribution.py --help` for assembly inputs. The package command binds the merged commit/tree, qualified native deployment identity, changed image archives, Studio executable/assets/migrations, upstream image/source identities, and asset checksums. Publish the resulting assets explicitly to the private `gethamster/system` release; this does not trigger deployment or promotion.
 
-Qualify the same resources and artifacts in isolation before updating Foundry, then Local. Keep configuration, secrets, runtime locks, database backups, and transcripts outside the source and release resources. Releases remains the authority for product preview and promotion.
+Qualify the same resources and artifacts in isolation before updating Studio, then Local. Keep configuration, secrets, runtime locks, database backups, and transcripts outside the source and release resources. Releases remains the authority for product preview and promotion.

@@ -26,7 +26,7 @@ fn node_launch_checks_actual_and_token_references_to_the_clickstack_payload() ->
         artifacts.insert(name.into(), artifact);
     }
     let config: Config = serde_json::from_value(
-        json!({"schema_version":1,"installation_id":"","tenant_id":"qualification","public_origin":"https://qualification.tryhamster.dev","state_dir":data,"release_dir":parent.join("release"),"catalog_path":parent.join("release/catalog.json"),"enrollment":"deferred","artifact_bucket":"oss-foundry-system-artifacts","status_bucket":"oss-foundry-tenant-state","status_prefix":"runtime-status/qualification/","update_manifest_uri":"gs://oss-foundry-system-artifacts/channels/stable.json","trusted_public_key":parent.join("key.pem")}),
+        json!({"schema_version":1,"installation_id":"","tenant_id":"qualification","public_origin":"https://qualification.tryhamster.dev","state_dir":data,"release_dir":parent.join("release"),"catalog_path":parent.join("release/catalog.json"),"enrollment":"deferred","artifact_bucket":"system-test-system-artifacts","status_bucket":"system-test-tenant-state","status_prefix":"runtime-status/qualification/","update_manifest_uri":"gs://system-test-system-artifacts/channels/stable.json","trusted_public_key":parent.join("key.pem")}),
     )?;
     let payload = roots.join(artifacts["clickstack"]["sha256"].as_str().unwrap());
     for argument in [

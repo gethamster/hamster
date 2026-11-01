@@ -67,7 +67,7 @@ fn options(args: &[String]) -> Result<Options> {
     }
     let scope = scope.unwrap_or_else(|| "local".into());
     ensure!(
-        ["local", "foundry"].contains(&scope.as_str()),
+        ["local", "standalone"].contains(&scope.as_str()),
         "invalid installation scope"
     );
     let state = state.map(PathBuf::from).unwrap_or_else(|| {
@@ -111,6 +111,15 @@ struct PortableHost<'a> {
     private_config: Option<&'a Path>,
 }
 impl Host for PortableHost<'_> {
+    fn install_reader(&self, launcher: &Path, digest: &str) -> Result<()> {
+        super::portable_poller::register_launcher(
+            self.state,
+            self.scope,
+            self.private_config,
+            launcher,
+            digest,
+        )
+    }
     fn platform(&self) -> &str {
         platform()
     }
@@ -140,9 +149,33 @@ impl Host for PortableHost<'_> {
         }
         Ok(report)
     }
+    fn transition(
+        &self,
+        catalog: &Path,
+        services: &[String],
+        previous: &Value,
+        retired: &std::collections::BTreeSet<String>,
+        controller_changed: bool,
+    ) -> Result<Value> {
+        let report = updates::transition(
+            self.state,
+            self.scope,
+            catalog,
+            services,
+            self.private_config,
+            previous,
+            retired,
+        )?;
+        if controller_changed {
+            let selected: Value = serde_json::from_slice(&fs::read(catalog)?)?;
+            super::portable_launcher::stage_selected(self.state, &selected)?;
+        }
+        Ok(report)
+    }
     fn cleanup(&self, retained: &std::collections::BTreeSet<String>) -> Result<()> {
         updates::cleanup(self.state, retained)?;
-        super::portable_launcher::cleanup(self.state, retained)
+        let keep = retained_launchers(self.state, retained)?;
+        super::portable_launcher::cleanup(self.state, &keep)
     }
     fn quiesce(&self) -> Result<()> {
         updates::quiesce(self.state, self.scope).map(|_| ())
@@ -227,7 +260,7 @@ fn adopt(
         .version
         .as_ref()
         .context("baseline release required")?;
-    let uri = source.immutable_manifest_uri(release)?;
+    let uri = source.immutable_manifest_uri(release, "")?;
     let mut envelope = Vec::new();
     ensure!(
         source.fetch_uri(&uri, MAX_MANIFEST_BYTES as u64, &mut envelope)?,
@@ -404,6 +437,21 @@ pub(crate) fn dispatch(args: &[String]) -> Result<()> {
     } else {
         return Ok(());
     };
+    if action == "update" {
+        let parsed = options(&args[1..])?;
+        if !parsed.update.retired_services.is_empty()
+            || parsed.update.action == Action::InstallReader
+        {
+            return Ok(());
+        }
+    }
+    // Read-only status must remain available while a reader download needs retry.
+    if state.join("updates/reader-journal.json").exists()
+        && (action == "status"
+            || (action == "update" && options(&args[1..])?.update.action == Action::Status))
+    {
+        return Ok(());
+    }
     if !state.join(CONFIG_FILE).is_file() || state.join("updates/journal.json").exists() {
         return Ok(());
     }
@@ -426,7 +474,8 @@ pub(crate) fn dispatch(args: &[String]) -> Result<()> {
         private_config: None,
     };
     let engine = Engine::new(config, &source, &host)?;
-    let selected = engine.selected_catalog()?;
+    let lease = MaintenanceLease::acquire(&state)?;
+    let selected = engine.controller_catalog_locked()?;
     let baseline: Value = serde_json::from_slice(&fs::read(&engine.config.catalog_path)?)?;
     // Legacy baseline helpers predate portable updates; the bootstrap remains their controller.
     if selected["profile"]["artifacts"]["system-helper"]["sha256"]
@@ -437,11 +486,46 @@ pub(crate) fn dispatch(args: &[String]) -> Result<()> {
     if let Some(launcher) = super::portable_launcher::stage_selected(&state, &selected)?
         && std::env::current_exe()?.canonicalize()? != launcher.canonicalize()?
     {
+        drop(lease);
         use std::os::unix::process::CommandExt;
         let error = selected_command(&launcher, args).exec();
         return Err(error).context("cannot execute selected System CLI");
     }
     Ok(())
+}
+
+fn retained_launchers(
+    state: &Path,
+    retained: &std::collections::BTreeSet<String>,
+) -> Result<std::collections::BTreeSet<String>> {
+    let mut keep = retained.clone();
+    let record = state.join("updates/poller-launcher.json");
+    if record.exists() {
+        let value: Value = serde_json::from_slice(&private_read(&record)?)?;
+        let digest = value["sha256"]
+            .as_str()
+            .context("registered launcher digest missing")?;
+        ensure!(
+            super::model::hex(digest, 64),
+            "registered launcher digest invalid"
+        );
+        keep.insert(digest.into());
+    } else if let Some(digest) = super::portable_poller::registered_launcher_digest(state)? {
+        keep.insert(digest);
+    } else {
+        // Existing installations predate the registration receipt. Their original
+        // signed baseline helper remains the scheduler's dispatch anchor.
+        let baseline: Value =
+            serde_json::from_slice(&private_read(&state.join("native-installed-catalog.json"))?)?;
+        if let Some(digest) = baseline["profile"]["artifacts"]["system-helper"]["sha256"].as_str() {
+            ensure!(
+                super::model::hex(digest, 64),
+                "baseline helper digest invalid"
+            );
+            keep.insert(digest.into());
+        }
+    }
+    Ok(keep)
 }
 
 pub(super) fn run(args: &[String]) -> Result<Value> {
@@ -489,8 +573,25 @@ fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
             .or(config.private_config.as_deref()),
     };
     let engine = Engine::new(engine_config, &source, &host)?;
+    if options.update.action == Action::InstallReader {
+        return engine.install_reader(
+            options
+                .update
+                .version
+                .as_deref()
+                .context("reader release required")?,
+            options.update.reader_source.as_deref(),
+        );
+    }
     if let Some(track) = options.update.track {
         engine.select_track(track)?;
+    }
+    if !options.update.retired_services.is_empty() {
+        return engine.retire_services(
+            options.update.action == Action::Plan,
+            &options.update.retired_services,
+            options.update.expected_manifest_digest.as_deref(),
+        );
     }
     if options.update.version.is_none() && options.update.request.artifact.is_none() {
         let selected = match options.update.action {
@@ -503,6 +604,9 @@ fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
         }
     }
     match options.update.action {
+        Action::InstallReader => {
+            unreachable!("reader installation handled before application update")
+        }
         Action::Status => engine.status(),
         Action::Rollback => engine.rollback(),
         Action::Pin | Action::Unpin => engine.pin(
@@ -537,7 +641,7 @@ fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
                 Some(id) => id,
                 None => source.latest_release()?,
             };
-            let uri = source.immutable_manifest_uri(&release)?;
+            let uri = source.immutable_manifest_uri(&release, "")?;
             if options.update.action == Action::Plan {
                 engine.plan(&uri, &options.update.request, &BTreeMap::new())
             } else {

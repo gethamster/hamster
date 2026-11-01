@@ -5,6 +5,7 @@ import base64
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import subprocess
@@ -14,8 +15,37 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+# Isolated operator locations: tests must not borrow the runner's deployment.
+os.environ.update({
+    'SYSTEM_PROJECT_ID': 'test-platform',
+    'SYSTEM_ARTIFACT_BUCKET': 'test-system-artifacts',
+    'SYSTEM_STATE_BUCKET': 'test-tenant-state',
+    'SYSTEM_KMS_KEY': 'projects/test-platform/locations/us-central1/keyRings/test/cryptoKeys/releases/cryptoKeyVersions/1',
+    'SYSTEM_VERTEX_SERVICE_ACCOUNT': 'test-vertex@test-platform.iam.gserviceaccount.com',
+    'SYSTEM_PROVISIONER_SERVICE_ACCOUNT': 'test-provisioner@test-platform.iam.gserviceaccount.com',
+    'SYSTEM_PUBLIC_ORIGIN': 'https://instance.example.com',
+    'SYSTEM_INSTANCE_ID': 'test-instance',
+    'SYSTEM_RUNTIME_USER': 'system-runtime',
+    'SYSTEM_KATA_RESOURCE_PROFILE': 'standalone-build',
+})
+
+
+def manifest_fixture():
+    # Model a future canonical enrollment in memory; never relabel the source.
+    source = track_catalog.load(ROOT / 'distribution/tracks.json')
+    configured = os.environ['SYSTEM_INSTANCE_ID'] + '-linux-x86_64'
+    for entry in source['tracks'].values():
+        if configured in entry['targets']:
+            entry['targets']['standalone-linux-x86_64'] = entry['targets'].pop(configured)
+        for component in entry['components'].values():
+            if configured in component['artifacts']:
+                component['artifacts']['standalone-linux-x86_64'] = component['artifacts'].pop(configured)
+    return tracks.parse(json.dumps(source).encode())
+
+
 sys.path.insert(0, sys.argv.pop(1))
 from track_rollout import tracks
+import track_catalog
 import native_release
 
 spec = importlib.util.spec_from_file_location('proposal', ROOT / 'scripts/update-release-tracks.py')
@@ -28,7 +58,7 @@ automation_spec.loader.exec_module(automation)
 
 class PublicationTests(unittest.TestCase):
     def setUp(self):
-        self.manifest = tracks.parse((ROOT / 'distribution/tracks.json').read_bytes())
+        self.manifest = manifest_fixture()
         preview = self.manifest['tracks']['developer-preview']
         self.component = copy.deepcopy(preview['components']['studio'])
         self.component['version'] = '0.2.0'
@@ -51,6 +81,19 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(updated['tracks']['developer-preview']['components']['agent'], self.manifest['tracks']['developer-preview']['components']['agent'])
         self.assertEqual(updated['tracks']['developer-preview']['components']['studio'], self.component)
         self.assertEqual(updated['tracks']['developer-preview']['generation'], self.manifest['tracks']['developer-preview']['generation'] + 1)
+
+    def test_configured_target_cannot_receive_new_component_publication(self):
+        target = os.environ['SYSTEM_INSTANCE_ID'] + '-linux-x86_64'
+        current = self.manifest['tracks']['developer-preview']
+        current['targets'][target] = current['targets'].pop('standalone-linux-x86_64')
+        self.event['targets'][target] = self.event['targets'].pop('standalone-linux-x86_64')
+        for component in current['components'].values():
+            if 'standalone-linux-x86_64' in component['artifacts']:
+                component['artifacts'][target] = component['artifacts'].pop('standalone-linux-x86_64')
+        self.event['release']['artifacts'][target] = self.event['release']['artifacts'].pop('standalone-linux-x86_64')
+        self.event['expected_component_sha256'] = tracks.digest(current['components']['studio'])
+        with self.assertRaisesRegex(ValueError, 'read-only'):
+            proposal.propose(self.manifest, self.event, tracks)
 
     def test_rejects_stale_replay_and_conflicting_version(self):
         updated = proposal.propose(self.manifest, self.event, tracks)
@@ -125,51 +168,51 @@ class PublicationTests(unittest.TestCase):
                     proposal.verify_target(raw, manifest, target, tracks, None, None)
 
 
-class FoundryTargetTests(unittest.TestCase):
+class StudioTargetTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.temporary = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.temporary.cleanup)
         cls.directory = Path(cls.temporary.name)
-        for name in ('foundry', 'system'):
+        for name in ('standalone', 'system'):
             subprocess.run(['openssl', 'ecparam', '-name', 'prime256v1', '-genkey',
                             '-noout', '-out', str(cls.directory / name)], check=True, capture_output=True)
             subprocess.run(['openssl', 'pkey', '-in', str(cls.directory / name), '-pubout',
                             '-out', str(cls.directory / (name + '.pub'))], check=True, capture_output=True)
-        spec = importlib.util.spec_from_file_location('test_foundry_runtime',
-            Path(native_release.__file__).resolve().parents[1] / 'foundry/runtime.py')
+        spec = importlib.util.spec_from_file_location('test_studio_runtime',
+            Path(native_release.__file__).resolve().parents[1] / 'standalone/runtime.py')
         cls.runtime = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.runtime)
 
     def setUp(self):
         runtime = self.runtime
         def artifact(name, suffix='tar.gz'):
-            return {'uri': f'gs://oss-foundry-system-artifacts/releases/foundry-current/{name}.{suffix}',
+            return {'uri': f'gs://test-system-artifacts/releases/standalone-current/{name}.{suffix}',
                     'sha256': 'a' * 64, 'bytes': 100}
         components = {name: dict(artifact(name), source_commit='1' * 40, entrypoints=entries)
                       for name, entries in runtime.ENTRYPOINTS.items()}
         components['openshell'].update(version=runtime.OPENSHELL_VERSION, source_commit=runtime.OPENSHELL_REVISION)
         components['zitadel']['source_commit'] = runtime.IDENTITY_REVISION
         self.native = {
-            'schema_version': 3, 'kind': 'foundry-native-openshell-vertex',
+            'schema_version': 3, 'kind': 'standalone-native-openshell-vertex',
             'platform': {'os': 'linux', 'architecture': 'x86_64'},
             'source': {'repository': 'gethamster/system', 'commit': '1' * 40, 'tree': '2' * 40,
                        'archive': artifact('system-source'), 'bundle': artifact('system-source', 'bundle')},
             'components': components,
-            'agent': {'profile': 'foundry', 'sandbox_backend': 'openshell', 'model_provider': 'vertex',
+            'agent': {'profile': 'studio', 'sandbox_backend': 'openshell', 'model_provider': 'vertex',
                       'model_id': 'gemini-4-argon', 'deployment_id': 'build:' + '3' * 32,
                       'source_revision': 'source:' + '4' * 64, 'package_manifest_sha256': 'b' * 64},
-            'model': {'auth': 'attached-service-account', 'binding': {'project_id': 'oss-foundry',
+            'model': {'auth': 'attached-service-account', 'binding': {'project_id': 'test-platform',
                       'location': 'global', 'model_id': 'gemini-4-argon', 'service_account': runtime.SERVICE_ACCOUNT},
                       'policy': {'max_calls': 32, 'max_input_bytes': 1048576, 'max_output_bytes': 1048576,
                                  'max_output_tokens': 32768, 'duration_seconds': 1800,
                                  'aggregate': {'max_calls': 512, 'max_input_bytes': 16777216,
                                                'max_output_bytes': 16777216, 'window_seconds': 3600}}},
-            'sandbox': {'guest_image': 'us-central1-docker.pkg.dev/oss-foundry/sandboxes/guest@sha256:' + 'c' * 64,
-                        'vm_policy': artifact('vm-policy', 'json'), 'resource_profile': 'foundry-build', 'concurrency': 4},
+            'sandbox': {'guest_image': 'us-central1-docker.pkg.dev/test-platform/sandboxes/guest@sha256:' + 'c' * 64,
+                        'vm_policy': artifact('vm-policy', 'json'), 'resource_profile': 'standalone-build', 'concurrency': 4},
         }
-        self.target = 'foundry-linux-x86_64'
-        selected = {'generation': 1, 'release_id': 'foundry-test', 'feature_flags': {},
+        self.target = 'standalone-linux-x86_64'
+        selected = {'generation': 1, 'release_id': 'studio-test', 'feature_flags': {},
                     'components': {name: {'version': pin.get('version', pin['source_commit']),
                                          'source_commit': pin['source_commit'],
                                          'artifacts': {self.target: {key: pin[key] for key in ('uri', 'sha256', 'bytes')}}}
@@ -177,7 +220,7 @@ class FoundryTargetTests(unittest.TestCase):
                     'targets': {self.target: {'components': list(components), 'manifest': artifact('manifest', 'json')}}}
         self.manifest = {'schema_version': 1, 'tracks': {name: copy.deepcopy(selected) for name in tracks.TRACKS}}
 
-    def signed(self, value=None, key='foundry'):
+    def signed(self, value=None, key='standalone'):
         payload = json.dumps(self.native if value is None else value).encode()
         path = self.directory / 'payload'
         path.write_bytes(payload)
@@ -189,16 +232,27 @@ class FoundryTargetTests(unittest.TestCase):
     def verify(self, raw):
         pin = self.manifest['tracks']['developer-preview']['targets'][self.target]['manifest']
         pin.update(bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
-        with mock.patch.object(proposal, 'FOUNDRY_PUBLIC_KEY', self.directory / 'foundry.pub'):
+        with mock.patch.object(proposal, 'STANDALONE_PUBLIC_KEY', self.directory / 'standalone.pub'):
             proposal.verify_target(raw, self.manifest, self.target, tracks, native_release, self.directory / 'system.pub')
 
-    def test_pinned_foundry_public_key_matches_existing_authority(self):
-        der = subprocess.check_output(['openssl', 'pkey', '-pubin', '-in', str(proposal.FOUNDRY_PUBLIC_KEY), '-outform', 'DER'])
+    def test_pinned_studio_public_key_matches_existing_authority(self):
+        der = subprocess.check_output(['openssl', 'pkey', '-pubin', '-in', str(proposal.STANDALONE_PUBLIC_KEY), '-outform', 'DER'])
         self.assertEqual(hashlib.sha256(der).hexdigest(), '6f3cd321c96c8b116ec6ccb794b18e6e0e5a10b72d128f8e4328fa4c6b7a2c69')
 
-    def test_current_seven_native_components_use_foundry_key(self):
+    def test_current_seven_native_components_use_studio_key(self):
         self.assertEqual(len(self.native['components']), 7)
         self.verify(self.signed())
+
+    def test_target_key_must_match_signed_deployment_kind(self):
+        self.verify(self.signed())
+        target = os.environ['SYSTEM_INSTANCE_ID'] + '-linux-x86_64'
+        for selected in self.manifest['tracks'].values():
+            selected['targets'][target] = selected['targets'].pop(self.target)
+            for component in selected['components'].values():
+                component['artifacts'][target] = component['artifacts'].pop(self.target)
+        self.target = target
+        with self.assertRaisesRegex(ValueError, 'deployment kind'):
+            self.verify(self.signed())
 
     def test_other_native_targets_retain_the_system_signing_key(self):
         target = 'local-linux-x86_64'
@@ -209,10 +263,10 @@ class FoundryTargetTests(unittest.TestCase):
         raw = self.signed({'artifacts': self.native['components']}, key='system')
         self.manifest['tracks']['developer-preview']['targets'][target]['manifest'].update(
             bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
-        with mock.patch.object(proposal, 'FOUNDRY_PUBLIC_KEY', self.directory / 'foundry.pub'):
+        with mock.patch.object(proposal, 'STANDALONE_PUBLIC_KEY', self.directory / 'standalone.pub'):
             proposal.verify_target(raw, self.manifest, target, tracks, native_release, self.directory / 'system.pub')
             with self.assertRaises(RuntimeError):
-                proposal.verify_target(raw, self.manifest, target, tracks, native_release, self.directory / 'foundry.pub')
+                proposal.verify_target(raw, self.manifest, target, tracks, native_release, self.directory / 'standalone.pub')
 
     def test_wrong_authority_and_tampered_payload_are_rejected(self):
         with self.assertRaises(RuntimeError):
@@ -229,7 +283,7 @@ class FoundryTargetTests(unittest.TestCase):
         selected = self.manifest['tracks']['developer-preview']
         original = copy.deepcopy(selected)
         for field, changed in [('source_commit', 'f' * 40), ('version', 'different'),
-                               ('uri', 'gs://oss-foundry-system-artifacts/releases/other.tar.gz'),
+                               ('uri', 'gs://test-system-artifacts/releases/other.tar.gz'),
                                ('sha256', 'f' * 64), ('bytes', 101)]:
             with self.subTest(field=field):
                 self.manifest['tracks']['developer-preview'] = copy.deepcopy(original)
@@ -245,7 +299,7 @@ class FoundryTargetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'components'):
             self.verify(self.signed())
 
-    def test_legacy_schema_and_unsigned_foundry_metadata_are_rejected(self):
+    def test_legacy_schema_and_unsigned_studio_metadata_are_rejected(self):
         self.native['schema_version'] = 2
         self.native['components'].pop('zitadel')
         with self.assertRaisesRegex(ValueError, 'schema 3'):
@@ -255,6 +309,35 @@ class FoundryTargetTests(unittest.TestCase):
 
 
 class AutomationTests(unittest.TestCase):
+    def test_source_placeholders_resolve_without_rewriting_artifact_identity(self):
+        source = manifest_fixture()
+        source['tracks']['developer-preview']['release_id'] = '${SYSTEM_INSTANCE_ID}-release'
+        artifact = source['tracks']['developer-preview']['components']['studio']['artifacts']['local-linux-x86_64']
+        original = artifact.copy()
+        artifact['uri'] = artifact['uri'].replace('test-system-artifacts', '${SYSTEM_ARTIFACT_BUCKET}')
+        with mock.patch.object(Path, 'read_bytes', return_value=json.dumps(source).encode()):
+            result = automation.source_manifest()
+        self.assertEqual(result['tracks']['developer-preview']['release_id'], 'test-instance-release')
+        self.assertEqual(result['tracks']['developer-preview']['components']['studio']['artifacts']['local-linux-x86_64'], original)
+        self.assertIn('${SYSTEM_ARTIFACT_BUCKET}', artifact['uri'])
+
+    def test_missing_operator_configuration_precedes_signing_or_cloud_access(self):
+        names = ('SYSTEM_PROJECT_ID', 'SYSTEM_ARTIFACT_BUCKET', 'SYSTEM_STATE_BUCKET', 'SYSTEM_KMS_KEY',
+                 'SYSTEM_INSTANCE_ID', 'SYSTEM_PUBLIC_ORIGIN', 'SYSTEM_VERTEX_SERVICE_ACCOUNT',
+                 'SYSTEM_PROVISIONER_SERVICE_ACCOUNT')
+        for name in names:
+            with self.subTest(name=name), mock.patch.dict(os.environ), mock.patch.object(automation, 'run') as command:
+                os.environ.pop(name)
+                # Runtime constants capture operator config at import; validate_deployment
+                # must see this operation's configuration before any release is signed.
+                if 'standalone_release' in sys.modules:
+                    del sys.modules['standalone_release']
+                with mock.patch.object(sys, 'argv', ['automation', 'preflight', '--tools-dir', str(Path(native_release.__file__).parent)]):
+                    with self.assertRaises(ValueError):
+                        automation.main()
+                command.assert_not_called()
+        sys.modules.pop('standalone_release', None)
+
     def test_trusted_integration_requires_exact_latest_success_and_aggregate_jobs(self):
         sha, base = 'a' * 40, 'b' * 40
         good = {'id': 7, 'run_attempt': 1, 'head_sha': sha, 'event': 'pull_request',
@@ -439,7 +522,7 @@ class AutomationTests(unittest.TestCase):
                 result = json.loads(output.call_args.args[0])
                 self.assertEqual(result['published'], published)
                 self.assertEqual(result.get('publication_uri'),
-                                 'gs://oss-foundry-system-artifacts/channels/tracks.json' if published else None)
+                                 'gs://test-system-artifacts/channels/tracks.json' if published else None)
                 self.assertFalse(any(call.args[0] == 'gh' for call in commands.call_args_list))
                 cycle = next(call.args for call in commands.call_args_list if 'cycle' in call.args)
                 self.assertEqual(cycle[-4:], ('--preview-seconds', '300', '--early-seconds', '1800'))
@@ -501,12 +584,12 @@ class AutomationTests(unittest.TestCase):
         import hashlib
         data = b'{"signed":"event"}'
         digest = hashlib.sha256(data).hexdigest()
-        uri = f'gs://oss-foundry-system-artifacts/releases/component-events/{digest}.json'
+        uri = f'gs://test-system-artifacts/releases/component-events/{digest}.json'
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             def copy(args, **kwargs):
                 self.assertEqual(args[3], uri + '#7')
-                self.assertEqual(args[-2:], ['--project', 'oss-foundry'])
+                self.assertEqual(args[-2:], ['--project', 'test-platform'])
                 Path(args[4]).write_bytes(data)
             with mock.patch.object(proposal.subprocess, 'check_output', return_value=b'{"size":18,"generation":"7"}'), mock.patch.object(proposal.subprocess, 'run', side_effect=copy):
                 self.assertEqual(proposal.fetch_event(uri, directory).read_bytes(), data)
@@ -521,8 +604,8 @@ class AutomationTests(unittest.TestCase):
 
     def test_private_event_fetch_rejects_foreign_or_mutable_sources_before_access(self):
         for uri in ['gs://foreign/releases/component-events/' + 'a' * 64 + '.json',
-                    'gs://oss-foundry-system-artifacts/channels/event.json',
-                    'gs://oss-foundry-system-artifacts/releases/component-events/' + 'a' * 64 + '.json#7']:
+                    'gs://test-system-artifacts/channels/event.json',
+                    'gs://test-system-artifacts/releases/component-events/' + 'a' * 64 + '.json#7']:
             with self.subTest(uri=uri), mock.patch.object(proposal.subprocess, 'check_output') as access:
                 with self.assertRaises(ValueError):
                     proposal.fetch_event(uri, Path('/tmp'))
@@ -533,7 +616,7 @@ class AutomationTests(unittest.TestCase):
             storage.return_value.get.return_value = None
             self.assertIsNone(automation.pending_component(Path('/tmp'), Path('/tmp')))
             storage.return_value.get.assert_called_once_with(
-                'gs://oss-foundry-system-artifacts/channels/component-events.json')
+                'gs://test-system-artifacts/channels/component-events.json')
             storage.return_value.get.side_effect = RuntimeError('Permission denied')
             with self.assertRaisesRegex(RuntimeError, 'Permission denied'):
                 automation.pending_component(Path('/tmp'), Path('/tmp'))
@@ -569,7 +652,7 @@ class SmokeWorkflowTests(unittest.TestCase):
     def setUp(self):
         import track_rollout
         self.rollout=track_rollout
-        self.manifest=tracks.parse((ROOT/'distribution/tracks.json').read_bytes())
+        self.manifest=manifest_fixture()
         self.track='developer-preview'
         self.entry=self.manifest['tracks'][self.track]
         self.digest=tracks.digest(self.entry)

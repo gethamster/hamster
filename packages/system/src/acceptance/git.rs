@@ -159,9 +159,9 @@ fn run_with(
     backend: &impl Backend,
 ) -> Result<Value> {
     let port = match scope {
-        "foundry" => 17305,
+        "standalone" => 17305,
         "local" => 17405,
-        _ => bail!("scope must be foundry or local"),
+        _ => bail!("scope must be standalone or local"),
     };
     ensure!(
         fs::symlink_metadata(receipt).is_err(),

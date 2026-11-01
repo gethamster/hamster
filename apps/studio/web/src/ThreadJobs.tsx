@@ -2,7 +2,6 @@ import { useVersionSelection } from "./components/useVersionSelection";
 import { LifecyclePanel } from "./LifecyclePanel";
 import { lifecycleFor, updateLifecycle } from "./lifecycle.mjs";
 import { VersionPicker } from "./components/VersionPicker";
-import { PillPicker } from "./components/PillPicker";
 import { ListRow } from "./components/ListRow";
 import { DividedList } from "./components/DividedList";
 import { SubmitField } from "./components/SubmitField";
@@ -13,7 +12,7 @@ import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { ReleaseLifecycle } from "./ReleaseLifecycle";
 import { FileBrowser } from "./components/FileBrowser";
-import { type ThreadCommand, type Session } from "./api";
+import { type ThreadCommand } from "./api";
 import { MarkdownView } from "./MarkdownView";
 import { artifactVersions } from "./artifact-edits.mjs";
 import { PanelAddAction } from "./components/PanelAddAction";
@@ -128,22 +127,6 @@ export function ContextPanel({ thread, command, onError }: Props) {
       </DividedList>
     </section>
   );
-}
-export function BuildSetup({ thread, command, onError, done, projects }: Props & {done:()=>void;projects:Session["projects"]}) {
-  const [projectId,setProjectId]=useState((thread as any).projectId || projects[0]?.id || "");
-  const [pending,setPending]=useState(false);
-  return <section className="job-form">
-    <PanelContentHeader title="Build setup" />
-    <p className="brief-copy">{thread.brief}</p>
-    <form onSubmit={async event=>{
-      event.preventDefault();if(pending)return;setPending(true);
-      try{await command("build",{projectId});onError("");done();}
-      catch(error){onError((error as Error).message);}finally{setPending(false);}
-    }}>
-      <label>Project<PillPicker ariaLabel="Project" value={projectId} onChange={setProjectId} options={projects.map(project=>({value:project.id,label:project.name}))} /></label>
-      <Button type="submit" disabled={pending || !projectId}>{pending?"Submitting…":"Agree brief & build prototype"}</Button>
-    </form>
-  </section>;
 }
 
 type DocumentRecord = {

@@ -1,9 +1,9 @@
 {
-  "name": "hamster-foundry-workspace-${CANDIDATE:?Set candidate installation name}",
+  "name": "hamster-studio-workspace-${CANDIDATE:?Set candidate installation name}",
   "services": {
     "postgres": {
       "image": "postgres@sha256:5a5a84b19854a9ffaa54082c166ff4ec27473a361e496e5ea167f298f2da9722",
-      "container_name": "hamster-foundry-workspace-${CANDIDATE}-postgres",
+      "container_name": "hamster-studio-workspace-${CANDIDATE}-postgres",
       "env_file": "${CANDIDATE_RUNTIME_ROOT:?Set private candidate configuration root}/postgres.env",
       "ports": [
         "127.0.0.1:${CANDIDATE_POSTGRES_PORT:?Set candidate PostgreSQL port}:5432"
@@ -24,7 +24,7 @@
     },
     "adam": {
       "image": "${CANDIDATE_ADAM_IMAGE:?Set qualified digest-pinned Adam image}",
-      "container_name": "hamster-foundry-workspace-${CANDIDATE}-adam",
+      "container_name": "hamster-studio-workspace-${CANDIDATE}-adam",
       "command": [
         "branch-agent",
         "serve",
@@ -37,7 +37,7 @@
       ],
       "volumes": [
         "adam-data:/data",
-        "adam-access:/run/foundry:ro"
+        "adam-access:/run/studio:ro"
       ],
       "networks": [
         "control"
@@ -46,7 +46,7 @@
     },
     "horde": {
       "image": "${CANDIDATE_HORDE_IMAGE:?Set qualified digest-pinned Horde image}",
-      "container_name": "hamster-foundry-workspace-${CANDIDATE}-horde",
+      "container_name": "hamster-studio-workspace-${CANDIDATE}-horde",
       "command": [
         "--data-dir",
         "/data/horde",
@@ -68,7 +68,7 @@
     },
     "bridge": {
       "image": "${CANDIDATE_BRIDGE_IMAGE:?Set qualified digest-pinned bridge image}",
-      "container_name": "hamster-foundry-workspace-${CANDIDATE}-bridge",
+      "container_name": "hamster-studio-workspace-${CANDIDATE}-bridge",
       "env_file": "${CANDIDATE_RUNTIME_ROOT}/bridge.env",
       "ports": [
         "127.0.0.1:${CANDIDATE_BRIDGE_PORT:?Set candidate bridge port}:8090"
@@ -90,7 +90,7 @@
     },
     "releases": {
       "image": "${CANDIDATE_RELEASES_IMAGE:?Set qualified digest-pinned Releases image}",
-      "container_name": "hamster-foundry-workspace-${CANDIDATE}-releases",
+      "container_name": "hamster-studio-workspace-${CANDIDATE}-releases",
       "env_file": "${CANDIDATE_RUNTIME_ROOT}/releases.env",
       "ports": [
         "127.0.0.1:${CANDIDATE_RELEASES_PORT:?Set candidate Releases port}:8082"
@@ -107,7 +107,7 @@
     },
     "signals": {
       "image": "${CANDIDATE_SIGNALS_IMAGE:?Set qualified digest-pinned Signals image}",
-      "container_name": "hamster-foundry-workspace-${CANDIDATE}-signals",
+      "container_name": "hamster-studio-workspace-${CANDIDATE}-signals",
       "env_file": "${CANDIDATE_RUNTIME_ROOT}/signals.env",
       "ports": [
         "127.0.0.1:${CANDIDATE_SIGNALS_PORT:?Set candidate Signals port}:8080"
@@ -138,27 +138,27 @@
   "volumes": {
     "postgres-data": {
       "external": true,
-      "name": "hamster-foundry-workspace-${CANDIDATE}-postgres-data"
+      "name": "hamster-studio-workspace-${CANDIDATE}-postgres-data"
     },
     "adam-data": {
       "external": true,
-      "name": "hamster-foundry-workspace-${CANDIDATE}-adam-data"
+      "name": "hamster-studio-workspace-${CANDIDATE}-adam-data"
     },
     "horde-data": {
       "external": true,
-      "name": "hamster-foundry-workspace-${CANDIDATE}-horde-data"
+      "name": "hamster-studio-workspace-${CANDIDATE}-horde-data"
     },
     "workspaces": {
       "external": true,
-      "name": "hamster-foundry-workspace-${CANDIDATE}-workspaces"
+      "name": "hamster-studio-workspace-${CANDIDATE}-workspaces"
     },
     "releases-data": {
       "external": true,
-      "name": "hamster-foundry-workspace-${CANDIDATE}-releases-data"
+      "name": "hamster-studio-workspace-${CANDIDATE}-releases-data"
     },
     "signals-data": {
       "external": true,
-      "name": "hamster-foundry-workspace-${CANDIDATE}-signals-data"
+      "name": "hamster-studio-workspace-${CANDIDATE}-signals-data"
     },
     "adam-access": {
       "external": true,

@@ -11,7 +11,7 @@ ownership migration implicitly.
 ## Operator commands
 
 Run these as the installation owner on an Apple Silicon Mac. Local is the default
-scope. Add `--scope foundry` for a Foundry installation or `--state-dir PATH` for
+scope. Add `--scope standalone` for a Studio installation or `--state-dir PATH` for
 an installation outside its default directory.
 
 ```sh
@@ -81,7 +81,7 @@ The normal Mac update target is the newest published, non-prerelease release car
 uses the existing authenticated `gh` client. Mac installations do not need a
 GCP account, service-account key, tenant project, or dashboard status record.
 
-Guests read artifacts only from `gs://oss-foundry-system-artifacts/`. The stable envelope is `channels/stable.json`; pinned releases resolve to `releases/<release-id>/manifest.json`. The canary tenant `1h31c` may explicitly select `channels/candidate.json`; other tenants reject that channel. Every image includes its own signed `manifest.json` and catalog in the distribution directory so initial receipts and rollback retain verified provenance.
+Guests read artifacts only from `gs://<artifact-bucket>/`. The stable envelope is `channels/stable.json`; pinned releases resolve to `releases/<release-id>/manifest.json`. The canary tenant `1h31c` may explicitly select `channels/candidate.json`; other tenants reject that channel. Every image includes its own signed `manifest.json` and catalog in the distribution directory so initial receipts and rollback retain verified provenance.
 
 The guest uses its attached service account's metadata credentials. It does not require a downloaded service-account key. HTTP requests have deadlines, reject redirects, encode GCS object names, and enforce response-size limits. Archives stream to disk instead of being buffered in memory. Image baking, new-artifact staging, and portable native installations verify archive checksums, contents, executable architecture, and per-file receipts. Host startup and reuse of prepared artifacts validate the protected root-owned receipt, artifact identity, exact file inventory, executable header, and nonwritable ownership chain without decompressing or rehashing each payload. Existing writable or untrusted prepared directories are rejected before any permission repair. The native preparer caps each actual decompressed stream and declared payload at 4 GiB, counts at most 100,000 filesystem entries and 100,000 metadata headers, with a combined raw-header cap of 100,000 on Linux and 200,000 on macOS, bounds extension metadata to 64 KiB per entry and 16 MiB in aggregate, and allows at most 16 MiB of trailing zero padding for legacy producers. A bounded raw-header preflight runs before extraction or automatic tar metadata allocation. The 512 MiB disk reserve is checked before copying, before extraction, and before each payload write. Signed cached release metadata and archives permit rollback while release storage is unavailable.
 
@@ -91,7 +91,7 @@ The archive cache has a 3 GiB ceiling and requires an additional 512 MiB of free
 
 Control records live in the installation's `updates/` directory. Mac
 installations keep them in their existing private state directory, normally
-`~/.local/share/hamster-system/local` or `foundry`. Linux tenants keep them on
+`~/.local/share/hamster-system/local` or `studio`. Linux tenants keep them on
 the persistent data disk; the parent is owned by root and traversable by the
 service group, so service identities cannot replace updater state. Receipts
 are mode `0600`. Writes use a private temporary file, file synchronization,
@@ -116,7 +116,7 @@ updates run through the local CLI and do not use this dashboard polling path.
 Desired tenant records are stored at:
 
 ```text
-gs://oss-foundry-tenant-state/control/runtime/<tenant>/desired.json
+gs://<status-bucket>/control/runtime/<tenant>/desired.json
 ```
 
 They carry a monotonic generation, channel, pause flag, artifact pins, optional image request, and an optional maintenance operation (`quiesce` or `resume`). A pause holds automatic application changes. Candidate selection is restricted to `1h31c`.
@@ -128,7 +128,7 @@ Resume restores verified persisted selections on the new boot image. For an unpa
 The guest conditionally writes only its own report:
 
 ```text
-gs://oss-foundry-tenant-state/runtime-status/<tenant>/current.json
+gs://<status-bucket>/runtime-status/<tenant>/current.json
 ```
 
 Reports include the persistent installation UUID, actual GCE instance ID and boot image, acknowledged desired generation, System version, catalog digest, per-artifact versions, per-service health, status, maintenance operation, and quiescence. They do not contain internal credentials or rendered catalogs. IAM must grant read access to release objects and the tenant's own desired object, plus status-object read/write access only under its own report prefix. No queue or Firestore dependency is introduced.
@@ -245,7 +245,7 @@ is its full `sha256-DIGEST` identity. These values never replace its actual
 Backward compatibility is false unless `--backward-compatible` is explicit.
 Assert it only after testing the rollback path. `--schema-ranges FILE` supplies
 the observed compatible schema ranges; missing ranges do not authorize a
-migration. Repeat assembly for the Foundry scope with its own catalog and
+migration. Repeat assembly for the Studio scope with its own catalog and
 qualification evidence. Publish metadata and assets only after the full
 candidate passes the appropriate release gates.
 
@@ -356,3 +356,28 @@ administrator, enable a live timer/schedule, or operate on a VM. An existing hos
 must first receive a qualified helper and Studio release through its current
 operator delivery path. The first update cannot bootstrap this feature through
 an updater it does not yet have.
+
+
+### Explicit native service retirement
+
+Automatic updates continue to hold a catalog that removes installed services. An
+installation owner can review and apply a signed retirement with a current System
+CLI that supports the migration (use the newly verified CLI directly when the
+installed reader predates this command):
+
+```sh
+system update --plan --retire-service admission --scope local --state-dir /absolute/state
+system update --apply --retire-service admission --expected-manifest-digest DIGEST --scope local --state-dir /absolute/state
+```
+
+Use the manifest digest returned by the plan; repeat `--retire-service` for the
+exact removed service set. The operation uses the ordinary signed selected track,
+not a component override. Managed Linux uses the same flags with `--host-config`.
+Existing model choices, credentials, data, and port offsets remain in place.
+
+The updater journals the verified old and new catalogs and stops retired services
+using their old owned definitions. It activates a changed System helper even when
+no service uses that artifact. An interrupted migration holds ordinary polling;
+repeat the exact apply command to resume that operation, or use the existing
+explicit `--rollback` recovery. A different digest or service set cannot resume it.
+No automatic update or Studio request inherits this one-operation authorization.

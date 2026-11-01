@@ -47,7 +47,7 @@ impl Context {
             installed["schemaVersion"] == 1
                 && installed["scope"] == scope
                 && installed["manifest"]["compositionProfile"] == "host-docker",
-            "component connections require the installed Foundry host-Docker profile"
+            "component connections require the installed Studio host-Docker profile"
         );
         let profile = files::read(&state, "installation-profile.json")?;
         ensure!(
@@ -119,7 +119,7 @@ fn hash(token: &str) -> String {
 }
 fn binding(enrollment: &Enrollment) -> Value {
     let id = &enrollment.identity;
-    json!({"organizationId":id.organization,"tenantId":"foundry","repo":id.repository,"hordeToken":enrollment.token})
+    json!({"organizationId":id.organization,"tenantId":"standalone","repo":id.repository,"hordeToken":enrollment.token})
 }
 fn bridge_configuration(mut config: Value, enrollment: &Enrollment) -> Result<Value> {
     crate::bootstrap::init::bridge::validate(&config)?;
@@ -251,7 +251,7 @@ fn run_with(
     Ok(report(&enrollment.identity, configured))
 }
 fn report(id: &Identity, configured: bool) -> Value {
-    json!({"component":id.slug,"organizationId":id.organization,"tenantId":"foundry",
+    json!({"component":id.slug,"organizationId":id.organization,"tenantId":"standalone",
         "backendProjectId":id.project,"repository":id.repository,"registrationId":id.registration,
         "configured":configured,"reloadRequired":true,"activationVerified":false,"services":["horde"]})
 }

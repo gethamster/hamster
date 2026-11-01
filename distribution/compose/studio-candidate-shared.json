@@ -1,5 +1,5 @@
 {
-  "name": "hamster-foundry-workspace-${CANDIDATE:?Set candidate installation name}",
+  "name": "hamster-studio-workspace-${CANDIDATE:?Set candidate installation name}",
   "networks": {
     "control": {
       "external": true,
@@ -17,27 +17,27 @@
   "volumes": {
     "postgres-data": {
       "external": true,
-      "name": "hamster-foundry-workspace-${CANDIDATE}-postgres-data"
+      "name": "hamster-studio-workspace-${CANDIDATE}-postgres-data"
     },
     "adam-data": {
       "external": true,
-      "name": "hamster-foundry-workspace-${CANDIDATE}-adam-data"
+      "name": "hamster-studio-workspace-${CANDIDATE}-adam-data"
     },
     "horde-data": {
       "external": true,
-      "name": "hamster-foundry-workspace-${CANDIDATE}-horde-data"
+      "name": "hamster-studio-workspace-${CANDIDATE}-horde-data"
     },
     "workspaces": {
       "external": true,
-      "name": "hamster-foundry-workspace-${CANDIDATE}-workspaces"
+      "name": "hamster-studio-workspace-${CANDIDATE}-workspaces"
     },
     "releases-data": {
       "external": true,
-      "name": "hamster-foundry-workspace-${CANDIDATE}-releases-data"
+      "name": "hamster-studio-workspace-${CANDIDATE}-releases-data"
     },
     "signals-data": {
       "external": true,
-      "name": "hamster-foundry-workspace-${CANDIDATE}-signals-data"
+      "name": "hamster-studio-workspace-${CANDIDATE}-signals-data"
     },
     "adam-access": {
       "external": true,

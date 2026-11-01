@@ -15,8 +15,8 @@ const LIMIT: u64 = 1024 * 1024;
 
 pub(super) fn credentials(state: &Path, scope: &str) -> Result<Value> {
     ensure!(
-        ["local", "foundry"].contains(&scope),
-        "scope must be foundry or local"
+        ["local", "standalone"].contains(&scope),
+        "scope must be standalone or local"
     );
     let mut bytes = Vec::new();
     fs::File::open(state.join("credentials.json"))

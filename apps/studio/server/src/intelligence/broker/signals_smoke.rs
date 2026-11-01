@@ -194,7 +194,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "run_id":run,"branch_ref":cp["branch_ref"],"validation_id":cp["validation_id"],"preview_id":"fixture-preview",
         "commit_sha":cp["commit_sha"],"artifact_digest":format!("fixture@sha256:{}","d".repeat(64))});
     let key = format!(
-        "foundry-{}",
+        "studio-{}",
         hex::encode(sha2::Sha256::digest(
             format!("{actor}:fixture-release").as_bytes()
         ))
@@ -220,7 +220,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     summary_value["run"]["checkpoint"] = json!({"current":true,"commit_sha":merged["commit_sha"],"validation_id":merged["validation_id"],
         "attestation":{"algorithm":"hmac-sha256","payload_b64":STANDARD.encode(serde_json::to_vec(&merged)?),"signature_hex":"fixture-merge-signature"}});
     let finding_value = json!({"id":finding_id,"tenant_id":"signal-ingress-fixture","project_id":"fixture-project","thread_id":work,"brief_id":work,
-        "run_id":run,"source_ref":format!("foundry:{work}:checkpoint:accepted-validation"),"kind":"bug","severity":"medium","risk":"unknown","summary":"Fixture HTTP defect"});
+        "run_id":run,"source_ref":format!("studio:{work}:checkpoint:accepted-validation"),"kind":"bug","severity":"medium","risk":"unknown","summary":"Fixture HTTP defect"});
     let owner = Owner {
         state: state.clone(),
         grant: Arc::new(Mutex::new(None)),
@@ -299,7 +299,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         assert_eq!(sqlx::query_scalar::<_,String>("SELECT source_cursor FROM intelligence_routines WHERE id=$1").bind(routine).fetch_one(&pool).await?,event["event_id"].as_str().unwrap());
         sqlx::query("UPDATE backend_runs SET evidence=evidence-'pendingInputs' WHERE thread_id=$1").bind(work).execute(&pool).await?;
         // A present stale feedback checkpoint must still reject this canonically released baseline.
-        let queued_inbox:Uuid=sqlx::query_scalar("SELECT id FROM intelligence_events WHERE producer='foundry:signals' AND direction='inbox' AND state='queued' AND resource_id=$1").bind(work).fetch_one(&pool).await?;
+        let queued_inbox:Uuid=sqlx::query_scalar("SELECT id FROM intelligence_events WHERE producer='studio:signals' AND direction='inbox' AND state='queued' AND resource_id=$1").bind(work).fetch_one(&pool).await?;
         let initial_reference=delivery::signal_event_ref(&state,&ctx,&proposed["proposal"]["trigger"]["binding"],&event).await?.unwrap();
         let initial_context=ExecutionContext {automation_grant_id:Some(grant),..ctx.clone()};
         let initial_hash=c::digest(&event)?;
@@ -345,7 +345,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         assert_eq!(ok(&state).await?["deferred"],1);
         assert_eq!(owner.event_reads.load(Ordering::SeqCst),previous_owner_reads);
         assert!(sqlx::query_scalar::<_,bool>("SELECT paused FROM intelligence_routines WHERE id=$1").bind(routine).fetch_one(&pool).await?);
-        let reason:Value=sqlx::query_scalar("SELECT payload FROM intelligence_events WHERE producer='foundry' AND kind='routine.authority_changed' AND resource_id=$1").bind(work).fetch_one(&pool).await?;
+        let reason:Value=sqlx::query_scalar("SELECT payload FROM intelligence_events WHERE producer='studio' AND kind='routine.authority_changed' AND resource_id=$1").bind(work).fetch_one(&pool).await?;
         assert_eq!(reason["state"],"paused");
         assert_eq!(sqlx::query_scalar::<_,Option<String>>("SELECT source_cursor FROM intelligence_routines WHERE id=$1").bind(routine).fetch_one(&pool).await?,before);
         // Restore this fixture's proof for independent exact-effect closure assertions; no budget reset.

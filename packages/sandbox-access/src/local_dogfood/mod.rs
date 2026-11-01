@@ -103,6 +103,7 @@ impl FixtureConfig {
             gateway_endpoint: self.gateway_endpoint.clone(),
             sandbox_image: self.sandbox_image.clone(),
             deployment_profile: Default::default(),
+            instance_id: None,
             sandbox_resource_profile: SandboxResourceProfile::Local1Cpu2Gib,
             network_profile_file: self.network_profile_file.clone(),
             network_profile: self
@@ -110,7 +111,7 @@ impl FixtureConfig {
                 .as_deref()
                 .map(crate::network_profile::Profile::load)
                 .transpose()?,
-            foundry_endpoint_template: format!(
+            studio_endpoint_template: format!(
                 "{access_origin}/dogfood/tenant/{{tenant}}/internal/sandbox/authorize"
             ),
             google_audience: access_origin,
@@ -140,7 +141,7 @@ async fn serve_real_gateway() -> Result<()> {
     let ca = fs::read(&config.private_ca_file)?;
     let store = Store::open(&config.state_dir)?;
     let mut binding = store.prepare("local-dogfood")?;
-    binding.foundry_ca_pem = Some(String::from_utf8(ca.clone())?);
+    binding.studio_ca_pem = Some(String::from_utf8(ca.clone())?);
     let service = system_identity::ServiceClient::load(&config.service_identity_file)?;
     binding.tenant_principal = service.principal().gateway_subject();
     binding.policy_principal = system_identity::ServiceClient::load(&config.policy_identity_file)?

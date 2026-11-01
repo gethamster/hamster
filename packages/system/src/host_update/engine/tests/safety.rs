@@ -166,7 +166,7 @@ fn polling_reports_version_identity_and_rejects_candidate_outside_canary() {
         .observed(
             "ready",
             "1234",
-            "https://www.googleapis.com/compute/v1/projects/oss-foundry/global/images/image",
+            "https://www.googleapis.com/compute/v1/projects/system-test/global/images/image",
         )
         .expect("observed");
     assert_eq!(report["applied_generation"], 5);
@@ -412,7 +412,7 @@ fn generation_high_water_survives_manual_rollback() {
     assert!(
         engine
             .apply(
-                "gs://oss-foundry-system-artifacts/releases/r1/manifest.json",
+                "gs://system-test-system-artifacts/releases/r1/manifest.json",
                 &Request::default(),
                 &BTreeMap::new()
             )

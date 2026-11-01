@@ -16,7 +16,7 @@ fn setup(scope: &str) -> (tempfile::TempDir, Acceptance) {
 #[test]
 fn rejects_scope_and_corrupted_receipt_before_transport() {
     let (directory, acceptance) = setup("local");
-    assert!(Acceptance::new("foundry", "system", directory.path(), "test").is_err());
+    assert!(Acceptance::new("standalone", "system", directory.path(), "test").is_err());
     assert!(Acceptance::new("local", "hello", directory.path(), "../test").is_err());
     let mut receipt = acceptance.receipt;
     receipt["projects"] = json!([]);

@@ -6,7 +6,7 @@ another contributor review, test suite, or approval round.
 
 Studio owns the human workspace, Google authentication, PostgreSQL state, and
 Casbin authorization. The Adam harness runs sessions inside sandboxes; Studio
-owns durable state. Horde, Releases, and Signals own their respective domains.
+owns durable state. System runs the native Discovery and Delivery roles through Adam and OpenShell; Releases and Signals retain their separate domains. The retained Run bridge remains a distinct integration contract.
 Reuse existing React components and
 [interface-design](../../.agents/skills/interface-design/SKILL.md).
 

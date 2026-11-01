@@ -138,7 +138,7 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
     let mut proof_payload = payload.clone();
     for (field, value) in [
         ("schema_version", json!(2)),
-        ("issuer", json!("foundry")),
+        ("issuer", json!("previous-studio")),
         ("organization_id", json!(org)),
         ("decision", json!("accept")),
         ("actor_id", json!(actor)),
@@ -196,10 +196,13 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
             view["backend"]["acceptance"]["operationId"],
             "new-human-acceptance"
         );
-        assert_eq!(
-            view["backend"]["acceptance"]["payload_b64"],
-            proof["payload_b64"]
-        );
+        for field in ["payload", "payload_b64", "signature_hex"] {
+            assert_eq!(view["backend"]["acceptance"][field], proof[field]);
+        }
+        let stored_proof: Value = sqlx::query_scalar(
+            "SELECT proof FROM backend_acceptances WHERE thread_id=$1 AND operation_id='new-human-acceptance'",
+        ).bind(thread).fetch_one(&pool).await?;
+        assert_eq!(stored_proof, proof, "readback must not rewrite signed evidence");
         assert_eq!(view["backend"]["preview"], preview);
         assert_eq!(view["backend"]["checkpoint"], checkpoint);
         assert_eq!(view["backend"]["release"], release_record);
@@ -260,6 +263,37 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
             assert!(rejected["backend"]["acceptance"].is_null());
             record.lock().unwrap().release = release_record.clone();
         }
+        for (field, value) in [
+            ("issuer", Value::Null),
+            ("issuer", json!("")),
+            ("issuer", json!("   ")),
+            ("issuer", json!("x".repeat(257))),
+            ("issuer", json!("previous-studio\n")),
+            ("issuer", json!(7)),
+            ("tenant_id", json!("another-tenant")),
+            ("actor_id", json!(Uuid::new_v4())),
+            ("artifact_versions", json!([])),
+        ] {
+            let mut invalid = proof.clone();
+            invalid["payload"][field] = value;
+            invalid["payload_b64"] =
+                json!(STANDARD.encode(serde_json::to_vec(&invalid["payload"])?));
+            sqlx::query("UPDATE backend_acceptances SET proof=$2 WHERE thread_id=$1")
+                .bind(thread).bind(invalid).execute(&pool).await?;
+            let rejected = crate::workspace::project_thread(&state, actor, thread).await?;
+            assert_eq!(rejected["backend"]["status"], "unavailable", "invalid proof {field}");
+            assert!(rejected["backend"]["acceptance"].is_null());
+        }
+        let mut inconsistent = proof.clone();
+        inconsistent["payload_b64"] = json!(STANDARD.encode(b"{}"));
+        sqlx::query("UPDATE backend_acceptances SET proof=$2 WHERE thread_id=$1")
+            .bind(thread).bind(inconsistent).execute(&pool).await?;
+        let rejected = crate::workspace::project_thread(&state, actor, thread).await?;
+        assert_eq!(rejected["backend"]["status"], "unavailable");
+        assert!(rejected["backend"]["acceptance"].is_null());
+        sqlx::query("UPDATE backend_acceptances SET proof=$2 WHERE thread_id=$1")
+            .bind(thread).bind(&proof).execute(&pool).await?;
+
         record.lock().unwrap().preview["tenant_id"] = json!("another-tenant");
         let foreign = crate::workspace::project_thread(&state, actor, thread).await?;
         assert_eq!(foreign["backend"]["status"], "unavailable");

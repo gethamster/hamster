@@ -2,7 +2,7 @@
 
 This opt-in chart installs one HyperDX application and one standalone MongoDB
 beside the existing ClickHouse. It installs no collector, ClickHouse, Redis,
-operators, ingress, or load balancer. It does not grant Adam or Horde access.
+operators, ingress, or load balancer. It does not grant native agents access.
 Default values render no resources. Enabling the chart requires two digest-pinned
 images and three existing Secret references. The chart creates no Secrets and
 accepts no inline credentials or connection JSON.
@@ -27,7 +27,7 @@ chart or its operator dependencies. The example app pin resolves
 metadata and MongoDB release notes when this candidate was selected. MongoDB
 8.0.32 passed this operator bootstrap, session, and MCP query path on
 2026-09-26; broader application compatibility remains untested. See the
-[operator receipt](../../docs/observability.md). Resolve tags with `crane digest`,
+[current operational guidance](../../../docs/observability.md). Resolve tags with `crane digest`,
 record the output, and render the manifest before replacing either pin.
 
 Relevant primary sources:

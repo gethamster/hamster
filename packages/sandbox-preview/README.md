@@ -32,8 +32,8 @@ materializer rejects a Secret revision that differs from that reviewed digest.
   "tenants": [{
     "tenant_id": "1h31c",
     "origin": "https://1h31c.tryhamster.dev",
-    "foundry_origin": "https://studio-internal.team-1h31c.svc.cluster.local",
-    "foundry_ca_pem": "<public tenant certificate>",
+    "studio_origin": "https://studio-internal.team-1h31c.svc.cluster.local",
+    "studio_ca_pem": "<public tenant certificate>",
     "service_identity_file": "/run/preview/1h31c.json",
     "workspace_id": "1h31c",
     "sandbox_image": "<qualified registry/image@sha256:digest>",
@@ -77,7 +77,7 @@ After actual System work has created its sandbox, open the tenant's
 name and application port, then choose **Open preview**. Explicit sandbox names
 are a pilot requirement; an operator inventory is not discovery authority.
 
-The control surface reuses Foundry UI components. Its private routes are:
+The control surface reuses Studio UI components. Its private routes are:
 
 | Method and path | Operation |
 | --- | --- |
@@ -107,10 +107,10 @@ without sending paths or query strings. Guest requests receive no Referer.
 
 ## Authorization and boundaries
 
-The service extracts only the owning tenant's computed host-only Foundry session
+The service extracts only the owning tenant's computed host-only Studio session
 cookie. It sends that single cookie to the tenant's fixed pinned-TLS
 `/auth/session`, derives the human actor from the verified response, and reads
-the exact conversation through the existing Foundry API. It then asks
+the exact conversation through the existing Studio API. It then asks
 `/internal/sandbox/authorize` for **execute** permission on that conversation,
 actual project and bound sandbox. Read permission alone is insufficient. The
 tenant service credential never substitutes a System actor.
@@ -121,7 +121,7 @@ Ready state, immutable UUID, guest image and workload-template provenance. Every
 `127.0.0.1:<selected port>` inside the sandbox. Existing access-proxy Casbin checks
 remain authoritative. No direct gateway/operator connection is used.
 
-The original 43-character Foundry bearer is retained only in bounded process RAM
+The original 43-character Studio bearer is retained only in bounded process RAM
 for at most ten minutes. A separate timer revalidates the same user session and
 current execute permission every 20 seconds, with a five-second total deadline.
 Every HTTP request also revalidates. Revocation, logout, authority outage, expiry
@@ -168,27 +168,29 @@ tenant System sandbox and adversarial sibling tenant. Preserve public route
 ownership, cookie isolation, stream revocation and current provider/runtime
 evidence. The existing adapter helper alone does not establish product completion.
 
-## Native standalone Foundry
+## Native standalone installation
 
 A single-VM installation explicitly sets `deployment_profile` to
-`standalone-foundry` in its private `SANDBOX_PREVIEW_CONFIG` JSON. Omission keeps
-the hosted configuration unchanged. The standalone profile requires exactly one
-enrolled tenant and these exact origins:
+`standalone` in its private `SANDBOX_PREVIEW_CONFIG` JSON. Omission keeps
+the hosted configuration unchanged. The standalone profile requires an explicit
+`instance_id`, exactly one matching tenant, and an operator-selected public
+`domain`. The private loopback origins remain fixed:
 
 ```json
 {
   "schema_version": 1,
-  "deployment_profile": "standalone-foundry",
-  "domain": "foundry.tryhamster.dev",
+  "deployment_profile": "standalone",
+  "instance_id": "instance-a",
+  "domain": "instance.example.com",
   "access_origin": "https://127.0.0.1:17321",
   "access_ca_pem": "<Access public CA PEM>",
   "tenants": [{
-    "tenant_id": "foundry",
-    "workspace_id": "foundry",
-    "origin": "https://foundry.tryhamster.dev",
-    "foundry_origin": "https://127.0.0.1:17311",
-    "foundry_ca_pem": "<Studio public CA PEM>",
-    "service_identity_file": "/run/foundry/preview/foundry.json",
+    "tenant_id": "instance-a",
+    "workspace_id": "instance-a",
+    "origin": "https://instance.example.com",
+    "studio_origin": "https://127.0.0.1:17311",
+    "studio_ca_pem": "<Studio public CA PEM>",
+    "service_identity_file": "/run/studio/preview/instance-a.json",
     "sandbox_image": "<qualified registry/image@sha256:digest>",
     "workload_template": "system-agent",
     "workload_template_version": "<actual enrolled positive version>"
@@ -206,9 +208,9 @@ as enrollment evidence.
 Set `SANDBOX_PREVIEW_CONTROL_BIND=127.0.0.1:17322`,
 `SANDBOX_PREVIEW_PUBLIC_BIND=127.0.0.1:17323`, and
 `SANDBOX_PREVIEW_WEB_DIR` to the absolute native web asset directory. Route the
-Foundry host's `/sandbox-previews` to the private control listener and dedicated
-`*.foundry.tryhamster.dev` preview hosts to the public listener through TLS.
-Generated preview hosts are `pv-<32 lowercase hex>.foundry.tryhamster.dev`;
+Studio host's `/sandbox-previews` to the private control listener and dedicated
+`*.studio.tryhamster.dev` preview hosts to the public listener through TLS.
+Generated preview hosts are `pv-<32 lowercase hex>.studio.tryhamster.dev`;
 `tryhamster.dev`'s shared tenant wildcard remains independent. The existing
-Foundry session, CSRF, conversation authorization, exact sandbox inspection and
+Studio session, CSRF, conversation authorization, exact sandbox inspection and
 stream revocation requirements apply to every native preview.

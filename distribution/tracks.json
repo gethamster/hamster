@@ -3,14 +3,14 @@
   "tracks": {
     "general-release": {
       "generation": 5,
-      "release_id": "foundry-v0.1.12",
+      "release_id": "${SYSTEM_INSTANCE_ID}-v0.1.12",
       "components": {
         "agent": {
           "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/agent-3a51a88a2bf42ae4.tar.gz",
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/agent-3a51a88a2bf42ae4.tar.gz",
               "sha256": "3a51a88a2bf42ae4bf23bc45761e0dcbaace60c907586105cbf9ab63640dc823",
               "bytes": 37481600
             }
@@ -20,8 +20,8 @@
           "version": "0.1.6-system.1",
           "source_commit": "c3d710e6149b2481c1188ee2a270c02109d08d5e",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/openshell-7a1e5d19e9947ef3.tar.gz",
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/openshell-7a1e5d19e9947ef3.tar.gz",
               "sha256": "7a1e5d19e9947ef3df95233961f95f7e02d697253cec34c52ed6ec92d018e4d7",
               "bytes": 55617373
             }
@@ -31,8 +31,8 @@
           "version": "ea70f55c0da420b9de9bc778ee3554581021138d",
           "source_commit": "ea70f55c0da420b9de9bc778ee3554581021138d",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/openshell-kata-319e530e7920f768.tar.gz",
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/openshell-kata-319e530e7920f768.tar.gz",
               "sha256": "319e530e7920f768353e68967d591481bf40d4384b62ac916658743c3fd5779b",
               "bytes": 11383913
             }
@@ -42,8 +42,8 @@
           "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/sandbox-access-f583def9116dbff3.tar.gz",
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/sandbox-access-f583def9116dbff3.tar.gz",
               "sha256": "f583def9116dbff317f31eeff7b737e13fdb12a5bb7227d41083ef184e872960",
               "bytes": 5015582
             }
@@ -53,8 +53,8 @@
           "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/sandbox-preview-1de23c1acfa48e04.tar.gz",
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/sandbox-preview-1de23c1acfa48e04.tar.gz",
               "sha256": "1de23c1acfa48e0496f3a164cd52072f18ba3ceb9785f44c152b4cde8d629910",
               "bytes": 4289065
             }
@@ -64,8 +64,8 @@
           "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/studio-86d0fd3202bed6a0.tar.gz",
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/studio-86d0fd3202bed6a0.tar.gz",
               "sha256": "86d0fd3202bed6a03fd54fb6068bb4e064ac768682194bb70a6fb2bd183e588a",
               "bytes": 19086521
             }
@@ -75,8 +75,8 @@
           "version": "5212a7380abc0e8e8e50949b690bf16248267071",
           "source_commit": "5212a7380abc0e8e8e50949b690bf16248267071",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/zitadel-b83bbc3d5a5feb2d.tar.gz",
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/zitadel-b83bbc3d5a5feb2d.tar.gz",
               "sha256": "b83bbc3d5a5feb2d2305d5937c7d13d2287eeb9bc6003db067452143d96b72d4",
               "bytes": 52424995
             }
@@ -84,9 +84,9 @@
         }
       },
       "targets": {
-        "foundry-linux-x86_64": {
+        "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
           "manifest": {
-            "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/manifest.json",
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/manifest.json",
             "sha256": "c4953efdd2cc0623e90ed792b936cca4361fb46a1cbc167703fe32ec224934fa",
             "bytes": 7335
           },
@@ -107,14 +107,14 @@
     },
     "early-release": {
       "generation": 5,
-      "release_id": "foundry-v0.1.12",
+      "release_id": "${SYSTEM_INSTANCE_ID}-v0.1.12",
       "components": {
         "agent": {
           "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/agent-3a51a88a2bf42ae4.tar.gz",
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/agent-3a51a88a2bf42ae4.tar.gz",
               "sha256": "3a51a88a2bf42ae4bf23bc45761e0dcbaace60c907586105cbf9ab63640dc823",
               "bytes": 37481600
             }
@@ -124,8 +124,8 @@
           "version": "0.1.6-system.1",
           "source_commit": "c3d710e6149b2481c1188ee2a270c02109d08d5e",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/openshell-7a1e5d19e9947ef3.tar.gz",
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/openshell-7a1e5d19e9947ef3.tar.gz",
               "sha256": "7a1e5d19e9947ef3df95233961f95f7e02d697253cec34c52ed6ec92d018e4d7",
               "bytes": 55617373
             }
@@ -135,8 +135,8 @@
           "version": "ea70f55c0da420b9de9bc778ee3554581021138d",
           "source_commit": "ea70f55c0da420b9de9bc778ee3554581021138d",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/openshell-kata-319e530e7920f768.tar.gz",
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/openshell-kata-319e530e7920f768.tar.gz",
               "sha256": "319e530e7920f768353e68967d591481bf40d4384b62ac916658743c3fd5779b",
               "bytes": 11383913
             }
@@ -146,8 +146,8 @@
           "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/sandbox-access-f583def9116dbff3.tar.gz",
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/sandbox-access-f583def9116dbff3.tar.gz",
               "sha256": "f583def9116dbff317f31eeff7b737e13fdb12a5bb7227d41083ef184e872960",
               "bytes": 5015582
             }
@@ -157,8 +157,8 @@
           "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/sandbox-preview-1de23c1acfa48e04.tar.gz",
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/sandbox-preview-1de23c1acfa48e04.tar.gz",
               "sha256": "1de23c1acfa48e0496f3a164cd52072f18ba3ceb9785f44c152b4cde8d629910",
               "bytes": 4289065
             }
@@ -168,8 +168,8 @@
           "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/studio-86d0fd3202bed6a0.tar.gz",
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/studio-86d0fd3202bed6a0.tar.gz",
               "sha256": "86d0fd3202bed6a03fd54fb6068bb4e064ac768682194bb70a6fb2bd183e588a",
               "bytes": 19086521
             }
@@ -179,8 +179,8 @@
           "version": "5212a7380abc0e8e8e50949b690bf16248267071",
           "source_commit": "5212a7380abc0e8e8e50949b690bf16248267071",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/zitadel-b83bbc3d5a5feb2d.tar.gz",
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/zitadel-b83bbc3d5a5feb2d.tar.gz",
               "sha256": "b83bbc3d5a5feb2d2305d5937c7d13d2287eeb9bc6003db067452143d96b72d4",
               "bytes": 52424995
             }
@@ -188,9 +188,9 @@
         }
       },
       "targets": {
-        "foundry-linux-x86_64": {
+        "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
           "manifest": {
-            "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/manifest.json",
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/manifest.json",
             "sha256": "c4953efdd2cc0623e90ed792b936cca4361fb46a1cbc167703fe32ec224934fa",
             "bytes": 7335
           },
@@ -210,37 +210,37 @@
       }
     },
     "developer-preview": {
-      "generation": 10,
-      "release_id": "system-v0.1.14-tracks.1",
+      "generation": 11,
+      "release_id": "system-v0.1.16-tracks.1",
       "components": {
         "agent": {
-          "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
-          "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
+          "version": "5152076a9e28d3c37be596484177bf8e33fd44e2",
+          "source_commit": "5152076a9e28d3c37be596484177bf8e33fd44e2",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.13/agent-3a51a88a2bf42ae4.tar.gz",
-              "sha256": "3a51a88a2bf42ae4bf23bc45761e0dcbaace60c907586105cbf9ab63640dc823",
-              "bytes": 37481600
-            },
             "kubernetes-linux-x86_64": {
-              "uri": "oci://us-central1-docker.pkg.dev/oss-foundry/dashboard/native-agent@sha256:d0d43902d51c0c4f848bb7059c7b25b92e89a250b1409946996b6628f70c1e82",
-              "sha256": "d0d43902d51c0c4f848bb7059c7b25b92e89a250b1409946996b6628f70c1e82",
+              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/native-agent@sha256:645adeafb4b1ed4b9e90a60ddb0baf90ed275d65857cc605a71453e13fd90240",
+              "sha256": "645adeafb4b1ed4b9e90a60ddb0baf90ed275d65857cc605a71453e13fd90240",
               "bytes": 953
             },
             "docker-linux-arm64": {
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.14-tracks.1/system-docker-linux-arm64-agent-f534f43b4ca2028d.tar.gz",
-              "sha256": "f534f43b4ca2028d0a41387e737f999c7fb5457b8d2422572c78a748691f7199",
-              "bytes": 75173260
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.15-tracks.1/system-docker-linux-arm64-agent-3b2cc7c67d27e0f9.tar.gz",
+              "sha256": "3b2cc7c67d27e0f923dbbb7dca268bd46271c6404f59f9ff80aa4abed4f0114c",
+              "bytes": 75440953
             },
             "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-agent-6595db70a4c88ca8.tar.gz",
-              "sha256": "6595db70a4c88ca8f8a468b38cef3db4bb310f6ce577be332c65a3f7e827536c",
-              "bytes": 34061347
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.15-tracks.1/system-native-local-darwin-arm64-agent-0d64ecc75e3da232.tar.gz",
+              "sha256": "0d64ecc75e3da232084c6138020026adb368591bbb498b353a606f9bb33aaf13",
+              "bytes": 34129364
             },
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-agent-b9c609b72603fdbe.tar.gz",
-              "sha256": "b9c609b72603fdbe7555e29a81761865d5f38e6e8da11c31faa12396076cd018",
-              "bytes": 39706533
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.15-tracks.1/system-native-local-linux-x86_64-agent-1b2b414c2e796372.tar.gz",
+              "sha256": "1b2b414c2e796372def252d64c41047b443a90d54a237b2b988b86a2b1a11152",
+              "bytes": 39790931
+            },
+            "standalone-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/agent-cbb67b893213cd08.tar.gz",
+              "sha256": "cbb67b893213cd081d1f18a7486e97c4983c6156aade62c8497cdd83f2ffaa79",
+              "bytes": 37572724
             }
           }
         },
@@ -248,8 +248,8 @@
           "version": "0.1.6-system.1",
           "source_commit": "c3d710e6149b2481c1188ee2a270c02109d08d5e",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.13/openshell-7a1e5d19e9947ef3.tar.gz",
+            "standalone-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/openshell-7a1e5d19e9947ef3.tar.gz",
               "sha256": "7a1e5d19e9947ef3df95233961f95f7e02d697253cec34c52ed6ec92d018e4d7",
               "bytes": 55617373
             }
@@ -259,8 +259,8 @@
           "version": "ea70f55c0da420b9de9bc778ee3554581021138d",
           "source_commit": "ea70f55c0da420b9de9bc778ee3554581021138d",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.13/openshell-kata-319e530e7920f768.tar.gz",
+            "standalone-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/openshell-kata-319e530e7920f768.tar.gz",
               "sha256": "319e530e7920f768353e68967d591481bf40d4384b62ac916658743c3fd5779b",
               "bytes": 11383913
             }
@@ -270,8 +270,8 @@
           "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.13/sandbox-access-f583def9116dbff3.tar.gz",
+            "standalone-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/sandbox-access-f583def9116dbff3.tar.gz",
               "sha256": "f583def9116dbff317f31eeff7b737e13fdb12a5bb7227d41083ef184e872960",
               "bytes": 5015582
             }
@@ -281,8 +281,8 @@
           "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.13/sandbox-preview-1de23c1acfa48e04.tar.gz",
+            "standalone-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/sandbox-preview-1de23c1acfa48e04.tar.gz",
               "sha256": "1de23c1acfa48e0496f3a164cd52072f18ba3ceb9785f44c152b4cde8d629910",
               "bytes": 4289065
             }
@@ -292,13 +292,8 @@
           "version": "46426bc4782ac75b30d320348cac1d913a7d9de5",
           "source_commit": "46426bc4782ac75b30d320348cac1d913a7d9de5",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.13/studio-a923a8d1da1d0931.tar.gz",
-              "sha256": "a923a8d1da1d0931a49a3cef17f58039bfb2d79c606acd52d202df18f8159e20",
-              "bytes": 19086764
-            },
             "kubernetes-linux-x86_64": {
-              "uri": "oci://us-central1-docker.pkg.dev/oss-foundry/dashboard/platform-studio@sha256:a98d2c8d788036e0e37cf795a21f107c3cc0a45ec6df91318f4845a3a82c0106",
+              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/platform-studio@sha256:a98d2c8d788036e0e37cf795a21f107c3cc0a45ec6df91318f4845a3a82c0106",
               "sha256": "a98d2c8d788036e0e37cf795a21f107c3cc0a45ec6df91318f4845a3a82c0106",
               "bytes": 1162
             },
@@ -313,9 +308,14 @@
               "bytes": 16983750
             },
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-studio-845520e9fc5f3853.tar.gz",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-studio-845520e9fc5f3853.tar.gz",
               "sha256": "845520e9fc5f3853f8ef0e6ec1e4f7db41ab20744af63a9ef885873f31b0b047",
               "bytes": 19086783
+            },
+            "standalone-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/studio-60ff07dbc4ee79b3.tar.gz",
+              "sha256": "60ff07dbc4ee79b38113addb6d14dec3572411f77d351df0c9388949e5cddaa4",
+              "bytes": 19086762
             }
           }
         },
@@ -323,13 +323,8 @@
           "version": "5212a7380abc0e8e8e50949b690bf16248267071",
           "source_commit": "5212a7380abc0e8e8e50949b690bf16248267071",
           "artifacts": {
-            "foundry-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.13/zitadel-b83bbc3d5a5feb2d.tar.gz",
-              "sha256": "b83bbc3d5a5feb2d2305d5937c7d13d2287eeb9bc6003db067452143d96b72d4",
-              "bytes": 52424995
-            },
             "kubernetes-linux-x86_64": {
-              "uri": "oci://us-central1-docker.pkg.dev/oss-foundry/dashboard/zitadel@sha256:d9bdccf3ae352a456a475ad5adef921e1287a3cfd5f488b86c767f91ea32d521",
+              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/zitadel@sha256:d9bdccf3ae352a456a475ad5adef921e1287a3cfd5f488b86c767f91ea32d521",
               "sha256": "d9bdccf3ae352a456a475ad5adef921e1287a3cfd5f488b86c767f91ea32d521",
               "bytes": 1609
             },
@@ -339,7 +334,12 @@
               "bytes": 51137639
             },
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-zitadel-b83bbc3d5a5feb2d.tar.gz",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-zitadel-b83bbc3d5a5feb2d.tar.gz",
+              "sha256": "b83bbc3d5a5feb2d2305d5937c7d13d2287eeb9bc6003db067452143d96b72d4",
+              "bytes": 52424995
+            },
+            "standalone-linux-x86_64": {
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/zitadel-b83bbc3d5a5feb2d.tar.gz",
               "sha256": "b83bbc3d5a5feb2d2305d5937c7d13d2287eeb9bc6003db067452143d96b72d4",
               "bytes": 52424995
             }
@@ -376,7 +376,7 @@
               "bytes": 37654762
             },
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-postgresql-409296c0d85e1a16.tar.gz",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-postgresql-409296c0d85e1a16.tar.gz",
               "sha256": "409296c0d85e1a16d17c500bf596ed99e7007bea0c9ddb2587ec0c45bc8d34b0",
               "bytes": 29244059
             }
@@ -395,7 +395,7 @@
               "bytes": 2673093
             },
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-bridge-ab7995c181fc334e.tar.gz",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-bridge-ab7995c181fc334e.tar.gz",
               "sha256": "ab7995c181fc334ee4f9ec8b599072a8f93bd7efa3e1d725ca5834879877382a",
               "bytes": 2890819
             }
@@ -416,7 +416,7 @@
               "bytes": 215557788
             },
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-clickhouse-14bc5b5dc7da2757.tar.gz",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-clickhouse-14bc5b5dc7da2757.tar.gz",
               "sha256": "14bc5b5dc7da27578f5d3914f423590843465e08769081de6761f01f252145f1",
               "bytes": 234584736
             }
@@ -437,7 +437,7 @@
               "bytes": 137215323
             },
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-clickstack-93f469f258ef79eb.tar.gz",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-clickstack-93f469f258ef79eb.tar.gz",
               "sha256": "93f469f258ef79ebd4c6630c090f8eef710a95ca642bed5876f52935f51a0157",
               "bytes": 95986588
             }
@@ -458,7 +458,7 @@
               "bytes": 111553741
             },
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-codex-b3a7453e3fce9516.tar.gz",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-codex-b3a7453e3fce9516.tar.gz",
               "sha256": "b3a7453e3fce951605ef58f5e4105e69b7ff97ccf4c17a0a477a7648abac3b4b",
               "bytes": 126275758
             }
@@ -479,7 +479,7 @@
               "bytes": 27808436
             },
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-discovery-25fca0e79451ac8a.tar.gz",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-discovery-25fca0e79451ac8a.tar.gz",
               "sha256": "25fca0e79451ac8a2f2223b43fbc2565124a0430d0c71a2746302d0d8e209007",
               "bytes": 30212936
             }
@@ -500,7 +500,7 @@
               "bytes": 47348392
             },
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-go-103d349e6413fc19.tar.gz",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-go-103d349e6413fc19.tar.gz",
               "sha256": "103d349e6413fc1975c5571501db510088aa41bf78c7a815b8899a75f8d878d9",
               "bytes": 51761655
             }
@@ -521,7 +521,7 @@
               "bytes": 11616017
             },
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-horde-2c40a64f23c4512a.tar.gz",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-horde-2c40a64f23c4512a.tar.gz",
               "sha256": "2c40a64f23c4512adf511cbbda99e42bf0df9ad0234782f91028c7f64791c9f6",
               "bytes": 13161219
             }
@@ -542,7 +542,7 @@
               "bytes": 45854171
             },
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-mongodb-fd5941f7451e12fc.tar.gz",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-mongodb-fd5941f7451e12fc.tar.gz",
               "sha256": "fd5941f7451e12fc288223ba056711a0c1b8c66821b2ef7064e61b54bc9bb215",
               "bytes": 110047723
             }
@@ -563,7 +563,7 @@
               "bytes": 3704636
             },
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-releases-3de9563d072ab164.tar.gz",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-releases-3de9563d072ab164.tar.gz",
               "sha256": "3de9563d072ab164b87c6db45729612f71f1c0852d399b5aa9246a366b2c2854",
               "bytes": 4196850
             }
@@ -584,7 +584,7 @@
               "bytes": 4810795
             },
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-runs-6ff82e932a861826.tar.gz",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-runs-6ff82e932a861826.tar.gz",
               "sha256": "6ff82e932a8618268f215daf2360b84fd0b05ef5665b8b85069f1b2dea0780d0",
               "bytes": 4800190
             }
@@ -605,7 +605,7 @@
               "bytes": 139157936
             },
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-rust-b8925a2f76444fdf.tar.gz",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-rust-b8925a2f76444fdf.tar.gz",
               "sha256": "b8925a2f76444fdf38f595e4730907fcf00a1968bcfa4da7bda6cda02d1e5785",
               "bytes": 199189377
             }
@@ -626,7 +626,7 @@
               "bytes": 88099360
             },
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-rustfs-42186008cadd4b4f.tar.gz",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-rustfs-42186008cadd4b4f.tar.gz",
               "sha256": "42186008cadd4b4f20ab9a5a2c0a892bc1a5b4f0028da4f4afb6ed54a7c239fb",
               "bytes": 105793697
             }
@@ -647,7 +647,7 @@
               "bytes": 4269676
             },
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-signals-8373451418577b16.tar.gz",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-signals-8373451418577b16.tar.gz",
               "sha256": "8373451418577b16ffe3f67c630109cfda1722a1adc918faa14af9ab259062df",
               "bytes": 4513890
             }
@@ -658,23 +658,23 @@
         "system-helper": {
           "artifacts": {
             "docker-linux-arm64": {
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.14-tracks.1/system-docker-linux-arm64-system-helper-cf84aef6915085f4.tar.gz",
-              "sha256": "cf84aef6915085f4a5876424cbadf80c5d822d4193a5f915e134b5699277451d",
-              "bytes": 8408019
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.16-tracks.1-artifacts/system-docker-linux-arm64-system-helper-104c3bd18041c430.tar.gz",
+              "sha256": "104c3bd18041c430cf8b41c5f983a05d388b0447f476f4148598d9bc793c3261",
+              "bytes": 5753205
             },
             "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-system-helper-5075d2d7b9781739.tar.gz",
-              "sha256": "5075d2d7b97817392eff9664242c8614ccc12fb77e6f3d973ec0cb977d9c4336",
-              "bytes": 7645078
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.16-tracks.1/system-native-local-darwin-arm64-system-helper-978ec86766fac182.tar.gz",
+              "sha256": "978ec86766fac1829c6d192dffd9b47ca4f8bb3d97d0a3309f3a1fa6cfdda193",
+              "bytes": 5277878
             },
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-system-helper-9e1cf08b63d1bc66.tar.gz",
-              "sha256": "9e1cf08b63d1bc66a4bb15eee061b82b51ff9000dac7bb3f5c42973fc20375e5",
-              "bytes": 9174414
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.16-tracks.1/system-native-local-linux-x86_64-system-helper-ec283244b6b23bae.tar.gz",
+              "sha256": "ec283244b6b23baee013d949eea912bf66c820f0d342177a6f0d1249a8edd2c2",
+              "bytes": 5937074
             }
           },
-          "version": "0.1.4",
-          "source_commit": "c7d95512ca5a47539b6d861b51a421169f55b85c"
+          "version": "0.1.6",
+          "source_commit": "75b5eda58c5c7f8c0ef2203985955be07d67d632"
         },
         "walgit": {
           "artifacts": {
@@ -689,7 +689,7 @@
               "bytes": 73581194
             },
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-walgit-a857d0d187f4c282.tar.gz",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-walgit-a857d0d187f4c282.tar.gz",
               "sha256": "a857d0d187f4c282a0ea49196b85a75e99b1900d2340b975db21bf4235e5aff3",
               "bytes": 482280847
             }
@@ -702,7 +702,7 @@
           "source_commit": "ce7aaf1cee78b8cf0ce17364260535c418d3ed26",
           "artifacts": {
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-node-b9f78106a5a5e602.tar.gz",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-node-b9f78106a5a5e602.tar.gz",
               "sha256": "b9f78106a5a5e602b5a50d1e2d0d01d7907e49a74718483526fbd717ec398050",
               "bytes": 59137925
             }
@@ -713,7 +713,7 @@
           "source_commit": "7394ce0dd2a80935aded936b09fa12cbb3cb8096",
           "artifacts": {
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-minio-client-b26370236553f5e6.tar.gz",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-minio-client-b26370236553f5e6.tar.gz",
               "sha256": "b26370236553f5e6511db066b494e4f069e360eb5c03e4a269026cbfcfb55658",
               "bytes": 10917112
             }
@@ -724,7 +724,7 @@
           "source_commit": "67d8c828e7bdc01ba93f8ff79765dd424da0c9d7",
           "artifacts": {
             "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-native-tools-d465ab6c5161fede.tar.gz",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-native-tools-d465ab6c5161fede.tar.gz",
               "sha256": "d465ab6c5161fede07e35cfc2cd2e2270cbb513139f992662c43895298ca456b",
               "bytes": 754261
             }
@@ -732,26 +732,10 @@
         }
       },
       "targets": {
-        "foundry-linux-x86_64": {
-          "manifest": {
-            "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.13/manifest.json",
-            "sha256": "0f412c56aa076b76f5a9629d7b00002033662c59ae4086a81ddaafff0a0f1be0",
-            "bytes": 7335
-          },
-          "components": [
-            "agent",
-            "openshell",
-            "openshell-kata",
-            "sandbox-access",
-            "sandbox-preview",
-            "studio",
-            "zitadel"
-          ]
-        },
         "kubernetes-linux-x86_64": {
           "manifest": {
-            "uri": "gs://oss-foundry-system-artifacts/releases/kubernetes-46426bc/63b597dd91432134de8b1805b1602804c43cba5dc787c6ad64b1a1edf4e7a640.json",
-            "sha256": "63b597dd91432134de8b1805b1602804c43cba5dc787c6ad64b1a1edf4e7a640",
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/kubernetes-5152076/aa6eb569d56d5467fd92f6a721a648d87f2bfc9f198f0a296c87e6c3b1ee09ad.json",
+            "sha256": "aa6eb569d56d5467fd92f6a721a648d87f2bfc9f198f0a296c87e6c3b1ee09ad",
             "bytes": 1435
           },
           "components": [
@@ -784,9 +768,9 @@
             "walgit"
           ],
           "manifest": {
-            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.14-tracks.1/docker-linux-arm64.json",
-            "sha256": "be97680329c1aa496fc2dbf221fa955d1c28af4fa5a60f222f30d9377b94ea24",
-            "bytes": 34410
+            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.16-tracks.1-artifacts/docker-linux-arm64.json",
+            "sha256": "ccfdd9dd5fee3f409367174430e139c05ccd144ef4f7e2e7807fa64f46c655cf",
+            "bytes": 32295
           }
         },
         "local-darwin-arm64": {
@@ -812,9 +796,9 @@
             "zitadel"
           ],
           "manifest": {
-            "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-update-local-darwin-arm64.json",
-            "sha256": "a7cf79b3375ea1385855e745cb7c4284b0ee83eae43ce9ae73c8dd3bbcb4a779",
-            "bytes": 10067
+            "uri": "https://github.com/gethamster/system/releases/download/v0.1.16-tracks.1/system-update-local-darwin-arm64.json",
+            "sha256": "b1b3dd4f28b2f364f0e2ee83ce7df741848c193eaecee11d6b8e309668e92259",
+            "bytes": 10071
           }
         },
         "local-linux-x86_64": {
@@ -843,10 +827,26 @@
             "zitadel"
           ],
           "manifest": {
-            "uri": "gs://oss-foundry-system-artifacts/releases/v0.1.14-tracks.1/manifest.json",
-            "sha256": "15b7fe0ce43fcec92797b6c7e492f1c22671af94491806d8cfed7a4d2f1ce55f",
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.16-tracks.1/manifest.json",
+            "sha256": "e66127036a4372d74c96d2ada3057149eebe7f327fa6588b30a4b3c990c3d4f4",
             "bytes": 11543
           }
+        },
+        "standalone-linux-x86_64": {
+          "manifest": {
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/manifest.json",
+            "sha256": "9d8af72c5a822e1749faee7ed6361397118a36f6937d23c797a0f1ca23a384d2",
+            "bytes": 7379
+          },
+          "components": [
+            "agent",
+            "openshell",
+            "openshell-kata",
+            "sandbox-access",
+            "sandbox-preview",
+            "studio",
+            "zitadel"
+          ]
         }
       },
       "feature_flags": {

@@ -33,7 +33,7 @@ for name in ['knowledge-env.json', 'mcp-service.env.json']:
     environment.update(json.loads((foundation / name).read_text()))
 environment.update({
     'SYSTEM_TEAM_FIXTURE_DIR': str(root / 'fixture'),
-    'STUDIO_HARNESS_SERVICE_SECRET': environment['ADAM_FOUNDRY_SERVICE_SECRET'],
+    'STUDIO_HARNESS_SERVICE_SECRET': environment['ADAM_STUDIO_SERVICE_SECRET'],
     'STUDIO_HARNESS_URL': f'http://127.0.0.1:{args.agent_port}',
     'SYSTEM_TEAM_BIND': f'127.0.0.1:{args.port}',
     'STUDIO_SYSTEM_AGENT_URL': f'http://127.0.0.1:{args.agent_port}',

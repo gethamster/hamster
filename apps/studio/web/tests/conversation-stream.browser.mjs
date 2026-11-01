@@ -48,7 +48,7 @@ const settle = () => page.evaluate(() => new Promise(resolve => requestAnimation
 async function waitFor(predicate) { for (let i = 0; i < 100; i++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 20)); } assert.ok(predicate(), 'Expected fixture request'); }
 
 try {
-  await page.addInitScript(() => sessionStorage.setItem('foundry:recovery-user:org:chief', 'old'));
+  await page.addInitScript(() => sessionStorage.setItem('studio:recovery-user:org:chief', 'old'));
   await page.goto(`${server.resolvedUrls.local[0]}tests/conversation-recovery.html`);
   await input.fill('First message');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
@@ -81,7 +81,7 @@ try {
   assert.equal(await input.isEditable(), true, 'An observation error does not undo accepted delivery.');
   assert.equal(await input.inputValue(), 'Keep this next draft');
   assert.equal(await page.getByRole('button', { name: 'Retry message', exact: true }).count(), 0);
-  assert.equal(await page.evaluate(() => sessionStorage.getItem('foundry:recovery-user:operation:chief-message:old')), null);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('studio:recovery-user:operation:chief-message:old')), null);
   await input.press('Enter');
   await waitFor(() => requests.length === 3);
   await page.getByRole('button', { name: 'Conversation history', exact: true }).click();

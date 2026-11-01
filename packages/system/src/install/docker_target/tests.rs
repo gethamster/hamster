@@ -74,13 +74,14 @@ fn application_sources_match_root_and_execution_configuration_is_retained() -> R
     raw["distribution"]["applications"] = json!({
         "studio":{"sourceCommit":"b".repeat(40)},
         "agent":{"local":{"sourceCommit":"b".repeat(40),"execution":{"profile":"local","modelProvider":"chatgpt"}},
-                 "foundry":{"sourceCommit":"b".repeat(40),"execution":{"profile":"foundry","modelProvider":"chatgpt"}}}});
+                 "standalone":{"sourceCommit":"b".repeat(40),"execution":{"profile":"studio","modelProvider":"chatgpt"}}}});
     let application = raw["distribution"]["applications"].clone();
     assert_eq!(parse(&release, &raw)?.unwrap()["applications"], application);
     raw["distribution"]["applications"]["studio"]["sourceCommit"] = json!("a".repeat(40));
     assert!(parse(&release, &raw).is_err());
     raw["distribution"]["applications"]["studio"]["sourceCommit"] = json!("b".repeat(40));
-    raw["distribution"]["applications"]["agent"]["foundry"]["sourceCommit"] = json!("a".repeat(40));
+    raw["distribution"]["applications"]["agent"]["standalone"]["sourceCommit"] =
+        json!("a".repeat(40));
     assert!(parse(&release, &raw).is_err());
     Ok(())
 }

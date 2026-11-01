@@ -15,7 +15,7 @@ spec.loader.exec_module(boot)
 def assemble(catalog, archive, studio_origin, identity_port):
     local_origin=boot.canonical_origin(studio_origin).scheme=="http"
     # Both native renderers supply this existing field after applying owner/host configuration.
-    launch_origin="{config:studio.FOUNDRY_PUBLIC_ORIGIN}" if local_origin else studio_origin
+    launch_origin="{config:studio.STUDIO_PUBLIC_ORIGIN}" if local_origin else studio_origin
     if not 1024<=identity_port<=65535: raise ValueError("invalid identity listener port")
     with tarfile.open(archive) as source:
         files={member.name:member for member in source.getmembers()}

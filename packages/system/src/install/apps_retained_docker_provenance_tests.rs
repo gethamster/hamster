@@ -6,7 +6,7 @@ fn image(f: &Fixture, fields: &[(&str, Value)]) -> Value {
     Value::Object(
         [(
             "imageId".into(),
-            f.prior["images"]["foundry/core/discover"]["imageId"].clone(),
+            f.prior["images"]["standalone/core/discover"]["imageId"].clone(),
         )]
         .into_iter()
         .chain(
@@ -28,7 +28,7 @@ fn save_image(f: &Fixture, image: Value) {
                 (
                     key.clone(),
                     if key == "images" {
-                        json!({"foundry/core/discover":image})
+                        json!({"standalone/core/discover":image})
                     } else {
                         value.clone()
                     },
@@ -40,7 +40,7 @@ fn save_image(f: &Fixture, image: Value) {
 }
 
 fn modern_hashes(f: &Fixture) -> Value {
-    json!({(MANIFEST):f.prior["images"]["foundry/core/discover"]["nativePackageManifestSha256"]})
+    json!({(MANIFEST):f.prior["images"]["standalone/core/discover"]["nativePackageManifestSha256"]})
 }
 
 #[test]
@@ -56,15 +56,15 @@ fn retained_modern_image_manifest_binding_preserves_exact_owner() {
         f.owner.deployment_id
     );
     assert_eq!(
-        planned.environment["ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"],
-        f.owner.environment["ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"]
+        planned.environment["ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON"],
+        f.owner.environment["ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON"]
     );
 }
 
 #[test]
 fn retained_modern_binding_accepts_matching_explicit_legacy_evidence() {
     let f = Fixture::new();
-    let legacy = &f.prior["images"]["foundry/core/discover"];
+    let legacy = &f.prior["images"]["standalone/core/discover"];
     save_image(
         &f,
         image(
@@ -85,7 +85,7 @@ fn retained_modern_binding_accepts_matching_explicit_legacy_evidence() {
 #[test]
 fn retained_image_provenance_rejects_missing_malformed_and_conflicting_bindings() {
     let f = Fixture::new();
-    let legacy = &f.prior["images"]["foundry/core/discover"];
+    let legacy = &f.prior["images"]["standalone/core/discover"];
     for fields in [
         vec![],
         vec![("keyByteHashesRechecked", json!({}))],
@@ -208,7 +208,7 @@ fn published17_fixture() -> Fixture {
     fs::write(&package_archive, compressed.stdout).unwrap();
     fs::remove_file(tar_path).unwrap();
     let app = fields(
-        &base.prior["applications"]["agent"]["foundry"],
+        &base.prior["applications"]["agent"]["standalone"],
         &[
             ("nativeDeploymentId", json!(PUBLISHED25_OWNER)),
             ("sourceCommit", json!(PUBLISHED17_SOURCE)),
@@ -217,7 +217,7 @@ fn published17_fixture() -> Fixture {
         ],
     );
     // Exact seven-field published17 image shape; fixture payloads remain synthetic and never load.
-    let image = json!({"image":"localhost:17550/system/upstream-017-discovery-foundry@sha256:7fbb9517525f87303d50c7b7e24bab43ae2304cb5f19a66b9626495e299457bd","imageId":"sha256:e0d483759a8d155854c19f78e7e7b7423e91971e15e67910a9f399118d4e9f7b","platform":"linux/arm64","registryManifestDigest":"sha256:7fbb9517525f87303d50c7b7e24bab43ae2304cb5f19a66b9626495e299457bd","sourceCommit":PUBLISHED17_SOURCE,"sourceRepository":"gethamster/system","sourceTree":PUBLISHED17_TREE});
+    let image = json!({"image":"localhost:17550/system/upstream-017-discovery-studio@sha256:7fbb9517525f87303d50c7b7e24bab43ae2304cb5f19a66b9626495e299457bd","imageId":"sha256:e0d483759a8d155854c19f78e7e7b7423e91971e15e67910a9f399118d4e9f7b","platform":"linux/arm64","registryManifestDigest":"sha256:7fbb9517525f87303d50c7b7e24bab43ae2304cb5f19a66b9626495e299457bd","sourceCommit":PUBLISHED17_SOURCE,"sourceRepository":"gethamster/system","sourceTree":PUBLISHED17_TREE});
     let assets = fields(
         &base.prior["assets"],
         &[(
@@ -231,8 +231,8 @@ fn published17_fixture() -> Fixture {
             ("version", json!("0.1.7")),
             ("sourceCommit", json!(PUBLISHED17_SOURCE)),
             ("sourceTree", json!(PUBLISHED17_TREE)),
-            ("applications", json!({"agent":{"foundry":app}})),
-            ("images", json!({"foundry/core/discover":image})),
+            ("applications", json!({"agent":{"standalone":app}})),
+            ("images", json!({"standalone/core/discover":image})),
             (
                 "imageArchives",
                 json!([{"asset":"image.tar.gz","imageIds":[image["imageId"]]}]),
@@ -243,7 +243,7 @@ fn published17_fixture() -> Fixture {
     let owner = RetainedNative {
         deployment_id: PUBLISHED25_OWNER.into(),
         environment: base.owner.environment.iter().map(|(key, value)|
-            (key.clone(), if key == "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON" {
+            (key.clone(), if key == "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON" {
                 json!({"org":{"applicationId":"system-agent","revision":PUBLISHED25_REVISION,"url":"http://127.0.0.1:31999"}}).to_string()
             } else { value.clone() })).collect(),
         ..base.owner.clone()
@@ -267,7 +267,7 @@ fn published17_lean_carrier_retains_verified_sdk25_owner_package() {
     );
     assert_eq!(
         actual.image.as_str(),
-        f.prior["images"]["foundry/core/discover"]["imageId"]
+        f.prior["images"]["standalone/core/discover"]["imageId"]
             .as_str()
             .unwrap()
     );
@@ -349,7 +349,7 @@ fn published17_lean_carrier_rejects_foreign_owner_and_explicit_bindings() {
         ..f.owner.clone()
     };
     assert!(plan(&f.p, &foreign).is_err());
-    let published = &f.prior["images"]["foundry/core/discover"];
+    let published = &f.prior["images"]["standalone/core/discover"];
     for explicit in [
         ("nativePackageManifestSha256", json!(null)),
         ("nativePackageManifestSha256", json!("f".repeat(64))),
@@ -367,7 +367,7 @@ fn published17_lean_carrier_rejects_foreign_owner_and_explicit_bindings() {
 #[test]
 fn published17_lean_carrier_requires_canonical_published_image_source() {
     let f = published17_fixture();
-    let published = &f.prior["images"]["foundry/core/discover"];
+    let published = &f.prior["images"]["standalone/core/discover"];
     for changed in [
         ("image", json!("mutable:latest")),
         ("registryManifestDigest", json!("sha256:foreign")),

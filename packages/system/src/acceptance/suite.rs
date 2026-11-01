@@ -8,12 +8,12 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{collections::HashSet, path::Path, process::Command, time::Duration};
 
-fn aggregate(receipt: &Value, foundry: &Value, pins: &Value) -> Result<()> {
+fn aggregate(receipt: &Value, studio: &Value, pins: &Value) -> Result<()> {
     ensure!(
-        foundry["component_promotion_verified"] == true,
-        "Foundry component promotion is not verified"
+        studio["component_promotion_verified"] == true,
+        "Studio component promotion is not verified"
     );
-    let promoted = foundry["stages"]
+    let promoted = studio["stages"]
         .as_array()
         .and_then(|stages| {
             stages
@@ -21,10 +21,10 @@ fn aggregate(receipt: &Value, foundry: &Value, pins: &Value) -> Result<()> {
                 .rev()
                 .find(|s| s["stage"] == "local_component_promoted")
         })
-        .ok_or_else(|| anyhow::anyhow!("Foundry promotion stage missing"))?;
+        .ok_or_else(|| anyhow::anyhow!("Studio promotion stage missing"))?;
     ensure!(
         pins["images"]["signals"] == promoted["artifact_digest"],
-        "Local Signals pin differs from Foundry promotion"
+        "Local Signals pin differs from Studio promotion"
     );
     let stages = receipt["stages"]
         .as_array()
@@ -137,24 +137,24 @@ impl Acceptance {
         git(repo, args, token.as_deref())
     }
     #[cfg(test)]
-    pub(super) fn verify_suite(&mut self, foundry_state: &Path) -> Result<Value> {
-        self.verify_suite_with_key(foundry_state, "signals-accept-001")
+    pub(super) fn verify_suite(&mut self, studio_state: &Path) -> Result<Value> {
+        self.verify_suite_with_key(studio_state, "signals-accept-001")
     }
     pub(super) fn verify_suite_with_key(
         &mut self,
-        foundry_state: &Path,
-        foundry_key: &str,
+        studio_state: &Path,
+        studio_key: &str,
     ) -> Result<Value> {
         ensure!(self.scope == "local", "suite verification belongs to Local");
-        ensure!(valid_key(foundry_key), "invalid Foundry acceptance key");
-        let foundry = read_json(
-            &foundry_state
+        ensure!(valid_key(studio_key), "invalid Studio acceptance key");
+        let studio = read_json(
+            &studio_state
                 .join("acceptance")
-                .join(format!("{foundry_key}.json")),
+                .join(format!("{studio_key}.json")),
         )?;
         let pins = read_json(&self.state.join("images.json"))?;
-        aggregate(&self.receipt, &foundry, &pins)?;
-        let mut report = json!({"schema_version":1,"scope":"local","foundry_signals_digest":pins["images"]["signals"],"projects":{}});
+        aggregate(&self.receipt, &studio, &pins)?;
+        let mut report = json!({"schema_version":1,"scope":"local","studio_signals_digest":pins["images"]["signals"],"projects":{}});
         for (index, project) in PROJECTS.iter().enumerate() {
             let driver = Acceptance::new("local", project, &self.state, &self.key)?;
             #[cfg(test)]
@@ -289,21 +289,21 @@ mod tests {
         )
     }
     #[test]
-    fn aggregate_requires_real_revision_and_foundry_pin() {
-        let (good, foundry, pins) = fixture();
-        assert!(aggregate(&good, &foundry, &pins).is_ok());
+    fn aggregate_requires_real_revision_and_studio_pin() {
+        let (good, studio, pins) = fixture();
+        assert!(aggregate(&good, &studio, &pins).is_ok());
         let mut bad = good.clone();
         bad["stages"]
             .as_array_mut()
             .unwrap()
             .retain(|s| s["stage"] != "feedback_revision_scheduled");
-        assert!(aggregate(&bad, &foundry, &pins).is_err());
+        assert!(aggregate(&bad, &studio, &pins).is_err());
         let mut bad = pins.clone();
         bad["images"]["signals"] = json!("wrong");
-        assert!(aggregate(&good, &foundry, &bad).is_err());
+        assert!(aggregate(&good, &studio, &bad).is_err());
         let mut bad = good;
         bad["projects"]["notes"]["run_id"] = json!("hello");
-        assert!(aggregate(&bad, &foundry, &pins).is_err());
+        assert!(aggregate(&bad, &studio, &pins).is_err());
     }
     #[test]
     fn timing_gate_does_not_accept_missing_or_slow_evidence() {
@@ -327,13 +327,13 @@ mod full_tests {
     fn full_suite_checks_all_projects_git_heads_signals_and_denial_before_certifying() {
         for denied in [true, false] {
             let local = tempfile::tempdir().unwrap();
-            let foundry = tempfile::tempdir().unwrap();
+            let studio = tempfile::tempdir().unwrap();
             write_private(
                 &local.path().join("credentials.json"),
                 &json!({"scope":"local"}),
             )
             .unwrap();
-            let (mut receipt, foundry_receipt, pins) = super::tests::fixture();
+            let (mut receipt, studio_receipt, pins) = super::tests::fixture();
             receipt["schema_version"] = json!(1);
             receipt["scope"] = json!("local");
             receipt["key"] = json!("test");
@@ -346,8 +346,8 @@ mod full_tests {
             write_private(&local.path().join("acceptance/test.json"), &receipt).unwrap();
             write_private(&local.path().join("images.json"), &pins).unwrap();
             write_private(
-                &foundry.path().join("acceptance/signals-accept-001.json"),
-                &foundry_receipt,
+                &studio.path().join("acceptance/signals-accept-001.json"),
+                &studio_receipt,
             )
             .unwrap();
             let mut driver = Acceptance::new("local", "hello", local.path(), "test").unwrap();
@@ -400,7 +400,7 @@ mod full_tests {
                 }
             }
             driver.test_requests = Some(RefCell::new(queue));
-            let result = driver.verify_suite(foundry.path());
+            let result = driver.verify_suite(studio.path());
             assert_eq!(result.is_ok(), denied);
             let saved = read_json(&local.path().join("acceptance/test.json")).unwrap();
             assert_eq!(saved["end_to_end_verified"] == true, denied);

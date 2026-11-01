@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Incremental source stages for the complete native AMD64 catalog.
 
-Use a native Linux AMD64 Foundry builder with Rust1.98.1, Go1.26.1,
+Use a native Linux AMD64 Studio builder with Rust1.98.1, Go1.26.1,
 Node24.13.1, pnpm, trunk0.21.14 and the wasm32 Rust target installed.
 Source repositories are local Git clones or bundles, with no runtime credentials.
 Verified upstream dependency payloads use native-host-amd64.py record separately.
@@ -354,7 +354,7 @@ def output_identity(paths):
 
 
 def build_component(plan, name, sources, work, cache, output, *, package_only=False, tool_inputs=(),agent_package_sha256=None):
-    producer.require(platform.system() == "Linux" and platform.machine() in ("x86_64", "amd64"), "Use a native Linux AMD64 Foundry builder")
+    producer.require(platform.system() == "Linux" and platform.machine() in ("x86_64", "amd64"), "Use a native Linux AMD64 Studio builder")
     producer.require(producer.NAME.fullmatch(name) and name in plan["components"], "Invalid component selection")
     component = plan["components"][name]
     repository = component["repository"]

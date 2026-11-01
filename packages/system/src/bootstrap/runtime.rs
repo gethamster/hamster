@@ -167,8 +167,8 @@ fn read_json(path: &Path) -> Result<Value> {
 }
 fn state_dir(scope: &str, state: &Path) -> Result<PathBuf> {
     ensure!(
-        ["local", "foundry"].contains(&scope),
-        "scope must be foundry or local"
+        ["local", "standalone"].contains(&scope),
+        "scope must be standalone or local"
     );
     let state = state
         .canonicalize()

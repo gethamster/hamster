@@ -36,7 +36,7 @@ fn request(method: &str, path: &str, data: Value, cookie: &str, csrf: &str) -> R
         .header("content-type", "application/json")
         .header("origin", "http://localhost:18760")
         .header("cookie", cookie)
-        .header("x-foundry-csrf", csrf)
+        .header("x-studio-csrf", csrf)
         .body(Body::from(data.to_string()))
         .unwrap()
 }
@@ -127,7 +127,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
                 .method("POST")
                 .uri("/auth/smoke")
                 .header("content-type", "application/json")
-                .header("x-foundry-smoke-token", &smoke_secret)
+                .header("x-studio-smoke-token", &smoke_secret)
                 .body(Body::from(
                     json!({"identity":"agent-smoke-owner"}).to_string(),
                 ))?,
@@ -140,7 +140,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         .iter()
         .find_map(|v| {
             let text = v.to_str().ok()?;
-            text.contains("foundry-session-")
+            text.contains("studio-session-")
                 .then(|| text.split(';').next().unwrap().to_owned())
         })
         .unwrap();
@@ -200,7 +200,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
                 .method("POST")
                 .uri("/auth/smoke")
                 .header("content-type", "application/json")
-                .header("x-foundry-smoke-token", &smoke_secret)
+                .header("x-studio-smoke-token", &smoke_secret)
                 .body(Body::from(
                     json!({"identity":"agent-smoke-teammate"}).to_string(),
                 ))?,
@@ -213,7 +213,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         .find_map(|v| {
             let value = v.to_str().ok()?;
             value
-                .contains("foundry-session-")
+                .contains("studio-session-")
                 .then(|| value.split(';').next().unwrap().to_owned())
         })
         .unwrap();

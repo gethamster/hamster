@@ -60,19 +60,19 @@ spec:
                 secretKeyRef:
                   name: {{ required "Studio PostgreSQL Secret required" $studio.databaseSecret | quote }}
                   key: DATABASE_URL
-            - name: FOUNDRY_BIND
+            - name: STUDIO_BIND
               value: "0.0.0.0:8080"
-            - name: FOUNDRY_WEB_DIR
+            - name: STUDIO_WEB_DIR
               value: "/app/web"
-            - name: FOUNDRY_PUBLIC_ORIGIN
+            - name: STUDIO_PUBLIC_ORIGIN
               value: {{ required "Studio private HTTPS origin required" $studio.publicOrigin | quote }}
-            - name: FOUNDRY_INSTALLATION
+            - name: STUDIO_INSTALLATION
               value: {{ $studio.installation | quote }}
-            - name: FOUNDRY_HORDE_URL
+            - name: STUDIO_HORDE_URL
               value: "http://horde-bridge.{{ .Values.global.namespace }}.svc.cluster.local:{{ .Values.bridge.port }}"
-            - name: FOUNDRY_RELEASES_URL
+            - name: STUDIO_RELEASES_URL
               value: "http://releases.{{ .Values.global.namespace }}.svc.cluster.local:{{ .Values.components.releases.port }}"
-            - name: FOUNDRY_SIGNALS_URL
+            - name: STUDIO_SIGNALS_URL
               value: "http://signals.{{ .Values.global.namespace }}.svc.cluster.local:{{ .Values.components.signals.port }}"
           readinessProbe:
             httpGet:

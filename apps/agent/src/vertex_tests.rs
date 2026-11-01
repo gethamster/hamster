@@ -6,9 +6,9 @@ use wiremock::{
     matchers::{header, method, path},
 };
 
-const ACCOUNT: &str = "foundry-vertex@oss-foundry.iam.gserviceaccount.com";
+const ACCOUNT: &str = "test-vertex@system-test.iam.gserviceaccount.com";
 fn target() -> Target {
-    Target::parse("oss-foundry", "global", ACCOUNT).unwrap()
+    Target::parse("system-test", "global", ACCOUNT).unwrap()
 }
 fn source(server: &MockServer) -> Source {
     Source::for_test(target(), format!("{}/", server.uri()))
@@ -28,7 +28,7 @@ fn native_vertex_target_is_operator_bound_and_cannot_be_changed_by_the_model_des
     assert!(validate_instance(&descriptor()).is_ok());
     assert_eq!(
         target().base_url(),
-        "https://aiplatform.googleapis.com/v1/projects/oss-foundry/locations/global/publishers/google"
+        "https://aiplatform.googleapis.com/v1/projects/system-test/locations/global/publishers/google"
     );
     for change in ["model", "endpoint", "provider", "key", "api", "options"] {
         let mut invalid = descriptor();
@@ -44,10 +44,10 @@ fn native_vertex_target_is_operator_bound_and_cannot_be_changed_by_the_model_des
     }
     for (project, location, account) in [
         ("../other", "global", ACCOUNT),
-        ("oss-foundry", "global/../x", ACCOUNT),
-        ("oss-foundry", "https://evil.invalid", ACCOUNT),
+        ("system-test", "global/../x", ACCOUNT),
+        ("system-test", "https://evil.invalid", ACCOUNT),
         (
-            "oss-foundry",
+            "system-test",
             "global",
             "other@other-project.iam.gserviceaccount.com",
         ),
@@ -120,7 +120,7 @@ async fn every_send_reads_current_metadata_oauth_access_instead_of_cached_or_sta
 async fn wrong_principal_or_scope_fails_before_metadata_token_lookup() {
     for (email, scopes) in [
         (
-            "other@oss-foundry.iam.gserviceaccount.com",
+            "other@system-test.iam.gserviceaccount.com",
             CLOUD_PLATFORM_SCOPE,
         ),
         (ACCOUNT, "https://www.googleapis.com/auth/userinfo.email"),

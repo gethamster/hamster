@@ -29,7 +29,8 @@ def catalog():
 def linux_baseline():
     return {'schema_version':1,'generation':1,'release_id':'old','system_version':'1',
             'platform':'linux-x86_64','artifacts':{},
-            'image':{'self_link':'https://www.googleapis.com/compute/v1/projects/oss-foundry/global/images/system-native-qualified',
+            'catalog':{'uri':'gs://system-test-system-artifacts/releases/old/catalog.json'},
+            'image':{'self_link':'https://www.googleapis.com/compute/v1/projects/system-test/global/images/system-native-qualified',
                      'minimum_machine_type':'e2-small','boot_disk_gib':20,'data_disk_gib':10}}
 
 
@@ -54,7 +55,7 @@ class ProducerTests(unittest.TestCase):
         self.assertEqual(set(payload['artifacts']), set(value['profile']['artifacts']))
         self.assertEqual(payload['platform'], 'linux-x86_64')
         self.assertEqual(payload['image'], linux_baseline()['image'])
-        self.assertTrue(payload['artifacts']['agent']['uri'].startswith('gs://oss-foundry-system-artifacts/releases/'))
+        self.assertTrue(payload['artifacts']['agent']['uri'].startswith('gs://system-test-system-artifacts/releases/'))
         self.assertTrue(payload['catalog']['uri'].endswith('system-native-local-linux-x86_64.json'))
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

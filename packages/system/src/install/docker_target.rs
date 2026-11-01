@@ -140,20 +140,10 @@ pub(super) fn distribution(
         return Ok(None);
     }
     ensure!(
-        bytes.len() <= crate::release_tracks::MAX_BYTES,
-        "Docker v2 metadata exceeds limit"
-    );
-    let value: Target = serde_json::from_slice(bytes).context("invalid Docker v2 target")?;
-    ensure!(
-        value.schema_version == 2 && target == "docker-linux-arm64",
+        target == "docker-linux-arm64",
         "unsupported Docker v2 target"
     );
-    ensure!(
-        value.distribution["schemaVersion"] == 1
-            && value.distribution["repository"] == "gethamster/system"
-            && value.distribution["compositionProfile"] == "host-docker",
-        "Docker v2 requires the complete host-Docker distribution"
-    );
+    let value = validated(bytes)?;
     let selected = release
         .targets
         .get(target)
@@ -184,14 +174,6 @@ pub(super) fn distribution(
             "Agent application source differs from track"
         );
     }
-    let images = value.distribution["images"]
-        .as_object()
-        .context("Docker images missing")?;
-    for image in images.values() {
-        image_identity(image)?;
-    }
-    let mut claims: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    let mut total_files = 0usize;
     for (id, binding) in &value.components {
         let expected = &release.components[id];
         let artifact = &expected.artifacts[target];
@@ -203,6 +185,49 @@ pub(super) fn distribution(
                 && binding.artifact.bytes == artifact.bytes,
             "Docker component {id} differs from track"
         );
+    }
+    let mut distribution = value.distribution;
+    ensure!(
+        distribution.get(RECEIPT_KEY).is_none(),
+        "target uses reserved installation field"
+    );
+    distribution[RECEIPT_KEY] = Value::String(selected.manifest.sha256.clone());
+    Ok(Some(distribution))
+}
+
+/// Recheck a target already authenticated by the protected installation receipt.
+/// This does not verify a fresh root signature or create a release policy.
+pub(super) fn retained_target(bytes: &[u8]) -> Result<Value> {
+    let value = validated(bytes)?;
+    ensure!(
+        value.distribution.get(RECEIPT_KEY).is_none(),
+        "target uses reserved installation field"
+    );
+    Ok(serde_json::from_slice(bytes)?)
+}
+
+fn validated(bytes: &[u8]) -> Result<Target> {
+    ensure!(
+        bytes.len() <= crate::release_tracks::MAX_BYTES,
+        "Docker v2 metadata exceeds limit"
+    );
+    let value: Target = serde_json::from_slice(bytes).context("invalid Docker v2 target")?;
+    ensure!(value.schema_version == 2, "unsupported Docker v2 target");
+    ensure!(
+        value.distribution["schemaVersion"] == 1
+            && value.distribution["repository"] == "gethamster/system"
+            && value.distribution["compositionProfile"] == "host-docker",
+        "Docker v2 requires the complete host-Docker distribution"
+    );
+    let images = value.distribution["images"]
+        .as_object()
+        .context("Docker images missing")?;
+    for image in images.values() {
+        image_identity(image)?;
+    }
+    let mut claims: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut total_files = 0usize;
+    for binding in value.components.values() {
         binding.artifact.validate()?;
         ensure!(
             !binding.artifact.uri.starts_with("oci:") && binding.artifact.uri.ends_with(".tar.gz"),
@@ -281,13 +306,7 @@ pub(super) fn distribution(
             }
         }
     }
-    let mut distribution = value.distribution;
-    ensure!(
-        distribution.get(RECEIPT_KEY).is_none(),
-        "target uses reserved installation field"
-    );
-    distribution[RECEIPT_KEY] = Value::String(selected.manifest.sha256.clone());
-    Ok(Some(distribution))
+    Ok(value)
 }
 
 /// Packaging changes must not take the configuration-only reconciliation path.

@@ -190,9 +190,9 @@ pub(super) fn configure(
             "DATABASE_URL".to_owned(),
             format!("postgres://system:{password}@127.0.0.1:{postgres}/studio"),
         ),
-        ("FOUNDRY_BIND".into(), bind.into()),
-        ("FOUNDRY_PUBLIC_ORIGIN".into(), origin),
-        ("FOUNDRY_INSTALLATION".into(), installation),
+        ("STUDIO_BIND".into(), bind.into()),
+        ("STUDIO_PUBLIC_ORIGIN".into(), origin),
+        ("STUDIO_INSTALLATION".into(), installation),
         ("SYSTEM_SETUP_ONLY".into(), "1".into()),
     ]);
     studio.extend(local_auth);
@@ -201,7 +201,7 @@ pub(super) fn configure(
             .as_str()
             .context("Studio artifact root missing")?;
         studio.insert(
-            "FOUNDRY_WEB_DIR".into(),
+            "STUDIO_WEB_DIR".into(),
             Path::new(root)
                 .join(&apps.studio_path)
                 .join("web")
@@ -215,8 +215,8 @@ pub(super) fn configure(
         .get_mut("studio")
         .context("Studio missing")?;
     service.ports.insert("http".into(), 8080);
-    service.environment.remove("FOUNDRY_LOCAL_AUTH");
-    service.environment.remove("FOUNDRY_LOCAL_SETUP_TOKEN_FILE");
+    service.environment.remove("STUDIO_LOCAL_AUTH");
+    service.environment.remove("STUDIO_LOCAL_SETUP_TOKEN_FILE");
     service.environment.extend(studio);
     catalog.readiness.insert(
         "studio".into(),
@@ -268,7 +268,7 @@ mod tests {
         let second = second_dir.path().canonicalize()?;
         let mut catalog = catalog()?;
         let mut config = input(&first);
-        configure(&mut catalog, first.as_path(), &mut config, "foundry")?;
+        configure(&mut catalog, first.as_path(), &mut config, "standalone")?;
         let credentials: Value =
             serde_json::from_slice(&fs::read(first.as_path().join("credentials.json"))?)?;
         assert!(credentials.get("human").is_none());
@@ -281,7 +281,7 @@ mod tests {
             0o600
         );
         let original = fs::read(first.as_path().join("host-postgres-secret.json"))?;
-        configure(&mut catalog, first.as_path(), &mut config, "foundry")?;
+        configure(&mut catalog, first.as_path(), &mut config, "standalone")?;
         assert_eq!(
             credentials,
             serde_json::from_slice::<Value>(&fs::read(first.as_path().join("credentials.json"))?)?
@@ -294,7 +294,7 @@ mod tests {
             &mut catalog,
             second.as_path(),
             &mut input(&second),
-            "foundry",
+            "standalone",
         )?;
         assert_ne!(
             credentials,
@@ -307,7 +307,7 @@ mod tests {
         assert_eq!(catalog.profile.services["studio"].ports["http"], 8080);
         let studio = &catalog.profile.services["studio"].environment;
         assert_eq!(
-            studio["FOUNDRY_PUBLIC_ORIGIN"],
+            studio["STUDIO_PUBLIC_ORIGIN"],
             "https://1h31c.tryhamster.dev"
         );
         assert!(
@@ -341,7 +341,7 @@ mod tests {
                 "retained-runtime-libraries".into(),
             );
         for state in [&first, &second] {
-            configure(&mut catalog, state, &mut input(state), "foundry")?;
+            configure(&mut catalog, state, &mut input(state), "standalone")?;
             let agent = &catalog.profile.services["agent"].environment;
             assert_eq!(
                 agent,
@@ -384,18 +384,18 @@ mod tests {
         local["host"]["public_origin"] = json!("http://localhost:8080");
         configure(&mut catalog, &root, &mut local, "local")?;
         let env = &catalog.profile.services["studio"].environment;
-        assert_eq!(env["FOUNDRY_BIND"], "127.0.0.1:8080");
-        assert_eq!(env["FOUNDRY_PUBLIC_ORIGIN"], "http://localhost:8080");
-        assert!(!env.contains_key("FOUNDRY_LOCAL_AUTH"));
+        assert_eq!(env["STUDIO_BIND"], "127.0.0.1:8080");
+        assert_eq!(env["STUDIO_PUBLIC_ORIGIN"], "http://localhost:8080");
+        assert!(!env.contains_key("STUDIO_LOCAL_AUTH"));
         let file = PathBuf::from(&env["STUDIO_ZITADEL_SERVICE_KEY_FILE"]);
         let original = fs::read(&file)?;
         configure(&mut catalog, &root, &mut local, "local")?;
         assert_eq!(fs::read(file)?, original);
-        configure(&mut catalog, &root, &mut input(&root), "foundry")?;
+        configure(&mut catalog, &root, &mut input(&root), "standalone")?;
         let env = &catalog.profile.services["studio"].environment;
-        assert_eq!(env["FOUNDRY_BIND"], "0.0.0.0:8080");
-        assert!(!env.contains_key("FOUNDRY_LOCAL_AUTH"));
-        assert!(!env.contains_key("FOUNDRY_LOCAL_SETUP_TOKEN_FILE"));
+        assert_eq!(env["STUDIO_BIND"], "0.0.0.0:8080");
+        assert!(!env.contains_key("STUDIO_LOCAL_AUTH"));
+        assert!(!env.contains_key("STUDIO_LOCAL_SETUP_TOKEN_FILE"));
         assert_eq!(env["STUDIO_OIDC_CLIENT_ID"], "fixture-client");
         Ok(())
     }
@@ -407,12 +407,12 @@ mod tests {
         let mut catalog = catalog()?;
         let mut local = input(&root);
         local["host"]["public_origin"] = json!("http://localhost:8080");
-        local["studio"]["FOUNDRY_LOCAL_AUTH"] = json!("false");
+        local["studio"]["STUDIO_LOCAL_AUTH"] = json!("false");
         configure(&mut catalog, &root, &mut local, "local")?;
         assert!(
             !catalog.profile.services["studio"]
                 .environment
-                .contains_key("FOUNDRY_LOCAL_AUTH")
+                .contains_key("STUDIO_LOCAL_AUTH")
         );
         assert!(!root.join("config/studio-local-setup-token").exists());
         Ok(())

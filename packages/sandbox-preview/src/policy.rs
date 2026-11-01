@@ -34,7 +34,7 @@ pub(crate) fn bounded_headers(headers: &HeaderMap) -> Result<(), &'static str> {
 }
 
 pub(crate) fn session_name(origin: &str) -> String {
-    format!("__Host-foundry-session-{}", &digest(origin)[..12])
+    format!("__Host-studio-session-{}", &digest(origin)[..12])
 }
 
 fn cookie_value(headers: &HeaderMap, name: &str, length: usize) -> Result<String, &'static str> {
@@ -74,7 +74,7 @@ pub(crate) fn preview_cookie(headers: &HeaderMap) -> Result<String, &'static str
 }
 
 pub(crate) fn csrf(headers: &HeaderMap, origin: &str, expected: &str) -> Result<(), &'static str> {
-    let token = single(headers, "x-foundry-csrf")?;
+    let token = single(headers, "x-studio-csrf")?;
     if single(headers, "origin")? != origin
         || expected.len() != 43
         || !bool::from(digest(token).as_bytes().ct_eq(digest(expected).as_bytes()))
@@ -140,7 +140,7 @@ pub(crate) fn guest_headers(headers: &HeaderMap) -> Result<HeaderMap, &'static s
                 "host",
             ]
             .contains(&name)
-                && !name.starts_with("x-foundry-")
+                && !name.starts_with("x-studio-")
                 && !name.starts_with("x-openshell-")
                 && !name.starts_with("x-preview-")
                 && !name.starts_with("x-forwarded-")

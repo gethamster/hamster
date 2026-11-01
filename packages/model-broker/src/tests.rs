@@ -50,14 +50,14 @@ use wiremock::{
 
 struct Fixture {
     broker: Broker,
-    foundry: MockServer,
+    studio: MockServer,
     upstream: MockServer,
     call: Uuid,
     connection: Uuid,
 }
 impl Fixture {
     async fn new() -> Self {
-        let foundry = MockServer::start().await;
+        let studio = MockServer::start().await;
         let upstream = MockServer::start().await;
         let connection = Uuid::new_v4();
         let call = Uuid::new_v4();
@@ -66,7 +66,7 @@ impl Fixture {
             ingress_hash: hex::encode(sha2::Sha256::digest("a".repeat(64).as_bytes())),
             authority: super::authority::Authority {
                 client: reqwest::Client::new(),
-                base: foundry.uri(),
+                base: studio.uri(),
                 token: zeroize::Zeroizing::new("authority-only".to_owned()),
             },
             connections: vec![super::config::Connection {
@@ -88,7 +88,7 @@ impl Fixture {
                     .build()
                     .unwrap(),
             },
-            foundry,
+            studio,
             upstream,
             call,
             connection,
@@ -103,14 +103,14 @@ impl Fixture {
             .and(header("authorization", "Bearer authority-only"))
             .respond_with(ResponseTemplate::new(200).set_body_json(lease))
             .expect(1)
-            .mount(&self.foundry)
+            .mount(&self.studio)
             .await;
     }
     async fn completion(&self) {
         Mock::given(path("/internal/models/complete"))
             .and(header("authorization", "Bearer authority-only"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"settled":true})))
-            .mount(&self.foundry)
+            .mount(&self.studio)
             .await;
     }
     async fn upstream(&self, body: &str) {
@@ -146,7 +146,7 @@ async fn real_http_flow_claims_once_strips_credentials_and_settles_verified_usag
         TERMINAL
     );
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    let requests = f.foundry.received_requests().await.unwrap();
+    let requests = f.studio.received_requests().await.unwrap();
     let claim: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!(claim["tenant_id"], "one");
     assert_eq!(claim["permit"], "opaque-permit");
@@ -220,7 +220,7 @@ async fn tenant_mismatch_strict_tokens_expiry_and_model_forgery_fail_closed() {
 }
 
 #[tokio::test]
-async fn missing_or_cross_tenant_service_auth_never_reaches_foundry() {
+async fn missing_or_cross_tenant_service_auth_never_reaches_studio() {
     for token in [None, Some("b".repeat(64)), Some("short".to_owned())] {
         let f = Fixture::new().await;
         let mut request = f.request();
@@ -243,7 +243,7 @@ async fn missing_or_cross_tenant_service_auth_never_reaches_foundry() {
                 .status(),
             StatusCode::UNAUTHORIZED
         );
-        assert!(f.foundry.received_requests().await.unwrap().is_empty());
+        assert!(f.studio.received_requests().await.unwrap().is_empty());
     }
 }
 
@@ -268,7 +268,7 @@ async fn provider_failures_are_sanitized_and_unknown_usage_is_not_fabricated() {
         !String::from_utf8_lossy(&to_bytes(response.into_body(), 8192).await.unwrap())
             .contains("secret-provider")
     );
-    let requests = f.foundry.received_requests().await.unwrap();
+    let requests = f.studio.received_requests().await.unwrap();
     let receipt: serde_json::Value = serde_json::from_slice(
         &requests
             .iter()
@@ -344,7 +344,7 @@ async fn terminal_without_valid_usage_keeps_the_reservation_unknown() {
         .unwrap();
     assert!(to_bytes(response.into_body(), 8192).await.is_err());
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    let requests = f.foundry.received_requests().await.unwrap();
+    let requests = f.studio.received_requests().await.unwrap();
     let receipt: serde_json::Value = serde_json::from_slice(
         &requests
             .iter()
@@ -378,7 +378,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
 "#;
 
 fn config_value(authority: &std::path::Path) -> serde_json::Value {
-    json!({"google_subject":"103490330938874148670","google_email":"platform-models@project.iam.gserviceaccount.com","tenants":[{"tenant_id":"one","ingress_token_sha256":hex::encode(sha2::Sha256::digest("a".repeat(64).as_bytes())),"foundry_url":"https://foundry.test/","foundry_ca_pem":TEST_CA,"foundry_authority_file":authority,"connections":[{"id":Uuid::new_v4(),"revision":1,"verified":true,"models":["gpt-test"],"federation":{"tenant":"one","owner":{"kind":"platform"},"google_subject":"103490330938874148670","google_email":"platform-models@project.iam.gserviceaccount.com","provider":{"kind":"openai","identity_provider_id":"idp_test","service_account_id":"sa_test"}}}]}]})
+    json!({"google_subject":"103490330938874148670","google_email":"platform-models@project.iam.gserviceaccount.com","tenants":[{"tenant_id":"one","ingress_token_sha256":hex::encode(sha2::Sha256::digest("a".repeat(64).as_bytes())),"studio_url":"https://studio.test/","studio_ca_pem":TEST_CA,"studio_authority_file":authority,"connections":[{"id":Uuid::new_v4(),"revision":1,"verified":true,"models":["gpt-test"],"federation":{"tenant":"one","owner":{"kind":"platform"},"google_subject":"103490330938874148670","google_email":"platform-models@project.iam.gserviceaccount.com","provider":{"kind":"openai","identity_provider_id":"idp_test","service_account_id":"sa_test"}}}]}]})
 }
 #[test]
 fn enrollment_is_operator_bound_and_authority_credentials_are_separate() {
@@ -417,7 +417,7 @@ fn enrollment_is_operator_bound_and_authority_credentials_are_separate() {
         hex::encode(sha2::Sha256::digest("c".repeat(64).as_bytes())).into();
     two["connections"][0]["federation"]["tenant"] = "two".into();
     value["tenants"].as_array_mut().unwrap().push(two);
-    // The first Foundry authority equals the second tenant's ingress credential.
+    // The first Studio authority equals the second tenant's ingress credential.
     std::fs::write(file.path(), "c".repeat(64)).unwrap();
     assert!(
         serde_json::from_value::<Config>(value)
@@ -499,7 +499,7 @@ async fn per_tenant_burst_limit_precedes_any_authority_or_provider_work() {
             .status(),
         StatusCode::TOO_MANY_REQUESTS
     );
-    assert!(f.foundry.received_requests().await.unwrap().is_empty());
+    assert!(f.studio.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -591,7 +591,7 @@ async fn revocation_interrupts_stalled_provider_headers_within_thirty_seconds() 
     Mock::given(path("/internal/models/authorize"))
         .respond_with(ResponseTemplate::new(403))
         .expect(1)
-        .mount(&f.foundry)
+        .mount(&f.studio)
         .await;
     Mock::given(path("/v1/responses"))
         .respond_with(
@@ -621,7 +621,7 @@ async fn revocation_closes_a_stalled_established_stream() {
     Mock::given(path("/internal/models/authorize"))
         .respond_with(ResponseTemplate::new(403))
         .expect(1)
-        .mount(&f.foundry)
+        .mount(&f.studio)
         .await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -685,7 +685,7 @@ async fn dropping_an_unread_backpressured_body_cancels_and_settles() {
         .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert!(
-        !f.foundry
+        !f.studio
             .received_requests()
             .await
             .unwrap()
@@ -696,7 +696,7 @@ async fn dropping_an_unread_backpressured_body_cancels_and_settles() {
     let receipt = tokio::time::timeout(std::time::Duration::from_secs(1), async {
         loop {
             if let Some(request) = f
-                .foundry
+                .studio
                 .received_requests()
                 .await
                 .unwrap()
@@ -746,7 +746,7 @@ async fn google_stream_uses_tenant_permit_and_accounts_thinking_tokens() {
         terminal
     );
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    let requests = f.foundry.received_requests().await.unwrap();
+    let requests = f.studio.received_requests().await.unwrap();
     let complete = requests
         .iter()
         .find(|r| r.url.path() == "/internal/models/complete")

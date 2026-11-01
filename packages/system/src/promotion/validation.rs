@@ -72,16 +72,16 @@ pub fn validate_association(component: &str, release: &Value, build: &Value) -> 
     );
     ensure!(
         release["schema_version"] == 1 && release["state"] == "succeeded",
-        "Foundry release is not verified"
+        "Studio release is not verified"
     );
-    let project = uuid::Uuid::new_v5(
-        &uuid::Uuid::NAMESPACE_URL,
-        b"https://horde.sh/installations/foundry/projects/system",
-    )
+    let project = uuid::Uuid::parse_str(&crate::component_catalog::project_id(
+        "standalone",
+        "system",
+    ))?
     .to_string();
     ensure!(
-        release["tenant_id"] == "foundry" && release["project_id"] == project,
-        "release outside Foundry system scope"
+        release["tenant_id"] == "standalone" && release["project_id"] == project,
+        "release outside Studio system scope"
     );
     for k in [
         "idempotency_key",
@@ -120,7 +120,7 @@ pub fn validate_association(component: &str, release: &Value, build: &Value) -> 
     let (source, name, hash) = image_parts(text(build, "image")?)?;
     ensure!(
         ["localhost:17350", "127.0.0.1:17350"].contains(&source),
-        "artifact must come from Foundry registry"
+        "artifact must come from Studio registry"
     );
     let (_, reviewed_name, reviewed_hash) = image_parts(text(release, "artifact_digest")?)?;
     ensure!(

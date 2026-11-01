@@ -22,7 +22,7 @@ Set `SANDBOX_ACCESS_CONFIG` to a mounted JSON file:
   "audience": "SYSTEM_API_PROJECT_ID",
   "gateway_endpoint": "https://openshell.internal.tryhamster.dev",
   "sandbox_image": "registry.example/qualified-guest@sha256:REPLACE_WITH_64_LOWERCASE_HEX_DIGEST",
-  "foundry_endpoint_template": "https://studio-internal.{team_namespace}.svc.cluster.local/internal/sandbox/authorize",
+  "studio_endpoint_template": "https://studio-internal.{team_namespace}.svc.cluster.local/internal/sandbox/authorize",
   "google_audience": "https://sandbox-access.internal.tryhamster.dev",
   "provisioner_emails": ["tenant-manager@oss-dashboard-512906.iam.gserviceaccount.com"],
   "state_dir": "/data/state",
@@ -74,7 +74,7 @@ Only the configured Google service account can call
 the exact configured audience, a trusted Google issuer, an RS256 signature,
 and a verified allowlisted service-account email.
 
-Provision the tenant namespaces, its internal Foundry TLS endpoint and
+Provision the tenant namespaces, its internal Studio TLS endpoint and
 `studio-tls` secret before enrollment. A PUT body is:
 
 ```json
@@ -87,8 +87,8 @@ Provision the tenant namespaces, its internal Foundry TLS endpoint and
     "audience": "TENANT_SYSTEM_API_PROJECT_ID",
     "owner_subject": "SANDBOX_OWNER_SUBJECT"
   },
-  "foundry_endpoint": "https://studio-internal.team-1h31c.svc.cluster.local/internal/sandbox/authorize",
-  "foundry_ca_pem": "PUBLIC CERTIFICATE PEM"
+  "studio_endpoint": "https://studio-internal.team-1h31c.svc.cluster.local/internal/sandbox/authorize",
+  "studio_ca_pem": "PUBLIC CERTIFICATE PEM"
 }
 ```
 
@@ -168,7 +168,7 @@ The service preserves the native OpenShell gRPC wire protocol. System can import
 Supported methods are Create/Get/Delete/Start/StopSandbox, ExecSandbox,
 ExecSandboxInteractive, ForwardTcp, CreateSshSession, scoped UpdateConfig and
 GetSandboxPolicyStatus. UpdateConfig accepts only a versioned native policy,
-nonzero expected resource version, and a request UUID identical to the Foundry
+nonzero expected resource version, and a request UUID identical to the Studio
 operation UUID; settings, annotations, merge operations and global scope are
 rejected. Policy status requires an explicit nonzero revision. Administrative,
 credential, cross-workspace listing, and unknown RPCs are denied. All create
@@ -209,8 +209,8 @@ creation. Callers cannot substitute another conversation or unbound sandbox.
 Delegated agent grants are checked for expiry and revocation.
 
 The proxy uses only the enrolled tenant certificate to verify its private
-Foundry connection. An independent per-call watchdog checks enrollment and
-Foundry permission even when the client stops consuming response data. It
+Studio connection. An independent per-call watchdog checks enrollment and
+Studio permission even when the client stops consuming response data. It
 checks at least every 25 seconds with a five-second authority deadline, and
 cancels both request and response directions on failure. A bounded response
 producer drops the upstream stream independently of client backpressure. Gatekeeper calls are limited to 120/minute per tenant, with 128 total
@@ -256,8 +256,8 @@ prepares credentials, enrolls a workspace, or repairs a template. Responses,
 including errors, use `Cache-Control: no-store`.
 
 Successful responses contain `schema_version: 2`, `tenant_id`, `workspace_id`,
-`team_namespace`, `sandbox_namespace`, `tenant_principal`, `foundry_endpoint`,
-`foundry_ca_sha256`, `principal`, `owner_principal`, `policy_principal`, `workload_template`,
+`team_namespace`, `sandbox_namespace`, `tenant_principal`, `studio_endpoint`,
+`studio_ca_sha256`, `principal`, `owner_principal`, `policy_principal`, `workload_template`,
 `workload_template_version`, `sandbox_image`, `gateway_endpoint`,
 `gateway_ca_sha256`, `gateway_issuer`, `gateway_audience`, `template_sha256`, and
 `snapshot_sha256`. The nested `workspace` contains `id`, `name`,
@@ -292,26 +292,28 @@ never be interpreted as absence. Adoption must compare the complete expected
 placement and pins, then repeat the read and compare the fingerprint at commit;
 a read does not reserve gateway state against subsequent changes.
 
-## Native standalone Foundry
+## Native standalone installation
 
 Set `SANDBOX_ACCESS_CONFIG` to the private operator JSON file. Explicitly select
-`"deployment_profile": "standalone-foundry"` for the single native Foundry on one
-VM. Omitting the field retains the hosted tenant and endpoint rules. The profile
-accepts only tenant/workspace `foundry` and derives `team-foundry`,
-`sandbox-foundry`, and its registered Zitadel runtime principal; these namespace names do not
-select a Kubernetes DNS endpoint. Hosted deployments continue to reject the
-reserved `foundry` tenant ID. Do not reuse hosted state with this profile.
+`"deployment_profile": "standalone"` for a single native installation. Set
+`instance_id` to its operator-chosen tenant ID. Omitting the profile retains the
+hosted tenant and endpoint rules. The standalone profile
+accepts only the configured tenant/workspace and derives its `team-<instance_id>`
+and `sandbox-<instance_id>` placement and registered Zitadel runtime principal.
+These namespace names do not select a Kubernetes DNS endpoint. Hosted deployments continue to reject the
+reserved `studio` tenant ID. Do not reuse hosted state with this profile.
 
 The standalone configuration requires these exact values:
 
 ```json
 {
-  "deployment_profile": "standalone-foundry",
+  "deployment_profile": "standalone",
+  "instance_id": "instance-a",
   "listen": "127.0.0.1:17320",
-  "issuer": "https://foundry.example.com",
+  "issuer": "https://instance.example.com",
   "google_audience": "https://127.0.0.1:17321",
   "gateway_endpoint": "https://127.0.0.1:29670",
-  "foundry_endpoint_template": "https://127.0.0.1:17311/internal/sandbox/authorize"
+  "studio_endpoint_template": "https://127.0.0.1:17311/internal/sandbox/authorize"
 }
 ```
 
@@ -325,25 +327,25 @@ installation’s Zitadel TLS trust. Enrollment still requires a Google ID token
 with the exact `google_audience` and an allowlisted verified service-account email.
 The independent Studio web OAuth client is separate from this machine identity.
 
-Enroll `PUT /v1/tenants/foundry/workspace` with the actual Studio public CA PEM
+Enroll `PUT /v1/tenants/<instance_id>/workspace` with the actual Studio public CA PEM
 the registered runtime/owner identity, and, if supplied, the exact fixed
 authorization endpoint. Enrollment returns public identity metadata only. Native Agent
 and Preview use renewable tokens for their enrolled runtime principal; they do not receive the gateway operator
 key or model credentials. Every sandbox RPC still requires the original human,
-organization, conversation and operation context, fresh Foundry authorization,
+organization, conversation and operation context, fresh Studio authorization,
 and the existing live-stream revocation checks. No local dogfood authority is
 part of this deployment profile.
 
 The operator may additionally set
-`"sandbox_resource_profile": "foundry-32cpu-128gib"` to pin each `system-agent`
+`"sandbox_resource_profile": "standalone-32cpu-128gib"` to pin each `system-agent`
 workload template to 32 vCPU, 128 GiB memory and no GPU. This resource profile is
-rejected unless `deployment_profile` is `standalone-foundry`; enrollment callers
+rejected unless `deployment_profile` is `standalone`; enrollment callers
 cannot select it. Existing hosted and local resource profiles and defaults are
 unchanged. Existing templates with a different resource shape are rejected,
 so changing the operator setting does not silently resize an enrolled template.
 
 The matching native adapter selects its operator resource profile with
-`OPENSHELL_KATA_RESOURCE_PROFILE=foundry-build`. Its VM policy retains profile
+`OPENSHELL_KATA_RESOURCE_PROFILE=standalone-build`. Its VM policy retains profile
 `docker-vm` and must independently enforce `vcpus: 32`, `memory_mib: 131072`, and
 `disk_mib: 262144`; qualify the native guest before activation. OpenShell `SandboxResources` carries no disk
 size, so Access does not transmit or independently verify the 256 GiB private

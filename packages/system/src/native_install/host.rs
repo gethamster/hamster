@@ -319,7 +319,6 @@ pub(crate) fn ready(config: &Config, catalog: &Value, name: &str) -> Result<bool
 
 /// Switch the root launcher only from an already verified selected native artifact.
 pub(crate) fn install_cli(config: &Config, catalog: &Value, target: &Path) -> Result<()> {
-    use std::{io::Write, os::unix::fs::PermissionsExt};
     let parsed: Catalog = serde_json::from_value(catalog.clone())?;
     let artifact = parsed
         .profile
@@ -329,7 +328,13 @@ pub(crate) fn install_cli(config: &Config, catalog: &Value, target: &Path) -> Re
     let root = artifact_parent(config, catalog, "system-helper")?.join(&artifact.sha256);
     native_profile::verify_prepared(&root, artifact)?;
     let source = paths::under(&root, "bin/system")?;
-    let metadata = fs::symlink_metadata(&source)?;
+    install_verified_cli(&source, target)
+}
+
+/// Atomically replace the managed CLI after the caller authenticated its prepared archive.
+pub(crate) fn install_verified_cli(source: &Path, target: &Path) -> Result<()> {
+    use std::{io::Write, os::unix::fs::PermissionsExt};
+    let metadata = fs::symlink_metadata(source)?;
     ensure!(
         metadata.is_file()
             && metadata.len() > 0

@@ -1,6 +1,6 @@
 use super::*;
 fn config() -> Config {
-    serde_json::from_value(json!({"schema_version":1,"installation_id":"","tenant_id":"1h31c","public_origin":"https://1h31c.tryhamster.dev","state_dir":"/var/lib/system","release_dir":"/opt/system/distribution","catalog_path":"/opt/system/distribution/native.json","enrollment":"deferred","artifact_bucket":"oss-foundry-system-artifacts","status_bucket":"oss-foundry-tenant-state","status_prefix":"runtime-status/1h31c/","update_manifest_uri":"gs://oss-foundry-system-artifacts/channels/stable.json","trusted_public_key":"/etc/system/releases-public-key.pem"})).unwrap()
+    serde_json::from_value(json!({"schema_version":1,"installation_id":"","tenant_id":"1h31c","public_origin":"https://1h31c.tryhamster.dev","state_dir":"/var/lib/system","release_dir":"/opt/system/distribution","catalog_path":"/opt/system/distribution/native.json","enrollment":"deferred","artifact_bucket":"system-test-system-artifacts","status_bucket":"system-test-tenant-state","status_prefix":"runtime-status/1h31c/","update_manifest_uri":"gs://system-test-system-artifacts/channels/stable.json","trusted_public_key":"/etc/system/releases-public-key.pem"})).unwrap()
 }
 
 #[test]
@@ -490,7 +490,7 @@ fn immutable_image_preparation_verifies_signed_seed_without_tenant_state() -> Re
     let pem = key.verifying_key().to_public_key_pem(LineEnding::LF)?;
     fs::write(&config.trusted_public_key, pem)?;
     let payload = serde_json::to_vec(
-        &json!({"schema_version":1,"generation":1,"release_id":"r1","system_version":"1","platform":"linux-x86_64","catalog":{"uri":"gs://oss-foundry-system-artifacts/r1/catalog.json","sha256":format!("{:x}",Sha256::digest(&catalog_bytes)),"bytes":catalog_bytes.len()},"artifacts":{"service":{"kind":"dependency","version":"1","uri":"gs://oss-foundry-system-artifacts/r1/service.tar.gz","sha256":artifact["sha256"],"bytes":artifact["bytes"],"source_commit":artifact["sourceCommit"]},"zitadel":{"kind":"dependency","version":"1","uri":"gs://oss-foundry-system-artifacts/r1/service.tar.gz","sha256":artifact["sha256"],"bytes":artifact["bytes"],"source_commit":artifact["sourceCommit"]}},"compatibility":{"host_protocol_min":1,"host_protocol_max":1,"backward_compatible":true,"store_schema_ranges":{}}}),
+        &json!({"schema_version":1,"generation":1,"release_id":"r1","system_version":"1","platform":"linux-x86_64","catalog":{"uri":"gs://system-test-system-artifacts/r1/catalog.json","sha256":format!("{:x}",Sha256::digest(&catalog_bytes)),"bytes":catalog_bytes.len()},"artifacts":{"service":{"kind":"dependency","version":"1","uri":"gs://system-test-system-artifacts/r1/service.tar.gz","sha256":artifact["sha256"],"bytes":artifact["bytes"],"source_commit":artifact["sourceCommit"]},"zitadel":{"kind":"dependency","version":"1","uri":"gs://system-test-system-artifacts/r1/service.tar.gz","sha256":artifact["sha256"],"bytes":artifact["bytes"],"source_commit":artifact["sourceCommit"]}},"compatibility":{"host_protocol_min":1,"host_protocol_max":1,"backward_compatible":true,"store_schema_ranges":{}}}),
     )?;
     let signature: Signature = key.sign(&payload);
     let envelope = json!({"schema_version":1,"key_id":"test","payload":STANDARD.encode(payload),"signature":STANDARD.encode(signature.to_der().as_bytes())});
@@ -605,6 +605,28 @@ fn os_maintenance_rechecks_pending_update_before_reboot_and_recovers_after_remov
     fs::remove_file(&journal)?;
     let report = maintenance::maintain(&config, || 3, |_| Ok(()), || false)?;
     assert_eq!(report["security_updates"], "applied");
+    Ok(())
+}
+
+#[test]
+fn os_maintenance_preserves_an_unfinished_reader_installation() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut config = config();
+    config.state_dir = temp.path().canonicalize()?;
+    fs::create_dir(config.state_dir.join("updates"))?;
+    fs::write(
+        config.state_dir.join("updates/reader-journal.json"),
+        "pending",
+    )?;
+    assert!(
+        maintenance::maintain(
+            &config,
+            || 3,
+            |_| panic!("pending reader must prevent OS mutation"),
+            || true
+        )
+        .is_err()
+    );
     Ok(())
 }
 #[test]
@@ -770,5 +792,57 @@ fn image_prepare_does_not_fix_an_untrusted_empty_artifacts_parent() -> Result<()
     fs::set_permissions(&artifacts, fs::Permissions::from_mode(0o777))?;
     assert!(crate::native_install::host::prepare(&config.catalog_path, &destination).is_err());
     assert_eq!(fs::metadata(artifacts)?.permissions().mode() & 0o777, 0o777);
+    Ok(())
+}
+
+#[test]
+fn explicit_retirement_removes_owned_unit_and_activates_controller_without_service_binding()
+-> Result<()> {
+    let _backend = mock::Guard::new();
+    let (_temp, path, config) = host_fixture()?;
+    lifecycle::bootstrap(&path)?;
+    let previous: Value = serde_json::from_slice(&fs::read(&config.catalog_path)?)?;
+    let mut next = previous.clone();
+    next["profile"]["services"]
+        .as_object_mut()
+        .unwrap()
+        .remove("admission");
+    next["order"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|name| name != "admission");
+    next["profile"]["artifacts"]["system-helper"] = next["profile"]["artifacts"]["service"].clone();
+    let candidate = config.release_dir.join("next.json");
+    config::private_json(&candidate, &next)?;
+    let root = config.state_dir.parent().unwrap();
+    fs::create_dir_all(root.join("bin"))?;
+    let retired = std::collections::BTreeSet::from(["admission".to_owned()]);
+    let old_unit = root.join("units/system-native-admission.service");
+    fs::write(&old_unit, "foreign unit")?;
+    let before = mock::commands().len();
+    assert!(
+        lifecycle::transition_catalog(&path, &candidate, &[], &previous, &retired, true).is_err()
+    );
+    assert_eq!(mock::commands().len(), before);
+    fs::write(
+        &old_unit,
+        &units::render(&config, &previous)?["system-native-admission.service"],
+    )?;
+    lifecycle::transition_catalog(&path, &candidate, &[], &previous, &retired, true)?;
+    assert!(!old_unit.exists());
+    assert!(root.join("bin/system").is_file());
+    mock::inactive("system-native-admission.service");
+    lifecycle::transition_catalog(&path, &candidate, &[], &previous, &retired, true)?;
+    let calls = mock::commands();
+    assert!(calls[before..].contains(&vec![
+        "disable".into(),
+        "system-native-admission.service".into()
+    ]));
+    assert!(calls[before..].iter().all(|call| {
+        call.first().is_none_or(|verb| verb != "stop")
+            || call
+                .get(1)
+                .is_some_and(|unit| unit == "system-native-admission.service")
+    }));
     Ok(())
 }

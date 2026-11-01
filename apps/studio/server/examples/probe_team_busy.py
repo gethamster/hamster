@@ -12,7 +12,7 @@ parser.add_argument('--conversation',required=True)
 parser.add_argument('--operation',required=True)
 parser.add_argument('--output',type=pathlib.Path,required=True)
 args=parser.parse_args()
-r=args.runtime;c=json.loads((r/'fixture/clients.json').read_text());secret=json.loads((args.foundation_runtime/'mcp-service.env.json').read_text())['ADAM_FOUNDRY_SERVICE_SECRET'];thread=args.thread;conversation=args.conversation
+r=args.runtime;c=json.loads((r/'fixture/clients.json').read_text());secret=json.loads((args.foundation_runtime/'mcp-service.env.json').read_text())['ADAM_STUDIO_SERVICE_SECRET'];thread=args.thread;conversation=args.conversation
 def history():
  q=urllib.request.Request('http://127.0.0.1:18790/internal/agent-access/operations',data=json.dumps({'grant_id':c['clients'][1]['grant'],'operation':'conversations.get','arguments':{'conversationId':conversation}}).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+secret})
  with urllib.request.urlopen(q,timeout=30) as f:return json.load(f)
