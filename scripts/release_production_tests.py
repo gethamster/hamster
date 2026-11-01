@@ -4,6 +4,7 @@ The SRE rollout is the durable owner. This module performs only its next step;
 tenant creation and deletion resume the same enrolled identities after a retry.
 """
 import hashlib
+import datetime
 import json
 import os
 from pathlib import Path
@@ -89,6 +90,17 @@ def stable_selection(manager, config):
     for tenant in config['protected_tenant_ids']:
         standalone = config.get('protected_standalone', {}).get(tenant)
         if standalone:
+            if standalone.get('report_uri'):
+                observed = protected_report(standalone)
+                expected = hashlib.sha256(json.dumps(config['general_entry'], sort_keys=True,
+                    separators=(',', ':')).encode()).hexdigest()
+                require(observed.get('tenant_id') == tenant
+                        and observed.get('installed_track') == 'general-release'
+                        and observed.get('manifest_digest') == expected
+                        and observed.get('general_release_only') is True,
+                        'Protected collector differs from signed general release')
+                result[tenant] = expected
+                continue
             path = standalone['state_file']
             require(path.startswith('/') and '\n' not in path, 'Invalid protected state path')
             program = ('import json,os,stat; p=' + repr(path) + '; '
@@ -117,6 +129,28 @@ def stable_selection(manager, config):
                 'Protected stable installation is not verified on general release')
         result[tenant] = observed['manifest_digest']
     return result
+
+
+def protected_report(config):
+    uri = config['report_uri']
+    require(re.fullmatch(r'gs://[a-z0-9._-]+/runtime-status/[a-z0-9-]+/current.json', uri),
+            'Protected report must be an existing runtime collector object')
+    project = config['project']
+    metadata = json.loads(subprocess.check_output(['gcloud', 'storage', 'objects', 'describe', uri,
+        '--project=' + project, '--raw', '--format=json'], text=True))
+    updated = datetime.datetime.fromisoformat(metadata['updated'].replace('Z', '+00:00')).timestamp()
+    require(0 <= time.time() - updated <= 90 and 0 < int(metadata['size']) <= 2 * 1024**2,
+            'Protected runtime report is stale or oversized')
+    raw = subprocess.check_output(['gcloud', 'storage', 'cat', uri + '#' + str(metadata['generation']),
+        '--project=' + project])
+    require(len(raw) == int(metadata['size']), 'Protected runtime report size changed')
+    value = json.loads(raw)
+    require(value.get('schema_version') == 1 and value.get('instance_id') == config['instance_id']
+            and value.get('installation_id') == config['installation_id']
+            and value.get('quiesced') is False and value.get('health')
+            and all(healthy is True for healthy in value['health'].values()),
+            'Protected runtime collector identity or health differs')
+    return value
 
 
 def expected_report(view, track, digest, entry):

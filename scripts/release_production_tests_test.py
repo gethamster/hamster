@@ -135,6 +135,28 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(len(receipt['tenants']), 3)
         self.assertEqual(sum(call.args[0] == 'DELETE' for call in manager.call.call_args_list), 3)
 
+    def test_protected_report_binds_generation_identity_and_freshness(self):
+        config = {'report_uri': 'gs://private-state/runtime-status/stable/current.json',
+                  'project': 'private-project', 'instance_id': '123', 'installation_id': 'installation'}
+        report = {'schema_version': 1, 'instance_id': '123', 'installation_id': 'installation',
+                  'quiesced': False, 'health': {'studio': True}}
+        raw = json.dumps(report).encode()
+        stamp = production.datetime.datetime.now(production.datetime.timezone.utc).isoformat()
+        metadata = json.dumps({'updated': stamp, 'size': str(len(raw)), 'generation': '99'})
+        with mock.patch.object(production.subprocess, 'check_output', side_effect=[metadata, raw]) as external:
+            self.assertEqual(production.protected_report(config), report)
+        self.assertIn(config['report_uri'] + '#99', external.call_args.args[0])
+        stale = production.datetime.datetime.fromtimestamp(time.time() - 91, production.datetime.timezone.utc).isoformat()
+        with mock.patch.object(production.subprocess, 'check_output', return_value=json.dumps(
+                {'updated': stale, 'size': str(len(raw)), 'generation': '99'})):
+            with self.assertRaisesRegex(ValueError, 'stale'):
+                production.protected_report(config)
+        changed = json.dumps(dict(report, instance_id='foreign')).encode()
+        with mock.patch.object(production.subprocess, 'check_output', side_effect=[json.dumps(
+                {'updated': stamp, 'size': str(len(changed)), 'generation': '100'}), changed]):
+            with self.assertRaisesRegex(ValueError, 'identity'):
+                production.protected_report(config)
+
 
 if __name__ == '__main__':
     unittest.main()

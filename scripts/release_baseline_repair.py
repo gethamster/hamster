@@ -22,6 +22,12 @@ def protected_state(config):
                        'Baseline repair requires one explicit protected installation')
     tenant = config['protected_tenant_ids'][0]
     host = config['protected_standalone'][tenant]
+    if host.get('report_uri'):
+        report = production.protected_report(host)
+        production.require(report['tenant_id'] == tenant, 'Protected report tenant differs')
+        return {name: report[name] for name in ('tenant_id', 'installation_id', 'instance_id',
+            'installed_track', 'manifest_digest', 'descriptor_sha256', 'feature_flags', 'general_release_only')} | {
+                'artifacts': report['artifact_digests']}
     directory = str(Path(host['state_file']).parent)
     program = '''import hashlib,json,os,stat
 from pathlib import Path
@@ -134,6 +140,18 @@ def restore_protected(record, config, directory, tools):
                        and observed['artifacts'] == {name: entry['components'][name]['artifacts']['standalone-linux-x86_64']['sha256']
                                                      for name in target['components']},
                        'Protected baseline repair would change installed binaries')
+    if host.get('report_uri'):
+        # The separately authorized installation operator applies its normal
+        # checked update. The release principal only observes this collector.
+        deadline = time.time() + 600
+        while time.time() < deadline:
+            observed = protected_state(config)
+            if (observed['installed_track'] == 'general-release'
+                    and observed['manifest_digest'] == record['baseline_repair']['entry_digest']
+                    and observed['general_release_only'] is True):
+                return
+            time.sleep(10)
+        raise RuntimeError('Protected operator has not completed the checked general baseline repair')
     install_policy_source(record, config, tools)
     request(host, {'action': 'track', 'track': 'general-release'}, directory, record['digest'])
     request(host, {'action': 'check'}, directory, record['digest'])

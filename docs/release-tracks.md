@@ -18,11 +18,13 @@ be distinct. The workflow uses the ordinary tenant creation and authentication
 paths.
 
 `protected_standalone` maps each separately operated protected installation to
-its operator-supplied project, zone, instance, existing SSH key, `state_file`,
-`update_inbox`, `updater_library`, and `operator_environment`. These are private
-operational locations, not product defaults. The workflow reads the actual
-installed descriptor and policy. A protected installation is never enrolled as
-a test tenant.
+its operator-supplied project, `report_uri`, and expected instance and
+installation IDs. The existing private runtime collector reports the actual
+installed descriptor, artifact hashes, track, and root-owned policy. The
+workflow requires fresh evidence from that exact installation; it needs no SSH
+credential for the protected host. The installation operator can use its
+existing SSH access for an explicitly requested baseline repair. A protected
+installation is never enrolled as a test tenant.
 
 For native test tenants, the manager accepts the optional
 `TENANT_RELEASE_TEST_OPERATOR_SERVICE_ACCOUNT`. Only an unexpired, explicitly
@@ -55,10 +57,10 @@ Fresh runtime evidence must agree with the snapshot.
 The repair also verifies the protected installation's actual signed descriptor
 and artifact hashes before publishing. Its application binaries must remain
 unchanged. Publication changes only the reviewed general baseline; early and
-preview entries remain byte-equivalent. The normal updater applies the checked
-general selection with an empty service-change plan, and the workflow verifies
-the general track, defaults, and root-owned protection afterward. It does not
-force a downgrade or relabel an existing artifact.
+preview entries remain byte-equivalent. The installation operator applies the
+checked general selection through the normal updater with an empty service-change
+plan, and the workflow observes the general track, defaults, and root-owned
+protection afterward. It does not force a downgrade or relabel an existing artifact.
 
 The same owned tenant then continues the general-to-preview upgrade test.
 Baseline evidence and its ownership history remain in the existing rollout
