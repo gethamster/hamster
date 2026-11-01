@@ -109,7 +109,6 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         installation: "adapter-smoke".into(),
         smoke_token: None,
         local_container: false,
-        agent_mcp_url: None,
         agent_oauth_clients: vec![],
         harness_service_secret: Some(Uuid::new_v4().to_string()),
     };

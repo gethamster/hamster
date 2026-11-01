@@ -37,15 +37,10 @@ impl AuthorizationRequest {
             || self
                 .resource
                 .as_ref()
-                .is_some_and(|r| Some(r) != state.config.agent_mcp_url.as_ref())
+                .is_some_and(|r| *r != state.config.agent_mcp_url())
         {
             return Err(AppError::Invalid(
                 "Invalid agent authorization request.".into(),
-            ));
-        }
-        if state.config.agent_mcp_url.is_none() {
-            return Err(AppError::Unavailable(
-                "The agent gateway is not configured.".into(),
             ));
         }
         Ok(client)
@@ -61,9 +56,6 @@ impl AuthorizationRequest {
     }
 }
 pub(super) async fn metadata(State(state): State<AppState>) -> AppResult<Response> {
-    if state.config.agent_mcp_url.is_none() {
-        return Err(AppError::NotFound);
-    }
     let origin = &state.config.public_origin;
     Ok(([(header::ACCESS_CONTROL_ALLOW_ORIGIN,"*")],Json(json!({
         "issuer":origin,"authorization_endpoint":format!("{origin}/oauth/authorize"),
@@ -119,7 +111,7 @@ pub(super) async fn authorize(
         .await?;
     sqlx::query("INSERT INTO agent_authorization_codes(code_hash,connection_id,client_id,redirect_uri,resource,code_challenge) VALUES($1,$2,$3,$4,$5,$6)")
         .bind(hash(&code)).bind(grant.id).bind(&client.client_id).bind(&input.request.redirect_uri)
-        .bind(&state.config.agent_mcp_url).bind(&input.request.code_challenge).execute(&mut *tx).await?;
+        .bind(state.config.agent_mcp_url()).bind(&input.request.code_challenge).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(
         json!({"redirectUrl":input.request.redirect("code",&code)?}),
@@ -162,7 +154,7 @@ pub(super) async fn token(
         || input
             .resource
             .as_ref()
-            .is_some_and(|r| Some(r) != state.config.agent_mcp_url.as_ref())
+            .is_some_and(|r| *r != state.config.agent_mcp_url())
     {
         return Ok(oauth_error("invalid_grant"));
     }
@@ -171,7 +163,7 @@ pub(super) async fn token(
     // operation must never consume all application pool connections.
     let id: Option<Uuid> = sqlx::query_scalar("SELECT connection_id FROM agent_authorization_codes WHERE code_hash=$1 AND client_id=$2 AND redirect_uri=$3 AND code_challenge=$4 AND resource=$5 AND expires_at>now()")
         .bind(hash(&input.code)).bind(&input.client_id).bind(&input.redirect_uri).bind(&challenge)
-        .bind(&state.config.agent_mcp_url).fetch_optional(&state.pool).await?;
+        .bind(state.config.agent_mcp_url()).fetch_optional(&state.pool).await?;
     let Some(id) = id else {
         return Ok(oauth_error("invalid_grant"));
     };

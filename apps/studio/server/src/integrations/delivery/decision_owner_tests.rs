@@ -185,7 +185,6 @@ async fn postgres_guarded_acceptance_recovery() -> anyhow::Result<()> {
             installation: "recovery-test".into(),
             smoke_token: None,
             local_container: false,
-            agent_mcp_url: None,
             agent_oauth_clients: vec![],
             harness_service_secret: None,
         }),

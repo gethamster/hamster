@@ -63,6 +63,8 @@ futures = "0.3"
 getrandom.workspace = true
 hex.workspace = true
 hmac.workspace = true
+jsonschema = { version = "0.57", default-features = false }
+rmcp = { version = "3.8", default-features = false, features = ["server", "transport-streamable-http-server"] }
 jsonwebtoken.workspace = true
 reqwest.workspace = true
 serde.workspace = true

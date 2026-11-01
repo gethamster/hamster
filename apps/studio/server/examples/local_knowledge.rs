@@ -74,7 +74,6 @@ async fn main() -> anyhow::Result<()> {
             installation: "local-foundation".into(),
             smoke_token: None,
             local_container: false,
-            agent_mcp_url: None,
             agent_oauth_clients: vec![],
             harness_service_secret: Some(std::env::var("ADAM_STUDIO_SERVICE_SECRET")?),
         }),

@@ -214,7 +214,6 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
             secrets.service_secret.clone(),
         ),
         ("STUDIO_HARNESS_URL", agent.clone()),
-        ("STUDIO_SYSTEM_AGENT_URL", agent.clone()),
         ("SYSTEM_TEAM_BIND", format!("127.0.0.1:{}", ports::STUDIO)),
         ("SYSTEM_TEAM_PUBLIC_ORIGIN", login::origin()),
         (

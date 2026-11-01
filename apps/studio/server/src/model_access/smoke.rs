@@ -83,7 +83,6 @@ pub(super) async fn seed(pool: PgPool) -> anyhow::Result<(AppState, Router, Stri
             installation: "model-smoke".into(),
             smoke_token: Some("isolated-smoke-identity-token-0000000000".into()),
             local_container: false,
-            agent_mcp_url: None,
             agent_oauth_clients: vec![],
             harness_service_secret: None,
         }),

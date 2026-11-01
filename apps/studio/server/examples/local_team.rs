@@ -63,8 +63,6 @@ async fn main() -> anyhow::Result<()> {
     let bind = std::env::var("SYSTEM_TEAM_BIND").unwrap_or_else(|_| "127.0.0.1:18790".into());
     let public = std::env::var("SYSTEM_TEAM_PUBLIC_ORIGIN")
         .unwrap_or_else(|_| "http://localhost:18790".into());
-    // Studio forwards `/mcp` to the System agent, as in every installation.
-    let mcp = format!("{public}/mcp");
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(Config {
@@ -82,7 +80,6 @@ async fn main() -> anyhow::Result<()> {
             installation: "team-alignment".into(),
             smoke_token: Some(studio_core::env::var("STUDIO_SMOKE_TOKEN")?),
             local_container: false,
-            agent_mcp_url: Some(mcp),
             agent_oauth_clients: vec![],
             harness_service_secret: Some(std::env::var("ADAM_STUDIO_SERVICE_SECRET")?),
         }),

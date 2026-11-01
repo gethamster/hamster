@@ -33,7 +33,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             installation: "organization-smoke".into(),
             smoke_token: None,
             local_container: false,
-            agent_mcp_url: None,
             agent_oauth_clients: vec![],
             harness_service_secret: None,
         }),

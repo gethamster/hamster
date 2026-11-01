@@ -35,24 +35,8 @@ pub fn validate_config(config: &crate::config::Config) -> anyhow::Result<()> {
             "Harness service secret must have at least 32 characters"
         );
     }
-    if let Some(resource) = &config.agent_mcp_url {
-        let url = url::Url::parse(resource)?;
-        anyhow::ensure!(
-            safe_url(&url) && url.query().is_none(),
-            "Agent MCP URL must be HTTPS or loopback HTTP without credentials, query or fragment"
-        );
-        anyhow::ensure!(url.as_str() == resource, "Agent MCP URL must be canonical");
-        anyhow::ensure!(
-            config.harness_service_secret.is_some(),
-            "Agent MCP requires harness service authentication"
-        );
-    }
     let mut ids = std::collections::HashSet::new();
     for client in &config.agent_oauth_clients {
-        anyhow::ensure!(
-            config.agent_mcp_url.is_some(),
-            "Agent OAuth requires an MCP resource URL"
-        );
         anyhow::ensure!(
             !client.client_id.is_empty()
                 && client.client_id.len() <= 200

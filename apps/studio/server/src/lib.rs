@@ -69,7 +69,7 @@ pub fn router(state: AppState) -> Router {
         .merge(auth::router())
         .merge(system_updates::router())
         .merge(agent_access::router())
-        .merge(system_mcp::router())
+        .merge(system_mcp::router(state.clone()))
         .merge(integrations::external_agents::router())
         .merge(authz::router())
         .merge(coding_subscriptions::router())

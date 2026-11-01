@@ -1,9 +1,11 @@
-//! System's public MCP tools. Each tool is one Studio operation under the caller's
-//! verified grant: Discovery agent asks run in the team workspace sandbox, knowledge
-//! reads come from the published files, and thread tools steer delivery minions.
-use crate::agent_access::StudioAccess;
-use adam::channels::mcp::{McpServerTool, define_mcp_tool};
+//! System's MCP tools. Each tool is one Studio operation under the caller's verified
+//! grant: Discovery agent asks run in the team workspace sandbox, knowledge reads come
+//! from the published files, and thread tools steer delivery minions. Names, schemas and
+//! descriptions are the public contract; keep them stable.
+use crate::error::AppError;
+use axum::response::IntoResponse;
 use serde_json::{Value, json};
+use std::sync::OnceLock;
 
 /// Tool name, Studio operation, description and input schema.
 struct Spec {
@@ -168,7 +170,8 @@ fn specs() -> Vec<Spec> {
 }
 
 /// Studio operations these tools may call; anything else is refused before Studio.
-pub fn operations() -> Vec<&'static str> {
+#[cfg(test)]
+fn operations() -> Vec<&'static str> {
     specs().into_iter().map(|s| s.operation).collect()
 }
 
@@ -188,7 +191,7 @@ pub fn definitions() -> Vec<Value> {
 }
 
 /// A Studio answer as an MCP tool result: the body on success, an error otherwise.
-pub fn result(status: u16, body: Value) -> Value {
+fn result(status: u16, body: Value) -> Value {
     let ok = (200..300).contains(&status);
     let structured = if ok {
         body
@@ -202,36 +205,97 @@ pub fn result(status: u16, body: Value) -> Value {
     })
 }
 
-/// The tools, each calling its Studio operation with the caller's verified grant.
-pub fn tools(client: Option<StudioAccess>) -> Vec<McpServerTool> {
-    specs()
-        .into_iter()
-        .zip(definitions())
-        .map(|(spec, definition)| {
-            let client = client.clone();
-            let operation = spec.operation;
-            define_mcp_tool(
-                serde_json::from_value(definition).expect("static System MCP tool definition"),
-                move |arguments, context| {
-                    let configured = client.clone();
-                    async move {
-                        let client = match configured {
-                            Some(client) => client,
-                            None => StudioAccess::configured()?,
-                        };
-                        let auth = context
-                            .auth
-                            .as_ref()
-                            .ok_or("Verified agent authorization required")?;
-                        let (status, body) = client
-                            .operation(auth, operation, Value::Object(arguments))
-                            .await?;
-                        Ok(serde_json::from_value(result(status, body))?)
-                    }
-                },
-            )
+/// A tool as `tools/call` runs it: its Studio operation and compiled input schema.
+pub struct Tool {
+    pub name: &'static str,
+    pub operation: &'static str,
+    validator: jsonschema::Validator,
+}
+
+impl Tool {
+    /// The MCP arguments check: every schema issue, joined, with the argument path.
+    pub fn validate(&self, arguments: &Value) -> Result<(), String> {
+        let issues: Vec<String> = self
+            .validator
+            .iter_errors(arguments)
+            .map(|error| {
+                let path = error
+                    .instance_path()
+                    .as_str()
+                    .trim_start_matches('/')
+                    .replace('/', ".");
+                if path.is_empty() {
+                    error.to_string()
+                } else {
+                    format!("{path}: {error}")
+                }
+            })
+            .collect();
+        if issues.is_empty() {
+            Ok(())
+        } else {
+            Err(issues.join("; "))
+        }
+    }
+}
+
+/// Only these tools exist; any other name is refused before Studio runs anything.
+pub fn find(name: &str) -> Option<&'static Tool> {
+    static TOOLS: OnceLock<Vec<Tool>> = OnceLock::new();
+    TOOLS
+        .get_or_init(|| {
+            specs()
+                .into_iter()
+                .map(|spec| Tool {
+                    name: spec.name,
+                    operation: spec.operation,
+                    validator: jsonschema::validator_for(&spec.input)
+                        .expect("static System MCP tool schema"),
+                })
+                .collect()
         })
-        .collect()
+        .iter()
+        .find(|tool| tool.name == name)
+}
+
+/// Studio's answer as a tool result. Infrastructure failures never reach the agent.
+pub fn outcome(outcome: Result<Value, AppError>) -> Value {
+    match outcome {
+        Ok(body) => result(200, body),
+        Err(error) => {
+            let message = error.to_string();
+            // Converting logs internal failures and gives the same status as the endpoint.
+            let status = error.into_response().status().as_u16();
+            let message = if status >= 500 {
+                "Studio unavailable; reconcile with the original operationId before retrying".into()
+            } else {
+                message
+            };
+            result(status, json!({"error": message}))
+        }
+    }
+}
+
+/// Connection-era clients (before 2026-07-28) require structured content to be an object,
+/// so a list result is wrapped as `{"result": [...]}` for them.
+pub fn for_era(mut result: Value, modern: bool) -> Value {
+    if !modern
+        && let Some(content) = result.get("structuredContent")
+        && !content.is_object()
+    {
+        result["structuredContent"] = json!({"result": content});
+    }
+    result
+}
+
+/// Arguments that do not match the tool's schema, as a structured tool error.
+pub fn invalid_arguments(name: &str, issues: &str) -> Value {
+    let message = format!("Invalid arguments for tool {name}: {issues}");
+    json!({
+        "content": [{"type":"text","text":message}],
+        "structuredContent": {"error":{"code":"invalid_input","message":message,"retryable":false}},
+        "isError": true,
+    })
 }
 
 #[cfg(test)]
@@ -269,7 +333,49 @@ mod tests {
     }
 
     #[test]
+    fn arguments_are_checked_against_the_schema() {
+        let tool = find("thread_steer").unwrap();
+        assert_eq!(tool.operation, "team.message");
+        let issues = tool
+            .validate(&json!({"threadId":"x","extra":1}))
+            .unwrap_err();
+        assert!(
+            issues.contains("operationId") && issues.contains("extra"),
+            "{issues}"
+        );
+        let invalid = invalid_arguments("thread_steer", &issues);
+        assert_eq!(invalid["isError"], true);
+        assert_eq!(
+            invalid["structuredContent"]["error"]["code"],
+            "invalid_input"
+        );
+        assert!(find("threads_list").unwrap().validate(&json!({})).is_ok());
+        assert!(find("agent_start").is_none() && find("system_workflow").is_none());
+    }
+
+    #[test]
     fn studio_refusals_become_tool_errors() {
+        let busy = outcome(Err(AppError::Unavailable("busy".into())));
+        assert_eq!(busy["structuredContent"]["error"]["status"], 503);
+        assert!(
+            busy["structuredContent"]["error"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Studio unavailable")
+        );
+        let missing = outcome(Err(AppError::NotFound));
+        assert_eq!(missing["isError"], true);
+        assert_eq!(missing["structuredContent"]["error"]["status"], 404);
+        let listed = outcome(Ok(json!([1, 2])));
+        assert_eq!(listed["isError"], false);
+        assert_eq!(
+            for_era(listed.clone(), true)["structuredContent"],
+            json!([1, 2])
+        );
+        assert_eq!(
+            for_era(listed, false)["structuredContent"],
+            json!({"result": [1, 2]})
+        );
         assert_eq!(result(200, json!({"ok":1}))["isError"], false);
         let refused = result(403, json!({"error":"Forbidden"}));
         assert_eq!(refused["isError"], true);

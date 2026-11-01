@@ -2,14 +2,16 @@
 
 Connected agents (Claude Code, Codex, others) reach System at `/mcp` on the
 installation's public origin (for example `https://<tenant>.tryhamster.dev/mcp`)
-with a member's grant. Studio forwards it to the System agent, the MCP front door. Every tool acts as that member under current
-authorization; no caller supplies an actor, organization or credential. A refused
+with a member's grant. Studio answers it directly (MCP Streamable HTTP through the
+`rmcp` SDK, protocol revisions 2024-11-05 through 2026-07-28, no server sessions) and
+resolves the grant on every request. Every tool runs its Studio operation as that member
+under current authorization; no caller supplies an actor, organization or credential. A refused
 call returns `isError` with `structuredContent.error`.
 
 ## Discovery agent
 
 The Discovery agent runs in the team's persistent workspace sandbox with the team
-knowledge on disk. The front door never runs it.
+knowledge on disk. Studio only delivers the ask there; it never runs the agent itself.
 
 | Tool | Use |
 | --- | --- |

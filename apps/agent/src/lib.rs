@@ -30,7 +30,6 @@ mod vertex;
 pub mod guidance;
 
 pub mod agent_access;
-pub mod mcp_tools;
 
 pub mod budgets;
 
