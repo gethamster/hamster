@@ -49,6 +49,22 @@ fn attribute<'a>(auth: &'a SessionAuthContext, key: &str) -> anyhow::Result<&'a 
         _ => anyhow::bail!("Verified guidance scope is unavailable"),
     }
 }
+
+fn verify_scope(
+    auth: &SessionAuthContext,
+    context: &crate::contracts::ExecutionContext,
+    expected: &system_identity::Principal,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        crate::session_proof::authenticated_principal(auth)? == *expected
+            && context.organization_id == attribute(auth, "studio_organization_id")?
+            && context.actor_id == attribute(auth, "studio_actor_id")?
+            && context.conversation_id.as_deref()
+                == Some(attribute(auth, "studio_conversation_id")?),
+        "Guidance identity changed"
+    );
+    Ok(())
+}
 /// Resolver contexts cannot admit child lineage. Missing admission fails closed;
 /// after a real callback admits a child, its next supported turn boundary refreshes.
 pub async fn resolve(
@@ -69,24 +85,9 @@ pub async fn resolve(
     };
     let canonical = client.canonical_auth(auth)?;
     let auth = &canonical;
-    anyhow::ensure!(
-        auth.authenticator == "studio-service" && auth.principal_type == "service",
-        "Verified guidance identity required"
-    );
     let context = client.context().await?;
-    anyhow::ensure!(
-        context.organization_id == attribute(auth, "studio_organization_id")?
-            && context.actor_id == attribute(auth, "studio_actor_id")?
-            && context.conversation_id.as_deref()
-                == Some(attribute(auth, "studio_conversation_id")?)
-            && auth.principal_id
-                == format!(
-                    "studio:{}:{}",
-                    context.organization_id,
-                    context.conversation_id.as_deref().unwrap_or("")
-                ),
-        "Guidance identity changed"
-    );
+    let (_, expected) = crate::session_proof::receiver()?;
+    verify_scope(auth, &context, &expected)?;
     if !context
         .capabilities
         .iter()
@@ -139,4 +140,70 @@ pub async fn resolve(
     } else {
         DynamicSkillResult::Map(definitions)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guidance_uses_the_canonical_principal_and_preserves_actor_scope() {
+        let expected =
+            system_identity::Principal::new("https://identity.example.test", "system").unwrap();
+        let auth = SessionAuthContext {
+            authenticator: "studio-service".into(),
+            principal_type: "service".into(),
+            issuer: Some(expected.issuer().into()),
+            subject: Some(expected.subject().into()),
+            principal_id: expected.gateway_subject(),
+            attributes: [
+                (
+                    "studio_organization_id".into(),
+                    AuthAttributeValue::One("org".into()),
+                ),
+                (
+                    "studio_actor_id".into(),
+                    AuthAttributeValue::One("actor".into()),
+                ),
+                (
+                    "studio_conversation_id".into(),
+                    AuthAttributeValue::One("conversation".into()),
+                ),
+            ]
+            .into(),
+        };
+        let context: crate::contracts::ExecutionContext = serde_json::from_value(json!({
+            "organizationId":"org", "actorId":"actor", "initiatingActorId":"actor",
+            "conversationId":"conversation", "audience":[], "policyRevision":1, "capabilities":[]
+        }))
+        .unwrap();
+        verify_scope(&auth, &context, &expected).unwrap();
+        for changed in [
+            SessionAuthContext {
+                issuer: Some("https://other.example.test".into()),
+                ..auth.clone()
+            },
+            SessionAuthContext {
+                subject: Some("other".into()),
+                ..auth.clone()
+            },
+            SessionAuthContext {
+                principal_id: "studio:org:conversation".into(),
+                ..auth.clone()
+            },
+        ] {
+            assert!(verify_scope(&changed, &context, &expected).is_err());
+        }
+        for field in [
+            "studio_organization_id",
+            "studio_actor_id",
+            "studio_conversation_id",
+        ] {
+            let mut changed = auth.clone();
+            changed
+                .attributes
+                .insert(field.into(), AuthAttributeValue::One("other".into()));
+            assert!(verify_scope(&changed, &context, &expected).is_err());
+        }
+    }
 }
