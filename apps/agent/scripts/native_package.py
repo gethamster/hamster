@@ -17,7 +17,7 @@ import tempfile
 
 APPLICATION = "system-agent"
 SOURCE_ROOTS = ("src", "agent", "delivery", "extensions", "evals", "vendor")
-SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs")
+SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "LICENSE")
 # Reviewed qualification source participates in the same authored identity as
 # Rust and native agent sources; this is not a general Python payload allowance.
 QUALIFICATION_SOURCE_FILES = frozenset({"evals/fixtures/synthetic_oauth_provider.py"})
@@ -81,7 +81,7 @@ def source_files(root, generated=False):
                 derived = name == "extensions" and path.name in ("_manifest.json", "discovery-manifest.json")
                 if derived and not generated:
                     continue
-                require(path.suffix in (".rs", ".md", ".toml") or path.name == ".gitignore"
+                require(path.suffix in (".rs", ".md", ".toml") or path.name in (".gitignore", "LICENSE")
                         or path.relative_to(root).as_posix() in QUALIFICATION_SOURCE_FILES
                         or (name == "vendor" and path.name in ("LICENSE.txt", "NOTICE.txt"))
                         or (name == "extensions" and path.name == "Cargo.lock")
@@ -96,7 +96,7 @@ def source_files(root, generated=False):
         for path in sorted(identity.rglob("*")):
             require(not path.is_symlink(), "Shared identity source must not contain symlinks")
             if path.is_file():
-                require(path.name == "Cargo.toml" or path.suffix == ".rs", "Unrecognized shared identity source")
+                require(path.name in ("Cargo.toml", "LICENSE") or path.suffix == ".rs", "Unrecognized shared identity source")
                 result[IDENTITY_PREFIX + path.relative_to(identity).as_posix()] = digest(path)
     return result
 

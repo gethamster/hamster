@@ -8,6 +8,7 @@ RUN cargo build --locked --release --manifest-path packages/model-broker/Cargo.t
 
 FROM ${RUNTIME_IMAGE}
 COPY --from=build /build/packages/model-broker/target/release/system-model-broker /usr/local/bin/system-model-broker
+COPY LICENSE /usr/share/licenses/oss-system/LICENSE
 USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/system-model-broker"]

@@ -9,6 +9,7 @@ RUN cargo build --locked --release --manifest-path packages/sandbox-access/Cargo
 
 FROM ${RUNTIME_IMAGE}
 COPY --from=build /build/target/release/system-sandbox-access /usr/local/bin/system-sandbox-access
+COPY LICENSE /usr/share/licenses/oss-system/LICENSE
 USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/system-sandbox-access"]

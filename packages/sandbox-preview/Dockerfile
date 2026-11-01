@@ -20,6 +20,7 @@ RUN cargo build --locked --release --manifest-path packages/sandbox-preview/Carg
 FROM ${RUNTIME_IMAGE}
 COPY --from=build /build/target/release/system-sandbox-preview /usr/local/bin/system-sandbox-preview
 COPY --from=web /build/packages/sandbox-preview/web/dist /app/web
+COPY LICENSE /usr/share/licenses/oss-system/LICENSE
 USER 65532:65532
 EXPOSE 8080 8081
 ENTRYPOINT ["/usr/local/bin/system-sandbox-preview"]
