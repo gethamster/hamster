@@ -18,6 +18,7 @@ pub mod provision;
 mod release;
 #[cfg(test)]
 mod tests;
+pub(crate) mod tracks;
 
 #[derive(Clone, Debug)]
 pub enum ReleaseSource {
@@ -26,6 +27,7 @@ pub enum ReleaseSource {
 }
 #[derive(Clone, Debug)]
 pub struct InstallOptions {
+    pub track: Option<crate::release_tracks::Track>,
     pub scope: String,
     pub state: PathBuf,
     pub source: ReleaseSource,
@@ -126,15 +128,7 @@ fn run_docker(args: &[String]) -> Result<Value> {
     let (action, options) = parse(args)?;
     if action == "install" {
         let prepared = release::prepare(options)?;
-        apps::configure(&prepared)?;
-        save_receipt(&prepared, false)?;
-        core::start(&prepared)?;
-        provision::reconcile(&prepared)?;
-        let applications = apps::start(&prepared)?;
-        save_receipt(&prepared, true)?;
-        Ok(
-            json!({"installed":true,"version":prepared.manifest["version"],"state":prepared.options.state,"studioUrl":applications["studioUrl"],"applications":applications}),
-        )
+        install_docker(prepared)
     } else {
         let prepared = load_receipt(options)?;
         match action.as_str() {
@@ -143,19 +137,264 @@ fn run_docker(args: &[String]) -> Result<Value> {
                 provision::reconcile(&prepared)?;
                 let applications = apps::start(&prepared)?;
                 save_receipt(&prepared, true)?;
+                if tracks::prepared_snapshot(&prepared).is_some() {
+                    tracks::set_paused(&prepared.options.state, false)?;
+                }
                 Ok(applications)
             }
             "stop" => {
                 let applications = apps::stop(&prepared)?;
                 core::stop(&prepared)?;
+                if tracks::prepared_snapshot(&prepared).is_some() {
+                    tracks::set_paused(&prepared.options.state, true)?;
+                }
                 Ok(json!({"stopped":true,"applications":applications}))
             }
             "status" => Ok(
-                json!({"version":prepared.manifest["version"],"core":core::status(&prepared)?,"applications":apps::status(&prepared)?}),
+                json!({"version":prepared.manifest["version"],"core":core::status(&prepared)?,"applications":apps::status(&prepared)?,"release":tracks::public_snapshot(&prepared.options.state)?}),
             ),
             _ => bail!("expected install, start, stop, or status"),
         }
     }
+}
+
+fn install_docker(prepared: PreparedInstall) -> Result<Value> {
+    apps::configure(&prepared)?;
+    save_receipt(&prepared, false)?;
+    core::start(&prepared)?;
+    provision::reconcile(&prepared)?;
+    let applications = apps::start(&prepared)?;
+    save_receipt(&prepared, true)?;
+    if let Some(snapshot) = tracks::prepared_snapshot(&prepared) {
+        tracks::commit_snapshot(&prepared.options.state, snapshot)?;
+        tracks::report(
+            &prepared.options.state,
+            None,
+            prepared.options.track.unwrap_or_default(),
+            "ready",
+            None,
+            None,
+        )?;
+        tracks::install_reconciler(&prepared.options)?;
+    }
+    Ok(
+        json!({"installed":true,"version":prepared.manifest["version"],"state":prepared.options.state,"studioUrl":applications["studioUrl"],"applications":applications,"release":tracks::public_snapshot(&prepared.options.state)?}),
+    )
+}
+
+/// Reconcile an already installed container profile without a browser process.
+pub fn reconcile(args: &[String]) -> Result<Value> {
+    use fs2::FileExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut parsed = vec!["install".to_owned()];
+    parsed.extend_from_slice(args);
+    let (_, mut options) = parse(&parsed)?;
+    options.state = crate::native_profile::paths::state(&options.state, false)?;
+    let profile = stored_profile(&options.state, &options.scope)?
+        .ok_or_else(|| anyhow::anyhow!("installation profile is missing"))?;
+    anyhow::ensure!(
+        matches!(profile.as_str(), "docker" | "cloud"),
+        "container reconciliation requires a Docker or cloud installation"
+    );
+    if profile == "docker" {
+        let receipt = release::read_private_json(&options.state.join("installation.json"))?;
+        anyhow::ensure!(
+            receipt["schemaVersion"] == 1 && receipt["scope"] == options.scope,
+            "invalid container installation receipt"
+        );
+        anyhow::ensure!(
+            receipt["ready"] == true,
+            "interrupted container installation requires explicit installation recovery"
+        );
+    } else {
+        anyhow::ensure!(
+            !options.state.join("cloud/candidate.json").exists(),
+            "interrupted cloud installation requires explicit installation recovery"
+        );
+    }
+    tracks::prepare_snapshot_directory(&options.state)?;
+    tracks::prepare_control(&options.state)?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(options.state.join("release-track/reconcile.lock"))?;
+    lock.try_lock_exclusive()
+        .map_err(|_| anyhow::anyhow!("installation reconciliation is already running"))?;
+    let inbox = crate::update_settings::inbox(&options.state)?;
+    let request =
+        crate::update_settings::read::<crate::update_settings::Request>(&inbox, "request.json")?;
+    if let Some(request) = &request {
+        request.validate()?;
+    }
+    let previous =
+        crate::update_settings::read::<crate::update_settings::Status>(&inbox, "status.json")?
+            .unwrap_or_default();
+    let mut policy = tracks::policy(&options.state)?;
+    let current = tracks::public_snapshot(&options.state)?;
+    let selected_track = options
+        .track
+        .or_else(|| {
+            request.as_ref().and_then(|request| match request.action {
+                crate::update_settings::Action::Track { track } => Some(track),
+                _ => None,
+            })
+        })
+        .or_else(|| serde_json::from_value(policy["track"].clone()).ok())
+        .or_else(|| serde_json::from_value(current["track"].clone()).ok())
+        .unwrap_or_default();
+    options.track = Some(selected_track);
+    if let Some(request) = &request {
+        match &request.action {
+            crate::update_settings::Action::Track { .. } => {
+                policy["track"] = json!(selected_track);
+                tracks::save_policy(&options.state, &policy)?;
+            }
+            crate::update_settings::Action::Schedule { schedule } => {
+                policy["schedule"] = serde_json::to_value(schedule)?;
+                policy["automatic"] = json!(schedule.enabled);
+                tracks::save_policy(&options.state, &policy)?;
+                tracks::report(
+                    &options.state,
+                    Some(request.id),
+                    selected_track,
+                    "saved",
+                    None,
+                    previous.available,
+                )?;
+                return Ok(json!({"status":"saved"}));
+            }
+            _ => {}
+        }
+    }
+    let check = matches!(
+        request.as_ref().map(|r| &r.action),
+        Some(crate::update_settings::Action::Check {})
+    );
+    let manual = matches!(
+        request.as_ref().map(|r| &r.action),
+        Some(crate::update_settings::Action::Install { .. })
+    );
+    if policy["paused"] == true
+        || (!manual && !check && !automatic_due(&policy))
+        || (current.is_null() && request.is_none())
+    {
+        tracks::report(
+            &options.state,
+            request.as_ref().map(|r| r.id),
+            selected_track,
+            "saved",
+            None,
+            previous.available,
+        )?;
+        return Ok(
+            json!({"status":"held","reason":"automatic updates paused or awaiting explicit enrollment"}),
+        );
+    }
+    let result = reconcile_release(
+        &profile,
+        &options,
+        &current,
+        request.as_ref(),
+        previous.available,
+    );
+    if let Err(error) = &result {
+        tracks::report(
+            &options.state,
+            request.as_ref().map(|r| r.id),
+            selected_track,
+            "failed",
+            Some(error.to_string()),
+            None,
+        )?;
+    } else if !manual && !check && policy.get("schedule").is_some() {
+        let mut applied_policy = tracks::policy(&options.state)?;
+        applied_policy["last_day"] = json!(chrono::Utc::now().format("%Y-%m-%d").to_string());
+        tracks::save_policy(&options.state, &applied_policy)?;
+    }
+    result
+}
+
+fn automatic_due(policy: &Value) -> bool {
+    use chrono::Timelike;
+    if policy["automatic"] != true {
+        return false;
+    }
+    if policy.get("schedule").is_none() {
+        return true;
+    }
+    let now = chrono::Utc::now();
+    policy["schedule"]["enabled"] == true
+        && policy["last_day"] != now.format("%Y-%m-%d").to_string()
+        && now.hour() * 60 + now.minute()
+            >= policy["schedule"]["minute_utc"].as_u64().unwrap_or(1440) as u32
+}
+
+fn reconcile_release(
+    profile: &str,
+    options: &InstallOptions,
+    current: &Value,
+    request: Option<&crate::update_settings::Request>,
+    previous: Option<Value>,
+) -> Result<Value> {
+    let track = options.track.unwrap_or_default();
+    let target = if profile == "cloud" {
+        "kubernetes-linux-x86_64"
+    } else {
+        tracks::docker_target()?
+    };
+    let selected = tracks::resolve(options, target)?
+        .ok_or_else(|| anyhow::anyhow!("release track is unavailable"))?;
+    let next = selected.snapshot()?;
+    let available = json!({"release_id":next["release_id"],"catalog_sha256":next["manifest_digest"],"manifest_digest":next["manifest_digest"],"components":next["component_versions"],"feature_flags":next["feature_flags"]});
+    let request_id = request.map(|r| r.id);
+    if matches!(
+        request.map(|r| &r.action),
+        Some(crate::update_settings::Action::Check {})
+    ) {
+        tracks::report(
+            &options.state,
+            request_id,
+            track,
+            "checked",
+            None,
+            Some(available.clone()),
+        )?;
+        return Ok(json!({"status":"checked","available":available}));
+    }
+    if let Some(crate::update_settings::Action::Install {
+        release_id,
+        catalog_sha256,
+    }) = request.map(|r| &r.action)
+    {
+        anyhow::ensure!(
+            previous
+                .as_ref()
+                .is_some_and(|checked| checked["release_id"] == *release_id
+                    && checked["catalog_sha256"] == *catalog_sha256)
+                && next["release_id"] == *release_id
+                && next["manifest_digest"] == *catalog_sha256,
+            "the checked release changed; check for updates again"
+        );
+    }
+    let result = if current["manifest_digest"] == next["manifest_digest"] {
+        json!({"status":"unchanged","release":current})
+    } else if current["artifact_digests"] == next["artifact_digests"] {
+        if profile == "cloud" {
+            crate::cloud_install::apply_track_flags(options, &next)?
+        } else {
+            tracks::commit_snapshot(&options.state, &next)?;
+            json!({"status":"updated","release":next,"services_restarted":[]})
+        }
+    } else if profile == "cloud" {
+        crate::cloud_install::run_selected("install", options, Some(selected))?
+    } else {
+        install_docker(release::prepare_selected(options.clone(), Some(selected))?)?
+    };
+    tracks::report(&options.state, request_id, track, "ready", None, None)?;
+    Ok(result)
 }
 pub(crate) fn parse(args: &[String]) -> Result<(String, InstallOptions)> {
     let action = args
@@ -170,6 +409,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(String, InstallOptions)> {
     let mut source = ReleaseSource::Github("latest".into());
     let mut port_offset = 0;
     let mut config = None;
+    let mut track = None;
     let mut index = 1;
     while index < args.len() {
         let key = &args[index];
@@ -178,6 +418,10 @@ pub(crate) fn parse(args: &[String]) -> Result<(String, InstallOptions)> {
             .ok_or_else(|| anyhow::anyhow!("missing value for {key}"))?;
         match key.as_str() {
             "--scope" => scope = value.clone(),
+            "--track" => {
+                anyhow::ensure!(track.is_none(), "duplicate release track");
+                track = Some(value.parse()?);
+            }
             "--state-dir" => state = Some(PathBuf::from(value)),
             "--release-dir" => source = ReleaseSource::Directory(PathBuf::from(value)),
             "--version" => {
@@ -200,6 +444,15 @@ pub(crate) fn parse(args: &[String]) -> Result<(String, InstallOptions)> {
     if !["foundry", "local"].contains(&scope.as_str()) {
         bail!("scope must be foundry or local");
     }
+    anyhow::ensure!(
+        track.is_none() || action == "install",
+        "track selection applies to installation or reconciliation"
+    );
+    anyhow::ensure!(
+        track.is_none()
+            || !matches!(&source, ReleaseSource::Github(version) if version != "latest"),
+        "track selection cannot be combined with an explicit version"
+    );
     if port_offset > 47000 {
         bail!("installation port offset is out of range");
     }
@@ -211,6 +464,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(String, InstallOptions)> {
     Ok((
         action,
         InstallOptions {
+            track,
             scope,
             state,
             source,

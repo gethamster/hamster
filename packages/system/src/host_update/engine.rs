@@ -19,6 +19,9 @@ pub trait Host {
     fn platform(&self) -> &str {
         "linux-x86_64"
     }
+    fn release_target(&self) -> String {
+        format!("local-{}", self.platform())
+    }
 
     fn installed(&self) -> Result<Value>;
     fn health(&self) -> Result<Value>;
@@ -62,6 +65,8 @@ pub struct Desired {
     pub schema_version: u32,
     pub generation: u64,
     pub channel: String,
+    #[serde(default)]
+    pub track: Option<crate::release_tracks::Track>,
     pub paused: bool,
     #[serde(default)]
     pub pins: BTreeMap<String, String>,
@@ -71,13 +76,16 @@ pub struct Desired {
     pub operation_id: Option<String>,
     #[serde(default)]
     pub maintenance: Option<Maintenance>,
+    #[serde(default)]
+    pub candidate_digest: Option<String>,
 }
 impl Desired {
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.schema_version == 1
                 && self.generation > 0
-                && matches!(self.channel.as_str(), "stable" | "candidate"),
+                && (matches!(self.channel.as_str(), "stable" | "candidate")
+                    || self.channel.parse::<crate::release_tracks::Track>().is_ok()),
             "unsupported desired host state"
         );
         ensure!(
@@ -93,6 +101,12 @@ impl Desired {
                 .as_ref()
                 .is_none_or(|v| super::model::identifier(v)),
             "invalid desired operation"
+        );
+        ensure!(
+            self.candidate_digest
+                .as_ref()
+                .is_none_or(|digest| super::model::hex(digest, 64)),
+            "invalid qualification snapshot digest"
         );
         if let Some(m) = &self.maintenance {
             ensure!(
@@ -191,13 +205,17 @@ impl<'a> Engine<'a> {
     pub fn status(&self) -> Result<Value> {
         let selection = self.state.selection()?;
         Ok(
-            json!({"current":selection.current.as_ref().map(|c|json!({"release_id":c.release_id,"system_version":c.system_version,"catalog_sha256":c.catalog_sha256,"artifacts":c.artifacts.iter().map(|(id,p)|(id,p.version.clone())).collect::<BTreeMap<_,_>>()})),"pins":selection.pins,"health":self.host.health()?,"recovery_required":self.state.path("journal.json")?.exists(),"quiesced":self.state.path("quiesced.json")?.exists()}),
+            json!({"track":selection.track.unwrap_or_default(),"manifest_digest":selection.current.as_ref().and_then(|c|c.manifest_digest.as_ref()),"feature_flags":selection.current.as_ref().map(|c| &c.feature_flags).cloned().unwrap_or_default(),"current":selection.current.as_ref().map(|c|json!({"release_id":c.release_id,"system_version":c.system_version,"catalog_sha256":c.catalog_sha256,"manifest_digest":c.manifest_digest,"feature_flags":c.feature_flags,"track":c.track,"artifacts":c.artifacts.iter().map(|(id,p)|(id,p.version.clone())).collect::<BTreeMap<_,_>>()})),"pins":selection.pins,"health":self.host.health()?,"recovery_required":self.state.path("journal.json")?.exists(),"quiesced":self.state.path("quiesced.json")?.exists()}),
         )
     }
     pub fn pin(&self, id: &str, release: Option<&str>) -> Result<Value> {
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
         ensure!(super::model::identifier(id), "invalid component identity");
         let mut selection = self.initialise()?;
+        ensure!(
+            selection.track.is_none() || release.is_none(),
+            "component overrides are unavailable for release tracks; unpin existing components before migration"
+        );
         ensure!(
             selection
                 .current
@@ -222,4 +240,5 @@ impl<'a> Engine<'a> {
 mod control;
 #[cfg(test)]
 mod tests;
+mod tracks;
 mod transactions;

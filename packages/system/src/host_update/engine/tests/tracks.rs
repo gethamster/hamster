@@ -1,0 +1,186 @@
+use super::*;
+use crate::release_tracks::Track;
+
+fn publish(fixture: &Fixture, native_id: &str, generation: u64, enabled: bool) -> Value {
+    let envelope =
+        fixture.source.objects.borrow()[&format!("releases/{native_id}/manifest.json")].clone();
+    let native = super::super::super::verify::verify_envelope(
+        &envelope,
+        &fs::read_to_string(&fixture.config.trusted_public_key).unwrap(),
+    )
+    .unwrap();
+    let components = native.artifacts.iter().map(|(name, pin)| (name.clone(), json!({
+        "version":pin.version,"source_commit":pin.source_commit,
+        "artifacts":{"local-linux-x86_64":{"uri":pin.uri,"sha256":pin.sha256,"bytes":pin.bytes}}
+    }))).collect::<serde_json::Map<_,_>>();
+    let entry = json!({"generation":generation,"release_id":format!("track-{generation}"),"components":components,
+        "targets":{"local-linux-x86_64":{"manifest":{"uri":format!("gs://oss-foundry-system-artifacts/releases/{native_id}/manifest.json"),"sha256":format!("{:x}",Sha256::digest(&envelope)),"bytes":envelope.len()},"components":native.artifacts.keys().collect::<Vec<_>>() }},
+        "feature_flags":{"studio.release-details":enabled}});
+    let manifest = json!({"schema_version":1,"tracks":{"general-release":entry,"early-release":entry,"developer-preview":entry}});
+    let key = SigningKey::from_bytes((&[11u8; 32]).into()).unwrap();
+    fixture
+        .source
+        .objects
+        .borrow_mut()
+        .insert("channels/tracks.json".into(), sign(&key, &manifest));
+    fixture.source.objects.borrow_mut().insert(
+        "control/runtime/tenant/desired.json".into(),
+        serde_json::to_vec(
+            &json!({"schema_version":1,"generation":1,"channel":"stable","paused":false}),
+        )
+        .unwrap(),
+    );
+    manifest
+}
+
+#[test]
+fn signed_tracks_apply_components_then_flag_only_without_restarting() -> Result<()> {
+    let fixture = Fixture::new();
+    publish(&fixture, "r2", 1, false);
+    let engine = fixture.engine();
+    assert_eq!(engine.poll()?["status"], "ready");
+    assert_eq!(engine.status()?["track"], "general-release");
+    assert_eq!(engine.status()?["current"]["release_id"], "r2");
+    assert_eq!(fixture.host.calls.borrow().len(), 1);
+    let before = engine.status()?["manifest_digest"].clone();
+    publish(&fixture, "r2", 2, true);
+    assert_eq!(engine.poll()?["status"], "ready");
+    assert_eq!(fixture.host.calls.borrow().len(), 1);
+    assert_ne!(engine.status()?["manifest_digest"], before);
+    assert_eq!(
+        engine.status()?["feature_flags"]["studio.release-details"],
+        true
+    );
+    engine.initialise()?; // Reopening verifies cached signed flag provenance.
+    Ok(())
+}
+
+#[test]
+fn track_replays_and_component_pins_hold_without_changes() -> Result<()> {
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    engine.pin("studio", Some("r1"))?;
+    publish(&fixture, "r2", 2, false);
+    assert_eq!(engine.poll()?["status"], "held");
+    assert!(fixture.host.calls.borrow().is_empty());
+    engine.pin("studio", None)?;
+    assert_eq!(engine.poll()?["status"], "ready");
+    publish(&fixture, "r2", 1, false);
+    assert_eq!(engine.poll()?["status"], "held");
+    assert_eq!(fixture.host.calls.borrow().len(), 1);
+    publish(&fixture, "r2", 2, true);
+    assert_eq!(engine.poll()?["status"], "held"); // Same generation, changed flags.
+    Ok(())
+}
+
+#[test]
+fn switching_to_older_track_preserves_installed_release_and_requested_track() -> Result<()> {
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    publish(&fixture, "r2", 2, false);
+    engine.select_track(Track::DeveloperPreview)?;
+    assert_eq!(engine.poll()?["status"], "ready");
+    publish(&fixture, "r1", 3, false);
+    engine.select_track(Track::GeneralRelease)?;
+    assert_eq!(engine.poll()?["status"], "held");
+    let status = engine.status()?;
+    assert_eq!(status["track"], "general-release");
+    assert_eq!(status["current"]["release_id"], "r2");
+    assert_eq!(status["current"]["track"], "developer-preview");
+    Ok(())
+}
+
+#[test]
+fn explicit_track_never_falls_back_to_legacy_channel() -> Result<()> {
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    engine.select_track(Track::EarlyRelease)?;
+    fixture.source.objects.borrow_mut().insert(
+        "control/runtime/tenant/desired.json".into(),
+        serde_json::to_vec(
+            &json!({"schema_version":1,"generation":1,"channel":"stable","paused":false}),
+        )?,
+    );
+    assert_eq!(engine.poll()?["status"], "held");
+    assert!(fixture.host.calls.borrow().is_empty());
+    Ok(())
+}
+
+#[test]
+fn local_track_choice_survives_acknowledged_control_state() -> Result<()> {
+    let fixture = Fixture::new();
+    publish(&fixture, "r2", 1, false);
+    let desired = |generation| {
+        serde_json::to_vec(&json!({"schema_version":1,"generation":generation,"channel":"stable","track":"general-release","paused":false})).unwrap()
+    };
+    fixture
+        .source
+        .objects
+        .borrow_mut()
+        .insert("control/runtime/tenant/desired.json".into(), desired(1));
+    let engine = fixture.engine();
+    engine.poll()?;
+    engine.select_track(Track::EarlyRelease)?;
+    engine.poll()?;
+    assert_eq!(engine.status()?["track"], "early-release");
+    fixture
+        .source
+        .objects
+        .borrow_mut()
+        .insert("control/runtime/tenant/desired.json".into(), desired(2));
+    engine.poll()?;
+    assert_eq!(engine.status()?["track"], "general-release");
+    Ok(())
+}
+
+#[test]
+fn qualification_uses_frozen_signed_snapshot_after_preview_advances() -> Result<()> {
+    let fixture = Fixture::new();
+    let manifest = publish(&fixture, "r1", 1, false);
+    let entry = crate::release_tracks::Manifest::parse(&serde_json::to_vec(&manifest)?)?.tracks
+        [&Track::EarlyRelease]
+        .clone();
+    let digest = entry.digest()?;
+    let signed = fixture.source.objects.borrow()["channels/tracks.json"].clone();
+    fixture
+        .source
+        .objects
+        .borrow_mut()
+        .insert(format!("releases/tracks/{digest}.json"), signed);
+    publish(&fixture, "r2", 2, true);
+    fixture.source.objects.borrow_mut().insert("control/runtime/tenant/desired.json".into(),serde_json::to_vec(&json!({"schema_version":1,"generation":1,"channel":"early-release","candidate_digest":digest,"paused":false}))?);
+    assert_eq!(fixture.engine().poll()?["status"], "ready");
+    assert_eq!(fixture.engine().status()?["current"]["release_id"], "r1");
+    assert_eq!(
+        fixture.engine().status()?["feature_flags"]["studio.release-details"],
+        false
+    );
+    Ok(())
+}
+
+#[test]
+fn promoted_snapshot_can_reuse_an_entry_recorded_only_under_preview() -> Result<()> {
+    let fixture = Fixture::new();
+    let old = publish(&fixture, "r1", 1, false);
+    let mut snapshot = publish(&fixture, "r2", 2, true);
+    snapshot["tracks"]["general-release"] = old["tracks"]["general-release"].clone();
+    snapshot["tracks"]["early-release"] = old["tracks"]["early-release"].clone();
+    let manifest = crate::release_tracks::Manifest::parse(&serde_json::to_vec(&snapshot)?)?;
+    let digest = manifest.tracks[&Track::DeveloperPreview].digest()?;
+    assert_ne!(manifest.tracks[&Track::EarlyRelease].digest()?, digest);
+    let key = SigningKey::from_bytes((&[11u8; 32]).into()).unwrap();
+    fixture.source.objects.borrow_mut().insert(
+        format!("releases/tracks/{digest}.json"),
+        sign(&key, &snapshot),
+    );
+    fixture.source.objects.borrow_mut().insert("control/runtime/tenant/desired.json".into(), serde_json::to_vec(&json!({"schema_version":1,"generation":1,"channel":"early-release","candidate_digest":digest,"paused":false}))?);
+    assert_eq!(fixture.engine().poll()?["status"], "ready");
+    assert_eq!(fixture.engine().status()?["current"]["release_id"], "r2");
+    assert_eq!(
+        fixture.engine().status()?["current"]["track"],
+        "early-release"
+    );
+    assert_eq!(fixture.engine().status()?["manifest_digest"], digest);
+    fixture.engine().initialise()?; // Reopen must verify the reused signed snapshot.
+    Ok(())
+}

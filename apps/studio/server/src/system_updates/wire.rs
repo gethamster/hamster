@@ -6,8 +6,49 @@ use cap_std::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{io::Read, os::unix::fs::PermissionsExt, path::Path};
+use std::{
+    collections::BTreeMap, fmt, io::Read, os::unix::fs::PermissionsExt, path::Path, str::FromStr,
+};
 use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "kebab-case")]
+pub enum Track {
+    #[default]
+    GeneralRelease,
+    EarlyRelease,
+    DeveloperPreview,
+}
+impl Track {
+    pub const ALL: [Self; 3] = [
+        Self::GeneralRelease,
+        Self::EarlyRelease,
+        Self::DeveloperPreview,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GeneralRelease => "general-release",
+            Self::EarlyRelease => "early-release",
+            Self::DeveloperPreview => "developer-preview",
+        }
+    }
+}
+impl fmt::Display for Track {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+impl FromStr for Track {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|track| track.as_str() == value)
+            .ok_or_else(|| anyhow::anyhow!("unknown release track"))
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +70,10 @@ impl Schedule {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Check {},
+    Automatic {},
+    Track {
+        track: Track,
+    },
     Install {
         release_id: String,
         catalog_sha256: String,
@@ -66,7 +111,7 @@ impl Request {
                 );
                 Ok(())
             }
-            Action::Check {} => Ok(()),
+            Action::Check {} | Action::Automatic {} | Action::Track { .. } => Ok(()),
         }
     }
 }
@@ -139,10 +184,43 @@ pub struct Status {
     pub schedule: Schedule,
     pub services: Vec<String>,
     pub updated_at: i64,
+    #[serde(default)]
+    pub track: Track,
+    #[serde(default)]
+    pub installed_track: Option<Track>,
+    #[serde(default)]
+    pub manifest_digest: Option<String>,
+    #[serde(default)]
+    pub feature_flags: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub artifact_digests: BTreeMap<String, String>,
+    #[serde(default)]
+    pub automatic_updates: bool,
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn track_changes_cannot_supply_feature_overrides() {
+        for value in [
+            serde_json::json!({"action":"track","track":"candidate"}),
+            serde_json::json!({"action":"track","track":"developer-preview","feature_flags":{"studio.release-details":true}}),
+            serde_json::json!({"action":"track","track":"developer-preview","user_id":"someone-else"}),
+        ] {
+            assert!(serde_json::from_value::<Action>(value).is_err());
+        }
+        let action = serde_json::from_value::<Action>(serde_json::json!({
+            "action":"track", "track":"developer-preview"
+        }))
+        .expect("permitted track selection");
+        assert!(matches!(
+            action,
+            Action::Track {
+                track: Track::DeveloperPreview
+            }
+        ));
+    }
+
     #[test]
     fn inbox_is_bounded_exclusive_and_cannot_escape_data() -> Result<()> {
         let temp = tempfile::tempdir()?;

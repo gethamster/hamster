@@ -72,6 +72,7 @@ mod tests {
         fs::write(&path, br#"{"scope":"local","projects":[]}"#).unwrap();
         let mut p = PreparedInstall {
             options: super::super::InstallOptions {
+                track: None,
                 scope: "local".into(),
                 state: dir.path().into(),
                 source: super::super::ReleaseSource::Directory(dir.path().into()),

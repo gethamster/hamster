@@ -18,11 +18,32 @@ use tower_http::{
 
 fn health_routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
-        .route("/health", get(|| async { axum::http::StatusCode::OK }))
+        .route(
+            "/health",
+            get(|| async { health_response(system_updates::installed_features().await.ok()) }),
+        )
         .route(
             "/healthz",
             get(|| async { axum::http::StatusCode::NO_CONTENT }),
         )
+}
+
+fn health_response(
+    snapshot: Option<system_updates::features::Snapshot>,
+) -> axum::response::Response {
+    use axum::{
+        http::{HeaderValue, StatusCode},
+        response::IntoResponse,
+    };
+    let mut response = StatusCode::OK.into_response();
+    if let Some(digest) = snapshot.and_then(|snapshot| snapshot.manifest_digest)
+        && let Ok(value) = HeaderValue::from_str(&digest)
+    {
+        response
+            .headers_mut()
+            .insert("x-system-release-digest", value);
+    }
+    response
 }
 
 pub fn router(state: AppState) -> Router {
@@ -60,12 +81,55 @@ mod identity_fixture;
 
 #[cfg(test)]
 mod health_tests {
-    use super::health_routes;
+    use super::{health_response, health_routes};
     use axum::{
         body::Body,
         http::{Request, StatusCode},
     };
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn release_health_header_requires_the_validated_installed_snapshot() {
+        use crate::system_updates::features::{InstalledRelease, Snapshot};
+        use serde_json::json;
+        let snapshot = |value| {
+            serde_json::from_value::<InstalledRelease>(value)
+                .ok()
+                .and_then(|release| release.into_status().ok())
+                .map(|status| Snapshot::installed(Some(&status)))
+        };
+        for (value, expected) in [
+            (None, None),
+            (
+                Some(
+                    json!({"track":"developer-preview","release_id":"r1","manifest_digest":"invalid","feature_flags":{}}),
+                ),
+                None,
+            ),
+            (
+                Some(
+                    json!({"track":"developer-preview","release_id":"r1","manifest_digest":"a".repeat(64),"generation":2,"component_versions":{"studio":"0.1.11"},"target":"docker-linux-arm64","feature_flags":{}}),
+                ),
+                Some("a".repeat(64)),
+            ),
+        ] {
+            let response = health_response(value.and_then(snapshot));
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response
+                    .headers()
+                    .get("x-system-release-digest")
+                    .map(|value| value.to_str().unwrap()),
+                expected.as_deref()
+            );
+            assert!(
+                axum::body::to_bytes(response.into_body(), 16)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
 
     #[tokio::test]
     async fn native_load_balancer_health_and_existing_probe_are_compatible() {

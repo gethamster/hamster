@@ -39,6 +39,13 @@ Artifacts:
   system build cloud <request.json>
   system promote <request.json>
 
+Release tracks:
+  system tracks validate <manifest.json>
+  system tracks show <manifest.json>
+  system tracks resolve <manifest.json> <general-release|early-release|developer-preview> <target>
+  system update --track <general-release|early-release|developer-preview> [--scope <local|foundry>] [--state-dir <directory>]
+  system reconcile --scope <local|foundry> --state-dir <directory>
+
 Verified runtime candidates:
   system runtime build-native --repository <checkout> --sdk-repository <adam-checkout>
          --execution-profile <foundry|local> [--platform linux/arm64|linux/amd64]

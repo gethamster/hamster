@@ -83,6 +83,7 @@ fn installation_with_services(count: usize) -> Result<Installation> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&input, fs::Permissions::from_mode(0o600))?;
     let options = InstallOptions {
+        track: None,
         scope: "local".into(),
         state: state.clone(),
         source: ReleaseSource::Directory(source),
@@ -194,6 +195,7 @@ fn portable_adapter_rejects_unselected_service_changes_and_mismatched_baselines(
 fn native_lifecycle_holds_during_updates_and_serializes_maintenance() -> Result<()> {
     let installation = installation()?;
     let options = InstallOptions {
+        track: None,
         scope: "local".into(),
         state: installation.state.clone(),
         source: ReleaseSource::Directory(installation.root.path().canonicalize()?.join("release")),
@@ -481,6 +483,7 @@ fn historical_complete_receipt_can_stop_adopt_and_add_identity_without_replacing
     runtime::start_selected(&parsed.catalog, &installation.state, &names)?;
     assert_eq!(health(&installation.state, "local")?["healthy"], true);
     let options = InstallOptions {
+        track: None,
         scope: "local".into(),
         state: installation.state.clone(),
         source: ReleaseSource::Directory(installation.root.path().canonicalize()?.join("release")),

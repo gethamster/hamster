@@ -15,10 +15,37 @@ struct Settings {
     schedule: Schedule,
     last_night: Option<String>,
     status: Status,
+    #[serde(default)]
+    automatic: bool,
 }
 impl Engine<'_> {
     fn publish_settings(&self, settings: &mut Settings) -> Result<()> {
         settings.status.schedule = settings.schedule.clone();
+        settings.status.automatic_updates = settings.automatic;
+        let selection = self.state.selection()?;
+        settings.status.track = selection.track.unwrap_or_default();
+        settings.status.installed_track =
+            selection.current.as_ref().and_then(|current| current.track);
+        settings.status.manifest_digest = selection
+            .current
+            .as_ref()
+            .and_then(|current| current.manifest_digest.clone());
+        settings.status.feature_flags = selection
+            .current
+            .as_ref()
+            .map(|current| current.feature_flags.clone())
+            .unwrap_or_default();
+        settings.status.artifact_digests = selection
+            .current
+            .as_ref()
+            .map(|current| {
+                current
+                    .artifacts
+                    .iter()
+                    .map(|(id, pin)| (id.clone(), pin.sha256.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         settings.status.updated_at = Utc::now().timestamp();
         self.state.write("settings.json", settings)?;
         let dir = wire::inbox(&self.config.state_dir)?;
@@ -55,19 +82,22 @@ impl Engine<'_> {
             return Ok(None);
         }
         if !self.config.state_dir.join("data/system-update").is_dir() {
+            if self.state.read::<Settings>("settings.json")?.is_none() && !desired.paused {
+                return self
+                    .apply_desired_locked(desired, &self.settings_manifest(desired)?)
+                    .map(Some);
+            }
             return Ok(Some(
-                json!({"status":"held","reason":"Settings updates are manual until a nightly schedule is saved"}),
+                json!({"status":"held","reason":"installation updates are paused or waiting for its saved update policy"}),
             ));
         }
         let dir = wire::inbox(&self.config.state_dir)?;
         let request = wire::read::<wire::Request>(&dir, "request.json")?;
         let saved = self.state.read::<Settings>("settings.json")?;
-        if saved.is_none() && request.is_none() {
-            return Ok(Some(
-                json!({"status":"held","reason":"Settings updates are manual until a nightly schedule is saved"}),
-            ));
-        }
-        let mut settings = saved.unwrap_or_default();
+        let mut settings = saved.unwrap_or_else(|| Settings {
+            automatic: true,
+            ..Settings::default()
+        });
         if settings.status.phase == "recovery_required"
             && !self.state.path("journal.json")?.exists()
         {
@@ -86,16 +116,24 @@ impl Engine<'_> {
                 self.publish_settings(&mut settings)?;
                 let result = (|| -> Result<()> {
                     match request.action {
+                        Action::Automatic {} => {
+                            settings.automatic = true;
+                            settings.status.phase = "saved".into();
+                        }
                         Action::Schedule { schedule } => {
                             schedule.validate()?;
                             settings.schedule = schedule;
+                            settings.automatic = false;
+                            settings.status.phase = "saved".into();
+                        }
+                        Action::Track { track } => {
+                            self.select_track_locked(track)?;
+                            settings.status.available = None;
                             settings.status.phase = "saved".into();
                         }
                         Action::Check {} => {
                             self.initialise()?;
-                            let uri = self.settings_manifest(desired)?;
-                            let plan =
-                                self.plan_locked(&uri, &PlanRequest::default(), &desired.pins)?;
+                            let plan = self.settings_plan(desired)?;
                             settings.status.installed = self.status()?.get("current").cloned();
                             settings.status.available = Some(plan);
                             settings.status.phase = "checked".into();
@@ -118,9 +156,18 @@ impl Engine<'_> {
                                     && checked["catalog_sha256"] == catalog_sha256,
                                 "the checked release changed; check for updates again"
                             );
+                            let track_digest = checked
+                                .get("manifest_digest")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
+                            let track = self.desired_track(desired)?;
                             let uri = self.source.immutable_manifest_uri(&release_id)?;
-                            let plan =
-                                self.plan_locked(&uri, &PlanRequest::default(), &desired.pins)?;
+                            let plan = if let Some(digest) = &track_digest {
+                                self.plan_track_locked(track, &desired.pins, Some(digest))?
+                                    .context("checked track manifest unavailable")?
+                            } else {
+                                self.plan_locked(&uri, &PlanRequest::default(), &desired.pins)?
+                            };
                             ensure!(
                                 plan["catalog_sha256"] == catalog_sha256,
                                 "update selection changed; check for updates again"
@@ -128,7 +175,12 @@ impl Engine<'_> {
                             settings.status.phase = "downloading".into();
                             self.publish_settings(&mut settings)?;
                             self.state.remove("held-release.json")?;
-                            self.apply_locked(&uri, &PlanRequest::default(), &desired.pins)?;
+                            if let Some(digest) = &track_digest {
+                                self.apply_track_locked(track, &desired.pins, Some(digest))?
+                                    .context("checked track manifest unavailable")?;
+                            } else {
+                                self.apply_locked(&uri, &PlanRequest::default(), &desired.pins)?;
+                            }
                             // Transaction progress may have been persisted while Studio was restarting.
                             settings = self
                                 .state
@@ -176,12 +228,14 @@ impl Engine<'_> {
         }
         let now = Utc::now();
         let night = now.format("%Y-%m-%d").to_string();
-        if !night_due(
-            &settings.schedule,
-            settings.last_night.as_deref(),
-            &night,
-            now.hour() * 60 + now.minute(),
-        ) {
+        if !settings.automatic
+            && !night_due(
+                &settings.schedule,
+                settings.last_night.as_deref(),
+                &night,
+                now.hour() * 60 + now.minute(),
+            )
+        {
             return Ok(Some(
                 json!({"status":"held","reason":"waiting for a manual update or the configured nightly time"}),
             ));
@@ -191,11 +245,7 @@ impl Engine<'_> {
         settings.status.error = None;
         settings.status.phase = "checking".into();
         self.publish_settings(&mut settings)?;
-        let result = self.apply_locked(
-            &self.settings_manifest(desired)?,
-            &PlanRequest::default(),
-            &desired.pins,
-        );
+        let result = self.apply_desired_locked(desired, &self.settings_manifest(desired)?);
         settings = self
             .state
             .read("settings.json")?
@@ -222,6 +272,20 @@ impl Engine<'_> {
                 ))
             }
         }
+    }
+    fn settings_plan(&self, desired: &Desired) -> Result<Value> {
+        if let Some(plan) = self.plan_track_locked(
+            self.desired_track(desired)?,
+            &desired.pins,
+            desired.candidate_digest.as_deref(),
+        )? {
+            return Ok(plan);
+        }
+        self.plan_locked(
+            &self.settings_manifest(desired)?,
+            &PlanRequest::default(),
+            &desired.pins,
+        )
     }
     fn settings_manifest(&self, desired: &Desired) -> Result<String> {
         if desired.channel == "candidate" {

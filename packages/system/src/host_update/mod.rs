@@ -3,11 +3,12 @@ mod cleanup;
 mod cli;
 mod compose;
 mod engine;
-mod model;
+pub(crate) mod model;
 mod plan;
 mod portable;
 mod portable_install;
 mod portable_launcher;
+mod portable_poller;
 mod portable_source;
 mod settings;
 mod source;
@@ -19,6 +20,22 @@ pub use model::{ArtifactKind, ArtifactPin, Compatibility, ReleaseManifest, Signe
 pub(crate) use portable::register_install;
 pub(crate) use state::MaintenanceLease;
 pub use verify::verify_envelope;
+pub(crate) use verify::verify_payload;
+
+pub(crate) fn fetch_track_manifest() -> anyhow::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    Ok(source::public_tracks(model::MAX_MANIFEST_BYTES as u64, &mut bytes)?.then_some(bytes))
+}
+
+pub(crate) fn fetch_public_asset(uri: &str, limit: u64) -> anyhow::Result<Vec<u8>> {
+    model::github_asset(uri)?;
+    let mut bytes = Vec::new();
+    anyhow::ensure!(
+        source::public_download(uri, limit, &mut bytes)?,
+        "public artifact is unavailable"
+    );
+    Ok(bytes)
+}
 
 pub fn run(args: &[String]) -> anyhow::Result<serde_json::Value> {
     if cfg!(target_os = "linux")

@@ -54,6 +54,7 @@ fn candidate(root: &Path) -> PreparedInstall {
     .unwrap();
     PreparedInstall {
         options: super::super::InstallOptions {
+            track: None,
             scope: "foundry".into(),
             state: root.into(),
             source: super::super::ReleaseSource::Directory(root.into()),

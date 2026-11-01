@@ -33,6 +33,29 @@ fn rejects_unknown_options_and_invalid_scope() {
     assert!(parse(&["install", "--unknown", "x"].map(String::from)).is_err());
     assert!(parse(&["install", "--scope", "../other"].map(String::from)).is_err());
 }
+
+#[test]
+fn track_selection_is_explicit_and_does_not_combine_with_version_override() {
+    let (_, options) = parse(&["install", "--track", "early-release"].map(String::from)).unwrap();
+    assert_eq!(
+        options.track,
+        Some(crate::release_tracks::Track::EarlyRelease)
+    );
+    for args in [
+        vec!["install", "--track", "stable"],
+        vec![
+            "install",
+            "--track",
+            "early-release",
+            "--track",
+            "general-release",
+        ],
+        vec!["install", "--track", "early-release", "--version", "v1.2.0"],
+        vec!["start", "--track", "early-release"],
+    ] {
+        assert!(parse(&args.into_iter().map(String::from).collect::<Vec<_>>()).is_err());
+    }
+}
 #[test]
 fn rejects_archive_links() {
     let mut builder = tar::Builder::new(Vec::new());
@@ -120,6 +143,7 @@ fn selects_only_scope_assets_and_deduplicates_images() {
     let state = tempfile::tempdir().unwrap();
     let config = state.path().join("input.json");
     let options = InstallOptions {
+        track: None,
         scope: "local".into(),
         state: state.path().into(),
         source: ReleaseSource::Directory(state.path().into()),

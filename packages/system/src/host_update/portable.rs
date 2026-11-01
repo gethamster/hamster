@@ -101,6 +101,8 @@ struct Configuration {
     schema_version: u32,
     scope: String,
     baseline_release: String,
+    #[serde(default)]
+    private_config: Option<PathBuf>,
 }
 
 struct PortableHost<'a> {
@@ -111,6 +113,9 @@ struct PortableHost<'a> {
 impl Host for PortableHost<'_> {
     fn platform(&self) -> &str {
         platform()
+    }
+    fn release_target(&self) -> String {
+        format!("{}-{}", self.scope, platform())
     }
     fn installed(&self) -> Result<Value> {
         updates::installed(self.state, self.scope)
@@ -169,7 +174,7 @@ fn private_read(path: &Path) -> Result<Vec<u8>> {
     Ok(fs::read(path)?)
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::{io::Write, os::unix::fs::PermissionsExt};
     let parent = path.parent().context("update file parent missing")?;
     paths::under(
@@ -280,6 +285,11 @@ fn adopt_verified(
         schema_version: 1,
         scope: options.scope.clone(),
         baseline_release: release.clone(),
+        private_config: options
+            .private_config
+            .as_ref()
+            .map(fs::canonicalize)
+            .transpose()?,
     };
     let engine_config = engine_config(state, &config)?;
     paths::private_directory(&engine_config.release_dir)?;
@@ -307,7 +317,11 @@ pub(crate) fn register_install(
     input: &crate::install::InstallOptions,
     state: &Path,
 ) -> Result<Option<Value>> {
-    if platform() != "darwin-arm64" || paths::under(state, CONFIG_FILE)?.exists() {
+    if platform() != "darwin-arm64" {
+        return Ok(None);
+    }
+    if paths::under(state, CONFIG_FILE)?.exists() {
+        register_poller(input, state)?;
         return Ok(None);
     }
     let envelope_path = paths::under(state, "native-installed-release.json")?;
@@ -327,7 +341,31 @@ pub(crate) fn register_install(
         private_config: input.config.clone(),
         update: cli::options(&["--version".into(), manifest.release_id])?,
     };
-    adopt_verified(&options, &source, state, &envelope, &catalog, PUBLIC_KEY).map(Some)
+    let result = adopt_verified(&options, &source, state, &envelope, &catalog, PUBLIC_KEY)?;
+    register_poller(input, state)?;
+    Ok(Some(result))
+}
+
+fn register_poller(input: &crate::install::InstallOptions, state: &Path) -> Result<()> {
+    let config: Configuration =
+        serde_json::from_slice(&private_read(&paths::under(state, CONFIG_FILE)?)?)?;
+    let source = GithubStorage::new(&input.scope, None)?;
+    let private_config = input
+        .config
+        .as_ref()
+        .map(fs::canonicalize)
+        .transpose()?
+        .or(config.private_config.clone());
+    let host = PortableHost {
+        state,
+        scope: &input.scope,
+        private_config: private_config.as_deref(),
+    };
+    let engine = Engine::new(engine_config(state, &config)?, &source, &host)?;
+    if engine.state.selection()?.track.is_none() || input.track.is_some() {
+        engine.select_track(input.track.unwrap_or_default())?;
+    }
+    super::portable_poller::register(&engine, &input.scope, private_config.as_deref())
 }
 
 fn selected_command(launcher: &Path, args: &[String]) -> std::process::Command {
@@ -445,9 +483,25 @@ fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
     let host = PortableHost {
         state: &state,
         scope: &options.scope,
-        private_config: options.private_config.as_deref(),
+        private_config: options
+            .private_config
+            .as_deref()
+            .or(config.private_config.as_deref()),
     };
     let engine = Engine::new(engine_config, &source, &host)?;
+    if let Some(track) = options.update.track {
+        engine.select_track(track)?;
+    }
+    if options.update.version.is_none() && options.update.request.artifact.is_none() {
+        let selected = match options.update.action {
+            Action::Plan => engine.maybe_plan_track()?,
+            Action::Apply => engine.maybe_apply_track()?,
+            _ => None,
+        };
+        if let Some(selected) = selected {
+            return Ok(selected);
+        }
+    }
     match options.update.action {
         Action::Status => engine.status(),
         Action::Rollback => engine.rollback(),
@@ -466,11 +520,13 @@ fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
                 schema_version: 1,
                 generation: 1,
                 channel: "stable".into(),
+                track: None,
                 paused: false,
                 pins: BTreeMap::new(),
                 desired_image: None,
                 operation_id: None,
                 maintenance: None,
+                candidate_digest: None,
             };
             Ok(engine.settings_tick(&desired)?.unwrap_or_else(
                 || json!({"status":"held","reason":"Settings updates are not configured"}),

@@ -26,10 +26,31 @@ fn status(fixture: &Fixture) -> Result<Status> {
     Ok(wire::read(&wire::inbox(&fixture.config.state_dir)?, "status.json")?.expect("status"))
 }
 #[test]
-fn settings_checks_then_installs_exact_signed_selection_and_defaults_to_manual() -> Result<()> {
+fn fresh_installation_polls_automatically_without_studio_inbox() -> Result<()> {
     let mut fixture = Fixture::new();
     fixture.config.settings_updates_enabled = true;
     desired(&fixture);
+    assert!(!fixture.config.state_dir.join("data/system-update").exists());
+    assert_eq!(fixture.engine().poll()?["status"], "ready");
+    assert_eq!(fixture.host.calls.borrow().len(), 1);
+    Ok(())
+}
+#[test]
+fn settings_checks_then_installs_exact_signed_selection_and_preserves_manual_policy() -> Result<()>
+{
+    let mut fixture = Fixture::new();
+    fixture.config.settings_updates_enabled = true;
+    desired(&fixture);
+    queue(
+        &fixture,
+        Action::Schedule {
+            schedule: Schedule {
+                enabled: false,
+                minute_utc: 0,
+            },
+        },
+    )?;
+    fixture.engine().poll()?;
     queue(&fixture, Action::Check {})?;
     fixture.engine().poll()?;
     let checked = status(&fixture)?;

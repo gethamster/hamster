@@ -10,7 +10,9 @@ impl Engine<'_> {
         };
         desired.validate()?;
         ensure!(
-            desired.channel != "candidate" || self.config.tenant_id == "1h31c",
+            desired.channel != "candidate"
+                || desired.track.is_some()
+                || self.config.tenant_id == "1h31c",
             "candidate channel is restricted to the canary tenant"
         );
         let acknowledged = self
@@ -31,6 +33,12 @@ impl Engine<'_> {
             self.settings_recovery()?;
             return Ok(json!({"status":"recovery_required"}));
         }
+        if let Some(track) = desired.track.or_else(|| desired.channel.parse().ok())
+            && (desired.generation > acknowledged.generation
+                || self.state.selection()?.track.is_none())
+        {
+            self.select_track_locked(track)?;
+        }
         if let Some(result) = self.settings_tick(&desired)? {
             if result["status"] == "ready" {
                 self.acknowledge(&desired, desired.operation_id.clone())?;
@@ -46,7 +54,7 @@ impl Engine<'_> {
         } else {
             &self.config.update_manifest_uri
         };
-        let outcome = self.apply_locked(manifest, &Request::default(), &desired.pins);
+        let outcome = self.apply_desired_locked(&desired, manifest);
         match outcome {
             Ok(value) => {
                 self.acknowledge(&desired, desired.operation_id.clone())?;
@@ -61,6 +69,20 @@ impl Engine<'_> {
                 Ok(json!({"status":status,"reason":error.to_string()}))
             }
         }
+    }
+    pub(in crate::host_update) fn apply_desired_locked(
+        &self,
+        desired: &Desired,
+        legacy_manifest: &str,
+    ) -> Result<Value> {
+        if let Some(outcome) = self.apply_track_locked(
+            self.desired_track(desired)?,
+            &desired.pins,
+            desired.candidate_digest.as_deref(),
+        )? {
+            return Ok(outcome);
+        }
+        self.apply_locked(legacy_manifest, &Request::default(), &desired.pins)
     }
     fn acknowledge(&self, desired: &Desired, operation_id: Option<String>) -> Result<()> {
         self.state.write(
@@ -139,8 +161,7 @@ impl Engine<'_> {
                     &self.config.update_manifest_uri
                 };
                 if !desired.paused
-                    && let Err(error) =
-                        self.apply_locked(manifest, &Request::default(), &desired.pins)
+                    && let Err(error) = self.apply_desired_locked(desired, manifest)
                 {
                     self.state.write(
                         "quiesced.json",
@@ -223,7 +244,7 @@ impl Engine<'_> {
             status
         };
         Ok(
-            json!({"schema_version":1,"tenant_id":self.config.tenant_id,"installation_id":self.config.installation_id,"instance_id":instance_id,"applied_generation":ack.generation,"system_version":current.as_ref().map(|c|c.system_version.as_str()).unwrap_or(""),"catalog_sha256":current.as_ref().map(|c|c.catalog_sha256.as_str()).unwrap_or(""),"image":image,"artifacts":artifacts,"health":health,"status":status,"operation_id":ack.operation_id,"quiesced":quiesced.is_some()}),
+            json!({"schema_version":1,"tenant_id":self.config.tenant_id,"installation_id":self.config.installation_id,"instance_id":instance_id,"applied_generation":ack.generation,"system_version":current.as_ref().map(|c|c.system_version.as_str()).unwrap_or(""),"catalog_sha256":current.as_ref().map(|c|c.catalog_sha256.as_str()).unwrap_or(""),"track":selection.track.unwrap_or_default(),"target":self.host.release_target(),"installed_track":current.as_ref().and_then(|c| c.track),"manifest_digest":current.as_ref().and_then(|c|c.manifest_digest.as_ref()),"feature_flags":current.as_ref().map(|c|c.feature_flags.clone()).unwrap_or_default(),"image":image,"artifacts":artifacts,"health":health,"status":status,"operation_id":ack.operation_id,"quiesced":quiesced.is_some()}),
         )
     }
 }

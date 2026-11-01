@@ -203,11 +203,21 @@ pub fn resolve(source: &dyn Storage, state: &State, uri: &str, pem: &str) -> Res
         source.fetch_uri(uri, MAX_MANIFEST_BYTES as u64, &mut bytes)?,
         "signed release manifest is not available"
     );
+    resolve_bytes(source, state, uri, &bytes, pem)
+}
+
+pub(super) fn resolve_bytes(
+    source: &dyn Storage,
+    state: &State,
+    uri: &str,
+    bytes: &[u8],
+    pem: &str,
+) -> Result<Resolved> {
     ensure!(
         bytes.len() <= MAX_MANIFEST_BYTES,
         "release envelope exceeds bound"
     );
-    let release = verify_envelope(&bytes, pem)?;
+    let release = verify_envelope(bytes, pem)?;
     if let Ok((tag, _)) = super::model::github_asset(uri) {
         ensure!(
             release.release_id == tag,
@@ -224,7 +234,7 @@ pub fn resolve(source: &dyn Storage, state: &State, uri: &str, pem: &str) -> Res
     )?;
     let catalog: Value = serde_json::from_slice(&fs::read(path)?)?;
     validate_catalog(&catalog, &release)?;
-    remember(state, &release, &bytes, pem)?;
+    remember(state, &release, bytes, pem)?;
     Ok(Resolved { release, catalog })
 }
 pub fn baked(

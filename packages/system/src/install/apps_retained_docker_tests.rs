@@ -66,6 +66,7 @@ impl Fixture {
         ]) };
         let p = PreparedInstall {
             options: InstallOptions {
+                track: None,
                 scope: "foundry".into(),
                 state: state.clone(),
                 source: ReleaseSource::Directory(state.clone()),
@@ -559,6 +560,7 @@ fn isolated_retained_docker_lifecycle() {
 fn real_fixture_prepared(state: &Path) -> PreparedInstall {
     PreparedInstall {
         options: InstallOptions {
+            track: None,
             scope: "foundry".into(),
             state: state.into(),
             source: ReleaseSource::Directory(state.into()),
@@ -711,6 +713,7 @@ fn recorded_nondefault_socket_is_used_for_host_docker_commands() {
     .unwrap();
     let p = PreparedInstall {
         options: InstallOptions {
+            track: None,
             scope: "foundry".into(),
             state: state.clone(),
             source: ReleaseSource::Directory(state.clone()),
@@ -748,6 +751,7 @@ fn linux_retained_owner_never_executes_its_launcher_on_darwin() {
         .port();
     let p = PreparedInstall {
         options: InstallOptions {
+            track: None,
             scope: "foundry".into(),
             state: state.clone(),
             source: ReleaseSource::Directory(state.clone()),

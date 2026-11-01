@@ -90,6 +90,7 @@ fn installs_reconciles_and_stops_verified_native_services() -> Result<()> {
     // A downloaded release uses flat catalog assets; a legacy fallback must not shadow it.
     fs::write(source.path().join("native.json"), b"{}").unwrap();
     let options = InstallOptions {
+        track: None,
         scope: "local".into(),
         state: state.path().canonicalize()?.join("install"),
         source: ReleaseSource::Directory(source.path().into()),

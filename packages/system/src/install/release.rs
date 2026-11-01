@@ -10,16 +10,34 @@ use std::{
     time::Duration,
 };
 
-pub fn prepare(mut options: InstallOptions) -> Result<PreparedInstall> {
+pub fn prepare(options: InstallOptions) -> Result<PreparedInstall> {
+    let selected = super::tracks::resolve(&options, super::tracks::docker_target()?)?;
+    prepare_selected(options, selected)
+}
+
+pub(super) fn prepare_selected(
+    mut options: InstallOptions,
+    selected: Option<super::tracks::Selection>,
+) -> Result<PreparedInstall> {
+    if let Some(selection) = &selected {
+        super::tracks::validate_distribution(selection, &options.scope)?;
+        options.source = selection.source.clone();
+        options.track = Some(selection.track);
+    }
     init::initialize_for_install(&options.scope, &options.state, options.port_offset)?;
     options.state = options.state.canonicalize()?;
     let downloads = tempfile::tempdir_in(&options.state)?;
-    let manifest_path = fetch(
-        &options.source,
-        "distribution-manifest.json",
-        downloads.path(),
-    )?;
-    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path)?)?;
+    let mut manifest: Value = if let Some(selection) = &selected {
+        selection.manifest.clone()
+    } else {
+        let manifest_path = fetch(
+            &options.source,
+            "distribution-manifest.json",
+            downloads.path(),
+            4 * 1024 * 1024,
+        )?;
+        serde_json::from_slice(&fs::read(&manifest_path)?)?
+    };
     validate_manifest(&manifest)?;
     let version = manifest["version"].as_str().expect("validated version");
     let releases = options.state.join("releases");
@@ -62,6 +80,9 @@ pub fn prepare(mut options: InstallOptions) -> Result<PreparedInstall> {
         agent_roots.next().is_none(),
         "native archive has ambiguous application roots"
     );
+    if let Some(selection) = selected {
+        manifest["_system_release"] = selection.snapshot()?;
+    }
     let prepared = PreparedInstall {
         options,
         manifest,
@@ -88,7 +109,27 @@ pub(super) fn cache_asset(
         );
     }
     if !cached.exists() {
-        let downloaded = fetch(source, asset, downloads)?;
+        let limit = manifest["assets"][asset]["bytes"]
+            .as_u64()
+            .context("asset size missing")?;
+        let downloaded = if let Some(uri) = manifest["assetSources"][asset].as_str() {
+            let pin = crate::release_tracks::Artifact {
+                uri: uri.into(),
+                bytes: limit,
+                sha256: manifest["assets"][asset]["sha256"]
+                    .as_str()
+                    .context("asset digest missing")?
+                    .into(),
+            };
+            pin.validate()?;
+            ensure!(
+                uri.starts_with("https://github.com/gethamster/"),
+                "distribution assets require public immutable System repository URLs"
+            );
+            download_public(uri, downloads, asset, limit)?
+        } else {
+            fetch(source, asset, downloads, limit)?
+        };
         archive::verify(&downloaded, &manifest["assets"][asset])?;
         let staging = tempfile::NamedTempFile::new_in(cache)?;
         fs::copy(downloaded, staging.path())?;
@@ -97,11 +138,21 @@ pub(super) fn cache_asset(
     archive::verify(&cached, &manifest["assets"][asset])?;
     Ok(cached)
 }
-fn fetch(source: &ReleaseSource, asset: &str, directory: &Path) -> Result<PathBuf> {
+fn fetch(source: &ReleaseSource, asset: &str, directory: &Path, limit: u64) -> Result<PathBuf> {
     safe_name(asset)?;
     match source {
         ReleaseSource::Directory(root) => Ok(root.join(asset)),
         ReleaseSource::Github(version) => {
+            if version != "latest" {
+                safe_name(version)?;
+                let url = format!(
+                    "https://github.com/gethamster/oss-system/releases/download/{version}/{asset}"
+                );
+                if let Ok(path) = download_public(&url, directory, asset, limit) {
+                    return Ok(path);
+                }
+                // Explicit legacy private releases retain authenticated CLI access.
+            }
             let mut command = Command::new("gh");
             command.args(["release", "download"]);
             if version != "latest" {
@@ -124,6 +175,55 @@ fn fetch(source: &ReleaseSource, asset: &str, directory: &Path) -> Result<PathBu
             Ok(directory.join(asset))
         }
     }
+}
+
+fn download_public(uri: &str, directory: &Path, asset: &str, limit: u64) -> Result<PathBuf> {
+    use std::io::{Read, Write};
+    ensure!(
+        limit <= 4 * 1024 * 1024 * 1024,
+        "release asset exceeds download limit"
+    );
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(1800))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let url = attempt.url();
+            if attempt.previous().len() >= 5
+                || url.scheme() != "https"
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || !matches!(
+                    url.host_str(),
+                    Some(
+                        "github.com"
+                            | "release-assets.githubusercontent.com"
+                            | "objects.githubusercontent.com"
+                    )
+                )
+            {
+                attempt.error("release asset redirected outside trusted transport")
+            } else {
+                attempt.follow()
+            }
+        }))
+        .build()?;
+    let response = client
+        .get(uri)
+        .header(reqwest::header::USER_AGENT, "system-installer")
+        .send()?
+        .error_for_status()?;
+    ensure!(
+        response
+            .content_length()
+            .is_none_or(|length| length <= limit),
+        "release asset exceeds declared size"
+    );
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+    let copied = std::io::copy(&mut response.take(limit + 1), temporary.as_file_mut())?;
+    ensure!(copied <= limit, "release asset exceeds declared size");
+    temporary.flush()?;
+    let destination = directory.join(asset);
+    temporary.persist(&destination)?;
+    Ok(destination)
 }
 fn safe_name(name: &str) -> Result<()> {
     ensure!(

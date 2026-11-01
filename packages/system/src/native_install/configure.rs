@@ -436,6 +436,7 @@ mod service_identity_projection_tests {
         value["profile"]["services"]["rustfs"]["environment"] = json!({"RUSTFS_ACCESS_KEY":"existing-machine-access","RUSTFS_SECRET_KEY":"existing-machine-secret"});
         let mut catalog: Catalog = serde_json::from_value(value)?;
         let options = InstallOptions {
+            track: None,
             scope: "foundry".into(),
             state: state.clone(),
             source: ReleaseSource::Directory(state.clone()),

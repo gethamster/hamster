@@ -1,0 +1,735 @@
+//! Shared signed track selection for the container installation adapters.
+use super::{InstallOptions, PreparedInstall, ReleaseSource, archive};
+use crate::release_tracks::{Manifest, Track, TrackRelease};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, fs, io::Read, path::Path};
+
+const PUBLIC_KEY: &str = include_str!("../../../../distribution/native/release-public-key.pem");
+pub(super) const SNAPSHOT_DIRECTORY: &str = "release-track";
+const MAX_TARGET_BYTES: u64 = 4 * 1024 * 1024;
+
+pub struct Selection {
+    pub track: Track,
+    pub release: TrackRelease,
+    pub target: String,
+    pub manifest: Value,
+    pub source: ReleaseSource,
+}
+
+impl Selection {
+    pub fn snapshot(&self) -> Result<Value> {
+        let target = &self.release.targets[&self.target];
+        let artifacts = target
+            .components
+            .iter()
+            .map(|id| {
+                (
+                    id.clone(),
+                    self.release.components[id].artifacts[&self.target]
+                        .sha256
+                        .clone(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let versions = target
+            .components
+            .iter()
+            .map(|id| (id.clone(), self.release.components[id].version.clone()))
+            .collect::<BTreeMap<_, _>>();
+        Ok(
+            json!({"track":self.track,"release_id":self.release.release_id,
+            "manifest_digest":self.release.digest()?,"generation":self.release.generation,
+            "feature_flags":self.release.feature_flags,"artifact_digests":artifacts,
+            "component_versions":versions,"target":self.target}),
+        )
+    }
+}
+
+fn read_bounded(path: &Path, maximum: u64) -> Result<Vec<u8>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.is_file() && metadata.len() <= maximum,
+        "release metadata must be a bounded regular file"
+    );
+    let mut bytes = Vec::new();
+    file.take(maximum + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= maximum,
+        "release metadata exceeds limit"
+    );
+    Ok(bytes)
+}
+
+/// Explicit old release directories and versions remain usable during reader migration.
+/// An explicit track never falls back to an unrelated release.
+pub fn resolve(options: &InstallOptions, target: &str) -> Result<Option<Selection>> {
+    resolve_with(options, target, crate::host_update::fetch_track_manifest)
+}
+
+fn resolve_with(
+    options: &InstallOptions,
+    target: &str,
+    fetch_manifest: impl FnOnce() -> Result<Option<Vec<u8>>>,
+) -> Result<Option<Selection>> {
+    let track = options.track.unwrap_or_default();
+    let envelope = match &options.source {
+        ReleaseSource::Directory(root) => {
+            let path = root.join("tracks.json");
+            if !path.exists() && options.track.is_none() {
+                return Ok(None);
+            }
+            read_bounded(&path, crate::release_tracks::MAX_BYTES as u64)?
+        }
+        ReleaseSource::Github(version) if version != "latest" => {
+            ensure!(
+                options.track.is_none(),
+                "a release track cannot be combined with an explicit version"
+            );
+            return Ok(None);
+        }
+        ReleaseSource::Github(_) => match fetch_manifest()? {
+            Some(envelope) => envelope,
+            None if options.track.is_none() => return Ok(None),
+            None => anyhow::bail!(
+                "release tracks are not published; select an explicit bridge release during migration"
+            ),
+        },
+    };
+    let payload = crate::host_update::verify_payload(&envelope, PUBLIC_KEY)?;
+    let manifest = Manifest::parse(&payload)?;
+    let release = manifest.resolve(track, target)?.clone();
+    let target_manifest = &release.targets[target].manifest;
+    ensure!(
+        target_manifest.bytes <= MAX_TARGET_BYTES,
+        "target metadata exceeds limit"
+    );
+    let target_bytes = match &options.source {
+        ReleaseSource::Directory(root) => {
+            let name = target_manifest
+                .uri
+                .rsplit('/')
+                .next()
+                .context("missing target asset name")?;
+            read_bounded(&root.join(name), MAX_TARGET_BYTES)?
+        }
+        ReleaseSource::Github(_) => {
+            crate::host_update::fetch_public_asset(&target_manifest.uri, MAX_TARGET_BYTES)?
+        }
+    };
+    ensure!(
+        target_bytes.len() as u64 == target_manifest.bytes
+            && format!("{:x}", Sha256::digest(&target_bytes)) == target_manifest.sha256,
+        "target manifest differs from the signed track"
+    );
+    let source = match &options.source {
+        ReleaseSource::Directory(root) => ReleaseSource::Directory(root.clone()),
+        ReleaseSource::Github(_) => {
+            let path = target_manifest
+                .uri
+                .split("/releases/download/")
+                .nth(1)
+                .context("target must be an immutable System release asset")?;
+            ReleaseSource::Github(
+                path.split('/')
+                    .next()
+                    .context("target release is missing")?
+                    .into(),
+            )
+        }
+    };
+    let selected = Selection {
+        track,
+        release,
+        target: target.into(),
+        manifest: serde_json::from_slice(&target_bytes)?,
+        source,
+    };
+    validate_forward(&options.state, &selected.snapshot()?)?;
+    Ok(Some(selected))
+}
+
+fn validate_forward(state: &Path, next: &Value) -> Result<()> {
+    let saved_policy = policy(state)?;
+    if let Some(previous) = next["track"]
+        .as_str()
+        .and_then(|track| saved_policy["accepted"].get(track))
+    {
+        let generation = next["generation"]
+            .as_u64()
+            .context("missing release generation")?;
+        let highest = previous["generation"]
+            .as_u64()
+            .context("invalid accepted release generation")?;
+        ensure!(
+            generation >= highest,
+            "release track generation replay rejected"
+        );
+        ensure!(
+            generation != highest || next["manifest_digest"] == previous["manifest_digest"],
+            "release track generation changed identity"
+        );
+    }
+    let path = state.join(SNAPSHOT_DIRECTORY).join("snapshot.json");
+    if !path.exists() {
+        return Ok(());
+    }
+    let installed: Value = serde_json::from_slice(&read_bounded(&path, MAX_TARGET_BYTES)?)?;
+    // A publication counter does not authorize changing installed software backwards.
+    let versions = installed["component_versions"]
+        .as_object()
+        .context("installed component versions missing")?;
+    for (id, version) in versions {
+        let old = version
+            .as_str()
+            .context("invalid installed component version")?;
+        let new = next["component_versions"][id]
+            .as_str()
+            .context("selected track removes an installed component")?;
+        let unchanged = installed["artifact_digests"][id] == next["artifact_digests"][id];
+        if old == new {
+            ensure!(
+                unchanged,
+                "component {id} reused its version for different artifact bytes"
+            );
+            continue;
+        }
+        match (
+            semver::Version::parse(old.trim_start_matches('v')),
+            semver::Version::parse(new.trim_start_matches('v')),
+        ) {
+            (Ok(old), Ok(new)) => ensure!(
+                new >= old,
+                "selected track would downgrade {id}; waiting for a compatible release"
+            ),
+            _ => ensure!(
+                unchanged,
+                "cannot establish forward compatibility for opaque component version {id}"
+            ),
+        }
+    }
+    Ok(())
+}
+
+pub fn docker_target() -> Result<&'static str> {
+    match std::env::consts::ARCH {
+        "aarch64" => Ok("docker-linux-arm64"),
+        "x86_64" => Ok("docker-linux-x86_64"),
+        _ => anyhow::bail!("no supported Docker release target for this architecture"),
+    }
+}
+
+/// Distribution image identities must all be bound by the selected track.
+pub fn validate_distribution(selection: &Selection, scope: &str) -> Result<()> {
+    let images = selection.manifest["images"]
+        .as_object()
+        .context("target distribution images missing")?;
+    let mut allowed = std::collections::BTreeSet::new();
+    for id in &selection.release.targets[&selection.target].components {
+        let component = &selection.release.components[id];
+        let artifact = &component.artifacts[&selection.target];
+        let image = artifact
+            .uri
+            .strip_prefix("oci://")
+            .context("container components require OCI artifacts")?;
+        allowed.insert(image);
+        ensure!(
+            images.values().any(|pin| pin["image"] == image
+                && (pin["sourceCommit"] == component.source_commit
+                    || pin["source_revision"] == component.source_commit)),
+            "distribution omits selected immutable component {id}"
+        );
+    }
+    let scope_prefix = format!("{scope}/");
+    for (id, pin) in images {
+        if id.starts_with(&scope_prefix) || id.starts_with("shared/") {
+            let image = pin["image"]
+                .as_str()
+                .context("distribution image reference missing")?;
+            ensure!(
+                allowed.contains(image),
+                "distribution includes an image outside the selected track: {id}"
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn prepare_snapshot_directory(state: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = state.join(SNAPSHOT_DIRECTORY);
+    archive::private_directory(&directory)?;
+    // The container sees this directory as its read-only mount root. The outer
+    // installation state remains private; policy and helper files stay 0600/0700.
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+/// Called only after the owning adapter verifies the selected services are healthy.
+pub fn commit_snapshot(state: &Path, snapshot: &Value) -> Result<()> {
+    prepare_snapshot_directory(state)?;
+    let mut settings = policy(state)?;
+    let track = snapshot["track"]
+        .as_str()
+        .context("release track is missing")?;
+    if settings.get("accepted").is_none() {
+        settings["accepted"] = json!({});
+    }
+    settings["accepted"][track] =
+        json!({"generation":snapshot["generation"],"manifest_digest":snapshot["manifest_digest"]});
+    atomic_write(
+        &state.join(SNAPSHOT_DIRECTORY).join("policy.json"),
+        &serde_json::to_vec(&settings)?,
+    )?;
+    let path = state.join(SNAPSHOT_DIRECTORY).join("snapshot.json");
+    atomic_write(&path, &serde_json::to_vec(snapshot)?)?;
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644))?;
+    Ok(())
+}
+
+pub fn prepared_snapshot(prepared: &PreparedInstall) -> Option<&Value> {
+    prepared.manifest.get("_system_release")
+}
+
+pub fn public_snapshot(state: &Path) -> Result<Value> {
+    let path = state.join(SNAPSHOT_DIRECTORY).join("snapshot.json");
+    if !path.exists() {
+        return Ok(Value::Null);
+    }
+    Ok(serde_json::from_slice(&read_bounded(
+        &path,
+        MAX_TARGET_BYTES,
+    )?)?)
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::{io::Write, os::unix::fs::PermissionsExt};
+    if let Ok(metadata) = fs::symlink_metadata(path) {
+        ensure!(
+            metadata.is_file() && !metadata.file_type().is_symlink(),
+            "release state must be a regular file"
+        );
+    }
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(path.parent().context("release state parent missing")?)?;
+    temporary
+        .as_file()
+        .set_permissions(fs::Permissions::from_mode(0o600))?;
+    temporary.write_all(bytes)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path)?;
+    Ok(())
+}
+
+pub fn policy(state: &Path) -> Result<Value> {
+    let path = state.join(SNAPSHOT_DIRECTORY).join("policy.json");
+    if !path.exists() {
+        return Ok(json!({"automatic":true,"paused":false}));
+    }
+    let policy: Value = serde_json::from_slice(&read_bounded(&path, 4096)?)?;
+    ensure!(
+        policy["automatic"].is_boolean() && policy["paused"].is_boolean(),
+        "invalid installation update policy"
+    );
+    ensure!(
+        policy.get("accepted").is_none_or(Value::is_object),
+        "invalid accepted release history"
+    );
+    Ok(policy)
+}
+
+pub fn set_paused(state: &Path, paused: bool) -> Result<()> {
+    let mut policy = policy(state)?;
+    policy["paused"] = json!(paused);
+    prepare_snapshot_directory(state)?;
+    atomic_write(
+        &state.join(SNAPSHOT_DIRECTORY).join("policy.json"),
+        &serde_json::to_vec(&policy)?,
+    )
+}
+
+pub fn save_policy(state: &Path, value: &Value) -> Result<()> {
+    prepare_snapshot_directory(state)?;
+    atomic_write(
+        &state.join(SNAPSHOT_DIRECTORY).join("policy.json"),
+        &serde_json::to_vec(value)?,
+    )
+}
+
+pub fn prepare_control(state: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let data = state.join("data");
+    if !data.exists() {
+        archive::private_directory(&data)?;
+    }
+    crate::update_settings::inbox(state)?;
+    // Only this bounded queue is writable by Studio. Sticky ownership prevents
+    // the service from replacing the updater's status projection.
+    fs::set_permissions(
+        state.join("data/system-update"),
+        fs::Permissions::from_mode(0o1777),
+    )?;
+    Ok(())
+}
+
+pub fn report(
+    state: &Path,
+    request: Option<uuid::Uuid>,
+    track: Track,
+    phase: &str,
+    error: Option<String>,
+    available: Option<Value>,
+) -> Result<()> {
+    let snapshot = public_snapshot(state)?;
+    let policy = policy(state)?;
+    let dir = crate::update_settings::inbox(state)?;
+    let (installed_track, feature_flags, artifact_digests) = if snapshot.is_null() {
+        (None, BTreeMap::new(), BTreeMap::new())
+    } else {
+        (
+            Some(serde_json::from_value(snapshot["track"].clone())?),
+            serde_json::from_value(snapshot["feature_flags"].clone())?,
+            serde_json::from_value(snapshot["artifact_digests"].clone())?,
+        )
+    };
+    let status = crate::update_settings::Status {
+        request_id: request,
+        phase: phase.into(),
+        error,
+        installed: (!snapshot.is_null()).then(|| snapshot.clone()),
+        available,
+        track,
+        installed_track,
+        manifest_digest: snapshot["manifest_digest"].as_str().map(str::to_owned),
+        feature_flags,
+        artifact_digests,
+        automatic_updates: policy["automatic"] == true,
+        updated_at: chrono::Utc::now().timestamp(),
+        schedule: policy
+            .get("schedule")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default(),
+        ..Default::default()
+    };
+    crate::update_settings::write(&dir, "status.json", &status, false)?;
+    if request.is_some() {
+        dir.remove_file("request.json")?;
+    }
+    Ok(())
+}
+
+fn xml(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// The owning OS schedules reconciliation; Studio and browsers do not own it.
+pub fn install_reconciler(options: &InstallOptions) -> Result<()> {
+    use std::process::Command;
+    let current = std::env::current_exe()?.canonicalize()?;
+    let executable = stage_reconciler(&options.state, &current)?;
+    let suffix = format!(
+        "{:x}",
+        Sha256::digest(options.state.as_os_str().as_encoded_bytes())
+    );
+    let id = format!("system-track-{}", &suffix[..16]);
+    let home = std::env::var_os("HOME").context("installation owner home is unavailable")?;
+    let state = options.state.to_str().context("invalid state path")?;
+    ensure!(!state.contains(['\n', '\r', '\0']), "invalid state path");
+    let executable = executable.to_str().context("invalid executable path")?;
+    match std::env::consts::OS {
+        "macos" => {
+            let directory = Path::new(&home).join("Library/LaunchAgents");
+            fs::create_dir_all(&directory)?;
+            let label = format!("dev.gethamster.{id}");
+            let path = directory.join(format!("{label}.plist"));
+            let args = [
+                executable,
+                "reconcile",
+                "--scope",
+                &options.scope,
+                "--state-dir",
+                state,
+            ];
+            let arguments = args
+                .iter()
+                .map(|value| format!("<string>{}</string>", xml(value)))
+                .collect::<String>();
+            let content = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array>{arguments}</array><key>StartInterval</key><integer>60</integer><key>RunAtLoad</key><true/></dict></plist>"
+            );
+            atomic_write(&path, content.as_bytes())?;
+            let domain = format!("gui/{}", unsafe { libc::geteuid() });
+            let observed = Command::new("launchctl")
+                .args(["print", &format!("{domain}/{label}")])
+                .output()?;
+            if !observed.status.success() {
+                ensure!(
+                    Command::new("launchctl")
+                        .arg("bootstrap")
+                        .arg(&domain)
+                        .arg(&path)
+                        .status()?
+                        .success(),
+                    "cannot enable installation reconciliation"
+                );
+            }
+        }
+        "linux" => {
+            let directory = Path::new(&home).join(".config/systemd/user");
+            fs::create_dir_all(&directory)?;
+            let quote = |value: &str| {
+                value
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('%', "%%")
+            };
+            let service = format!(
+                "[Unit]\nDescription=Reconcile System release track\n[Service]\nType=oneshot\nExecStart=\"{}\" reconcile --scope \"{}\" --state-dir \"{}\"\nUMask=0077\n",
+                quote(executable),
+                quote(&options.scope),
+                quote(state)
+            );
+            let timer = format!(
+                "[Unit]\nDescription=Check System release track\n[Timer]\nOnBootSec=60\nOnUnitActiveSec=60\nRandomizedDelaySec=15\nUnit={id}.service\n[Install]\nWantedBy=timers.target\n"
+            );
+            atomic_write(&directory.join(format!("{id}.service")), service.as_bytes())?;
+            atomic_write(&directory.join(format!("{id}.timer")), timer.as_bytes())?;
+            ensure!(
+                Command::new("systemctl")
+                    .args(["--user", "daemon-reload"])
+                    .status()?
+                    .success(),
+                "cannot reload installation timer"
+            );
+            ensure!(
+                Command::new("systemctl")
+                    .args(["--user", "enable", "--now", &format!("{id}.timer")])
+                    .status()?
+                    .success(),
+                "cannot enable installation timer"
+            );
+        }
+        _ => anyhow::bail!("automatic track reconciliation is unsupported on this OS"),
+    }
+    Ok(())
+}
+
+fn stage_reconciler(state: &Path, current: &Path) -> Result<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let bytes = read_bounded(current, 128 * 1024 * 1024)?;
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let directory = state.join(SNAPSHOT_DIRECTORY).join("executables");
+    archive::private_directory(&directory)?;
+    let path = directory.join(format!("system-{digest}"));
+    if path.exists() {
+        ensure!(
+            read_bounded(&path, 128 * 1024 * 1024)? == bytes,
+            "installed reconciliation executable identity mismatch"
+        );
+    } else {
+        atomic_write(&path, &bytes)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot(track: &str, generation: u64, version: &str, artifact: &str) -> Value {
+        json!({"track":track,"generation":generation,"manifest_digest":format!("{track}-{generation}"),
+            "component_versions":{"studio":version},"artifact_digests":{"studio":artifact}})
+    }
+
+    #[test]
+    fn newer_publication_cannot_downgrade_component() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        commit_snapshot(
+            state.path(),
+            &snapshot("developer-preview", 2, "1.2.0", "a"),
+        )?;
+        assert!(
+            validate_forward(state.path(), &snapshot("general-release", 9, "1.1.0", "b")).is_err()
+        );
+        assert!(
+            validate_forward(state.path(), &snapshot("general-release", 9, "1.2.0", "b")).is_err()
+        );
+        assert!(
+            validate_forward(state.path(), &snapshot("general-release", 9, "1.3.0", "b")).is_ok()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn prerelease_order_and_opaque_versions_fail_closed() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        commit_snapshot(
+            state.path(),
+            &snapshot("developer-preview", 2, "1.2.0-rc.1", "a"),
+        )?;
+        assert!(
+            validate_forward(state.path(), &snapshot("general-release", 9, "1.2.0", "b")).is_ok()
+        );
+        commit_snapshot(
+            state.path(),
+            &snapshot("developer-preview", 3, "git-123", "a"),
+        )?;
+        assert!(
+            validate_forward(
+                state.path(),
+                &snapshot("general-release", 9, "git-456", "b")
+            )
+            .is_err()
+        );
+        assert!(
+            validate_forward(
+                state.path(),
+                &snapshot("general-release", 9, "git-456", "a")
+            )
+            .is_ok()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn per_track_replay_history_survives_track_switches() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        commit_snapshot(state.path(), &snapshot("general-release", 9, "1.2.0", "a"))?;
+        let early = snapshot("early-release", 2, "1.2.0", "a");
+        assert!(validate_forward(state.path(), &early).is_ok());
+        commit_snapshot(state.path(), &early)?;
+        assert!(
+            validate_forward(state.path(), &snapshot("general-release", 8, "1.2.0", "a")).is_err()
+        );
+        let mut conflicting = snapshot("general-release", 9, "1.2.0", "a");
+        conflicting["manifest_digest"] = json!("different");
+        assert!(validate_forward(state.path(), &conflicting).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn committing_flags_preserves_explicit_manual_policy() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        prepare_snapshot_directory(state.path())?;
+        atomic_write(
+            &state.path().join("release-track/policy.json"),
+            b"{\"automatic\":false,\"paused\":true}",
+        )?;
+        commit_snapshot(state.path(), &snapshot("general-release", 1, "1.2.0", "a"))?;
+        assert_eq!(policy(state.path())?["automatic"], false);
+        assert_eq!(policy(state.path())?["paused"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_track_does_not_fall_back_to_unsigned_directory() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let options = InstallOptions {
+            track: Some(Track::GeneralRelease),
+            scope: "local".into(),
+            state: state.path().into(),
+            source: ReleaseSource::Directory(state.path().into()),
+            port_offset: 0,
+            config: None,
+        };
+        assert!(resolve(&options, "docker-linux-arm64").is_err());
+        let legacy = InstallOptions {
+            track: None,
+            ..options
+        };
+        assert!(resolve(&legacy, "docker-linux-arm64")?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn unpublished_tracks_preserve_default_install_but_hold_explicit_selection() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let options = InstallOptions {
+            track: None,
+            scope: "local".into(),
+            state: state.path().into(),
+            source: ReleaseSource::Github("latest".into()),
+            port_offset: 0,
+            config: None,
+        };
+        assert!(resolve_with(&options, "docker-linux-arm64", || Ok(None))?.is_none());
+        assert!(resolve_with(&options, "docker-linux-arm64", || anyhow::bail!("offline")).is_err());
+        assert!(
+            resolve_with(&options, "docker-linux-arm64", || Ok(Some(
+                b"invalid signature".to_vec()
+            )))
+            .is_err()
+        );
+        let explicit = InstallOptions {
+            track: Some(Track::GeneralRelease),
+            ..options
+        };
+        assert!(resolve_with(&explicit, "docker-linux-arm64", || Ok(None)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn reconciler_executable_survives_source_removal() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        prepare_snapshot_directory(state.path())?;
+        let source = state.path().join("temporary-system");
+        fs::write(&source, b"trusted executable")?;
+        let staged = stage_reconciler(state.path(), &source)?;
+        fs::remove_file(source)?;
+        assert_eq!(fs::read(staged)?, b"trusted executable");
+        Ok(())
+    }
+
+    #[test]
+    fn studio_track_request_persists_while_manual_installation_is_held() -> Result<()> {
+        use crate::update_settings::{Action, Request, Status};
+        let state = tempfile::tempdir()?;
+        let root = state.path().canonicalize()?;
+        archive::private_write(
+            &root.join("installation-profile.json"),
+            b"{\"schemaVersion\":1,\"profile\":\"docker\"}",
+        )?;
+        archive::private_write(
+            &root.join("installation.json"),
+            b"{\"schemaVersion\":1,\"scope\":\"local\",\"ready\":true}",
+        )?;
+        prepare_control(&root)?;
+        save_policy(&root, &json!({"automatic":false,"paused":false}))?;
+        let request = Request {
+            id: uuid::Uuid::new_v4(),
+            action: Action::Track {
+                track: Track::EarlyRelease,
+            },
+        };
+        let dir = crate::update_settings::inbox(&root)?;
+        crate::update_settings::write(&dir, "request.json", &request, true)?;
+        let result = crate::install::reconcile(&[
+            "--state-dir".into(),
+            root.to_string_lossy().into_owned(),
+        ])?;
+        assert_eq!(result["status"], "held");
+        assert_eq!(policy(&root)?["track"], "early-release");
+        assert_eq!(policy(&root)?["automatic"], false);
+        let status: Status =
+            crate::update_settings::read(&dir, "status.json")?.context("status missing")?;
+        assert_eq!(status.track, Track::EarlyRelease);
+        assert!(status.installed_track.is_none());
+        assert!(!dir.exists("request.json"));
+        Ok(())
+    }
+}

@@ -3,6 +3,17 @@ use anyhow::Result;
 
 /// Verify signed release bytes before interpreting any selected artifact.
 pub fn verify_envelope(bytes: &[u8], public_key_pem: &str) -> Result<ReleaseManifest> {
+    let payload = verify_payload(bytes, public_key_pem)?;
+    let release: ReleaseManifest =
+        serde_json::from_slice(&payload).context("invalid verified release payload")?;
+    release.validate()?;
+    Ok(release)
+}
+
+use anyhow::Context;
+
+/// Authenticate the exact payload before choosing its release protocol.
+pub(crate) fn verify_payload(bytes: &[u8], public_key_pem: &str) -> Result<Vec<u8>> {
     use anyhow::{Context, ensure};
     use base64::{Engine, engine::general_purpose::STANDARD};
     use p256::{
@@ -40,10 +51,7 @@ pub fn verify_envelope(bytes: &[u8], public_key_pem: &str) -> Result<ReleaseMani
         .context("invalid baked release trust key")?;
     key.verify(&payload, &signature)
         .context("release signature verification failed")?;
-    let release: ReleaseManifest =
-        serde_json::from_slice(&payload).context("invalid verified release payload")?;
-    release.validate()?;
-    Ok(release)
+    Ok(payload)
 }
 
 #[cfg(test)]

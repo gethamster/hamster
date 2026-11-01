@@ -73,7 +73,7 @@ pub fn values(stack: &Value, images: &Value) -> Result<Value> {
     Ok(json!({"studio": {
         "enabled":true,"image":pin["image"],"existingSecret":secret,
         "databaseSecret":database,"publicOrigin":cfg["public_origin"],
-        "installation":cfg["installation"]
+        "installation":cfg["installation"],"releaseSnapshot":cfg["release_snapshot"].as_bool().unwrap_or(false)
     }, "agent":super::cloud_agent::values(stack, images)?}))
 }
 pub fn secrets(stack: &Value, env: &Value, database: &Value) -> Result<()> {

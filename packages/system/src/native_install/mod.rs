@@ -559,7 +559,7 @@ pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
             let mut options = options.clone();
             options.state = state;
             provision::reconcile(&catalog, &options)?;
-            if cfg!(target_os = "macos") && action == "install" {
+            if cfg!(target_os = "macos") {
                 drop(_lease);
                 crate::host_update::register_install(&options, &options.state)?;
             }

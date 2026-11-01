@@ -182,12 +182,31 @@ type CommandHook = Box<dyn Fn(&str, &[&str], Option<&str>) -> Result<String>>;
 thread_local! {
     pub(crate) static COMMAND_HOOK: std::cell::RefCell<Option<CommandHook>> = std::cell::RefCell::new(None);
     static RESOLVED_ADDRESSES: std::cell::RefCell<Option<BTreeSet<IpAddr>>> = const { std::cell::RefCell::new(None) };
-    static FORWARD_ORIGIN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static FORWARD_ORIGIN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 /// Execute a canary through an explicitly scoped private service tunnel.
 pub(crate) fn with_forward<T>(
     stack: &Value,
     service: &str,
+    port: u16,
+    check: impl FnOnce(&str) -> Result<T>,
+) -> Result<T> {
+    with_target_forward(stack, &format!("service/{service}"), port, check)
+}
+
+pub(crate) fn with_pod_forward<T>(
+    stack: &Value,
+    pod: &str,
+    port: u16,
+    check: impl FnOnce(&str) -> Result<T>,
+) -> Result<T> {
+    anyhow::ensure!(name(pod), "invalid private canary pod name");
+    with_target_forward(stack, &format!("pod/{pod}"), port, check)
+}
+
+fn with_target_forward<T>(
+    stack: &Value,
+    target_resource: &str,
     port: u16,
     check: impl FnOnce(&str) -> Result<T>,
 ) -> Result<T> {
@@ -215,7 +234,7 @@ pub(crate) fn with_forward<T>(
                 ns,
                 "port-forward",
                 "--address=127.0.0.1",
-                &format!("service/{service}"),
+                target_resource,
                 &format!("{local}:{port}"),
             ])
             .stdout(Stdio::null())

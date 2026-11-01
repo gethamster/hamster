@@ -27,6 +27,18 @@ pub struct Applied {
     #[serde(default)]
     pub store_schemas: BTreeMap<String, u64>,
     pub catalog: Value,
+    #[serde(default)]
+    pub track: Option<crate::release_tracks::Track>,
+    #[serde(default)]
+    pub manifest_digest: Option<String>,
+    #[serde(default)]
+    pub feature_flags: BTreeMap<String, bool>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrackObservation {
+    pub generation: u64,
+    pub digest: String,
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -40,6 +52,10 @@ pub struct Selection {
     pub previous: Option<Applied>,
     #[serde(default)]
     pub pins: BTreeMap<String, String>,
+    #[serde(default)]
+    pub track: Option<crate::release_tracks::Track>,
+    #[serde(default)]
+    pub track_observations: BTreeMap<crate::release_tracks::Track, TrackObservation>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -163,6 +179,9 @@ impl Applied {
             authored_owner_revision: release.compatibility.authored_owner_revision.clone(),
             store_schemas: BTreeMap::new(),
             catalog,
+            track: None,
+            manifest_digest: None,
+            feature_flags: BTreeMap::new(),
         }
     }
 }

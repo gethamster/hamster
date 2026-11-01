@@ -325,3 +325,4 @@ mod platform;
 mod rollback;
 
 mod settings;
+mod tracks;
