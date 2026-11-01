@@ -11,7 +11,7 @@ network_policies:
   google_vertex:
     name: google_vertex
     binaries:
-      - path: /sandbox/.system-runtime/bin/system-minion
+      - path: /sandbox/.system-runtime/bin/system-agent
     endpoints:
       - host: aiplatform.googleapis.com
         port: 443

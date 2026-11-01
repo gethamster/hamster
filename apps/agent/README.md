@@ -3,7 +3,7 @@
 Chief is System's conversational coordinator, implemented as an ordinary native
 Adam application. Six declared specialists share task-focused skills with explicit
 role scopes. Studio owns identity, permissions, workspace data, knowledge and
-continuing work; Horde executes coding; Releases verifies promotion; Signals
+continuing work; System runs thread delivery in OpenShell sandboxes; Releases verifies promotion; Signals
 supplies findings. This application has no direct access to those products' databases.
 
 System is the sole development source for this application, under `apps/agent`.
@@ -54,3 +54,18 @@ clean source. The package includes its executable, authored and frozen compiler
 snapshots, exact SDK/source/platform identities and a hash-verifying launcher.
 See [native packaging](docs/native-package.md) for qualification, private runtime
 state and owning application revision requirements.
+
+## Runtime roles
+
+`system-agent` contains separate Discovery and Delivery definitions. An owner-
+prepared workspace binding selects Discovery; a thread binding selects Delivery.
+Delivery has no Discovery specialists or shared extensions and requires a valid
+thread binding before execution. Without a binding, the ordinary service runs
+Discovery. `SYSTEM_AGENT_ROLE=delivery` selects Delivery for offline compilation
+and inspection; a runtime override cannot contradict a prepared binding.
+
+Generic-guest runtime bundles contain one `bin/system-agent` plus the separate
+`chief/.adam` and `minion/.adam` compiler outputs. The bundled entry script must
+launch that executable for either role; the lifecycle owner continues to pass
+`chief` or `minion` to select the matching compiler output. Old bundles carrying
+a separate `bin/system-minion` must be rebuilt before deployment.
