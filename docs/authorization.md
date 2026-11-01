@@ -90,9 +90,14 @@ The guest talks to its loopback relay. The owner polls that relay through an
 OpenShell service forward, attaches the token for the recorded live agent and
 forwards only an allowlisted System callback. Guest input cannot select the
 System origin, acquire host credentials or call the token-issuance endpoint.
-System returns results through the same bounded path. Durable results enter team
-knowledge through System's existing result and acceptance operations; a sandbox
-filesystem is not the team's knowledge store.
+System returns results through the same bounded path. A successful Delivery calls
+`system_team_complete` with its result and validation evidence. System publishes
+an attributed OKF result and records completion in one transaction, preserving
+the thread's visibility, accepted scope revision, principal and generation.
+Identical retries return the same publication. No separate Discovery prompt is
+needed to put the result in team knowledge. Human acceptance and release remain
+separate operations; the result records what Delivery reported, not independent
+approval. A sandbox filesystem is not the team's knowledge store.
 
 ## Hosted issuer federation
 

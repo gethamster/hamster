@@ -362,6 +362,13 @@ pub async fn native_tools(
     // Coding sessions exist only inside a thread environment (ADR 0006).
     if crate::minion::thread_minion() {
         tool!(
+            crate::knowledge_files::Complete,
+            "system_team_complete",
+            "team.complete",
+            Collaboration,
+            "Complete this thread's accepted scope with the actual result and validation evidence. System atomically publishes an attributed result into team knowledge with this thread's visibility. Use a stable operationId and retry identical arguments after uncertainty. Do not complete blocked or unvalidated work; this does not approve or release it. After the publication receipt, suspend."
+        );
+        tool!(
             crate::coding::Input,
             "system_coding_session",
             "team.coding",
