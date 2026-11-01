@@ -210,8 +210,8 @@
       }
     },
     "developer-preview": {
-      "generation": 8,
-      "release_id": "foundry-v0.1.13",
+      "generation": 9,
+      "release_id": "system-a0e9ffcfce8ef8fca4c63428",
       "components": {
         "agent": {
           "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
@@ -347,9 +347,9 @@
         },
         "kubernetes-linux-x86_64": {
           "manifest": {
-            "uri": "gs://oss-foundry-system-artifacts/releases/kubernetes-46426bc/a6f51e6507575ca6073a6bbd049f91e21f01671eb6390296607fd09602f539c2.json",
-            "sha256": "a6f51e6507575ca6073a6bbd049f91e21f01671eb6390296607fd09602f539c2",
-            "bytes": 1283
+            "uri": "gs://oss-foundry-system-artifacts/releases/kubernetes-46426bc/f24bb8ebcba763265da64d0a4284aeb25e0383b03d4f7150ba3366b98ad380ce.json",
+            "sha256": "f24bb8ebcba763265da64d0a4284aeb25e0383b03d4f7150ba3366b98ad380ce",
+            "bytes": 1444
           },
           "components": [
             "agent",
