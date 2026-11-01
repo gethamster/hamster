@@ -371,9 +371,9 @@ holds publication. Preflight remains exempt because it does not publish.
 
 Configure the workflow's existing Google identity through repository variables
 `SYSTEM_RELEASE_WORKLOAD_IDENTITY_PROVIDER` and
-`SYSTEM_RELEASE_SERVICE_ACCOUNT`. `SYSTEM_RELEASE_CANARIES` is the explicitly
-enrolled target-to-environment mapping for each destination track. Keep
-credentials out of the manifest and repository variables. Repository checks
+`SYSTEM_RELEASE_SERVICE_ACCOUNT`. Set `SYSTEM_KATA_RESOURCE_PROFILE` to the
+`sandbox.resource_profile` in the signed native target. Keep credentials out of
+the manifest and repository variables. Repository checks
 and release authorization remain required; workflow dispatch alone cannot
 authorize an unsigned artifact or bypass protected source integration.
 
