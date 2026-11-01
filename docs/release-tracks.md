@@ -88,15 +88,17 @@ Canaries run the destination's actual flag configuration. Browser receipts are
 written through the authenticated controller and bound to the installed
 candidate, target, and instance. Stale or failed evidence holds promotion.
 
-The workflow reuses the existing `OSS_CI_APP_ID` variable and
-`OSS_CI_APP_PRIVATE_KEY` secret. It requests separate installation tokens:
-read-only contents access to `oss-sre` for the pinned publisher checkout, and
-contents/pull-request write access to `oss-system` for proposals. The latter
-allows ordinary pull-request checks to run on automated proposals; the built-in
-workflow token would suppress those events. Both repositories must be included
-in the app installation with these permissions already granted. Missing
-credentials or permissions stop the workflow before source writes; it never
-changes the app installation or bypasses required checks.
+The workflow reuses `OSS_CI_APP_ID` and `OSS_CI_APP_PRIVATE_KEY` only for
+read-only contents access to the private `oss-sre` tooling checkout. The shared
+CI app does not need write permissions.
+
+Proposal and publication operations require a separate app configured as
+`SYSTEM_RELEASE_APP_ID` and `SYSTEM_RELEASE_APP_PRIVATE_KEY`. Its installation
+is limited to `oss-system`, with contents and pull-request write permissions.
+This allows ordinary pull-request checks to run on automated proposals; the
+built-in workflow token would suppress those events. Missing dedicated app
+credentials or permissions stop mutating operations before source writes. The
+workflow never changes app installation permissions or bypasses required checks.
 
 Configure the workflow's existing Google identity through repository variables
 `SYSTEM_RELEASE_WORKLOAD_IDENTITY_PROVIDER` and
@@ -124,10 +126,12 @@ designation. Mirror publication refuses a public repository and verifies the
 downloaded signed payload before reporting success.
 
 Manual workflow dispatch defaults to `validate_only=true`. That preflight uses
-the existing identities to sign the accepted source into a temporary envelope,
+the built-in read-only System token, shared CI app's read-only SRE token, and
+existing Google identity to sign the accepted source into a temporary envelope,
 verify it, and fetch and validate its target metadata. It does not publish a
-channel, create a proposal, or enroll a canary. Use it to verify private access
-and signing before the reader-first rollout permits new-format publication.
+channel, create a proposal, enroll a canary, or request the dedicated write token.
+Use it to verify private access and signing before the reader-first rollout
+permits new-format publication.
 
 Scheduled publication remains disabled unless
 `SYSTEM_RELEASE_AUTOMATION_ENABLED=true` and `SYSTEM_RELEASE_CANARIES` is set.
