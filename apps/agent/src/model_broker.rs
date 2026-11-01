@@ -19,10 +19,10 @@ use std::{
 };
 
 static CONFIG: OnceLock<Option<Config>> = OnceLock::new();
-struct Config {
-    url: String,
-    service: String,
-    client: reqwest::Client,
+pub(crate) struct Config {
+    pub(crate) url: String,
+    pub(crate) service: String,
+    pub(crate) client: reqwest::Client,
 }
 struct PermitSource(String);
 struct NoDirectProvider;
@@ -101,6 +101,25 @@ pub(crate) fn configure() -> Result<(), String> {
         .set(config)
         .map_err(|_| "Model broker configured more than once.".to_owned())
 }
+/// Owner-only broker transport. This credential is never written to guest boot files.
+pub(crate) fn owner_config() -> anyhow::Result<Option<Arc<Config>>> {
+    let Some(raw) = std::env::var_os("SYSTEM_AGENT_MODEL_BROKER_URL") else {
+        return Ok(None);
+    };
+    let raw = raw
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("Invalid model broker endpoint"))?;
+    let token = std::env::var("SYSTEM_AGENT_MODEL_BROKER_TOKEN_FILE")?;
+    let ca = std::env::var("SYSTEM_AGENT_MODEL_BROKER_CA_FILE")?;
+    let config = Config::parse(
+        &raw,
+        read_service(Path::new(&token)).map_err(anyhow::Error::msg)?,
+        &read_ca(Path::new(&ca)).map_err(anyhow::Error::msg)?,
+    )
+    .map_err(anyhow::Error::msg)?;
+    Ok(Some(Arc::new(config)))
+}
+
 /// Descriptor for the native Google client. Only the budgeted broker request can send.
 pub(crate) fn google_model(model: &str) -> ModelResult<SharedModel> {
     let config = CONFIG

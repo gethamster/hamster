@@ -9,6 +9,7 @@ mod boot;
 mod bundle;
 mod config;
 mod ingress;
+mod model_relay;
 mod openshell;
 mod relay;
 mod state;
