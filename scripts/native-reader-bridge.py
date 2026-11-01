@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Prepare an unsigned, helper-only update for an existing schema-1 Mac catalog.
+
+The authenticated baseline owns every service, credential reference, component
+pin and compatibility claim. Only its system-helper artifact is replaced using
+an owning build receipt. The output still needs the existing release authority's
+signature and reader qualification; this command never installs or publishes.
+"""
+import argparse
+import base64
+import copy
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+
+_spec = importlib.util.spec_from_file_location("native_mac_recipe", Path(__file__).with_name("native-local-darwin.py"))
+mac = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(mac)
+require = mac.require
+PREFIX = "https://github.com/gethamster/system/releases/download/"
+PUBLIC_KEY = Path(__file__).resolve().parents[1] / "distribution/native/release-public-key.pem"
+CATALOG = "system-native-local-darwin-arm64.json"
+PAYLOAD = "system-update-local-darwin-arm64.payload.json"
+LIMIT = 2 * 1024 * 1024
+
+
+def identifier(value):
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?", value)
+
+
+def authenticated(path, public_key):
+    require(path.stat().st_size <= LIMIT, "baseline envelope exceeds reader limit")
+    envelope = mac.load(path)
+    require(set(envelope) == {"schema_version", "key_id", "payload", "signature"}
+            and envelope["schema_version"] == 1 and identifier(envelope["key_id"]), "invalid legacy envelope")
+    payload = base64.b64decode(envelope["payload"], validate=True)
+    signature = base64.b64decode(envelope["signature"], validate=True)
+    require(len(payload) <= LIMIT and 8 <= len(signature) <= 80, "invalid baseline signature bounds")
+    with tempfile.TemporaryDirectory(prefix="reader-bridge-verify-") as temporary:
+        root = Path(temporary)
+        (root / "payload").write_bytes(payload)
+        (root / "signature").write_bytes(signature)
+        checked = subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(public_key),
+            "-signature", str(root / "signature"), str(root / "payload")], capture_output=True)
+        require(checked.returncode == 0, "baseline signature does not verify with trusted release key")
+        release = mac.load(root / "payload")
+    require(release.get("schema_version") == 1 and release.get("platform") == "darwin-arm64"
+            and release.get("image") is None, "baseline must be a portable schema-1 Mac release")
+    require(set(release) <= {"schema_version", "generation", "release_id", "system_version", "platform",
+                            "catalog", "artifacts", "compatibility", "image"}, "unsupported legacy payload field")
+    require(type(release.get("generation")) is int and 0 < release["generation"] < 2**64
+            and identifier(release.get("release_id")) and identifier(release.get("system_version")),
+            "invalid baseline release identity")
+    require(release["catalog"]["uri"] == PREFIX + release["release_id"] + "/" + CATALOG,
+            "baseline catalog must retain its signed local scope and legacy GitHub source")
+    return release
+
+
+def bound_catalog(path, release):
+    mac.check_file(path, release["catalog"]["sha256"], release["catalog"]["bytes"])
+    require(path.stat().st_size <= LIMIT, "baseline catalog exceeds reader limit")
+    catalog = mac.load(path)
+    require(catalog.get("completeSystem") is True and catalog.get("schemaVersion") == 1,
+            "complete historical catalog required")
+    artifacts = catalog["profile"]["artifacts"]
+    require(set(artifacts) == set(release["artifacts"]) and "system-helper" in artifacts,
+            "signed baseline component set differs")
+    require(release["artifacts"]["system-helper"]["kind"] == "application"
+            and release["compatibility"]["backward_compatible"] is True,
+            "baseline must permit a compatible helper application update")
+    for name, artifact in artifacts.items():
+        pin = release["artifacts"][name]
+        require((artifact["sha256"], artifact["bytes"], artifact["sourceCommit"])
+                == (pin["sha256"], pin["bytes"], pin["source_commit"]), "baseline artifact binding differs")
+        require(artifact["platform"] == mac.PLATFORM, "baseline artifact platform differs")
+    return catalog
+
+
+def helper_input(path, catalog):
+    helper = mac.load(path)
+    require(helper.get("component") == "system-helper", "only the system-helper component may change")
+    archive, root = Path(helper["archive"]), Path(helper["payload"])
+    mac.check_file(archive, helper["sha256"], helper["bytes"])
+    receipt = mac.load(helper["receipt"])
+    version, commit = receipt.get("version"), receipt.get("sourceCommit")
+    require(identifier(version) and mac.hexadecimal(commit, 40)
+            and helper.get("sourceCommit") == commit, "helper version and source must match its owning receipt")
+    inventory, _ = mac.owning_payload("system-helper", {"version": version, "source_commit": commit},
+                                    root, receipt, Path(helper["repository"]), catalog)
+    required = {"bin/system", "bin/system-worker", "bin/system-admission"}
+    require(required <= set(inventory) and all(inventory[name]["mode"] & 0o111 for name in required),
+            "all three helper executables are required")
+    with tarfile.open(archive) as bundle:
+        seen = set()
+        for member in bundle:
+            require(member.name in inventory and member.name not in seen,
+                    "helper archive differs from owning payload inventory")
+            seen.add(member.name)
+            expected = inventory[member.name]
+            require(member.isfile() and member.size == expected["bytes"]
+                    and member.mode == (0o755 if expected["mode"] & 0o111 else 0o644),
+                    "helper archive file differs from owning receipt")
+            digest = hashlib.sha256()
+            with bundle.extractfile(member) as stream:
+                for block in iter(lambda: stream.read(1024**2), b""):
+                    digest.update(block)
+            require(digest.hexdigest() == expected["sha256"], "helper archive checksum differs from owning receipt")
+        require(seen == set(inventory), "helper archive omits an owning payload file")
+    require(identifier(archive.name) and archive.name.endswith(".tar.gz"),
+            "helper archive filename must be a flat legacy tar.gz identifier")
+    return helper, version, commit
+
+
+def generate(envelope, catalog_path, helper_path, release_id, generation, system_version, output, *, public_key=PUBLIC_KEY):
+    release = authenticated(envelope, public_key)
+    catalog = bound_catalog(catalog_path, release)
+    helper, version, commit = helper_input(helper_path, catalog)
+    require(identifier(release_id) and release_id != release["release_id"] and identifier(system_version),
+            "a distinct explicit bridge release identity is required")
+    require(type(generation) is int and release["generation"] < generation < 2**64,
+            "bridge generation must advance within the legacy reader range")
+    require(output.is_absolute() and not output.exists() and not output.is_symlink(), "output must be a new absolute directory")
+    old = catalog["profile"]["artifacts"]["system-helper"]
+    require(helper["sha256"] != old["sha256"], "bridge must replace the old helper")
+    next_catalog = copy.deepcopy(catalog)
+    artifact = {**old, "archive": Path(helper["archive"]).name, "sha256": helper["sha256"],
+                "bytes": helper["bytes"], "sourceCommit": commit}
+    next_catalog["profile"]["artifacts"]["system-helper"] = artifact
+    assets = next_catalog["applications"]["manifest"]["assets"]
+    require(old["archive"] in assets and (artifact["archive"] == old["archive"] or artifact["archive"] not in assets),
+            "embedded helper asset is missing or collides with another component")
+    del assets[old["archive"]]
+    assets[artifact["archive"]] = {"sha256": helper["sha256"], "bytes": helper["bytes"]}
+    catalog_bytes = mac.encoded(next_catalog)
+    next_release = copy.deepcopy(release)
+    next_release.update(release_id=release_id, generation=generation, system_version=system_version)
+    next_release["catalog"] = {"uri": PREFIX + release_id + "/" + CATALOG,
+        "sha256": hashlib.sha256(catalog_bytes).hexdigest(), "bytes": len(catalog_bytes)}
+    next_release["artifacts"]["system-helper"] = {**release["artifacts"]["system-helper"],
+        "version": version, "source_commit": commit, "sha256": helper["sha256"], "bytes": helper["bytes"],
+        "uri": PREFIX + release_id + "/" + artifact["archive"]}
+    require(len(catalog_bytes) <= LIMIT and len(mac.encoded(next_release)) <= LIMIT, "bridge exceeds reader metadata limit")
+    proof = {"schema_version": 1, "signed": False, "runtime_qualified": False,
+        "baseline_envelope_sha256": mac.sha(envelope), "baseline_catalog_sha256": mac.sha(catalog_path),
+        "helper_receipt_sha256": mac.sha(helper["receipt"]), "helper_archive_sha256": helper["sha256"],
+        "helper_archive": artifact["archive"],
+        "helper_version": version, "helper_source_commit": commit, "release_id": release_id,
+        "preserved_artifacts": sorted(set(release["artifacts"]) - {"system-helper"}),
+        "catalog_sha256": next_release["catalog"]["sha256"],
+        "payload_sha256": hashlib.sha256(mac.encoded(next_release)).hexdigest()}
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".reader-bridge-", dir=output.parent) as temporary:
+        staging = Path(temporary) / "release"
+        staging.mkdir()
+        (staging / CATALOG).write_bytes(catalog_bytes)
+        (staging / PAYLOAD).write_bytes(mac.encoded(next_release))
+        (staging / "bridge-proof.json").write_bytes(mac.encoded(proof))
+        copied = staging / artifact["archive"]
+        shutil.copyfile(helper["archive"], copied)
+        mac.check_file(copied, helper["sha256"], helper["bytes"])
+        require(not output.exists() and not output.is_symlink(), "output appeared during bridge preparation")
+        staging.rename(output)
+    return proof
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--baseline-envelope", type=Path, required=True)
+    parser.add_argument("--baseline-catalog", type=Path, required=True)
+    parser.add_argument("--helper-artifact", type=Path, required=True)
+    parser.add_argument("--release-id", required=True)
+    parser.add_argument("--generation", type=int, required=True)
+    parser.add_argument("--system-version", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    print(json.dumps(generate(args.baseline_envelope, args.baseline_catalog, args.helper_artifact,
+                              args.release_id, args.generation, args.system_version, args.output)))
+
+
+if __name__ == "__main__":
+    main()
