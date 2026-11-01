@@ -452,6 +452,8 @@ fn shared_engine_updates_and_recovers_real_portable_processes() -> Result<()> {
     engine.state.write(
         "journal.json",
         &Journal {
+            migration: None,
+            track_observation: None,
             schema_version: 1,
             operation_id: "portable-interruption".into(),
             phase: "applying".into(),
@@ -591,5 +593,56 @@ fn portable_cli_adopts_plans_pins_updates_and_recovers() -> Result<()> {
         invoke(&["--version", "portable-r1"]).is_err(),
         "automatic generation floor survives rollback"
     );
+    Ok(())
+}
+
+#[test]
+fn registered_dispatch_anchor_survives_multiple_helper_replacements() -> Result<()> {
+    use std::collections::BTreeSet;
+    let temp = tempfile::tempdir()?;
+    let state = temp.path().canonicalize()?;
+    fs::create_dir(state.join("updates"))?;
+    let anchor = "a".repeat(64);
+    super::write_private(
+        &state.join("updates/poller-launcher.json"),
+        &serde_json::to_vec(&json!({"sha256":anchor}))?,
+    )?;
+    let second = BTreeSet::from(["b".repeat(64), "c".repeat(64)]);
+    let kept = super::retained_launchers(&state, &second)?;
+    assert!(kept.contains(&anchor));
+    assert_eq!(kept.len(), 3);
+    let third = BTreeSet::from(["c".repeat(64), "d".repeat(64)]);
+    assert!(super::retained_launchers(&state, &third)?.contains(&anchor));
+    Ok(())
+}
+
+#[test]
+fn explicit_migration_bypasses_old_selected_cli_after_option_validation() -> Result<()> {
+    if cfg!(target_os = "macos") {
+        let temporary = tempfile::tempdir()?;
+        let state = temporary.path().canonicalize()?;
+        // An old selected installation exists. Reading its control record would
+        // fail, so a new migration must bypass it before attempting dispatch.
+        fs::write(state.join("native-update.json"), b"old-reader-only-record")?;
+        let args = vec![
+            "update".to_owned(),
+            "--plan".into(),
+            "--retire-service".into(),
+            "admission".into(),
+            "--state-dir".into(),
+            state.display().to_string(),
+        ];
+        super::dispatch(&args)?;
+        let ordinary = vec![
+            "update".into(),
+            "--plan".into(),
+            "--state-dir".into(),
+            state.display().to_string(),
+        ];
+        assert!(super::dispatch(&ordinary).is_err());
+        let mut invalid = args;
+        invalid.push("--unknown".into());
+        assert!(super::dispatch(&invalid).is_err());
+    }
     Ok(())
 }

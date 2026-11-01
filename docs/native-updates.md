@@ -356,3 +356,28 @@ administrator, enable a live timer/schedule, or operate on a VM. An existing hos
 must first receive a qualified helper and Studio release through its current
 operator delivery path. The first update cannot bootstrap this feature through
 an updater it does not yet have.
+
+
+### Explicit native service retirement
+
+Automatic updates continue to hold a catalog that removes installed services. An
+installation owner can review and apply a signed retirement with a current System
+CLI that supports the migration (use the newly verified CLI directly when the
+installed reader predates this command):
+
+```sh
+system update --plan --retire-service admission --scope local --state-dir /absolute/state
+system update --apply --retire-service admission --expected-manifest-digest DIGEST --scope local --state-dir /absolute/state
+```
+
+Use the manifest digest returned by the plan; repeat `--retire-service` for the
+exact removed service set. The operation uses the ordinary signed selected track,
+not a component override. Managed Linux uses the same flags with `--host-config`.
+Existing model choices, credentials, data, and port offsets remain in place.
+
+The updater journals the verified old and new catalogs and stops retired services
+using their old owned definitions. It activates a changed System helper even when
+no service uses that artifact. An interrupted migration holds ordinary polling;
+repeat the exact apply command to resume that operation, or use the existing
+explicit `--rollback` recovery. A different digest or service set cannot resume it.
+No automatic update or Studio request inherits this one-operation authorization.

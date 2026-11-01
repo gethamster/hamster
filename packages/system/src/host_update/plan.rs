@@ -128,6 +128,24 @@ pub fn build(
     installed: &Value,
     request: &Request,
 ) -> Result<Plan> {
+    build_with_retirement(
+        release,
+        next,
+        selection,
+        installed,
+        request,
+        &BTreeSet::new(),
+    )
+}
+
+pub(super) fn build_with_retirement(
+    release: &ReleaseManifest,
+    next: &Value,
+    selection: &Selection,
+    installed: &Value,
+    request: &Request,
+    retired: &BTreeSet<String>,
+) -> Result<Plan> {
     release.validate()?;
     validate_catalog(next, release)?;
     let baseline = selection.current.as_ref().map_or(installed, |a| &a.catalog);
@@ -218,7 +236,7 @@ pub fn build(
     } else {
         ChangeScope::Selected
     };
-    let affected = affected_services(baseline, next, &changed, &selected, scope)?;
+    let affected = affected_services(baseline, next, &changed, &selected, scope, retired)?;
     if request.artifact.is_some() {
         for name in services.keys().filter(|name| !affected.contains(*name)) {
             merged["profile"]["services"][name] = baseline["profile"]["services"][name].clone();
@@ -316,6 +334,7 @@ fn affected_services(
     changed: &BTreeSet<String>,
     selected: &BTreeSet<String>,
     scope: ChangeScope,
+    retired: &BTreeSet<String>,
 ) -> Result<BTreeSet<String>> {
     let services = next["profile"]["services"]
         .as_object()
@@ -324,7 +343,12 @@ fn affected_services(
         ensure!(
             baseline["profile"]["services"]
                 .as_object()
-                .is_some_and(|old| old.keys().all(|name| services.contains_key(name))),
+                .is_some_and(|old| old
+                    .keys()
+                    .filter(|name| !services.contains_key(*name))
+                    .cloned()
+                    .collect::<BTreeSet<_>>()
+                    == *retired),
             "automatic updates cannot silently remove catalog services"
         );
     }
@@ -389,6 +413,7 @@ pub(super) fn rollback_services(
         &changed,
         &selected,
         ChangeScope::Complete,
+        &BTreeSet::new(),
     )?
     .into_iter()
     .collect())

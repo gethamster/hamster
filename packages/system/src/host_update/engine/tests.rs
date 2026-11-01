@@ -63,6 +63,16 @@ impl Host for MockHost {
         self.stopped.set(false);
         self.health()
     }
+    fn transition(
+        &self,
+        path: &Path,
+        services: &[String],
+        _: &Value,
+        _: &std::collections::BTreeSet<String>,
+        _: bool,
+    ) -> Result<Value> {
+        self.apply(path, services)
+    }
     fn quiesce(&self) -> Result<()> {
         self.stopped.set(true);
         Ok(())
@@ -329,3 +339,5 @@ mod rollback;
 
 mod settings;
 mod tracks;
+
+mod retirement;

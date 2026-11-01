@@ -100,7 +100,7 @@ impl Engine<'_> {
         Ok(Some((entry, resolved)))
     }
 
-    fn check_track(
+    pub(super) fn check_track(
         &self,
         selection: &Selection,
         track: Track,
@@ -209,31 +209,22 @@ impl Engine<'_> {
             return Ok(None);
         };
         self.check_track(&selection, track, &entry, &resolved, pins)?;
-        let mut outcome = self.apply_resolved_locked(resolved, &Request::default(), selection)?;
         let digest = entry.digest()?;
-        let mut selection = self.state.selection()?;
-        selection.track = Some(track);
-        let current = selection
-            .current
-            .as_mut()
-            .context("applied track release missing")?;
-        current.track = Some(track);
-        current.manifest_digest = Some(digest.clone());
-        current.feature_flags = entry.feature_flags.clone();
-        selection.track_observations.insert(
-            track,
-            super::super::state::TrackObservation {
-                generation: entry.generation,
-                digest: digest.clone(),
-            },
-        );
-        self.state.write("selection.json", &selection)?;
+        let flags = entry.feature_flags.clone();
+        let mut outcome = self.apply_resolved_policy(
+            resolved,
+            &Request::default(),
+            selection,
+            Some((track, entry)),
+            None,
+        )?;
+        let selection = self.state.selection()?;
         if let Err(error) = self.cleanup_track_records(&selection) {
             outcome["cleanup_held"] = error.to_string().into();
         }
         outcome["track"] = serde_json::to_value(track)?;
         outcome["manifest_digest"] = digest.into();
-        outcome["feature_flags"] = serde_json::to_value(entry.feature_flags)?;
+        outcome["feature_flags"] = serde_json::to_value(flags)?;
         Ok(Some(outcome))
     }
 

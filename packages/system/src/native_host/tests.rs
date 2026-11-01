@@ -772,3 +772,55 @@ fn image_prepare_does_not_fix_an_untrusted_empty_artifacts_parent() -> Result<()
     assert_eq!(fs::metadata(artifacts)?.permissions().mode() & 0o777, 0o777);
     Ok(())
 }
+
+#[test]
+fn explicit_retirement_removes_owned_unit_and_activates_controller_without_service_binding()
+-> Result<()> {
+    let _backend = mock::Guard::new();
+    let (_temp, path, config) = host_fixture()?;
+    lifecycle::bootstrap(&path)?;
+    let previous: Value = serde_json::from_slice(&fs::read(&config.catalog_path)?)?;
+    let mut next = previous.clone();
+    next["profile"]["services"]
+        .as_object_mut()
+        .unwrap()
+        .remove("admission");
+    next["order"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|name| name != "admission");
+    next["profile"]["artifacts"]["system-helper"] = next["profile"]["artifacts"]["service"].clone();
+    let candidate = config.release_dir.join("next.json");
+    config::private_json(&candidate, &next)?;
+    let root = config.state_dir.parent().unwrap();
+    fs::create_dir_all(root.join("bin"))?;
+    let retired = std::collections::BTreeSet::from(["admission".to_owned()]);
+    let old_unit = root.join("units/system-native-admission.service");
+    fs::write(&old_unit, "foreign unit")?;
+    let before = mock::commands().len();
+    assert!(
+        lifecycle::transition_catalog(&path, &candidate, &[], &previous, &retired, true).is_err()
+    );
+    assert_eq!(mock::commands().len(), before);
+    fs::write(
+        &old_unit,
+        &units::render(&config, &previous)?["system-native-admission.service"],
+    )?;
+    lifecycle::transition_catalog(&path, &candidate, &[], &previous, &retired, true)?;
+    assert!(!old_unit.exists());
+    assert!(root.join("bin/system").is_file());
+    mock::inactive("system-native-admission.service");
+    lifecycle::transition_catalog(&path, &candidate, &[], &previous, &retired, true)?;
+    let calls = mock::commands();
+    assert!(calls[before..].contains(&vec![
+        "disable".into(),
+        "system-native-admission.service".into()
+    ]));
+    assert!(calls[before..].iter().all(|call| {
+        call.first().is_none_or(|verb| verb != "stop")
+            || call
+                .get(1)
+                .is_some_and(|unit| unit == "system-native-admission.service")
+    }));
+    Ok(())
+}

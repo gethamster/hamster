@@ -69,7 +69,7 @@ fn identical_previous_catalog_does_not_expand_empty_selection_to_all_services() 
     );
 }
 
-fn rewrite_release(
+pub(super) fn rewrite_release(
     fixture: &Fixture,
     id: &str,
     edit: impl FnOnce(&mut Value, &mut Value, &mut BTreeMap<String, Vec<u8>>),

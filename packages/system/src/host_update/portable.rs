@@ -140,9 +140,33 @@ impl Host for PortableHost<'_> {
         }
         Ok(report)
     }
+    fn transition(
+        &self,
+        catalog: &Path,
+        services: &[String],
+        previous: &Value,
+        retired: &std::collections::BTreeSet<String>,
+        controller_changed: bool,
+    ) -> Result<Value> {
+        let report = updates::transition(
+            self.state,
+            self.scope,
+            catalog,
+            services,
+            self.private_config,
+            previous,
+            retired,
+        )?;
+        if controller_changed {
+            let selected: Value = serde_json::from_slice(&fs::read(catalog)?)?;
+            super::portable_launcher::stage_selected(self.state, &selected)?;
+        }
+        Ok(report)
+    }
     fn cleanup(&self, retained: &std::collections::BTreeSet<String>) -> Result<()> {
         updates::cleanup(self.state, retained)?;
-        super::portable_launcher::cleanup(self.state, retained)
+        let keep = retained_launchers(self.state, retained)?;
+        super::portable_launcher::cleanup(self.state, &keep)
     }
     fn quiesce(&self) -> Result<()> {
         updates::quiesce(self.state, self.scope).map(|_| ())
@@ -404,6 +428,12 @@ pub(crate) fn dispatch(args: &[String]) -> Result<()> {
     } else {
         return Ok(());
     };
+    if action == "update" {
+        let parsed = options(&args[1..])?;
+        if !parsed.update.retired_services.is_empty() {
+            return Ok(());
+        }
+    }
     if !state.join(CONFIG_FILE).is_file() || state.join("updates/journal.json").exists() {
         return Ok(());
     }
@@ -442,6 +472,40 @@ pub(crate) fn dispatch(args: &[String]) -> Result<()> {
         return Err(error).context("cannot execute selected System CLI");
     }
     Ok(())
+}
+
+fn retained_launchers(
+    state: &Path,
+    retained: &std::collections::BTreeSet<String>,
+) -> Result<std::collections::BTreeSet<String>> {
+    let mut keep = retained.clone();
+    let record = state.join("updates/poller-launcher.json");
+    if record.exists() {
+        let value: Value = serde_json::from_slice(&private_read(&record)?)?;
+        let digest = value["sha256"]
+            .as_str()
+            .context("registered launcher digest missing")?;
+        ensure!(
+            super::model::hex(digest, 64),
+            "registered launcher digest invalid"
+        );
+        keep.insert(digest.into());
+    } else if let Some(digest) = super::portable_poller::registered_launcher_digest(state)? {
+        keep.insert(digest);
+    } else {
+        // Existing installations predate the registration receipt. Their original
+        // signed baseline helper remains the scheduler's dispatch anchor.
+        let baseline: Value =
+            serde_json::from_slice(&private_read(&state.join("native-installed-catalog.json"))?)?;
+        if let Some(digest) = baseline["profile"]["artifacts"]["system-helper"]["sha256"].as_str() {
+            ensure!(
+                super::model::hex(digest, 64),
+                "baseline helper digest invalid"
+            );
+            keep.insert(digest.into());
+        }
+    }
+    Ok(keep)
 }
 
 pub(super) fn run(args: &[String]) -> Result<Value> {
@@ -491,6 +555,13 @@ fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
     let engine = Engine::new(engine_config, &source, &host)?;
     if let Some(track) = options.update.track {
         engine.select_track(track)?;
+    }
+    if !options.update.retired_services.is_empty() {
+        return engine.retire_services(
+            options.update.action == Action::Plan,
+            &options.update.retired_services,
+            options.update.expected_manifest_digest.as_deref(),
+        );
     }
     if options.update.version.is_none() && options.update.request.artifact.is_none() {
         let selected = match options.update.action {
