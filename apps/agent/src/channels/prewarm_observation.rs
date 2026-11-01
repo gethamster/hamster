@@ -242,9 +242,9 @@ mod tests {
                 "attributes":{"studio_organization_id":"00000000-0000-0000-0000-000000000001",
                     "studio_actor_id":"00000000-0000-0000-0000-000000000003",
                     "studio_conversation_id":"00000000-0000-0000-0000-000000000002"},
-                "authenticator":"studio-service","issuer":"studio","principalType":"service",
-                "principalId":"studio:00000000-0000-0000-0000-000000000001:00000000-0000-0000-0000-000000000002",
-                "subject":"00000000-0000-0000-0000-000000000003"},
+                "authenticator":"studio-service","issuer":"https://identity.example","principalType":"service",
+                "principalId":"[\"https://identity.example\",\"studio\"]",
+                "subject":"studio"},
             "state":{},"bindCapability":"","binding":{},"sessionId":"original-session","context":[]
         })).unwrap();
         let run = InvocationRun {
