@@ -206,6 +206,15 @@ async function authenticate(page, context, config, identity) {
   const session = await json(await context.request.get('/auth/session'));
   assert.ok(uuid.test(session.user?.id) && session.organizations?.length && session.csrfToken); return session;
 }
+async function signOut(page, config) {
+  await page.goto(config.public_url);
+  await page.getByRole('button', {name: /^Account menu for /}).click();
+  const [response] = await Promise.all([
+    page.waitForResponse(value => new URL(value.url()).origin === publicOrigin(config.public_url) && new URL(value.url()).pathname === '/auth/session/end'),
+    page.getByRole('menuitem', {name: 'Sign out', exact: true}).click(),
+  ]);
+  assert.equal(response.status(), 200);
+}
 
 export function conversationContext(conversation, session, previous = {}) {
   assert.match(session.user?.id, uuid);
@@ -278,6 +287,10 @@ async function ensureConversation(context, config, session, state) {
   await save(config.state_file, saved);
   return saved;
 }
+async function openLinks(page) {
+  await page.getByRole('button', {name: 'Add to thread', exact: true}).click();
+  await page.getByRole('menuitem', {name: 'Add link', exact: true}).click();
+}
 async function seed(page, context, config, session, state) {
   const marker = `Release qualification ${sha(`${config.release_id}:${config.tenant_id}`).slice(0, 24)}`;
   const threads = await json(await context.request.get(`/api/v1/threads?orgId=${encodeURIComponent(state.organization_id)}&projectId=${encodeURIComponent(state.project_id)}`));
@@ -295,20 +308,19 @@ async function seed(page, context, config, session, state) {
     state.thread_id = new URLSearchParams(new URL(page.url()).hash.slice(1)).get('thread');
     assert.match(state.thread_id, uuid); await save(config.state_file, state);
   }
+  await page.getByRole('heading', {name: marker, exact: true}).waitFor();
   const link = `https://example.com/release-qualification/${sha(config.release_id).slice(0, 16)}`;
   const thread = await json(await context.request.get(`/api/v1/threads/${state.thread_id}`)); assert.equal(thread.title, marker);
   assert.equal(thread.projectId, state.project_id); assert.equal(thread.orgId, state.organization_id);
+  await openLinks(page);
   if (!thread.jobs?.context?.some(item => item.url === link)) {
-    await page.getByRole('button', {name: 'Add to thread', exact: true}).click();
-    await page.getByRole('menuitem', {name: 'Add link', exact: true}).click();
     await page.getByRole('button', {name: 'Add link', exact: true}).click();
     await page.getByRole('textbox', {name: 'Link URL'}).fill(link);
     await page.getByRole('button', {name: 'Add link', exact: true}).last().click();
   }
-  const links = page.getByRole('button', {name: 'Links', exact: true});
-  if (await links.count()) await links.click();
   await page.locator(`a[href="${link}"]`).waitFor();
-  await page.reload(); await page.locator(`a[href="${link}"]`).waitFor();
+  await page.reload(); await page.getByRole('heading', {name: marker, exact: true}).waitFor();
+  await openLinks(page); await page.locator(`a[href="${link}"]`).waitFor();
   const persisted = await json(await context.request.get(`/api/v1/threads/${state.thread_id}`));
   assert.equal(persisted.title, marker); assert.equal(persisted.projectId, state.project_id); assert.ok(persisted.jobs.context.some(item => item.url === link));
   await save(config.state_file, writeContract(config, session, state)); return {thread_id: state.thread_id};
@@ -426,6 +438,14 @@ export async function execute(config, mode, output) {
     await page.reload();
     observed.phase = 'thread'; observed.thread = await seed(page, context, config, session, state); checks.push('thread-persistence');
     state = await privateJson(config.state_file);
+    if (!state.conversation_id && !session.writeHeader) {
+      await signOut(page, config);
+      const writeHeader = session.writeHeader;
+      assert.ok(writeHeader, 'The installed client did not supply its write contract.');
+      session = await authenticate(page, context, config, identity);
+      session.writeHeader = writeHeader;
+      state = writeContract(config, session, state); await save(config.state_file, state);
+    }
     observed.phase = 'conversation'; state = await ensureConversation(context, config, session, state);
     observed.conversation = {actor_id: state.actor_id, organization_id: state.organization_id, conversation_id: state.conversation_id, project_id: state.project_id};
     if (mode === 'qualify') {
@@ -464,15 +484,8 @@ export async function execute(config, mode, output) {
   }
   finally {
     collecting = false;
-    if (session) { try {
-      const page = context.pages()[0]; await page.goto(config.public_url);
-      await page.getByRole('button', {name: /^Account menu for /}).click();
-      const [logout] = await Promise.all([
-        page.waitForResponse(response => new URL(response.url()).origin === publicOrigin(config.public_url) && new URL(response.url()).pathname === '/auth/session/end'),
-        page.getByRole('menuitem', {name: 'Sign out', exact: true}).click(),
-      ]);
-      assert.equal(logout.status(), 200);
-    } catch { errors.browser.push('test-session-cleanup-failed'); failure ??= new Error('Test session cleanup failed.'); } }
+    if (session) { try { await signOut(context.pages()[0], config); }
+      catch { errors.browser.push('test-session-cleanup-failed'); failure ??= new Error('Test session cleanup failed.'); } }
     await context.close(); await browser.close();
   }
   await persist('browser', config.evidence_uri);
