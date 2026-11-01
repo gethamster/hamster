@@ -11,15 +11,21 @@ mod config;
 mod ingress;
 mod model_relay;
 mod openshell;
+mod presence;
 mod relay;
 mod state;
 
 use anyhow::{Context, Result, bail};
 use config::Config;
 use openshell::{Create, OpenShell};
+use presence::Presence;
 use serde_json::{Value, json};
 use state::{Record, Store, workspace_key};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::process::Child;
 
 /// Port the in-sandbox agent serves on.
@@ -48,6 +54,9 @@ struct Owner {
     relays: HashMap<String, tokio::task::JoinHandle<()>>,
     ingress: Arc<ingress::Ingress>,
     model_broker: bool,
+    /// Serving records whose provider presence is not yet established.
+    unverified: BTreeSet<String>,
+    checked_at: Option<Instant>,
 }
 
 struct Forward {
@@ -87,6 +96,8 @@ impl Owner {
                 .build()?,
             forwards: HashMap::new(),
             relays: HashMap::new(),
+            unverified: BTreeSet::new(),
+            checked_at: None,
             config,
         })
     }
@@ -130,6 +141,7 @@ impl Owner {
         }
         loop {
             self.supervise_forwards().await?;
+            self.reverify().await;
             match self.api(json!({"action": "pending"})).await {
                 Ok(pending) => {
                     for work in pending["work"].as_array().cloned().unwrap_or_default() {
@@ -577,41 +589,135 @@ impl Owner {
     }
 
     /// Restarted owner: re-establish forwards for generations still serving,
-    /// and record a workspace whose agent no longer serves as lost.
+    /// report provider-confirmed loss, and keep checking anything the provider
+    /// could not yet answer for (ADR 0010).
     async fn restore(&mut self) {
-        let records: Vec<(String, Record)> = self
+        let keys: Vec<String> = self
             .store
             .records
             .iter()
             .filter(|(_, r)| r.generation.is_some())
-            .map(|(k, r)| (k.clone(), r.clone()))
+            .map(|(k, _)| k.clone())
             .collect();
-        for (key, record) in records {
-            let Ok(sandbox) = self.openshell.sandbox(&record.name).await else {
-                continue;
-            };
-            if sandbox.phase == "Ready" && self.forward(&key).await.is_err() {
-                continue;
+        for key in keys {
+            if !self.reconcile(&key, "owner restart").await {
+                self.unverified.insert(key);
             }
-            if sandbox.phase == "Ready"
-                && let (Some(binding), Some(generation)) = (&record.binding_id, record.generation)
-            {
-                let _ = self.start_relay(&key, binding, generation);
+        }
+    }
+
+    /// Re-asks the provider about unverified records at most every five seconds.
+    async fn reverify(&mut self) {
+        if self.unverified.is_empty()
+            || self
+                .checked_at
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+        {
+            return;
+        }
+        self.checked_at = Some(Instant::now());
+        for key in std::mem::take(&mut self.unverified) {
+            if !self.reconcile(&key, "retry").await {
+                self.unverified.insert(key);
             }
-            if record.is_workspace() && boot::healthy(&self.http, record.port, 20).await.is_err() {
-                let project = key.trim_start_matches("workspace:");
-                let lost = self
-                    .api(json!({"action": "workspace_lost", "projectId": project,
-                        "generation": record.generation,
-                        "reason": "workspace agent not serving after owner restart"}))
-                    .await;
-                let event = match lost {
-                    Ok(_) => json!({"event": "workspace_lost", "projectId": project,
-                        "generation": record.generation}),
-                    Err(error) => json!({"event": "workspace_recovery_pending",
-                        "projectId": project, "error": format!("{error:#}")}),
-                };
-                self.store.record(event);
+        }
+    }
+
+    async fn presence(&self, record: &Record) -> Presence {
+        let lookup = self
+            .openshell
+            .sandbox(&record.name)
+            .await
+            .map_err(|error| format!("{error:#}"));
+        presence::classify(record.sandbox_id.as_deref(), lookup)
+    }
+
+    /// Establishes one serving record's state; true when nothing is left to check.
+    async fn reconcile(&mut self, key: &str, cause: &str) -> bool {
+        let Some(record) = self.store.records.get(key).cloned() else {
+            return true;
+        };
+        let Some(generation) = record.generation else {
+            return true;
+        };
+        let observed = self.presence(&record).await;
+        match observed {
+            Presence::Missing(reason) => self.report_lost(key, &record, generation, reason).await,
+            Presence::Unknown(error) => {
+                self.store
+                    .record(json!({"event": "presence_unknown", "subject": key,
+                    "generation": generation, "cause": cause, "error": error}));
+                false
+            }
+            Presence::Starting(phase) => {
+                self.store
+                    .record(json!({"event": "presence_starting", "subject": key,
+                    "generation": generation, "cause": cause, "phase": phase}));
+                false
+            }
+            // System's suspension and wake records own a stopped environment.
+            Presence::Stopped => true,
+            Presence::Ready => {
+                if let Err(error) = self.forward(key).await {
+                    self.store.record(json!({"event": "forward_pending", "subject": key,
+                        "cause": cause, "error": format!("{error:#}").chars().take(200).collect::<String>()}));
+                    return false;
+                }
+                if let Some(binding) = &record.binding_id {
+                    let _ = self.start_relay(key, binding, generation);
+                }
+                if record.is_workspace()
+                    && boot::healthy(&self.http, record.port, 20).await.is_err()
+                {
+                    return self
+                        .report_lost(key, &record, generation, "workspace agent not serving")
+                        .await;
+                }
+                true
+            }
+        }
+    }
+
+    /// Records loss with System, which fences the generation and revokes its key.
+    /// A workspace is then replaced through System's pending provision; a thread
+    /// is held for explicit recovery. True once System holds the outcome.
+    async fn report_lost(
+        &mut self,
+        key: &str,
+        record: &Record,
+        generation: i64,
+        reason: &str,
+    ) -> bool {
+        self.unforward(key).await;
+        let (event, body) = match key.strip_prefix("workspace:") {
+            Some(project) => (
+                "workspace_lost",
+                json!({"action": "workspace_lost", "projectId": project,
+                    "generation": generation, "reason": reason}),
+            ),
+            None => (
+                "thread_lost",
+                json!({"action": "lost", "threadId": key, "generation": generation,
+                    "reason": reason}),
+            ),
+        };
+        match self.api(body).await {
+            Ok(_) => {
+                self.store.record(json!({"event": event, "subject": key,
+                    "sandboxId": record.sandbox_id, "generation": generation, "reason": reason}));
+                true
+            }
+            // A newer generation or an already recorded loss: System holds the outcome.
+            Err(error) if format!("{error:#}").contains("409") => {
+                self.store
+                    .record(json!({"event": "loss_already_recorded", "subject": key,
+                    "generation": generation}));
+                true
+            }
+            Err(error) => {
+                self.store.record(json!({"event": "recovery_pending", "subject": key,
+                    "generation": generation, "error": format!("{error:#}").chars().take(200).collect::<String>()}));
+                false
             }
         }
     }
@@ -712,7 +818,15 @@ impl Owner {
             tokio::time::sleep(Duration::from_secs(5)).await;
             self.store
                 .record(json!({"event": "forward_restarted", "subject": key}));
-            self.forward(&key).await?;
+            // An exited forward may mean the sandbox is gone: ask the provider
+            // instead of failing the owner or reopening a forward to nothing.
+            if let Some(mut forward) = self.forwards.remove(&key) {
+                let _ = forward.agent.start_kill();
+                let _ = forward.relay.start_kill();
+            }
+            if !self.reconcile(&key, "forward exited").await {
+                self.unverified.insert(key);
+            }
         }
         Ok(())
     }
