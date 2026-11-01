@@ -59,10 +59,7 @@ impl Authority {
                 .json(body)
                 .send()
                 .await?;
-            ensure!(
-                response.status().is_success(),
-                "Studio denied model access"
-            );
+            ensure!(response.status().is_success(), "Studio denied model access");
             let mut bytes = Vec::new();
             let mut stream = response.bytes_stream();
             while let Some(chunk) = stream.next().await {
