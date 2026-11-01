@@ -43,8 +43,36 @@ then obtains a bounded token from its existing service identity and uses the
 authenticated OpenShell API. It retains no client secrets and removes temporary
 tunnels and credentials. Browser evidence, runtime observations, and scoped
 namespace logs and restart diagnostics remain in private immutable release
-storage. Shared OpenShell, Access, preview, and identity services are not replaced
-by this cohort; track updates affect the enrolled tenant workloads only.
+storage. Track updates affect the enrolled tenant workloads only. Changed shared
+dependencies use separate cohort services; the protected installation's shared
+OpenShell, Access, preview, and identity services remain unchanged.
+
+For an isolated dependency cohort, supply these fields together in the existing
+private qualification configuration:
+
+- `preview_host_prefix`: `pv-r` followed by the first 12 hexadecimal characters of
+  the frozen release digest, without a trailing hyphen. The preview host adds
+  `-` and its 32-character identifier. Ordinary previews retain the `pv` default.
+- `release_cohort`: the cleanup-only descriptor produced from the applied
+  cohort's resource receipt. It binds the release, enrollment workflow run,
+  expiry, cluster locations, and resource UIDs; it contains no deployment keys.
+- `release_test_services`: the matching service descriptor with cohort endpoints,
+  tenant IDs, and the public CA certificate. Do not supply the CA private key or
+  an operator's deployment configuration to the release workflow.
+
+Use the [SRE cohort operator guide](https://github.com/gethamster/oss-sre/blob/main/sandbox-runtime/RELEASE_COHORT.md)
+to apply the isolated services and generate both descriptors. Their release,
+workflow run, expiry, and preview prefix must agree. The workflow refreshes only
+the owned cohort Preview service after all tenants in the stage are ready, then
+waits for that rollout before starting public browser checks and observation.
+It uses the tenants' normal identities and enables no authentication bypass.
+
+After qualification, the workflow verifies every release-owned tenant deletion
+before invoking the SRE cohort cleanup command. That command requires the reserved team and sandbox
+namespaces for all three test tenants to be absent and checks each remaining resource's
+UID and release ownership before deleting it. Cleanup remains available after
+the two-hour expiry. Its verified result is bound into the signed cleanup
+evidence; a cleanup failure leaves the release incomplete.
 
 ## Explicit baseline repair
 
