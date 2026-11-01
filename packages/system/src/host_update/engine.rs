@@ -26,6 +26,21 @@ pub trait Host {
     fn installed(&self) -> Result<Value>;
     fn health(&self) -> Result<Value>;
     fn apply(&self, catalog: &Path, services: &[String]) -> Result<Value>;
+    fn transition(
+        &self,
+        catalog: &Path,
+        services: &[String],
+        previous: &Value,
+        retired: &std::collections::BTreeSet<String>,
+        controller_changed: bool,
+    ) -> Result<Value> {
+        let _ = (previous, controller_changed);
+        ensure!(
+            retired.is_empty(),
+            "host does not support explicit service retirement"
+        );
+        self.apply(catalog, services)
+    }
     fn quiesce(&self) -> Result<()>;
     fn resume(&self) -> Result<Value>;
     fn cleanup(&self, _retained: &std::collections::BTreeSet<String>) -> Result<()> {
@@ -44,6 +59,23 @@ impl Host for NativeHost {
     }
     fn apply(&self, catalog: &Path, services: &[String]) -> Result<Value> {
         crate::native_host::apply_catalog(&self.config_path, catalog, services)
+    }
+    fn transition(
+        &self,
+        catalog: &Path,
+        services: &[String],
+        previous: &Value,
+        retired: &std::collections::BTreeSet<String>,
+        controller_changed: bool,
+    ) -> Result<Value> {
+        crate::native_host::transition_catalog(
+            &self.config_path,
+            catalog,
+            services,
+            previous,
+            retired,
+            controller_changed,
+        )
     }
     fn quiesce(&self) -> Result<()> {
         crate::native_host::quiesce(&self.config_path)?;
@@ -238,6 +270,7 @@ impl<'a> Engine<'a> {
     }
 }
 mod control;
+mod retirement;
 #[cfg(test)]
 mod tests;
 mod tracks;

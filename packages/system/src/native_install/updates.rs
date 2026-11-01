@@ -201,6 +201,26 @@ pub(crate) fn apply(
     services: &[String],
     private_input: Option<&Path>,
 ) -> Result<Value> {
+    transition(
+        state,
+        scope,
+        path,
+        services,
+        private_input,
+        &Value::Null,
+        &BTreeSet::new(),
+    )
+}
+
+pub(crate) fn transition(
+    state: &Path,
+    scope: &str,
+    path: &Path,
+    services: &[String],
+    private_input: Option<&Path>,
+    previous_catalog: &Value,
+    retired: &BTreeSet<String>,
+) -> Result<Value> {
     let state = paths::state(state, false)?;
     let previous = read_receipt(&state, scope)?;
     let offset = recorded_offset(&previous)?;
@@ -213,15 +233,38 @@ pub(crate) fn apply(
                 .all(|name| next.profile.services.contains_key(name)),
         "update service selection is invalid"
     );
-    ensure!(
-        previous
-            .catalog
-            .profile
-            .services
-            .keys()
-            .all(|name| next.profile.services.contains_key(name)),
-        "native update cannot remove installed services"
-    );
+    let removed = previous
+        .catalog
+        .profile
+        .services
+        .keys()
+        .filter(|name| !next.profile.services.contains_key(*name))
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    // A retry may already have installed the next receipt; the journal remains authoritative.
+    if !retired.is_empty() {
+        let old: Catalog = serde_json::from_value(previous_catalog.clone())?;
+        ensure!(
+            old.profile
+                .services
+                .keys()
+                .filter(|name| !next.profile.services.contains_key(*name))
+                .cloned()
+                .collect::<BTreeSet<_>>()
+                == *retired,
+            "retired service set differs from verified old catalog"
+        );
+        ensure!(
+            previous.catalog.profile.artifacts == old.profile.artifacts
+                || previous.catalog.profile.artifacts == next.profile.artifacts,
+            "installed services differ from migration journal"
+        );
+    } else {
+        ensure!(
+            removed.is_empty(),
+            "native update cannot remove installed services"
+        );
+    }
     let parent = path.parent().context("staged catalog directory missing")?;
     let profile = tempfile::NamedTempFile::new_in(parent)?;
     write_json(profile.path(), &next.profile)?;
@@ -263,6 +306,24 @@ pub(crate) fn apply(
         .filter(|name| previous.catalog.profile.services.contains_key(*name))
         .cloned()
         .collect();
+    if !retired.is_empty() {
+        let old: Catalog = serde_json::from_value(previous_catalog.clone())?;
+        for name in retired {
+            if let Some(actual) = previous.catalog.profile.services.get(name) {
+                let expected = old
+                    .profile
+                    .services
+                    .get(name)
+                    .context("retired service missing")?;
+                ensure!(
+                    actual.artifact == expected.artifact
+                        && actual.executable == expected.executable,
+                    "retired process identity differs from signed catalog"
+                );
+            }
+        }
+        runtime::stop_selected(&old, &state, &retired.iter().cloned().collect::<Vec<_>>())?;
+    }
     runtime::stop_selected(&previous.catalog, &state, &existing)?;
     configure::write(&next, &state)?;
     write_json(

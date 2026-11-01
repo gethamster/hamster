@@ -28,6 +28,8 @@ pub(super) struct Options {
     pub version: Option<String>,
     pub config: PathBuf,
     pub track: Option<crate::release_tracks::Track>,
+    pub retired_services: std::collections::BTreeSet<String>,
+    pub expected_manifest_digest: Option<String>,
 }
 pub(super) fn options(args: &[String]) -> Result<Options> {
     let mut action = None;
@@ -35,6 +37,8 @@ pub(super) fn options(args: &[String]) -> Result<Options> {
     let mut version = None;
     let mut config = None;
     let mut track = None;
+    let mut retired_services = std::collections::BTreeSet::new();
+    let mut expected_manifest_digest = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let next = match arg.as_str() {
@@ -74,6 +78,27 @@ pub(super) fn options(args: &[String]) -> Result<Options> {
             "--track" => {
                 ensure!(track.is_none(), "duplicate track selector");
                 track = Some(args.next().context("track requires an identity")?.parse()?);
+                None
+            }
+            "--retire-service" => {
+                let name = args
+                    .next()
+                    .context("retire-service requires a service identity")?;
+                ensure!(
+                    identifier(name) && retired_services.insert(name.clone()),
+                    "invalid or duplicate retired service"
+                );
+                None
+            }
+            "--expected-manifest-digest" => {
+                let digest = args
+                    .next()
+                    .context("expected-manifest-digest requires a digest")?;
+                ensure!(
+                    expected_manifest_digest.is_none() && super::model::hex(digest, 64),
+                    "invalid or duplicate expected manifest digest"
+                );
+                expected_manifest_digest = Some(digest.clone());
                 None
             }
             "--host-config" => {
@@ -118,6 +143,23 @@ pub(super) fn options(args: &[String]) -> Result<Options> {
         action != Action::Unpin || version.is_none(),
         "unpin does not accept a version"
     );
+    ensure!(
+        retired_services.is_empty()
+            || (matches!(action, Action::Plan | Action::Apply)
+                && component.is_none()
+                && version.is_none()),
+        "retirement requires a complete track plan or explicit apply"
+    );
+    ensure!(
+        expected_manifest_digest.is_none() || !retired_services.is_empty(),
+        "expected digest requires explicit retirement"
+    );
+    ensure!(
+        retired_services.is_empty()
+            || action != Action::Apply
+            || expected_manifest_digest.is_some(),
+        "retirement apply requires the reviewed expected manifest digest"
+    );
     Ok(Options {
         action,
         request: Request {
@@ -126,6 +168,8 @@ pub(super) fn options(args: &[String]) -> Result<Options> {
         version,
         config: config.unwrap_or_else(|| PathBuf::from("/etc/system/host.json")),
         track,
+        retired_services,
+        expected_manifest_digest,
     })
 }
 fn checked_config(path: &Path) -> Result<crate::native_host::Config> {
@@ -148,6 +192,13 @@ pub(super) fn run(args: &[String]) -> Result<Value> {
     let engine = Engine::new(&config, &source, &host)?;
     if let Some(track) = options.track {
         engine.select_track(track)?;
+    }
+    if !options.retired_services.is_empty() {
+        return engine.retire_services(
+            options.action == Action::Plan,
+            &options.retired_services,
+            options.expected_manifest_digest.as_deref(),
+        );
     }
     if options.version.is_none() && options.request.artifact.is_none() {
         let selected = match options.action {
@@ -276,5 +327,50 @@ mod tests {
             assert!(!state.join(".maintenance.lock").exists());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod retirement_tests {
+    use super::*;
+    #[test]
+    fn retirement_flags_are_explicit_and_not_background_capabilities() {
+        let parse =
+            |args: &[&str]| options(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(parse(&["--plan", "--retire-service", "admission"]).is_ok());
+        assert!(parse(&["--apply", "--retire-service", "admission"]).is_err());
+        let digest = "a".repeat(64);
+        assert!(
+            parse(&[
+                "--apply",
+                "--retire-service",
+                "admission",
+                "--expected-manifest-digest",
+                &digest
+            ])
+            .is_ok()
+        );
+        for op in ["--poll", "--status", "--rollback"] {
+            assert!(
+                parse(&[
+                    op,
+                    "--retire-service",
+                    "admission",
+                    "--expected-manifest-digest",
+                    &digest
+                ])
+                .is_err()
+            );
+        }
+        assert!(
+            parse(&[
+                "--plan",
+                "--retire-service",
+                "admission",
+                "--retire-service",
+                "admission"
+            ])
+            .is_err()
+        );
     }
 }

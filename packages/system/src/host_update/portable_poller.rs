@@ -65,6 +65,53 @@ fn definition(
     ))
 }
 
+/// Read only this installation's existing launchd definition for GC retention.
+pub(super) fn registered_launcher_digest(state: &Path) -> Result<Option<String>> {
+    use std::os::unix::fs::MetadataExt;
+    let Some(home) = std::env::var_os("HOME") else {
+        return Ok(None);
+    };
+    let identity = format!("{:x}", Sha256::digest(state.as_os_str().as_encoded_bytes()));
+    let path = PathBuf::from(home)
+        .join("Library/LaunchAgents")
+        .join(format!(
+            "dev.hamster.system.updates.{}.plist",
+            &identity[..16]
+        ));
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(value) => value,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        metadata.is_file()
+            && metadata.uid() == unsafe { libc::geteuid() }
+            && metadata.mode() & 0o022 == 0
+            && metadata.len() <= 64 * 1024,
+        "untrusted updater definition; cleanup held"
+    );
+    registered_digest(&fs::read_to_string(path)?, state).map(Some)
+}
+fn registered_digest(plist: &str, state: &Path) -> Result<String> {
+    let prefix = format!(
+        "<key>ProgramArguments</key><array><string>{}/",
+        xml(&state.join("updates/launchers").to_string_lossy())
+    );
+    let remainder = plist
+        .split_once(&prefix)
+        .context("unrecognized updater definition; cleanup held")?
+        .1;
+    let (digest, suffix) = remainder
+        .split_once("/system</string>")
+        .context("invalid updater launcher; cleanup held")?;
+    ensure!(
+        super::model::hex(digest, 64)
+            && suffix.starts_with("<string>update</string><string>--poll</string>"),
+        "invalid updater launcher; cleanup held"
+    );
+    Ok(digest.into())
+}
+
 pub(super) fn register(engine: &Engine<'_>, scope: &str, config: Option<&Path>) -> Result<()> {
     if !cfg!(target_os = "macos") || cfg!(test) {
         return Ok(());
@@ -73,6 +120,13 @@ pub(super) fn register(engine: &Engine<'_>, scope: &str, config: Option<&Path>) 
     let selected = engine.selected_catalog()?;
     let launcher = portable_launcher::stage_selected(&engine.config.state_dir, &selected)?
         .context("automatic updates require a verified System helper")?;
+    let digest = selected["profile"]["artifacts"]["system-helper"]["sha256"]
+        .as_str()
+        .context("selected helper digest missing")?;
+    engine.state.write(
+        "poller-launcher.json",
+        &serde_json::json!({"sha256":digest}),
+    )?;
     let (label, plist) = definition(&engine.config.state_dir, scope, &launcher, config)?;
     let home =
         PathBuf::from(std::env::var_os("HOME").context("installation owner home unavailable")?);
@@ -127,6 +181,16 @@ pub(super) fn register(engine: &Engine<'_>, scope: &str, config: Option<&Path>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_registration_retains_exact_anchor_after_later_helper_updates() -> Result<()> {
+        let state = Path::new("/Users/test/state & work");
+        let digest = "a".repeat(64);
+        let launcher = state.join("updates/launchers").join(&digest).join("system");
+        let (_, plist) = definition(state, "local", &launcher, None)?;
+        assert_eq!(registered_digest(&plist, state)?, digest);
+        assert!(registered_digest(&plist, Path::new("/unrelated")).is_err());
+        Ok(())
+    }
     #[test]
     fn launchd_uses_verified_installation_helper_without_shell_or_studio() -> Result<()> {
         let (label, plist) = definition(

@@ -28,6 +28,23 @@ pub fn apply_catalog(
 ) -> Result<Value> {
     lifecycle::apply_catalog(config_path, catalog_path, services)
 }
+pub(crate) fn transition_catalog(
+    config_path: &Path,
+    catalog_path: &Path,
+    services: &[String],
+    previous: &Value,
+    retired: &std::collections::BTreeSet<String>,
+    controller_changed: bool,
+) -> Result<Value> {
+    lifecycle::transition_catalog(
+        config_path,
+        catalog_path,
+        services,
+        previous,
+        retired,
+        controller_changed,
+    )
+}
 pub fn health(config_path: &Path, services: &[String]) -> Result<Value> {
     lifecycle::health(config_path, services)
 }

@@ -66,6 +66,16 @@ pub struct Journal {
     pub services: Vec<String>,
     pub before: Selection,
     pub proposed: Applied,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migration: Option<Migration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_observation: Option<TrackObservation>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Migration {
+    pub manifest_digest: String,
+    pub retired_services: std::collections::BTreeSet<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

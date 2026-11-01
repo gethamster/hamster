@@ -271,7 +271,7 @@ fn protect_state(config: &Config, catalog: &Value) -> Result<()> {
     }
     Ok(())
 }
-fn write_units(config: &Config, catalog: &Value) -> Result<()> {
+fn unit_directory(config: &Config) -> Result<PathBuf> {
     let directory = PathBuf::from("/etc/systemd/system");
     #[cfg(test)]
     let directory = if super::mock::enabled() {
@@ -283,6 +283,11 @@ fn write_units(config: &Config, catalog: &Value) -> Result<()> {
     } else {
         directory
     };
+    let _ = config;
+    Ok(directory)
+}
+fn write_units(config: &Config, catalog: &Value) -> Result<()> {
+    let directory = unit_directory(config)?;
     fs::create_dir_all(&directory)?;
     for (name, content) in units::render(config, catalog)? {
         fs::write(directory.join(name), content)?;
@@ -462,11 +467,66 @@ pub(super) fn health(path: &Path, services: &[String]) -> Result<Value> {
     )
 }
 pub(super) fn apply_catalog(path: &Path, source: &Path, services: &[String]) -> Result<Value> {
+    let config = Config::read(path)?;
+    let raw = host::load(source)?;
+    let names = selected(&raw, services)?;
+    transition_catalog(
+        path,
+        source,
+        &names,
+        &catalog(&config)?,
+        &Default::default(),
+        names
+            .iter()
+            .any(|name| raw["profile"]["services"][name]["artifact"] == "system-helper"),
+    )
+}
+
+pub(super) fn transition_catalog(
+    path: &Path,
+    source: &Path,
+    services: &[String],
+    previous: &Value,
+    retired: &std::collections::BTreeSet<String>,
+    controller_changed: bool,
+) -> Result<Value> {
     root()?;
     let config = Config::read(path)?;
     maintenance::available(&config)?;
     let raw = host::load(source)?;
-    let selected = selected(&raw, services)?;
+    let names = units::names(&raw)?;
+    ensure!(
+        services.iter().all(|name| names.contains(name)),
+        "unknown selected host service"
+    );
+    let selected = services.to_vec(); // Empty means controller-only, never all services.
+    let installed = catalog(&config)?;
+    ensure!(
+        installed["profile"]["artifacts"] == previous["profile"]["artifacts"]
+            || installed["profile"]["artifacts"] == raw["profile"]["artifacts"],
+        "host differs from migration journal"
+    );
+    let removed = units::names(previous)?
+        .into_iter()
+        .filter(|name| !names.contains(name))
+        .collect::<std::collections::BTreeSet<_>>();
+    ensure!(
+        removed == *retired,
+        "host retirement set differs from verified catalogs"
+    );
+    let directory = unit_directory(&config)?;
+    let previous_units = units::render(&config, previous)?;
+    for name in retired {
+        let filename = format!("system-native-{name}.service");
+        let file = directory.join(&filename);
+        if file.exists() {
+            ensure!(
+                fs::symlink_metadata(&file)?.is_file()
+                    && fs::read_to_string(&file)? == previous_units[&filename],
+                "retired unit differs from owned definition"
+            );
+        }
+    }
     // All staged archives remain checksum-verified; baked artifacts are reused by digest.
     let needs_prepare = raw["profile"]["artifacts"]
         .as_object()
@@ -481,16 +541,26 @@ pub(super) fn apply_catalog(path: &Path, source: &Path, services: &[String]) -> 
     if needs_prepare {
         host::prepare_updates(&config, source)?;
     }
+    for name in units::names(previous)?
+        .iter()
+        .rev()
+        .filter(|name| retired.contains(*name))
+    {
+        let filename = format!("system-native-{name}.service");
+        systemctl(&["stop", &filename])?;
+        let file = directory.join(&filename);
+        if file.exists() {
+            systemctl(&["disable", &filename])?;
+            fs::remove_file(file)?;
+        }
+    }
     for name in selected.iter().rev() {
         systemctl(&["stop", &format!("system-native-{name}.service")])?;
     }
     let rendered = host::render(&config, source)?;
     config::private_json(&config.state_dir.join("host-catalog.json"), &rendered)?;
     protect_state(&config, &rendered)?;
-    if selected
-        .iter()
-        .any(|name| rendered["profile"]["services"][name]["artifact"] == "system-helper")
-    {
+    if controller_changed {
         let target = PathBuf::from("/usr/local/bin/system");
         #[cfg(test)]
         let target = if super::mock::enabled() {
