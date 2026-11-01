@@ -140,3 +140,13 @@ high-availability or storage-recovery requirement.
 Releases promotes an accepted immutable checkpoint and artifact through its API.
 Source may live in WALGIT or an external Git remote. Promotion does not depend on
 a GitHub event, change branch protections, or bypass source policy.
+
+## License
+
+Hamster-authored work and modifications are source-available under the
+[Apache License 2.0 with the Commons Clause License Condition v1.0](LICENSE).
+The Commons Clause restricts selling the software as defined in the license;
+this combination is not an OSI-approved open-source license.
+
+Third-party and upstream materials retain their own licenses and copyright
+notices. Licenses already granted for earlier versions remain in effect.

@@ -35,5 +35,6 @@
     "typescript": "^7.0.2",
     "vite": "^8.3.4",
     "ws": "^8.22.0"
-  }
+  },
+  "license": "SEE LICENSE IN ../../../LICENSE"
 }
