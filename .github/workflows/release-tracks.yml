@@ -13,6 +13,15 @@ on:
         required: false
         default: true
         type: boolean
+      repair_general_baseline:
+        description: Explicitly repair general baseline coverage for the frozen release candidate
+        required: false
+        default: false
+        type: boolean
+      candidate_digest:
+        description: Frozen release candidate digest; required only for an explicit baseline repair
+        required: false
+        type: string
   schedule:
     - cron: '*/5 * * * *'
 permissions:
@@ -77,6 +86,8 @@ jobs:
           persist-credentials: false
       - name: Check release automation
         run: |
+          python3 -B scripts/release_production_tests_test.py
+          node --test scripts/release-public-smoke.test.mjs
           env -u SYSTEM_PROJECT_ID -u SYSTEM_ARTIFACT_BUCKET -u SYSTEM_STATE_BUCKET \
             -u SYSTEM_INSTANCE_ID -u SYSTEM_KMS_KEY \
             python3 -B scripts/update-release-tracks-test.py release-tools/scripts
@@ -99,8 +110,10 @@ jobs:
         env:
           EVENT_URI: ${{ github.event.client_payload.event_uri || inputs.event_uri }}
           VALIDATE_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.validate_only }}
+          REPAIR_BASELINE: ${{ github.event_name == 'workflow_dispatch' && inputs.repair_general_baseline }}
         run: |
           if [ "$VALIDATE_ONLY" = true ]; then echo 'kind=preflight' >> "$GITHUB_OUTPUT";
+          elif [ "$REPAIR_BASELINE" = true ]; then echo 'kind=baseline' >> "$GITHUB_OUTPUT";
           elif [ -n "$EVENT_URI" ]; then echo 'kind=component' >> "$GITHUB_OUTPUT";
           else echo 'kind=reconcile' >> "$GITHUB_OUTPUT"; fi
       - uses: google-github-actions/auth@v2
@@ -108,10 +121,29 @@ jobs:
           workload_identity_provider: ${{ vars.SYSTEM_RELEASE_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.SYSTEM_RELEASE_SERVICE_ACCOUNT }}
       - uses: google-github-actions/setup-gcloud@v2
+      - uses: actions/setup-node@v4
+        if: steps.operation.outputs.kind == 'reconcile' || steps.operation.outputs.kind == 'baseline'
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/studio/web/package-lock.json
+      - name: Install production browser test dependencies
+        if: steps.operation.outputs.kind == 'reconcile' || steps.operation.outputs.kind == 'baseline'
+        working-directory: apps/studio/web
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Install existing OpenShell protocol client for preview fixtures
+        if: steps.operation.outputs.kind == 'reconcile' || steps.operation.outputs.kind == 'baseline'
+        run: |
+          python3 -m pip install grpcio==1.75.1 grpcio-tools==1.75.1
+          python3 -B scripts/test_release_fixture_identity.py
+          python3 -B scripts/test_release_fixture_transport.py
+          python3 -B scripts/test_release_preview_fixture.py
       - uses: dtolnay/rust-toolchain@stable
-        if: steps.operation.outputs.kind == 'reconcile'
+        if: steps.operation.outputs.kind == 'reconcile' || steps.operation.outputs.kind == 'baseline'
       - uses: Swatinem/rust-cache@v2
-        if: steps.operation.outputs.kind == 'reconcile'
+        if: steps.operation.outputs.kind == 'reconcile' || steps.operation.outputs.kind == 'baseline'
         with:
           workspaces: |
             . -> target
@@ -129,13 +161,31 @@ jobs:
           EVENT_URI: ${{ github.event.client_payload.event_uri || inputs.event_uri }}
         run: python3 scripts/release-track-automation.py component --tools-dir release-tools/scripts --event-uri "$EVENT_URI"
       - name: Reconcile qualified releases
-        if: steps.operation.outputs.kind == 'reconcile'
+        if: steps.operation.outputs.kind == 'reconcile' || steps.operation.outputs.kind == 'baseline'
         env:
           GH_TOKEN: ${{ steps.release-proposal-token.outputs.token }}
           PREVIEW_SECONDS: ${{ vars.SYSTEM_RELEASE_PREVIEW_SECONDS || '300' }}
           EARLY_SECONDS: ${{ vars.SYSTEM_RELEASE_EARLY_SECONDS || '1800' }}
+          RELEASE_TEST_CONFIG: ${{ secrets.SYSTEM_RELEASE_TEST_CONFIG }}
+          RELEASE_OPERATION: ${{ steps.operation.outputs.kind }}
+          CANDIDATE_DIGEST: ${{ inputs.candidate_digest }}
         run: |
-          python3 scripts/release-track-automation.py reconcile --tools-dir release-tools/scripts --observations 32 --preview-seconds "$PREVIEW_SECONDS" --early-seconds "$EARLY_SECONDS"
+          umask 077
+          export SYSTEM_RELEASE_TEST_CONFIG_FILE="$RUNNER_TEMP/system-release-tests.json"
+          python3 - <<'PYCONFIG'
+          import os, pathlib
+          value = os.environ.pop('RELEASE_TEST_CONFIG', '')
+          if not value:
+              raise SystemExit('Private production release-test configuration is required.')
+          pathlib.Path(os.environ['SYSTEM_RELEASE_TEST_CONFIG_FILE']).write_text(value)
+          PYCONFIG
+          unset RELEASE_TEST_CONFIG
+          trap 'rm -f "$SYSTEM_RELEASE_TEST_CONFIG_FILE"' EXIT
+          if [ "$RELEASE_OPERATION" = baseline ]; then
+            python3 scripts/release-track-automation.py baseline --tools-dir release-tools/scripts --candidate-digest "$CANDIDATE_DIGEST"
+          else
+            python3 scripts/release-track-automation.py reconcile --tools-dir release-tools/scripts --observations 32 --preview-seconds "$PREVIEW_SECONDS" --early-seconds "$EARLY_SECONDS"
+          fi
       - name: Report bounded SDK failure categories
         if: failure()
         run: |
