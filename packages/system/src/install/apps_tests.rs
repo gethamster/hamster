@@ -1,5 +1,7 @@
 use super::super::{InstallOptions, ReleaseSource};
 use super::*;
+#[path = "apps_environment_migration_tests.rs"]
+mod environment_migration;
 #[path = "apps_owner_update_fixtures.rs"]
 mod owner_update_fixtures;
 fn candidate(root: &Path) -> PreparedInstall {
@@ -481,6 +483,16 @@ fn changed_authored_owner_retains_original_listener_state_and_selects_new_defaul
     fs::create_dir_all(&p.agent_root).unwrap();
     let mut old = read(&p).unwrap();
     old.native_package_root = p.agent_root.clone();
+    for (canonical, legacy) in [
+        ("ADAM_STUDIO_TOOLS_URL", "ADAM_FOUNDRY_TOOLS_URL"),
+        (
+            "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON",
+            "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON",
+        ),
+    ] {
+        let value = old.native_env.remove(canonical).unwrap();
+        old.native_env.insert(legacy.into(), value);
+    }
     write(&p, &old).unwrap();
     let old_env = old.native_env.clone();
     core_environment(temp.path());
