@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import re
 import select
-import shlex
 import subprocess
 import time
 import uuid
@@ -90,36 +89,15 @@ def stable_selection(manager, config):
     for tenant in config['protected_tenant_ids']:
         standalone = config.get('protected_standalone', {}).get(tenant)
         if standalone:
-            if standalone.get('report_uri'):
-                observed = protected_report(standalone)
-                expected = hashlib.sha256(json.dumps(config['general_entry'], sort_keys=True,
-                    separators=(',', ':')).encode()).hexdigest()
-                require(observed.get('tenant_id') == tenant
-                        and observed.get('installed_track') == 'general-release'
-                        and observed.get('manifest_digest') == expected
-                        and observed.get('general_release_only') is True,
-                        'Protected collector differs from signed general release')
-                result[tenant] = expected
-                continue
-            path = standalone['state_file']
-            require(path.startswith('/') and '\n' not in path, 'Invalid protected state path')
-            program = ('import json,os,stat; p=' + repr(path) + '; '
-                       'f=os.open(p,os.O_RDONLY|os.O_NOFOLLOW); s=os.fstat(f); '
-                       'assert stat.S_ISREG(s.st_mode) and s.st_uid==0 and s.st_mode & 0o022==0; '
-                       'x=json.load(os.fdopen(f)); '
-                       'print(json.dumps({"track":x.get("track"),"installed_track":x.get("applied_track"),'
-                       '"entry":x.get("applied_entry")}))')
-            require(Path(standalone['ssh_key_file']).is_file(), 'Protected probe requires an existing SSH key')
-            raw = subprocess.check_output(['gcloud', 'compute', 'ssh', standalone['instance'],
-                '--project=' + standalone['project'], '--zone=' + standalone['zone'],
-                '--tunnel-through-iap', '--quiet', '--ssh-key-file=' + standalone['ssh_key_file'],
-                '--command=sudo python3 -c ' + shlex.quote(program)], text=True)
-            observed = json.loads(raw)
-            require(observed['track'] == observed['installed_track'] == 'general-release'
-                    and observed['entry'] == config['general_entry'],
-                    'Protected standalone installation differs from signed general release')
-            result[tenant] = hashlib.sha256(json.dumps(observed['entry'], sort_keys=True,
+            observed = protected_report(standalone)
+            expected = hashlib.sha256(json.dumps(config['general_entry'], sort_keys=True,
                 separators=(',', ':')).encode()).hexdigest()
+            require(observed.get('tenant_id') == tenant
+                    and observed.get('installed_track') == 'general-release'
+                    and observed.get('manifest_digest') == expected
+                    and observed.get('general_release_only') is True,
+                    'Protected collector differs from signed general release')
+            result[tenant] = expected
             continue
         view = manager.call('GET', '/v1/tenants/' + tenant + '/runtime')
         observed = view.get('observed') or {}
