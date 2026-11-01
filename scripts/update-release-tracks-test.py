@@ -508,13 +508,19 @@ class AutomationTests(unittest.TestCase):
 
     def test_outbox_missing_is_distinct_from_access_failure(self):
         import subprocess
-        missing = subprocess.CompletedProcess([], 1, stdout=b'', stderr=b'No URLs matched')
-        denied = subprocess.CompletedProcess([], 1, stdout=b'', stderr=b'Permission denied')
-        with mock.patch.object(automation.subprocess, 'run', return_value=missing):
-            self.assertIsNone(automation.pending_component(Path('/tmp'), Path('/tmp')))
-        with mock.patch.object(automation.subprocess, 'run', return_value=denied):
-            with self.assertRaises(RuntimeError):
-                automation.pending_component(Path('/tmp'), Path('/tmp'))
+        missing = (b'ERROR: (gcloud.storage.cat) The following URLs matched no objects or files:\n'
+                   b'gs://oss-foundry-system-artifacts/channels/component-events.json\n')
+        for stderr in (b'No URLs matched', missing):
+            response = subprocess.CompletedProcess([], 1, stdout=b'', stderr=stderr)
+            with self.subTest(stderr=stderr), mock.patch.object(automation.subprocess, 'run', return_value=response):
+                self.assertIsNone(automation.pending_component(Path('/tmp'), Path('/tmp')))
+        for stderr in (b'Permission denied', b'ERROR: (gcloud.storage.cat) HTTPError 403: Forbidden',
+                       missing.replace(b'component-events.json', b'other.json'),
+                       b'HTTPError 403: Forbidden\n' + missing):
+            response = subprocess.CompletedProcess([], 1, stdout=b'', stderr=stderr)
+            with self.subTest(stderr=stderr), mock.patch.object(automation.subprocess, 'run', return_value=response):
+                with self.assertRaises(RuntimeError):
+                    automation.pending_component(Path('/tmp'), Path('/tmp'))
 
     def test_outbox_cannot_fetch_a_foreign_or_mutable_object(self):
         import subprocess

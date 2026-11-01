@@ -107,7 +107,9 @@ def pending_component(root, tools):
     uri = 'gs://oss-foundry-system-artifacts/channels/component-events.json'
     result = subprocess.run(['gcloud', 'storage', 'cat', uri, '--project', 'oss-foundry'], capture_output=True)
     if result.returncode:
-        if b'No URLs matched' in result.stderr or b'NOT_FOUND' in result.stderr or b'not found: 404' in result.stderr:
+        missing = f'ERROR: (gcloud.storage.cat) The following URLs matched no objects or files:\n{uri}'.encode()
+        if (result.stderr.strip() == missing or b'No URLs matched' in result.stderr
+                or b'NOT_FOUND' in result.stderr or b'not found: 404' in result.stderr):
             return None
         raise RuntimeError('Cannot read the authenticated component publication outbox')
     if len(result.stdout) > 2 * 1024**2:
