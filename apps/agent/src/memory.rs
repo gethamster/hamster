@@ -1,11 +1,174 @@
-//! Studio owns memory. Adam recalls fresh, audience-filtered facts on every turn.
+//! Studio owns memory. Adam recalls fresh, audience-filtered facts on every turn and after
+//! compaction; the facts are private files Studio publishes (ADR 0011).
 use crate::client::StudioClient;
 use adam::{
     BoxError, BoxFuture, MemoryCompactionCompletedContext, MemoryProvider, MemoryRecallMessage,
     MemoryRecallResult, MemoryTurnStartedContext,
 };
 use adam_protocol::{ModelMessage, UserMessageContent};
-use serde_json::json;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// Characters of recalled memory injected per turn; Studio applies its own budget too.
+const RECALL_BUDGET: usize = 12000;
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryForget {
+    pub operation_id: String,
+    pub fact_id: String,
+    pub expected_version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemorySearch {
+    pub query: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum DreamAction {
+    Status,
+    Run,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DreamControl {
+    pub action: DreamAction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DreamRun {
+    pub run_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+pub enum DreamChange {
+    #[serde(rename_all = "camelCase")]
+    Create {
+        title: String,
+        body: String,
+        evidence: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        valid_until: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        supersedes: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Update {
+        fact_id: String,
+        expected_version: i64,
+        title: String,
+        body: String,
+        evidence: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        valid_until: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Retire {
+        fact_id: String,
+        expected_version: i64,
+        reason: String,
+        evidence: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DreamLesson {
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub applies_to: Vec<String>,
+    pub evidence: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DreamNoChange {
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DreamProposal {
+    pub run_id: String,
+    #[serde(default)]
+    pub changes: Vec<DreamChange>,
+    #[serde(default)]
+    pub lessons: Vec<DreamLesson>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_change: Option<DreamNoChange>,
+}
+
+/// One recalled fact as model context: citation, provenance and dated-context caution.
+fn fact_message(record: &Value) -> String {
+    let protection = if record["protected"] == true {
+        "protected"
+    } else {
+        "unprotected"
+    };
+    let dated = match record["dated"].as_str() {
+        Some("past") => format!(
+            " (dated context until {}; that date has passed and it is not known to have happened)",
+            record["validUntil"].as_str().unwrap_or("?")
+        ),
+        Some(_) => format!(
+            " (dated context until {})",
+            record["validUntil"].as_str().unwrap_or("?")
+        ),
+        None => String::new(),
+    };
+    format!(
+        "Remembered private fact [{}; {} {}; revision {}]{}: {} — {}",
+        record["citation"].as_str().unwrap_or("memory:?"),
+        record["origin"].as_str().unwrap_or("unknown"),
+        protection,
+        record["revision"].as_str().unwrap_or("?"),
+        dated,
+        record["title"].as_str().unwrap_or(""),
+        record["body"].as_str().unwrap_or(""),
+    )
+}
+
+/// Turns one recall page into bounded context, stating when it is not the whole set.
+fn recall_messages(memory: &Value, mut budget: usize) -> (Vec<MemoryRecallMessage>, usize) {
+    let mut messages = Vec::new();
+    let mut shown = 0usize;
+    for record in memory["items"].as_array().into_iter().flatten() {
+        let content = fact_message(record);
+        if content.len() > budget {
+            break;
+        }
+        budget -= content.len();
+        shown += 1;
+        messages.push(MemoryRecallMessage {
+            id: record["factId"].as_str().map(String::from),
+            content,
+        });
+    }
+    let total = memory["total"].as_u64().unwrap_or(shown as u64);
+    if memory["complete"] != true && total > shown as u64 {
+        let note = format!(
+            "Private memory shown above is partial: {shown} of {total} facts. Use system_memory_search to find the rest; do not treat absence here as absence from memory."
+        );
+        budget = budget.saturating_sub(note.len());
+        messages.push(MemoryRecallMessage {
+            id: None,
+            content: note,
+        });
+    }
+    (messages, budget)
+}
 
 pub struct StudioMemory;
 
@@ -39,23 +202,7 @@ async fn recall(
         return Ok(None);
     }
     let memory = client.execute("memory.recall", json!({"limit":20})).await?;
-    let mut messages = Vec::new();
-    let mut budget = 12000usize;
-    for record in memory["items"].as_array().into_iter().flatten() {
-        let body = record["body"].as_str().unwrap_or("");
-        let content = format!(
-            "Remembered fact [{}; version {}; {}]: {}",
-            record["id"], record["version"], record["origin"], body
-        );
-        if content.len() > budget {
-            continue;
-        }
-        budget -= content.len();
-        messages.push(MemoryRecallMessage {
-            id: record["id"].as_str().map(String::from),
-            content,
-        });
-    }
+    let (mut messages, mut budget) = recall_messages(&memory, RECALL_BUDGET);
     if !query.trim().is_empty()
         && budget > 1000
         && authority
@@ -125,13 +272,56 @@ impl MemoryProvider for StudioMemory {
     fn has_compaction_recall(&self) -> bool {
         true
     }
-    // Capture is deliberately absent: turns aren't facts, and model inference must cite evidence
-    // through the durable memory.remember capability, preserving explicit human instructions.
+    // Capture is deliberately absent here: Studio records verified human messages as
+    // bounded dreaming evidence when the person enabled it, so the model cannot forge it.
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recall_cites_provenance_and_states_partial_sets() {
+        let page = json!({"items":[
+            {"factId":"f1","citation":"memory:f1@2","origin":"explicit","protected":true,"revision":"r1","title":"Tables","body":"Prefers decision tables."},
+            {"factId":"f2","citation":"memory:f2@1","origin":"inferred","protected":false,"revision":"r1","title":"Demo","body":"Demo planned.","validUntil":"2026-11-01","dated":"past"}],
+            "total":5,"complete":false});
+        let (messages, _) = recall_messages(&page, RECALL_BUDGET);
+        assert_eq!(messages.len(), 3);
+        assert!(
+            messages[0]
+                .content
+                .contains("memory:f1@2; explicit protected; revision r1")
+        );
+        assert!(messages[1].content.contains("not known to have happened"));
+        assert!(messages[2].content.contains("2 of 5"));
+        assert!(messages[2].id.is_none());
+        let complete = json!({"items":[],"total":0,"complete":true});
+        assert!(recall_messages(&complete, RECALL_BUDGET).0.is_empty());
+        // A tight budget truncates in order and still reports the remainder truthfully.
+        let (tight, _) = recall_messages(&page, 120);
+        assert!(tight.last().unwrap().content.contains(" of 5 facts"));
+    }
+
+    #[test]
+    fn dream_proposals_serialize_to_studio_arguments() {
+        let proposal = DreamProposal {
+            run_id: "run".into(),
+            changes: vec![DreamChange::Create {
+                title: "Tables".into(),
+                body: "Prefers tables".into(),
+                evidence: vec!["e1".into()],
+                valid_until: None,
+                supersedes: vec![],
+            }],
+            lessons: vec![],
+            no_change: None,
+        };
+        assert_eq!(
+            serde_json::to_value(proposal).unwrap(),
+            json!({"runId":"run","changes":[{"action":"create","title":"Tables","body":"Prefers tables","evidence":["e1"]}],"lessons":[]})
+        );
+    }
 
     #[test]
     fn only_trusted_grant_bound_finish_phase_skips_recall() {

@@ -123,6 +123,66 @@ fn specs() -> Vec<Spec> {
             read_only: true,
         },
         Spec {
+            name: "memory_remember",
+            operation: "memory.remember",
+            description: "Remember a private fact or preference for you alone, immediately and durably. Use origin explicit only for something you were directly asked to remember. Omit factId to add a fact; pass factId and expectedVersion to correct one. The receipt names the fact, version, private scope and outcome (created, updated, confirmed, unchanged or restored). Retry an uncertain result with the same operationId.",
+            input: object(
+                json!({"operationId":operation_id(),"body":{"type":"string","minLength":1,"maxLength":4000},"title":{"type":"string","minLength":1,"maxLength":200},"origin":{"type":"string","enum":["explicit"]},"factId":uuid(),"expectedVersion":{"type":"integer","minimum":1},"validUntil":{"type":"string","format":"date","description":"Optional date after which this is past context."}}),
+                &["operationId", "body", "origin"],
+            ),
+            read_only: false,
+        },
+        Spec {
+            name: "memory_forget",
+            operation: "memory.forget",
+            description: "Forget one of your private facts by its exact factId and current version. It leaves recall, search and new context, and dreaming cannot re-learn it from evidence it already saw; remembering it again deliberately restores it. Earlier stored versions and transcripts already delivered are retained history, not erased.",
+            input: object(
+                json!({"operationId":operation_id(),"factId":uuid(),"expectedVersion":{"type":"integer","minimum":1}}),
+                &["operationId", "factId", "expectedVersion"],
+            ),
+            read_only: false,
+        },
+        Spec {
+            name: "memory_search",
+            operation: "memory.search",
+            description: "Search your private memory by words. Results are ordered deterministically (protected first, then relevance) with citations, and report total, complete and nextOffset; a partial page is never the whole set.",
+            input: object(
+                json!({"query":{"type":"string","minLength":1,"maxLength":2000},"limit":{"type":"integer","minimum":1,"maximum":50},"offset":{"type":"integer","minimum":0,"maximum":10000}}),
+                &["query"],
+            ),
+            read_only: true,
+        },
+        Spec {
+            name: "memory_recall",
+            operation: "memory.recall",
+            description: "List your private memory within the recall budget, protected facts first, with total, complete and nextOffset for the rest.",
+            input: object(
+                json!({"limit":{"type":"integer","minimum":1,"maximum":50},"offset":{"type":"integer","minimum":0,"maximum":10000}}),
+                &[],
+            ),
+            read_only: true,
+        },
+        Spec {
+            name: "memory_dreaming",
+            operation: "memory.dreaming",
+            description: "Read or change background consolidation of your private memory: status, enable (consent to capturing your private conversation messages as bounded evidence), disable (discard unprocessed evidence) or run (consolidate now). Explicit remember and forget work the same either way.",
+            input: object(
+                json!({"action":{"type":"string","enum":["status","enable","disable","run"]}}),
+                &["action"],
+            ),
+            read_only: false,
+        },
+        Spec {
+            name: "memory_lesson_share",
+            operation: "memory.lesson_share",
+            description: "Decide a private lesson offer from dreaming: share it into this project as a proposed lesson (it gains no authority until the team accepts its exact revision), or decline it.",
+            input: object(
+                json!({"operationId":operation_id(),"offerId":uuid(),"decision":{"type":"string","enum":["share","decline"]},"projectId":uuid()}),
+                &["operationId", "offerId", "decision"],
+            ),
+            read_only: false,
+        },
+        Spec {
             name: "threads_list",
             operation: "threads.list",
             description: "List the delivery threads in your project.",
@@ -314,6 +374,9 @@ mod tests {
             "discovery_reply",
             "knowledge_list",
             "thread_steer",
+            "memory_remember",
+            "memory_forget",
+            "memory_search",
         ] {
             assert!(names.contains(&expected), "{expected}");
         }
