@@ -35,7 +35,7 @@ jobs:
     # Signing is restricted to the protected main workflow, never PR input.
     if: github.repository == 'gethamster/oss-system' && github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || vars.SYSTEM_RELEASE_AUTOMATION_ENABLED == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     # Deployment locations are operator-supplied public identifiers, never credentials.
     env:
       SYSTEM_PROJECT_ID: ${{ vars.SYSTEM_PROJECT_ID }}
