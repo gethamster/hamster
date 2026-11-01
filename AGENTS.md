@@ -30,6 +30,17 @@ stay in their owning components. Keep installation configuration declarative
 and pin deployable images by digest. Releases owns promotion of validated source
 and artifacts; do not add a GitHub-triggered promotion bypass.
 
+Current team work uses `system-agent` with separate Discovery and Delivery
+manifests, the Adam runtime, and OpenShell sandboxes. New execution starts through
+accepted native team scopes and `team.delegate`. The old Run/bridge APIs and
+portable catalog assemblers are retained installation and history interfaces;
+do not use them to recreate the retired Build workflow or restore
+`system-worker`, `system-admission`, or a separate `system-minion` executable.
+“Native” describes process packaging, not a service topology: inspect the explicit
+host or tenant catalog. Keep the [runtime and installer distinction](README.md)
+accurate in documentation, examples, and agent instructions. Instance names and
+resource identifiers belong in operator configuration outside the source tree.
+
 Never commit credentials, Kubernetes Secrets, local image locks, tfvars, state,
 SQLite databases, or worker transcripts. Google Cloud access uses CLI tools with
 an explicit project and exact Kubernetes context. If authentication expires, the
