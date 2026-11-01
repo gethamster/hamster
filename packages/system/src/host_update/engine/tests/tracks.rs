@@ -184,3 +184,31 @@ fn promoted_snapshot_can_reuse_an_entry_recorded_only_under_preview() -> Result<
     fixture.engine().initialise()?; // Reopen must verify the reused signed snapshot.
     Ok(())
 }
+
+#[test]
+fn first_browserless_poll_publishes_installed_track_and_flags() -> Result<()> {
+    let mut fixture = Fixture::new();
+    fixture.config.settings_updates_enabled = true;
+    fs::create_dir_all(fixture.config.state_dir.join("data"))?;
+    let manifest = publish(&fixture, "r2", 1, true);
+    assert!(!fixture.config.state_dir.join("data/system-update").exists());
+    let engine = fixture.engine();
+    assert_eq!(engine.poll()?["status"], "ready");
+    let path = fixture
+        .config
+        .state_dir
+        .join("data/system-update/status.json");
+    let status: crate::update_settings::Status = serde_json::from_slice(&fs::read(&path)?)?;
+    assert_eq!(status.phase, "ready");
+    assert_eq!(status.installed_track, Some(Track::GeneralRelease));
+    assert_eq!(status.feature_flags["studio.release-details"], true);
+    let expected = crate::release_tracks::Manifest::parse(&serde_json::to_vec(&manifest)?)?;
+    assert_eq!(
+        status.manifest_digest,
+        Some(expected.tracks[&Track::GeneralRelease].digest()?)
+    );
+    let reopened = fixture.engine();
+    assert_eq!(reopened.poll()?["status"], "ready");
+    assert_eq!(fixture.host.calls.borrow().len(), 1);
+    Ok(())
+}

@@ -83,9 +83,19 @@ impl Engine<'_> {
         }
         if !self.config.state_dir.join("data/system-update").is_dir() {
             if self.state.read::<Settings>("settings.json")?.is_none() && !desired.paused {
-                return self
-                    .apply_desired_locked(desired, &self.settings_manifest(desired)?)
-                    .map(Some);
+                let result =
+                    self.apply_desired_locked(desired, &self.settings_manifest(desired)?)?;
+                // Publish the installed policy before a client first opens Settings.
+                // Check the existing data capability before persisting the saved policy.
+                let _dir = wire::inbox(&self.config.state_dir)?;
+                let mut settings = Settings {
+                    automatic: true,
+                    ..Settings::default()
+                };
+                settings.status.phase = result["status"].as_str().unwrap_or("ready").into();
+                settings.status.installed = self.status()?.get("current").cloned();
+                self.publish_settings(&mut settings)?;
+                return Ok(Some(result));
             }
             return Ok(Some(
                 json!({"status":"held","reason":"installation updates are paused or waiting for its saved update policy"}),
