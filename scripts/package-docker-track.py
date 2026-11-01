@@ -172,7 +172,7 @@ def validate_metadata(value, selected, target):
         require(isinstance(scopes, dict) and scopes and all(
             isinstance(scope, dict) and scope.get('sourceCommit') == selected['components']['agent']['source_commit']
             for scope in scopes.values()), 'Agent application source differs from root')
-    claims, used, count = {}, set(), 0
+    claims, count = {}, 0
     for name, binding in value['components'].items():
         require(set(binding) == {'version', 'source_commit', 'artifact', 'placements'}, 'invalid component binding')
         component = selected['components'][name]
@@ -186,7 +186,6 @@ def validate_metadata(value, selected, target):
             require(set(placement) in ({'image', 'files'}, {'image', 'tree'})
                     and placement['image'] in images, 'invalid component placement')
             identity = images[placement['image']]['imageId']
-            used.add(identity)
             prior = claims.setdefault(identity, [])
             if 'tree' in placement:
                 tree = placement['tree']
@@ -222,7 +221,6 @@ def validate_metadata(value, selected, target):
                 prior.append(path)
                 count += 1
                 require(count <= 32768, 'too many file bindings')
-    require(used == {image['imageId'] for image in images.values()}, 'image has no component provenance')
     require(len(encode(value)) <= LIMIT, 'target metadata exceeds limit')
 
 
@@ -240,7 +238,7 @@ def generate(root, track, target, distribution, placements, archives, read_image
     require(images, 'distribution has no images')
     for image in images.values():
         image_identity(image)
-    components, claims, used_images, readbacks = {}, {}, set(), []
+    components, claims, readbacks = {}, {}, []
     count = 0
     for name in sorted(required):
         component = selected['components'][name]
@@ -268,7 +266,6 @@ def generate(root, track, target, distribution, placements, archives, read_image
             require(set(placement) in ({'image', 'paths'}, {'image', 'tree'}) and placement['image'] in images,
                     'invalid image placement')
             image = images[placement['image']]
-            used_images.add(image['imageId'])
             if 'tree' in placement:
                 tree = placement['tree']
                 require(set(tree) == {'archiveRoot', 'imageRoot'}, 'invalid tree placement')
@@ -303,7 +300,6 @@ def generate(root, track, target, distribution, placements, archives, read_image
         require(represented.issubset(observed), 'component archive is not completely represented in images')
         components[name] = {'version': component['version'], 'source_commit': component['source_commit'],
                             'artifact': pin, 'placements': output}
-    require(used_images == {record['imageId'] for record in images.values()}, 'image has no component provenance')
     result = {'schemaVersion': 2, 'distribution': distribution, 'components': components}
     validate_metadata(result, selected, target)
     # Reject all malformed input and ownership conflicts before inspecting any container.

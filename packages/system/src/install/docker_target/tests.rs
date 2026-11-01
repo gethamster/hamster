@@ -185,3 +185,18 @@ fn compact_tree_bindings_validate_bounds_and_reject_overlapping_or_mixed_claims(
     assert!(parse(&release, &raw).is_err());
     Ok(())
 }
+
+#[test]
+fn packaging_only_images_still_require_immutable_identity_without_fake_components() -> Result<()> {
+    let (release, mut raw) = fixture();
+    raw["distribution"]["images"]["shared/sandbox/native-base"] = json!({
+        "image":format!("ghcr.io/gethamster/sandbox@sha256:{}", "4".repeat(64)),
+        "imageId":format!("sha256:{}", "5".repeat(64))});
+    assert!(parse(&release, &raw)?.is_some());
+    let mut invalid = raw.clone();
+    invalid["distribution"]["images"]["shared/sandbox/native-base"]["imageId"] = json!("bad");
+    assert!(parse(&release, &invalid).is_err());
+    raw["components"] = json!({});
+    assert!(parse(&release, &raw).is_err());
+    Ok(())
+}

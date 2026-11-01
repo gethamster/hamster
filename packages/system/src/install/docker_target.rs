@@ -281,12 +281,6 @@ pub(super) fn distribution(
             }
         }
     }
-    ensure!(
-        images.values().all(|image| image["imageId"]
-            .as_str()
-            .is_some_and(|uri| claims.contains_key(uri))),
-        "Docker image has no component provenance"
-    );
     let mut distribution = value.distribution;
     ensure!(
         distribution.get(RECEIPT_KEY).is_none(),
