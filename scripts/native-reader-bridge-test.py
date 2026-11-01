@@ -158,6 +158,15 @@ class BridgeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "source tree differs"):
             self.generate()
 
+    def test_helper_executables_cannot_be_replaced_with_scripts(self):
+        (self.payload / "bin/system").write_text("#!/bin/sh\nexit 0\n")
+        value = mac.load(self.receipt)
+        value["files"] = mac.files(self.payload)
+        self.receipt.write_text(json.dumps(value))
+        self.save_helper()
+        with self.assertRaisesRegex(ValueError, "native Mac binary"):
+            self.generate()
+
     def test_invalid_or_stale_release_identity_and_existing_output_are_rejected(self):
         for options in ({"generation": 3}, {"generation": True}, {"generation": 2**64}, {"release_id": "../outside"},
                         {"release_id": "old-release"}, {"system_version": "bad/version"}):

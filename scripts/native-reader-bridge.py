@@ -96,6 +96,9 @@ def helper_input(path, catalog):
     required = {"bin/system", "bin/system-worker", "bin/system-admission"}
     require(required <= set(inventory) and all(inventory[name]["mode"] & 0o111 for name in required),
             "all three helper executables are required")
+    for name in required:
+        with (root / name).open("rb") as binary:
+            require(binary.read(4) == b"\xcf\xfa\xed\xfe", "helper executable must be a native Mac binary")
     with tarfile.open(archive) as bundle:
         seen = set()
         for member in bundle:
