@@ -268,6 +268,16 @@ class CliArchiveTests(unittest.TestCase):
         self.git('commit', '-qm', 'change binary input')
         with self.assertRaisesRegex(ValueError, 'source inputs'): self.load()
 
+    def test_known_release_tooling_keeps_the_frozen_cli_source(self):
+        for name in ('scripts/native-local-darwin-build.py', 'scripts/release_production_tests.py',
+                     '.github/workflows/release-tracks.yml', 'docs/release-tracks.md', 'AGENTS.md'):
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('noncompiled release tooling\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'release tooling only')
+        self.assertEqual(self.load()[self.target]['sourceCommit'], self.source)
+
     def test_packaging_only_ancestor_preserves_source_and_unrelated_docs_do_not_get_waived(self):
         path = self.repo / 'scripts/package-distribution.py'
         path.parent.mkdir()

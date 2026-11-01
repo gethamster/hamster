@@ -98,6 +98,19 @@ def copy_archive(source, destination, *, preserve_mode=True):
 CLI_NON_BUILD_FILES = {
     'scripts/package-distribution.py', 'scripts/package_distribution_test.py',
     'packages/system/tests/distribution_cli_archives.rs', 'docs/install.md',
+    '.agents/oss-delivery/AGENTS.md', '.agents/oss-delivery/lock.json',
+    '.agents/skills/verified-delivery/SKILL.md',
+    '.agents/skills/verified-delivery/references/verification.md', 'AGENTS.md',
+    '.github/workflows/check.yml', '.github/workflows/release-tracks.yml',
+    'docs/release-tracks.md',
+    'scripts/native-local-darwin-build.py', 'scripts/native-local-darwin-build-test.py',
+    'scripts/native-reader-bridge.py', 'scripts/native-reader-bridge-test.py',
+    'scripts/release-public-smoke.mjs', 'scripts/release-public-smoke.test.mjs',
+    'scripts/release-track-automation.py', 'scripts/release_baseline_repair.py',
+    'scripts/release_fixture_identity.py', 'scripts/release_fixture_transport.py',
+    'scripts/release_preview_fixture.py', 'scripts/release_production_tests.py',
+    'scripts/release_production_tests_test.py', 'scripts/test_release_fixture_identity.py',
+    'scripts/test_release_fixture_transport.py', 'scripts/update-release-tracks-test.py',
 }
 CLI_TARGETS = {
     'aarch64-unknown-linux-gnu': ('linux/arm64', 'elf', 183),
