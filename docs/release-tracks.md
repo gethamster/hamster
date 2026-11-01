@@ -149,12 +149,41 @@ their existing installation paths and ownership.
 
 The migration generator requires Python 3.11 or newer.
 
-An existing Mac installation can receive a helper-only update through the
+For an existing installation whose reader cannot accept a newer service topology,
+use the current verified installer CLI to upgrade the reader first:
+
+```sh
+system update --install-reader --version READER_RELEASE --state-dir EXISTING_NATIVE_STATE
+```
+
+On managed Linux, retain `--host-config /etc/system/host.json` instead of the
+portable state argument. Use `--expected-source-commit COMMIT` when the release
+procedure supplies an expected helper source commit. The CLI verifies the signed
+release and helper archive through the existing transport and trust key, then
+replaces only the managed reader entrypoint. It does not apply the release's
+service catalog, alter component pins, select a track, or change flag defaults.
+Run this command from the verified new installer; an archived older binary does
+not acquire new command syntax. Use the installation-owned launcher returned by
+the command for subsequent manual native lifecycle operations; the automatic
+poller is registered to that same verified reader.
+
+The reader receipt retains its signed provenance independently of the installed
+components. Ordinary starts, process restarts, and cache cleanup retain the newer
+reader. `system update --status` reports that reader separately from installed
+component versions. Retry the same command after an interrupted reader activation;
+its journal prevents a competing reader operation or application update from
+replacing the unfinished operation. Existing pause and manual-update settings are
+preserved, so installing a reader alone does not resume automatic updates.
+
+Where the installed helper's service consumers remain compatible, an existing
+Mac installation can also receive a helper-only update through the
 schema-1 signed native release format before it reads track metadata. Prepare
 that release with `scripts/native-reader-bridge.py`, using the verified installed
 release's envelope and catalog plus the new helper's owning build receipt. The
-generator preserves every other component pin, service, private configuration
-reference, authored-agent identity, and data path. It writes an unsigned payload
+generator preserves other component pins, private configuration references,
+authored-agent identity, and data paths. Use the independent reader command above
+when moving across service retirement; the older reader must not be asked to
+apply the new service topology before its own upgrade. The generator writes an unsigned payload
 for the existing release authority to verify and sign; it does not publish or
 install anything. When using the component builder's `build.json`, supply its
 owning source checkout through `--helper-source` to verify the recorded source tree.

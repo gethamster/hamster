@@ -71,6 +71,10 @@ impl Engine<'_> {
             records.insert(applied.release_id.clone());
         }
         records.extend(selection.pins.values().cloned());
+        for (release, artifact) in self.reader_references()? {
+            records.insert(release);
+            artifacts.insert(artifact.sha256);
+        }
         // Keep a signed source for each artifact in every retained selection.
         let mut required = installed
             .iter()
