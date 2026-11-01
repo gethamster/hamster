@@ -69,22 +69,55 @@ pub(crate) fn configure() -> Result<(), String> {
         Err(std::env::VarError::NotPresent) => None,
         Err(_) => return Err("Invalid model broker configuration.".into()),
     };
-    let config = match url {
-        None => None,
-        Some(url) => {
-            if std::env::var("SYSTEM_AGENT_NATIVE_BUDGETS").as_deref() != Ok("1")
-                || std::env::var_os("SYSTEM_AGENT_MODEL_FEDERATION_JSON").is_some()
-                || std::env::var("EVE_DEV").as_deref() == Ok("1")
-                || std::env::var("EVE_MOCK_AUTHORED_MODELS").as_deref() == Ok("1")
-            {
-                return Err("Hosted model broker requires deployed native budgets and exclusive credential ownership.".into());
+    let relay = std::env::var("SYSTEM_AGENT_MODEL_BROKER_RELAY").ok();
+    let config = if relay.as_deref() == Some("1") {
+        if url.is_some()
+            || std::env::var_os("SYSTEM_AGENT_MODEL_BROKER_TOKEN_FILE").is_some()
+            || std::env::var_os("SYSTEM_AGENT_MODEL_BROKER_CA_FILE").is_some()
+            || !crate::minion::active()
+            || std::env::var("SYSTEM_AGENT_NATIVE_BUDGETS").as_deref() != Ok("1")
+            || std::env::var_os("SYSTEM_AGENT_MODEL_FEDERATION_JSON").is_some()
+            || std::env::var("EVE_DEV").as_deref() == Ok("1")
+            || std::env::var("EVE_MOCK_AUTHORED_MODELS").as_deref() == Ok("1")
+        {
+            return Err(
+                "Sandbox model relay requires a bound runtime without provider credentials.".into(),
+            );
+        }
+        crate::minion::binding()
+            .map_err(|_| "Invalid sandbox binding.")?
+            .ok_or("Sandbox model relay requires a binding.")?;
+        Some(Config {
+            url: format!("http://127.0.0.1:{}", crate::system_relay::PORT),
+            service: String::new(),
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(3))
+                .build()
+                .map_err(|_| "Sandbox model relay is unavailable.")?,
+        })
+    } else {
+        if relay.is_some() {
+            return Err("Invalid sandbox model relay selection.".into());
+        }
+        match url {
+            None => None,
+            Some(url) => {
+                if std::env::var("SYSTEM_AGENT_NATIVE_BUDGETS").as_deref() != Ok("1")
+                    || std::env::var_os("SYSTEM_AGENT_MODEL_FEDERATION_JSON").is_some()
+                    || std::env::var("EVE_DEV").as_deref() == Ok("1")
+                    || std::env::var("EVE_MOCK_AUTHORED_MODELS").as_deref() == Ok("1")
+                {
+                    return Err("Hosted model broker requires deployed native budgets and exclusive credential ownership.".into());
+                }
+                let file = std::env::var("SYSTEM_AGENT_MODEL_BROKER_TOKEN_FILE")
+                    .map_err(|_| "Model broker service credential is required.")?;
+                let ca_file = std::env::var("SYSTEM_AGENT_MODEL_BROKER_CA_FILE")
+                    .map_err(|_| "Model broker CA is required.")?;
+                let ca = read_ca(Path::new(&ca_file))?;
+                Some(Config::parse(&url, read_service(Path::new(&file))?, &ca)?)
             }
-            let file = std::env::var("SYSTEM_AGENT_MODEL_BROKER_TOKEN_FILE")
-                .map_err(|_| "Model broker service credential is required.")?;
-            let ca_file = std::env::var("SYSTEM_AGENT_MODEL_BROKER_CA_FILE")
-                .map_err(|_| "Model broker CA is required.")?;
-            let ca = read_ca(Path::new(&ca_file))?;
-            Some(Config::parse(&url, read_service(Path::new(&file))?, &ca)?)
         }
     };
     if config.is_some() {
@@ -290,7 +323,7 @@ pub(crate) async fn stream(
     let call = uuid::Uuid::new_v4().to_string();
     let args = json!({"scope":scope,"hostedBroker":true,"callId":call,"requestHash":format!("{:x}",Sha256::digest(&bytes)),"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":null,"requestedOutputTokens":request.max_output_tokens.unwrap_or(4096).min(64_000)});
     let receipt: Receipt = serde_json::from_value(
-        crate::client::StudioClient::broker_execute("budget.reserve", args)
+        crate::budgets::execute("budget.reserve", args)
             .await
             .map_err(|_| ModelError::config("Hosted model reservation denied."))?,
     )
@@ -300,26 +333,43 @@ pub(crate) async fn stream(
     let abort = CancelToken::any(request.abort.clone());
     request.abort = Some(abort.clone());
     let auth = ModelAuth::Source(Arc::new(PermitSource(receipt.call_permit)));
-    let service = format!("Bearer {}", config.service);
     let remote: SharedModel = match model.provider() {
-        "openai.responses" => Arc::new(
-            OpenAiResponsesModel::new(model.model_id(), auth)
+        "openai.responses" => {
+            let mut remote = OpenAiResponsesModel::new(model.model_id(), auth)
                 .with_base_url(format!("{}/openai/v1", config.url))
-                .with_http_client(config.client.clone())
-                .with_header("x-model-service-authorization", service),
-        ),
-        "anthropic.messages" => Arc::new(
-            AnthropicModel::new(model.model_id(), auth)
+                .with_http_client(config.client.clone());
+            if !config.service.is_empty() {
+                remote = remote.with_header(
+                    "x-model-service-authorization",
+                    format!("Bearer {}", config.service),
+                );
+            }
+            Arc::new(remote)
+        }
+        "anthropic.messages" => {
+            let mut remote = AnthropicModel::new(model.model_id(), auth)
                 .with_base_url(format!("{}/anthropic/v1", config.url))
-                .with_http_client(config.client.clone())
-                .with_header("x-model-service-authorization", service),
-        ),
-        "google.vertex.chat" => Arc::new(
-            GoogleModel::new(model.model_id(), auth)
+                .with_http_client(config.client.clone());
+            if !config.service.is_empty() {
+                remote = remote.with_header(
+                    "x-model-service-authorization",
+                    format!("Bearer {}", config.service),
+                );
+            }
+            Arc::new(remote)
+        }
+        "google.vertex.chat" => {
+            let mut remote = GoogleModel::new(model.model_id(), auth)
                 .with_vertex_base_url(format!("{}/google/v1", config.url))
-                .with_http_client(config.client.clone())
-                .with_header("x-model-service-authorization", service),
-        ),
+                .with_http_client(config.client.clone());
+            if !config.service.is_empty() {
+                remote = remote.with_header(
+                    "x-model-service-authorization",
+                    format!("Bearer {}", config.service),
+                );
+            }
+            Arc::new(remote)
+        }
         _ => unreachable!("provider validated before reservation"),
     };
     let deadline = Duration::from_millis(receipt.policy.deadline_unix_ms.saturating_sub(now_ms()));

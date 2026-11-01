@@ -327,7 +327,6 @@ pub(crate) fn install() -> ModelResult<()> {
     {
         return install_local();
     }
-    validate_environment(|name| std::env::var(name).ok())?;
     if crate::model_broker::enabled() {
         adam::model::resolve::install_host_model_factory(Some(Arc::new(|instance| {
             validate_instance(instance)?;
@@ -335,6 +334,7 @@ pub(crate) fn install() -> ModelResult<()> {
         })));
         return Ok(());
     }
+    validate_environment(|name| std::env::var(name).ok())?;
     let target = Target::from_env()?;
     let base_url = target.base_url();
     let source: Arc<dyn ModelCredentialSource> = Arc::new(Source::new(target)?);

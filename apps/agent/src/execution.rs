@@ -88,7 +88,9 @@ impl ExecutionConfig {
         anyhow::ensure!(
             config.provider != ModelProvider::Vertex
                 || config.profile == ExecutionProfile::Local
-                || read_env("SYSTEM_AGENT_SANDBOX_BACKEND")?.as_deref() == Some("openshell"),
+                || read_env("SYSTEM_AGENT_SANDBOX_BACKEND")?.as_deref() == Some("openshell")
+                || (crate::minion::active()
+                    && read_env("SYSTEM_AGENT_MODEL_BROKER_RELAY")?.as_deref() == Some("1")),
             "Vertex requires the OpenShell sandbox backend"
         );
         let window = read_env("SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS")?;

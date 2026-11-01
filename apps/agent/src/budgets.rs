@@ -129,6 +129,24 @@ fn scope() -> ModelResult<(StudioClient, adam_protocol::SessionAuthContext)> {
     let client = StudioClient::from_callback_session(&info, specialist).map_err(error)?;
     Ok((client, auth))
 }
+/// Bound sandboxes use their signed callback; host runtimes retain broker authority.
+pub(crate) async fn execute(capability: &str, args: Value) -> anyhow::Result<Value> {
+    anyhow::ensure!(
+        capability == "budget.reserve",
+        "unsupported budget operation"
+    );
+    if crate::minion::active() {
+        let (client, _) = scope().map_err(|_| anyhow::anyhow!("Missing model scope"))?;
+        anyhow::ensure!(
+            args["scope"] == client.broker_scope(),
+            "Model scope changed"
+        );
+        client.execute(capability, args).await
+    } else {
+        StudioClient::broker_execute(capability, args).await
+    }
+}
+
 async fn policy(scope: &Value) -> ModelResult<Policy> {
     serde_json::from_value(
         StudioClient::broker_execute("budget.policy", json!({"scope":scope}))
