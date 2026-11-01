@@ -8,11 +8,15 @@ on:
         description: Signed component release event URI; leave empty to reconcile promotions
         required: false
         type: string
+      validate_only:
+        description: Verify private signing and release inputs without publishing or proposing changes
+        required: false
+        default: true
+        type: boolean
   schedule:
     - cron: '*/5 * * * *'
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
   id-token: write
 concurrency:
   group: system-release-tracks
@@ -20,43 +24,70 @@ concurrency:
 jobs:
   reconcile:
     # Enrolment and signing are installation-owned setup, never PR input.
-    if: github.repository == 'gethamster/oss-system' && (github.event_name != 'schedule' || vars.SYSTEM_RELEASE_CANARIES != '')
+    if: github.repository == 'gethamster/oss-system' && (github.event_name != 'schedule' || (vars.SYSTEM_RELEASE_AUTOMATION_ENABLED == 'true' && vars.SYSTEM_RELEASE_CANARIES != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
+      - name: Create release proposal token
+        id: release-proposal-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.OSS_CI_APP_ID }}
+          private-key: ${{ secrets.OSS_CI_APP_PRIVATE_KEY }}
+          owner: gethamster
+          repositories: oss-system
+          permission-contents: write
+          permission-pull-requests: write
       - uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
+          token: ${{ steps.release-proposal-token.outputs.token }}
+      - name: Create read-only release tooling token
+        id: release-tools-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.OSS_CI_APP_ID }}
+          private-key: ${{ secrets.OSS_CI_APP_PRIVATE_KEY }}
+          owner: gethamster
+          repositories: oss-sre
+          permission-contents: read
       - uses: actions/checkout@v4
         with:
           repository: gethamster/oss-sre
           ref: 3ca523223f2f3bccceaba173447081e4522fef64
           path: release-tools
+          token: ${{ steps.release-tools-token.outputs.token }}
+          persist-credentials: false
       - name: Select operation
         id: operation
         env:
           EVENT_URI: ${{ github.event.client_payload.event_uri || inputs.event_uri }}
+          VALIDATE_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.validate_only }}
         run: |
-          if [ -n "$EVENT_URI" ]; then echo 'kind=component' >> "$GITHUB_OUTPUT";
+          if [ "$VALIDATE_ONLY" = true ]; then echo 'kind=preflight' >> "$GITHUB_OUTPUT";
+          elif [ -n "$EVENT_URI" ]; then echo 'kind=component' >> "$GITHUB_OUTPUT";
           else echo 'kind=reconcile' >> "$GITHUB_OUTPUT"; fi
       - uses: google-github-actions/auth@v2
-        if: steps.operation.outputs.kind == 'reconcile'
         with:
           workload_identity_provider: ${{ vars.SYSTEM_RELEASE_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.SYSTEM_RELEASE_SERVICE_ACCOUNT }}
       - uses: google-github-actions/setup-gcloud@v2
-        if: steps.operation.outputs.kind == 'reconcile'
+      - name: Verify private release inputs without publication
+        if: steps.operation.outputs.kind == 'preflight'
+        env:
+          GH_TOKEN: ${{ steps.release-proposal-token.outputs.token }}
+        run: python3 scripts/release-track-automation.py preflight --tools-dir release-tools/scripts
       - name: Propose authenticated component update
         if: steps.operation.outputs.kind == 'component'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.release-proposal-token.outputs.token }}
           EVENT_URI: ${{ github.event.client_payload.event_uri || inputs.event_uri }}
         run: python3 scripts/release-track-automation.py component --tools-dir release-tools/scripts --event-uri "$EVENT_URI"
       - name: Reconcile qualified releases
         if: steps.operation.outputs.kind == 'reconcile'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.release-proposal-token.outputs.token }}
           CANARIES: ${{ vars.SYSTEM_RELEASE_CANARIES }}
         run: |
           python3 -c 'import json,os,pathlib; pathlib.Path(os.environ["RUNNER_TEMP"], "canaries.json").write_text(json.dumps(json.loads(os.environ["CANARIES"])))'
