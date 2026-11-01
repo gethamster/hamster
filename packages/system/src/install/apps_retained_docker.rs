@@ -379,9 +379,10 @@ fn plan(p: &PreparedInstall, owner: &RetainedNative) -> Result<Plan> {
             && app["adamSdk"] == native["adamSdk"],
         "retained package source provenance differs"
     );
+    // Validate a canonical view without rewriting the retained executable's protocol.
+    let canonical_environment = super::environment_migration::canonical(&owner.environment)?;
     let routes: Value = serde_json::from_str(
-        owner
-            .environment
+        canonical_environment
             .get("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON")
             .context("retained owner routes missing")?,
     )?;
@@ -439,10 +440,22 @@ fn plan(p: &PreparedInstall, owner: &RetainedNative) -> Result<Plan> {
     let container_name = format!("system-retained-{}-{suffix}", &install_hash[..12]);
     let env_file = directory(p).join(format!("{name}.env"));
     let mut environment = owner.environment.clone();
-    environment.insert(
-        "ADAM_STUDIO_TOOLS_URL".into(),
-        "http://studio.system.svc.cluster.local:8080".into(),
-    );
+    let old_tools = "ADAM_FOUNDRY_TOOLS_URL";
+    let tools = "ADAM_STUDIO_TOOLS_URL";
+    // The transport address changes inside Docker; its key remains the one the
+    // retained package already consumes. Equal dual spellings receive the same URL.
+    if !environment.contains_key(old_tools) || environment.contains_key(tools) {
+        environment.insert(
+            tools.into(),
+            "http://studio.system.svc.cluster.local:8080".into(),
+        );
+    }
+    if environment.contains_key(old_tools) {
+        environment.insert(
+            old_tools.into(),
+            "http://studio.system.svc.cluster.local:8080".into(),
+        );
+    }
     environment.insert(
         "HOME".into(),
         native_state.join("home").to_string_lossy().into_owned(),

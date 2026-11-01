@@ -59,7 +59,9 @@ fn raw_environment(path: &Path) -> Result<Environment> {
         };
         if matches!(
             key,
-            "ADAM_PUBLIC_URL" | "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON"
+            "ADAM_PUBLIC_URL"
+                | "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON"
+                | "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"
         ) {
             ensure!(
                 values.insert(key.into(), value.into()).is_none(),
@@ -67,7 +69,7 @@ fn raw_environment(path: &Path) -> Result<Environment> {
             );
         }
     }
-    Ok(values)
+    super::environment_migration::canonical(&values)
 }
 fn canonical(raw: &str) -> Result<url::Url> {
     let url = url::Url::parse(raw)?;
@@ -85,8 +87,11 @@ fn canonical(raw: &str) -> Result<url::Url> {
     Ok(url)
 }
 fn route(env: &Environment, org: &str) -> Result<Value> {
+    // Read the persisted former name without changing the retained process's environment.
+    let canonical = super::environment_migration::canonical(env)?;
     let routes: Value = serde_json::from_str(
-        env.get("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON")
+        canonical
+            .get("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON")
             .context("native identity route is unavailable")?,
     )?;
     routes
@@ -291,4 +296,29 @@ pub(super) fn capture(p: &PreparedInstall, r: &mut Runtime) -> Result<()> {
     );
     r.studio_env.insert(KEY.into(), encoded);
     Ok(())
+}
+
+#[cfg(test)]
+mod environment_migration_tests {
+    use super::*;
+
+    #[test]
+    fn old_retained_owner_route_is_read_without_changing_its_launch_environment() {
+        let environment = Environment::from([(
+            "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(),
+            json!({"org":{"revision":"retained-old","tenantId":"same-tenant"}}).to_string(),
+        )]);
+        let original = environment.clone();
+        assert_eq!(
+            route(&environment, "org").unwrap()["revision"],
+            "retained-old"
+        );
+        assert_eq!(environment, original);
+        let mut conflict = environment;
+        conflict.insert(
+            "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON".into(),
+            "{}".into(),
+        );
+        assert!(route(&conflict, "org").is_err());
+    }
 }

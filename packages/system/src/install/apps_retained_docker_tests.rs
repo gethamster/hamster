@@ -8,6 +8,49 @@ mod provenance;
 #[path = "apps_retained_docker_update_tests.rs"]
 mod update;
 
+#[test]
+fn legacy_retained_environment_keeps_its_protocol_and_owner_during_projection() {
+    let mut f = Fixture::new();
+    for (old, current) in [
+        (
+            "ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON",
+            "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON",
+        ),
+        ("ADAM_FOUNDRY_TOOLS_URL", "ADAM_STUDIO_TOOLS_URL"),
+    ] {
+        let value = f.owner.environment.remove(current).unwrap();
+        f.owner.environment.insert(old.into(), value);
+    }
+    let original = f.owner.environment.clone();
+    let output = plan(&f.p, &f.owner).unwrap();
+    assert_eq!(
+        output.environment["ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"],
+        original["ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON"]
+    );
+    assert_eq!(
+        output.environment["ADAM_FOUNDRY_TOOLS_URL"],
+        "http://studio.system.svc.cluster.local:8080"
+    );
+    assert!(!output.environment.contains_key("ADAM_STUDIO_TOOLS_URL"));
+    assert!(
+        !output
+            .environment
+            .contains_key("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON")
+    );
+    assert_eq!(f.owner.environment, original);
+    f.owner.environment.insert(
+        "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON".into(),
+        "{}".into(),
+    );
+    assert!(
+        plan(&f.p, &f.owner)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("conflicting")
+    );
+}
+
 struct Fixture {
     _temp: tempfile::TempDir,
     _socket: std::os::unix::net::UnixListener,

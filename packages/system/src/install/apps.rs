@@ -20,6 +20,8 @@ use std::{
 use uuid::Uuid;
 
 type Environment = BTreeMap<String, String>;
+#[path = "apps_environment_migration.rs"]
+mod environment_migration;
 #[path = "apps_local_auth.rs"]
 pub(crate) mod local_auth;
 #[path = "apps_owner_compat.rs"]
@@ -77,7 +79,7 @@ fn read(p: &PreparedInstall) -> Result<Runtime> {
     Ok(serde_json::from_slice(&fs::read(runtime_path(p))?)?)
 }
 fn write(p: &PreparedInstall, r: &Runtime) -> Result<()> {
-    private_json(&runtime_path(p), &serde_json::to_value(r)?)
+    environment_migration::persist(&runtime_path(p), &serde_json::to_value(r)?)
 }
 fn private_json(path: &Path, value: &Value) -> Result<()> {
     let mut file = fs::OpenOptions::new()
@@ -119,7 +121,7 @@ fn application_environment(command: &mut Command, values: &Environment) {
     command.envs(values);
 }
 pub(crate) fn input(p: &PreparedInstall) -> Result<Environment> {
-    let mut values: Environment = if let Some(path) = &p.options.config {
+    let values: Environment = if let Some(path) = &p.options.config {
         let metadata = fs::symlink_metadata(path)?;
         ensure!(
             metadata.is_file() && metadata.permissions().mode() & 0o077 == 0,
@@ -133,6 +135,7 @@ pub(crate) fn input(p: &PreparedInstall) -> Result<Environment> {
     } else {
         Environment::new()
     };
+    let mut values = environment_migration::canonical(&values)?;
     let input_only = values.remove("SYSTEM_CONFIG_INPUT_ONLY");
     ensure!(
         input_only.as_deref().is_none_or(|value| value == "1"),
@@ -333,18 +336,29 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
             );
         }
         let previous = serde_json::to_value(&runtime)?;
+        let original_native = runtime.native_env.clone();
+        let retained_count = runtime.retained_native.len();
+        // Validate all renames before refresh can produce configuration effects.
+        let studio = environment_migration::canonical(&runtime.studio_env)?;
+        let native_environment = environment_migration::canonical(&runtime.native_env)?;
+        runtime.studio_env = studio;
+        runtime.native_env = native_environment;
         refresh(p, &mut runtime, native)?;
+        // A superseded executable retains its original environment protocol.
+        if let Some(retained) = runtime.retained_native.get_mut(retained_count) {
+            retained.environment = original_native;
+        }
         if super::container::enabled(p) {
             ensure!(
                 !runtime.processes.get("native").is_some_and(alive),
                 "stop the recorded current host agent before changing composition"
             );
         }
-        if previous != serde_json::to_value(&runtime)? {
-            write(p, &runtime)?;
-        }
         if super::container::enabled(p) {
             super::container::configure(p, &runtime.studio_env, &runtime.native_env)?;
+        }
+        if previous != serde_json::to_value(&runtime)? {
+            write(p, &runtime)?;
         }
         return Ok(());
     }
