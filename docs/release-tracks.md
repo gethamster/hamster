@@ -51,7 +51,9 @@ authenticated OpenShell API. It retains no client secrets and removes temporary
 tunnels and credentials. Browser evidence, runtime observations, and scoped
 namespace logs and restart diagnostics remain in private immutable release
 storage. Failed seed attempts preserve redacted browser diagnostics and partial
-workspace identities before temporary files are removed. Track updates affect the enrolled tenant workloads only. Changed shared
+workspace identities before temporary files are removed. Seed writes and sign-out
+use the installed client UI; any remaining API write uses the header observed
+from that authenticated client, bound to its exact installed digest. Track updates affect the enrolled tenant workloads only. Changed shared
 dependencies use separate cohort services; the protected installation's shared
 OpenShell, Access, preview, and identity services remain unchanged.
 

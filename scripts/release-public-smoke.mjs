@@ -126,7 +126,15 @@ async function privateJson(path) {
   return JSON.parse(await readFile(path, 'utf8'));
 }
 async function save(path, value) { const temporary = `${path}.${randomUUID()}.tmp`; await writeFile(temporary, JSON.stringify(value, null, 2) + '\n', {mode: 0o600, flag: 'wx'}); await rename(temporary, path); }
-async function json(response) { assert.equal(response.status(), 200, `Unexpected status from ${new URL(response.url()).pathname}.`); return response.json(); }
+async function json(response) {
+  if (response.status() !== 200) {
+    const content = await response.text();
+    let detail; try { const error = JSON.parse(content).error; detail = typeof error === 'string' ? error : error?.message; } catch {}
+    const title = content.match(/<title>([^<]{1,200})<\/title>/i)?.[1] ?? detail?.slice(0, 512) ?? response.headers()['content-type'];
+    assert.fail(`Unexpected HTTP ${response.status()} from ${new URL(response.url()).pathname} (${title}).`);
+  }
+  return response.json();
+}
 export function validateIdentity(identity, tenantOrigin) {
   assert.ok(identity && typeof identity === 'object' && !Array.isArray(identity));
   assert.ok(typeof (identity.email || identity.username) === 'string' && /^[^\r\n]{1,254}$/.test(identity.email || identity.username));
@@ -168,8 +176,11 @@ async function authenticate(page, context, config, identity) {
   const binding = validateIdentity(identity, config.public_url);
   await page.goto(config.public_url);
   if (binding.provider) {
-    await page.getByRole('button', {name: `Continue with ${binding.provider}`, exact: true}).click();
-    await page.waitForURL(url => url.origin === binding.credentialOrigin);
+    const ready = identity.login_origin ? [page.waitForResponse(response =>
+      new URL(response.url()).origin === binding.credentialOrigin && new URL(response.url()).pathname === '/auth/options'
+    ).then(async response => { assert.ok(response.ok(), 'Login options failed.'); await response.finished(); })] : [];
+    await Promise.all([page.waitForURL(url => url.origin === binding.credentialOrigin), ...ready,
+      page.getByRole('button', {name: `Continue with ${binding.provider}`, exact: true}).click()]);
   }
   const atCredentialOrigin = () => assert.equal(new URL(page.url()).origin, binding.credentialOrigin, 'Refusing credentials on an unconfigured login origin.');
   // Bind the actual password submission as well as the displayed form. A
@@ -207,7 +218,31 @@ export function conversationContext(conversation, session, previous = {}) {
   if (Object.hasOwn(previous, 'project_id')) assert.equal(previous.project_id, conversation.projectId);
   return {actor_id: session.user.id, organization_id: conversation.orgId, conversation_id: conversation.id, project_id: conversation.projectId};
 }
-export async function ensureProject(context, config, session, state) {
+export function clientWriteHeader(headers, session) {
+  const names = Object.entries(headers).filter(([name, value]) => /^x-[a-z0-9-]+$/i.test(name) && value === session.csrfToken).map(([name]) => name.toLowerCase());
+  assert.ok(names.length <= 1, 'Ambiguous installed client write contract.');
+  return names[0];
+}
+function writeContract(config, session, state) {
+  if (!session.writeHeader) return state;
+  return {...state, client_write_header: {manifest_digest: config.manifest_digest, name: session.writeHeader}};
+}
+async function createProject(page, config, org, name) {
+  await page.getByRole('button', {name: /^Account menu for /}).click();
+  await page.getByRole('menuitem', {name: 'Settings', exact: true}).click();
+  const dialog = page.getByRole('dialog', {name: 'Settings', exact: true});
+  await dialog.getByRole('button', {name: 'Projects', exact: true}).click();
+  await dialog.getByRole('button', {name: 'Add project', exact: true}).click();
+  await dialog.getByLabel('Name', {exact: true}).fill(name);
+  const [response] = await Promise.all([
+    page.waitForResponse(value => new URL(value.url()).origin === publicOrigin(config.public_url) && new URL(value.url()).pathname === `/api/v1/admin/organizations/${org}/projects` && value.request().method() === 'POST'),
+    dialog.getByRole('button', {name: 'Create project', exact: true}).click(),
+  ]);
+  const result = await json(response);
+  await dialog.getByRole('button', {name: 'Close settings', exact: true}).click();
+  return result;
+}
+export async function ensureProject(context, config, session, state, create) {
   const org = state.organization_id ?? session.organizations[0].id;
   assert.ok(session.organizations.some(item => item.id === org));
   if (state.actor_id) assert.equal(state.actor_id, session.user.id, 'Seed identity changed.');
@@ -221,14 +256,12 @@ export async function ensureProject(context, config, session, state) {
   let project = matches[0];
   if (state.project_id) assert.equal(project?.id, state.project_id, 'Seed project identity changed.');
   if (!project) {
-    const created = await json(await context.request.post(`/api/v1/admin/organizations/${org}/projects`, {
-      headers: {Origin: publicOrigin(config.public_url), 'X-Studio-CSRF': session.csrfToken},
-      data: {name, slug: `release-${key}`},
-    }));
+    assert.equal(typeof create, 'function', 'Project creation requires the installed client UI.');
+    const created = await create(org, name);
     project = {id: created.id, orgId: org, name};
   }
   assert.match(project.id, uuid);
-  const saved = {...state, actor_id: session.user.id, organization_id: org, project_id: project.id, project_name: name};
+  const saved = writeContract(config, session, {...state, actor_id: session.user.id, organization_id: org, project_id: project.id, project_name: name});
   await save(config.state_file, saved);
   return saved;
 }
@@ -236,9 +269,10 @@ async function ensureConversation(context, config, session, state) {
   let conversation;
   if (state.conversation_id) conversation = await json(await context.request.get(`/api/v1/conversations/${state.conversation_id}`));
   else {
+    assert.ok(session.writeHeader, 'No verified installed client write contract.');
     const id = sha(`${config.release_id}:${config.tenant_id}:${state.project_id}:conversation`);
     const operationId = `${id.slice(0, 8)}-${id.slice(8, 12)}-4${id.slice(13, 16)}-8${id.slice(17, 20)}-${id.slice(20, 32)}`;
-    conversation = await json(await context.request.post('/api/v1/conversations', {headers: {Origin: publicOrigin(config.public_url), 'X-Studio-CSRF': session.csrfToken}, data: {orgId: state.organization_id, projectId: state.project_id, operationId}}));
+    conversation = await json(await context.request.post('/api/v1/conversations', {headers: {Origin: publicOrigin(config.public_url), [session.writeHeader]: session.csrfToken}, data: {orgId: state.organization_id, projectId: state.project_id, operationId}}));
   }
   const saved = {...state, ...conversationContext(conversation, session, state)};
   await save(config.state_file, saved);
@@ -271,10 +305,13 @@ async function seed(page, context, config, session, state) {
     await page.getByRole('textbox', {name: 'Link URL'}).fill(link);
     await page.getByRole('button', {name: 'Add link', exact: true}).last().click();
   }
+  const links = page.getByRole('button', {name: 'Links', exact: true});
+  if (await links.count()) await links.click();
+  await page.locator(`a[href="${link}"]`).waitFor();
   await page.reload(); await page.locator(`a[href="${link}"]`).waitFor();
   const persisted = await json(await context.request.get(`/api/v1/threads/${state.thread_id}`));
   assert.equal(persisted.title, marker); assert.equal(persisted.projectId, state.project_id); assert.ok(persisted.jobs.context.some(item => item.url === link));
-  await save(config.state_file, state); return {thread_id: state.thread_id};
+  await save(config.state_file, writeContract(config, session, state)); return {thread_id: state.thread_id};
 }
 async function agentOperation(page, context, config, session, state) {
   const marker = `release-smoke-${sha(`${config.release_id}:${config.stage}:${config.tenant_id}:${config.workflow_run_id}`).slice(0, 24)}`;
@@ -377,12 +414,20 @@ export async function execute(config, mode, output) {
     const before = await json(await context.request.get('/api/v1/system/updates'));
     if (mode === 'qualify') observed.installed = installedProof(before, await json(await context.request.get('/api/v1/system/features')), config);
     else { assert.equal(before.status?.installed_track, config.initial_track); assert.equal(before.status?.manifest_digest, config.initial_manifest_digest); }
-    observed.phase = 'project'; state = await ensureProject(context, config, session, state);
-    observed.phase = 'conversation';
-    state = await ensureConversation(context, config, session, state);
+    const learned = state.client_write_header;
+    if (learned?.manifest_digest === config.manifest_digest && /^x-[a-z0-9-]+$/.test(learned.name)) session.writeHeader = learned.name;
+    context.on('request', request => {
+      if (new URL(request.url()).origin === publicOrigin(config.public_url) && !['GET', 'HEAD', 'OPTIONS'].includes(request.method())) {
+        const name = clientWriteHeader(request.headers(), session);
+        if (name) session.writeHeader = name;
+      }
+    });
+    observed.phase = 'project'; state = await ensureProject(context, config, session, state, (org, name) => createProject(page, config, org, name));
     await page.reload();
-    observed.conversation = {actor_id: state.actor_id, organization_id: state.organization_id, conversation_id: state.conversation_id, project_id: state.project_id};
     observed.phase = 'thread'; observed.thread = await seed(page, context, config, session, state); checks.push('thread-persistence');
+    state = await privateJson(config.state_file);
+    observed.phase = 'conversation'; state = await ensureConversation(context, config, session, state);
+    observed.conversation = {actor_id: state.actor_id, organization_id: state.organization_id, conversation_id: state.conversation_id, project_id: state.project_id};
     if (mode === 'qualify') {
       observed.phase = 'agent'; observed.agent = await agentOperation(page, context, config, session, state); checks.push('agent-openshell');
       observed.phase = 'preview'; observed.preview = await previewOperation(page, context, config); checks.push('preview-access');
@@ -419,7 +464,15 @@ export async function execute(config, mode, output) {
   }
   finally {
     collecting = false;
-    if (session) { try { assert.equal((await context.request.post('/auth/session/end', {headers: {Origin: publicOrigin(config.public_url), 'X-Studio-CSRF': session.csrfToken}, data: {}})).status(), 200); } catch { errors.browser.push('test-session-cleanup-failed'); failure ??= new Error('Test session cleanup failed.'); } }
+    if (session) { try {
+      const page = context.pages()[0]; await page.goto(config.public_url);
+      await page.getByRole('button', {name: /^Account menu for /}).click();
+      const [logout] = await Promise.all([
+        page.waitForResponse(response => new URL(response.url()).origin === publicOrigin(config.public_url) && new URL(response.url()).pathname === '/auth/session/end'),
+        page.getByRole('menuitem', {name: 'Sign out', exact: true}).click(),
+      ]);
+      assert.equal(logout.status(), 200);
+    } catch { errors.browser.push('test-session-cleanup-failed'); failure ??= new Error('Test session cleanup failed.'); } }
     await context.close(); await browser.close();
   }
   await persist('browser', config.evidence_uri);
