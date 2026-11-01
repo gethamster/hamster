@@ -130,8 +130,9 @@ namespace, using conditional creation and verified readback. It does not exchang
 the retired shared federation token. Dedicated Zitadel installations disable the
 old sign-in bridge even when its environment variables remain present.
 
-Deployment still requires the qualified gateway artifact, the corresponding
-installation configuration, and verification of that deployed revision. Existing
+The qualified gateway is [System OpenShell 0.1.6-system.1](https://github.com/gethamster/oss-openshell/releases/tag/v0.1.6-system.1).
+Its macOS release binaries also passed the live checks above. Deployment requires
+the corresponding installation configuration and verification of that deployed revision. Existing
 running sandbox generations must finish or be explicitly drained before changing
 their session protocol; merging source alone does not upgrade them.
 
