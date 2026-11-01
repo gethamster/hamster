@@ -42,7 +42,11 @@ pub(super) fn prepare_selected(
     let version = manifest["version"].as_str().expect("validated version");
     let releases = options.state.join("releases");
     archive::private_directory(&releases)?;
-    let release_root = releases.join(version);
+    let cache_key = manifest["_system_target_manifest_sha256"]
+        .as_str()
+        .map(|digest| format!("track-{digest}"))
+        .unwrap_or_else(|| version.to_owned());
+    let release_root = releases.join(cache_key);
     archive::private_directory(&release_root)?;
     let installed_manifest = release_root.join("distribution-manifest.json");
     if installed_manifest.exists() {

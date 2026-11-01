@@ -108,6 +108,13 @@ def verify_target(data, manifest, target, contracts, releases, key):
         contracts.validate_native(selected, target, value)
         return
     value = json.loads(data, object_pairs_hook=contracts.unique)
+    if value.get('schemaVersion') == 2:
+        path = Path(__file__).with_name('package-docker-track.py')
+        spec = importlib.util.spec_from_file_location('docker_track_metadata', path)
+        docker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(docker)
+        docker.validate_metadata(value, selected, target)
+        return
     if 'payload' in value:
         value = releases.verify(data, key, validator=lambda entry: entry)
     if 'artifacts' in value:

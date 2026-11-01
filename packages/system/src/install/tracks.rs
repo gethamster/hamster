@@ -144,11 +144,13 @@ fn resolve_with(
             )
         }
     };
+    let raw: Value = serde_json::from_slice(&target_bytes)?;
+    let target_distribution = super::docker_target::distribution(&target_bytes, &release, target)?;
     let selected = Selection {
         track,
         release,
         target: target.into(),
-        manifest: serde_json::from_slice(&target_bytes)?,
+        manifest: target_distribution.unwrap_or(raw),
         source,
     };
     validate_forward(&options.state, &selected.snapshot()?)?;
@@ -227,6 +229,13 @@ pub fn docker_target() -> Result<&'static str> {
 
 /// Distribution image identities must all be bound by the selected track.
 pub fn validate_distribution(selection: &Selection, scope: &str) -> Result<()> {
+    if selection
+        .manifest
+        .get("_system_target_manifest_sha256")
+        .is_some()
+    {
+        return Ok(()); // The v2 wrapper was checked before its embedded distribution was exposed.
+    }
     let images = selection.manifest["images"]
         .as_object()
         .context("target distribution images missing")?;

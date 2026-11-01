@@ -13,6 +13,7 @@ mod container;
 #[cfg(test)]
 mod container_tests;
 mod core;
+mod docker_target;
 mod preview;
 pub mod provision;
 mod release;
@@ -381,7 +382,9 @@ fn reconcile_release(
     }
     let result = if current["manifest_digest"] == next["manifest_digest"] {
         json!({"status":"unchanged","release":current})
-    } else if current["artifact_digests"] == next["artifact_digests"] {
+    } else if current["artifact_digests"] == next["artifact_digests"]
+        && (profile == "cloud" || docker_target::unchanged(&options.state, &selected.manifest)?)
+    {
         if profile == "cloud" {
             crate::cloud_install::apply_track_flags(options, &next)?
         } else {

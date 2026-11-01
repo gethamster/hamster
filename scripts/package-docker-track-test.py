@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Real archive/file fixtures; no Docker daemon or publication access."""
+import copy
+import hashlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from unittest import mock
+
+spec = importlib.util.spec_from_file_location('producer', Path(__file__).with_name('package-docker-track.py'))
+producer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(producer)
+TARGET = 'docker-linux-arm64'
+
+
+class ProducerTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.policy = {'tracks': {'developer-preview': {'components': {}, 'targets': {TARGET: {'components': ['horde', 'bridge', 'studio']}}}}}
+        self.distribution = {'schemaVersion': 1, 'repository': 'gethamster/system', 'compositionProfile': 'host-docker',
+                             'version': 'existing-package', 'assets': {'keep-resources': {'bytes': 12}},
+                             'applications': {'keep': 'all existing application configuration'}, 'images': {}}
+        self.placements = {}
+        self.files = {}
+        for component, image in [('horde', 'deliver'), ('bridge', 'deliver'), ('studio', 'studio')]:
+            self.package(component, (component + '-old').encode(), '1.0.0', 'a' * 40)
+            path = 'usr/local/bin/' + component
+            self.files[image, path] = (component + '-old').encode()
+            self.placements[component] = [{'image': image, 'paths': {'bin/' + component: path}}]
+        self.image('deliver', 'b')
+        self.image('studio', 'c')
+
+    def image(self, name, digest):
+        self.distribution['images'][name] = {'image': 'ghcr.io/gethamster/' + name + '@sha256:' + digest * 64,
+            'imageId': 'sha256:' + digest * 64, 'sourceCommit': 'f' * 40}
+
+    def package(self, name, content, version, source):
+        path = self.root / (name + '-' + version + '.tar.gz')
+        with tarfile.open(path, 'w:gz') as archive:
+            header = tarfile.TarInfo('bin/' + name)
+            header.size, header.mode = len(content), 0o755
+            archive.addfile(header, io.BytesIO(content))
+        pin = {'uri': 'https://github.com/gethamster/oss-system/releases/download/' + version + '/' + path.name,
+               'bytes': path.stat().st_size, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+        self.policy['tracks']['developer-preview']['components'][name] = {'version': version, 'source_commit': source,
+                                                                         'artifacts': {TARGET: pin}}
+
+    def read(self, image, path):
+        name = image['image'].split('/')[2].split('@')[0]
+        content = self.files[name, path]
+        return {'sha256': hashlib.sha256(content).hexdigest(), 'bytes': len(content), 'mode': 0o755}
+
+    def generate(self, read=None):
+        return producer.generate(self.policy, 'developer-preview', TARGET, self.distribution,
+                                 self.placements, self.root, read or self.read)
+
+    def test_mixed_aggregate_update_reuses_unchanged_component_content_and_images(self):
+        before = copy.deepcopy(self.generate())
+        self.package('horde', b'horde-new', '2.0.0', 'd' * 40)
+        # A changed archive cannot be claimed by the old aggregate contents.
+        with self.assertRaisesRegex(ValueError, 'in-image file differs'):
+            self.generate()
+        self.files['deliver', 'usr/local/bin/horde'] = b'horde-new'
+        self.image('deliver', 'e')
+        after = self.generate()
+        self.assertEqual(before['components']['bridge'], after['components']['bridge'])
+        self.assertEqual(before['components']['studio'], after['components']['studio'])
+        changed = {key for key in self.distribution['images']
+                   if before['distribution']['images'][key] != after['distribution']['images'][key]}
+        self.assertEqual(changed, {'deliver'})
+        self.assertEqual(after['distribution']['applications'], before['distribution']['applications'])
+        self.assertNotEqual(after['components']['horde']['source_commit'], after['distribution']['images']['deliver']['sourceCommit'])
+        self.files['deliver', 'usr/local/bin/bridge'] = b'unannounced-bridge-change'
+        with self.assertRaisesRegex(ValueError, 'in-image file differs'):
+            self.generate()
+
+    def test_paths_claims_and_images_are_validated_before_readback(self):
+        original = copy.deepcopy(self.placements)
+        for bad in ['../etc/passwd', '/etc/passwd', 'bin//file', './bin/file']:
+            self.placements = copy.deepcopy(original)
+            self.placements['studio'][0]['paths'] = {'bin/studio': bad}
+            with self.assertRaises(ValueError):
+                self.generate(lambda *_: self.fail('invalid input reached image inspection'))
+        self.placements = copy.deepcopy(original)
+        self.placements['bridge'][0]['paths'] = {'bin/bridge': 'usr/local/bin/horde'}
+        with self.assertRaisesRegex(ValueError, 'overlapping'):
+            self.generate(lambda *_: self.fail('overlap reached image inspection'))
+        self.placements = original
+        self.distribution['images']['studio']['image'] = 'evil.invalid/image:latest'
+        with self.assertRaises(ValueError):
+            self.generate(lambda *_: self.fail('bad image reached inspection'))
+
+    def test_archive_tampering_and_missing_files_are_rejected(self):
+        pin = self.policy['tracks']['developer-preview']['components']['studio']['artifacts'][TARGET]
+        (self.root / pin['uri'].rsplit('/', 1)[1]).write_bytes(b'bad')
+        with self.assertRaisesRegex(ValueError, 'archive length'):
+            self.generate()
+
+    def test_automation_verifies_v2_without_docker_effects(self):
+        spec = importlib.util.spec_from_file_location('update', Path(__file__).with_name('update-release-tracks.py'))
+        update = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(update)
+        value = self.generate()
+        selected = self.policy['tracks']['developer-preview']
+        class Contracts:
+            unique = staticmethod(producer.unique)
+        def check(value):
+            data = producer.encode(value)
+            selected['targets'][TARGET]['manifest'] = {'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+            update.verify_target(data, self.policy, TARGET, Contracts, None, None)
+        with mock.patch.object(producer.subprocess, 'check_output', side_effect=AssertionError('pure validation used Docker')):
+            check(value)
+            value['components']['bridge']['placements'][0]['files'][0]['imagePath'] = 'usr/local/bin/horde'
+            with self.assertRaisesRegex(ValueError, 'overlapping'):
+                check(value)
+
+    def test_all_image_identities_precede_stopped_container_creation(self):
+        images = list(self.distribution['images'].values())
+        calls = []
+        def output(args, **kwargs):
+            calls.append(args)
+            if args[1:3] == ['image', 'inspect']:
+                image = next(x for x in images if x['image'] == args[3])
+                return json.dumps([{'Id': image['imageId'], 'Os': 'linux', 'Architecture': 'arm64', 'RepoDigests': [image['image']]}]).encode()
+            return b'created'
+        def run(args, **kwargs):
+            if args[1] == 'cp':
+                path = Path(args[-1])
+                path.write_bytes(b'file')
+                path.chmod(0o755)
+            return subprocess.CompletedProcess(args, 0)
+        with mock.patch.object(producer.subprocess, 'check_output', side_effect=output), mock.patch.object(producer.subprocess, 'run', side_effect=run) as commands:
+            with producer.DockerFiles(images) as reader:
+                reader(images[0], 'usr/local/bin/horde')
+        self.assertEqual([call[1:3] for call in calls[:2]], [['image', 'inspect'], ['image', 'inspect']])
+        self.assertEqual(calls[2][1], 'create')
+        self.assertEqual(commands.call_args.args[0][1:3], ['rm', '-v'])
+
+    def test_wrong_platform_is_rejected_without_creating_a_container(self):
+        images = list(self.distribution['images'].values())
+        metadata = [{'Id': images[0]['imageId'], 'Os': 'linux', 'Architecture': 'amd64',
+                     'RepoDigests': [images[0]['image']]}]
+        with mock.patch.object(producer.subprocess, 'check_output', return_value=json.dumps(metadata).encode()) as calls:
+            with self.assertRaisesRegex(ValueError, 'loaded image identity'):
+                with producer.DockerFiles(images) as reader:
+                    reader(images[0], 'usr/local/bin/horde')
+        self.assertTrue(all(call.args[0][1:3] == ['image', 'inspect'] for call in calls.call_args_list))
+
+
+if __name__ == '__main__':
+    unittest.main()
