@@ -364,7 +364,7 @@ class AutomationTests(unittest.TestCase):
     def test_unverified_main_holds_before_signing_or_publication(self):
         for trusted, current in [(False, True), (True, False)]:
             with self.subTest(trusted=trusted, current=current):
-                argv = ['automation', 'reconcile', '--tools-dir', '/tmp/tools', '--canaries', '/tmp/canaries.json']
+                argv = ['automation', 'reconcile', '--tools-dir', '/tmp/tools']
                 with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', return_value='a' * 40) as commands, mock.patch.object(automation, 'api', return_value={'object': {'sha': ('a' if current else 'b') * 40}}), mock.patch.object(automation, 'integration_ready', return_value=trusted), mock.patch.object(automation, 'pending_component', return_value=None), mock.patch.object(automation, 'publish_private_mirror') as mirror, mock.patch('builtins.print') as output:
                     automation.main()
                 self.assertEqual(commands.call_count, 1)
@@ -382,7 +382,7 @@ class AutomationTests(unittest.TestCase):
     def test_configured_promotion_durations_are_forwarded_to_sre(self):
         def run(*args):
             return json.dumps({'published': False}) if 'cycle' in args else 'a' * 40
-        argv = ['automation', 'reconcile', '--tools-dir', '/tmp/tools', '--canaries', '/tmp/canaries.json',
+        argv = ['automation', 'reconcile', '--tools-dir', '/tmp/tools',
                 '--preview-seconds', '1', '--early-seconds', '86400']
         with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', side_effect=run) as commands, mock.patch.object(automation, 'api', return_value={'object': {'sha': 'a' * 40}}), mock.patch.object(automation, 'integration_ready', return_value=True), mock.patch.object(automation, 'pending_component', return_value=None), mock.patch('builtins.print'):
             automation.main()
@@ -415,7 +415,7 @@ class AutomationTests(unittest.TestCase):
                     if 'cycle' in args:
                         return json.dumps({'status': 'qualifying', 'published': published})
                     return ''
-                argv = ['automation', 'reconcile', '--tools-dir', '/tmp/tools', '--canaries', '/tmp/canaries.json']
+                argv = ['automation', 'reconcile', '--tools-dir', '/tmp/tools']
                 with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', side_effect=run) as commands, mock.patch.object(automation, 'api', return_value={'object': {'sha': 'a' * 40}}), mock.patch.object(automation, 'integration_ready', return_value=True), mock.patch.object(automation, 'pending_component', return_value=None), mock.patch.object(automation, 'publish_private_mirror', return_value='tracks-fixture') as mirror, mock.patch('builtins.print') as output:
                     automation.main()
                 result = json.loads(output.call_args.args[0])
@@ -533,6 +533,90 @@ class AutomationTests(unittest.TestCase):
         with mock.patch.object(automation.subprocess, 'run', return_value=response):
             with self.assertRaises(ValueError):
                 automation.pending_component(Path('/tmp'), Path('/tmp'))
+
+
+class SmokeWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        import track_rollout
+        self.rollout=track_rollout
+        self.manifest=tracks.parse((ROOT/'distribution/tracks.json').read_bytes())
+        self.track='developer-preview'
+        self.entry=self.manifest['tracks'][self.track]
+        self.digest=tracks.digest(self.entry)
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.directory=Path(self.temp.name)
+        self.payload=self.directory/'payload.json';self.payload.write_bytes(tracks.encoded(self.manifest))
+        self.result={'digest':self.digest,'destination':self.track}
+        self.storage=mock.Mock()
+        self.storage.get.side_effect=lambda uri: (b'signed root',1,{}) if uri==self.rollout.snapshot_uri(self.digest) else None
+        self.workflow=dict(head_sha='a'*40,head_branch='main',path='.github/workflows/release-tracks.yml',head_repository={'full_name':'gethamster/oss-system'})
+        self.env=dict(GITHUB_RUN_ID='123',GITHUB_REF='refs/heads/main',GITHUB_WORKFLOW_REF='gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main')
+
+    def call(self,output='test result: ok. 1 passed; 0 failed;',resolved=None,wrong_source=False):
+        metadata=mock.Mock()
+        spec=types.SimpleNamespace(loader=types.SimpleNamespace(exec_module=lambda module:None))
+        def sign(payload,key,target,validator):
+            validator(json.loads(payload.read_bytes()));target.write_bytes(b'local signed smoke')
+        def command(*args):
+            if args[:2]==('git','show'):
+                return 'different source' if wrong_source else Path(args[2].split(':',1)[1]).read_text()
+            return json.dumps(resolved or {'manifest_digest':self.digest,'release':self.entry})
+        with mock.patch.dict('os.environ',self.env), mock.patch.object(self.rollout.release,'Storage',return_value=self.storage), mock.patch.object(self.rollout,'verify',return_value=self.manifest), mock.patch.object(automation,'api',return_value=self.workflow), mock.patch.object(automation.importlib.util,'spec_from_file_location',return_value=spec), mock.patch.object(automation.importlib.util,'module_from_spec',return_value=types.SimpleNamespace(verify_targets=metadata)), mock.patch.object(automation,'run',side_effect=command) as run, mock.patch.object(automation.subprocess,'check_output',return_value=output) as tests, mock.patch.object(self.rollout.release,'sign',side_effect=sign) as signer:
+            automation.smoke_candidate(self.payload,self.result,self.directory/'key.pem',ROOT/'scripts',self.directory,'a'*40,'gethamster/oss-system')
+        return metadata,run,tests,signer
+
+    def test_exact_signed_metadata_and_real_consumer_test_precede_attestation(self):
+        metadata,run,tests,signer=self.call()
+        metadata.assert_called_once()
+        self.assertEqual(run.call_count,len(self.rollout.track_smoke.required_targets(self.entry))+2)
+        self.assertIn('--ignored',tests.call_args.args[0]);self.assertIn('--exact',tests.call_args.args[0])
+        self.assertEqual(tests.call_args.kwargs['env']['SYSTEM_RELEASE_SMOKE_EXPECTED_DIGEST'],self.digest)
+        signer.assert_called_once();self.storage.immutable.assert_called_once()
+        receipt=json.loads((self.directory/(self.digest+'-smoke.json')).read_bytes())
+        self.assertEqual(receipt['workflow_run_id'],123)
+        self.assertEqual(set(receipt['targets']),self.rollout.track_smoke.required_targets(self.entry))
+        self.assertTrue(all('feature-defaults' in value['checks'] for value in receipt['targets'].values()))
+
+    def test_missing_test_wrong_resolution_or_untrusted_workflow_cannot_attest(self):
+        for mutation in ('zero-tests','wrong-digest','wrong-head','wrong-ref','missing-root','wrong-source'):
+            with self.subTest(mutation=mutation):
+                self.setUp()
+                if mutation=='wrong-head':self.workflow['head_sha']='b'*40
+                if mutation=='wrong-ref':self.env['GITHUB_REF']='refs/pull/1/merge'
+                if mutation=='missing-root':self.storage.get.side_effect=lambda uri:None
+                with self.assertRaises(ValueError):
+                    self.call(output='test result: ok. 0 passed;' if mutation=='zero-tests' else 'test result: ok. 1 passed;',resolved={'manifest_digest':'e'*64,'release':self.entry} if mutation=='wrong-digest' else None,wrong_source=mutation=='wrong-source')
+                self.storage.immutable.assert_not_called()
+
+    def test_reconcile_consumes_smoke_required_without_proposing_untested_payload(self):
+        calls=[]
+        def run(*args):
+            if args[:3]==('git','rev-parse','HEAD'):return 'a'*40
+            if 'cycle' in args:
+                calls.append(args)
+                if len(calls)==1:
+                    output=Path(args[args.index('--output')+1]);output.write_bytes(self.payload.read_bytes())
+                    return json.dumps(dict(status='smoke-required',digest=self.digest,destination=self.track,published=False))
+                return json.dumps(dict(status='qualifying',published=False))
+            return ''
+        argv=['automation','reconcile','--tools-dir','/tmp/tools']
+        with mock.patch.object(sys,'argv',argv),mock.patch.object(automation,'run',side_effect=run),mock.patch.object(automation,'api',return_value={'object':{'sha':'a'*40}}),mock.patch.object(automation,'integration_ready',return_value=True),mock.patch.object(automation,'pending_component',return_value=None),mock.patch.object(automation,'smoke_candidate') as smoke,mock.patch.object(automation,'propose') as propose,mock.patch('builtins.print'):
+            automation.main()
+        smoke.assert_called_once();propose.assert_not_called()
+        self.assertEqual(len(calls),2)
+
+    def test_current_or_held_cycle_exits_without_burning_observation_budget(self):
+        for state in ('current','held'):
+            calls=[]
+            def run(*args):
+                if 'cycle' in args:
+                    calls.append(args)
+                    return json.dumps(dict(status=state,published=False))
+                return 'a'*40
+            argv=['automation','reconcile','--tools-dir','/tmp/tools','--observations','32']
+            with mock.patch.object(sys,'argv',argv),mock.patch.object(automation,'run',side_effect=run),mock.patch.object(automation,'api',return_value={'object':{'sha':'a'*40}}),mock.patch.object(automation,'integration_ready',return_value=True),mock.patch.object(automation,'pending_component',return_value=None),mock.patch.object(automation.time,'sleep',side_effect=AssertionError('idle must exit')),mock.patch('builtins.print'):
+                automation.main()
+            self.assertEqual(len(calls),1)
 
 
 if __name__ == '__main__':
