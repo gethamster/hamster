@@ -122,6 +122,7 @@ jobs:
       - run: cargo test --locked --lib host_update
       - run: cargo test --locked --lib native_install
       - run: python3 scripts/portable-native-release-test.py
+      - run: python3 scripts/native-local-darwin-test.py
   system-runtime:
     needs: changes
     if: needs.changes.outputs.application == 'true'
