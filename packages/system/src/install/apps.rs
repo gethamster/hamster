@@ -624,6 +624,9 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
             .context("installed native deployment identity unavailable")?
             .into();
     }
+    if changed_owner && super::container::enabled(p) {
+        retained_docker::validate_owner_update(p, r)?;
+    }
     owner_compat::capture(p, r)?;
     if changed_owner {
         retain_owner(p, r, route, revision)?;
