@@ -347,3 +347,10 @@ The matching native adapter selects its operator resource profile with
 size, so Access does not transmit or independently verify the 256 GiB private
 disk. A green enrollment or Access test does not establish adapter resource
 qualification or host concurrency capacity.
+
+Tenant teardown may explicitly call `DELETE /v1/tenants/{tenant}/workspace?cascade=true`.
+The provisioner verifies workspace ownership, revokes its workload memberships,
+and queues deletion of at most 100 owned sandboxes per request. It returns
+`workspace_cleanup_pending` until the gateway reports no remaining sandboxes;
+retries then remove the template, memberships, workspace and stored binding.
+Without `cascade=true`, nonempty workspaces remain protected.

@@ -86,6 +86,10 @@ pub fn router(app: App) -> Router {
                 .get(snapshot::read),
         )
         .route("/v1/tenants/{tenant}/workspace/idle", get(provision::idle))
+        .route(
+            "/v1/tenants/{tenant}/workspace/deletion",
+            get(provision::verify_removed),
+        )
         .route("/openshell.v1.OpenShell/{method}", post(proxy::forward))
         .with_state(app)
 }

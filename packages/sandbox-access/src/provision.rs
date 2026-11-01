@@ -9,7 +9,7 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
 };
 use serde::Deserialize;
@@ -283,10 +283,19 @@ pub async fn enroll(
     )).into_response())
 }
 
-/// Delete an empty, owned workspace before removing its durable tenant identity.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Deletion {
+    #[serde(default)]
+    cascade: bool,
+}
+
+/// Remove an owned workspace after its sandboxes have finished deleting.
+/// Explicit cascading revokes workload membership before queueing sandbox cleanup.
 pub async fn remove(
     State(app): State<App>,
     Path(tenant): Path<String>,
+    Query(input): Query<Deletion>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
     let _permit = app.limits.admit("platform-provisioner").await?;
@@ -302,12 +311,16 @@ pub async fn remove(
         return Ok(StatusCode::NO_CONTENT);
     };
     let mut client = admin_client(&app).await?;
+    membership::verify_removal(&mut client, &binding, app.config.deployment_profile).await?;
+    if input.cascade {
+        membership::remove_members(&mut client, &binding, app.config.deployment_profile).await?;
+    }
     let list = client
         .list_sandboxes(request(
             &app,
             ListSandboxesRequest {
                 workspace_scope: scope(&binding.workspace_id),
-                page_size: 1,
+                page_size: 100,
                 page_token: String::new(),
                 label_selector: String::new(),
             },
@@ -316,14 +329,33 @@ pub async fn remove(
     match list {
         Ok(response) => {
             let list = response.into_inner();
-            if !list.sandboxes.is_empty() {
-                return Err(ApiError(StatusCode::CONFLICT, "workspace_not_empty"));
+            if !workspace_is_empty(&list) {
+                if !input.cascade {
+                    return Err(ApiError(StatusCode::CONFLICT, "workspace_not_empty"));
+                }
+                let names = cleanup_names(&binding, &list)?;
+                for name in names {
+                    client
+                        .delete_sandbox(request(
+                            &app,
+                            DeleteSandboxRequest {
+                                workspace_scope: scope(&binding.workspace_id),
+                                name,
+                                allow_missing: true,
+                                request_id: String::new(),
+                            },
+                        )?)
+                        .await
+                        .map_err(remote)?;
+                }
+                // The gateway owns asynchronous cleanup. A later retry must
+                // observe an empty list before templates or workspace are removed.
+                return Err(ApiError(StatusCode::CONFLICT, "workspace_cleanup_pending"));
             }
         }
         Err(error) if error.code() == tonic::Code::NotFound => (),
         Err(error) => return Err(remote(error)),
     }
-    membership::verify_removal(&mut client, &binding, app.config.deployment_profile).await?;
     crate::templates::remove(
         &mut client,
         &binding,
@@ -336,17 +368,80 @@ pub async fn remove(
         .delete_workspace(request(
             &app,
             DeleteWorkspaceRequest {
-                name: binding.workspace_id,
+                name: binding.workspace_id.clone(),
                 allow_missing: true,
                 request_id: String::new(),
             },
         )?)
         .await
         .map_err(remote)?;
+    match client
+        .get_workspace(GetWorkspaceRequest {
+            name: binding.workspace_id.clone(),
+        })
+        .await
+    {
+        Err(error) if error.code() == tonic::Code::NotFound => {}
+        Err(error) => return Err(remote(error)),
+        Ok(_) => return Err(ApiError(StatusCode::CONFLICT, "workspace_cleanup_pending")),
+    }
     app.store
         .remove(&tenant)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Verify both the durable binding and the gateway workspace have been removed.
+pub async fn verify_removed(
+    State(app): State<App>,
+    Path(tenant): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let _permit = app.limits.admit("platform-provisioner").await?;
+    app.identity
+        .provisioner(&app.config, &app.http, &headers)
+        .await?;
+    app.config
+        .deployment_profile
+        .tenant_name(&tenant)
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant"))?;
+    let _guard = app.store.mutation.lock().await;
+    if app
+        .store
+        .binding(&tenant)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?
+        .is_some()
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "workspace_cleanup_pending"));
+    }
+    let mut client = admin_client(&app).await?;
+    match client
+        .get_workspace(GetWorkspaceRequest {
+            name: tenant.clone(),
+        })
+        .await
+    {
+        Err(error) if error.code() == tonic::Code::NotFound => {}
+        Err(error) => return Err(remote(error)),
+        Ok(_) => return Err(ApiError(StatusCode::CONFLICT, "workspace_cleanup_pending")),
+    }
+    Ok(Json(json!({"tenant_id":tenant,"deleted":true})))
+}
+
+fn cleanup_names(binding: &Binding, list: &ListSandboxesResponse) -> Result<Vec<String>, ApiError> {
+    list.sandboxes
+        .iter()
+        .map(|sandbox| {
+            let metadata = sandbox
+                .metadata
+                .as_ref()
+                .ok_or(ApiError(StatusCode::CONFLICT, "sandbox_ownership_unknown"))?;
+            if metadata.workspace != binding.workspace_id || metadata.name.is_empty() {
+                return Err(ApiError(StatusCode::CONFLICT, "sandbox_ownership_mismatch"));
+            }
+            Ok(metadata.name.clone())
+        })
+        .collect()
 }
 
 /// Check whether a preserved workspace has no sandboxes, without enrolling or deleting it.
@@ -772,13 +867,102 @@ mod tests {
                 .status(),
             StatusCode::NO_CONTENT
         );
+        let owned = super::Sandbox {
+            metadata: Some(crate::proto::openshell::datamodel::v1::ObjectMeta {
+                name: "job".into(),
+                workspace: "tenant-c".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        fixture
+            .state
+            .sandboxes
+            .lock()
+            .await
+            .insert("tenant-c".into(), vec![owned.clone()]);
         assert_eq!(
             app.clone()
                 .oneshot(call("DELETE", &token, &json!({})))
                 .await
-                .expect("response")
+                .expect("nonempty")
+                .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(fixture.state.sandboxes.lock().await["tenant-c"].len(), 1);
+        let cascade = || {
+            Request::builder()
+                .method("DELETE")
+                .uri("/v1/tenants/tenant-c/workspace?cascade=true")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("cascade request")
+        };
+        let mut foreign = owned.clone();
+        foreign.metadata.as_mut().expect("metadata").workspace = "other".into();
+        fixture
+            .state
+            .sandboxes
+            .lock()
+            .await
+            .insert("tenant-c".into(), vec![owned.clone(), foreign]);
+        assert_eq!(
+            app.clone()
+                .oneshot(cascade())
+                .await
+                .expect("foreign refusal")
+                .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            fixture.state.sandboxes.lock().await["tenant-c"].len(),
+            2,
+            "validate the entire page before deleting"
+        );
+        fixture
+            .state
+            .sandboxes
+            .lock()
+            .await
+            .insert("tenant-c".into(), vec![owned]);
+        assert_eq!(
+            app.clone()
+                .oneshot(cascade())
+                .await
+                .expect("queued cleanup")
+                .status(),
+            StatusCode::CONFLICT
+        );
+        assert!(fixture.state.sandboxes.lock().await["tenant-c"].is_empty());
+        assert!(
+            fixture
+                .app
+                .store
+                .binding("tenant-c")
+                .expect("binding")
+                .is_some()
+        );
+        assert!(fixture.state.members.lock().await["tenant-c"].is_empty());
+        assert_eq!(
+            app.clone()
+                .oneshot(cascade())
+                .await
+                .expect("completed cleanup")
                 .status(),
             StatusCode::NO_CONTENT
+        );
+        let verification = Request::builder()
+            .uri("/v1/tenants/tenant-c/workspace/deletion")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .expect("verify request");
+        assert_eq!(
+            app.clone()
+                .oneshot(verification)
+                .await
+                .expect("verified")
+                .status(),
+            StatusCode::OK
         );
         assert!(
             fixture

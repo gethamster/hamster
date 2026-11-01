@@ -153,3 +153,32 @@ No provider console grant or cloud deployment is authorized by this code alone. 
 - Independent security review verified credential separation, atomic admission dependency, conservative accounting, connection/tenant confinement, private TLS, and stream cancellation. Storage-default and missing-terminal-usage regressions were observed failing before their fixes.
 
 The parent release candidate still owns whole-repository checks, required CI integration, exact image publication, Foundry database integration, provider grant approval, real inference and deployment qualification. These local fixtures do not claim a real provider connection or functioning customer sign-in. The active broker build cache is shared and bounded to 2.5 GiB; the initial worktree-local target was removed.
+
+## Google Agent Platform transport
+
+The broker also accepts native Gemini SSE at
+`POST /google/v1/models/<model>:streamGenerateContent?alt=sse`, using the same
+tenant ingress credential and single-use call permit. The corresponding Studio
+provider is `google.vertex.chat`. The native Agent selects `vertex` and
+`gemini-4-argon` with `SYSTEM_AGENT_MODEL_BROKER_URL` configured; its Google model
+factory then uses only the private broker and does not contact metadata.
+
+A Google connection replaces `federation` with an operator-owned
+`google` object containing `project_id` and `location`. The broker requires its
+configured service account to belong to that project, verifies the metadata
+service-account email, and uses a short-lived OAuth token for the fixed
+`aiplatform.googleapis.com` publisher endpoint. Tenant requests cannot supply
+an endpoint, project, identity, or credential. Existing federation connections
+retain their current behavior; exactly one credential source is permitted.
+
+Only bounded text and client-executed function tools are accepted. Provider-side
+retrieval, cached-content references, media, multiple candidates, and uncapped
+output are rejected. Completion accounting includes prompt and tool-prompt
+input tokens and generated plus thinking output tokens. Studio remains the
+owner of the durable usage records and aggregate/conversation limits. This is
+usage accounting, not a currency-pricing or invoicing ledger.
+
+Google connections must pass the same real-inference enrollment requirement
+before `verified:true` and administrator selection. Local simulated-provider
+tests do not authorize activation. When paid calls are disallowed, keep the
+connection pending and report that live inference remains unverified.

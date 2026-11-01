@@ -273,7 +273,7 @@ pub fn ensure_profiles(layout: &Layout) -> Result<()> {
     let examples = layout.examples().join("thread-minion");
     let profiles = cli(layout, &["provider", "profile", "list"])?;
     for (id, file) in [
-        ("anthropic", "anthropic.profile.yaml"),
+        ("google-vertex-ai", "google-vertex-ai.profile.yaml"),
         ("claude-subscription", "claude-subscription.profile.yaml"),
     ] {
         if !profiles
@@ -339,5 +339,63 @@ pub fn sync_provider(layout: &Layout, name: &str, kind: &str, variable: &str) ->
             &secret,
         )?;
     }
+    Ok(true)
+}
+
+/// Local model credentials stay in OpenShell, which refreshes the authorized-user ADC grant.
+pub fn ensure_vertex(layout: &Layout) -> Result<bool> {
+    let project =
+        env::var("GOOGLE_CLOUD_PROJECT").unwrap_or_else(|_| "oss-tenant-team-systems".into());
+    if has_provider(layout, "vertex-local")? {
+        cli(
+            layout,
+            &[
+                "provider",
+                "update",
+                "vertex-local",
+                "--config",
+                &format!("VERTEX_AI_PROJECT_ID={project}"),
+                "--config",
+                "VERTEX_AI_REGION=global",
+            ],
+        )?;
+        cli(
+            layout,
+            &[
+                "provider",
+                "refresh",
+                "rotate",
+                "vertex-local",
+                "--credential-key",
+                "GOOGLE_VERTEX_AI_TOKEN",
+            ],
+        )?;
+        return Ok(true);
+    }
+    let home = env::var("HOME").context("HOME is required for Google ADC")?;
+    let config = env::var("CLOUDSDK_CONFIG").unwrap_or_else(|_| format!("{home}/.config/gcloud"));
+    if !std::path::Path::new(&config)
+        .join("application_default_credentials.json")
+        .is_file()
+    {
+        return Ok(false);
+    }
+    cli_with(
+        layout,
+        &[
+            "provider",
+            "create",
+            "--name",
+            "vertex-local",
+            "--type",
+            "google-vertex-ai",
+            "--from-gcloud-adc",
+            "--config",
+            &format!("VERTEX_AI_PROJECT_ID={project}"),
+            "--config",
+            "VERTEX_AI_REGION=global",
+        ],
+        &[("HOME", &home), ("CLOUDSDK_CONFIG", &config)],
+    )?;
     Ok(true)
 }

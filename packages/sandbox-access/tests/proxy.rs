@@ -79,6 +79,7 @@ pub(crate) struct ServerState {
             >,
         >,
     >,
+    pub(crate) sandboxes: Arc<tokio::sync::Mutex<std::collections::HashMap<String, Vec<Sandbox>>>>,
     workspaces: Arc<
         tokio::sync::Mutex<
             std::collections::HashMap<
@@ -188,6 +189,7 @@ pub(crate) async fn fixture() -> Fixture {
         allowed: Arc::new(AtomicBool::new(true)),
         calls: Arc::new(AtomicUsize::new(0)),
         jwk: serde_json::from_value(jwk).expect("test fixture succeeds"),
+        sandboxes: Default::default(),
         workspaces: Default::default(),
         templates: Default::default(),
         input_closed: Arc::new(AtomicBool::new(false)),
@@ -396,7 +398,8 @@ async fn upstream(
         "CreateSandboxTemplate",
         "DeleteSandboxTemplate",
     ]
-    .contains(&method.as_str());
+    .contains(&method.as_str())
+        || (method == "DeleteSandbox" && authenticated.0);
     let no_bearer = !request.headers().contains_key("authorization");
     let claims = if admin {
         serde_json::Value::Null
@@ -606,7 +609,39 @@ async fn upstream(
                     0,
                 )
             }
-            "ListSandboxes" => grpc(v::ListSandboxesResponse::default().encode_to_vec(), 0),
+            "ListSandboxes" => {
+                let request = v::ListSandboxesRequest::decode(&body[5..]).expect("list sandboxes");
+                let sandboxes = state
+                    .sandboxes
+                    .lock()
+                    .await
+                    .get(&selected_workspace(request.workspace_scope))
+                    .cloned()
+                    .unwrap_or_default();
+                grpc(
+                    v::ListSandboxesResponse {
+                        sandboxes,
+                        next_page_token: String::new(),
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
+            "DeleteSandbox" => {
+                let request = v::DeleteSandboxRequest::decode(&body[5..]).expect("delete sandbox");
+                assert!(request.allow_missing);
+                if let Some(sandboxes) = state
+                    .sandboxes
+                    .lock()
+                    .await
+                    .get_mut(&selected_workspace(request.workspace_scope))
+                {
+                    sandboxes.retain(|sandbox| {
+                        sandbox.metadata.as_ref().expect("metadata").name != request.name
+                    });
+                }
+                grpc(v::DeleteSandboxResponse::default().encode_to_vec(), 0)
+            }
             "RemoveWorkspaceMember" => {
                 let request = v::RemoveWorkspaceMemberRequest::decode(&body[5..])
                     .expect("membership removal");

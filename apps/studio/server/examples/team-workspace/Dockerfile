@@ -9,12 +9,12 @@ COPY packages/identity system/packages/identity
 COPY apps/agent system/apps/agent
 # Not --locked: the patch rewrites only Adam's lockfile entries to the copied source.
 RUN --mount=type=cache,id=supabuild-minion-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=supabuild-workspace-target,target=/build/target \
+    --mount=type=cache,id=supabuild-minion-target,target=/build/target \
     cargo build --config "$PWD/adam-override.toml" --manifest-path system/apps/agent/Cargo.toml \
       --bin system-agent --target-dir /build/target \
  && mkdir -p /out && cp /build/target/debug/system-agent /out/
-RUN SYSTEM_AGENT_PROFILE=local SYSTEM_AGENT_MODEL_PROVIDER=anthropic \
-    SYSTEM_AGENT_MODEL_ID=claude-sonnet-5 SYSTEM_AGENT_SANDBOX_BACKEND=process \
+RUN SYSTEM_AGENT_PROFILE=local SYSTEM_AGENT_MODEL_PROVIDER=vertex \
+    SYSTEM_AGENT_MODEL_ID=gemini-4-argon SYSTEM_AGENT_SANDBOX_BACKEND=process \
     /out/system-agent adam-compile system/apps/agent \
  && cp -R system/apps/agent/.adam /out/.adam
 RUN find system/packages/identity/src system/apps/agent/src system/apps/agent/agent system/apps/agent/extensions \

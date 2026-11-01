@@ -20,7 +20,7 @@ pub(super) fn validate_enrollment(value: &Value, tenant: &str) -> AppResult<()> 
         return Err(AppError::Forbidden);
     }
     route(text(value, "provider", 128)?)?;
-    if value["provider"] == super::vertex::PROVIDER {
+    if value["provider"] == super::vertex::PROVIDER && value["ownership"] != "platform" {
         return Err(AppError::Forbidden);
     }
     if !matches!(text(value, "ownership", 16)?, "platform" | "customer")
@@ -100,7 +100,7 @@ pub(super) async fn enroll(
         return Err(AppError::Forbidden);
     }
     if current.is_none() {
-        sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label) VALUES($1,$2,$3,$4,'platform',$5)").bind(connection).bind(org).bind(&cfg.tenant).bind(provider).bind(if provider=="openai.responses"{"Platform OpenAI"}else{"Platform Claude"}).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label) VALUES($1,$2,$3,$4,'platform',$5)").bind(connection).bind(org).bind(&cfg.tenant).bind(provider).bind(match provider { "openai.responses" => "Platform OpenAI", "google.vertex.chat" => "Google Agent Platform", _ => "Platform Claude" }).execute(&mut *tx).await?;
     }
     let row=sqlx::query("UPDATE model_connections SET state='active',enrollment_id=$2,google_subject=$3,exchange_verified_at=$4,inference_verified_at=$5,updated_at=now() WHERE id=$1 RETURNING *")
  .bind(connection).bind(text(args,"enrollment_id",128)?).bind(subject).bind(text(args,"exchange_verified_at",64)?.parse::<DateTime<Utc>>().map_err(|_|AppError::Forbidden)?).bind(text(args,"inference_verified_at",64)?.parse::<DateTime<Utc>>().map_err(|_|AppError::Forbidden)?).fetch_one(&mut *tx).await?;

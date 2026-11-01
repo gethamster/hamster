@@ -6,12 +6,12 @@ filesystem_policy:
 landlock:
   compatibility: hard_requirement
 network_policies:
-  anthropic_api:
-    name: anthropic_api
+  google_vertex:
+    name: google_vertex
     binaries:
       - path: /usr/local/bin/system-agent
     endpoints:
-      - host: api.anthropic.com
+      - host: aiplatform.googleapis.com
         port: 443
         protocol: rest
         access: read-write

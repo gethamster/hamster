@@ -33,7 +33,11 @@ already set in your shell take precedence. On every start `cargo dev` copies
 them into the local gateway, so editing `.env` and restarting rotates them;
 sandboxes only ever see placeholders.
 
-- `ANTHROPIC_API_KEY`: model access for Chief and thread minions.
+- `GOOGLE_CLOUD_PROJECT`: Google Agent Platform project for Chief and thread minions
+  (default `oss-tenant-team-systems`, global location, `gemini-4-argon`). Run
+  `gcloud auth application-default login` once. OpenShell's `google-vertex-ai`
+  provider stores the ADC refresh grant in the local gateway and refreshes
+  short-lived tokens automatically. Sandboxes receive only token placeholders.
 - `CLAUDE_CODE_OAUTH_TOKEN`: your own Claude subscription (`claude setup-token`)
   for coding sessions in threads you start.
 
