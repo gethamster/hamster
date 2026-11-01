@@ -111,6 +111,29 @@ class PackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "retired publisher reference"):
             recipe.plan(self.manifest, "general-release", self.catalog, self.baseline)
 
+    def test_retirement_omits_native_admission_configuration(self):
+        self.catalog["files"] = [
+            {"path": "config/native-admission.json", "content": "{port:admission/http}"},
+            {"path": "config/retained.json", "content": "retained"},
+        ]
+        original = copy.deepcopy(self.catalog)
+        result = recipe.retire_publishers(self.catalog)
+        self.assertEqual(result["files"], [{"path": "config/retained.json", "content": "retained"}])
+        self.assertEqual(self.catalog, original)
+
+    def test_every_port_reference_must_resolve_before_native_publication(self):
+        self.catalog["files"] = [{"path": "config/kept.json", "content": "{port:missing/http}"}]
+        with self.assertRaisesRegex(ValueError, "port reference"):
+            recipe.retire_publishers(self.catalog)
+        self.catalog["files"] = []
+        studio = self.catalog["profile"]["services"]["studio"]
+        studio["ports"] = {"http": 17410}
+        studio["arguments"] = ["--port", "{port:http}"]
+        recipe.retire_publishers(self.catalog)
+        studio["arguments"] = ["--port", "{port:missing}"]
+        with self.assertRaisesRegex(ValueError, "port reference"):
+            recipe.retire_publishers(self.catalog)
+
     def test_retirement_preserves_historical_image_hashes(self):
         self.catalog["profile"]["services"]["admission"].update(
             artifact="system-helper", executable="bin/system-admission")
@@ -390,6 +413,7 @@ class PackagingTests(unittest.TestCase):
             recipe.plan(self.manifest,"general-release",self.catalog,self.baseline)
 
     def test_owning_identity_augmentation_retains_canonical_postgres_reference(self):
+        self.catalog["profile"]["services"]["postgres"]["ports"] = {"http": 17432}
         path = Path(__file__).resolve().parents[1] / "apps/studio/deploy/identity/assemble-native.py"
         spec = importlib.util.spec_from_file_location("identity_assembler",path)
         identity = importlib.util.module_from_spec(spec)

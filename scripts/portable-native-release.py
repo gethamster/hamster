@@ -16,6 +16,8 @@ import stat
 import subprocess
 import tempfile
 
+from native_catalog import validate_port_references
+
 PREFIX = 'https://github.com/gethamster/system/releases/download/'
 IDENTIFIER = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?\Z')
 HEX = re.compile(r'[0-9a-f]+\Z')
@@ -112,6 +114,7 @@ def validate_catalog(catalog, platform='darwin-arm64'):
     readiness = catalog.get('readiness', {})
     require(isinstance(readiness, dict) and set(readiness).issubset(services), 'invalid native readiness service')
     require(len(encode(catalog)) <= MAX_MANIFEST, 'native catalog exceeds size bound')
+    validate_port_references(catalog)
     return artifacts
 
 
