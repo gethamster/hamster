@@ -42,8 +42,7 @@ class VertexExecutionIdentityTests(unittest.TestCase):
         old = json.dumps({"tenant": {"applicationId": package.APPLICATION, "revision": "source:test"}})
         package.validate_owner_routes(manifest, {"ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON": old})
         with self.assertRaises(ValueError):
-            package.validate_owner_routes(manifest, {"ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON": old,
-                                                    "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON": "{}"})
+            package.validate_owner_routes(manifest, {"ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON": "{}"})
 
     def test_legacy_package_execution_identity_is_unchanged(self):
         for provider in ["openai", "anthropic", "chatgpt", "tuara"]:

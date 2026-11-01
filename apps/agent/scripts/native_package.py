@@ -465,8 +465,7 @@ def execution_environment(execution):
 
 def validate_owner_routes(manifest, env):
     require(env.get("SYSTEM_SETUP_ONLY", "0") in ("0", "1"), "SYSTEM_SETUP_ONLY must be 0 or 1")
-    raw = env.get("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON",
-                  env.get("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON", ""))
+    raw = env.get("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON", "")
     if not raw and env.get("SYSTEM_SETUP_ONLY") == "1":
         return
     require(0 < len(raw) <= 64 * 1024, "Owning organization revision configuration required")
