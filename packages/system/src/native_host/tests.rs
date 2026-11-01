@@ -607,6 +607,28 @@ fn os_maintenance_rechecks_pending_update_before_reboot_and_recovers_after_remov
     assert_eq!(report["security_updates"], "applied");
     Ok(())
 }
+
+#[test]
+fn os_maintenance_preserves_an_unfinished_reader_installation() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut config = config();
+    config.state_dir = temp.path().canonicalize()?;
+    fs::create_dir(config.state_dir.join("updates"))?;
+    fs::write(
+        config.state_dir.join("updates/reader-journal.json"),
+        "pending",
+    )?;
+    assert!(
+        maintenance::maintain(
+            &config,
+            || 3,
+            |_| panic!("pending reader must prevent OS mutation"),
+            || true
+        )
+        .is_err()
+    );
+    Ok(())
+}
 #[test]
 fn security_maintenance_holds_lock_and_reboots_only_inside_window() -> Result<()> {
     let (_temp, _path, config) = host_fixture()?;

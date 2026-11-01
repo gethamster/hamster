@@ -29,6 +29,11 @@ impl Engine<'_> {
         if self.state.path("quiesced.json")?.exists() {
             return Ok(json!({"status":"quiesced","reason":"matching resume operation required"}));
         }
+        if self.state.path("reader-journal.json")?.exists() {
+            return Ok(
+                json!({"status":"recovery_required","reason":"finish pending reader installation"}),
+            );
+        }
         if self.state.path("journal.json")?.exists() {
             self.settings_recovery()?;
             return Ok(json!({"status":"recovery_required"}));
@@ -95,7 +100,8 @@ impl Engine<'_> {
     }
     fn maintenance(&self, desired: &Desired, operation: &Maintenance) -> Result<Value> {
         ensure!(
-            !self.state.path("journal.json")?.exists(),
+            !self.state.path("journal.json")?.exists()
+                && !self.state.path("reader-journal.json")?.exists(),
             "cannot replace VM during an unfinished application update"
         );
         self.initialise()?;

@@ -20,6 +20,7 @@ pub(super) enum Action {
     Unpin,
     Rollback,
     Poll,
+    InstallReader,
 }
 #[derive(Debug)]
 pub(super) struct Options {
@@ -30,6 +31,7 @@ pub(super) struct Options {
     pub track: Option<crate::release_tracks::Track>,
     pub retired_services: std::collections::BTreeSet<String>,
     pub expected_manifest_digest: Option<String>,
+    pub reader_source: Option<String>,
 }
 pub(super) fn options(args: &[String]) -> Result<Options> {
     let mut action = None;
@@ -39,6 +41,7 @@ pub(super) fn options(args: &[String]) -> Result<Options> {
     let mut track = None;
     let mut retired_services = std::collections::BTreeSet::new();
     let mut expected_manifest_digest = None;
+    let mut reader_source = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let next = match arg.as_str() {
@@ -49,6 +52,18 @@ pub(super) fn options(args: &[String]) -> Result<Options> {
             "--unpin" | "unpin" => Some(Action::Unpin),
             "--rollback" | "rollback" => Some(Action::Rollback),
             "--poll" => Some(Action::Poll),
+            "--install-reader" => Some(Action::InstallReader),
+            "--expected-source-commit" => {
+                let value = args
+                    .next()
+                    .context("expected-source-commit requires a commit")?;
+                ensure!(
+                    reader_source.is_none() && super::model::hex(value, 40),
+                    "invalid reader source commit"
+                );
+                reader_source = Some(value.clone());
+                None
+            }
             "--component" | "--dependency" => {
                 ensure!(
                     component.is_none(),
@@ -160,6 +175,18 @@ pub(super) fn options(args: &[String]) -> Result<Options> {
             || expected_manifest_digest.is_some(),
         "retirement apply requires the reviewed expected manifest digest"
     );
+    ensure!(
+        reader_source.is_none() || action == Action::InstallReader,
+        "expected source applies only to reader installation"
+    );
+    ensure!(
+        action != Action::InstallReader
+            || (version.is_some()
+                && component.is_none()
+                && track.is_none()
+                && retired_services.is_empty()),
+        "reader installation requires only an explicit release"
+    );
     Ok(Options {
         action,
         request: Request {
@@ -170,6 +197,7 @@ pub(super) fn options(args: &[String]) -> Result<Options> {
         track,
         retired_services,
         expected_manifest_digest,
+        reader_source,
     })
 }
 fn checked_config(path: &Path) -> Result<crate::native_host::Config> {
@@ -190,6 +218,15 @@ pub(super) fn run(args: &[String]) -> Result<Value> {
         config_path: options.config,
     };
     let engine = Engine::new(&config, &source, &host)?;
+    if options.action == Action::InstallReader {
+        return engine.install_reader(
+            options
+                .version
+                .as_deref()
+                .context("reader release required")?,
+            options.reader_source.as_deref(),
+        );
+    }
     if let Some(track) = options.track {
         engine.select_track(track)?;
     }
@@ -218,6 +255,9 @@ pub(super) fn run(args: &[String]) -> Result<Value> {
         .unwrap_or_else(|| config.update_manifest_uri.clone());
     match options.action {
         Action::Status => engine.status(),
+        Action::InstallReader => {
+            unreachable!("reader installation handled before application update")
+        }
         Action::Plan => engine.plan(&uri, &options.request, &BTreeMap::new()),
         Action::Apply => engine.apply(&uri, &options.request, &BTreeMap::new()),
         Action::Rollback => engine.rollback(),
@@ -249,6 +289,40 @@ mod tests {
     fn args(s: &[&str]) -> Vec<String> {
         s.iter().map(|s| (*s).into()).collect()
     }
+    #[test]
+    fn reader_install_requires_an_explicit_release_and_separate_source_expectation() {
+        assert!(options(&args(&["--install-reader"])).is_err());
+        assert!(
+            options(&args(&[
+                "--install-reader",
+                "--version",
+                "reader",
+                "--component",
+                "agent"
+            ]))
+            .is_err()
+        );
+        assert!(
+            options(&args(&[
+                "--version",
+                "reader",
+                "--expected-source-commit",
+                &"a".repeat(40)
+            ]))
+            .is_err()
+        );
+        let selected = options(&args(&[
+            "--install-reader",
+            "--version",
+            "reader",
+            "--expected-source-commit",
+            &"a".repeat(40),
+        ]))
+        .unwrap();
+        assert_eq!(selected.action, Action::InstallReader);
+        assert_eq!(selected.reader_source, Some("a".repeat(40)));
+    }
+
     #[test]
     fn cli_selectors_are_explicit_and_unambiguous() {
         assert_eq!(options(&[]).expect("default").action, Action::Apply);

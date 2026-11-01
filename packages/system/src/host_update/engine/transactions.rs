@@ -155,6 +155,10 @@ impl Engine<'_> {
         )>,
         migration: Option<super::super::state::Migration>,
     ) -> Result<Value> {
+        ensure!(
+            !self.state.path("reader-journal.json")?.exists(),
+            "finish pending reader installation before application updates"
+        );
         let installed = self.host.installed()?;
         let retired = migration
             .as_ref()
@@ -258,8 +262,9 @@ impl Engine<'_> {
             .as_ref()
             .map(|m| m.retired_services.clone())
             .unwrap_or_default();
-        let controller_changed =
-            prior.artifacts.get("system-helper") != journal.proposed.artifacts.get("system-helper");
+        let controller_changed = prior.artifacts.get("system-helper")
+            != journal.proposed.artifacts.get("system-helper")
+            && self.reader_may_change_to(journal.proposed.artifacts.get("system-helper"))?;
         self.settings_progress("restarting", &journal.services)?;
         let health = self
             .host
@@ -405,6 +410,7 @@ impl Engine<'_> {
                 &Default::default(),
                 old.artifacts.get("system-helper")
                     != journal.proposed.artifacts.get("system-helper")
+                    && self.reader_may_change_to(old.artifacts.get("system-helper"))?
             )?["healthy"]
                 == true
                 && self.host.health()?["healthy"] == true,
@@ -416,6 +422,10 @@ impl Engine<'_> {
     }
     pub fn rollback(&self) -> Result<Value> {
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+        ensure!(
+            !self.state.path("reader-journal.json")?.exists(),
+            "finish pending reader installation before application rollback"
+        );
         ensure!(
             !self.state.path("quiesced.json")?.exists(),
             "cannot roll back during image replacement"

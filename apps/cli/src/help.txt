@@ -47,6 +47,8 @@ Release tracks:
   system tracks resolve <manifest.json> <general-release|early-release|developer-preview> <target>
   system update --track <general-release|early-release|developer-preview> [--scope <local|standalone>] [--state-dir <directory>]
   system reconcile --scope <local|standalone> --state-dir <directory>
+  system update --install-reader --version RELEASE [--expected-source-commit COMMIT]
+    Upgrade only the verified update reader; retain services, track, flags, and pins.
 
 Verified runtime candidates:
   system runtime build-native --repository <checkout> --sdk-repository <adam-checkout>
