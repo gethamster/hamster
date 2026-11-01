@@ -223,7 +223,7 @@ def browser(directory, context, mode, state):
     return json.loads((output / 'browser-receipt.json').read_bytes()), output / 'browser-evidence.json'
 
 
-def prepare_fixture(directory, context, state, expires, native_release_id):
+def prepare_fixture(directory, context, state, expires, native_release_id=None):
     seed = json.loads(state.read_bytes())
     saved = seed.get('preview')
     if saved:
@@ -236,7 +236,7 @@ def prepare_fixture(directory, context, state, expires, native_release_id):
 
 
 def tenant_id(digest, role):
-    return 'release-' + digest[:20] + '-' + role
+    return 'rt-' + digest[:12] + '-' + {'preview': 'p', 'early-1': 'e1', 'early-2': 'e2'}[role]
 
 
 def operation_id(digest, workflow, tenant):
@@ -258,6 +258,9 @@ def cloud_evidence(config, contexts, started_at, directory, storage, rollout, pr
     evidence = []
     for context, _ in contexts:
         identity = context['identity']
+        if identity['target'] == 'kubernetes-linux-x86_64':
+            evidence.append(release_fixture_transport.collect(context, started_at, int(time.time()), directory))
+            continue
         scope = 'resource.type="gce_instance" AND resource.labels.instance_id="' + identity['instance_id'] + '"'
         query = f'({scope}) AND timestamp >= "{time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started_at))}" AND (severity>=ERROR OR protoPayload.methodName="v1.compute.instances.reset")'
         raw = subprocess.check_output(['gcloud', 'logging', 'read', query,
@@ -279,7 +282,7 @@ def cloud_evidence(config, contexts, started_at, directory, storage, rollout, pr
         evidence.append({'tenant_id': identity['tenant_id'], 'filter': query,
                          'logs': logs, 'journal': rows, 'unexpected_journal': failures})
     pointer = immutable_json(storage, rollout, directory, prefix + '/cloud-logs', evidence)
-    require(all(not item['logs'] and not item['unexpected_journal'] for item in evidence),
+    require(all(not item['logs'] and not item.get('unexpected_journal', []) and not item.get('restarts', []) for item in evidence),
             'Unexpected candidate cloud/journal errors or restarts')
     return pointer
 
@@ -424,7 +427,9 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
                    'entry': entry, 'digest': digest, 'workflow_run_id': str(workflow),
                    'release_id': record['digest'], 'stage': stage,
                    'fixture': credentials.get('fixture', {}), 'role': role, 'project_id': provisioned['project_id'],
-                   'ssh_key_file': config.get('test_ssh_key_file')}
+                   'ssh_key_file': config.get('test_ssh_key_file'),
+                   'placement': provisioned.get('placement'),
+                   'kubernetes': config.get('kubernetes')}
         if baseline:
             context['purpose'] = 'baseline_repair'
         state = directory / (identity['tenant_id'] + '-state.json')
@@ -435,12 +440,6 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
                                 + '/general-release/' + identity['tenant_id'] + '-seed.json')
         if saved:
             write_private(state, json.loads(saved[0]))
-        native_reference = entry['targets']['local-linux-x86_64']['manifest']
-        native_object = storage.get(native_reference['uri'])
-        require(native_object and len(native_object[0]) == native_reference['bytes']
-                and hashlib.sha256(native_object[0]).hexdigest() == native_reference['sha256'],
-                'Native fixture descriptor differs from frozen entry')
-        native_release_id = rollout.release.verify(native_object[0], key)['release_id']
         if stage == 'developer-preview':
             view = manager.call('GET', path + '/runtime')
             if view['track'] == 'general-release':
@@ -452,8 +451,9 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
                         for name in ('installation_id', 'instance_id', 'target')}, public_url=origin)
                     context['initial_track'] = 'general-release'
                     context['initial_manifest_digest'] = initial['manifest_digest']
-                    browser(directory, context, 'seed', state)
-                    context['fixture'] = prepare_fixture(directory, context, state, expires, native_release_id)
+                    initial_context = dict(context, entry=general, digest=general_digest, stage='general-release', purpose='baseline_repair')
+                    browser(directory, initial_context, 'seed', state)
+                    context['fixture'] = prepare_fixture(directory, initial_context, state, expires, native_release_id=None)
                     storage.immutable(state, state_uri)
                 manager.call('PUT', path + '/runtime', {'expected_generation': view['desired']['generation'],
                              'track': stage, 'candidate_digest': digest})
@@ -466,7 +466,7 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
         if stage in ('early-release', 'general-release') and not saved:
             context['initial_track'], context['initial_manifest_digest'] = stage, digest
             browser(directory, context, 'seed', state)
-            context['fixture'] = prepare_fixture(directory, context, state, expires, native_release_id)
+            context['fixture'] = prepare_fixture(directory, context, state, expires, native_release_id=None)
             storage.immutable(state, state_uri)
         if saved:
             context['fixture'] = json.loads(state.read_bytes())['preview']

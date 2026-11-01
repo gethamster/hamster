@@ -17,6 +17,8 @@ class ProductionTests(unittest.TestCase):
         release = 'a' * 64
         names = [production.tenant_id(release, role) for role in ('preview', 'early-1', 'early-2')]
         self.assertEqual(len(set(names)), 3)
+        self.assertTrue(all(len(name) <= 19 for name in names))
+        self.assertEqual(names[0], 'rt-' + release[:12] + '-p')
         operation = production.operation_id(release, 123, names[0])
         self.assertEqual(operation, production.operation_id(release, 123, names[0]))
         self.assertNotEqual(operation, production.operation_id(release, 124, names[0]))

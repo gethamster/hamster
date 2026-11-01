@@ -127,6 +127,9 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: apps/studio/web/package-lock.json
+      - name: Install existing Kubernetes client for enrolled tenant evidence
+        if: steps.operation.outputs.kind == 'reconcile' || steps.operation.outputs.kind == 'baseline'
+        run: gcloud components install kubectl gke-gcloud-auth-plugin --quiet
       - name: Install production browser test dependencies
         if: steps.operation.outputs.kind == 'reconcile' || steps.operation.outputs.kind == 'baseline'
         working-directory: apps/studio/web

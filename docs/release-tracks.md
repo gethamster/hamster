@@ -33,16 +33,20 @@ targeting that tenant's runtime service account. The rule and grants belong to
 the tenant's infrastructure state and are removed with it. Customer tenants
 and the protected installation do not receive these permissions.
 
-The fixture transport obtains a bounded token from the test guest's existing
-service identity and uses the existing authenticated OpenShell API. It retains
-no client secrets. It removes its SSH tunnels, credentials, and guest scratch
-files after preparing the fixture. Browser evidence, runtime observations, and
-scoped cloud and journal diagnostics remain in private immutable release
-storage.
+Production qualification uses the existing Kubernetes tenant profile, which
+provides OpenShell and preview routing. The process-backed native profile is
+verified as an artifact target but cannot qualify those public flows. The
+fixture transport verifies the enrolled namespace UID and installed digests,
+then obtains a bounded token from its existing service identity and uses the
+authenticated OpenShell API. It retains no client secrets and removes temporary
+tunnels and credentials. Browser evidence, runtime observations, and scoped
+namespace logs and restart diagnostics remain in private immutable release
+storage. Shared OpenShell, Access, preview, and identity services are not replaced
+by this cohort; track updates affect the enrolled tenant workloads only.
 
 ## Explicit baseline repair
 
-An existing general catalog may lack the native target required to create the
+An existing general catalog may lack the production target required to create the
 first test tenant. Repairing that catalog requires a separate explicit operator
 decision. It is never inferred by a scheduled release cycle.
 
@@ -171,8 +175,9 @@ migrated.
 
 Managed native VMs select general release on their first boot unless an
 explicit initial track and exact candidate digest were persisted before
-provisioning. Release tests use this path for fresh early-release tenants;
-ordinary tenant creation retains the general-release default. The controller
+provisioning. Ordinary tenant creation retains the general-release default.
+Production release tests use the existing Kubernetes adapter and persist the
+same explicit initial track and candidate digest before creating their namespaces. The controller
 preflights a full `local-linux-x86_64` native target and freezes its entry digest
 before creating infrastructure. The verified reader stages that
 exact catalog and publishes its feature defaults before any service starts;
