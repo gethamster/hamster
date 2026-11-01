@@ -23,7 +23,10 @@ impl Authorization {
         .unwrap_or(false);
         let existing=sqlx::query_scalar::<_,String>("SELECT r.name FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id AND r.org_id=g.org_id WHERE g.org_id=$1 AND g.subject_type='user' AND g.subject_id=$2 AND g.resource_id=$1 AND g.source='tenant_identity' ORDER BY r.name").bind(org).bind(user).fetch_all(&mut *conn).await?;
         let expected: Vec<String> = match role {
-            Some("admin") => vec!["Organization administrator".into(), "Viewer".into()],
+            Some("admin") => vec![
+                "Content steward".into(),
+                "Organization administrator".into(),
+            ],
             Some("member") => vec!["Viewer".into()],
             None => vec![],
             _ => return Err(AppError::Forbidden),
