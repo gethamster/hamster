@@ -58,6 +58,20 @@ def put(path, value):
         stream.write("\n")
 
 
+
+def agent_execution(value):
+    require(isinstance(value, dict) and set(value) == {'profile', 'sandboxBackend', 'modelProvider', 'modelId', 'contextWindowTokens'},
+            'Exact native Agent execution configuration required')
+    require(value['profile'] == 'local' and value['sandboxBackend'] == 'process',
+            'Linux native Agent requires the local process profile')
+    require(value['modelProvider'] in {'openai', 'chatgpt', 'anthropic', 'tuara', 'vertex'}
+            and isinstance(value['modelId'], str) and 0 < len(value['modelId']) <= 512
+            and all(ord(char) > 32 for char in value['modelId'])
+            and type(value['contextWindowTokens']) is int and 4096 <= value['contextWindowTokens'] <= 2000000,
+            'Invalid native Agent model configuration')
+    return copy.deepcopy(value)
+
+
 def build_plan(catalog, system_commit, adam_commit=None, overrides=None):
     require(catalog.get("completeSystem") is True, "Reference must be a complete native catalog")
     require(COMMIT.fullmatch(system_commit), "System source commit must be exact")
@@ -76,6 +90,10 @@ def build_plan(catalog, system_commit, adam_commit=None, overrides=None):
         require(COMMIT.fullmatch(revision), "Artifact source commit must be exact: " + name)
         components[name] = {"sourceCommit": revision, "repository": SOURCE_REPOSITORIES.get(name),
                             "acquisition": "source" if name in SOURCE_REPOSITORIES else "verified-upstream-payload"}
+        if name == "agent":
+            execution = catalog.get("applications", {}).get("manifest", {}).get("applications", {}).get("agent", {}).get("local", {}).get("execution")
+            if execution is not None:
+                components[name]["execution"] = agent_execution(execution)
     return {"schemaVersion": 1, "platform": PLATFORM, "systemCommit": system_commit,
             "components": components}
 

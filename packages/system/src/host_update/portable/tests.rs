@@ -313,6 +313,7 @@ fn installation() -> Result<Installation> {
     let state = directory.join("isolated state");
     let config = UpdateConfig {
         settings_updates_enabled: true,
+        general_release_only: false,
         state_dir: state.clone(),
         release_dir: image.clone(),
         catalog_path: image.join("catalog.json"),

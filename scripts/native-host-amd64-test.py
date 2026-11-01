@@ -56,6 +56,19 @@ class ProducerTests(unittest.TestCase):
         self.assertEqual(plan["components"]["horde"]["sourceCommit"], "d" * 40)
         self.assertEqual(before, json.dumps(catalog, sort_keys=True))
 
+    def test_plan_preserves_exact_local_agent_model_configuration(self):
+        catalog = self.reference()
+        execution = {'profile':'local','sandboxBackend':'process','modelProvider':'openai',
+                     'modelId':'qualified-model','contextWindowTokens':65536}
+        catalog['applications'] = {'manifest':{'applications':{'agent':{'local':{'execution':execution}}}}}
+        plan = producer.build_plan(catalog, PIN)
+        self.assertEqual(plan['components']['agent']['execution'], execution)
+        plan['components']['agent']['execution']['modelId'] = 'changed'
+        self.assertEqual(execution['modelId'], 'qualified-model')
+        execution['sandboxBackend'] = 'openshell'
+        with self.assertRaisesRegex(ValueError, 'local process'):
+            producer.build_plan(catalog, PIN)
+
     def test_unsafe_artifact_names_never_escape_component_root(self):
         catalog = self.reference()
         catalog["profile"]["artifacts"]["../escape"] = {"sourceCommit": PIN}

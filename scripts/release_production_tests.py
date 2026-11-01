@@ -1,0 +1,546 @@
+"""Production tenant steps for the existing signed track workflow.
+
+The SRE rollout is the durable owner. This module performs only its next step;
+tenant creation and deletion resume the same enrolled identities after a retry.
+"""
+import hashlib
+import datetime
+import json
+import os
+from pathlib import Path
+import re
+import select
+import subprocess
+import time
+import uuid
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import release_fixture_transport
+
+PRODUCER = 'gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main'
+TARGETS = {'kubernetes-linux-x86_64', 'docker-linux-arm64', 'local-darwin-arm64',
+           'local-linux-x86_64', 'standalone-linux-x86_64'}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def configuration():
+    path = Path(os.environ['SYSTEM_RELEASE_TEST_CONFIG_FILE'])
+    require(path.stat().st_mode & 0o077 == 0, 'Release test configuration must be private')
+    value = json.loads(path.read_bytes())
+    url = urllib.parse.urlsplit(value['manager_url'])
+    require(url.scheme == 'https' and url.hostname and not url.username
+            and not url.password and not url.query and not url.fragment
+            and url.path in ('', '/'), 'Manager must be an HTTPS origin')
+    require(value.get('protected_tenant_ids') and len(set(value['protected_tenant_ids']))
+            == len(value['protected_tenant_ids']), 'Protected stable identities required')
+    for tenant in value['protected_tenant_ids']:
+        require(re.fullmatch(r'[a-z][a-z0-9-]{0,62}', tenant), 'Invalid protected identity')
+    require(set(value['identities']) == {'preview', 'early-1', 'early-2'},
+            'Three isolated test identities required')
+    subjects = [item['owner']['subject'] for item in value['identities'].values()]
+    require(len(set(subjects)) == 3, 'Test identities must be isolated')
+    return value
+
+
+class Manager:
+    def __init__(self, config):
+        self.url = config['manager_url'].rstrip('/')
+        self.invoker = config.get('manager_invoker_service_account')
+
+    def call(self, method, path, body=None, missing=False):
+        # Tokens remain in memory, never command arguments or release evidence.
+        command = ['gcloud', 'auth', 'print-identity-token']
+        if self.invoker:
+            command += ['--impersonate-service-account=' + self.invoker, '--audiences=' + self.url]
+        elif os.environ.get('GITHUB_ACTIONS') == 'true':
+            command += ['--audiences=' + self.url]
+        token = subprocess.check_output(command, text=True, stderr=subprocess.DEVNULL).strip()
+        request = urllib.request.Request(self.url + path, method=method,
+            headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'},
+            data=None if body is None else json.dumps(body).encode())
+        try:
+            with urllib.request.urlopen(request, timeout=140) as response:
+                status, raw = response.status, response.read(2 * 1024**2)
+        except urllib.error.HTTPError as error:
+            if missing and error.code == 404:
+                return None
+            # Avoid echoing service bodies or credentials into public job logs.
+            raise ManagerError(error.code, method) from None
+        value = json.loads(raw)
+        require(status in (200, 202) and value.get('success') is True,
+                'Tenant manager did not confirm operation')
+        return value['data']
+
+
+class ManagerError(RuntimeError):
+    def __init__(self, status, method):
+        self.status = status
+        super().__init__(f'Tenant manager {method} failed with HTTP {status}')
+
+
+def stable_selection(manager, config):
+    result = {}
+    for tenant in config['protected_tenant_ids']:
+        standalone = config.get('protected_standalone', {}).get(tenant)
+        if standalone:
+            observed = protected_report(standalone)
+            expected = hashlib.sha256(json.dumps(config['general_entry'], sort_keys=True,
+                separators=(',', ':')).encode()).hexdigest()
+            require(observed.get('tenant_id') == tenant
+                    and observed.get('installed_track') == 'general-release'
+                    and observed.get('manifest_digest') == expected
+                    and observed.get('general_release_only') is True,
+                    'Protected collector differs from signed general release')
+            result[tenant] = expected
+            continue
+        view = manager.call('GET', '/v1/tenants/' + tenant + '/runtime')
+        observed = view.get('observed') or {}
+        require(view['track'] == 'general-release'
+                and observed.get('installed_track') == 'general-release'
+                and re.fullmatch(r'[a-f0-9]{64}', observed.get('manifest_digest', '')),
+                'Protected stable installation is not verified on general release')
+        result[tenant] = observed['manifest_digest']
+    return result
+
+
+def protected_report(config):
+    uri = config['report_uri']
+    require(re.fullmatch(r'gs://[a-z0-9._-]+/runtime-status/[a-z0-9-]+/current.json', uri),
+            'Protected report must be an existing runtime collector object')
+    project = config['project']
+    metadata = json.loads(subprocess.check_output(['gcloud', 'storage', 'objects', 'describe', uri,
+        '--project=' + project, '--raw', '--format=json'], text=True))
+    updated = datetime.datetime.fromisoformat(metadata['updated'].replace('Z', '+00:00')).timestamp()
+    require(0 <= time.time() - updated <= 90 and 0 < int(metadata['size']) <= 2 * 1024**2,
+            'Protected runtime report is stale or oversized')
+    raw = subprocess.check_output(['gcloud', 'storage', 'cat', uri + '#' + str(metadata['generation']),
+        '--project=' + project])
+    require(len(raw) == int(metadata['size']), 'Protected runtime report size changed')
+    value = json.loads(raw)
+    require(value.get('schema_version') == 1 and value.get('instance_id') == config['instance_id']
+            and value.get('installation_id') == config['installation_id']
+            and value.get('quiesced') is False and value.get('health')
+            and all(healthy is True for healthy in value['health'].values()),
+            'Protected runtime collector identity or health differs')
+    return value
+
+
+def expected_report(view, track, digest, entry):
+    observed = view.get('observed') or {}
+    target = observed.get('target')
+    if target not in entry['targets']:
+        return False
+    versions = {name: entry['components'][name]['version']
+                for name in entry['targets'][target]['components']}
+    return (view['track'] == track and observed.get('installed_track') == track
+            and observed.get('manifest_digest') == digest and observed.get('status') == 'ready'
+            and observed.get('artifacts') == versions
+            and observed.get('feature_flags') == entry['feature_flags']
+            and view.get('observed_at', 0) >= time.time() - 90)
+
+
+def wait_ready(manager, tenant, track, digest, entry, deadline):
+    while time.time() < deadline:
+        view = manager.call('GET', '/v1/tenants/' + tenant + '/runtime')
+        if expected_report(view, track, digest, entry):
+            return view['observed']
+        time.sleep(10)
+    raise RuntimeError('Enrolled tenant did not install the exact candidate before its deadline')
+
+
+def provision(manager, tenant, request, deadline):
+    path = '/v1/tenants/' + tenant
+    while time.time() < deadline:
+        current = manager.call('GET', path, missing=True)
+        if current and current['state'] == 'ready':
+            return current
+        require(not current or current['state'] not in ('deleting', 'deleted'),
+                'Release-owned tenant is already being deleted')
+        try:
+            current = manager.call('PUT', path, request)
+        except ManagerError as error:
+            if error.status not in (429, 503, 504):
+                raise
+            current = None
+        if current and current['state'] == 'ready':
+            return current
+        time.sleep(10)
+    raise RuntimeError('Release-owned tenant provisioning did not complete')
+
+
+def write_private(path, value):
+    with open(path, 'w', opener=lambda name, flags: os.open(name, flags, 0o600)) as output:
+        json.dump(value, output, sort_keys=True)
+
+
+def immutable_json(storage, rollout, directory, prefix, value):
+    data = rollout.tracks.encoded(value)
+    digest = hashlib.sha256(data).hexdigest()
+    path = directory / (digest + '.json')
+    path.write_bytes(data)
+    uri = prefix + '/' + digest + '.json'
+    storage.immutable(path, uri)
+    return {'uri': uri, 'sha256': digest}
+
+
+def browser_input(directory, context, state):
+    identity = context['identity']
+    target = identity['target']
+    entry = context['entry']
+    credentials = directory / (identity['tenant_id'] + '-identity.json')
+    write_private(credentials, context['user'])
+    result = dict(schema_version=1, producer=PRODUCER, workflow_run_id=context['workflow_run_id'],
+        release_id=context['release_id'], stage=context['stage'], manifest_digest=context['digest'],
+        **{name: identity[name] for name in ('tenant_id', 'installation_id', 'instance_id', 'target', 'public_url')},
+        artifacts={name: entry['components'][name]['version'] for name in entry['targets'][target]['components']},
+        artifact_digests={name: entry['components'][name]['artifacts'][target]['sha256']
+                          for name in entry['targets'][target]['components']},
+        feature_flags=entry['feature_flags'], identity_file=str(credentials.resolve()),
+        state_file=str(state.resolve()), preview=context['fixture'],
+        initial_track=context.get('initial_track'), initial_manifest_digest=context.get('initial_manifest_digest'))
+    if context.get('purpose'):
+        result['purpose'] = context['purpose']
+    return result
+
+
+def browser(directory, context, mode, state):
+    output = directory / (context['identity']['tenant_id'] + '-' + mode)
+    path = directory / (context['identity']['tenant_id'] + '-browser-context.json')
+    value = browser_input(directory, context, state)
+    value['evidence_uri'] = context.get('evidence_uri', '')
+    if context.get('peer'):
+        value['peer'] = context['peer']
+    write_private(path, value)
+    subprocess.run(['node', 'scripts/release-public-smoke.mjs', mode, str(path), str(output)], check=True)
+    if mode == 'seed':
+        return json.loads(state.read_bytes())
+    return json.loads((output / 'browser-receipt.json').read_bytes()), output / 'browser-evidence.json'
+
+
+def prepare_fixture(directory, context, state, expires, native_release_id=None):
+    seed = json.loads(state.read_bytes())
+    saved = seed.get('preview')
+    if saved and context['identity']['target'] != 'kubernetes-linux-x86_64':
+        return saved
+    fixture = release_fixture_transport.prepare(dict(context, seed=seed), directory, int(expires),
+        native_release_id=native_release_id, ssh_key_file=context.get('ssh_key_file'))
+    seed = dict(seed, preview=fixture)
+    write_private(state, seed)
+    return fixture
+
+
+def tenant_id(digest, role):
+    return 'rt-' + digest[:12] + '-' + {'preview': 'p', 'early-1': 'e1', 'early-2': 'e2'}[role]
+
+
+def operation_id(digest, workflow, tenant):
+    return str(uuid.UUID(bytes=hashlib.sha256(f'{digest}:{workflow}:{tenant}:provision'.encode()).digest()[:16]))
+
+
+def unexpected_journal(row):
+    try:
+        priority = int(row.get('PRIORITY', '6'))
+    except (ValueError, TypeError):
+        return True
+    message = row.get('MESSAGE', '')
+    return priority <= 3 or isinstance(message, str) and any(marker in message for marker in (
+        'Main process exited', 'Failed with result', 'Scheduled restart job',
+        'Out of memory', 'Killed process', 'Dumped core'))
+
+
+def cloud_evidence(config, contexts, started_at, directory, storage, rollout, prefix):
+    evidence = []
+    for context, _ in contexts:
+        identity = context['identity']
+        if identity['target'] == 'kubernetes-linux-x86_64':
+            evidence.append(release_fixture_transport.collect(context, started_at, int(time.time()), directory))
+            continue
+        scope = 'resource.type="gce_instance" AND resource.labels.instance_id="' + identity['instance_id'] + '"'
+        query = f'({scope}) AND timestamp >= "{time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started_at))}" AND (severity>=ERROR OR protoPayload.methodName="v1.compute.instances.reset")'
+        raw = subprocess.check_output(['gcloud', 'logging', 'read', query,
+            '--project=' + context['project_id'], '--format=json', '--limit=1000'], text=True)
+        logs = json.loads(raw)
+        require(len(logs) < 1000, 'Candidate cloud log query was truncated')
+        guest_dir = directory / (identity['tenant_id'] + '-journal')
+        guest_dir.mkdir(exist_ok=True, mode=0o700)
+        guest = release_fixture_transport.Guest(context, guest_dir, config.get('test_ssh_key_file'))
+        try:
+            journal = guest.ssh('sudo -n journalctl --since=@' + str(int(started_at))
+                                + ' --until=@' + str(int(time.time())) + ' --no-pager --output=json', 90)
+            rows = [json.loads(line) for line in journal.splitlines() if line.strip()]
+        finally:
+            if not config.get('test_ssh_key_file'):
+                for name in ('operator-ssh', 'operator-ssh.pub'):
+                    (guest_dir / name).unlink(missing_ok=True)
+        failures = [row for row in rows if unexpected_journal(row)]
+        evidence.append({'tenant_id': identity['tenant_id'], 'filter': query,
+                         'logs': logs, 'journal': rows, 'unexpected_journal': failures})
+    pointer = immutable_json(storage, rollout, directory, prefix + '/cloud-logs', evidence)
+    require(all(not item['logs'] and not item.get('unexpected_journal', []) and not item.get('restarts', []) for item in evidence),
+            'Unexpected candidate cloud/journal errors or restarts')
+    return pointer
+
+
+def signed_smoke(reports, contexts, record, stage, workflow, directory, prefix, rollout, storage, key, extra=None):
+    receipt = {'schema_version': 1, 'producer': PRODUCER, 'workflow_run_id': workflow,
+        'entry_digest': (record['baseline_repair']['entry_digest'] if stage == 'general-release' else
+                         record['source_digest'] if stage == 'developer-preview' else record['digest']), 'stage': stage,
+        'started_at': min(report['started_at'] for report in reports),
+        'finished_at': max(report['finished_at'] for report in reports),
+        'observation_seconds': min(report['observation_seconds'] for report in reports),
+        'tenants': [{'identity': context['identity'], 'artifacts': report['artifacts'],
+                     'feature_flags': report['feature_flags'], 'checks': report['checks'],
+                     'errors': report['errors']} for (context, _), report in zip(contexts, reports)],
+        'evidence': immutable_json(storage, rollout, directory, prefix + '/evidence',
+                                   {'reports': reports, 'cloud': extra})}
+    path = directory / ('public-smoke-' + str(receipt['finished_at']) + '.json')
+    signed = path.with_suffix('.signed.json')
+    path.write_bytes(rollout.tracks.encoded(receipt))
+    rollout.release.sign(path, key, signed, validator=rollout.track_tests.validate_receipt)
+    return rollout.public_smoke(record['digest'], signed, key, storage)
+
+
+def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout, storage, key, manager, config):
+    """Run both early browsers together while the existing collector accrues health."""
+    processes = []
+    attempt = str(time.time_ns())
+    try:
+        for context, state in contexts:
+            output = directory / (context['identity']['tenant_id'] + '-qualify-' + attempt)
+            path = directory / (context['identity']['tenant_id'] + '-browser.json')
+            value = browser_input(directory, context, state)
+            value.update(evidence_uri=prefix + '/' + context['identity']['tenant_id'] + '/' + attempt + '/final.json',
+                         initial_evidence_uri=prefix + '/' + context['identity']['tenant_id'] + '/' + attempt + '/initial.json',
+                         observation_seconds=0 if stage == 'general-release' else
+                                             (300 if stage == 'developer-preview' else 1800) + 90)
+            if context.get('peer'):
+                value['peer'] = context['peer']
+            write_private(path, value)
+            process = subprocess.Popen(['node', 'scripts/release-public-smoke.mjs', 'qualify', str(path), str(output)],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            processes.append((process, output))
+        pending = {process.stdout: output for process, output in processes}
+        deadline = min(record['production_test']['expires_at'], time.time() + 600)
+        while pending and time.time() < deadline:
+            readable, _, _ = select.select(list(pending), [], [], 5)
+            for stream in readable:
+                line = stream.readline()
+                require(bool(line), 'Public browser failed before observation')
+                message = json.loads(line)
+                if message.get('status') == 'observing':
+                    del pending[stream]
+        require(not pending, 'Public browser checks did not reach observation')
+        if stage != 'general-release':
+            initial = []
+            for process, output in processes:
+                report = json.loads((output / 'initial-browser-receipt.json').read_bytes())
+                storage.immutable(output / 'initial-browser-evidence.json', report['evidence']['uri'])
+                manager.call('POST', '/v1/runtime/tracks/canary', report)
+                initial.append(report)
+            record = signed_smoke(initial, contexts, record, stage, workflow, directory, prefix, rollout, storage, key)
+        stable = None if stage == 'general-release' else stable_selection(manager, config)
+        next_scan = 0
+        while any(process.poll() is None for process, _ in processes):
+            require(time.time() < record['production_test']['expires_at'], 'Release test deadline expired')
+            if time.time() >= next_scan:
+                record = rollout.observe(record['digest'], storage)
+                if stable is not None:
+                    require(stable_selection(manager, config) == stable, 'Protected stable selection changed')
+                next_scan = time.time() + 45
+            require(all(process.poll() in (None, 0) for process, _ in processes), 'Public browser observation failed')
+            time.sleep(5)
+        reports = []
+        for process, output in processes:
+            require(process.returncode == 0, 'Public browser observation failed')
+            report = json.loads((output / 'browser-receipt.json').read_bytes())
+            storage.immutable(output / 'browser-evidence.json', report['evidence']['uri'])
+            manager.call('POST', '/v1/runtime/tracks/canary', report)
+            reports.append(report)
+        logs = cloud_evidence(config, contexts, min(report['started_at'] for report in reports),
+                              directory, storage, rollout, prefix)
+        return signed_smoke(reports, contexts, record, stage, workflow, directory, prefix, rollout, storage, key, logs)
+    finally:
+        for process, output in processes:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=15)
+            # Preserve failed diagnostics too; they never count as a passing receipt.
+            for path in output.glob('*evidence.json'):
+                immutable_json(storage, rollout, directory, prefix + '/diagnostics', json.loads(path.read_bytes()))
+
+
+def run_stage(record, stage, rollout, storage, key, directory, config, manager):
+    baseline = stage == 'general-release' and 'baseline_repair' in record
+    require(baseline or stage in ('developer-preview', 'early-release'), 'Unsupported release test stage')
+    require(set(record['source_entry']['targets']) == TARGETS
+            and set(record['entry']['targets']) == TARGETS, 'Complete five-target candidate required')
+    before = None if baseline else stable_selection(manager, config)
+    workflow = (record.get('production_test') or {}).get('workflow_run_id') or int(os.environ['GITHUB_RUN_ID'])
+    roles = ['early-1', 'early-2'] if stage == 'early-release' else ['preview']
+    digest = (record['baseline_repair']['entry_digest'] if baseline else
+              record['source_digest'] if stage == 'developer-preview' else record['digest'])
+    entry = (record['baseline_repair']['entry'] if baseline else
+             record['source_entry'] if stage == 'developer-preview' else record['entry'])
+    prefix = rollout.PREFIX + '/releases/tracks/' + record['digest'] + '/' + stage
+    live = storage.get(rollout.LIVE)
+    require(live is not None, 'Published track manifest required')
+    general = record['baseline_repair']['entry'] if baseline else rollout.verify(live[0], key)['tracks']['general-release']
+    general_digest = rollout.tracks.digest(general)
+    expires = (record.get('production_test') or {}).get('expires_at') or int(time.time()) + 7200
+    require(time.time() < expires, 'Release test ownership expired; cleanup required')
+    tenants = [{'tenant_id': tenant_id(record['digest'], role),
+                'operation_id': operation_id(record['digest'], workflow, tenant_id(record['digest'], role)),
+                'initial_track': 'early-release' if stage == 'early-release' else 'general-release'} for role in roles]
+    record = rollout.update_tests(record['digest'], {'stage': stage, 'workflow_run_id': workflow,
+                                                   'tenants': tenants}, 'enroll', storage)
+    expires = record['production_test']['expires_at']
+    for role in roles:
+        identifier = tenant_id(record['digest'], role)
+        require(identifier not in config['protected_tenant_ids'], 'Protected identity cannot be enrolled')
+        request = {
+            'schema_version': 1, 'producer': PRODUCER, 'release_id': record['digest'],
+            'workflow_run_id': str(workflow), 'stage': stage, 'candidate_digest': digest,
+            'expires_at': int(expires)}
+        if baseline or 'baseline_repair' in record:
+            request['purpose'] = 'baseline_repair'
+        enrollment = manager.call('PUT', '/v1/tenants/' + identifier + '/release-test', request)
+        require(enrollment['operation_id'] == operation_id(record['digest'], workflow, identifier),
+                'Enrolled operation differs from deterministic lifecycle operation')
+    contexts = []
+    for role, identity in zip(roles, tenants):
+        path = '/v1/tenants/' + identity['tenant_id']
+        credentials = config['identities'][role]
+        create = {'display_name': 'Release qualification ' + role, 'identity_owner': credentials['owner'],
+                  'initial_track': identity['initial_track'],
+                  'initial_candidate_digest': digest if stage == 'early-release' else general_digest}
+        provisioned = provision(manager, identity['tenant_id'], create, min(expires, time.time() + 1200))
+        enrollment = manager.call('GET', path + '/release-test')
+        require(enrollment['operation_id'] == identity['operation_id'], 'Tenant operation changed')
+        origin = enrollment['public_url']
+        context = {'origin': origin, 'user': credentials['user'], 'identity': identity,
+                   'entry': entry, 'digest': digest, 'workflow_run_id': str(workflow),
+                   'release_id': record['digest'], 'stage': stage,
+                   'fixture': credentials.get('fixture', {}), 'role': role, 'project_id': provisioned['project_id'],
+                   'ssh_key_file': config.get('test_ssh_key_file'),
+                   'placement': provisioned.get('placement'),
+                   'kubernetes': config.get('kubernetes')}
+        if baseline:
+            context['purpose'] = 'baseline_repair'
+        state = directory / (identity['tenant_id'] + '-state.json')
+        state_uri = prefix + '/' + identity['tenant_id'] + '-seed.json'
+        saved = storage.get(state_uri)
+        if not saved and stage == 'developer-preview' and 'baseline_repair' in record:
+            saved = storage.get(rollout.PREFIX + '/releases/tracks/' + record['digest']
+                                + '/general-release/' + identity['tenant_id'] + '-seed.json')
+        if saved:
+            write_private(state, json.loads(saved[0]))
+        if stage == 'developer-preview':
+            view = manager.call('GET', path + '/runtime')
+            if view['track'] == 'general-release':
+                initial = wait_ready(manager, identity['tenant_id'], 'general-release', general_digest,
+                                     general, min(expires, time.time() + 1200))
+                view = manager.call('GET', path + '/runtime')
+                if not saved:
+                    context['identity'] = dict(identity, **{name: initial[name]
+                        for name in ('installation_id', 'instance_id', 'target')}, public_url=origin)
+                    context['initial_track'] = 'general-release'
+                    context['initial_manifest_digest'] = initial['manifest_digest']
+                    initial_context = dict(context, entry=general, digest=general_digest, stage='general-release', purpose='baseline_repair')
+                    browser(directory, initial_context, 'seed', state)
+                    storage.immutable(state, state_uri)
+                manager.call('PUT', path + '/runtime', {'expected_generation': view['desired']['generation'],
+                             'track': stage, 'candidate_digest': digest})
+            else:
+                require(saved is not None, 'Upgraded preview tenant has no durable general-release seed')
+        observed = wait_ready(manager, identity['tenant_id'], stage, digest, entry,
+                              min(expires, time.time() + 1200))
+        context['identity'] = dict(identity, installation_id=observed['installation_id'],
+            instance_id=observed['instance_id'], target=observed['target'], public_url=origin)
+        if stage in ('early-release', 'general-release') and not saved:
+            context['initial_track'], context['initial_manifest_digest'] = stage, digest
+            browser(directory, context, 'seed', state)
+            storage.immutable(state, state_uri)
+        context['fixture'] = prepare_fixture(directory, context, state, expires, native_release_id=None)
+        contexts.append((context, state))
+    record = rollout.update_tests(record['digest'], {'stage': stage,
+        'tenants': [context['identity'] for context, _ in contexts]}, 'bind', storage)
+    for context, state in contexts:
+        for peer, peer_state in contexts:
+            if peer['origin'] != context['origin']:
+                context['peer'] = {'tenant_id': peer['identity']['tenant_id'], 'public_url': peer['origin'],
+                                   'thread_id': json.loads(peer_state.read_bytes())['thread_id']}
+    record = qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout, storage, key, manager, config)
+    if not baseline:
+        require(stable_selection(manager, config) == before, 'Protected stable selection changed during test stage')
+    return record
+
+
+def cleanup(record, rollout, storage, key, directory, config, manager):
+    incomplete_repair = (record.get('status') == 'cleanup_required'
+                         and record.get('baseline_repair', {}).get('status') != 'complete')
+    if incomplete_repair:
+        import release_baseline_repair
+        before = release_baseline_repair.protected_state(config)
+    else:
+        before = stable_selection(manager, config)
+    production = record['production_test']
+    receipts = []
+    deleted_identities = set()
+    for stage in production['stages'].values():
+        for tenant in stage['tenants']:
+            identifier = tenant['tenant_id']
+            owned = (identifier, tenant['operation_id'])
+            if owned in deleted_identities:
+                continue
+            deleted_identities.add(owned)
+            require(identifier not in config['protected_tenant_ids'], 'Protected tenant cleanup forbidden')
+            owner = manager.call('GET', '/v1/tenants/' + identifier + '/release-test')
+            require(owner['enrollment']['release_id'] == record['digest']
+                    and owner['operation_id'] == tenant['operation_id'], 'Cleanup owner mismatch')
+            deadline = time.time() + 1200
+            while time.time() < deadline:
+                deleted = manager.call('DELETE', '/v1/tenants/' + identifier + '/release-test', {
+                    'release_id': record['digest'], 'workflow_run_id': str(production['workflow_run_id'])})
+                if deleted['state'] == 'deleted':
+                    verified = manager.call('GET', '/v1/tenants/' + identifier + '/deletion')
+                    require(verified == {'tenant_id': identifier, 'deleted': True}, 'Deletion is not verified')
+                    break
+                time.sleep(10)
+            else:
+                raise RuntimeError('Release-owned tenant cleanup is incomplete')
+            receipts.append({'tenant_id': identifier, 'operation_id': tenant['operation_id'],
+                'deletion_operation_id': deleted['operation_id'], 'status': 'absent'})
+    after = (release_baseline_repair.protected_state(config) if incomplete_repair
+             else stable_selection(manager, config))
+    require(after == before, 'Protected stable selection changed during cleanup')
+    receipt = {'schema_version': 1, 'producer': PRODUCER,
+        'workflow_run_id': production['workflow_run_id'], 'release_id': record['digest'],
+        'completed_at': int(time.time()), 'tenants': receipts,
+        'evidence': immutable_json(storage, rollout, directory,
+            rollout.PREFIX + '/releases/tracks/' + record['digest'] + '/cleanup', receipts)}
+    path, signed = directory / 'cleanup.json', directory / 'cleanup.signed.json'
+    path.write_bytes(rollout.tracks.encoded(receipt))
+    rollout.release.sign(path, key, signed, validator=lambda value: value)
+    return rollout.complete_cleanup(record['digest'], signed, key, storage)
+
+
+def next_step(result, rollout, storage, key, directory):
+    require(os.environ.get('GITHUB_WORKFLOW_REF') == PRODUCER
+            and os.environ.get('GITHUB_REF') == 'refs/heads/main',
+            'Production release tests require the protected main workflow')
+    config = configuration()
+    live = storage.get(rollout.LIVE)
+    require(live is not None, 'Published general release must be available')
+    config = dict(config, general_entry=rollout.verify(live[0], key)['tracks']['general-release'])
+    manager = Manager(config)
+    record = result.get('candidate')
+    require(record and record['digest'] == result['digest'], 'Durable release candidate required')
+    if result['status'] in ('early-qualified', 'cleanup-required'):
+        return cleanup(record, rollout, storage, key, directory, config, manager)
+    return run_stage(record, result['stage'], rollout, storage, key, directory, config, manager)

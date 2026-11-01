@@ -28,7 +28,7 @@ catalog_spec = importlib.util.spec_from_file_location('mac_track_catalog', Path(
 track_catalog = importlib.util.module_from_spec(catalog_spec)
 catalog_spec.loader.exec_module(track_catalog)
 require = assembly.require
-COMPONENTS = ('studio', 'system-helper', 'agent', 'zitadel')
+COMPONENTS = ('studio', 'system-helper', 'agent', 'zitadel', 'bridge', 'releases', 'signals')
 ENVIRONMENT = ('PATH', 'HOME', 'CARGO_HOME', 'RUSTUP_HOME', 'TMPDIR', 'SDKROOT',
                'SYSTEM_ARTIFACT_BUCKET', 'SYSTEM_PROJECT_ID', 'SYSTEM_INSTANCE_ID')
 RECIPES = {
@@ -37,6 +37,9 @@ RECIPES = {
     'agent': ('apps/agent/scripts/package.sh', 'apps/agent/scripts/native_package.py', 'apps/agent/Cargo.lock'),
     'zitadel': ('apps/studio/deploy/identity/build-native.py', 'apps/studio/deploy/identity/run.py',
                 'apps/studio/deploy/identity/authorization.py'),
+    'bridge': ('delivery/bridge/go.mod', 'LICENSE'),
+    'releases': ('Cargo.toml', 'Cargo.lock', 'LICENSE'),
+    'signals': ('go.mod', 'go.sum', 'release.json', 'LICENSE'),
 }
 
 
@@ -101,6 +104,14 @@ def commands(component, source, cache, work, python, catalog=None):
                 (source, [*cargo, '--manifest-path', 'apps/studio/server/Cargo.toml'])]
     if component == 'system-helper':
         return [(source, [*cargo, '--bin', 'system'])]
+    if component == 'releases':
+        return [(source, [*cargo, '--bin', 'releases'])]
+    if component in ('bridge', 'signals'):
+        binary = 'horde-bridge' if component == 'bridge' else 'signals'
+        directory = source / 'delivery/bridge' if component == 'bridge' else source
+        target = '.' if component == 'bridge' else './cmd/signals'
+        return [(directory, ['go', 'build', '-p', '2', '-trimpath', '-ldflags=-s -w',
+                             '-o', str(work / 'bin' / binary), target])]
     if component == 'agent':
         configured = execution(catalog)
         return [(source, ['apps/agent/scripts/package.sh', '--execution-profile', configured['profile'],
@@ -183,7 +194,7 @@ def verify_helper(payload, version, source, work, env, probe_command):
 
 def stage(component, source, cache, work, payload, catalog, python, env, probe_command, upstream):
     owning = {}
-    if component in ('studio', 'system-helper'):
+    if component in ('studio', 'system-helper', 'bridge', 'releases', 'signals'):
         copy_plain(source / 'LICENSE', payload / 'LICENSE')
     if component == 'studio':
         copy_plain(cache / 'release/studio', payload / 'studio/bin/studio')
@@ -192,6 +203,12 @@ def stage(component, source, cache, work, payload, catalog, python, env, probe_c
     elif component == 'system-helper':
         for name in ('system',):
             copy_plain(cache / 'release' / name, payload / 'bin' / name)
+    elif component == 'releases':
+        copy_plain(cache / 'release/releases', payload / 'bin/releases')
+    elif component in ('bridge', 'signals'):
+        name = 'horde-bridge' if component == 'bridge' else 'signals'
+        copy_plain(work / 'bin' / name, payload / 'bin' / name)
+        owning = {'goBuildInfo': probe_command(['go', 'version', '-m', str(payload / 'bin' / name)], source, env)}
     elif component == 'agent':
         archives = list((work / 'packages').glob('*.tar.gz'))
         require(len(archives) == 1, 'Expected exactly one owning Agent archive')
@@ -231,6 +248,12 @@ def build(component, source, commit, version, work, cache, output, *, catalog=No
             'Supported component and explicit release version required')
     source, work, cache, output = [Path(path).absolute() for path in (source, work, cache, output)]
     tree = source_identity(source, commit)
+    if component == 'releases':
+        declared = re.search(r'^version = "([^"\n]+)"$', (source / 'Cargo.toml').read_text(), re.M)
+        require(declared is not None and declared[1] == version, 'Releases version differs from its owning package')
+    if component == 'signals':
+        require(assembly.load(source / 'release.json').get('version') == version,
+                'Signals version differs from its owning release metadata')
     require(not work.exists() and not output.exists() and not work.is_symlink() and not output.is_symlink(),
             'Use new task-owned work and output directories; preserve earlier evidence')
     require(all(path == path.resolve() for path in (work, cache, output))
@@ -262,6 +285,8 @@ def build(component, source, commit, version, work, cache, output, *, catalog=No
 def build_locked(component, source, commit, tree, version, work, cache, output,
                  expected_recipes, catalog, upstream, upstream_archive, jobs, python, runner, probe_command):
     work.mkdir(parents=True, mode=0o700)
+    if component in ('bridge', 'signals'):
+        (work / 'bin').mkdir()
     checkout = work / 'source'
     subprocess.run(['git', 'clone', '--quiet', '--shared', '--no-checkout', str(source), str(checkout)], check=True)
     subprocess.run(['git', '-C', str(checkout), 'checkout', '--quiet', '--detach', commit], check=True)
@@ -274,7 +299,8 @@ def build_locked(component, source, commit, tree, version, work, cache, output,
         copy_plain(upstream_archive, work / 'identity/source.tar.gz')
     env = environment(cache, jobs)
     tool_commands = {'python':[python,'--version']}
-    if component != 'zitadel': tool_commands['rustc'] = ['rustc','--version']
+    if component in ('studio', 'system-helper', 'agent', 'releases'): tool_commands['rustc'] = ['rustc','--version']
+    if component in ('bridge', 'signals'): tool_commands['go'] = ['go','version']
     if component in ('studio','zitadel'): tool_commands.update(node=['node','--version'], npm=['npm','--version'])
     if component == 'zitadel': tool_commands.update(go=['go','version'], pnpm=['pnpm','--version'])
     tools = {name:probe_command(command, checkout, env) for name, command in tool_commands.items()}

@@ -7,6 +7,8 @@ import hashlib
 import importlib.util
 import json
 import os
+import platform as host_platform
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -98,6 +100,19 @@ CLI_NON_BUILD_FILES = {
     'scripts/package-distribution.py', 'scripts/package_distribution_test.py',
     'scripts/package-docker-track.py', 'scripts/package-docker-track-test.py',
     'packages/system/tests/distribution_cli_archives.rs', 'docs/install.md',
+    '.agents/oss-delivery/AGENTS.md', '.agents/oss-delivery/lock.json',
+    '.agents/skills/verified-delivery/SKILL.md',
+    '.agents/skills/verified-delivery/references/verification.md', 'AGENTS.md',
+    '.github/workflows/check.yml', '.github/workflows/release-tracks.yml',
+    'docs/release-tracks.md',
+    'scripts/native-local-darwin-build.py', 'scripts/native-local-darwin-build-test.py',
+    'scripts/native-reader-bridge.py', 'scripts/native-reader-bridge-test.py',
+    'scripts/release-public-smoke.mjs', 'scripts/release-public-smoke.test.mjs',
+    'scripts/release-track-automation.py', 'scripts/release_baseline_repair.py',
+    'scripts/release_fixture_identity.py', 'scripts/release_fixture_transport.py',
+    'scripts/release_preview_fixture.py', 'scripts/release_production_tests.py',
+    'scripts/release_production_tests_test.py', 'scripts/test_release_fixture_identity.py',
+    'scripts/test_release_fixture_transport.py', 'scripts/update-release-tracks-test.py',
 }
 CLI_TARGETS = {
     'aarch64-unknown-linux-gnu': ('linux/arm64', 'elf', 183),
@@ -324,9 +339,80 @@ def package_native_catalogs(catalog_inputs, out, version, overridden_targets=())
     return native_catalogs, cli_archives
 
 
+
+def release_metadata(root, version=None):
+    metadata = json.loads((root / 'distribution/release.json').read_text())
+    selected = metadata['version'] if version is None else version
+    require(isinstance(selected, str) and len(selected) <= 128 and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?', selected),
+            'Explicit distribution version must be a release identifier')
+    return {**metadata, 'version': selected}
+
+
+def application_source(root, expected=None):
+    root = Path(root).resolve()
+    require(not run('git', 'status', '--porcelain', cwd=root),
+            'Application source must be a clean committed checkout')
+    commit = run('git', 'rev-parse', 'HEAD', cwd=root)
+    require(expected is None or hexadecimal(expected, 40) and commit == expected,
+            'Application source differs from the selected commit')
+    return root, {'commit': commit, 'tree': run('git', 'rev-parse', 'HEAD^{tree}', cwd=root)}
+
+
+def local_cli_target():
+    machine = host_platform.machine().lower()
+    system = host_platform.system()
+    targets = {('Darwin', 'arm64'): 'aarch64-apple-darwin',
+               ('Darwin', 'x86_64'): 'x86_64-apple-darwin',
+               ('Linux', 'aarch64'): 'aarch64-unknown-linux-gnu',
+               ('Linux', 'arm64'): 'aarch64-unknown-linux-gnu',
+               ('Linux', 'x86_64'): 'x86_64-unknown-linux-gnu'}
+    require((system, machine) in targets, 'Unsupported reusable CLI host')
+    return targets[system, machine]
+
+
+def stage_reused_cli(target, overrides, directory):
+    require(target == local_cli_target(), 'Reusable CLI must match the packaging host')
+    require(target in overrides, 'Reusable CLI requires verified --cli-archive evidence')
+    verified = overrides[target]
+    binary = directory / 'system'
+    with tarfile.open(verified['archive'], 'r:gz') as archive:
+        member = archive.getmember('bin/system')
+        require(member.isfile(), 'Reusable CLI is not a regular executable')
+        with archive.extractfile(member) as source, binary.open('xb') as destination:
+            shutil.copyfileobj(source, destination)
+    binary.chmod(0o700)
+    require(sha(binary) == verified['artifact']['members']['bin/system']['sha256'],
+            'Reusable CLI changed after verification')
+    return binary
+
+
+def export_resources(binary, out, version, root=ROOT):
+    resources = out / 'resources'
+    subprocess.run([str(binary), 'resources', 'export', str(resources)], cwd='/tmp', check=True)
+    shutil.copytree(root / 'distribution/catalogs', resources / 'catalogs')
+    for name in ('stack.example.json', 'images.lock.example.json'):
+        shutil.copy(root / 'distribution' / name, resources / name)
+    for name in ('clickhouse', 'clickstack'):
+        shutil.copytree(root / 'signals/charts' / name, resources / 'helm' / name)
+    with tarfile.open(out / f'system-{version}-resources.tar.gz', 'w:gz') as archive:
+        archive.add(root / 'LICENSE', arcname='LICENSE')
+        archive.add(resources, arcname='resources')
+    shutil.rmtree(resources)
+
+
+def agent_scope(profile):
+    """Map the packaged execution profile to its public installation scope."""
+    require(profile in ('local', 'studio'), 'Unsupported Agent execution profile')
+    return 'standalone' if profile == 'studio' else profile
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True)
+    parser.add_argument('--version', help='Distribution identity only; never rewrites component versions')
+    parser.add_argument('--application-source', type=Path, default=ROOT, help='Clean checkout owning the selected agent and Studio source')
+    parser.add_argument('--application-commit', help='Exact expected application checkout commit')
+    parser.add_argument('--reuse-cli', choices=tuple(CLI_TARGETS), help='Use this verified --cli-archive for packaging; do not compile the CLI')
     parser.add_argument('--images', required=True, help='Qualified image/source identity manifest, without credentials')
     parser.add_argument('--agent-package', required=True, action='append', help='Qualified native archive for each execution profile, built from this clean source commit')
     parser.add_argument('--image-archive', action='append', default=[], help='Qualified changed image archive, retained for reproducible local installation')
@@ -338,33 +424,32 @@ def main():
     args = parser.parse_args()
     assert not run('git', 'status', '--porcelain'), 'Commit the integrated candidate before packaging'
     source = run('git', 'rev-parse', 'HEAD')
-    cli_overrides = load_cli_overrides(args.cli_archive, source)
-    metadata = json.loads((ROOT / 'distribution/release.json').read_text())
+    cli_overrides = load_cli_overrides(args.cli_archive, source, ROOT)
+    metadata = release_metadata(ROOT, args.version)
+    app_root, app_identity = application_source(args.application_source, args.application_commit)
     images = json.loads(Path(args.images).read_text())
     for name, image in images['images'].items():
         assert '@sha256:' in image['image'] and len(image['image'].rsplit('@sha256:', 1)[1]) == 64, f'Unpinned {name}'
     out = Path(args.output).resolve()
     out.mkdir(parents=True, exist_ok=False)
-    subprocess.run(['cargo', 'build', '--locked', '--release', '--bin', 'system'], cwd=ROOT, check=True)
-    target = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')) / 'release'
-    platform = run('rustc', '-vV').split('host: ')[1].splitlines()[0]
-    cli = out / f'system-{metadata["version"]}-{platform}.tar.gz'
-    with tarfile.open(cli, 'w:gz') as archive:
-        archive.add(ROOT / 'LICENSE', arcname='LICENSE')
-        for name in ('system',):
-            archive.add(target / name, arcname=f'bin/{name}')
-    resources = out / 'resources'
-    subprocess.run([str(target / 'system'), 'resources', 'export', str(resources)], cwd='/tmp', check=True)
-    shutil.copytree(ROOT / 'distribution/catalogs', resources / 'catalogs')
-    for name in ('stack.example.json', 'images.lock.example.json'):
-        shutil.copy(ROOT / 'distribution' / name, resources / name)
-    for name in ('clickhouse', 'clickstack'):
-        shutil.copytree(ROOT / 'signals/charts' / name, resources / 'helm' / name)
-    bundle = out / f'system-{metadata["version"]}-resources.tar.gz'
-    with tarfile.open(bundle, 'w:gz') as archive:
-        archive.add(ROOT / 'LICENSE', arcname='LICENSE')
-        archive.add(resources, arcname='resources')
-    shutil.rmtree(resources)
+    if args.reuse_cli:
+        platform = args.reuse_cli
+        with tempfile.TemporaryDirectory(prefix='system-distribution-cli-') as temporary:
+            binary = stage_reused_cli(platform, cli_overrides, Path(temporary))
+            export_resources(binary, out, metadata['version'])
+        cli = out / f'system-{metadata["version"]}-{platform}.tar.gz'
+        copy_archive(cli_overrides[platform]['archive'], cli)
+        cli_source = cli_overrides[platform]['sourceCommit']
+    else:
+        subprocess.run(['cargo', 'build', '--locked', '--release', '--bin', 'system'], cwd=ROOT, check=True)
+        target = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')) / 'release'
+        platform = run('rustc', '-vV').split('host: ')[1].splitlines()[0]
+        cli = out / f'system-{metadata["version"]}-{platform}.tar.gz'
+        with tarfile.open(cli, 'w:gz') as archive:
+            archive.add(ROOT / 'LICENSE', arcname='LICENSE')
+            archive.add(target / 'system', arcname='bin/system')
+        cli_source = source
+        export_resources(target / 'system', out, metadata['version'])
     native_packages = {}
     for package in args.agent_package:
         agent = Path(package).resolve()
@@ -376,20 +461,22 @@ def main():
                 archive.extractall(temporary)
             roots = list(Path(temporary).iterdir())
             assert len(roots) == 1 and roots[0].is_dir(), 'Native archive must have one application root'
-            subprocess.run(['python3', str(ROOT / 'apps/agent/scripts/native_package.py'), 'verify', '--package', str(roots[0])], cwd='/tmp', check=True)
+            subprocess.run(['python3', str(app_root / 'apps/agent/scripts/native_package.py'), 'verify', '--package', str(roots[0])], cwd='/tmp', check=True)
             native = json.loads((roots[0] / 'manifest.json').read_text())
         assert not native['source']['dirty'], 'Native package source is not reviewed clean source'
+        require(native['source']['gitCommit'] == app_identity['commit'], 'Agent package differs from selected application commit')
         # Unchanged applications retain their qualified artifacts and exact identities.
         # Compare actual authored content, rather than invent an equivalent deployment.
-        spec = importlib.util.spec_from_file_location('native_package', ROOT / 'apps/agent/scripts/native_package.py')
+        spec = importlib.util.spec_from_file_location('native_package', app_root / 'apps/agent/scripts/native_package.py')
         native_verifier = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(native_verifier)
-        assert native['source']['files'] == native_verifier.source_files(ROOT / 'apps/agent'), 'Native package authored source differs from the distribution'
+        assert native['source']['files'] == native_verifier.source_files(app_root / 'apps/agent'), 'Native package authored source differs from the distribution'
         profile = native['build']['execution']['profile']
-        assert profile not in native_packages, 'Duplicate native execution profile'
+        scope = agent_scope(profile)
+        assert scope not in native_packages, 'Duplicate native execution profile'
         name = agent.name.replace('-' + native['platform']['rustTarget'], '-' + profile + '-' + native['platform']['rustTarget'])
         copy_archive(agent, out / name)
-        native_packages[profile] = {'asset': name, **native['artifacts'], 'execution': native['build']['execution'], 'sourceRevision': native['application']['revision'], 'sourceCommit': native['source']['gitCommit'], 'adamSdk': native['adamSdk']}
+        native_packages[scope] = {'asset': name, **native['artifacts'], 'execution': native['build']['execution'], 'sourceRevision': native['application']['revision'], 'sourceCommit': native['source']['gitCommit'], 'adamSdk': native['adamSdk']}
     for image_archive in args.image_archive:
         archive = Path(image_archive).resolve()
         assert archive.is_file(), 'Missing changed image archive'
@@ -425,15 +512,15 @@ def main():
     subprocess.run(['git', '-C', str(Path(args.studio_source_repo).resolve()), 'archive', '--format=tar.gz', '--output', str(out / bootstrap_asset), studio_source], check=True)
     bootstrap_sources = {'standalone': {'asset': bootstrap_asset, 'repository': 'gethamster/signals', 'sourceCommit': studio_source}}
     studio_source = images['images']['studio']['sourceCommit']
-    assert not run('git', 'diff', studio_source, 'HEAD', '--', 'apps/studio'), 'Qualified Studio authored source differs from this distribution'
+    assert not run('git', 'diff', studio_source, app_identity['commit'], '--', 'apps/studio', cwd=app_root), 'Qualified Studio authored source differs from this distribution'
     studio = out / f'studio-{metadata["version"]}-{platform}.tar.gz'
     with tarfile.open(studio, 'w:gz') as archive:
         archive.add(ROOT / 'LICENSE', arcname='LICENSE')
         archive.add(Path(args.studio_binary).resolve(), arcname='bin/studio')
-        archive.add(ROOT / 'apps/studio/web/dist', arcname='web')
-        archive.add(ROOT / 'apps/studio/server/crates/studio-db/migrations', arcname='migrations')
+        archive.add(app_root / 'apps/studio/web/dist', arcname='web')
+        archive.add(app_root / 'apps/studio/server/crates/studio-db/migrations', arcname='migrations')
     native_catalogs, catalog_clis = package_native_catalogs(args.native_catalog, out, metadata['version'], cli_overrides)
-    cli_archives = {platform: {'asset': cli.name, 'sourceCommit': source}, **catalog_clis}
+    cli_archives = {platform: {'asset': cli.name, 'sourceCommit': cli_source}, **catalog_clis}
     # Apply explicit platform CLI inputs after all catalog defaults.
     cli_archives = apply_cli_overrides(cli_archives, cli_overrides, out, metadata['version'])
     host_platforms = {
@@ -443,10 +530,10 @@ def main():
     }
     assert platform in host_platforms, 'Unsupported native CLI host'
     assert 'local/' + host_platforms[platform] in native_catalogs, 'Missing default native host catalog'
-    manifest = {'schemaVersion': 1, 'version': metadata['version'], 'repository': metadata['repository'], 'sourceCommit': source, 'cliPlatforms': cli_archives,
-                'sourceTree': run('git', 'rev-parse', 'HEAD^{tree}'), 'platform': platform, 'nativeCatalogs': native_catalogs,
+    manifest = {**images, 'schemaVersion': 1, 'version': metadata['version'], 'repository': metadata['repository'], 'sourceCommit': source, 'cliPlatforms': cli_archives,
+                'sourceTree': run('git', 'rev-parse', 'HEAD^{tree}'), 'applicationSource': app_identity, 'platform': platform, 'nativeCatalogs': native_catalogs,
                 'applications': {'studio': {'asset': studio.name, 'sourceCommit': studio_source, 'binarySha256': sha(Path(args.studio_binary))},
-                                 'agent': native_packages}, **images, 'imageArchives': image_archives, 'bootstrapSources': bootstrap_sources,
+                                 'agent': native_packages}, 'imageArchives': image_archives, 'bootstrapSources': bootstrap_sources,
                 'assets': {f.name: {'sha256': sha(f), 'bytes': f.stat().st_size} for f in sorted(out.iterdir()) if f.is_file()}}
     (out / 'distribution-manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
     print(json.dumps({'version': metadata['version'], 'source': source, 'assets': sorted(manifest['assets'])}))

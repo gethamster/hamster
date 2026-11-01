@@ -1,5 +1,77 @@
 # Release tracks
 
+## Private qualification configuration
+
+The protected release workflow reads `SYSTEM_RELEASE_TEST_CONFIG` into an
+owner-only temporary JSON file. It contains the manager HTTPS origin, three
+isolated test identities (`preview`, `early-1`, and `early-2`), and the protected
+installation identities. Keep this configuration and all credentials outside
+Git. The manager must have the same trusted workflow in
+`TENANT_RELEASE_TEST_WORKFLOW` and the private protected IDs in
+`TENANT_GENERAL_RELEASE_ONLY_IDS_JSON`.
+
+Each test identity supplies an `owner` with the verified platform issuer and
+subject, and a `user` with its normal sign-in credentials. Federated sign-in
+also supplies the provider's displayed name and exact `issuer_origin`; the
+browser checks that origin before submitting credentials. Each identity must
+be distinct. The workflow uses the ordinary tenant creation and authentication
+paths.
+
+`protected_standalone` maps each separately operated protected installation to
+its operator-supplied project, `report_uri`, and expected instance and
+installation IDs. The existing private runtime collector reports the actual
+installed descriptor, artifact hashes, track, and root-owned policy. The
+workflow requires fresh evidence from that exact installation; it needs no SSH
+credential for the protected host. The installation operator can use its
+existing SSH access for an explicitly requested baseline repair. A protected
+installation is never enrolled as a test tenant.
+
+For native test tenants, the manager accepts the optional
+`TENANT_RELEASE_TEST_OPERATOR_SERVICE_ACCOUNT`. Only an unexpired, explicitly
+enrolled test tenant receives temporary operator access and a TCP 22 IAP rule
+targeting that tenant's runtime service account. The rule and grants belong to
+the tenant's infrastructure state and are removed with it. Customer tenants
+and the protected installation do not receive these permissions.
+
+Production qualification uses the existing Kubernetes tenant profile, which
+provides OpenShell and preview routing. The process-backed native profile is
+verified as an artifact target but cannot qualify those public flows. The
+fixture transport verifies the enrolled namespace UID and installed digests,
+then obtains a bounded token from its existing service identity and uses the
+authenticated OpenShell API. It retains no client secrets and removes temporary
+tunnels and credentials. Browser evidence, runtime observations, and scoped
+namespace logs and restart diagnostics remain in private immutable release
+storage. Shared OpenShell, Access, preview, and identity services are not replaced
+by this cohort; track updates affect the enrolled tenant workloads only.
+
+## Explicit baseline repair
+
+An existing general catalog may lack the production target required to create the
+first test tenant. Repairing that catalog requires a separate explicit operator
+decision. It is never inferred by a scheduled release cycle.
+
+After reviewing the repaired catalog through the normal protected PR, dispatch
+the existing release workflow with `validate_only=false`,
+`repair_general_baseline=true`, and the frozen release `candidate_digest`.
+The repair stages an immutable general snapshot, verifies its configuration,
+and starts the same planned preview tenant directly on that exact general
+snapshot. Normal public authentication and the full smoke checks must pass.
+Fresh runtime evidence must agree with the snapshot.
+
+The repair also verifies the protected installation's actual signed descriptor
+and artifact hashes before publishing. Its application binaries must remain
+unchanged. Publication changes only the reviewed general baseline; early and
+preview entries remain byte-equivalent. The installation operator applies the
+checked general selection through the normal updater with an empty service-change
+plan, and the workflow observes the general track, defaults, and root-owned
+protection afterward. It does not force a downgrade or relabel an existing artifact.
+
+The same owned tenant then continues the general-to-preview upgrade test.
+Baseline evidence and its ownership history remain in the existing rollout
+record. This exceptional metadata repair adds neither another test tenant nor
+automatic early-to-general promotion. The release still requires the normal
+five-minute preview and thirty-minute early qualification windows.
+
 ## Generate Kubernetes target metadata
 
 `scripts/package-kubernetes-track.py` derives the Kubernetes target from the
@@ -43,8 +115,9 @@ hold until a complete matching target is available.
 
 `distribution/tracks.json` is the versioned release catalog template for the whole
 installation. It contains `general-release`, `early-release`, and
-`developer-preview`. General release is the default. Track selection belongs
-to the installation; all of its users share the same software and boolean
+`developer-preview`. General release is the default. Release automation stops
+after early-release qualification and cleanup; general promotion requires a
+separate explicit decision. Track selection belongs to the installation; all of its users share the same software and boolean
 feature defaults. There are no component or per-user flag overrides in this
 contract.
 
@@ -82,15 +155,31 @@ until a compatible forward selection is available.
 
 Use `system update --track general-release`, `early-release`, or
 `developer-preview` to select a track. Studio Updates exposes the same choices.
+An installation protected by private operator policy accepts only general
+release. Its management API and native updater reject non-general selections
+before changing desired state or applying an update. The protected identity is
+not part of the reusable catalog. The tenant manager reads the private
+`TENANT_GENERAL_RELEASE_ONLY_IDS_JSON` policy; protected native hosts set
+`general_release_only: true` in root-owned `host.json` and select
+`initial_track: "general-release"`. Retained hosts must already have a verified
+signed general-release receipt. Policy enrollment does not reclassify or
+force-downgrade a preview installation. Direct versions, component pins,
+independent reader upgrades, and alternate host-config paths cannot bypass the
+policy; recovery accepts only a verified general-release receipt.
+
 Native, Docker, and cloud adapters retain their existing service, state, and
 credential ownership. Their background reconciliation does not require an
 open Studio browser. Explicit manual, nightly, and paused policies survive
 migration. Existing component pins hold track adoption until explicitly
 migrated.
 
-Managed native VMs explicitly select general release on their first boot. The
-controller preflights a full `local-linux-x86_64` native target and freezes its
-entry digest before creating infrastructure. The verified reader stages that
+Managed native VMs select general release on their first boot unless an
+explicit initial track and exact candidate digest were persisted before
+provisioning. Ordinary tenant creation retains the general-release default.
+Production release tests use the existing Kubernetes adapter and persist the
+same explicit initial track and candidate digest before creating their namespaces. The controller
+preflights a full `local-linux-x86_64` native target and freezes its entry digest
+before creating infrastructure. The verified reader stages that
 exact catalog and publishes its feature defaults before any service starts;
 the baked image is only a bootstrap source. Missing or incompatible targets
 hold installation. Studio's separate build environment keeps its existing
@@ -311,42 +400,126 @@ supplied through the trusted publisher's `SYSTEM_COMPONENT_SOURCE_REPO` setting.
 
 The SRE `publish-tracks.py` tool signs only the accepted System manifest or an
 exact derived qualification snapshot. Its `cycle` command retains the frozen
-source and destination entries, observations, and publication receipts in the
-existing GCS control store. It proposes early release after five minutes of
-healthy actual developer-preview usage and general release after thirty minutes
-of healthy actual early-release usage. There is no dedicated canary pool or
-manual browser-attestation gate.
+source and destination entries, observations, enrolled test tenants, and
+publication receipts in the existing GCS control store. The normal release path
+ends after early-release qualification and verified test-tenant cleanup. It does
+not derive or publish a general-release promotion.
 
-The existing hosted runtime collector writes complete population snapshots to
-`runtime-status/release-tracks.json`. Qualification checks actual installed
-track/digest, versions, flags, service readiness, and process-specific HTTP error
-counters. Missing, stale, failed, or empty populations hold; errors, restarts,
-changes in population, and counter regressions restart the health window.
-Ordinary local/self-hosted installations gain no cloud credentials or mandatory
-reporter, and Studio remains its own build environment.
+### Completion and candidate identity
 
-The scheduled workflow can take 32 observations one minute apart, enough to
-complete the default thirty-minute window within one run. Configuration smokes
-do not consume that observation budget. Current, blocked, or proposal states
-exit promptly; a blocked observation is persisted before the next scheduled
-attempt. Qualification never bridges a report gap longer than 90 seconds.
+A release is complete only when its exact candidate covers all five supported
+targets, passes developer-preview production testing, advances to early release,
+passes early production testing, and its release-owned test tenants are deleted.
+Artifact publication, a green deployment, and configuration verification alone
+are intermediate results. General release remains unchanged throughout.
 
-Before observing a frozen candidate, the protected workflow verifies signed
-artifact metadata and resolves its exact configuration through the real System
-reader. It runs the Studio feature-default test with that exact payload, track,
-and digest, explicitly requiring one successful test. It signs the fixed
-`artifact-integrity`, `configuration-validation`, and `feature-defaults` result
-at `releases/tracks/<entry-digest>/smoke.json` only after those commands pass.
-The test executes no downloaded application binaries, provisions no environment,
-and requires no model-provider credentials. Full Mac/Docker installation flows
-remain delivery verification, not a per-promotion infrastructure requirement.
+Freeze application revisions, artifact digests, target metadata, and track
+feature defaults once. Retain published artifacts whose inputs remain valid and
+build only missing or incompatible packages. Tooling changes alone do not require
+rebuilding the application. Verify every target through the existing packaging
+and configuration checks; never substitute another target, relabel an old
+artifact, or discard a required target to make the candidate pass.
 
-`SYSTEM_RELEASE_PREVIEW_SECONDS` and `SYSTEM_RELEASE_EARLY_SECONDS` configure
-the delays; defaults remain 300 and 1800 seconds. The automation CLI accepts
-`--preview-seconds` and `--early-seconds`, with integer values from 1 through
-86400. Each candidate retains its original delay through retries and policy
-changes. Differing destination flags are tested against the exact destination
-configuration before publication; users are never assigned hidden flags.
+Before observation, the protected workflow verifies signed artifact metadata
+and resolves the exact configuration through the System reader. It runs the
+Studio feature-default test with that payload, track, and digest, requiring one
+successful test. The signed configuration receipt records
+`artifact-integrity`, `configuration-validation`, and `feature-defaults`.
+Those checks execute no downloaded application binaries and do not replace
+public-URL testing. Early-release defaults are tested against the exact
+destination entry; promotion preserves artifact digests even when the entry
+hash changes because its track metadata or flags differ.
+
+### Production tenant sequence
+
+Use only explicitly enrolled, disposable production test tenants. Record the
+workflow run, release and stage digests, tenant IDs, operation IDs, and public
+URLs in the existing rollout record. Persist enrollment and initial selection
+before provisioning. Retries resume those identities and operations rather than
+creating duplicate tenants. Test tenants expire after two hours.
+
+1. Create one tenant on general release and seed a small test workspace. Switch
+   it to the frozen developer-preview candidate. Confirm its actual installed
+   digest, artifact versions, and effective flags before running the smoke.
+2. At its public URL, sign in through normal tenant authentication with an
+   isolated test identity. Test thread creation and persistence, one bounded
+   agent/OpenShell operation, preview access, and expected authorization denials.
+   Do not enable a production authentication bypass.
+3. Observe the enrolled preview tenant for five healthy minutes. Require
+   successful non-health traffic and no unexpected browser exceptions, failed
+   first-party resources, server errors, crashes, or restarts.
+4. Promote the same artifact digests through the protected proposal, signing,
+   and verification flow to early release. Preserve and test early-release
+   feature defaults.
+5. Create two fresh ephemeral production tenants directly on the exact early
+   candidate. Repeat the public-URL checks, verify tenant isolation, and observe
+   both tenants for thirty healthy minutes.
+6. Preserve the qualification and cleanup evidence, delete the release-owned
+   tenants through the existing deletion flow, and verify completion. Record
+   successful early qualification and cleanup as release completion. Stop;
+   general promotion requires a separate explicit decision.
+
+The protected stable installation is never a test tenant. Supply its identity
+through private operator configuration, require general release in management
+and native update paths, and verify its selection before and after each stage.
+Changed shared dependencies must be isolated or routed only to the test cohort;
+testing cannot replace services used by the stable installation.
+
+### Durable test operations
+
+The SRE publisher extends the existing candidate record rather than creating a
+second release controller. A schema-3 record retains a `production_test` object
+with its workflow run, two-hour expiry, stage enrollments, observations, signed
+public smoke, and cleanup evidence. The preview stage binds the frozen source
+entry digest; the early stage binds the destination entry digest.
+
+The workflow uses these existing publisher entrypoints with private payloads:
+
+```sh
+python3 "$SRE_CHECKOUT/scripts/publish-tracks.py" enroll-tests --digest "$RELEASE_DIGEST" --payload enrollment.json
+python3 "$SRE_CHECKOUT/scripts/publish-tracks.py" bind-tests --digest "$RELEASE_DIGEST" --payload installations.json
+python3 "$SRE_CHECKOUT/scripts/publish-tracks.py" public-smoke --digest "$RELEASE_DIGEST" --envelope public-smoke.json --public-key KEY.pem
+python3 "$SRE_CHECKOUT/scripts/publish-tracks.py" complete-cleanup --digest "$RELEASE_DIGEST" --envelope cleanup.json --public-key KEY.pem
+```
+
+`RELEASE_DIGEST` is the frozen destination record identity. Enroll before creating
+infrastructure, then bind the returned operation and runtime identities. Submit
+signed public smoke only after the real public-URL checks. Complete cleanup only
+after all enrolled tenants are verified deleted. A successful record moves
+through `qualifying`, `qualified`, `promoted`, `early_qualifying`, and
+`early_qualified` to `release_complete`. Cleanup after failure records
+`failed_cleaned` and never qualifies the release.
+
+### Qualification evidence and recovery
+
+Extend the existing canary receipt with the workflow run, enrolled tenant and
+installation identity, instance identity, public URL, installed track digest,
+artifact versions, feature flags, and test interval. A success flag without
+those bindings does not qualify a release. Retain a verifiable reference and
+hash for supporting evidence; keep credentials and raw private diagnostics out
+of the repository and public release records.
+
+The hosted runtime collector writes complete snapshots to
+`runtime-status/release-tracks.json`. Qualification uses only the explicitly
+enrolled stage cohort, together with cloud logs scoped to the candidate and test
+interval. Unrelated tenant traffic cannot substitute for its tests. Check actual
+installed track and digest, versions, flags, readiness, and process-specific HTTP
+counters. Missing, stale, failed, or empty cohort reports hold advancement.
+Qualification never bridges a report gap longer than 90 seconds.
+
+A failed public smoke, unexpected error, restart, population change, counter
+regression, or digest mismatch stops advancement and starts no successful window.
+Preserve diagnostics, fix forward, and rerun the affected stage with a fresh
+healthy observation interval. Do not force a downgrade or waive the failure.
+The scheduled workflow resumes durable records after an interruption; expiry
+uses the same ownership-checked deletion flow. Delete only tenants enrolled to
+that release, and require completed deletion evidence before marking it complete.
+
+The production observation windows are five minutes for preview and thirty
+minutes for early release. Each candidate retains its frozen policy through
+retries. Configuration smokes do not consume the observation budget, and a
+blocked observation is persisted before the next scheduled attempt. Ordinary
+local/self-hosted installations gain no cloud credentials or mandatory reporter.
 
 The workflow reuses `OSS_CI_APP_ID` and `OSS_CI_APP_PRIVATE_KEY` only for
 read-only contents access to the private `oss-sre` tooling checkout. The shared
@@ -412,15 +585,16 @@ permits new-format publication.
 Scheduled publication remains disabled unless
 `SYSTEM_RELEASE_AUTOMATION_ENABLED=true`. After the supported readers and hosted
 telemetry collector are installed, an explicitly non-validation dispatch or the
-enabled schedule can perform the normal cycle. Missing smoke evidence or actual
-track populations hold promotion.
+enabled schedule can perform the normal cycle. Missing configuration or public
+smoke evidence, an unenrolled population, or incomplete cleanup holds the release.
+The existing workflow owns this sequence; no separate scheduler is needed.
 
 The checked-in manifest is the current source of component and target versions.
 Introducing a target requires its exact immutable metadata and artifacts before
 it can be selected. Installation and update checks remain adapter-specific;
 missing artifacts or an incompatible forward update hold the installation.
 
-Metadata coverage alone does not establish runtime health. Delivery remains
-incomplete until real component and flag changes pass on the supported adapters;
-ongoing promotion uses the credential-free configuration checks and actual
-source-track population described above.
+Metadata coverage alone does not establish runtime health. All five targets need
+artifact and configuration verification; live public-URL qualification uses the
+production tenant profile and the enrolled cohorts above. A release remains
+incomplete until early qualification and verified cleanup succeed.

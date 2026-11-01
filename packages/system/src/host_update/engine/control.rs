@@ -9,6 +9,21 @@ impl Engine<'_> {
             return Ok(json!({"status":"held","reason":"desired state unavailable"}));
         };
         desired.validate()?;
+        if self.config.general_release_only {
+            if let Ok(track) = desired.channel.parse() {
+                self.require_track(track)?;
+            }
+            self.require_track(
+                desired
+                    .track
+                    .unwrap_or(self.requested_track(&desired.channel)?),
+            )?;
+            self.require_track(self.requested_track(&desired.channel)?)?;
+            ensure!(
+                desired.channel != "candidate" && desired.pins.is_empty(),
+                "operator policy forbids candidate channels and component overrides"
+            );
+        }
         ensure!(
             desired.channel != "candidate"
                 || desired.track.is_some()

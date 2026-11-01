@@ -18,6 +18,7 @@ mod state;
 mod verify;
 
 pub(crate) use engine::NativeHost;
+pub(crate) use initial::verify_protected_installation;
 pub(crate) use initial::{prepare_initial_catalog, record_initial_catalog, verify_initial_catalog};
 pub use model::{ArtifactKind, ArtifactPin, Compatibility, ReleaseManifest, SignedEnvelope};
 pub(crate) use portable::{acquire_track_install, register_install};

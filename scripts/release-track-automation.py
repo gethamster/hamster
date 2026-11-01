@@ -17,6 +17,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import release_production_tests
+import release_baseline_repair
 
 from release_track_source import production_prefix
 from track_catalog import load as load_catalog, template as catalog_template, is_standalone_target
@@ -323,17 +325,24 @@ def publish_private_mirror(path, commit, repository, tools, key):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['component', 'reconcile', 'preflight'])
+    parser.add_argument('operation', choices=['component', 'reconcile', 'preflight', 'baseline'])
     parser.add_argument('--event-uri')
+    parser.add_argument('--candidate-digest')
     parser.add_argument('--tools-dir', type=Path, required=True)
     parser.add_argument('--observations', type=int, default=1)
     parser.add_argument('--preview-seconds', type=int, default=300)
     parser.add_argument('--early-seconds', type=int, default=1800)
     args = parser.parse_args()
+    if args.operation == 'baseline' and not re.fullmatch(r'[a-f0-9]{64}', args.candidate_digest or ''):
+        raise ValueError('Explicit baseline repair requires the frozen release candidate digest')
+    if args.operation == 'baseline' and (os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'
+            or os.environ.get('GITHUB_WORKFLOW_REF') != release_production_tests.PRODUCER
+            or os.environ.get('GITHUB_REF') != 'refs/heads/main'):
+        raise ValueError('A general baseline repair requires the protected manual workflow')
     if not 1 <= args.observations <= 60:
         raise ValueError('observation count must be between one and sixty')
-    if not all(1 <= seconds <= 86400 for seconds in (args.preview_seconds, args.early_seconds)):
-        raise ValueError('promotion durations must be integer seconds between 1 and 86400')
+    if not (300 <= args.preview_seconds <= 86400 and 1800 <= args.early_seconds <= 86400):
+        raise ValueError('production qualification requires at least 300 preview and 1800 early seconds')
     sys.path.insert(0, str(args.tools_dir.resolve()))
     import operator_config
     operator_config.project()
@@ -370,7 +379,7 @@ def main():
                     '--envelope', str(envelope), '--public-key', str(key), '--repository', '.', '--commit', commit)
                 print(json.dumps(preflight(envelope, key, tools, root)))
                 return
-            pending = pending_component(root, tools)
+            pending = None if args.operation == 'baseline' else pending_component(root, tools)
             if pending:
                 print(json.dumps(propose(pending, repository)))
                 return
@@ -381,6 +390,23 @@ def main():
                 return
             run('python3', str(publisher), 'sign', '--payload', str(accepted),
                 '--envelope', str(envelope), '--public-key', str(key), '--repository', '.', '--commit', commit)
+            if args.operation == 'baseline':
+                if os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch':
+                    raise ValueError('A general baseline repair requires an explicit workflow dispatch')
+                rollout = importlib.import_module('track_rollout')
+                storage = rollout.release.Storage(lambda arguments, **options: rollout.release.run(
+                    [arguments[0], '--project=' + operator_config.project(), *arguments[1:]]
+                    if arguments[0] == 'gcloud' else arguments, **options))
+                record = rollout.stage_baseline_repair(args.candidate_digest, envelope, key, storage)
+                repair = record['baseline_repair']
+                if repair['status'] == 'awaiting_smoke':
+                    smoke_candidate(accepted, {'digest': repair['entry_digest'], 'destination': 'general-release'},
+                                    key, tools, root, commit, repository)
+                    record = rollout.stage_baseline_repair(args.candidate_digest, envelope, key, storage)
+                record = release_baseline_repair.execute(record, envelope, rollout, storage, key, root, tools)
+                print(json.dumps({'status': record['baseline_repair']['status'], 'digest': record['digest'],
+                                  'baseline_digest': record['baseline_repair']['entry_digest']}))
+                return
             published = False
             attempt, smokes = 0, 0
             while attempt < args.observations:
@@ -398,6 +424,18 @@ def main():
                     smokes += 1
                     if smokes > 3:
                         raise ValueError('Smoke cycle did not advance')
+                    continue
+                if result.get('status') in ('release-test-required', 'early-qualified', 'cleanup-required'):
+                    rollout = importlib.import_module('track_rollout')
+                    storage = rollout.release.Storage(lambda arguments, **options: rollout.release.run(
+                        [arguments[0], '--project=' + operator_config.project(), *arguments[1:]]
+                        if arguments[0] == 'gcloud' else arguments, **options))
+                    candidate = release_production_tests.next_step(result, rollout, storage, key, root)
+                    print(json.dumps({'status': candidate['status'], 'digest': candidate['digest']}), flush=True)
+                    if candidate['status'] in ('release_complete', 'failed_cleaned'):
+                        result = {'status': candidate['status'], 'digest': candidate['digest'], 'published': published}
+                        break
+                    attempt += 1
                     continue
                 attempt += 1
                 busy = (result.get('status') == 'held' and result.get('reason') == 'mutation_busy'

@@ -69,3 +69,54 @@ Confirm delivery at the requested endpoint: local files for a local request,
 a published version for a package, or the intended artifact/revision for a
 service deployment. Do not add an open-ended observation window as a release
 gate unless the requested incident or repository policy actually requires one.
+
+## Release-track completion
+
+A System release completes after the exact frozen candidate is verified for all
+five supported targets, passes developer-preview production-tenant testing,
+advances to early release with the same artifact digests, passes early testing,
+and has its release-owned test tenants deleted through the existing lifecycle.
+Artifact publication alone is intermediate progress. General release requires
+a separate explicit decision and is never an automatic consequence of early
+qualification. The protected stable installation stays on general release and
+is never a release-test tenant.
+
+Use the existing release workflow, signed manifests, protected source proposals,
+tenant lifecycle, and durable rollout records. Freeze application revisions,
+artifact identities, target metadata, and feature defaults once. Reuse valid
+published artifacts and build only missing or incompatible packages. Never
+relabel old artifacts or rebuild merely because delivery tooling changed.
+
+The [System release runbook](https://github.com/gethamster/oss-system/blob/main/docs/release-tracks.md)
+owns the operational commands and these required stages:
+
+1. Create one disposable production tenant on general release, seed a small test
+   workspace, and switch it to the frozen developer-preview candidate. Confirm
+   installed digest, versions, and flags before testing its public URL.
+2. Use normal authentication with an isolated test identity. Exercise sign-in,
+   thread creation and persistence, a bounded agent/OpenShell operation, preview
+   access, and expected authorization denials. Do not add a production auth bypass.
+   Require successful non-health traffic and a clean five-minute observation.
+3. Promote the same artifacts to early release, preserving and testing that
+   track's feature defaults. Create two fresh ephemeral production tenants
+   directly on that exact early candidate. Run the public checks, verify tenant
+   isolation, and require a clean thirty-minute observation.
+4. Preserve the evidence, delete only release-owned test tenants, and verify
+   deletion. Mark the release complete only after early qualification and cleanup
+   both succeed. Apply a two-hour expiry so interrupted runs cannot abandon tenants.
+
+Enroll test tenants before provisioning and persist stage, candidate digest,
+workflow run, tenant IDs, operation IDs, and public URLs. Resume those records
+on retries rather than creating duplicates. Bind browser receipts to the actual
+installation, digest, component versions, and test interval. Use the existing
+runtime collector and scoped cloud logs; unrelated tenant traffic cannot qualify
+a release. Keep private identities, credentials, and raw diagnostics outside
+source and public evidence.
+
+Unexpected browser exceptions, failed first-party resources, server errors,
+crashes, restarts, stale telemetry, and digest mismatches hold advancement.
+Preserve diagnostics, fix forward, and rerun the affected stage with a fresh
+healthy observation window. Do not waive a failed gate or force a downgrade.
+Isolate changed shared dependencies or route them only to the enrolled cohort;
+release testing must not replace services used by the protected stable
+installation. Verify its general-release selection before and after each stage.

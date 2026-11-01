@@ -456,7 +456,7 @@ class AutomationTests(unittest.TestCase):
 
     def test_promotion_durations_validate_before_external_access(self):
         for option in ('--preview-seconds', '--early-seconds'):
-            for value in ('0', '-1', '86401', '1.5', 'invalid'):
+            for value in ('0', '1', '-1', '86401', '1.5', 'invalid'):
                 with self.subTest(option=option, value=value), mock.patch.object(sys, 'argv', ['automation', 'reconcile', '--tools-dir', '/tmp/tools', option, value]), mock.patch.object(automation, 'run') as external, mock.patch('sys.stderr'):
                     with self.assertRaises((ValueError, SystemExit)):
                         automation.main()
@@ -466,11 +466,11 @@ class AutomationTests(unittest.TestCase):
         def run(*args):
             return json.dumps({'published': False}) if 'cycle' in args else 'a' * 40
         argv = ['automation', 'reconcile', '--tools-dir', '/tmp/tools',
-                '--preview-seconds', '1', '--early-seconds', '86400']
+                '--preview-seconds', '300', '--early-seconds', '86400']
         with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', side_effect=run) as commands, mock.patch.object(automation, 'api', return_value={'object': {'sha': 'a' * 40}}), mock.patch.object(automation, 'integration_ready', return_value=True), mock.patch.object(automation, 'pending_component', return_value=None), mock.patch('builtins.print'):
             automation.main()
         cycle = next(call.args for call in commands.call_args_list if 'cycle' in call.args)
-        self.assertEqual(cycle[-4:], ('--preview-seconds', '1', '--early-seconds', '86400'))
+        self.assertEqual(cycle[-4:], ('--preview-seconds', '300', '--early-seconds', '86400'))
 
     def test_only_explicit_lock_contention_retries_within_the_existing_budget(self):
         busy = {'status': 'held', 'reason': 'mutation_busy', 'retryable': True, 'published': False}

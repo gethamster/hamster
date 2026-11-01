@@ -22,7 +22,7 @@ producer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(producer)
 
 
-def commands(component):
+def commands(component, execution=None):
     cargo = ["cargo", "build", "--release", "--locked"]
     recipes = {
         "system-helper": [(".", cargo + ["--bin", "system"])],
@@ -51,6 +51,12 @@ def commands(component):
         "native-tools": [(".", ["./Configure", "-n", "linux"]), (".", ["make", "-j2"])],
     }
     producer.require(component in recipes, "Unknown source component")
+    if component == "agent" and execution is not None:
+        selected = producer.agent_execution(execution)
+        return [(".", ["apps/agent/scripts/package.sh", "--execution-profile", selected["profile"],
+                       "--sandbox-backend", selected["sandboxBackend"], "--model-provider", selected["modelProvider"],
+                       "--model-id", selected["modelId"], "--context-window", str(selected["contextWindowTokens"]),
+                       "--output", "{packages}", "--target-dir", "{target}"])]
     return recipes[component]
 
 
@@ -359,7 +365,7 @@ def build_component(plan, name, sources, work, cache, output, *, package_only=Fa
     component = plan["components"][name]
     repository = component["repository"]
     producer.require(repository, "Dependency payload requires verified upstream acquisition")
-    commands(name)  # Reject unsupported source stages before creating work.
+    commands(name, component.get("execution"))  # Validate before creating work.
     if package_only:
         source = work / "source"
         producer.require(capture(["git", "rev-parse", "HEAD"], source) == component["sourceCommit"], "Retained source commit differs")
@@ -380,14 +386,17 @@ def build_component(plan, name, sources, work, cache, output, *, package_only=Fa
            "NEXT_TELEMETRY_DISABLED": "1", "ADAM_MODEL_PROVIDER": "anthropic",
            "SOURCE_DATE_EPOCH": capture(["git", "show", "-s", "--format=%ct", "HEAD"], source)}
     if not package_only:
-        for cwd, argv in commands(name):
+        for cwd, argv in commands(name, component.get("execution")):
             run([argument.format(target=target, source=source, packages=packages) for argument in argv], source / cwd, env)
     owning=[]
     recovering_agent=(package_only and name=="agent" and not (work / "build-output.json").exists())
     if name=="agent":
         producer.require(not recovering_agent or agent_package_sha256 is not None,
                          "Agent recovery requires the original owning archive SHA receipt")
-        _,receipt=materialize_agent_package(packages,source,component["sourceCommit"],agent_package_sha256)
+        agent_root,receipt=materialize_agent_package(packages,source,component["sourceCommit"],agent_package_sha256)
+        if "execution" in component:
+            producer.require(producer.load(agent_root / "manifest.json")["build"]["execution"] == component["execution"],
+                             "Owning Agent execution differs from its selected plan")
         if recovering_agent: receipt["kind"]="owning-native-package-recovery"
         owning=[receipt]
     identity={"sourceCommit":component["sourceCommit"],"outputs":output_identity(build_outputs(name,source,target,packages))}
