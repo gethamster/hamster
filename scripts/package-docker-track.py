@@ -252,9 +252,36 @@ def canonical_scopes(distribution, placements):
     return result, selected
 
 
+def canonical_studio_alias(distribution):
+    """Bind the installer's versioned alias to existing immutable Studio bytes."""
+    result = copy.deepcopy(distribution)
+    studio = result.get('applications', {}).get('studio', {})
+    previous = studio.get('asset')
+    if previous is None:
+        return result
+    version, platform = result.get('version'), result.get('platform')
+    require(all(isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9._-]+', value)
+                for value in (version, platform)), 'invalid Studio installer identity')
+    desired = f'studio-{version}-{platform}.tar.gz'
+    if previous == desired:
+        return result
+    assets, sources = result.get('assets', {}), result.get('assetSources', {})
+    require(previous in assets and isinstance(sources.get(previous), str),
+            'renamed Studio installer requires its existing immutable source')
+    require(desired not in assets or assets[desired] == assets[previous],
+            'conflicting Studio installer alias')
+    require(desired not in sources or sources[desired] == sources[previous],
+            'conflicting Studio installer alias source')
+    assets[desired] = assets.pop(previous)
+    sources[desired] = sources.pop(previous)
+    studio['asset'] = desired
+    return result
+
+
 def generate(root, track, target, distribution, placements, archives, read_image_file, read_image_tree=None):
     require(target == 'docker-linux-arm64', 'unsupported Docker target')
     distribution, placements = canonical_scopes(distribution, placements)
+    distribution = canonical_studio_alias(distribution)
     selected = root['tracks'][track]
     required = selected['targets'][target]['components']
     require(set(placements) == set(required) and len(required) == len(set(required)),

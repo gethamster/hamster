@@ -83,6 +83,27 @@ class ProducerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'ambiguous installation scope'):
             self.generate(lambda *_: self.fail('ambiguous scope reached image inspection'))
 
+    def test_studio_installer_alias_matches_version_without_repacking(self):
+        old = 'studio-old-aarch64-apple-darwin.tar.gz'
+        desired = 'studio-existing-package-aarch64-apple-darwin.tar.gz'
+        pin = {'sha256': 'a' * 64, 'bytes': 17}
+        uri = 'https://github.com/gethamster/system/releases/download/old/' + old
+        self.distribution['platform'] = 'aarch64-apple-darwin'
+        self.distribution['applications']['studio']['asset'] = old
+        self.distribution['assets'][old] = pin
+        self.distribution['assetSources'] = {old: uri}
+        original = copy.deepcopy(self.distribution)
+        result = self.generate()['distribution']
+        self.assertEqual(self.distribution, original)
+        self.assertEqual(result['applications']['studio']['asset'], desired)
+        self.assertEqual(result['assets'][desired], pin)
+        self.assertEqual(result['assetSources'][desired], uri)
+        self.assertNotIn(old, result['assets'])
+        self.assertNotIn(old, result['assetSources'])
+        self.distribution['assets'][desired] = {'sha256': 'b' * 64, 'bytes': 17}
+        with self.assertRaisesRegex(ValueError, 'conflicting Studio installer alias'):
+            self.generate(lambda *_: self.fail('conflict reached image inspection'))
+
     def test_mixed_aggregate_update_reuses_unchanged_component_content_and_images(self):
         before = copy.deepcopy(self.generate())
         self.package('horde', b'horde-new', '2.0.0', 'd' * 40)
