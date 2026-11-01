@@ -87,6 +87,10 @@ class CliArchiveTests(unittest.TestCase):
         self.write_archive()
         result = self.load()[self.target]
         self.assertEqual(result['artifact']['members']['LICENSE']['sha256'], hashlib.sha256(content).hexdigest())
+        del self.members['LICENSE']
+        self.write_archive()
+        with self.assertRaisesRegex(ValueError, 'provenance members differ'):
+            self.load()
         self.members['LICENSE'] = b'wrong license\n'
         self.write_archive()
         with self.assertRaisesRegex(ValueError, 'license differs'):

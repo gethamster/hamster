@@ -166,7 +166,10 @@ def verify_cli_override(target, evidence_path, source, repo):
         require(sha(archive) == artifact['sha256'] and archive.stat().st_size == artifact['bytes'],
                 'CLI archive identity differs from provenance')
         members = set(artifact['members'])
-        require(members in (CLI_BINARIES, CLI_BINARIES | {'LICENSE'}), 'CLI provenance members differ')
+        licensed_source = subprocess.check_output(
+            ['git', 'ls-tree', '--name-only', commit, '--', 'LICENSE'], cwd=repo).strip()
+        expected_members = CLI_BINARIES | ({'LICENSE'} if licensed_source else set())
+        require(members == expected_members, 'CLI provenance members differ')
         if 'LICENSE' in members:
             license_bytes = subprocess.check_output(['git', 'show', commit + ':LICENSE'], cwd=repo)
             require(artifact['members']['LICENSE'] == {
