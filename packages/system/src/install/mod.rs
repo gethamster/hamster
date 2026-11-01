@@ -198,15 +198,7 @@ pub fn reconcile(args: &[String]) -> Result<Value> {
         "container reconciliation requires a Docker or cloud installation"
     );
     if profile == "docker" {
-        let receipt = release::read_private_json(&options.state.join("installation.json"))?;
-        anyhow::ensure!(
-            receipt["schemaVersion"] == 1 && receipt["scope"] == options.scope,
-            "invalid container installation receipt"
-        );
-        anyhow::ensure!(
-            receipt["ready"] == true,
-            "interrupted container installation requires explicit installation recovery"
-        );
+        options = docker_reconcile_options(options)?;
     } else {
         anyhow::ensure!(
             !options.state.join("cloud/candidate.json").exists(),
@@ -316,6 +308,26 @@ pub fn reconcile(args: &[String]) -> Result<Value> {
         tracks::save_policy(&options.state, &applied_policy)?;
     }
     result
+}
+
+fn docker_reconcile_options(mut options: InstallOptions) -> Result<InstallOptions> {
+    let receipt = release::read_private_json(&options.state.join("installation.json"))?;
+    anyhow::ensure!(
+        receipt["schemaVersion"] == 1 && receipt["scope"] == options.scope,
+        "invalid container installation receipt"
+    );
+    anyhow::ensure!(
+        receipt["ready"] == true,
+        "interrupted container installation requires explicit installation recovery"
+    );
+    // Reconciliation has no user-selected offset. Retain the same installation
+    // identity used by start/status instead of the parser's fresh-install default.
+    options.port_offset = receipt["portOffset"]
+        .as_u64()
+        .and_then(|value| u16::try_from(value).ok())
+        .filter(|value| *value <= 47000)
+        .ok_or_else(|| anyhow::anyhow!("invalid installed port offset"))?;
+    Ok(options)
 }
 
 fn automatic_due(policy: &Value) -> bool {
