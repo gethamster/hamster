@@ -305,6 +305,11 @@ def package_native_catalogs(catalog_inputs, out, version, overridden_targets=())
                     copy_archive(archive, out / cli_asset)
                 cli_archives[cli_platform] = {'asset': cli_asset, 'sourceCommit': artifact['sourceCommit']}
             asset = f'system-native-{scope}-{platform_key}-{name}-{artifact["sha256"][:16]}.tar.gz'
+            # Published native catalogs retain the historical PostgreSQL filename.
+            # Its component key is canonical; changing signed artifact names is not.
+            postgres_alias = f'system-native-{scope}-{platform_key}-postgresql-{artifact["sha256"][:16]}.tar.gz'
+            if name == 'postgres' and artifact['archive'] == postgres_alias:
+                asset = postgres_alias
             if (out / asset).exists():
                 assert sha(out / asset) == artifact['sha256'], 'Native asset name collision'
             else:

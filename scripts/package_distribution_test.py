@@ -197,6 +197,26 @@ class CliArchiveTests(unittest.TestCase):
         self.assertEqual((out / result['asset']).read_bytes(), original)
         self.assertEqual(result['sha256'], hashlib.sha256(original).hexdigest())
 
+    def test_published_postgresql_archive_alias_keeps_signed_catalog_bytes(self):
+        archive = self.root / 'helper.tar.gz'
+        pin = self.evidence['artifacts']['system-helper']
+        name = 'system-native-local-linux-arm64-postgresql-' + pin['sha256'][:16] + '.tar.gz'
+        PACKAGE.copy_archive(archive, self.root / name)
+        catalog = {'schemaVersion': 1, 'completeSystem': True, 'profile': {'artifacts': {
+            'postgres': {'archive': name, 'sha256': pin['sha256'], 'bytes': pin['bytes'],
+                         'sourceCommit': self.source, 'platform': {'os': 'linux', 'architecture': 'arm64'}}}}}
+        path = self.root / 'native.json'; original = (json.dumps(catalog, indent=4) + '\n\n').encode(); path.write_bytes(original)
+        out = self.root / 'native'; out.mkdir()
+        catalogs, _ = PACKAGE.package_native_catalogs(['local=' + str(path)], out, '0.1.16')
+        self.assertEqual((out / catalogs['local/linux-arm64']['asset']).read_bytes(), original)
+        self.assertEqual((out / name).read_bytes(), archive.read_bytes())
+        catalog['profile']['artifacts']['postgres']['archive'] = name.replace('local-', 'standalone-')
+        PACKAGE.copy_archive(archive, self.root / catalog['profile']['artifacts']['postgres']['archive'])
+        path.write_text(json.dumps(catalog)); other = self.root / 'renamed'; other.mkdir()
+        changed, _ = PACKAGE.package_native_catalogs(['local=' + str(path)], other, '0.1.16')
+        rewritten = json.loads((other / changed['local/linux-arm64']['asset']).read_text())
+        self.assertEqual(rewritten['profile']['artifacts']['postgres']['archive'], name.replace('postgresql-', 'postgres-'))
+
     def test_malformed_and_duplicate_targets_fail_before_output(self):
         for value in ('missing-separator', '=file', 'unsupported=' + str(self.path)):
             with self.subTest(value=value), self.assertRaises(ValueError):
