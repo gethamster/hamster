@@ -5,6 +5,7 @@ All source changes are proposed through pull requests. The SRE publisher owns
 signature verification, durable qualification, fencing, and publication.
 """
 import argparse
+import base64
 import hashlib
 import importlib
 import importlib.util
@@ -19,6 +20,86 @@ import time
 
 def run(*args):
     return subprocess.check_output(args, text=True).strip()
+
+
+def api(repository, path):
+    return json.loads(run('gh', 'api', f'repos/{repository}/{path}'))
+
+
+def paged_items(repository, path, key):
+    pages = json.loads(run('gh', 'api', '--paginate', '--slurp', f'repos/{repository}/{path}'))
+    return [item for page in pages for item in page[key]]
+
+
+def integration_ready(repository, sha, event, number=None, base=None):
+    """Accept completed canonical integration, never just similarly named checks."""
+    runs = api(repository, f'actions/workflows/check.yml/runs?head_sha={sha}&event={event}&per_page=100')['workflow_runs']
+    matching = [entry for entry in runs
+                if entry['head_sha'] == sha and entry['event'] == event
+                and entry['path'] == '.github/workflows/check.yml'
+                and entry['head_repository']['full_name'] == repository
+                and (entry['head_branch'] == 'main' if number is None else any(
+                    pr['number'] == number and pr['head']['sha'] == sha and pr['base']['sha'] == base
+                    for pr in entry['pull_requests']))]
+    if not matching:
+        return False
+    latest = max(matching, key=lambda entry: entry['id'])
+    if latest['status'] != 'completed' or latest['conclusion'] != 'success':
+        return False
+    jobs = paged_items(repository,
+        f"actions/runs/{latest['id']}/attempts/{latest['run_attempt']}/jobs?per_page=100", 'jobs')
+    required = {'system', 'studio', 'agent'}
+    if not required.issubset({job['name'] for job in jobs
+                             if job['status'] == 'completed' and job['conclusion'] == 'success'}):
+        return False
+    if event == 'push':
+        # This publisher also runs on main and is still in progress here.
+        # The canonical integration run, not this run, gates publication.
+        return True
+    checks = paged_items(repository, f'commits/{sha}/check-runs?filter=latest&per_page=100', 'check_runs')
+    if not checks or any(check['status'] != 'completed' or check['conclusion'] not in
+                         ('success', 'neutral', 'skipped') for check in checks):
+        return False
+    statuses = api(repository, f'commits/{sha}/status')
+    return statuses['total_count'] == 0 or statuses['state'] == 'success'
+
+
+def advance_proposal(repository, number, branch, expected):
+    """Revisit the same durable PR; never enable unguarded repository auto-merge."""
+    pr = api(repository, f'pulls/{number}')
+    result = {'status': 'held', 'url': pr['html_url'], 'state': pr['state']}
+    if pr['state'] != 'open':
+        return dict(result, status='proposed')
+    if (pr['head']['ref'] != branch or pr['head']['repo']['full_name'] != repository
+            or pr['base']['ref'] != 'main' or pr['base']['repo']['full_name'] != repository):
+        return dict(result, reason='Proposal ownership or base changed')
+    files = json.loads(run('gh', 'api', '--paginate', '--slurp', f'repos/{repository}/pulls/{number}/files?per_page=100'))
+    if [item['filename'] for page in files for item in page] != ['distribution/tracks.json']:
+        return dict(result, reason='Proposal changes more than the track manifest')
+    head = pr['head']['sha']
+    content = api(repository, f'contents/distribution/tracks.json?ref={head}')
+    if (content['encoding'] != 'base64'
+            or json.loads(base64.b64decode(content['content'])) != expected):
+        return dict(result, reason='Proposal manifest differs from the qualified proposal')
+    base = api(repository, 'git/ref/heads/main')['object']['sha']
+    comparison = api(repository, f'compare/{base}...{head}')
+    if comparison['status'] not in ('ahead', 'identical'):
+        # GitHub merges main into this owned branch with an expected-head guard.
+        # Its new commit must finish integration before a subsequent cycle merges.
+        try:
+            run('gh', 'api', '--method', 'PUT', f'repos/{repository}/pulls/{number}/update-branch',
+                '-f', f'expected_head_sha={head}')
+        except subprocess.CalledProcessError:
+            return dict(result, reason='Proposal base update requires resolution')
+        return dict(result, reason='Updated proposal base; awaiting exact-head integration')
+    if not integration_ready(repository, head, 'pull_request', number, base):
+        return dict(result, reason='Exact proposal integration is missing, pending, or unsuccessful')
+    observed = api(repository, f'pulls/{number}')
+    if (observed['state'] != 'open' or observed['head']['sha'] != head
+            or api(repository, 'git/ref/heads/main')['object']['sha'] != base):
+        return dict(result, reason='Proposal head or main changed during verification')
+    run('gh', 'pr', 'merge', '--repo', repository, '--squash', '--match-head-commit', head, str(number))
+    return dict(result, status='merged', state='merged', head=head)
 
 
 def pending_component(root, tools):
@@ -68,11 +149,11 @@ def propose(path, repository):
         return {'status': 'current'}
     fingerprint = hashlib.sha256(path.read_bytes()).hexdigest()
     branch = 'codex/release-track-' + fingerprint[:24]
-    # A replay reuses the existing proposal instead of rewriting its branch.
+    # The PR is the durable polling record across scheduled runs and restarts.
     existing = json.loads(run('gh', 'pr', 'list', '--repo', repository, '--head', branch,
-                              '--state', 'all', '--json', 'url,state', '--limit', '1'))
+                              '--state', 'all', '--json', 'number,url,state', '--limit', '1'))
     if existing:
-        return {'status': 'proposed', 'url': existing[0]['url'], 'state': existing[0]['state']}
+        return advance_proposal(repository, existing[0]['number'], branch, json.loads(path.read_bytes()))
     run('git', 'switch', '-c', branch)
     source.write_text(json.dumps(json.loads(path.read_bytes()), indent=2, ensure_ascii=False) + '\n')
     run('git', 'add', '--', str(source))
@@ -82,7 +163,6 @@ def propose(path, repository):
     url = run('gh', 'pr', 'create', '--repo', repository, '--head', branch, '--base', 'main',
               '--title', 'Update qualified System release tracks', '--body',
               'Updates the canonical track manifest from an authenticated component publication or an exact qualified promotion. Required integration checks must pass before publication.')
-    run('gh', 'pr', 'merge', '--repo', repository, '--auto', '--squash', url)
     return {'status': 'proposed', 'url': url}
 
 
@@ -155,9 +235,13 @@ def main():
     parser.add_argument('--tools-dir', type=Path, required=True)
     parser.add_argument('--canaries', type=Path)
     parser.add_argument('--observations', type=int, default=1)
+    parser.add_argument('--preview-seconds', type=int, default=300)
+    parser.add_argument('--early-seconds', type=int, default=1800)
     args = parser.parse_args()
     if not 1 <= args.observations <= 60:
         raise ValueError('observation count must be between one and sixty')
+    if not all(1 <= seconds <= 86400 for seconds in (args.preview_seconds, args.early_seconds)):
+        raise ValueError('promotion durations must be integer seconds between 1 and 86400')
     repository = os.environ.get('GITHUB_REPOSITORY', 'gethamster/oss-system')
     if repository != 'gethamster/oss-system':
         raise ValueError('release automation must run in the owning System repository')
@@ -186,13 +270,20 @@ def main():
             if pending:
                 print(json.dumps(propose(pending, repository)))
                 return
+            if (api(repository, 'git/ref/heads/main')['object']['sha'] != commit
+                    or not integration_ready(repository, commit, 'push')):
+                print(json.dumps({'status': 'held', 'published': False,
+                                  'reason': 'Accepted main integration is missing, pending, or unsuccessful'}))
+                return
             run('python3', str(publisher), 'sign', '--payload', 'distribution/tracks.json',
                 '--envelope', str(envelope), '--public-key', str(key), '--repository', '.', '--commit', commit)
             published = False
             for attempt in range(args.observations):
                 output = run('python3', str(publisher), 'cycle', '--repository', '.', '--commit', commit,
                              '--public-key', str(key), '--canaries', str(args.canaries),
-                             '--envelope', str(envelope), '--output', str(proposal))
+                             '--envelope', str(envelope), '--output', str(proposal),
+                             '--preview-seconds', str(args.preview_seconds),
+                             '--early-seconds', str(args.early_seconds))
                 print(output, flush=True)
                 published = json.loads(output).get('published') is True
                 if proposal.exists():

@@ -13,6 +13,11 @@ checked against those pins. A missing target holds installation or update;
 another platform's artifacts are never substituted. Dependencies required by
 only one target are listed in that target's component set.
 
+Foundry target metadata retains its native schema 3 and existing Foundry
+signing authority, pinned in `distribution/native/foundry-release-public-key.pem`.
+Verification checks the signed native component inventory against the track;
+it does not reinterpret native archives as container images.
+
 The SHA-256 of an entry's compact, recursively key-sorted JSON is its
 `manifest_digest`. Another track's update does not change that digest. An entry
 generation prevents replay within the track; it does not authorize a software
@@ -84,6 +89,13 @@ exact derived qualification snapshot. Its `cycle` command retains the snapshot,
 canary assignments, observation history, and publication receipts in the
 existing GCS control store. It proposes early release after five minutes of
 continuous healthy observations and general release after thirty minutes.
+`SYSTEM_RELEASE_PREVIEW_SECONDS` and `SYSTEM_RELEASE_EARLY_SECONDS` configure
+these delays in the workflow; they default to 300 and 1800 seconds. The
+automation CLI accepts `--preview-seconds` and `--early-seconds` with the same
+defaults. Values must be integers from 1 through 86400. A new qualification
+candidate records its delay durably; changing the settings does not shorten
+or restart qualification already in progress. The recorded delay also applies
+to flag-only candidates.
 Canaries run the destination's actual flag configuration. Browser receipts are
 written through the authenticated controller and bound to the installed
 candidate, target, and instance. Stale or failed evidence holds promotion.
@@ -94,11 +106,27 @@ CI app does not need write permissions.
 
 Proposal and publication operations require a separate app configured as
 `SYSTEM_RELEASE_APP_ID` and `SYSTEM_RELEASE_APP_PRIVATE_KEY`. Its installation
-is limited to `oss-system`, with contents and pull-request write permissions.
-This allows ordinary pull-request checks to run on automated proposals; the
-built-in workflow token would suppress those events. Missing dedicated app
+is limited to `oss-system`, with contents and pull-request write permissions and
+read access to Actions, Checks, and Commit statuses to verify integration runs
+and the remaining checks. This allows unattended
+pull-request checks on automated proposals. Pull requests opened, synchronized,
+or reopened with the built-in workflow token require human approval before
+those workflows run. Missing dedicated app
 credentials or permissions stop mutating operations before source writes. The
 workflow never changes app installation permissions or bypasses required checks.
+
+Creating a proposal does not enable GitHub auto-merge. Each scheduled retry
+reuses its existing pull request and verifies the exact head's completed
+`.github/workflows/check.yml` run, including successful `system`, `studio`, and
+`agent` jobs and no pending or unsuccessful checks. If main has advanced beyond
+the proposal, automation requests GitHub's normal guarded branch update and
+waits for integration on the new head. It rechecks head and main immediately
+before a normal merge with `--match-head-commit`.
+
+GitHub's merge API cannot atomically guard the base SHA. Before signing or
+publishing, the next cycle therefore also requires successful integration of
+the exact accepted main commit. Missing, pending, or failed main integration
+holds publication. Preflight remains exempt because it does not publish.
 
 Configure the workflow's existing Google identity through repository variables
 `SYSTEM_RELEASE_WORKLOAD_IDENTITY_PROVIDER` and

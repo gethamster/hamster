@@ -8,6 +8,7 @@ import argparse
 import copy
 import hashlib
 import importlib
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -15,6 +16,8 @@ import subprocess
 import sys
 import tempfile
 from urllib.parse import urlsplit
+
+FOUNDRY_PUBLIC_KEY = Path(__file__).resolve().parents[1] / 'distribution/native/foundry-release-public-key.pem'
 
 
 def fetch_event(uri, destination):
@@ -92,6 +95,18 @@ def verify_target(data, manifest, target, contracts, releases, key):
     pin = selected['targets'][target]['manifest']
     if len(data) != pin['bytes'] or hashlib.sha256(data).hexdigest() != pin['sha256']:
         raise ValueError('target metadata differs from the proposed immutable pin')
+    if target == 'foundry-linux-x86_64':
+        # This native adapter has its own existing signing authority and schema.
+        # Do not infer trust or interpret native components as OCI images.
+        path = Path(releases.__file__).resolve().parents[1] / 'foundry/runtime.py'
+        spec = importlib.util.spec_from_file_location('foundry_target_runtime', path)
+        runtime = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runtime)
+        value = releases.verify(data, FOUNDRY_PUBLIC_KEY, validator=runtime.validate_manifest)
+        if type(value['schema_version']) is not int or value['schema_version'] != 3:
+            raise ValueError('Foundry target requires the current schema 3 native manifest')
+        contracts.validate_native(selected, target, value)
+        return
     value = json.loads(data, object_pairs_hook=contracts.unique)
     if 'payload' in value:
         value = releases.verify(data, key, validator=lambda entry: entry)
