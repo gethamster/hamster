@@ -145,6 +145,73 @@ installed even when all logical component archives remain unchanged. Resources,
 application configuration, full service composition, and persistent data retain
 their existing installation paths and ownership.
 
+## Existing native reader migration
+
+The migration generator requires Python 3.11 or newer.
+
+An existing Mac installation can receive a helper-only update through the
+schema-1 signed native release format before it reads track metadata. Prepare
+that release with `scripts/native-reader-bridge.py`, using the verified installed
+release's envelope and catalog plus the new helper's owning build receipt. The
+generator preserves every other component pin, service, private configuration
+reference, authored-agent identity, and data path. It writes an unsigned payload
+for the existing release authority to verify and sign; it does not publish or
+install anything. When using the component builder's `build.json`, supply its
+owning source checkout through `--helper-source` to verify the recorded source tree.
+
+Publish this migration artifact as a **prerelease**, without changing GitHub's
+Latest release or publishing a new standalone CLI, installer metadata, or fresh
+installation entrypoint. Native default discovery excludes prereleases;
+`make_latest=false` alone is insufficient because native discovery has its own
+release selection. The bridge is an explicit update for an existing installation,
+not the default full-system release.
+
+After the old reader's update path and the new reader's installed-state path
+have passed qualification, the installation owner can select the exact bridge:
+
+```sh
+system update --plan --version BRIDGE_RELEASE --state-dir EXISTING_NATIVE_STATE
+system update --version BRIDGE_RELEASE --state-dir EXISTING_NATIVE_STATE
+system update --status --state-dir EXISTING_NATIVE_STATE
+```
+
+Retain the installation's `--scope foundry` when applicable. An authenticated
+offline mirror can add `--release-dir ABSOLUTE_MIRROR`; it must contain the same
+signed release and immutable artifacts. Existing pause, manual-update, and pin
+choices remain in force. The qualification must show that only the helper and
+its affected service change, and that the new reader accepts the resulting
+historical installed state. It must not bypass an authored-owner migration or
+weaken the identity requirements of a fresh installation.
+
+Publish the new fresh installer and the complete identity-capable native catalog
+together only after that combination is qualified. Do not advertise the bridge
+as a fresh-install target or use its presence as proof that every installation
+has adopted the new reader. Reader inventory and successful migration receipts
+remain prerequisites for publishing formats those installations cannot yet read.
+
+Managed Linux hosts with the older native reader use their existing GCS update
+transport. The same generator accepts the verified `linux-x86_64` schema-1
+baseline and a Linux helper receipt. It preserves the complete catalog, every
+other component pin, the authored owner, and the existing image pin. Its unsigned
+`manifest.payload.json` is signed through the existing System release authority
+and published at `releases/BRIDGE_RELEASE/manifest.json` with its catalog and
+helper archive. Do not change the shared `channels/stable.json` or
+`channels/candidate.json`, rebuild a VM image, or add credentials for this step.
+
+The existing host's administrator uses the explicit release path, first reviewing
+the plan and then applying the approved migration:
+
+```sh
+sudo system update --plan --version BRIDGE_RELEASE --host-config /etc/system/host.json
+sudo system update --version BRIDGE_RELEASE --host-config /etc/system/host.json
+sudo system update --status --host-config /etc/system/host.json
+```
+
+This path uses the host's existing attached identity and signature trust. Pins
+still require explicit migration. A new VM bootstrap containing the new reader
+does not update an existing host, and a non-GCE Linux installation must have its
+actual supported transport established rather than receive invented credentials.
+
 ## Feature defaults
 
 Flags are namespaced boolean values in the selected entry. Runtime consumers
