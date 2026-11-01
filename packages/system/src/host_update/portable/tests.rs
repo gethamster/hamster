@@ -646,3 +646,88 @@ fn explicit_migration_bypasses_old_selected_cli_after_option_validation() -> Res
     }
     Ok(())
 }
+
+#[test]
+fn initial_catalog_preserves_signed_whitespace_through_real_baseline_adoption() -> Result<()> {
+    let mut fixture = installation()?;
+    let key = SigningKey::from_bytes((&[23u8; 32]).into())?;
+    let pem = fs::read_to_string(&fixture.config.trusted_public_key)?;
+    let original = &fixture.source.0["releases/portable-r1/manifest.json"];
+    let mut release = super::super::verify_envelope(original, &pem)?;
+    let value: Value =
+        serde_json::from_slice(&fixture.source.0["releases/portable-r1/catalog.json"])?;
+    let mut raw = serde_json::to_vec_pretty(&value)?;
+    raw.extend_from_slice(b"\n\n");
+    release.catalog.sha256 = hash(&raw);
+    release.catalog.bytes = raw.len() as u64;
+    let envelope = signed(&key, &serde_json::to_value(&release)?)?;
+    fixture
+        .source
+        .0
+        .insert("releases/portable-r1/catalog.json".into(), raw.clone());
+    fixture.source.0.insert(
+        "releases/portable-r1/manifest.json".into(),
+        envelope.clone(),
+    );
+    let target = format!("local-{}", platform());
+    let components = release.artifacts.iter().map(|(name, pin)| (name.clone(), json!({
+        "version":pin.version,"source_commit":pin.source_commit,
+        "artifacts":{target.clone():{"uri":pin.uri,"sha256":pin.sha256,"bytes":pin.bytes}}
+    }))).collect::<serde_json::Map<_,_>>();
+    let entry = json!({"generation":1,"release_id":"track-1","components":components,
+        "targets":{target:{"manifest":{"uri":"gs://system-test-system-artifacts/releases/portable-r1/manifest.json","sha256":hash(&envelope),"bytes":envelope.len()},"components":release.artifacts.keys().collect::<Vec<_>>()}},
+        "feature_flags":{"studio.release-details":true}});
+    let root = json!({"schema_version":1,"tracks":{"general-release":entry,"early-release":entry,"developer-preview":entry}});
+    fixture
+        .source
+        .0
+        .insert("channels/tracks.json".into(), signed(&key, &root)?);
+    let host = PortableHost {
+        state: &fixture.state,
+        scope: "local",
+        private_config: None,
+    };
+    let (catalog, receipt) = super::super::initial::prepare_initial_selection(
+        &fixture.config,
+        Some(crate::release_tracks::Track::DeveloperPreview),
+        None,
+        &fixture.source,
+        &host,
+    )?;
+    assert_eq!(
+        hash(&fs::read(&catalog)?),
+        hash(&raw),
+        "installer must retain authenticated catalog bytes"
+    );
+    let before = processes(&fixture.state)?;
+    let options = options(&args(&["--adopt", "--version", "portable-r1"]))?;
+    assert_eq!(
+        adopt_verified(
+            &options,
+            &fixture.source,
+            &fixture.state,
+            &receipt,
+            &fs::read(catalog)?,
+            &pem
+        )?["status"],
+        "adopted"
+    );
+    let config: Configuration =
+        serde_json::from_slice(&private_read(&fixture.state.join(CONFIG_FILE))?)?;
+    let engine = Engine::new(
+        engine_config(&fixture.state, &config)?,
+        &fixture.source,
+        &host,
+    )?;
+    let status = engine.status()?;
+    assert_eq!(status["track"], "developer-preview");
+    assert_eq!(status["feature_flags"]["studio.release-details"], true);
+    assert_eq!(status["current"]["release_id"], "portable-r1");
+    assert_eq!(status["health"]["healthy"], true);
+    assert_eq!(
+        processes(&fixture.state)?,
+        before,
+        "adoption must not restart services"
+    );
+    Ok(())
+}

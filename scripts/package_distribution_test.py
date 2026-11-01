@@ -132,6 +132,38 @@ class CliArchiveTests(unittest.TestCase):
         self.assertFalse(provenance['artifact']['assembledConsumerQualified'])
         self.assertEqual(provenance['evidenceSha256'], hashlib.sha256(self.path.read_bytes()).hexdigest())
 
+    def test_x64_cli_retains_declared_runtime_library_with_exact_provenance(self):
+        self.target = 'x86_64-unknown-linux-gnu'
+        binary = bytearray(self.members['bin/system'])
+        binary[18:20] = struct.pack('<H', 62)
+        library = bytearray(64)
+        library[:7] = b'\x7fELF\x02\x01\x01'
+        library[16:20] = struct.pack('<HH', 3, 62)
+        self.members = {'bin/system': bytes(binary), 'lib/libgcc_s.so.1': bytes(library)}
+        self.write_archive()
+        self.evidence['artifacts']['system-helper']['platform'] = 'linux/amd64'
+        self.save()
+        verified = self.load()
+        out = self.root / 'out'; out.mkdir()
+        result = PACKAGE.apply_cli_overrides({}, verified, out, '0.1.3')
+        self.assertEqual((out / result[self.target]['asset']).read_bytes(), (self.root / 'helper.tar.gz').read_bytes())
+        self.assertEqual(verified[self.target]['artifact']['members']['lib/libgcc_s.so.1'],
+                         self.evidence['artifacts']['system-helper']['members']['lib/libgcc_s.so.1'])
+        for offset, value in [(16, struct.pack('<H', 2)), (18, struct.pack('<H', 183)), (0, b'bad!')]:
+            broken = bytearray(library); broken[offset:offset + len(value)] = value
+            self.members['lib/libgcc_s.so.1'] = bytes(broken)
+            self.write_archive(); self.evidence['artifacts']['system-helper']['platform'] = 'linux/amd64'; self.save()
+            with self.subTest(offset=offset), self.assertRaisesRegex(ValueError, 'runtime library'):
+                self.load()
+        self.members['lib/libgcc_s.so.1'] = bytes(library)
+        self.write_archive(); self.evidence['artifacts']['system-helper']['platform'] = 'linux/amd64'
+        self.evidence['artifacts']['system-helper']['members']['lib/libgcc_s.so.1']['sha256'] = '0' * 64
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'hash differs'): self.load()
+        self.target = 'aarch64-unknown-linux-gnu'
+        self.write_archive()
+        with self.assertRaisesRegex(ValueError, 'provenance members differ'): self.load()
+
     def test_malformed_and_duplicate_targets_fail_before_output(self):
         for value in ('missing-separator', '=file', 'unsupported=' + str(self.path)):
             with self.subTest(value=value), self.assertRaises(ValueError):

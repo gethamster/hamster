@@ -550,3 +550,26 @@ fn delivery_repository_identity_can_commit_and_preserves_custom_identity() {
         "existing@example.test"
     );
 }
+
+#[test]
+fn checked_container_release_distinguishes_flag_and_track_changes() {
+    let current = serde_json::json!({"track":"general-release","release_id":"r1",
+        "manifest_digest":"a","feature_flags":{"studio.release-details":false},
+        "component_versions":{"studio":"1"}});
+    assert_eq!(available_release(&current, &current)["no_change"], true);
+    for (name, value) in [
+        ("manifest_digest", serde_json::json!("b")),
+        (
+            "feature_flags",
+            serde_json::json!({"studio.release-details":true}),
+        ),
+        ("track", serde_json::json!("early-release")),
+    ] {
+        let mut next = current.clone();
+        next[name] = value;
+        let available = available_release(&current, &next);
+        assert_eq!(available["no_change"], false, "{name}");
+        assert_eq!(available["versions"], next["component_versions"]);
+        assert_eq!(available["feature_flags"], next["feature_flags"]);
+    }
+}

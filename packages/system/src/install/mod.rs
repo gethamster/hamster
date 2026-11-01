@@ -344,6 +344,19 @@ fn automatic_due(policy: &Value) -> bool {
             >= policy["schedule"]["minute_utc"].as_u64().unwrap_or(1440) as u32
 }
 
+fn available_release(current: &Value, next: &Value) -> Value {
+    let no_change = [
+        "track",
+        "manifest_digest",
+        "feature_flags",
+        "component_versions",
+        "artifact_digests",
+    ]
+    .iter()
+    .all(|field| current[field] == next[field]);
+    json!({"release_id":next["release_id"],"catalog_sha256":next["manifest_digest"],"manifest_digest":next["manifest_digest"],"versions":next["component_versions"],"components":next["component_versions"],"feature_flags":next["feature_flags"],"no_change":no_change})
+}
+
 fn reconcile_release(
     profile: &str,
     options: &InstallOptions,
@@ -360,7 +373,7 @@ fn reconcile_release(
     let selected = tracks::resolve(options, target)?
         .ok_or_else(|| anyhow::anyhow!("release track is unavailable"))?;
     let next = selected.snapshot()?;
-    let available = json!({"release_id":next["release_id"],"catalog_sha256":next["manifest_digest"],"manifest_digest":next["manifest_digest"],"components":next["component_versions"],"feature_flags":next["feature_flags"]});
+    let available = available_release(current, &next);
     let request_id = request.map(|r| r.id);
     if matches!(
         request.map(|r| &r.action),

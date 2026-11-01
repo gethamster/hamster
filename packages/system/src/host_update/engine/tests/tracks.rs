@@ -56,6 +56,35 @@ fn signed_tracks_apply_components_then_flag_only_without_restarting() -> Result<
 }
 
 #[test]
+fn manual_check_offers_flag_only_and_entry_updates_without_service_restarts() -> Result<()> {
+    let fixture = Fixture::new();
+    publish(&fixture, "r2", 1, false);
+    let engine = fixture.engine();
+    engine.poll()?;
+    assert_eq!(
+        engine.maybe_plan_track()?.context("plan")?["no_change"],
+        true
+    );
+    publish(&fixture, "r2", 2, true);
+    let flags = engine.maybe_plan_track()?.context("flag plan")?;
+    assert_eq!(flags["no_change"], false);
+    assert_eq!(flags["services"], json!([]));
+    assert_eq!(flags["feature_flags"]["studio.release-details"], true);
+    engine.maybe_apply_track()?;
+    assert_eq!(
+        engine.maybe_plan_track()?.context("applied plan")?["no_change"],
+        true
+    );
+    publish(&fixture, "r2", 3, true);
+    assert_eq!(
+        engine.maybe_plan_track()?.context("entry plan")?["no_change"],
+        false
+    );
+    assert_eq!(fixture.host.calls.borrow().len(), 1);
+    Ok(())
+}
+
+#[test]
 fn track_replays_and_component_pins_hold_without_changes() -> Result<()> {
     let fixture = Fixture::new();
     let engine = fixture.engine();

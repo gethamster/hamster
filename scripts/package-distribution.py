@@ -104,6 +104,7 @@ CLI_TARGETS = {
     'x86_64-apple-darwin': ('darwin/amd64', 'macho', 0x1000007),
 }
 CLI_BINARIES = {'bin/' + name for name in ('system',)}
+CLI_LIBRARIES = {'x86_64-unknown-linux-gnu': {'lib/libgcc_s.so.1'}}
 
 
 def require(condition, message):
@@ -145,6 +146,15 @@ def verify_cli_binary(stream, target):
     return header
 
 
+def verify_cli_library(stream, target):
+    header = stream.read(32)
+    require(target == 'x86_64-unknown-linux-gnu' and len(header) == 32
+            and header[:7] == b'\x7fELF\x02\x01\x01'
+            and struct.unpack('<HH', header[16:20]) == (3, 62),
+            'CLI runtime library must be an x64 ELF shared object')
+    return header
+
+
 def verify_cli_override(target, evidence_path, source, repo):
     require(target in CLI_TARGETS, 'Unsupported CLI target')
     path = Path(evidence_path)
@@ -168,7 +178,8 @@ def verify_cli_override(target, evidence_path, source, repo):
         members = set(artifact['members'])
         licensed_source = subprocess.check_output(
             ['git', 'ls-tree', '--name-only', commit, '--', 'LICENSE'], cwd=repo).strip()
-        expected_members = CLI_BINARIES | ({'LICENSE'} if licensed_source else set())
+        libraries = members & CLI_LIBRARIES.get(target, set())
+        expected_members = CLI_BINARIES | libraries | ({'LICENSE'} if licensed_source else set())
         require(members == expected_members, 'CLI provenance members differ')
         if 'LICENSE' in members:
             license_bytes = subprocess.check_output(['git', 'show', commit + ':LICENSE'], cwd=repo)
@@ -187,7 +198,9 @@ def verify_cli_override(target, evidence_path, source, repo):
                 require(hexadecimal(identity['sha256'], 64) and type(identity['bytes']) is int
                         and member.size == identity['bytes'], 'Invalid CLI member identity')
                 with tar.extractfile(member) as stream:
-                    digest = hashlib.sha256(verify_cli_binary(stream, target) if name in CLI_BINARIES else b'')
+                    header = (verify_cli_binary(stream, target) if name in CLI_BINARIES
+                              else verify_cli_library(stream, target) if name in libraries else b'')
+                    digest = hashlib.sha256(header)
                     for chunk in iter(lambda: stream.read(1024 * 1024), b''):
                         digest.update(chunk)
                 require(digest.hexdigest() == identity['sha256'], 'CLI member hash differs')
