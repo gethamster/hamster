@@ -1,5 +1,7 @@
 use super::super::{InstallOptions, ReleaseSource};
 use super::*;
+#[path = "apps_owner_update_fixtures.rs"]
+mod owner_update_fixtures;
 fn candidate(root: &Path) -> PreparedInstall {
     let config = root.join("input.json");
     let key = root.join("fixture-identity-key.json");
@@ -475,10 +477,9 @@ fn native_configuration_retry_preserves_identity_without_docker_image_metadata()
 #[test]
 fn changed_authored_owner_retains_original_listener_state_and_selects_new_default() {
     let temp = tempfile::tempdir().unwrap();
-    let mut p = candidate(temp.path());
+    let (mut p, _socket) = owner_update_fixtures::candidate(temp.path());
     configure(&p).unwrap();
     fs::create_dir_all(&p.agent_root).unwrap();
-    private_json(&p.agent_root.join("manifest.json"), &json!({"application":{"revision":"source:fixture"},"artifacts":{"nativeDeploymentId":"build:fixture"}})).unwrap();
     let mut old = read(&p).unwrap();
     old.native_package_root = p.agent_root.clone();
     write(&p, &old).unwrap();
@@ -550,10 +551,9 @@ fn native_authored_owner_change_preserves_receipt_until_native_retention_is_supp
 #[test]
 fn prior_linux_render_records_exact_dns_owner_compatibility_before_retention() {
     let temp = tempfile::tempdir().unwrap();
-    let mut p = candidate(temp.path());
+    let (mut p, _socket) = owner_update_fixtures::candidate(temp.path());
     configure(&p).unwrap();
     fs::create_dir_all(&p.agent_root).unwrap();
-    private_json(&p.agent_root.join("manifest.json"),&json!({"application":{"revision":"source:fixture"},"artifacts":{"nativeDeploymentId":"build:fixture"},"platform":{"os":"Linux","architecture":"aarch64"}})).unwrap();
     let mut old = read(&p).unwrap();
     old.native_package_root = p.agent_root.clone();
     write(&p, &old).unwrap();
@@ -733,11 +733,10 @@ fn absent_or_canonical_render_never_synthesizes_a_legacy_alias() {
 #[test]
 fn historical_dns_capture_preserves_existing_optional_owner_field_recovery() {
     let temp = tempfile::tempdir().unwrap();
-    let mut p = candidate(temp.path());
+    let (mut p, _socket) = owner_update_fixtures::candidate(temp.path());
     configure(&p).unwrap();
     core_environment(temp.path());
     fs::create_dir_all(p.agent_root.join("bin")).unwrap();
-    private_json(&p.agent_root.join("manifest.json"),&json!({"application":{"revision":"source:fixture"},"artifacts":{"nativeDeploymentId":"build:fixture"},"platform":{"os":"Linux","architecture":"aarch64"}})).unwrap();
     let mut owner = read(&p).unwrap();
     let mut rendered = owner.native_env.clone();
     let mut routes: Value =
@@ -778,10 +777,16 @@ fn historical_dns_capture_preserves_existing_optional_owner_field_recovery() {
     p.manifest["applications"]["agent"]["local"]["nativeDeploymentId"] = json!("build:new");
     configure(&p).unwrap();
     let current = read(&p).unwrap();
-    assert_eq!(current.retained_native[0].deployment_id, "build:fixture");
+    assert_eq!(
+        current.retained_native[0].deployment_id,
+        format!("build:{}", "a".repeat(32))
+    );
     assert_eq!(
         current.retained_native[0].package_root,
-        temp.path().join("agent").canonicalize().unwrap()
+        temp.path()
+            .join("releases/old/native/agent")
+            .canonicalize()
+            .unwrap()
     );
     let aliases: Value =
         serde_json::from_str(&current.studio_env["FOUNDRY_RUNTIME_OWNER_ALIASES_JSON"]).unwrap();
