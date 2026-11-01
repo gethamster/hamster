@@ -405,9 +405,15 @@ fn native_host_readiness_keeps_tcp_and_http_checks_and_denies_redirects() -> Res
         &config, &catalog, "agent"
     )?);
     drop(tcp);
+    // Keep the negative probe's port reserved without accepting connections.
+    // A dropped listener leaves its port available to concurrent tests.
+    let closed = tokio::net::TcpSocket::new_v4()?;
+    closed.bind(([127, 0, 0, 1], 0).into())?;
+    catalog["profile"]["services"]["agent"]["ports"] = json!({"http":closed.local_addr()?.port()});
     assert!(!crate::native_install::host::ready(
         &config, &catalog, "agent"
     )?);
+    drop(closed);
     for (status, expected) in [
         ("200 OK", true),
         ("302 Found", false),
