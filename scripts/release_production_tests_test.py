@@ -14,6 +14,34 @@ import release_production_tests as production
 
 
 class ProductionTests(unittest.TestCase):
+    def test_cohort_baseline_precedes_browser_launch_and_rejects_unhealthy_dependencies(self):
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            error = ValueError('cohort is unhealthy')
+            with mock.patch.object(production, 'cohort_cleanup_descriptor', return_value={}), \
+                 mock.patch.object(production.release_fixture_kubernetes, 'snapshot_cohort', side_effect=error) as snapshot, \
+                 mock.patch.object(production.subprocess, 'Popen') as process:
+                with self.assertRaisesRegex(ValueError, 'cohort is unhealthy'):
+                    production.qualify_cohort([], {}, 'developer-preview', '123', directory,
+                        'evidence', mock.Mock(), mock.Mock(), 'key', mock.Mock(),
+                        {'release_cohort': {}, 'dependency_images': {}})
+                snapshot.assert_called_once()
+                process.assert_not_called()
+
+    def test_scoped_dependency_errors_are_preserved_and_stop_qualification(self):
+        context = {'identity': {'target': 'kubernetes-linux-x86_64'}}
+        healthy = {'logs': [], 'restarts': []}
+        unhealthy = {'logs': [{'error': 'cohort error'}], 'restarts': []}
+        evidence = []
+        with mock.patch.object(production.release_fixture_transport, 'collect', return_value=healthy), \
+             mock.patch.object(production.release_fixture_kubernetes, 'collect_cohort', return_value=[unhealthy]) as collect, \
+             mock.patch.object(production, 'immutable_json', side_effect=lambda *args: evidence.append(args[-1])):
+            with self.assertRaisesRegex(ValueError, 'Unexpected candidate'):
+                production.cloud_evidence({'release_cohort': {}, 'dependency_images': {}}, [(context, None)],
+                    123, Path('/private/evidence'), mock.Mock(), mock.Mock(), 'prefix', {'started_at': 122})
+            self.assertEqual(evidence, [[healthy, unhealthy]])
+            self.assertEqual(collect.call_args.args[2], {'started_at': 122})
+
     def test_private_browser_context_binds_preview_prefix_to_the_enrolled_release(self):
         release = '0123456789ab' + 'a' * 52
         prefix = 'pv-r0123456789ab'

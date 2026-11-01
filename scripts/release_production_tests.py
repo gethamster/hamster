@@ -20,6 +20,7 @@ import urllib.parse
 import urllib.request
 
 import release_fixture_transport
+import release_fixture_kubernetes
 
 PRODUCER = 'gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main'
 TARGETS = {'kubernetes-linux-x86_64', 'docker-linux-arm64', 'local-darwin-arm64',
@@ -424,7 +425,7 @@ def unexpected_journal(row):
         'Out of memory', 'Killed process', 'Dumped core'))
 
 
-def cloud_evidence(config, contexts, started_at, directory, storage, rollout, prefix):
+def cloud_evidence(config, contexts, started_at, directory, storage, rollout, prefix, cohort_baseline=None):
     evidence = []
     for context, _ in contexts:
         identity = context['identity']
@@ -451,6 +452,9 @@ def cloud_evidence(config, contexts, started_at, directory, storage, rollout, pr
         failures = [row for row in rows if unexpected_journal(row)]
         evidence.append({'tenant_id': identity['tenant_id'], 'filter': query,
                          'logs': logs, 'journal': rows, 'unexpected_journal': failures})
+    if cohort_baseline is not None:
+        evidence.extend(release_fixture_kubernetes.collect_cohort(config['release_cohort'],
+            config['dependency_images'], cohort_baseline, started_at, int(time.time()), directory))
     pointer = immutable_json(storage, rollout, directory, prefix + '/cloud-logs', evidence)
     require(all(not item['logs'] and not item.get('unexpected_journal', []) and not item.get('restarts', []) for item in evidence),
             'Unexpected candidate cloud/journal errors or restarts')
@@ -493,7 +497,13 @@ def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout
     """Run both early browsers together while the existing collector accrues health."""
     processes = []
     attempt = str(time.time_ns())
+    cohort_baseline = None
     try:
+        baseline_evidence = None
+        if config.get('release_cohort') is not None:
+            cohort_baseline = release_fixture_kubernetes.snapshot_cohort(
+                cohort_cleanup_descriptor(record, config), config.get('dependency_images'), directory)
+            baseline_evidence = immutable_json(storage, rollout, directory, prefix + '/cohort-baseline', cohort_baseline)
         for context, state in contexts:
             output = directory / (context['identity']['tenant_id'] + '-qualify-' + attempt)
             path = directory / (context['identity']['tenant_id'] + '-browser.json')
@@ -526,7 +536,8 @@ def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout
                 storage.immutable(output / 'initial-browser-evidence.json', report['evidence']['uri'])
                 manager.call('POST', '/v1/runtime/tracks/canary', report)
                 initial.append(report)
-            record = signed_smoke(initial, contexts, record, stage, workflow, directory, prefix, rollout, storage, key)
+            record = signed_smoke(initial, contexts, record, stage, workflow, directory, prefix, rollout, storage, key,
+                                  {'cohort_baseline': baseline_evidence} if baseline_evidence else None)
         stable = None if stage == 'general-release' else stable_selection(manager, config)
         next_scan = 0
         while any(process.poll() is None for process, _ in processes):
@@ -546,10 +557,22 @@ def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout
             manager.call('POST', '/v1/runtime/tracks/canary', report)
             reports.append(report)
         logs = cloud_evidence(config, contexts, min(report['started_at'] for report in reports),
-                              directory, storage, rollout, prefix)
+                              directory, storage, rollout, prefix, cohort_baseline)
         if cohort_preview is not None:
             logs = {'runtime': logs, 'cohort_preview': cohort_preview}
         return signed_smoke(reports, contexts, record, stage, workflow, directory, prefix, rollout, storage, key, logs)
+    except Exception as error:
+        if cohort_baseline is not None:
+            try:
+                diagnostics = release_fixture_kubernetes.collect_cohort(config['release_cohort'],
+                    config['dependency_images'], cohort_baseline, cohort_baseline['started_at'], int(time.time()), directory)
+            except Exception as diagnostic_error:
+                diagnostics = {'baseline': cohort_baseline, 'collection_error': str(diagnostic_error)}
+            try:
+                immutable_json(storage, rollout, directory, prefix + '/cohort-diagnostics', diagnostics)
+            except Exception as preserve_error:
+                error.add_note('Could not preserve cohort diagnostics: ' + str(preserve_error))
+        raise
     finally:
         for process, output in processes:
             if process.poll() is None:
@@ -618,6 +641,8 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
                    'ssh_key_file': config.get('test_ssh_key_file'),
                    'placement': provisioned.get('placement'),
                    'kubernetes': config.get('kubernetes')}
+        if config.get('release_cohort') is not None:
+            context['release_cohort'] = cohort_cleanup_descriptor(record, config)
         if baseline:
             context['purpose'] = 'baseline_repair'
         state = directory / (identity['tenant_id'] + '-state.json')

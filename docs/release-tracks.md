@@ -59,6 +59,9 @@ private qualification configuration:
 - `release_test_services`: the matching service descriptor with cohort endpoints,
   tenant IDs, and the public CA certificate. Do not supply the CA private key or
   an operator's deployment configuration to the release workflow.
+- `dependency_images`: the five immutable image references from the applied
+  cohort's image configuration, keyed by `access`, `preview`, `gateway`,
+  `adapter`, and `nginx`.
 
 Use the [SRE cohort operator guide](https://github.com/gethamster/oss-sre/blob/main/sandbox-runtime/RELEASE_COHORT.md)
 to apply the isolated services and generate both descriptors. Their release,
@@ -66,6 +69,13 @@ workflow run, expiry, and preview prefix must agree. The workflow refreshes only
 the owned cohort Preview service after all tenants in the stage are ready, then
 waits for that rollout before starting public browser checks and observation.
 It uses the tenants' normal identities and enables no authentication bypass.
+Before opening either browser, the workflow snapshots only the two cohort
+namespaces identified by the descriptor, verifies their UIDs and release/run
+ownership, and resolves every dependency image digest. Signed evidence binds
+that baseline to the test interval. Qualification also requires healthy,
+unchanged pods and container restart counts, with no unexpected pod or cloud
+log errors in those namespaces. Cohort service activity never substitutes for
+the enrolled tenants' public-URL checks or successful non-health traffic.
 
 After qualification, the workflow verifies every release-owned tenant deletion
 before invoking the SRE cohort cleanup command. That command requires the reserved team and sandbox

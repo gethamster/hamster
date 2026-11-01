@@ -16,6 +16,7 @@ import release_preview_fixture as preview
 
 REAL_CLOUD_LOGS = kube.cloud_logs
 REAL_OCI_PROOF = kube.oci_proof
+REAL_DEPENDENCY_PROOF = kube.dependency_proof
 
 
 class KubernetesTests(unittest.TestCase):
@@ -298,6 +299,188 @@ class KubernetesTests(unittest.TestCase):
         for path in files:
             self.assertTrue(path.is_file())
             self.assertNotIn('bounded-private-token', path.read_text())
+
+
+class CohortTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.release = 'a' * 64
+        self.descriptor = dict(schema_version=1, release_id=self.release, workflow_run_id='123',
+            expires_at=int(time.time()) + 3600,
+            systems=dict(project_id='systems-project', location='us-central1', cluster='team-systems'),
+            sandboxes=dict(project_id='sandbox-project', location='us-central1', cluster='tenant-sandboxes'),
+            resources=[dict(cluster=kind, kind='Namespace', name='release-' + self.release[:12] + '-' + suffix,
+                            namespace=None, uid=str(uuid.uuid4()))
+                       for kind, suffix in (('systems', 'services'), ('sandboxes', 'gateway'))])
+        self.images = {name: 'ghcr.io/fixture/' + name + '@sha256:' + str(index) * 64
+                       for index, name in enumerate(('access', 'preview', 'gateway', 'adapter', 'nginx'), 1)}
+        self.objects = {}
+        self.calls = []
+        for row in self.descriptor['resources']:
+            namespace = row['name']
+            self.objects[(namespace, 'namespace', namespace)] = dict(metadata=dict(name=namespace, uid=row['uid'],
+                labels={'app.kubernetes.io/managed-by': 'oss-release-cohort',
+                        'platform.tryhamster.dev/release-cohort': self.release[:12]},
+                annotations={'platform.tryhamster.dev/release-id': self.release,
+                             'platform.tryhamster.dev/workflow-run': '123',
+                             'platform.tryhamster.dev/expires-at': str(self.descriptor['expires_at'])}))
+            self.objects[(namespace, 'events', None)] = dict(items=[])
+            if row['cluster'] == 'systems':
+                pods = [self.pod(namespace, 'access-abc', [('sandbox-access', 'access'), ('tls-proxy', 'nginx')]),
+                        self.pod(namespace, 'preview-abc', [('sandbox-preview', 'preview'), ('tls-proxy', 'nginx')],
+                                 [('private-config', 'nginx', False)])]
+            else:
+                pods = [self.pod(namespace, 'openshell-0', [('gateway', 'gateway')],
+                                 [('trust', 'adapter', False), ('kata-adapter', 'adapter', True)]),
+                        self.pod(namespace, 'controller-abc', [('controller', 'adapter')]),
+                        self.pod(namespace, 'bootstrap-abc', [('bootstrap', 'gateway')], completed=True)]
+            self.objects[(namespace, 'pods', None)] = dict(items=pods)
+        proof = mock.patch.object(kube, 'dependency_proof', side_effect=lambda ref: dict(
+            root_reference=ref, platform_reference=ref, platform_sha256=ref.rsplit(':', 1)[1], config_digest='sha256:' + 'f' * 64))
+        proof.start()
+        self.addCleanup(proof.stop)
+        run = mock.patch.object(base, 'run', side_effect=self.command)
+        run.start()
+        self.addCleanup(run.stop)
+        cloud = mock.patch.object(kube, 'cloud_logs', return_value=dict(query='scoped', entries=[], raw='[]', errors=[]))
+        self.cloud = cloud.start()
+        self.addCleanup(cloud.stop)
+
+    def pod(self, namespace, name, containers, initial=(), completed=False):
+        def spec(container, image, sidecar=False):
+            return dict(name=container, image=self.images[image], **({'restartPolicy': 'Always'} if sidecar else {}))
+        def status(container, image, running):
+            return dict(name=container, ready=running, restartCount=0, imageID=self.images[image],
+                        state=dict(running={}) if running else dict(terminated=dict(exitCode=0)))
+        return dict(metadata=dict(name=name, namespace=namespace, uid=str(uuid.uuid4()),
+            ownerReferences=[dict(kind='Job' if completed else 'ReplicaSet', name=name + '-owner',
+                                  uid=str(uuid.uuid4()), controller=True)]),
+            spec=dict(containers=[spec(*row) for row in containers], initContainers=[spec(*row) for row in initial]),
+            status=dict(phase='Succeeded' if completed else 'Running',
+                containerStatuses=[status(*row, not completed) for row in containers],
+                initContainerStatuses=[status(*row[:2], row[2]) for row in initial]))
+
+    def command(self, args, **kwargs):
+        self.calls.append(args)
+        if args[0] == 'gcloud':
+            self.assertIn('--dns-endpoint', args)
+            return b''
+        namespace = next(arg.split('=', 1)[1] for arg in args if arg.startswith('--namespace='))
+        self.assertIn(namespace, [row['name'] for row in self.descriptor['resources']])
+        if 'get' in args:
+            index = args.index('get')
+            name = args[index + 2]
+            return json.dumps(self.objects[(namespace, args[index + 1], None if name == '-o=json' else name)]).encode()
+        self.assertIn('logs', args)
+        return b''
+
+    def snapshot(self):
+        return kube.snapshot_cohort(self.descriptor, self.images, self.root)
+
+    def collect(self, snapshot):
+        return kube.collect_cohort(self.descriptor, self.images, snapshot, snapshot['started_at'], int(time.time()), self.root)
+
+    def test_operator_image_pin_is_resolved_by_existing_oci_verifier(self):
+        raw = b'{"schemaVersion":2}'
+        digest = hashlib.sha256(raw).hexdigest()
+        reference = 'ghcr.io/fixture/access@sha256:' + digest
+        with mock.patch.object(base, 'run', return_value=raw + b'\n'), \
+             mock.patch.object(kube, 'oci_proof', return_value={'verified': True}) as resolve:
+            # setUp patches dependency_proof, so invoke its original function.
+            result = REAL_DEPENDENCY_PROOF(reference)
+            self.assertEqual(result, {'verified': True})
+            resolve.assert_called_once_with(dict(uri='oci://' + reference, sha256=digest, bytes=len(raw)))
+        with mock.patch.object(base, 'run', return_value=b'corrupt'):
+            with self.assertRaisesRegex(ValueError, 'differs from its pin'):
+                REAL_DEPENDENCY_PROOF(reference)
+        with self.assertRaisesRegex(ValueError, 'Invalid dependency'):
+            REAL_DEPENDENCY_PROOF('ghcr.io/fixture/access:latest')
+
+    def test_forward_uses_only_owned_services_namespace(self):
+        context = dict(release_id=self.release, workflow_run_id='123', release_cohort=self.descriptor)
+        cluster = object.__new__(kube.Cluster)
+        cluster.context, cluster.prefix, cluster.env = context, ['kubectl'], {}
+        namespace = self.descriptor['resources'][0]['name']
+        cluster.connection = dict(access_forward=dict(namespace=namespace, service='sandbox-access', port=443))
+        self.objects[(namespace, 'service', 'sandbox-access')] = dict(metadata=dict(namespace=namespace, name='sandbox-access'),
+            spec=dict(ports=[dict(port=443)]))
+        process = mock.Mock()
+        process.poll.return_value = None
+        with mock.patch.object(kube.subprocess, 'Popen', return_value=process) as launch, \
+             mock.patch.object(kube.socket, 'create_connection'):
+            tunnel, address = cluster.forward('https://access.example.com')
+            self.assertIs(tunnel, process)
+            self.assertTrue(address.startswith('127.0.0.1:'))
+            self.assertIn('--namespace=' + namespace, launch.call_args.args[0])
+            self.assertIn('service/sandbox-access', launch.call_args.args[0])
+        self.objects[(namespace, 'namespace', namespace)]['metadata']['uid'] = str(uuid.uuid4())
+        with mock.patch.object(kube.subprocess, 'Popen') as launch:
+            with self.assertRaisesRegex(ValueError, 'identity or ownership'):
+                cluster.forward('https://access.example.com')
+            launch.assert_not_called()
+
+    def test_complete_bootstrap_and_running_init_sidecar_are_in_bound_baseline(self):
+        snapshot = self.snapshot()
+        self.assertEqual(snapshot['dependency_images'], self.images)
+        self.assertEqual(len(snapshot['namespaces']), 2)
+        containers = [row for namespace in snapshot['namespaces'] for pod in namespace['pods'] for row in pod['containers']]
+        self.assertIn('bootstrap', [row['name'] for row in containers])
+        self.assertIn('kata-adapter', [row['name'] for row in containers])
+        results = self.collect(snapshot)
+        self.assertTrue(all(not row['logs'] and not row['restarts'] for row in results))
+        self.assertTrue(all(row['baseline'] == snapshot for row in results))
+        self.assertEqual(self.cloud.call_count, 2)
+
+    def test_namespace_replacement_wrong_full_owner_and_shared_scope_fail_closed(self):
+        row = self.descriptor['resources'][0]
+        metadata = self.objects[(row['name'], 'namespace', row['name'])]['metadata']
+        for field in ('uid', 'annotations'):
+            original = copy.deepcopy(metadata[field])
+            metadata[field] = str(uuid.uuid4()) if field == 'uid' else {**original, 'platform.tryhamster.dev/workflow-run': '999'}
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'identity or ownership'):
+                self.snapshot()
+            metadata[field] = original
+        row['name'] = 'platform-access'
+        with self.assertRaisesRegex(ValueError, 'exact two'):
+            self.snapshot()
+
+    def test_image_readiness_init_failure_and_unknown_container_fail_closed(self):
+        namespace = self.descriptor['resources'][0]['name']
+        pods = self.objects[(namespace, 'pods', None)]['items']
+        cases = [(pods[0]['spec']['containers'][0], 'image', self.images['preview']),
+                 (pods[0]['status']['containerStatuses'][0], 'ready', False),
+                 (pods[1]['status']['initContainerStatuses'][0], 'state', dict(terminated=dict(exitCode=1))),
+                 (pods[0]['spec']['containers'][0], 'name', 'unexpected')]
+        for row, key, value in cases:
+            original = copy.deepcopy(row[key])
+            row[key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.snapshot()
+            row[key] = original
+
+    def test_restart_replacement_owner_change_and_errors_cannot_qualify(self):
+        snapshot = self.snapshot()
+        namespace = self.descriptor['resources'][0]['name']
+        pod = self.objects[(namespace, 'pods', None)]['items'][0]
+        pod['status']['containerStatuses'][0]['restartCount'] += 1
+        pod['metadata']['uid'] = str(uuid.uuid4())
+        pod['metadata']['ownerReferences'][0]['uid'] = str(uuid.uuid4())
+        self.cloud.return_value = dict(query='scoped', entries=[dict(severity='ERROR')], raw='[]', errors=[])
+        result = next(row for row in self.collect(snapshot) if row['namespace'] == namespace)
+        self.assertTrue(result['restarts'])
+        self.assertIn(dict(pod=pod['metadata']['name'], error='workload_owner_changed'), result['restarts'])
+        self.assertTrue(result['logs'])
+
+    def test_baseline_pins_and_interval_must_match_exactly(self):
+        snapshot = self.snapshot()
+        for changed in ({**snapshot, 'started_at': int(time.time()) + 100},
+                        {**snapshot, 'dependency_images': {}}, {**snapshot, 'descriptor': {}}):
+            with self.assertRaisesRegex(ValueError, 'baseline'):
+                self.collect(changed)
+        with self.assertRaisesRegex(ValueError, 'five cohort'):
+            kube.snapshot_cohort(self.descriptor, {}, self.root)
 
 
 if __name__ == '__main__':
