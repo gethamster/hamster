@@ -138,8 +138,13 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Verify release tenant orchestration and existing OpenShell protocol
         run: |
+          python3 -m venv "$RUNNER_TEMP/release-python"
+          . "$RUNNER_TEMP/release-python/bin/activate"
           python3 -m pip install grpcio==1.75.1 grpcio-tools==1.75.1
           python3 -B scripts/release_production_tests_test.py
           python3 -B scripts/test_release_fixture_identity.py
