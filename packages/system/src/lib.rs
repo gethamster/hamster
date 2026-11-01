@@ -17,6 +17,7 @@ pub mod native_profile;
 pub mod native_publish;
 pub mod promotion;
 pub mod registry_admission;
+pub mod release_tracks;
 
 pub mod resources;
 pub mod runtime;

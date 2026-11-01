@@ -27,12 +27,14 @@ pub(super) struct Options {
     pub request: Request,
     pub version: Option<String>,
     pub config: PathBuf,
+    pub track: Option<crate::release_tracks::Track>,
 }
 pub(super) fn options(args: &[String]) -> Result<Options> {
     let mut action = None;
     let mut component = None;
     let mut version = None;
     let mut config = None;
+    let mut track = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let next = match arg.as_str() {
@@ -69,6 +71,11 @@ pub(super) fn options(args: &[String]) -> Result<Options> {
                 version = Some(value.clone());
                 None
             }
+            "--track" => {
+                ensure!(track.is_none(), "duplicate track selector");
+                track = Some(args.next().context("track requires an identity")?.parse()?);
+                None
+            }
             "--host-config" => {
                 ensure!(config.is_none(), "duplicate host config");
                 config = Some(PathBuf::from(
@@ -84,6 +91,13 @@ pub(super) fn options(args: &[String]) -> Result<Options> {
         }
     }
     let action = action.unwrap_or_default();
+    ensure!(
+        track.is_none()
+            || (component.is_none()
+                && version.is_none()
+                && !matches!(action, Action::Pin | Action::Unpin | Action::Rollback)),
+        "track selection cannot be combined with component overrides or rollback"
+    );
     if matches!(action, Action::Pin | Action::Unpin) {
         ensure!(
             component.is_some(),
@@ -111,6 +125,7 @@ pub(super) fn options(args: &[String]) -> Result<Options> {
         },
         version,
         config: config.unwrap_or_else(|| PathBuf::from("/etc/system/host.json")),
+        track,
     })
 }
 fn checked_config(path: &Path) -> Result<crate::native_host::Config> {
@@ -131,6 +146,19 @@ pub(super) fn run(args: &[String]) -> Result<Value> {
         config_path: options.config,
     };
     let engine = Engine::new(&config, &source, &host)?;
+    if let Some(track) = options.track {
+        engine.select_track(track)?;
+    }
+    if options.version.is_none() && options.request.artifact.is_none() {
+        let selected = match options.action {
+            Action::Plan => engine.maybe_plan_track()?,
+            Action::Apply => engine.maybe_apply_track()?,
+            _ => None,
+        };
+        if let Some(selected) = selected {
+            return Ok(selected);
+        }
+    }
     let uri = options
         .version
         .as_ref()

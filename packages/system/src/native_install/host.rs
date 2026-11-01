@@ -115,6 +115,7 @@ pub(crate) fn render(config: &Config, path: &Path) -> Result<Value> {
     let input = config.state_dir.join("host-input.json");
     write_json(&input, &json!({"host":config,"_host_artifacts":roots}))?;
     let options = InstallOptions {
+        track: None,
         scope: "local".into(),
         state: config.state_dir.clone(),
         source: ReleaseSource::Directory(config.release_dir.clone()),

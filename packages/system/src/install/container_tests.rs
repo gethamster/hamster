@@ -97,6 +97,7 @@ fn api_profile_container_configuration_preserves_discovery_credentials_and_provi
     archive::private_write(&state.join("config/discover-provider.env"), provider).unwrap();
     let prepared = PreparedInstall {
         options: InstallOptions {
+            track: None,
             scope: "foundry".into(),
             state: state.clone(),
             source: ReleaseSource::Directory(state.clone()),
@@ -266,6 +267,7 @@ fn host_release_uses_host_transport_without_changing_recipe_or_reapplying_offset
     fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
     let mut p = PreparedInstall {
         options: InstallOptions {
+            track: None,
             scope: "local".into(),
             state: state.path().into(),
             source: ReleaseSource::Directory(state.path().into()),

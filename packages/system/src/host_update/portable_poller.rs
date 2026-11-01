@@ -1,0 +1,153 @@
+//! Installation-owned macOS reconciliation independent of the Studio process.
+use super::{engine::Engine, portable_launcher};
+use anyhow::{Context, Result, ensure};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+fn xml(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn definition(
+    state: &Path,
+    scope: &str,
+    launcher: &Path,
+    config: Option<&Path>,
+) -> Result<(String, String)> {
+    ensure!(
+        state.is_absolute() && launcher.is_absolute(),
+        "updater paths must be absolute"
+    );
+    ensure!(
+        ["local", "foundry"].contains(&scope),
+        "invalid updater scope"
+    );
+    let identity = format!("{:x}", Sha256::digest(state.as_os_str().as_encoded_bytes()));
+    let label = format!("dev.hamster.system.updates.{}", &identity[..16]);
+    let mut arguments = vec![
+        launcher.to_string_lossy().into_owned(),
+        "update".into(),
+        "--poll".into(),
+        "--scope".into(),
+        scope.into(),
+        "--state-dir".into(),
+        state.to_string_lossy().into_owned(),
+    ];
+    if let Some(config) = config {
+        ensure!(
+            config.is_absolute(),
+            "private updater configuration must be absolute"
+        );
+        arguments.extend(["--config".into(), config.to_string_lossy().into_owned()]);
+    }
+    let arguments = arguments
+        .iter()
+        .map(|arg| format!("<string>{}</string>", xml(arg)))
+        .collect::<String>();
+    Ok((
+        label.clone(),
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array>{arguments}</array><key>RunAtLoad</key><true/><key>StartInterval</key><integer>60</integer><key>ProcessType</key><string>Background</string><key>StandardOutPath</key><string>/dev/null</string><key>StandardErrorPath</key><string>/dev/null</string></dict></plist>\n"
+        ),
+    ))
+}
+
+pub(super) fn register(engine: &Engine<'_>, scope: &str, config: Option<&Path>) -> Result<()> {
+    if !cfg!(target_os = "macos") || cfg!(test) {
+        return Ok(());
+    }
+    use std::os::unix::fs::MetadataExt;
+    let selected = engine.selected_catalog()?;
+    let launcher = portable_launcher::stage_selected(&engine.config.state_dir, &selected)?
+        .context("automatic updates require a verified System helper")?;
+    let (label, plist) = definition(&engine.config.state_dir, scope, &launcher, config)?;
+    let home =
+        PathBuf::from(std::env::var_os("HOME").context("installation owner home unavailable")?);
+    let agents = home.join("Library/LaunchAgents");
+    ensure!(
+        home.is_absolute(),
+        "installation owner home must be absolute"
+    );
+    fs::create_dir_all(&agents)?;
+    for directory in [&home, &home.join("Library"), &agents] {
+        let metadata = fs::symlink_metadata(directory)?;
+        ensure!(
+            metadata.is_dir()
+                && metadata.uid() == unsafe { libc::geteuid() }
+                && metadata.mode() & 0o022 == 0,
+            "updater LaunchAgents directory must be owner-controlled"
+        );
+    }
+    let path = agents.join(format!("{label}.plist"));
+    let target = format!("gui/{}/{label}", unsafe { libc::geteuid() });
+    let registered = Command::new("launchctl")
+        .args(["print", &target])
+        .output()?
+        .status
+        .success();
+    let unchanged = fs::read(&path).is_ok_and(|bytes| bytes == plist.as_bytes());
+    if registered && unchanged {
+        return Ok(());
+    }
+    if registered {
+        ensure!(
+            Command::new("launchctl")
+                .args(["bootout", &target])
+                .status()?
+                .success(),
+            "cannot replace registered automatic updater"
+        );
+    }
+    super::portable::write_private(&path, plist.as_bytes())?;
+    let domain = format!("gui/{}", unsafe { libc::geteuid() });
+    ensure!(
+        Command::new("launchctl")
+            .args(["bootstrap", &domain])
+            .arg(&path)
+            .status()?
+            .success(),
+        "automatic updater registration failed"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn launchd_uses_verified_installation_helper_without_shell_or_studio() -> Result<()> {
+        let (label, plist) = definition(
+            Path::new("/Users/test/state & work"),
+            "local",
+            Path::new("/Users/test/state/updates/launchers/digest/system"),
+            Some(Path::new("/Users/test/private config.json")),
+        )?;
+        assert!(label.starts_with("dev.hamster.system.updates."));
+        assert!(plist.contains("<integer>60</integer>"));
+        assert!(plist.contains("state &amp; work"));
+        assert!(plist.contains("<string>--poll</string>"));
+        assert!(plist.contains("<string>/Users/test/private config.json</string>"));
+        assert!(!plist.contains("/bin/sh"));
+        assert!(!plist.contains("Studio"));
+        assert_ne!(
+            label,
+            definition(
+                Path::new("/Users/test/another"),
+                "local",
+                Path::new("/bin/system"),
+                None
+            )?
+            .0
+        );
+        Ok(())
+    }
+}

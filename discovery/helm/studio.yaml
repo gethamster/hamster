@@ -51,6 +51,10 @@ spec:
             - secretRef:
                 name: {{ required "Studio environment Secret required" $studio.existingSecret | quote }}
           env:
+            {{- if $studio.releaseSnapshot }}
+            - name: SYSTEM_RELEASE_SNAPSHOT_FILE
+              value: "/run/system-release/snapshot.json"
+            {{- end }}
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
@@ -82,9 +86,20 @@ spec:
             requests: {cpu: 250m, memory: 256Mi}
             limits: {memory: 1Gi}
           volumeMounts:
+            {{- if $studio.releaseSnapshot }}
+            - name: release-track
+              mountPath: /run/system-release
+              readOnly: true
+            {{- end }}
             - name: temporary
               mountPath: /tmp
       volumes:
+        {{- if $studio.releaseSnapshot }}
+        - name: release-track
+          configMap:
+            name: system-release-track
+            optional: true
+        {{- end }}
         - name: temporary
           emptyDir: {sizeLimit: 256Mi}
 ---

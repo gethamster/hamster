@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { createServer } from 'vite';
+
+const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
+await server.listen();
+const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
+const page = await browser.newPage({ viewport: { width: 900, height: 1000 } });
+const errors = [];
+page.on('pageerror', error => errors.push(error.message));
+let detailsEnabled = false;
+let featureFailure = false;
+let detailReads = 0;
+let submitted;
+let requestNumber = 0;
+let supportedActions;
+const status = {
+  request_id: null, phase: 'ready', error: null, updated_at: 1,
+  installed: { release_id: 'r1', artifacts: { studio: '1.0.0' } }, available: null,
+  services: [], schedule: { enabled: false, minute_utc: 180 }, automatic_updates: true,
+  track: 'general-release', installed_track: 'general-release', manifest_digest: 'a'.repeat(64),
+};
+const reply = (route, body, code = 200) => route.fulfill({ status: code, contentType: 'application/json', body: JSON.stringify(body) });
+await page.route('**/api/v1/system/updates', async route => {
+  if (route.request().method() === 'POST') {
+    submitted = route.request().postDataJSON();
+    status.request_id = `request-${++requestNumber}`; status.phase = 'saved';
+    if (submitted.action === 'track') status.track = submitted.track;
+    if (submitted.action === 'automatic') status.automatic_updates = true;
+    if (submitted.action === 'schedule') { status.schedule = submitted.schedule; status.automatic_updates = false; }
+    return reply(route, { requestId: status.request_id });
+  }
+  return reply(route, { status, pending: null, supported_actions: supportedActions });
+});
+await page.route('**/api/v1/system/features', route => featureFailure ? reply(route, { error: 'Release features are unavailable.' }, 503) : reply(route, {
+  track: status.installed_track, manifest_digest: status.manifest_digest,
+  flags: { 'studio.release-details': detailsEnabled },
+}));
+await page.route('**/api/v1/system/release-details', route => {
+  detailReads += 1;
+  return detailsEnabled ? reply(route, {
+    track: status.installed_track, manifest_digest: status.manifest_digest,
+    artifact_digests: { studio: 'b'.repeat(64) }, feature_flags: { 'studio.release-details': true },
+  }) : reply(route, { error: 'Not found' }, 404);
+});
+
+try {
+  await page.goto(`${server.resolvedUrls.local[0]}tests/system-updates.html`);
+  const track = page.getByRole('combobox', { name: 'Release track' });
+  const policy = page.getByRole('combobox', { name: 'Update policy' });
+  const save = async name => Promise.all([
+    page.waitForResponse(response => response.url().endsWith('/api/v1/system/updates') && response.request().method() === 'POST'),
+    page.getByRole('button', { name }).click(),
+  ]);
+  await track.waitFor();
+  assert.equal(await track.inputValue(), 'general-release');
+  assert.equal(await policy.inputValue(), 'automatic');
+  assert.equal(await page.getByRole('button', { name: 'Show release details' }).count(), 0);
+  assert.equal(detailReads, 0, 'Disabled details are not fetched');
+  await track.selectOption('early-release');
+  await save('Save track');
+  await page.waitForFunction(() => document.querySelector('button[type=submit]')?.disabled === true);
+  assert.deepEqual(submitted, { action: 'track', track: 'early-release' });
+  await page.getByText(/Waiting for a compatible update on the selected track/).waitFor();
+  await policy.selectOption('manual');
+  await save('Save update policy');
+  await page.getByText('Update settings saved.').waitFor();
+  assert.deepEqual(submitted, { action: 'schedule', schedule: { enabled: false, minute_utc: 180 } });
+  await page.waitForFunction(() => !document.querySelector('select')?.disabled);
+  await policy.selectOption('automatic');
+  await save('Save update policy');
+  assert.deepEqual(submitted, { action: 'automatic' });
+  detailsEnabled = true;
+  await page.getByRole('button', { name: 'Show release details' }).click();
+  await page.getByText('b'.repeat(64), { exact: true }).waitFor();
+  assert.equal(detailReads, 1);
+  if (process.env.SYSTEM_UPDATES_SCREENSHOT) {
+    await page.screenshot({ path: process.env.SYSTEM_UPDATES_SCREENSHOT, fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'Update controls fit a narrow viewport');
+  }
+  detailsEnabled = false;
+  status.manifest_digest = 'c'.repeat(64);
+  await page.getByText('b'.repeat(64), { exact: true }).waitFor({ state: 'detached' });
+  assert.equal(await page.getByRole('button', { name: 'Hide release details' }).count(), 0);
+  supportedActions = ['check', 'track', 'automatic'];
+  status.automatic_updates = false;
+  status.available = { release_id: 'r2', catalog_sha256: 'd'.repeat(64), versions: { studio: '1.0.1' }, no_change: false };
+  await page.reload();
+  await page.getByText('Update policy: Manual', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('combobox', { name: 'Update policy' }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Download and install' }).count(), 0);
+  await save('Use automatic updates');
+  assert.deepEqual(submitted, { action: 'automatic' });
+  featureFailure = true;
+  await page.reload();
+  await page.getByText('Release features are unavailable.', { exact: true }).waitFor();
+  assert.equal(await track.isVisible(), true, 'Feature metadata failure does not remove update controls');
+  assert.equal(await page.getByRole('button', { name: 'Show release details' }).count(), 0);
+  assert.deepEqual(errors, []);
+  console.log('PASS track selection, automatic/manual policy, hosted action limits, installed-track hold, and flag-gated release details');
+} finally {
+  await browser.close();
+  await server.close();
+}

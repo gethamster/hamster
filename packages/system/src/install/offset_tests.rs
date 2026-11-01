@@ -4,6 +4,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 
 fn prepare_until_missing_release(state: &Path, source: &Path, offset: u16) {
     let result = release::prepare(InstallOptions {
+        track: None,
         scope: "foundry".into(),
         state: state.into(),
         source: ReleaseSource::Directory(source.into()),

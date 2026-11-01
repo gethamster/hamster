@@ -34,6 +34,20 @@ fn run() -> Result<()> {
     if args.first().map(String::as_str) == Some("dev") {
         return system_setup::dev::run(&args[1..]);
     }
+    if args.first().map(String::as_str) == Some("tracks") {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&system_setup::release_tracks::run(&args[1..])?)?
+        );
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("reconcile") {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&system_setup::install::reconcile(&args[1..])?)?
+        );
+        return Ok(());
+    }
     if args.is_empty() || args.iter().any(|s| s == "--help" || s == "-h") {
         print!("{}", include_str!("help.txt"));
         return Ok(());

@@ -128,6 +128,7 @@ pub fn artifact_uri(uri: &str) -> Result<()> {
 pub fn github_asset(uri: &str) -> Result<(&str, &str)> {
     let path = uri
         .strip_prefix("https://github.com/gethamster/system/releases/download/")
+        .or_else(|| uri.strip_prefix("https://github.com/gethamster/oss-system/releases/download/"))
         .ok_or_else(|| anyhow::anyhow!("artifact URI is outside approved release sources"))?;
     let (tag, asset) = path
         .split_once('/')
@@ -257,6 +258,11 @@ mod tests {
             artifact_uri(uri).is_ok(),
             "approved pinned GitHub release asset"
         );
+        let canonical = "https://github.com/gethamster/oss-system/releases/download/v0.1.13/system-studio-darwin-arm64.tar.gz";
+        assert_eq!(
+            github_asset(canonical).expect("canonical System release asset"),
+            ("v0.1.13", "system-studio-darwin-arm64.tar.gz")
+        );
         assert!(
             artifact_uri("gs://oss-foundry-system-artifacts/releases/r1/manifest.json").is_ok()
         );
@@ -264,6 +270,10 @@ mod tests {
             "http://github.com/gethamster/system/releases/download/v1/a.tgz",
             "https://github.com.evil/gethamster/system/releases/download/v1/a.tgz",
             "https://github.com/other/system/releases/download/v1/a.tgz",
+            "https://github.com/gethamster/oss-system-evil/releases/download/v1/a.tgz",
+            "https://github.com.evil/gethamster/oss-system/releases/download/v1/a.tgz",
+            "https://github.com/gethamster/oss-system/releases/latest/download/a.tgz",
+            "https://github.com/gethamster/oss-system/releases/download/v1/a.tgz?token=secret",
             "https://github.com/gethamster/system/releases/latest/download/a.tgz",
             "https://github.com/gethamster/system/releases/download/../a.tgz",
             "https://github.com/gethamster/system/releases/download/v1/a/b.tgz",

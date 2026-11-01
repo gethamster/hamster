@@ -132,6 +132,14 @@ impl Engine<'_> {
         );
         let before = self.initialise()?;
         let resolved = self.selected_release(uri, pins, &before)?;
+        self.apply_resolved_locked(resolved, request, before)
+    }
+    pub(super) fn apply_resolved_locked(
+        &self,
+        resolved: Resolved,
+        request: &Request,
+        before: Selection,
+    ) -> Result<Value> {
         let installed = self.host.installed()?;
         let plan = plan::build(
             &resolved.release,
@@ -225,6 +233,8 @@ impl Engine<'_> {
             current: Some(proposed),
             previous: before.current.clone(),
             pins: before.pins,
+            track: before.track,
+            track_observations: before.track_observations,
         };
         self.state.write("selection.json", &selected)?;
         self.state.remove("journal.json")?;
@@ -279,6 +289,7 @@ impl Engine<'_> {
                 || applied.catalog_sha256 == canonical,
             "receipt catalog digest mismatch"
         );
+        self.verify_track_receipt(applied, &reconstructed.release)?;
         Ok(reconstructed.release)
     }
     fn restore(&self, journal: &Journal) -> Result<Value> {

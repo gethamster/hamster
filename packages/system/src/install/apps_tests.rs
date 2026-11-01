@@ -9,6 +9,7 @@ fn candidate(root: &Path) -> PreparedInstall {
     private_json(&root.join("credentials.json"),&json!({"bridge":{"hello":"a","calculator":"b","notes":"c"},"release":"r","signals":"s","acceptance":"key"})).unwrap();
     PreparedInstall {
         options: InstallOptions {
+            track: None,
             scope: "local".into(),
             state: root.into(),
             source: ReleaseSource::Directory(root.into()),

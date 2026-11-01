@@ -65,6 +65,22 @@ pub fn start(p: &PreparedInstall) -> Result<()> {
         p.options.port_offset,
     )?;
     super::apps::retained_composition(p, &mut template)?;
+    if super::tracks::prepared_snapshot(p).is_some() {
+        super::tracks::prepare_snapshot_directory(&p.options.state)?;
+        super::tracks::prepare_control(&p.options.state)?;
+        let studio = template["services"]["studio"]
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("tracked Docker installation has no Studio service"))?;
+        studio.entry("volumes").or_insert_with(||json!([])).as_array_mut()
+            .ok_or_else(||anyhow::anyhow!("Studio volumes must be an array"))?
+            .push(json!({"type":"bind","source":p.options.state.join("release-track"),"target":"/run/system-release","read_only":true}));
+        studio.entry("environment").or_insert_with(|| json!({}))["SYSTEM_RELEASE_SNAPSHOT_FILE"] =
+            json!("/run/system-release/snapshot.json");
+        studio.get_mut("volumes").and_then(Value::as_array_mut).expect("validated volumes")
+            .push(json!({"type":"bind","source":p.options.state.join("data/system-update"),"target":"/run/system-update/data/system-update"}));
+        studio.get_mut("environment").expect("environment set")["STUDIO_SYSTEM_UPDATE_STATE"] =
+            json!("/run/system-update");
+    }
     archive::private_write(
         &p.options.state.join("compose.install.json"),
         &serde_json::to_vec_pretty(&template)?,

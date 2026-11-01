@@ -229,6 +229,7 @@ pub(crate) fn apply(
     native_profile::prepare(profile.path(), &state)?;
     let private_input = input(&state, private_input)?;
     let options = InstallOptions {
+        track: None,
         scope: scope.into(),
         state: state.clone(),
         source: ReleaseSource::Directory(parent.into()),

@@ -332,6 +332,7 @@ fn installation() -> Result<Installation> {
     let installed = crate::native_install::run(
         "install",
         &crate::install::InstallOptions {
+            track: None,
             scope: "local".into(),
             state: fixture.state.clone(),
             source: crate::install::ReleaseSource::Directory(image),

@@ -1,0 +1,63 @@
+name: Release tracks
+on:
+  repository_dispatch:
+    types: [system-component-released]
+  workflow_dispatch:
+    inputs:
+      event_uri:
+        description: Signed component release event URI; leave empty to reconcile promotions
+        required: false
+        type: string
+  schedule:
+    - cron: '*/5 * * * *'
+permissions:
+  contents: write
+  pull-requests: write
+  id-token: write
+concurrency:
+  group: system-release-tracks
+  cancel-in-progress: false
+jobs:
+  reconcile:
+    # Enrolment and signing are installation-owned setup, never PR input.
+    if: github.repository == 'gethamster/oss-system' && (github.event_name != 'schedule' || vars.SYSTEM_RELEASE_CANARIES != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: gethamster/oss-sre
+          ref: aec632fc395b1326c4bd736f563986fbc0e4b50f
+          path: release-tools
+      - name: Select operation
+        id: operation
+        env:
+          EVENT_URI: ${{ github.event.client_payload.event_uri || inputs.event_uri }}
+        run: |
+          if [ -n "$EVENT_URI" ]; then echo 'kind=component' >> "$GITHUB_OUTPUT";
+          else echo 'kind=reconcile' >> "$GITHUB_OUTPUT"; fi
+      - uses: google-github-actions/auth@v2
+        if: steps.operation.outputs.kind == 'reconcile'
+        with:
+          workload_identity_provider: ${{ vars.SYSTEM_RELEASE_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.SYSTEM_RELEASE_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+        if: steps.operation.outputs.kind == 'reconcile'
+      - name: Propose authenticated component update
+        if: steps.operation.outputs.kind == 'component'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_URI: ${{ github.event.client_payload.event_uri || inputs.event_uri }}
+        run: python3 scripts/release-track-automation.py component --tools-dir release-tools/scripts --event-uri "$EVENT_URI"
+      - name: Reconcile qualified releases
+        if: steps.operation.outputs.kind == 'reconcile'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANARIES: ${{ vars.SYSTEM_RELEASE_CANARIES }}
+        run: |
+          python3 -c 'import json,os,pathlib; pathlib.Path(os.environ["RUNNER_TEMP"], "canaries.json").write_text(json.dumps(json.loads(os.environ["CANARIES"])))'
+          python3 scripts/release-track-automation.py reconcile --tools-dir release-tools/scripts --canaries "$RUNNER_TEMP/canaries.json" --observations 5

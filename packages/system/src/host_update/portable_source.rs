@@ -165,6 +165,12 @@ fn select_stable_release(scope: &str, bytes: &[u8]) -> Result<Option<String>> {
 }
 
 impl Storage for GithubStorage {
+    fn fetch_tracks(&self, limit: u64, output: &mut dyn Write) -> Result<bool> {
+        if let Some(root) = &self.mirror {
+            return read_file(&root.join("tracks.json"), limit, output);
+        }
+        super::source::public_tracks(limit, output)
+    }
     fn channel_manifest_uri(&self, _configured: &str) -> Result<String> {
         self.immutable_manifest_uri(&self.latest_release()?)
     }
@@ -176,6 +182,9 @@ impl Storage for GithubStorage {
             let path = root.join(release).join(asset);
             no_symlinks(&path)?;
             return read_file(&path, limit, output);
+        }
+        if uri.starts_with("https://github.com/gethamster/oss-system/") {
+            return super::source::public_download(uri, limit, output);
         }
         // Resolve the fixed repository's asset metadata before requesting its bytes.
         // Missing assets are distinct from an authentication or transport failure.

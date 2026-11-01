@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Turn a signed component publication into a bounded manifest proposal.
+
+This command neither signs nor publishes. The existing release authority signs
+the event; repository checks qualify the resulting combination before merge.
+"""
+import argparse
+import copy
+import hashlib
+import importlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlsplit
+
+
+def fetch_event(uri, destination):
+    url = urlsplit(uri)
+    parts = url.path.split('/')
+    if (url.scheme != 'https' or url.netloc != 'github.com' or url.query or url.fragment
+            or len(parts) != 7 or parts[1] != 'gethamster'
+            or parts[3:5] != ['releases', 'download']):
+        raise ValueError('event must be an immutable gethamster GitHub release asset')
+    repo, tag, asset = parts[2], parts[5], parts[6]
+    if any(not value or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-' for c in value) for value in (repo, tag, asset)):
+        raise ValueError('invalid event release identity')
+    metadata = json.loads(subprocess.check_output(['gh', 'api', f'repos/gethamster/{repo}/releases/tags/{tag}']))
+    entries = [entry for entry in metadata['assets'] if entry['name'] == asset]
+    if metadata['draft'] or len(entries) != 1 or not 0 < entries[0]['size'] <= 2 * 1024**2:
+        raise ValueError('event asset is missing, draft, or too large')
+    subprocess.run(['gh', 'release', 'download', tag, '--repo', f'gethamster/{repo}', '--pattern', asset, '--dir', str(destination)], check=True)
+    return destination / asset
+
+
+def propose(manifest, event, contracts):
+    contracts.validate(manifest)
+    if set(event) != {'schema_version', 'component', 'expected_component_sha256', 'release', 'targets'} or event['schema_version'] != 1:
+        raise ValueError('unsupported component publication event')
+    name = event['component']
+    current = manifest['tracks']['developer-preview']
+    if name not in current['components']:
+        raise ValueError('component is not enrolled in the System manifest')
+    prior = current['components'][name]
+    replacement = event['release']
+    if replacement == prior:
+        return copy.deepcopy(manifest)
+    if contracts.digest(prior) != event['expected_component_sha256']:
+        raise ValueError('component publication is stale; regenerate against the current pin')
+    if replacement['version'] == prior['version']:
+        raise ValueError('published component versions are immutable')
+    if set(event['targets']) != set(replacement['artifacts']):
+        raise ValueError('publication must include every affected target manifest')
+    result = copy.deepcopy(manifest)
+    preview = result['tracks']['developer-preview']
+    preview['components'][name] = replacement
+    for target, descriptor in event['targets'].items():
+        if target not in preview['targets'] or name not in descriptor['components']:
+            raise ValueError('publication cannot enroll a new deployment target')
+        if set(descriptor['components']) != set(preview['targets'][target]['components']):
+            raise ValueError('single-component publication cannot change target membership')
+        if descriptor['manifest'] == preview['targets'][target]['manifest']:
+            raise ValueError('changed components require a newly generated target manifest')
+        preview['targets'][target] = descriptor
+    preview['generation'] = max(entry['generation'] for entry in manifest['tracks'].values()) + 1
+    preview['release_id'] = 'system-' + contracts.digest(preview)[:24]
+    contracts.validate(result)
+    return result
+
+
+def verify_target(data, manifest, target, contracts, releases, key):
+    selected = manifest['tracks']['developer-preview']
+    pin = selected['targets'][target]['manifest']
+    if len(data) != pin['bytes'] or hashlib.sha256(data).hexdigest() != pin['sha256']:
+        raise ValueError('target metadata differs from the proposed immutable pin')
+    value = json.loads(data, object_pairs_hook=contracts.unique)
+    if 'payload' in value:
+        value = releases.verify(data, key, validator=lambda entry: entry)
+    if 'artifacts' in value:
+        contracts.validate_native(selected, target, value)
+        return
+    for name in selected['targets'][target]['components']:
+        component = selected['components'][name]
+        artifact = component['artifacts'][target]
+        image = artifact['uri'].removeprefix('oci://')
+        if 'components' in value:
+            actual = value['components'].get(name, {})
+            matched = (actual.get('image') == image and actual.get('version') == component['version']
+                       and actual.get('source_commit') == component['source_commit'])
+        else:
+            matched = any(entry.get('image') == image and
+                          (entry.get('sourceCommit') == component['source_commit'] or entry.get('source_revision') == component['source_commit'])
+                          for entry in value.get('images', {}).values())
+        if not matched:
+            raise ValueError('target metadata omits or changes a selected component')
+
+
+def verify_targets(manifest, event, contracts, releases, key, directory):
+    for target in event['targets']:
+        artifact = manifest['tracks']['developer-preview']['targets'][target]['manifest']
+        target_directory = directory / target
+        target_directory.mkdir()
+        path = target_directory / 'target.json'
+        if artifact['uri'].startswith('gs://'):
+            subprocess.run(['gcloud', 'storage', 'cp', artifact['uri'], str(path), '--project', 'oss-foundry'], check=True)
+        else:
+            fetched = fetch_event(artifact['uri'], target_directory)
+            path = fetched
+        if path.stat().st_size > 2 * 1024**2:
+            raise ValueError('target metadata exceeds verification limit')
+        verify_target(path.read_bytes(), manifest, target, contracts, releases, key)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--manifest', type=Path, default=Path('distribution/tracks.json'))
+    event = parser.add_mutually_exclusive_group(required=True)
+    event.add_argument('--event', type=Path)
+    event.add_argument('--event-uri')
+    parser.add_argument('--public-key', type=Path, default=Path('distribution/native/release-public-key.pem'))
+    parser.add_argument('--tools-dir', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    sys.path.insert(0, str(args.tools_dir.resolve()))
+    contracts = importlib.import_module('track_rollout').tracks
+    releases = importlib.import_module('native_release')
+    with tempfile.TemporaryDirectory(prefix='system-release-event-') as temporary:
+        path = args.event or fetch_event(args.event_uri, Path(temporary))
+        data = path.read_bytes()
+        releases.verify(data, args.public_key, validator=lambda value: value)
+        event = json.loads(releases.decode(data)[1], object_pairs_hook=contracts.unique)
+        manifest = contracts.parse(args.manifest.read_bytes())
+        output = propose(manifest, event, contracts)
+        if output != manifest:
+            verify_targets(output, event, contracts, releases, args.public_key, Path(temporary))
+    args.output.write_text(json.dumps(output, indent=2, ensure_ascii=False) + '\n')
+    print(json.dumps({'changed': output != manifest, 'manifest_digest': contracts.digest(output['tracks']['developer-preview'])}))
+
+
+if __name__ == '__main__':
+    main()

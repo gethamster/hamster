@@ -1,4 +1,6 @@
-//! Installation administration forwards fixed requests to the existing native updater.
+//! Installation administration forwards fixed requests to the owning update controller.
+pub mod features;
+mod kubernetes;
 mod wire;
 use crate::{
     AppState,
@@ -10,7 +12,10 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/api/v1/system/updates", get(status).post(submit))
+    Router::new()
+        .route("/api/v1/system/updates", get(status).post(submit))
+        .route("/api/v1/system/features", get(effective_features))
+        .route("/api/v1/system/release-details", get(release_details))
 }
 async fn authorize(state: &AppState, user: &CurrentUser) -> AppResult<()> {
     let issuer = crate::auth::identity::IdentityConfig::from_env()?
@@ -31,10 +36,63 @@ async fn installation_admin(
     Ok(allowed)
 }
 fn installation() -> AppResult<PathBuf> {
-    std::env::var_os("STUDIO_SYSTEM_UPDATE_STATE").map(PathBuf::from).filter(|p| p.is_absolute()).ok_or_else(|| AppError::Unavailable("Updates are unavailable for this installation. Its native launcher must supply the existing updater connection.".into()))
+    std::env::var_os("STUDIO_SYSTEM_UPDATE_STATE").map(PathBuf::from).filter(|p| p.is_absolute()).ok_or_else(|| AppError::Unavailable("Updates are unavailable for this installation. Its launcher must supply the updater connection.".into()))
+}
+async fn installed_status() -> AppResult<Option<wire::Status>> {
+    if let Some(path) = std::env::var_os("SYSTEM_RELEASE_SNAPSHOT_FILE") {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err(AppError::Unavailable(
+                "The installed release snapshot path must be absolute.".into(),
+            ));
+        }
+        return tokio::task::spawn_blocking(move || -> anyhow::Result<Option<wire::Status>> {
+            use std::io::Read;
+            let file = std::fs::File::open(path)?;
+            anyhow::ensure!(
+                file.metadata()?.is_file() && file.metadata()?.len() <= 65536,
+                "invalid installed release snapshot"
+            );
+            let mut bytes = Vec::new();
+            file.take(65537).read_to_end(&mut bytes)?;
+            anyhow::ensure!(
+                bytes.len() <= 65536,
+                "installed release snapshot exceeds size limit"
+            );
+            let release: features::InstalledRelease = serde_json::from_slice(&bytes)?;
+            Ok(Some(release.into_status()?))
+        })
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(AppError::from);
+    }
+    let Ok(installation) = installation() else {
+        return Ok(None);
+    };
+    tokio::task::spawn_blocking(move || {
+        let dir = wire::inbox(&installation)?;
+        wire::read::<wire::Status>(&dir, "status.json")
+    })
+    .await
+    .map_err(anyhow::Error::from)?
+    .map_err(AppError::from)
+}
+async fn effective_features(_user: CurrentUser) -> AppResult<Json<features::Snapshot>> {
+    Ok(Json(installed_features().await?))
+}
+pub async fn installed_features() -> AppResult<features::Snapshot> {
+    let status = installed_status().await?;
+    Ok(features::Snapshot::installed(status.as_ref()))
+}
+async fn release_details(_user: CurrentUser) -> AppResult<Json<Value>> {
+    let status = installed_status().await?;
+    Ok(Json(features::release_details(status.as_ref())?))
 }
 async fn status(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Value>> {
     authorize(&state, &user).await?;
+    if let Some(inbox) = kubernetes::Inbox::from_env().await? {
+        return Ok(Json(inbox.status().await?));
+    }
     let installation = installation()?;
     let result = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
         let dir = wire::inbox(&installation)?;
@@ -59,6 +117,10 @@ async fn submit(
     request
         .validate()
         .map_err(|e| AppError::Invalid(e.to_string()))?;
+    if let Some(inbox) = kubernetes::Inbox::from_env().await? {
+        inbox.submit(&request).await?;
+        return Ok(Json(json!({"requestId":request.id})));
+    }
     let installation = installation()?;
     let id = request.id;
     tokio::task::spawn_blocking(move || -> AppResult<()> {
