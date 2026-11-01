@@ -39,13 +39,14 @@ fn scoped_client(org: &str, actor: &str, conversation: &str) -> anyhow::Result<S
     .into_iter()
     .map(|(k, v)| (k.into(), AuthAttributeValue::One(v.into())))
     .collect();
+    let (_, principal) = crate::session_proof::receiver()?;
     StudioClient::from_session(
         &SessionAuthContext {
             principal_type: "service".into(),
-            principal_id: format!("studio:{org}:{conversation}"),
+            principal_id: principal.gateway_subject(),
             authenticator: "studio-service".into(),
-            issuer: Some("studio".into()),
-            subject: None,
+            issuer: Some(principal.issuer().into()),
+            subject: Some(principal.subject().into()),
             attributes,
         },
         "synthetic-org-chief-session",
@@ -193,10 +194,11 @@ async fn actual_sdk_organization_vault_fresh_guard_and_original_hook() -> anyhow
     );
     unsafe {
         std::env::set_var("ADAM_STUDIO_TOOLS_URL", format!("http://{address}/"));
-        std::env::set_var(
-            "ADAM_STUDIO_SERVICE_SECRET",
-            "synthetic-org-service-key-32-bytes-only",
-        );
+        for (name, value) in
+            crate::session_proof::test_environment("synthetic-org-service-key-32-bytes-only")
+        {
+            std::env::set_var(name, value);
+        }
     }
     let client = scoped_client(&org, &actor, &conversation)?;
     let provider = gated(client.clone(), &binding, &org, &credential_scope);

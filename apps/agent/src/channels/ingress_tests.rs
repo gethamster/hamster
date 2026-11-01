@@ -146,10 +146,11 @@ async fn sdk_slack_dispatch_preserves_precommitted_metadata_and_never_replays_ef
             .to_string(),
         );
         std::env::set_var("ADAM_STUDIO_TOOLS_URL", format!("http://{address}"));
-        std::env::set_var(
-            "ADAM_STUDIO_SERVICE_SECRET",
-            "fixture-only-broker-assertion-key-32bytes",
-        );
+        for (name, value) in
+            crate::session_proof::test_environment("fixture-only-broker-assertion-key-32bytes")
+        {
+            std::env::set_var(name, value);
+        }
     }
     let runtime = Arc::new(NativeSurface {
         fence: fence.clone(),

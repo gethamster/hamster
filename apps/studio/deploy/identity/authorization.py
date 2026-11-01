@@ -95,6 +95,7 @@ def reconcile(state, issuer, org, project, request, write, check_private, ca_fil
             check_private(ca_file)
             configuration["issuer_ca_file"] = str(ca_file)
         save(f"{role}-identity.json", configuration)
+    save("session-principal.json", {"issuer": issuer, "subject": actors["studio"]["subject"]})
     return {
         "SYSTEM_SERVICE_AUDIENCE": project,
         "SYSTEM_SERVICE_IDENTITY_FILE": str(state / "studio-identity.json"),

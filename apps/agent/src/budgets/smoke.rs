@@ -152,7 +152,7 @@ async fn native_byte_receipts_bound_streams_and_reconcile_lost_replies() -> anyh
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
     let key = uuid::Uuid::new_v4().to_string().repeat(2);
-    let _env = Env::set(&[
+    let mut environment = vec![
         ("ADAM_STUDIO_SERVICE_SECRET", key.clone()),
         ("ADAM_STUDIO_TOOLS_URL", origin),
         ("ADAM_PUBLIC_URL", "http://localhost:17521/".into()),
@@ -161,7 +161,9 @@ async fn native_byte_receipts_bound_streams_and_reconcile_lost_replies() -> anyh
             json!({"fixture":{"applicationId":"system-agent","revision":"budget-fixture"}})
                 .to_string(),
         ),
-    ]);
+    ];
+    environment.extend(crate::session_proof::test_environment(&key));
+    let _env = Env::set(&environment);
     let peer = Arc::new(Peer::default());
     peer.ceiling.store(512, Ordering::SeqCst);
     let checked = peer.clone();

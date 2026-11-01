@@ -348,7 +348,9 @@ mod tests {
         );
         let serving = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
         unsafe {
-            std::env::set_var("ADAM_STUDIO_SERVICE_SECRET", secret);
+            for (name, value) in crate::session_proof::test_environment(&secret) {
+                std::env::set_var(name, value);
+            }
             std::env::set_var("ADAM_STUDIO_TOOLS_URL", origin);
             std::env::set_var("ADAM_PUBLIC_URL", "http://localhost:17521/");
             std::env::set_var("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON", json!({

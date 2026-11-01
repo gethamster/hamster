@@ -1,6 +1,6 @@
 //! Scoped proof keys and canonical signers supplied by the installation or owner.
 use anyhow::{Context, Result};
-use system_identity::{Principal, ServiceClient, proof::SigningKey};
+use system_identity::{Principal, proof::SigningKey};
 
 /// Validate the canonical representation of a context already authenticated at ingress.
 pub(crate) fn authenticated_principal(
@@ -22,16 +22,10 @@ pub(crate) fn authenticated_principal(
 }
 
 pub(crate) fn sender() -> Result<(SigningKey, Principal)> {
-    let key = match std::env::var("SYSTEM_CALLBACK_SIGNING_KEY") {
-        Ok(seed) => SigningKey::from_encoded(&seed)?,
-        Err(_) => {
-            anyhow::ensure!(!crate::minion::active(), "sandbox callback key is required");
-            SigningKey::derive(
-                &crate::integration_config::var("ADAM_STUDIO_SERVICE_SECRET")?,
-                "agent-to-system",
-            )?
-        }
-    };
+    let key = SigningKey::from_encoded(
+        &std::env::var("SYSTEM_CALLBACK_SIGNING_KEY")
+            .context("SYSTEM_CALLBACK_SIGNING_KEY is required")?,
+    )?;
     let principal = match std::env::var("SYSTEM_AGENT_PRINCIPAL") {
         Ok(value) => serde_json::from_str(&value)?,
         Err(_) => crate::integration_config::service_identity()?
@@ -42,34 +36,18 @@ pub(crate) fn sender() -> Result<(SigningKey, Principal)> {
 }
 
 pub(crate) fn receiver() -> Result<(String, Principal)> {
-    let key = match std::env::var("SYSTEM_SESSION_VERIFY_KEY") {
-        Ok(key) => key,
+    let key = std::env::var("SYSTEM_SESSION_VERIFY_KEY")
+        .context("SYSTEM_SESSION_VERIFY_KEY is required")?;
+    let value = match std::env::var("SYSTEM_SESSION_PRINCIPAL") {
+        Ok(value) => value,
         Err(_) => {
-            anyhow::ensure!(
-                !crate::minion::active(),
-                "sandbox session verification key is required"
-            );
-            SigningKey::derive(
-                &crate::integration_config::var("ADAM_STUDIO_SERVICE_SECRET")?,
-                "system-to-agent",
-            )?
-            .public_key()
-        }
-    };
-    let principal = match std::env::var("SYSTEM_SESSION_PRINCIPAL") {
-        Ok(value) => serde_json::from_str(&value)?,
-        Err(_) => {
-            anyhow::ensure!(
-                !crate::minion::active(),
-                "sandbox session principal is required"
-            );
-            let path = std::env::var_os("SYSTEM_STUDIO_IDENTITY_FILE")
+            let path = std::env::var_os("SYSTEM_SESSION_PRINCIPAL_FILE")
                 .context("SYSTEM_SESSION_PRINCIPAL is required")?;
-            ServiceClient::load(std::path::Path::new(&path))?
-                .principal()
-                .clone()
+            system_identity::read_private_secret(std::path::Path::new(&path))?
         }
     };
+    let principal = serde_json::from_str(&value)?;
+
     Ok((key, principal))
 }
 
@@ -88,4 +66,23 @@ pub(crate) fn decode_callback(token: &str, secret: &str) -> serde_json::Value {
             .as_secs(),
     )
     .unwrap()
+}
+
+#[cfg(test)]
+pub(crate) fn test_environment(secret: &str) -> Vec<(&'static str, String)> {
+    let system = SigningKey::derive(secret, "system-to-agent").unwrap();
+    let callback = SigningKey::derive(secret, "agent-to-system").unwrap();
+    vec![
+        ("SYSTEM_SESSION_VERIFY_KEY", system.public_key()),
+        ("SYSTEM_CALLBACK_SIGNING_KEY", callback.encoded_seed()),
+        (
+            "SYSTEM_SESSION_PRINCIPAL",
+            serde_json::to_string(
+                crate::integration_config::service_identity()
+                    .unwrap()
+                    .principal(),
+            )
+            .unwrap(),
+        ),
+    ]
 }

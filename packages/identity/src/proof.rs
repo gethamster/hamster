@@ -179,6 +179,14 @@ mod tests {
         let principal = Principal::new("https://identity.example", "agent-1").unwrap();
         let signer = SigningKey::derive(&"a".repeat(64), "agent-to-system").unwrap();
         let other = SigningKey::derive(&"a".repeat(64), "system-to-agent").unwrap();
+        assert_eq!(
+            signer.encoded_seed(),
+            "HsdYH01bxIw5q9Rau3RjCWUtQLT-v-UZEb7B3AW0xRs"
+        );
+        assert_eq!(
+            other.public_key(),
+            "uuem2cjfiViMXPMTWz0htskC5C6kFdr2KiNM1c9KL0k"
+        );
         let token = signer.sign(&principal, "callback", "context", 100).unwrap();
         assert_eq!(
             verify::<String>(&token, &signer.public_key(), &principal, "callback", 101).unwrap(),
