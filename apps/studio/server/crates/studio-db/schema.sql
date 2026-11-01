@@ -1943,7 +1943,7 @@ CREATE TABLE public.model_connections (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     provider_binding jsonb,
-    CONSTRAINT model_connection_active_state CHECK (((state <> 'active'::text) OR ((provider = 'google.vertex.chat'::text) AND (provider_binding IS NOT NULL) AND (jsonb_typeof(provider_binding) = 'object'::text)) OR ((provider <> 'google.vertex.chat'::text) AND (enrollment_id IS NOT NULL) AND (google_subject IS NOT NULL) AND (exchange_verified_at IS NOT NULL) AND (inference_verified_at IS NOT NULL)))),
+    CONSTRAINT model_connection_active_state CHECK (((state <> 'active'::text) OR ((provider = 'google.vertex.chat'::text) AND (provider_binding IS NOT NULL) AND (jsonb_typeof(provider_binding) = 'object'::text)) OR ((enrollment_id IS NOT NULL) AND (google_subject IS NOT NULL) AND (exchange_verified_at IS NOT NULL) AND (inference_verified_at IS NOT NULL)))),
     CONSTRAINT model_connections_check CHECK (((NOT is_default) OR (state = 'active'::text))),
     CONSTRAINT model_connections_label_check CHECK (((length(label) >= 1) AND (length(label) <= 120))),
     CONSTRAINT model_connections_ownership_check CHECK ((ownership = ANY (ARRAY['platform'::text, 'customer'::text]))),
