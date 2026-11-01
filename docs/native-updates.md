@@ -195,6 +195,15 @@ used by the shared engine. It retains the complete native catalog and its
 recorded source identities. It does not build binaries, qualify a runtime,
 publish assets, or promote a channel.
 
+The default platform remains `darwin-arm64`. For a complete Linux AMD64 catalog,
+pass `--platform linux-x86_64` on both unsigned and signed invocations. Every
+archive's catalog platform must match that selection; mixed platforms and
+incomplete service inventories are rejected. Linux output uses
+`system-native-local-linux-x86_64.json`,
+`system-update-local-linux-x86_64.payload.json`, and
+`system-update-local-linux-x86_64.json`. The same archive verification, exact-byte
+signature checks, source identities, and immutable-output rules apply.
+
 ```sh
 python3 scripts/portable-native-release.py \
   --catalog /private/candidate/system-native-local-darwin-arm64.json \

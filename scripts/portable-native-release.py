@@ -20,6 +20,10 @@ IDENTIFIER = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?\Z')
 HEX = re.compile(r'[0-9a-f]+\Z')
 MAX_MANIFEST = 2 * 1024 * 1024
 MAX_ARTIFACT = 2 * 1024 * 1024 * 1024
+PLATFORMS = {
+    'darwin-arm64': {'os': 'darwin', 'architecture': 'arm64'},
+    'linux-x86_64': {'os': 'linux', 'architecture': 'x86_64'},
+}
 APPLICATIONS = {'agent', 'bridge', 'clickstack', 'discovery', 'horde', 'openshell', 'openshell-kata', 'releases', 'runs', 'sandbox-access', 'sandbox-preview', 'signals', 'studio', 'system-helper', 'walgit'}
 DEPENDENCIES = {'clickhouse', 'codex', 'go', 'mongodb', 'native-tools', 'node', 'postgres', 'postgresql', 'rust', 'rustfs', 'zitadel'}
 REQUIRED_SERVICES = {'admission', 'agent', 'bridge', 'clickhouse', 'clickstack', 'clickstack-api', 'discovery', 'horde', 'horde-setup', 'mongodb', 'postgres', 'releases', 'runs', 'rustfs', 'signals', 'studio', 'walgit', 'identity'}
@@ -73,7 +77,8 @@ def relative(name):
     return isinstance(name, str) and bool(name) and not name.startswith('/') and '\\' not in name and all(p not in {'', '.', '..'} for p in name.split('/')) and not any(ord(c) < 32 for c in name)
 
 
-def validate_catalog(catalog):
+def validate_catalog(catalog, platform='darwin-arm64'):
+    require(platform in PLATFORMS, 'unsupported native platform')
     require(isinstance(catalog, dict) and type(catalog.get('schemaVersion')) is int and catalog['schemaVersion'] == 1 and catalog.get('completeSystem') is True, 'complete schema-1 native catalog required')
     profile = catalog.get('profile', {})
     require(isinstance(profile, dict) and type(profile.get('schemaVersion')) is int and profile['schemaVersion'] == 1, 'native profile protocol must be 1')
@@ -90,7 +95,7 @@ def validate_catalog(catalog):
         archive = artifact.get('archive')
         require(flat_asset(archive) and archive not in names, 'native archive must have a unique flat filename')
         names.add(archive)
-        require(artifact.get('platform') == {'os': 'darwin', 'architecture': 'arm64'}, 'native archive platform must be darwin-arm64')
+        require(artifact.get('platform') == PLATFORMS[platform], 'native archive platform differs from selected platform')
         require(isinstance(artifact.get('sha256'), str) and len(artifact['sha256']) == 64 and HEX.fullmatch(artifact['sha256']), 'invalid native archive checksum')
         require(isinstance(artifact.get('sourceCommit'), str) and len(artifact['sourceCommit']) == 40 and HEX.fullmatch(artifact['sourceCommit']), 'native archive requires exact source commit')
         require(positive(artifact.get('bytes'), MAX_ARTIFACT), 'invalid native archive byte length')
@@ -119,14 +124,14 @@ def validate_ranges(ranges):
 
 def build_payload(catalog, *, scope, release_id, generation, system_version,
                   asset_release=None, artifacts=None, artifact_overrides=None,
-                  backward_compatible=False, schema_ranges=None):
+                  backward_compatible=False, schema_ranges=None, platform='darwin-arm64'):
     require(scope in {'local', 'foundry'}, 'invalid native installation scope')
     require(identifier(release_id) and identifier(system_version), 'invalid release identity')
     require(positive(generation, 2**64 - 1), 'invalid release generation')
     require(type(backward_compatible) is bool, 'explicit compatibility value required')
     asset_release = release_id if asset_release is None else asset_release
     require(identifier(asset_release), 'invalid asset release identity')
-    catalog_artifacts = validate_catalog(catalog)
+    catalog_artifacts = validate_catalog(catalog, platform)
     overrides = {} if artifact_overrides is None else artifact_overrides
     require(isinstance(overrides, dict) and set(overrides).issubset(catalog_artifacts), 'unknown artifact override')
     ranges = {} if schema_ranges is None else schema_ranges
@@ -153,8 +158,8 @@ def build_payload(catalog, *, scope, release_id, generation, system_version,
     require(owner is None or isinstance(owner, str) and 0 < len(owner) <= 256 and not any(ord(c) < 32 for c in owner), 'invalid authored owner identity')
     encoded = encode(catalog)
     return {'schema_version': 1, 'generation': generation, 'release_id': release_id,
-            'system_version': system_version, 'platform': 'darwin-arm64',
-            'catalog': {'uri': PREFIX + release_id + f'/system-native-{scope}-darwin-arm64.json',
+            'system_version': system_version, 'platform': platform,
+            'catalog': {'uri': PREFIX + release_id + f'/system-native-{scope}-{platform}.json',
                         'sha256': hashlib.sha256(encoded).hexdigest(), 'bytes': len(encoded)},
             'artifacts': pins, 'compatibility': {'host_protocol_min': 1, 'host_protocol_max': 1,
                 'backward_compatible': backward_compatible, 'store_schema_ranges': ranges,
@@ -176,11 +181,13 @@ def signed_envelope(payload, signature, public_key, key_id):
     return {'schema_version': 1, 'key_id': key_id, 'payload': base64.b64encode(encode(payload)).decode(), 'signature': base64.b64encode(signature.read_bytes()).decode()}
 
 
-def write_release(output, catalog, payload, *, scope, signature=None, public_key=None, key_id='system-release'):
+def write_release(output, catalog, payload, *, scope, signature=None, public_key=None, key_id='system-release', platform='darwin-arm64'):
     require(scope in {'local', 'foundry'}, 'invalid native installation scope')
     require((signature is None) == (public_key is None), 'signature and public key must be supplied together')
-    prefix = f'system-update-{scope}-darwin-arm64'
-    outputs = {f'system-native-{scope}-darwin-arm64.json': encode(catalog), prefix + '.payload.json': encode(payload)}
+    require(platform in PLATFORMS and payload.get('platform') == platform, 'payload platform differs from output platform')
+    validate_catalog(catalog, platform)
+    prefix = f'system-update-{scope}-{platform}'
+    outputs = {f'system-native-{scope}-{platform}.json': encode(catalog), prefix + '.payload.json': encode(payload)}
     require(payload['catalog']['sha256'] == hashlib.sha256(encode(catalog)).hexdigest() and payload['catalog']['bytes'] == len(encode(catalog)), 'payload catalog binding mismatch')
     if signature is not None:
         outputs[prefix + '.json'] = encode(signed_envelope(payload, signature, public_key, key_id))
@@ -213,6 +220,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--catalog', type=Path, required=True)
     parser.add_argument('--scope', choices=['local', 'foundry'], default='local')
+    parser.add_argument('--platform', choices=tuple(PLATFORMS), default='darwin-arm64')
     parser.add_argument('--release-id', required=True)
     parser.add_argument('--generation', type=int, required=True)
     parser.add_argument('--system-version', required=True)
@@ -233,9 +241,9 @@ def main():
             asset_release=args.asset_release, artifacts=args.artifacts,
             artifact_overrides=load(args.artifact_overrides) if args.artifact_overrides else None,
             schema_ranges=load(args.schema_ranges) if args.schema_ranges else None,
-            backward_compatible=args.backward_compatible)
+            backward_compatible=args.backward_compatible, platform=args.platform)
         files = write_release(args.output, catalog, payload, scope=args.scope,
-            signature=args.signature, public_key=args.public_key, key_id=args.key_id)
+            signature=args.signature, public_key=args.public_key, key_id=args.key_id, platform=args.platform)
         print(json.dumps({'files': files, 'signed': args.signature is not None,
             'archive_bytes_checked': args.artifacts is not None,
             'runtime_qualified': False, 'published': False}))

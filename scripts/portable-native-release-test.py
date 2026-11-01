@@ -33,6 +33,67 @@ def build(value=None, **extra):
 
 
 class ProducerTests(unittest.TestCase):
+    def test_linux_platform_preserves_full_catalog_and_signs_exact_payload(self):
+        value = catalog()
+        for artifact in value['profile']['artifacts'].values():
+            artifact['platform'] = {'os': 'linux', 'architecture': 'x86_64'}
+        before = copy.deepcopy(value)
+        payload = build(value, platform='linux-x86_64', asset_release='v0.1.11')
+        self.assertEqual(value, before)
+        self.assertEqual(set(payload['artifacts']), set(value['profile']['artifacts']))
+        self.assertEqual(payload['platform'], 'linux-x86_64')
+        self.assertTrue(payload['catalog']['uri'].endswith('system-native-local-linux-x86_64.json'))
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            key, public, signature = root/'key.pem', root/'public.pem', root/'signature.der'
+            subprocess.run(['openssl','ecparam','-name','prime256v1','-genkey','-noout','-out',str(key)],check=True,capture_output=True)
+            subprocess.run(['openssl','pkey','-in',str(key),'-pubout','-out',str(public)],check=True,capture_output=True)
+            producer.write_release(root/'release',value,payload,scope='local',platform='linux-x86_64')
+            source = root/'release/system-update-local-linux-x86_64.payload.json'
+            subprocess.run(['openssl','dgst','-sha256','-sign',str(key),'-out',str(signature),str(source)],check=True,capture_output=True)
+            producer.write_release(root/'release',value,payload,scope='local',platform='linux-x86_64',
+                signature=signature,public_key=public,key_id='system-releases-v1')
+            self.assertTrue((root/'release/system-update-local-linux-x86_64.json').is_file())
+            self.assertFalse((root/'release/system-update-local-darwin-arm64.json').exists())
+            with self.assertRaisesRegex(ValueError,'platform'):
+                producer.write_release(root/'wrong',value,payload,scope='local')
+            self.assertFalse((root/'wrong').exists())
+
+    def test_linux_rejects_mixed_platform_missing_services_and_unknown_platform(self):
+        value = catalog()
+        for artifact in value['profile']['artifacts'].values():
+            artifact['platform'] = {'os': 'linux', 'architecture': 'x86_64'}
+        with self.assertRaisesRegex(ValueError,'platform'):
+            build(value)
+        mixed = copy.deepcopy(value)
+        mixed['profile']['artifacts']['studio']['platform'] = {'os':'darwin','architecture':'arm64'}
+        with self.assertRaisesRegex(ValueError,'platform'):
+            build(mixed,platform='linux-x86_64')
+        partial = copy.deepcopy(value)
+        del partial['profile']['services']['identity']
+        with self.assertRaises(ValueError):
+            build(partial,platform='linux-x86_64')
+        with self.assertRaisesRegex(ValueError,'platform'):
+            build(value,platform='linux-arm64')
+
+    def test_cli_linux_option_generates_platform_specific_filenames(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            value = catalog()
+            for artifact in value['profile']['artifacts'].values():
+                artifact['platform'] = {'os':'linux','architecture':'x86_64'}
+            source = root/'catalog.json'; source.write_text(json.dumps(value))
+            overrides = root/'overrides.json'
+            overrides.write_text(json.dumps({name:{'kind':'application'} for name in ('admission','clickstack-api','horde-setup')}))
+            args = ['portable-native-release.py','--catalog',str(source),'--platform','linux-x86_64',
+                    '--release-id','v1','--generation','1','--system-version','1',
+                    '--artifact-overrides',str(overrides),'--output',str(root/'release')]
+            with patch('sys.argv',args),redirect_stdout(io.StringIO()):
+                producer.main()
+            self.assertTrue((root/'release/system-native-local-linux-x86_64.json').is_file())
+            payload = json.loads((root/'release/system-update-local-linux-x86_64.payload.json').read_bytes())
+            self.assertEqual(payload['platform'],'linux-x86_64')
+
     def test_openshell_consumers_are_additive_to_the_complete_product(self):
         value = catalog()
         for name in ('openshell', 'openshell-kata', 'sandbox-access', 'sandbox-preview'):
