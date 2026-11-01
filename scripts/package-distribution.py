@@ -2,6 +2,7 @@
 """Assemble a private System release from a clean, reviewed source commit."""
 import argparse
 import ctypes
+import copy
 import hashlib
 import importlib.util
 import json
@@ -266,7 +267,9 @@ def package_native_catalogs(catalog_inputs, out, version, overridden_targets=())
     for catalog_input in catalog_inputs:
         scope, catalog_path = catalog_input.split('=', 1)
         catalog_path = Path(catalog_path).resolve()
-        catalog = json.loads(catalog_path.read_text())
+        original_bytes = catalog_path.read_bytes()
+        catalog = json.loads(original_bytes)
+        original_catalog = copy.deepcopy(catalog)
         assert catalog['schemaVersion'] == 1 and catalog['completeSystem'] is True, 'Native catalog is not a qualified complete System'
         profile = catalog['profile']
         platforms = {artifact['platform']['os'] + '-' + artifact['platform']['architecture'] for artifact in profile['artifacts'].values()}
@@ -308,7 +311,9 @@ def package_native_catalogs(catalog_inputs, out, version, overridden_targets=())
                 copy_archive(archive, out / asset)
             artifact['archive'] = asset
         asset = f'system-native-{scope}-{platform_key}.json'
-        (out / asset).write_text(json.dumps(catalog, indent=2, sort_keys=True) + '\n')
+        encoded = (original_bytes if catalog == original_catalog else
+                   (json.dumps(catalog, indent=2, sort_keys=True) + '\n').encode())
+        (out / asset).write_bytes(encoded)
         native_catalogs[key] = {'asset': asset, 'sha256': sha(out / asset)}
     return native_catalogs, cli_archives
 

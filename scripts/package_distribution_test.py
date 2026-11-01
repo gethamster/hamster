@@ -117,6 +117,8 @@ class CliArchiveTests(unittest.TestCase):
         out.mkdir()
         catalogs, defaults = PACKAGE.package_native_catalogs(['local=' + str(catalog_path)], out, '0.1.3')
         catalog_bytes = (out / catalogs['local/linux-arm64']['asset']).read_bytes()
+        self.assertNotEqual(catalog_bytes, original_catalog)
+        self.assertEqual(catalogs['local/linux-arm64']['sha256'], hashlib.sha256(catalog_bytes).hexdigest())
         retained = copy.deepcopy(defaults)
         result = PACKAGE.apply_cli_overrides(defaults, self.load(), out, '0.1.3')
         self.assertEqual(defaults, retained)
@@ -176,6 +178,24 @@ class CliArchiveTests(unittest.TestCase):
             with self.subTest(directories=directories), self.assertRaises(ValueError): self.load()
         self.write_archive(directories=('bin',), mode=0o4755)
         with self.assertRaises(ValueError): self.load()
+
+    def test_already_named_native_catalog_keeps_exact_signed_bytes(self):
+        archive = self.root / 'helper.tar.gz'
+        artifact = self.evidence['artifacts']['system-helper']
+        name = 'system-native-local-linux-arm64-system-helper-' + artifact['sha256'][:16] + '.tar.gz'
+        PACKAGE.copy_archive(archive, self.root / name)
+        catalog = {'schemaVersion': 1, 'completeSystem': True, 'profile': {'artifacts': {
+            'system-helper': {'archive': name, 'sha256': artifact['sha256'],
+                             'bytes': artifact['bytes'], 'sourceCommit': self.source,
+                             'platform': {'os': 'linux', 'architecture': 'arm64'}}}}}
+        path = self.root / 'signed-catalog.json'
+        original = (json.dumps(catalog, indent=4) + '\n\n').encode()
+        path.write_bytes(original)
+        out = self.root / 'native'; out.mkdir()
+        catalogs, _ = PACKAGE.package_native_catalogs(['local=' + str(path)], out, '0.1.16')
+        result = catalogs['local/linux-arm64']
+        self.assertEqual((out / result['asset']).read_bytes(), original)
+        self.assertEqual(result['sha256'], hashlib.sha256(original).hexdigest())
 
     def test_malformed_and_duplicate_targets_fail_before_output(self):
         for value in ('missing-separator', '=file', 'unsupported=' + str(self.path)):
