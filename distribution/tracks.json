@@ -211,7 +211,7 @@
     },
     "developer-preview": {
       "generation": 13,
-      "release_id": "system-bc0eb7ea884a1179ea3f8593",
+      "release_id": "system-1e22281c8fcf97619721ed3b",
       "components": {
         "agent": {
           "version": "5152076a9e28d3c37be596484177bf8e33fd44e2",
@@ -768,9 +768,9 @@
             "walgit"
           ],
           "manifest": {
-            "bytes": 32217,
-            "sha256": "64d0b968de780a05ab2ccd8749b3100909160f0ff7bc03377a7cf6cd650cc56f",
-            "uri": "https://github.com/gethamster/system/releases/download/v0.1.16-tracks.5/docker-linux-arm64.json"
+            "bytes": 32277,
+            "sha256": "fab5fd5fb701449bc18dbfe9f9773625b015f0ef107a5c3d8152e441abdf2e4c",
+            "uri": "https://github.com/gethamster/system/releases/download/v0.1.16-tracks.5-metadata.1/docker-linux-arm64.json"
           }
         },
         "local-darwin-arm64": {
