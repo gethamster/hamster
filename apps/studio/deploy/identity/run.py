@@ -26,9 +26,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-IMAGE = "ghcr.io/zitadel/zitadel@sha256:9ea0e9ecfdc43115da871242e40a0320f2ece864c7cd8b5d41a863a7f4902499"
-VERSION = "4.20.0"
-REVISION = "8afa5dd37a8e723efb9eace8d09fd5c1cccef694"
+IMAGE = "ghcr.io/gethamster/oss-zitadel@sha256:d9bdccf3ae352a456a475ad5adef921e1287a3cfd5f488b86c767f91ea32d521"
+VERSION = "4.20.0-system.1"
+REVISION = "5212a7380abc0e8e8e50949b690bf16248267071"
 IDENTIFIER = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 API_URL = None
 PUBLIC_ISSUER = None

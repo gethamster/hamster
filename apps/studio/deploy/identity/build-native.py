@@ -15,9 +15,9 @@ import subprocess
 import tarfile
 import urllib.request
 
-REVISION = "8afa5dd37a8e723efb9eace8d09fd5c1cccef694"
-VERSION = "4.20.0"
-SOURCE_SHA256 = "989ce17e16e2918edc0c3936ea59782cf155e28e7cc5c2602a2eb0783e2dedbe"
+REVISION = "5212a7380abc0e8e8e50949b690bf16248267071"
+VERSION = "4.20.0-system.1"
+SOURCE_SHA256 = "3145d8637a4b2545e708ee25dc7f73257f2bce0b03435ec4812a4945a94c15fb"
 BEFORE = 'lc.Listen(ctx, "tcp", fmt.Sprintf(":%d", port))'
 AFTER = 'lc.Listen(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", port))'
 
@@ -51,10 +51,10 @@ def main() -> None:
     work.mkdir(parents=True, exist_ok=True)
     source = work / "source.tar.gz"
     if not source.exists():
-        urllib.request.urlretrieve(f"https://codeload.github.com/zitadel/zitadel/tar.gz/{REVISION}", source)
+        urllib.request.urlretrieve(f"https://codeload.github.com/gethamster/oss-zitadel/tar.gz/{REVISION}", source)
     if hashlib.sha256(source.read_bytes()).hexdigest() != SOURCE_SHA256:
         raise ValueError("pinned Zitadel source archive checksum mismatch")
-    root = work / f"zitadel-{REVISION}"
+    root = work / f"oss-zitadel-{REVISION}"
     if not root.exists():
         with tarfile.open(source) as archive:
             archive.extractall(work, filter="data")

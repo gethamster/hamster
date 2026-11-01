@@ -361,12 +361,12 @@
       "packaging": "Retain the owning authored Cargo project marker, build.rs, src, agent, ui and exact compiled .adam snapshot. Frozen production serving preserves the compiled deployment identity when relocated; do not compile or rewrite snapshots during install."
     },
     "zitadel": {
-      "repository": "https://github.com/zitadel/zitadel",
-      "revision": "8afa5dd37a8e723efb9eace8d09fd5c1cccef694",
-      "version": "4.20.0",
+      "repository": "https://github.com/gethamster/oss-zitadel",
+      "revision": "5212a7380abc0e8e8e50949b690bf16248267071",
+      "version": "4.20.0-system.1",
       "sourceArchive": {
-        "url": "https://codeload.github.com/zitadel/zitadel/tar.gz/8afa5dd37a8e723efb9eace8d09fd5c1cccef694",
-        "sha256": "989ce17e16e2918edc0c3936ea59782cf155e28e7cc5c2602a2eb0783e2dedbe"
+        "url": "https://codeload.github.com/gethamster/oss-zitadel/tar.gz/5212a7380abc0e8e8e50949b690bf16248267071",
+        "sha256": "3145d8637a4b2545e708ee25dc7f73257f2bce0b03435ec4812a4945a94c15fb"
       },
       "build": [
         "python3",
