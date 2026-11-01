@@ -391,3 +391,19 @@ fn studio_agent_owner_is_preserved_and_changes_are_held() {
     let ambiguous = json!({"applications":{"manifest":{"applications":{"agent":{"local":{"sourceRevision":"owner-a"},"standalone":{"sourceRevision":"owner-b"}}}}}});
     assert!(admit_owner(&ambiguous, None, &ambiguous, &selected).is_err());
 }
+
+#[test]
+fn authored_owner_preserves_the_recorded_installation_namespace() {
+    let mut catalog = json!({"applications":{"manifest":{"applications":{"agent":{
+        "operator-install":{"sourceRevision":"owner-a"},
+        "local":{"sourceRevision":"owner-a"}
+    }}}}});
+    assert_eq!(owner(&catalog), Some("owner-a"));
+    catalog["applications"]["manifest"]["applications"]["agent"]["local"]["sourceRevision"] =
+        json!("owner-b");
+    assert_eq!(
+        owner(&catalog),
+        None,
+        "conflicting recorded owners are ambiguous"
+    );
+}
