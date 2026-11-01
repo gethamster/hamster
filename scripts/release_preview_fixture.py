@@ -69,7 +69,7 @@ def configuration(value, now):
               'tenant_id', 'actor_id', 'organization_id', 'conversation_id', 'project_id',
               'endpoint', 'ca_file', 'bearer_file', 'workspace', 'workload_template',
               'workload_template_version', 'sandbox_image', 'expires_at'}
-    require(set(value) == fields and value['schema_version'] == 1, 'Invalid fixture configuration')
+    require(fields <= set(value) <= fields | {'connect_address', 'purpose'} and value['schema_version'] == 1, 'Invalid fixture configuration')
     for key in ('actor_id', 'organization_id', 'conversation_id'):
         require(str(uuid.UUID(value[key])) == value[key] and uuid.UUID(value[key]).int,
                 'Invalid fixture identity')
@@ -84,20 +84,27 @@ def configuration(value, now):
     require(re.fullmatch(r'[A-Za-z0-9._:/-]+@sha256:[0-9a-f]{64}', value['sandbox_image']),
             'Fixture requires the enrolled immutable guest image')
     require(re.fullmatch(r'[0-9a-f]{64}', value['manifest_digest'])
-            and value['stage'] in ('developer-preview', 'early-release'), 'Invalid release stage')
+            and (value['stage'] in ('developer-preview', 'early-release')
+                 or value['stage'] == 'general-release' and value.get('purpose') == 'baseline_repair'), 'Invalid release stage')
+    require('purpose' not in value or value['stage'] == 'general-release'
+            and value['purpose'] == 'baseline_repair', 'Invalid fixture purpose')
     require(type(value['expires_at']) is int and now < value['expires_at'] <= now + 7200,
             'Fixture expiry must be within two hours')
     endpoint = urllib.parse.urlsplit(value['endpoint'])
     require(endpoint.scheme == 'https' and endpoint.hostname and not endpoint.username
             and not endpoint.password and endpoint.path in ('', '/')
             and not endpoint.query and not endpoint.fragment, 'Access endpoint must be a TLS origin')
+    if 'connect_address' in value:
+        require(re.fullmatch(r'127\.0\.0\.1:[0-9]{1,5}', value['connect_address'])
+                and 0 < int(value['connect_address'].rsplit(':', 1)[1]) <= 65535,
+                'Forwarded connection must be an explicit loopback port')
     for key in ('ca_file', 'bearer_file'):
         require(Path(value[key]).is_absolute(), 'Credential and CA paths must be absolute')
     return dict(value)
 
 
 def intent(config):
-    scope = {key: config[key] for key in config if key not in ('bearer_file', 'ca_file')}
+    scope = {key: config[key] for key in config if key not in ('bearer_file', 'ca_file', 'connect_address')}
     digest = hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
     return dict(schema_version=1, phase='creating', scope=scope,
                 create_request_id=str(uuid.UUID(digest[:32])),
@@ -247,8 +254,12 @@ def main():
     ca = Path(config['ca_file']).read_bytes()
     require(0 < len(ca) <= 1024 * 1024, 'Invalid Access CA bundle')
     with protocol() as (messages, clients):
-        with grpc.secure_channel(endpoint.netloc, grpc.ssl_channel_credentials(ca),
-                options=(('grpc.enable_http_proxy', 0),)) as channel:
+        options = [('grpc.enable_http_proxy', 0)]
+        if config.get('connect_address'):
+            options.extend([('grpc.ssl_target_name_override', endpoint.hostname),
+                            ('grpc.default_authority', endpoint.netloc)])
+        with grpc.secure_channel(config.get('connect_address', endpoint.netloc), grpc.ssl_channel_credentials(ca),
+                options=options) as channel:
             result = seed(config, state_path, messages, clients.OpenShellStub(channel))
     print(json.dumps({key: result[key] for key in
           ('conversation_id', 'sandbox_name', 'sandbox_id', 'create_request_id', 'port', 'body_marker')}))
