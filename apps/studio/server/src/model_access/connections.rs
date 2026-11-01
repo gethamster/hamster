@@ -15,6 +15,20 @@ pub(super) async fn admin(
         .check_in_tx(conn, actor, org, org, "manage_org")
         .await
 }
+/// Revalidate the human who authorized this stored connection independently of
+/// the workload's project grant. This view never executes a workload operation.
+pub(super) async fn authorizer(
+    state: &AppState,
+    conn: &mut PgConnection,
+    actor: Uuid,
+    org: Uuid,
+) -> AppResult<()> {
+    crate::authz::Authorization::new(state.pool.clone())
+        .await?
+        .check_in_tx(conn, actor, org, org, "manage_org")
+        .await
+}
+
 pub(super) fn validate_enrollment(value: &Value, tenant: &str) -> AppResult<()> {
     if text(value, "tenant_id", 128)? != tenant {
         return Err(AppError::Forbidden);
@@ -127,7 +141,7 @@ pub(super) async fn valid(
         return Err(AppError::Forbidden);
     }
     if let Some(actor) = row.get::<Option<Uuid>, _>("authorized_by") {
-        admin(state, conn, actor, row.get("org_id")).await?;
+        authorizer(state, conn, actor, row.get("org_id")).await?;
     } else {
         return Err(AppError::Forbidden);
     }

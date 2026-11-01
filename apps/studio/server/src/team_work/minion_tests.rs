@@ -3,6 +3,9 @@
 use super::*;
 use sqlx::PgPool;
 
+#[path = "minion_tests/model.rs"]
+mod model;
+
 const SECRET: &str = "contract-service-secret-only-for-this-isolated-schema-0123456789";
 
 #[tokio::test]
@@ -409,6 +412,16 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .await?;
         assert_eq!(response.status(), expected, "{capability}");
     }
+    model::exercise(
+        &state,
+        org,
+        conversation,
+        actor,
+        grant,
+        b2,
+        (&k2, &delivery_bearer),
+    )
+    .await?;
     let generation2 = winner["generation"].as_i64().unwrap();
     let coding = |args: Value| {
         use tower::ServiceExt;

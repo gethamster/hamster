@@ -72,7 +72,7 @@ async fn selected(
     if row.get::<Option<Value>, _>("provider_binding") != Some(cfg.binding.value()?) {
         return Err(AppError::Forbidden);
     }
-    connections::admin(
+    connections::authorizer(
         state,
         conn,
         row.get::<Option<Uuid>, _>("authorized_by")
