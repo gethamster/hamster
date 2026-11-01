@@ -551,10 +551,10 @@ impl Owner {
             if sandbox.phase == "Ready" && self.forward(&key).await.is_err() {
                 continue;
             }
-            if sandbox.phase == "Ready" {
-                if let (Some(binding), Some(generation)) = (&record.binding_id, record.generation) {
-                    let _ = self.start_relay(&key, binding, generation);
-                }
+            if sandbox.phase == "Ready"
+                && let (Some(binding), Some(generation)) = (&record.binding_id, record.generation)
+            {
+                let _ = self.start_relay(&key, binding, generation);
             }
             if record.is_workspace() && boot::healthy(&self.http, record.port, 20).await.is_err() {
                 let project = key.trim_start_matches("workspace:");

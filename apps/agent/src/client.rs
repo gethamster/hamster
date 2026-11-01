@@ -429,7 +429,7 @@ impl StudioClient {
         let token = signer.sign(
             &principal,
             "studio-broker",
-            &owner.broker_claims(capability, now),
+            owner.broker_claims(capability, now),
             now,
         )?;
         base.path_segments_mut()
@@ -741,7 +741,7 @@ mod runtime_affinity_tests {
             .sign(
                 &principal,
                 "studio-broker",
-                &owner.broker_claims("invocation.claim", 100),
+                owner.broker_claims("invocation.claim", 100),
                 100,
             )
             .unwrap();
