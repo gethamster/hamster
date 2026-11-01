@@ -40,6 +40,7 @@ impl Binding {
 pub struct Config {
     pub binding: Binding,
     pub admission: config::Config,
+    pub brokered: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,6 +59,7 @@ impl Config {
         binding.validate()?;
         Ok(Self {
             binding,
+            brokered: false,
             admission: config::Config::new(tenant, authority, policy)?,
         })
     }
@@ -79,17 +81,21 @@ pub fn from_env() -> AppResult<Option<Config>> {
             "Native Vertex cannot use a model credential broker.".into(),
         ));
     }
-    let authority = crate::env::var("STUDIO_HARNESS_SERVICE_SECRET")
-        .map_err(|_| AppError::Invalid("Native service authority is required.".into()))?;
+    let brokered = match crate::env::var("STUDIO_VERTEX_TRANSPORT").as_deref() {
+        Err(_) | Ok("native") => false,
+        Ok("broker") => true,
+        Ok(_) => return Err(AppError::Invalid("Invalid Vertex transport.".into())),
+    };
+    let authority = crate::env::var(if brokered { "STUDIO_VERTEX_BROKER_AUTHORITY" } else { "STUDIO_HARNESS_SERVICE_SECRET" })
+        .map_err(|_| AppError::Invalid("Vertex transport authority is required.".into()))?;
+    if brokered && crate::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok().as_ref() == Some(&authority) {
+        return Err(AppError::Invalid("Model broker authority must be separate from System authority.".into()));
+    }
     let installation: Installation = serde_json::from_str(&binding)
         .map_err(|_| AppError::Invalid("Invalid native Vertex binding.".into()))?;
     let policy = serde_json::from_str(&policy)
         .map_err(|_| AppError::Invalid("Invalid native Vertex budget policy.".into()))?;
-    Config::new(
-        installation.tenant_id,
-        installation.binding,
-        authority,
-        policy,
-    )
-    .map(Some)
+    let mut config = Config::new(installation.tenant_id, installation.binding, authority, policy)?;
+    config.brokered = brokered;
+    Ok(Some(config))
 }

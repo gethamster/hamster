@@ -734,7 +734,11 @@ async fn native_operation(
         {
             return Err(AppError::Forbidden);
         }
-        let result = crate::model_access::reserve(&state, &input.arguments).await?;
+        let mut arguments = input.arguments;
+        arguments["scope"]["sandboxBindingId"] = serde_json::json!(
+            crate::team_work::minion::requested_binding(&headers)?.ok_or(AppError::Forbidden)?
+        );
+        let result = crate::model_access::reserve(&state, &arguments).await?;
         if let Some(guard) = guard {
             guard.commit().await?;
         }

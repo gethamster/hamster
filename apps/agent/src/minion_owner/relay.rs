@@ -7,7 +7,7 @@ use std::{sync::Arc, time::Duration};
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Credential {
-    access_token: String,
+    pub(super) access_token: String,
     expires_at: u64,
     principal: system_identity::Principal,
     binding_id: uuid::Uuid,

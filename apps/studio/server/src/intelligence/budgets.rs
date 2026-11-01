@@ -59,6 +59,31 @@ pub(crate) async fn scoped(
         specialist: scope["specialist"].as_str().map(str::to_owned),
     };
     let context = super::native_context(&state, &claims, claims.specialist.is_some()).await?;
+    if let Some(binding) = scope.get("sandboxBindingId") {
+        let binding: Uuid = binding
+            .as_str()
+            .ok_or(AppError::Forbidden)?
+            .parse()
+            .map_err(|_| AppError::Forbidden)?;
+        match crate::team_work::minion::active(&state, binding).await {
+            Ok((binding, _))
+                if binding.conversation == conversation
+                    && binding.actor == actor
+                    && binding.org == org
+                    && external == Some(binding.grant) => {}
+            Ok(_) => return Err(AppError::Forbidden),
+            Err(AppError::Unauthorized) => {
+                let (binding, _) = crate::team_work::workspace::active(&state, binding).await?;
+                if binding.org != org
+                    || !crate::team_work::workspace::admits(&state, &binding, conversation).await?
+                {
+                    return Err(AppError::Forbidden);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+
     Ok((state, context))
 }
 

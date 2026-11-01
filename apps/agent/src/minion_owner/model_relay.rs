@@ -63,7 +63,25 @@ async fn worker(
         let result = async {
             // A revoked/retired binding cannot open another model call. The broker
             // independently consumes its single-use permit and checks live budgets.
-            super::relay::credential(http, system_url, identity, binding, generation).await?;
+            let credential =
+                super::relay::credential(http, system_url, identity, binding, generation).await?;
+            let authorization = http
+                .post(format!(
+                    "{}/internal/agent/model/authorize",
+                    system_url.trim_end_matches('/')
+                ))
+                .bearer_auth(&credential.access_token)
+                .header("x-system-minion-binding", binding.to_string())
+                .json(&serde_json::json!({"permit":request.permit}))
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await?
+                .error_for_status()?;
+            let body = crate::system_relay::read_body(authorization, 4096).await?;
+            ensure!(
+                serde_json::from_slice::<serde_json::Value>(&body)?["authorized"] == true,
+                "sandbox model authorization denied"
+            );
             forward(http, base, broker, request).await
         }
         .await;
