@@ -26,7 +26,8 @@ class ProducerTests(unittest.TestCase):
         self.policy = {'tracks': {'developer-preview': {'components': {}, 'targets': {TARGET: {'components': ['horde', 'bridge', 'studio']}}}}}
         self.distribution = {'schemaVersion': 1, 'repository': 'gethamster/system', 'compositionProfile': 'host-docker',
                              'version': 'existing-package', 'assets': {'keep-resources': {'bytes': 12}},
-                             'applications': {'keep': 'all existing application configuration'}, 'images': {}}
+                             'applications': {'keep': 'all existing application configuration',
+                                              'studio': {'sourceCommit': 'a' * 40}}, 'images': {}}
         self.placements = {}
         self.files = {}
         for component, image in [('horde', 'deliver'), ('bridge', 'deliver'), ('studio', 'studio')]:
@@ -102,6 +103,26 @@ class ProducerTests(unittest.TestCase):
         (self.root / pin['uri'].rsplit('/', 1)[1]).write_bytes(b'bad')
         with self.assertRaisesRegex(ValueError, 'archive length'):
             self.generate()
+
+    def test_stale_application_sources_fail_without_changing_execution_profiles(self):
+        self.package('agent', b'agent-old', '1.0.0', 'a' * 40)
+        selected = self.policy['tracks']['developer-preview']
+        selected['targets'][TARGET]['components'].append('agent')
+        self.placements['agent'] = [{'image': 'deliver', 'paths': {'bin/agent': 'opt/agent'}}]
+        self.files['deliver', 'opt/agent'] = b'agent-old'
+        self.distribution['applications']['agent'] = {
+            scope: {'sourceCommit': 'a' * 40, 'execution': {'profile': scope, 'modelProvider': 'chatgpt'}}
+            for scope in ('local', 'foundry')}
+        expected = copy.deepcopy(self.distribution['applications'])
+        value = self.generate()
+        self.assertEqual(value['distribution']['applications'], expected)
+        value['distribution']['applications']['studio']['sourceCommit'] = 'b' * 40
+        with self.assertRaisesRegex(ValueError, 'Studio application source'):
+            producer.validate_metadata(value, selected, TARGET)
+        value['distribution']['applications']['studio']['sourceCommit'] = 'a' * 40
+        value['distribution']['applications']['agent']['foundry']['sourceCommit'] = 'b' * 40
+        with self.assertRaisesRegex(ValueError, 'Agent application source'):
+            producer.validate_metadata(value, selected, TARGET)
 
     def test_automation_verifies_v2_without_docker_effects(self):
         spec = importlib.util.spec_from_file_location('update', Path(__file__).with_name('update-release-tracks.py'))

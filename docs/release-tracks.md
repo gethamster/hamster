@@ -59,6 +59,8 @@ root version, source commit, and archive identity, then lists its archive files
 and verified paths, hashes, lengths, and modes inside physical images. An image's
 assembly source commit remains separate from its components' source commits.
 Several components can share an aggregate image without sharing a version.
+The embedded Studio and Agent application records must name the same source
+commits as the selected root components; their execution profiles remain intact.
 
 `scripts/package-docker-track.py` generates this metadata from the root manifest,
 existing distribution, placement map, and immutable component archives. It checks

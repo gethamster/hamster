@@ -125,6 +125,14 @@ def validate_metadata(value, selected, target):
     required = selected['targets'][target]['components']
     require(len(required) == len(set(required)) and set(value['components']) == set(required),
             'component set differs from root')
+    if 'studio' in required:
+        require(distribution.get('applications', {}).get('studio', {}).get('sourceCommit')
+                == selected['components']['studio']['source_commit'], 'Studio application source differs from root')
+    if 'agent' in required:
+        scopes = distribution.get('applications', {}).get('agent', {})
+        require(isinstance(scopes, dict) and scopes and all(
+            isinstance(scope, dict) and scope.get('sourceCommit') == selected['components']['agent']['source_commit']
+            for scope in scopes.values()), 'Agent application source differs from root')
     claims, used, count = {}, set(), 0
     for name, binding in value['components'].items():
         require(set(binding) == {'version', 'source_commit', 'artifact', 'placements'}, 'invalid component binding')

@@ -55,6 +55,37 @@ fn changed_or_missing_root_tuple_is_rejected() {
 }
 
 #[test]
+fn application_sources_match_root_and_execution_configuration_is_retained() -> Result<()> {
+    let (mut release, mut raw) = fixture();
+    for id in ["studio", "agent"] {
+        release
+            .components
+            .insert(id.into(), release.components["horde"].clone());
+        release
+            .targets
+            .get_mut("docker-linux-arm64")
+            .unwrap()
+            .components
+            .push(id.into());
+        let mut binding = raw["components"]["horde"].clone();
+        binding["placements"][0]["files"][0]["imagePath"] = json!(format!("opt/{id}"));
+        raw["components"][id] = binding;
+    }
+    raw["distribution"]["applications"] = json!({
+        "studio":{"sourceCommit":"b".repeat(40)},
+        "agent":{"local":{"sourceCommit":"b".repeat(40),"execution":{"profile":"local","modelProvider":"chatgpt"}},
+                 "foundry":{"sourceCommit":"b".repeat(40),"execution":{"profile":"foundry","modelProvider":"chatgpt"}}}});
+    let application = raw["distribution"]["applications"].clone();
+    assert_eq!(parse(&release, &raw)?.unwrap()["applications"], application);
+    raw["distribution"]["applications"]["studio"]["sourceCommit"] = json!("a".repeat(40));
+    assert!(parse(&release, &raw).is_err());
+    raw["distribution"]["applications"]["studio"]["sourceCommit"] = json!("b".repeat(40));
+    raw["distribution"]["applications"]["agent"]["foundry"]["sourceCommit"] = json!("a".repeat(40));
+    assert!(parse(&release, &raw).is_err());
+    Ok(())
+}
+
+#[test]
 fn unsafe_paths_invalid_images_and_overlapping_ownership_are_rejected() {
     let (release, raw) = fixture();
     for path in [

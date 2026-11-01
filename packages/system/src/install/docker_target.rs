@@ -147,6 +147,24 @@ pub(super) fn distribution(
                 .all(|id| value.components.contains_key(id)),
         "Docker component set differs from track"
     );
+    if value.components.contains_key("studio") {
+        ensure!(
+            value.distribution["applications"]["studio"]["sourceCommit"].as_str()
+                == Some(release.components["studio"].source_commit.as_str()),
+            "Studio application source differs from track"
+        );
+    }
+    if value.components.contains_key("agent") {
+        let scopes = value.distribution["applications"]["agent"]
+            .as_object()
+            .context("Agent application scopes missing")?;
+        ensure!(
+            !scopes.is_empty()
+                && scopes.values().all(|scope| scope["sourceCommit"].as_str()
+                    == Some(release.components["agent"].source_commit.as_str())),
+            "Agent application source differs from track"
+        );
+    }
     let images = value.distribution["images"]
         .as_object()
         .context("Docker images missing")?;
