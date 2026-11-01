@@ -444,18 +444,91 @@ def timestamp(value):
     return datetime.datetime.fromisoformat(value.replace('Z', '+00:00')).timestamp()
 
 
-def unexpected(message):
+ERROR_LEVELS = ('error', 'fatal', 'critical', 'panic', 'emergency', 'alert')
+BENIGN_LEVELS = ('trace', 'debug', 'info')
+CRASH_PATTERN = (r'^(?:[\dTZ:.+-]+\s+)?(?:error|fatal|panic|traceback)\b|^thread .+ panicked at'
+                 r'|(?:server|worker) process.*(?:terminated by signal|exited with code [1-9])')
+LOGFMT_FIELD = re.compile(r'(?:^|\s)([A-Za-z_][A-Za-z_0-9]*)=(?:"((?:[^"\\]|\\.)*)"|(\S+))')
+FORMATTED_LEVELS = (
+    r'^\d{4}-\d{2}-\d{2} \S+ \S+ \[\d+\] (DEBUG[1-5]?|INFO|NOTICE|LOG|WARNING|ERROR|FATAL|PANIC):',
+    r'^\d{4}/\d{2}/\d{2} \S+ \[(debug|info|notice|warn|error|crit|alert|emerg)\]',
+    r'^[\dTZ:.+-]+\s+(TRACE|DEBUG|INFO|WARN|ERROR|FATAL|PANIC)\b',
+)
+
+
+def application_fields(message):
+    message = re.sub(r'\x1b\[[0-9;]*m', '', message)
     try:
         value = json.loads(message)
     except ValueError:
-        return bool(re.search(r'^(?:[\dTZ:.+-]+\s+)?(?:error|fatal|panic|traceback)\b|^thread .+ panicked at', message, re.I))
-    if not isinstance(value, dict):
-        return False
-    level = str(value.get('level', value.get('severity', ''))).lower()
-    status = value.get('status_code', value.get('status'))
-    return (level in ('error', 'fatal', 'critical', 'panic', 'emergency', 'alert')
+        # Consume quoted values as one field: text inside msg="..." is not a level/status.
+        fields = {match[1].lower(): match[2] if match[2] is not None else match[3]
+                  for match in LOGFMT_FIELD.finditer(message)}
+        if not any(name in fields for name in ('level', 'severity')):
+            for pattern in FORMATTED_LEVELS:
+                match = re.search(pattern, message, re.I)
+                if match:
+                    level = match[1].lower()
+                    fields['level'] = {'notice': 'info', 'log': 'info', 'crit': 'critical',
+                                       'emerg': 'emergency'}.get(level, re.sub(r'^debug[1-5]$', 'debug', level))
+                    break
+        return fields
+    return value if isinstance(value, dict) else {}
+
+
+def server_error(status):
+    return (type(status) is int and 500 <= status <= 599
+            or isinstance(status, str) and re.fullmatch(r'5[0-9]{2}', status) is not None)
+
+
+def unexpected(message):
+    value = application_fields(message)
+    return (any(str(value.get(key, '')).lower() in ERROR_LEVELS for key in ('level', 'severity'))
             or value.get('error') not in (None, False, '')
-            or type(status) is int and 500 <= status <= 599)
+            or any(server_error(value.get(key)) for key in ('status_code', 'status', 'http_status'))
+            or bool(re.search(CRASH_PATTERN, message, re.I)))
+
+
+def cloud_failure(entry):
+    messages = ([json.dumps(entry['jsonPayload'])] if isinstance(entry.get('jsonPayload'), dict) else [])
+    messages += [entry['textPayload']] if isinstance(entry.get('textPayload'), str) else []
+    if server_error((entry.get('httpRequest') or {}).get('status')) or any(map(unexpected, messages)):
+        return True
+    fields = [application_fields(message) for message in messages]
+    levels = [str(value[key]).lower() for value in fields for key in ('level', 'severity') if key in value]
+    return (not levels or any(level not in BENIGN_LEVELS for level in levels)) and entry.get('severity') in (
+        'ERROR', 'CRITICAL', 'ALERT', 'EMERGENCY')
+
+
+def cloud_failure_filter():
+    levels = lambda names: '(?i)^(' + '|'.join(names) + ')$'
+    # Logging filter string parsing differs from Python's; POSIX classes avoid
+    # backslash escapes being interpreted before the RE2 matcher sees them.
+    logfmt = lambda fields, values: r'(?i)(^|[[:space:]])(' + fields + r')=(' + values + r'|"(' + values + r')")([[:space:]]|$)'
+    ansi = r'([[:cntrl:]][[][0-9;]*m)*'
+    formatted = lambda postgres, nginx, trace: [
+        r'(?i)^[0-9]{4}-[0-9]{2}-[0-9]{2} [^ ]+ [^ ]+ .[0-9]+. (' + postgres + '):',
+        r'(?i)^[0-9]{4}/[0-9]{2}/[0-9]{2} [^ ]+ .(' + nginx + ').',
+        '(?i)^' + ansi + '[0-9TZ:.+-]+' + ansi + '[[:space:]]+' + ansi
+        + '[[:space:]]*(' + trace + ')' + ansi + '([[:space:]]|$)',
+    ]
+    benign_formats = formatted('DEBUG[1-5]?|INFO|NOTICE|LOG', 'debug|info|notice', 'TRACE|DEBUG|INFO')
+    error_formats = formatted('ERROR|FATAL|PANIC', 'error|crit|alert|emerg', 'ERROR|FATAL|PANIC')
+    benign = ' OR '.join(['jsonPayload.' + field + ' =~ ' + json.dumps(levels(BENIGN_LEVELS))
+                         for field in ('level', 'severity')] + [
+                             'textPayload =~ ' + json.dumps(logfmt('level|severity', '|'.join(BENIGN_LEVELS)))]
+                         + ['textPayload =~ ' + json.dumps(pattern) for pattern in benign_formats])
+    failures = ['jsonPayload.' + field + ' =~ ' + json.dumps(levels(ERROR_LEVELS))
+                for field in ('level', 'severity')]
+    failures += ['textPayload =~ ' + json.dumps(logfmt('level|severity', '|'.join(ERROR_LEVELS))),
+                 'textPayload =~ ' + json.dumps(logfmt('status|status_code|http_status', '5[0-9]{2}')),
+                 'textPayload =~ ' + json.dumps(r'(?i)^([0-9TZ:.+-]+[[:space:]]+)?(error|fatal|panic|traceback)([[:space:]:]|$)|^thread .+ panicked at|(?:server|worker) process.*(?:terminated by signal|exited with code [1-9])'),
+                 '(jsonPayload.error:* AND NOT jsonPayload.error=NULL_VALUE '
+                 'AND NOT jsonPayload.error=false AND NOT jsonPayload.error="")']
+    failures += ['(' + field + '>=500 AND ' + field + '<600)' for field in (
+        'jsonPayload.status', 'jsonPayload.status_code', 'jsonPayload.http_status', 'httpRequest.status')]
+    failures += ['textPayload =~ ' + json.dumps(pattern) for pattern in error_formats]
+    return '((severity>=ERROR AND NOT (' + benign + ')) OR ' + ' OR '.join(failures) + ')'
 
 
 def cloud_logs(cluster, started_at, ended_at):
@@ -465,7 +538,7 @@ def cloud_logs(cluster, started_at, ended_at):
     query = ' AND '.join(['resource.type="k8s_container"',
         *['resource.labels.' + key + '=' + json.dumps(value) for key, value in labels.items()],
         'timestamp>=' + json.dumps(instant(started_at)), 'timestamp<=' + json.dumps(instant(ended_at)),
-        'severity>=ERROR'])
+        cloud_failure_filter()])
     errors, entries, raw = [], [], ''
     with tempfile.TemporaryFile() as output:
         try:
@@ -492,9 +565,9 @@ def cloud_logs(cluster, started_at, ended_at):
                 resource = entry.get('resource', {})
                 require(resource.get('type') == 'k8s_container'
                         and all(resource.get('labels', {}).get(key) == value for key, value in labels.items())
-                        and started_at <= timestamp(entry['timestamp']) <= ended_at
-                        and entry.get('severity') in ('ERROR', 'CRITICAL', 'ALERT', 'EMERGENCY'),
+                        and started_at <= timestamp(entry['timestamp']) <= ended_at,
                         'Cloud log escaped the candidate interval or namespace')
+            entries = [entry for entry in entries if cloud_failure(entry)]
         except (ValueError, KeyError, TypeError, AttributeError):
             errors.append({'error': 'invalid_cloud_log_evidence'})
             if not isinstance(entries, list):
