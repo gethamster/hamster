@@ -83,6 +83,10 @@ impl Authority {
             return Err(Error::InvalidTrust);
         }
         let mut builder = reqwest::Client::builder()
+            .user_agent(concat!(
+                "hamster-system-identity/",
+                env!("CARGO_PKG_VERSION")
+            ))
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(5));
