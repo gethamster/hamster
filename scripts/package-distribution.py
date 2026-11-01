@@ -2,6 +2,7 @@
 """Assemble a private System release from a clean, reviewed source commit."""
 import argparse
 import ctypes
+import copy
 import hashlib
 import importlib.util
 import json
@@ -95,6 +96,7 @@ def copy_archive(source, destination, *, preserve_mode=True):
 # archive's source. All other tracked paths AND modes must match; no directory waiver.
 CLI_NON_BUILD_FILES = {
     'scripts/package-distribution.py', 'scripts/package_distribution_test.py',
+    'scripts/package-docker-track.py', 'scripts/package-docker-track-test.py',
     'packages/system/tests/distribution_cli_archives.rs', 'docs/install.md',
 }
 CLI_TARGETS = {
@@ -187,9 +189,18 @@ def verify_cli_override(target, evidence_path, source, repo):
                 'sha256': hashlib.sha256(license_bytes).hexdigest(), 'bytes': len(license_bytes)},
                 'CLI license differs from its source commit')
         with tarfile.open(archive, 'r:gz') as tar:
-            seen = set()
+            seen, seen_directories = set(), set()
+            directories = {str(parent) for name in members for parent in Path(name).parents
+                           if str(parent) != '.'}
             for member in tar.getmembers():
                 name = member.name
+                if member.isdir():
+                    directory = name.removesuffix('/')
+                    require(directory in directories and name in {directory, directory + '/'}
+                            and directory not in seen_directories and not member.mode & 0o7000,
+                            'Unsafe, duplicate or undeclared CLI archive directory')
+                    seen_directories.add(directory)
+                    continue
                 require(name in members and name not in seen and member.isfile()
                         and (name not in CLI_BINARIES or member.mode & 0o111) and not member.mode & 0o7000,
                         'Unsafe, duplicate, extra or nonexecutable CLI archive member')
@@ -257,7 +268,9 @@ def package_native_catalogs(catalog_inputs, out, version, overridden_targets=())
     for catalog_input in catalog_inputs:
         scope, catalog_path = catalog_input.split('=', 1)
         catalog_path = Path(catalog_path).resolve()
-        catalog = json.loads(catalog_path.read_text())
+        original_bytes = catalog_path.read_bytes()
+        catalog = json.loads(original_bytes)
+        original_catalog = copy.deepcopy(catalog)
         assert catalog['schemaVersion'] == 1 and catalog['completeSystem'] is True, 'Native catalog is not a qualified complete System'
         profile = catalog['profile']
         platforms = {artifact['platform']['os'] + '-' + artifact['platform']['architecture'] for artifact in profile['artifacts'].values()}
@@ -293,13 +306,20 @@ def package_native_catalogs(catalog_inputs, out, version, overridden_targets=())
                     copy_archive(archive, out / cli_asset)
                 cli_archives[cli_platform] = {'asset': cli_asset, 'sourceCommit': artifact['sourceCommit']}
             asset = f'system-native-{scope}-{platform_key}-{name}-{artifact["sha256"][:16]}.tar.gz'
+            # Published native catalogs retain the historical PostgreSQL filename.
+            # Its component key is canonical; changing signed artifact names is not.
+            postgres_alias = f'system-native-{scope}-{platform_key}-postgresql-{artifact["sha256"][:16]}.tar.gz'
+            if name == 'postgres' and artifact['archive'] == postgres_alias:
+                asset = postgres_alias
             if (out / asset).exists():
                 assert sha(out / asset) == artifact['sha256'], 'Native asset name collision'
             else:
                 copy_archive(archive, out / asset)
             artifact['archive'] = asset
         asset = f'system-native-{scope}-{platform_key}.json'
-        (out / asset).write_text(json.dumps(catalog, indent=2, sort_keys=True) + '\n')
+        encoded = (original_bytes if catalog == original_catalog else
+                   (json.dumps(catalog, indent=2, sort_keys=True) + '\n').encode())
+        (out / asset).write_bytes(encoded)
         native_catalogs[key] = {'asset': asset, 'sha256': sha(out / asset)}
     return native_catalogs, cli_archives
 

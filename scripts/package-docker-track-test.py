@@ -62,6 +62,48 @@ class ProducerTests(unittest.TestCase):
         return producer.generate(self.policy, 'developer-preview', TARGET, self.distribution,
                                  self.placements, self.root, read or self.read)
 
+    def test_legacy_scope_keys_migrate_without_changing_artifact_identities(self):
+        self.distribution['applications']['agent'] = {'foundry': {'asset': 'agent-foundry.tar.gz', 'execution': {'profile': 'studio'}}}
+        self.distribution['bootstrapSources'] = {'foundry': {'asset': 'foundry-source.tar.gz'}}
+        self.distribution['images']['foundry/core/deliver'] = self.distribution['images'].pop('deliver')
+        for component in ('horde', 'bridge'):
+            self.placements[component][0]['image'] = 'foundry/core/deliver'
+        original = copy.deepcopy((self.distribution, self.placements))
+        result = self.generate()
+        self.assertEqual((self.distribution, self.placements), original)
+        normalized = result['distribution']
+        self.assertEqual(normalized['applications']['agent']['standalone'], original[0]['applications']['agent']['foundry'])
+        self.assertEqual(normalized['bootstrapSources']['standalone'], original[0]['bootstrapSources']['foundry'])
+        self.assertEqual(normalized['images']['standalone/core/deliver'], original[0]['images']['foundry/core/deliver'])
+        self.assertNotIn('foundry', normalized['applications']['agent'])
+        self.assertEqual(result['components']['horde']['placements'][0]['image'], 'standalone/core/deliver')
+
+    def test_ambiguous_old_and_new_scope_keys_are_rejected_before_inspection(self):
+        self.distribution['bootstrapSources'] = {'foundry': {}, 'standalone': {}}
+        with self.assertRaisesRegex(ValueError, 'ambiguous installation scope'):
+            self.generate(lambda *_: self.fail('ambiguous scope reached image inspection'))
+
+    def test_studio_installer_alias_matches_version_without_repacking(self):
+        old = 'studio-old-aarch64-apple-darwin.tar.gz'
+        desired = 'studio-existing-package-aarch64-apple-darwin.tar.gz'
+        pin = {'sha256': 'a' * 64, 'bytes': 17}
+        uri = 'https://github.com/gethamster/system/releases/download/old/' + old
+        self.distribution['platform'] = 'aarch64-apple-darwin'
+        self.distribution['applications']['studio']['asset'] = old
+        self.distribution['assets'][old] = pin
+        self.distribution['assetSources'] = {old: uri}
+        original = copy.deepcopy(self.distribution)
+        result = self.generate()['distribution']
+        self.assertEqual(self.distribution, original)
+        self.assertEqual(result['applications']['studio']['asset'], desired)
+        self.assertEqual(result['assets'][desired], pin)
+        self.assertEqual(result['assetSources'][desired], uri)
+        self.assertNotIn(old, result['assets'])
+        self.assertNotIn(old, result['assetSources'])
+        self.distribution['assets'][desired] = {'sha256': 'b' * 64, 'bytes': 17}
+        with self.assertRaisesRegex(ValueError, 'conflicting Studio installer alias'):
+            self.generate(lambda *_: self.fail('conflict reached image inspection'))
+
     def test_mixed_aggregate_update_reuses_unchanged_component_content_and_images(self):
         before = copy.deepcopy(self.generate())
         self.package('horde', b'horde-new', '2.0.0', 'd' * 40)
