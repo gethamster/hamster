@@ -133,6 +133,12 @@ pub(super) fn docker_arguments(p: &PreparedInstall, arguments: Vec<String>) -> R
 
 pub(super) fn studio_environment(input: &Environment) -> Result<Environment> {
     let mut result = input.clone();
+    if let Some(api) = input.get("STUDIO_ZITADEL_API_URL") {
+        result.insert(
+            "STUDIO_ZITADEL_API_URL".into(),
+            super::apps::local_auth::container_api_url(api)?,
+        );
+    }
     let mut database = url::Url::parse(
         input
             .get("DATABASE_URL")
