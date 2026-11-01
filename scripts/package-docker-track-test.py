@@ -293,6 +293,21 @@ class ProducerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'overlapping'):
             generate()
 
+    def test_packaging_only_image_is_bound_without_inventing_a_component(self):
+        self.image('sandbox', 'f')
+        value = self.generate()
+        selected = self.policy['tracks']['developer-preview']
+        producer.validate_metadata(value, selected, TARGET)
+        self.assertEqual(set(value['components']), {'horde', 'bridge', 'studio'})
+        invalid = copy.deepcopy(value)
+        invalid['distribution']['images']['sandbox']['imageId'] = 'unverified'
+        with self.assertRaisesRegex(ValueError, 'image content identity'):
+            producer.validate_metadata(invalid, selected, TARGET)
+        invalid = copy.deepcopy(value)
+        del invalid['components']['horde']
+        with self.assertRaisesRegex(ValueError, 'component set'):
+            producer.validate_metadata(invalid, selected, TARGET)
+
 
 if __name__ == '__main__':
     unittest.main()

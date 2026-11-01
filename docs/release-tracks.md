@@ -1,5 +1,46 @@
 # Release tracks
 
+## Generate Kubernetes target metadata
+
+`scripts/package-kubernetes-track.py` derives the Kubernetes target from the
+selected root entry. With its exact pinned images already available in Docker:
+
+```sh
+python3 scripts/package-kubernetes-track.py \
+  --manifest distribution/tracks.json --track developer-preview \
+  --output /tmp/kubernetes-target.json
+```
+
+The generator verifies every pinned OCI manifest's digest and size, the selected
+Linux AMD64 image configuration, and its local repository digest. Studio and
+Agent image source labels must match their selected System commits. Dependency
+image labels may describe packaging recipes, so those labels do not replace the
+root's upstream component identity.
+
+The Agent's `application_revision` and `native_deployment_id` come from its
+verified native package inside the exact image. The owning package verifier checks the source inventory,
+compiled graph, SDK, and executable before the revision is accepted. The
+generator creates only owned, stopped containers to copy this package and
+removes them before writing metadata. It does not pull, build, run, sign, or
+publish images. Missing images or failed verification hold generation.
+
+The cloud installer requires both verified Agent identities before provisioning
+from a selected track and carries them into the effective Agent configuration.
+Missing or malformed identities hold the install; existing installed status
+remains readable. Other components cannot declare Agent package identities.
+
+All component versions, source commits, and image references are copied from the
+root. The generated metadata and its printed digest/size are inputs to the
+existing authorized publisher; this command neither changes the track nor
+establishes runtime qualification.
+
+A target must cover every image configured by its installation adapter. The
+hosted Dashboard's five-image target does not cover the full cloud installer's
+component, dependency, bridge, and AX image set; that installer continues to
+hold until a complete matching target is available.
+
+## Track contract
+
 `distribution/tracks.json` is the versioned source of truth for the whole
 installation. It contains `general-release`, `early-release`, and
 `developer-preview`. General release is the default. Track selection belongs

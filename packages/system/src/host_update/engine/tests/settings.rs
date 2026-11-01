@@ -30,9 +30,14 @@ fn fresh_installation_polls_automatically_without_studio_inbox() -> Result<()> {
     let mut fixture = Fixture::new();
     fixture.config.settings_updates_enabled = true;
     desired(&fixture);
+    fs::create_dir_all(fixture.config.state_dir.join("data"))?;
     assert!(!fixture.config.state_dir.join("data/system-update").exists());
     assert_eq!(fixture.engine().poll()?["status"], "ready");
     assert_eq!(fixture.host.calls.borrow().len(), 1);
+    let published = status(&fixture)?;
+    assert_eq!(published.phase, "ready");
+    assert!(published.automatic_updates);
+    assert_eq!(published.installed.as_ref().unwrap()["release_id"], "r2");
     Ok(())
 }
 #[test]
