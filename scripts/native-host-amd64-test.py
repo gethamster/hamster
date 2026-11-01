@@ -24,6 +24,29 @@ class ProducerTests(unittest.TestCase):
             "agent": {"sourceCommit": "b" * 40}, "runs": {"sourceCommit": "c" * 40},
             "horde": {"sourceCommit": "d" * 40}}}}
 
+    def test_explicit_python_launcher_does_not_require_executable_mode(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "identity/bin").mkdir(parents=True)
+            script = root / "identity/bin/run.py"
+            script.write_text("print('identity launcher')\n")
+            script.chmod(0o644)
+            service = {"artifact":"identity", "executable":"bin/run.py", "interpreter":"python3"}
+            producer.verify_service_payloads({"profile":{"services":{"identity":service}}}, root)
+            self.assertEqual(script.stat().st_mode & 0o777, 0o644)
+
+    def test_python_launcher_exemption_is_narrow(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "identity/bin").mkdir(parents=True)
+            script = root / "identity/bin/run.py"
+            script.write_text("print('identity launcher')\n")
+            script.chmod(0o644)
+            for extra in ({}, {"interpreter":"python2"}, {"interpreter":"python3", "runtimeExecutable":"bin/run.py"}):
+                with self.subTest(extra=extra), self.assertRaises(ValueError):
+                    service = {"artifact":"identity", "executable":"bin/run.py", **extra}
+                    producer.verify_service_payloads({"profile":{"services":{"identity":service}}}, root)
+
     def test_plan_keeps_published_owner_pins_and_only_explicit_overrides(self):
         catalog = self.reference()
         before = json.dumps(catalog, sort_keys=True)

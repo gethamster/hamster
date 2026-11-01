@@ -99,6 +99,46 @@ class PackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "remove existing services"):
             recipe.plan(self.manifest, "general-release", self.catalog, self.baseline)
 
+    def python_launcher(self, interpreter="python3", runtime=False):
+        path = Path(self.inputs["zitadel"]["archive"])
+        payload = b"print('identity launcher')\n"
+        with tarfile.open(path, "w:gz") as archive:
+            member = tarfile.TarInfo("bin/service")
+            member.size, member.mode = len(payload), 0o644
+            archive.addfile(member, io.BytesIO(payload))
+        for catalog in (self.baseline, self.catalog):
+            artifact = catalog["profile"]["artifacts"]["zitadel"]
+            artifact.update(sha256=recipe.sha(path), bytes=path.stat().st_size)
+            service = catalog["profile"]["services"]["identity"]
+            if interpreter is not None:
+                service["interpreter"] = interpreter
+            if runtime:
+                service["runtimeExecutable"] = "bin/service"
+
+    def test_explicit_python_launcher_preserves_readable_script_mode(self):
+        self.python_launcher()
+        output = self.root / "python-release"
+        result = recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, output)
+        artifact = result["profile"]["artifacts"]["zitadel"]
+        with tarfile.open(output / artifact["archive"]) as archive:
+            self.assertEqual(archive.getmember("bin/service").mode, 0o644)
+        self.assertEqual(result["profile"]["services"]["identity"]["interpreter"], "python3")
+
+    def test_readable_native_executable_remains_rejected(self):
+        self.python_launcher(interpreter=None)
+        with self.assertRaisesRegex(ValueError, "service executable missing"):
+            recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, self.root / "native")
+
+    def test_python_interpreter_does_not_exempt_runtime_binary(self):
+        self.python_launcher(runtime=True)
+        with self.assertRaisesRegex(ValueError, "service executable missing"):
+            recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, self.root / "runtime")
+
+    def test_unsupported_interpreter_is_rejected(self):
+        self.python_launcher(interpreter="python2")
+        with self.assertRaisesRegex(ValueError, "unsupported native interpreter"):
+            recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, self.root / "unsupported")
+
     def test_reused_archives_are_identical_and_topology_stays_owned_by_catalog(self):
         output = self.root / "release"
         result = recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, output)
