@@ -58,6 +58,8 @@ class Manager:
         command = ['gcloud', 'auth', 'print-identity-token']
         if self.invoker:
             command += ['--impersonate-service-account=' + self.invoker, '--audiences=' + self.url]
+        elif os.environ.get('GITHUB_ACTIONS') == 'true':
+            command += ['--audiences=' + self.url]
         token = subprocess.check_output(command, text=True, stderr=subprocess.DEVNULL).strip()
         request = urllib.request.Request(self.url + path, method=method,
             headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'},
