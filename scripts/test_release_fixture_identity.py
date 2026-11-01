@@ -4,11 +4,9 @@ import importlib.util
 import json
 from pathlib import Path
 import tempfile
+import subprocess
 import unittest
 from unittest.mock import patch
-
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 SPEC = importlib.util.spec_from_file_location('fixture_identity', Path(__file__).with_name('release_fixture_identity.py'))
 identity = importlib.util.module_from_spec(SPEC)
@@ -29,7 +27,10 @@ class IdentityTests(unittest.TestCase):
             patcher = patch.object(identity, 'OPENSSL', str(openssl))
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.key = Ed25519PrivateKey.generate()
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.key = self.new_key('key')
         self.config = dict(issuer='https://tenant.example.com', subject='runtime', audience='project',
                            client_id='runtime@tenant', client_secret_file='/state/runtime-secret',
                            introspection_client_id='api', introspection_client_secret_file='/state/api-secret',
@@ -37,11 +38,20 @@ class IdentityTests(unittest.TestCase):
         self.claims = dict(iss=self.config['issuer'], sub='runtime', aud=['project'], iat=1000,
                            exp=1300, jti='token-1')
         self.keys = {'keys': [dict(kid='key-1', kty='OKP', crv='Ed25519', alg='EdDSA', use='sig',
-                                  x=encoded(self.key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)))]}
+                                  x=encoded(subprocess.check_output([identity.OPENSSL, 'pkey', '-in', str(self.key), '-pubout', '-outform', 'DER'])[-32:]))]}
+
+    def new_key(self, name):
+        path = self.root / name
+        subprocess.run([identity.OPENSSL, 'genpkey', '-algorithm', 'ED25519', '-out', str(path)], check=True, capture_output=True)
+        path.chmod(0o600)
+        return path
 
     def token(self, claims=None, header=None, key=None):
         data = encoded(header or {'alg': 'EdDSA', 'kid': 'key-1'}) + '.' + encoded(claims or self.claims)
-        return data + '.' + encoded((key or self.key).sign(data.encode()))
+        message = self.root / 'message'
+        message.write_bytes(data.encode())
+        signature = subprocess.check_output([identity.OPENSSL, 'pkeyutl', '-sign', '-inkey', str(key or self.key), '-rawin', '-in', str(message)])
+        return data + '.' + encoded(signature)
 
     def http(self, **changes):
         test = self
@@ -89,7 +99,7 @@ class IdentityTests(unittest.TestCase):
             with self.subTest(field=field, value=value), self.assertRaises(ValueError):
                 identity.verify_token(self.token({**self.claims, field: value}), self.keys, self.config, 1001)
         with self.assertRaises(Exception):
-            identity.verify_token(self.token(key=Ed25519PrivateKey.generate()), self.keys, self.config, 1001)
+            identity.verify_token(self.token(key=self.new_key('other')), self.keys, self.config, 1001)
         with self.assertRaises(ValueError):
             identity.verify_token(self.token(header={'alg': 'HS256', 'kid': 'key-1'}), self.keys, self.config, 1001)
         with self.assertRaises(ValueError):
