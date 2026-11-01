@@ -119,6 +119,13 @@ impl Owner {
 
     async fn run(mut self) -> Result<()> {
         if self.config.restore {
+            // Restoration must not be skipped while the issuer is starting.
+            while let Err(error) = self.config.identity.access_token().await {
+                self.store
+                    .record(json!({"event": "restore_identity_pending",
+                    "error": error.to_string()}));
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
             self.restore().await;
         }
         loop {
@@ -700,6 +707,9 @@ impl Owner {
             })
             .collect();
         for key in exited {
+            // A failed gateway must have time to recover before another pair
+            // of forwards is opened (and before its rate limit is retried).
+            tokio::time::sleep(Duration::from_secs(5)).await;
             self.store
                 .record(json!({"event": "forward_restarted", "subject": key}));
             self.forward(&key).await?;

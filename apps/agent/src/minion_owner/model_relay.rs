@@ -39,6 +39,7 @@ async fn worker(
     generation: i64,
     http: &reqwest::Client,
 ) {
+    let mut retry_seconds = 1u64;
     loop {
         let request = async {
             let response = http
@@ -46,19 +47,28 @@ async fn worker(
                 .timeout(Duration::from_secs(25))
                 .send()
                 .await?;
-            ensure!(
-                response.status().is_success()
-                    && response.status() != reqwest::StatusCode::NO_CONTENT,
-                "no model request"
-            );
+            if response.status() == reqwest::StatusCode::NO_CONTENT {
+                return Ok(None);
+            }
+            ensure!(response.status().is_success(), "model relay poll rejected");
             let body = crate::system_relay::read_body(response, 2 * INPUT_LIMIT + 4096).await?;
-            Ok::<Request, anyhow::Error>(serde_json::from_slice(&body)?)
+            Ok::<Option<Request>, anyhow::Error>(Some(serde_json::from_slice(&body)?))
         }
         .await;
-        let Ok(request) = request else {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            continue;
+        let request = match request {
+            Ok(Some(request)) => request,
+            Ok(None) => {
+                retry_seconds = 1;
+                continue;
+            }
+            Err(error) => {
+                tracing::warn!(%error, retry_seconds, "model relay poll unavailable");
+                tokio::time::sleep(Duration::from_secs(retry_seconds)).await;
+                retry_seconds = (retry_seconds * 2).min(30);
+                continue;
+            }
         };
+        retry_seconds = 1;
         let id = request.id;
         let result = async {
             // A revoked/retired binding cannot open another model call. The broker
@@ -85,7 +95,8 @@ async fn worker(
             forward(http, base, broker, request).await
         }
         .await;
-        if result.is_err() {
+        if let Err(error) = result {
+            tracing::warn!(%error, "model relay request failed");
             // Never replay an uncertain paid request. Return an unavailable response
             // only if the guest still has this exact pending request.
             let _ = http
