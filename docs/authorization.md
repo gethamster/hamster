@@ -134,3 +134,26 @@ Deployment still requires the qualified gateway artifact, the corresponding
 installation configuration, and verification of that deployed revision. Existing
 running sandbox generations must finish or be explicitly drained before changing
 their session protocol; merging source alone does not upgrade them.
+
+For an existing hosted installation, apply the change in this order:
+
+1. Retain each tenant's exact issuer and established subjects. Provision distinct
+   installation service and policy identities in Zitadel, and materialize their
+   private client files for sandbox-access. Keep the operator mTLS identity for
+   gateway bootstrap; it is not a tenant identity.
+2. Record the current workspace bindings and complete or drain active execution
+   generations. Preserve gateway storage, tenant databases and project files.
+3. Install the qualified gateway and sandbox-access together. Configure the
+   gateway's private `/v1/federation/issuers` registry URL and the access service's
+   `service_identity_file` and `policy_identity_file`. An unavailable registry
+   must deny tenant authentication throughout this transition.
+4. Deploy the matching System, runtime and tenant-manager revisions. Re-enroll
+   existing workspaces with their canonical runtime and owner principals. Read
+   back the exact membership and version-2 principal receipt before routing work.
+5. Exercise Discovery-to-Delivery work assignment, result persistence and
+   knowledge readback through the gateway. Verify cross-tenant denial, old
+   generation denial and live principal revocation on the deployed revision.
+
+Do not replace an issuer, recreate a tenant or accept the retired shared token
+to conceal an enrollment conflict. Reconcile the recorded operation and its
+established identity before resuming work.
