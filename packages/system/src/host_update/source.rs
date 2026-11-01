@@ -10,7 +10,7 @@ use std::{
 use url::Url;
 
 pub trait Storage {
-    /// Signed public track selection; false means no bridge publication yet.
+    /// Signed private track selection; false means no bridge publication yet.
     fn fetch_tracks(&self, limit: u64, output: &mut dyn Write) -> Result<bool> {
         self.fetch(
             "oss-foundry-system-artifacts",
@@ -184,13 +184,10 @@ fn object_url(bucket: &str, key: &str, upload: bool) -> Result<Url> {
     Ok(url)
 }
 impl Storage for MetadataStorage {
-    fn fetch_tracks(&self, limit: u64, output: &mut dyn Write) -> Result<bool> {
-        public_tracks(limit, output)
-    }
     fn fetch_uri(&self, uri: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
         if uri.starts_with("https://") {
             super::model::github_asset(uri)?;
-            return public_download(uri, limit, output);
+            return super::portable_source::authenticated_asset(uri, limit, output);
         }
         let (bucket, key) = super::model::object_uri(uri)?;
         self.fetch(bucket, key, limit, output)
@@ -271,31 +268,7 @@ impl Storage for MetadataStorage {
     }
 }
 
-pub(super) fn public_tracks(limit: u64, output: &mut dyn Write) -> Result<bool> {
-    if public_download(
-        "https://github.com/gethamster/oss-system/releases/latest/download/tracks.json",
-        limit,
-        output,
-    )? {
-        return Ok(true);
-    }
-    // Another component release may own GitHub's global Latest designation.
-    // Discover the newest actual track publication rather than changing policy.
-    let mut metadata = Vec::new();
-    if !public_download(
-        "https://api.github.com/repos/gethamster/oss-system/releases?per_page=100",
-        2 * 1024 * 1024,
-        &mut metadata,
-    )? {
-        return Ok(false);
-    }
-    match track_asset(&metadata)? {
-        Some(uri) => public_download(&uri, limit, output),
-        None => Ok(false),
-    }
-}
-
-fn track_asset(metadata: &[u8]) -> Result<Option<String>> {
+pub(super) fn track_asset(metadata: &[u8]) -> Result<Option<String>> {
     #[derive(Deserialize)]
     struct Asset {
         name: String,
@@ -359,50 +332,6 @@ mod track_discovery_tests {
     }
 }
 
-pub(super) fn public_download(uri: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
-    // Public artifacts carry no ambient/cloud credentials. Redirects are bounded
-    // to GitHub's release hosts; signatures remain the content trust boundary.
-    let client = Client::builder()
-        .user_agent("hamster-system-release-tracks")
-        .redirect(Policy::custom(|attempt| {
-            let trusted = attempt.url().scheme() == "https"
-                && matches!(
-                    attempt.url().host_str(),
-                    Some(
-                        "github.com"
-                            | "release-assets.githubusercontent.com"
-                            | "objects.githubusercontent.com"
-                    )
-                );
-            if trusted && attempt.previous().len() < 5 {
-                attempt.follow()
-            } else {
-                attempt.stop()
-            }
-        }))
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(120))
-        .build()?;
-    let response = client
-        .get(uri)
-        .send()
-        .context("public track manifest unavailable")?;
-    if response.status() == StatusCode::NOT_FOUND {
-        return Ok(false);
-    }
-    ensure!(
-        response.status().is_success(),
-        "public track manifest download rejected ({})",
-        response.status().as_u16()
-    );
-    ensure!(
-        response.content_length().is_none_or(|n| n <= limit),
-        "track manifest exceeds byte limit"
-    );
-    let count = std::io::copy(&mut response.take(limit.saturating_add(1)), output)?;
-    ensure!(count <= limit, "track manifest exceeds byte limit");
-    Ok(true)
-}
 pub fn json_object<T: serde::de::DeserializeOwned>(
     source: &dyn Storage,
     bucket: &str,

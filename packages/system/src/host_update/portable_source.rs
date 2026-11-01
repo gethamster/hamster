@@ -166,25 +166,75 @@ fn select_stable_release(scope: &str, bytes: &[u8]) -> Result<Option<String>> {
 
 impl Storage for GithubStorage {
     fn fetch_tracks(&self, limit: u64, output: &mut dyn Write) -> Result<bool> {
-        if let Some(root) = &self.mirror {
-            return read_file(&root.join("tracks.json"), limit, output);
-        }
-        super::source::public_tracks(limit, output)
+        self.fetch_tracks_with(limit, output, &mut stream_command)
     }
     fn channel_manifest_uri(&self, _configured: &str) -> Result<String> {
         self.immutable_manifest_uri(&self.latest_release()?)
     }
 
     fn fetch_uri(&self, uri: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
+        self.fetch_uri_with(uri, limit, output, &mut stream_command)
+    }
+
+    fn immutable_manifest_uri(&self, release: &str) -> Result<String> {
+        ensure!(identifier(release), "invalid immutable release identity");
+        Ok(format!(
+            "https://github.com/gethamster/system/releases/download/{release}/system-update-{}-darwin-arm64.json",
+            self.scope
+        ))
+    }
+
+    fn fetch(&self, _: &str, _: &str, _: u64, _: &mut dyn Write) -> Result<bool> {
+        bail!("portable release source cannot access cloud objects")
+    }
+    fn report(&self, _: &str, _: &str, _: &[u8]) -> Result<()> {
+        bail!("portable release source does not report to cloud storage")
+    }
+}
+
+impl GithubStorage {
+    fn fetch_tracks_with<F>(&self, limit: u64, output: &mut dyn Write, run: &mut F) -> Result<bool>
+    where
+        F: FnMut(&mut Command, u64, Duration, &mut dyn Write) -> Result<u64>,
+    {
+        if let Some(root) = &self.mirror {
+            return read_file(&root.join("tracks.json"), limit, output);
+        }
+        let mut command = Command::new("gh");
+        command.env("GH_HOST", "github.com");
+        command.args(["api", "repos/gethamster/oss-system/releases?per_page=100"]);
+        let mut metadata = Vec::new();
+        run(
+            &mut command,
+            RELEASE_LIST_LIMIT,
+            Duration::from_secs(30),
+            &mut metadata,
+        )?;
+        ensure!(
+            metadata.len() as u64 <= RELEASE_LIST_LIMIT,
+            "track discovery exceeds byte limit"
+        );
+        match super::source::track_asset(&metadata)? {
+            Some(uri) => self.fetch_uri_with(&uri, limit, output, run),
+            None => Ok(false),
+        }
+    }
+    fn fetch_uri_with<F>(
+        &self,
+        uri: &str,
+        limit: u64,
+        output: &mut dyn Write,
+        run: &mut F,
+    ) -> Result<bool>
+    where
+        F: FnMut(&mut Command, u64, Duration, &mut dyn Write) -> Result<u64>,
+    {
         let (release, asset) = github_asset(uri)?;
         ensure!(limit > 0, "release download byte limit must be positive");
         if let Some(root) = &self.mirror {
             let path = root.join(release).join(asset);
             no_symlinks(&path)?;
             return read_file(&path, limit, output);
-        }
-        if uri.starts_with("https://github.com/gethamster/oss-system/") {
-            return super::source::public_download(uri, limit, output);
         }
         // Resolve the fixed repository's asset metadata before requesting its bytes.
         // Missing assets are distinct from an authentication or transport failure.
@@ -195,7 +245,7 @@ impl Storage for GithubStorage {
             &format!("repos/gethamster/system/releases/tags/{release}"),
         ]);
         let mut bytes = Vec::new();
-        stream_command(
+        run(
             &mut metadata,
             2 * 1024 * 1024,
             Duration::from_secs(30),
@@ -233,28 +283,21 @@ impl Storage for GithubStorage {
             "--output",
             "-",
         ]);
-        let count = stream_command(&mut command, limit, DOWNLOAD_TIMEOUT, output)?;
+        let count = run(&mut command, limit, DOWNLOAD_TIMEOUT, output)?;
         ensure!(
             count == record.size,
             "release asset size changed during download"
         );
         Ok(true)
     }
+}
 
-    fn immutable_manifest_uri(&self, release: &str) -> Result<String> {
-        ensure!(identifier(release), "invalid immutable release identity");
-        Ok(format!(
-            "https://github.com/gethamster/system/releases/download/{release}/system-update-{}-darwin-arm64.json",
-            self.scope
-        ))
-    }
+pub(super) fn authenticated_tracks(limit: u64, output: &mut dyn Write) -> Result<bool> {
+    GithubStorage::new("local", None)?.fetch_tracks(limit, output)
+}
 
-    fn fetch(&self, _: &str, _: &str, _: u64, _: &mut dyn Write) -> Result<bool> {
-        bail!("portable release source cannot access cloud objects")
-    }
-    fn report(&self, _: &str, _: &str, _: &[u8]) -> Result<()> {
-        bail!("portable release source does not report to cloud storage")
-    }
+pub(super) fn authenticated_asset(uri: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
+    GithubStorage::new("local", None)?.fetch_uri(uri, limit, output)
 }
 
 fn no_symlinks(path: &Path) -> Result<()> {

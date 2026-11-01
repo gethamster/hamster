@@ -54,6 +54,40 @@ fn token() -> (u16, String) {
     )
 }
 #[test]
+fn track_manifest_uses_existing_private_gcs_identity() -> Result<()> {
+    let (source, handle) = server(vec![
+        token(),
+        (200, "signed-tracks".into()),
+        (404, "".into()),
+    ]);
+    let mut bytes = Vec::new();
+    assert!(source.fetch_tracks(64, &mut bytes)?);
+    assert_eq!(bytes, b"signed-tracks");
+    assert!(!source.fetch_tracks(64, &mut Vec::new())?);
+    let requests = handle.join().expect("requests");
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].contains("/computeMetadata/v1/instance/service-accounts/default/token"));
+    for request in &requests[1..] {
+        assert!(request.contains(
+            "/storage/v1/b/oss-foundry-system-artifacts/o/channels%2Ftracks.json?alt=media"
+        ));
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer fixture-token")
+        );
+        assert!(!request.contains("github.com"));
+    }
+    Ok(())
+}
+
+#[test]
+fn private_track_authorization_failure_is_not_missing_public_metadata() {
+    let (source, handle) = server(vec![token(), (403, "denied".into())]);
+    assert!(source.fetch_tracks(64, &mut Vec::new()).is_err());
+    assert_eq!(handle.join().expect("requests").len(), 2);
+}
+#[test]
 fn object_names_are_encoded_without_redirect_or_path_injection() {
     let url = object_url("oss-foundry-system-artifacts", "r1/a b.tar.gz", false).expect("url");
     assert_eq!(
