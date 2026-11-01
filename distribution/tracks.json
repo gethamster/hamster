@@ -210,7 +210,7 @@
       }
     },
     "developer-preview": {
-      "generation": 5,
+      "generation": 6,
       "release_id": "foundry-v0.1.12",
       "components": {
         "agent": {
@@ -310,7 +310,7 @@
         }
       },
       "feature_flags": {
-        "studio.release-details": false
+        "studio.release-details": true
       }
     }
   }
