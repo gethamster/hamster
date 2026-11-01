@@ -8,7 +8,7 @@ import {Choice,Field} from '../../../apps/studio/web/src/admin/AdminControls';
 import '../../../apps/studio/web/src/index.css';
 
 type Named={id:string;name:string};
-type Session={user:Named;csrfToken:string;organizations:Named[]};
+type Session={user:Named;csrfToken:string;organizations:Named[];previewHostPrefix:string;previewDomain:string};
 const base='/sandbox-previews';
 function Previews(){
   const [session,setSession]=useState<Session|null>(null);
@@ -31,7 +31,9 @@ function Previews(){
     try{
       const launch=await request('/launch',{conversation_id:conversation,sandbox_name:sandbox.trim(),port:Number(port),operation_id:crypto.randomUUID()});
       const destination=new URL(launch.url);
-      if(!/^pv-[0-9a-f]{32}\.tryhamster\.dev$/.test(destination.hostname)||destination.protocol!=='https:'||destination.pathname!=='/__preview/launch'||destination.search||destination.hash||!/^[0-9a-f]{64}$/.test(launch.ticket))throw new Error('Preview access is unavailable.');
+      const prefix=session.previewHostPrefix;const suffix=`.${session.previewDomain}`;
+      const nonce=destination.hostname.startsWith(`${prefix}-`)&&destination.hostname.endsWith(suffix)?destination.hostname.slice(prefix.length+1,-suffix.length):'';
+      if(!/^(?:pv|pv-r[0-9a-f]{12})$/.test(prefix)||!/^[0-9a-f]{32}$/.test(nonce)||destination.port||destination.username||destination.password||destination.protocol!=='https:'||destination.pathname!=='/__preview/launch'||destination.search||destination.hash||!/^[0-9a-f]{64}$/.test(launch.ticket))throw new Error('Preview access is unavailable.');
       const form=document.createElement('form');form.method='POST';form.action=destination.toString();form.target=popup?target:'_blank';
       if(!popup)form.rel='noopener';
       const input=document.createElement('input');input.type='hidden';input.name='ticket';input.value=launch.ticket;form.append(input);document.body.append(form);form.submit();form.remove();
