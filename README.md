@@ -39,3 +39,13 @@ cargo run --locked --bin system -- resources export /tmp/system-resources
 Edit the owning module or distribution inputs instead of exported resources. Deployments consume verified artifacts pinned by digest. Runtime health alone does not prove tenant sign-in, authorization, or a completed delivery; record evidence for the selected release and actual user journey.
 
 Google Cloud access uses only CLI tools with an explicit project and exact Kubernetes context. If authentication expires, the operator runs `gcloud auth login` in their own terminal. Keep private configuration, databases, credentials, and transcripts outside Git.
+
+## License
+
+Hamster-authored work and modifications are source-available under the
+[Apache License 2.0 with the Commons Clause License Condition v1.0](LICENSE).
+The Commons Clause restricts selling the software as defined in the license;
+this combination is not an OSI-approved open-source license.
+
+Third-party and upstream materials retain their own licenses and copyright
+notices. Licenses already granted for earlier versions remain in effect.

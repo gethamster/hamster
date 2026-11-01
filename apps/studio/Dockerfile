@@ -21,6 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 COPY --from=backend /studio /usr/local/bin/studio
 COPY --from=web /src/web/dist /app/web
+COPY LICENSE /usr/share/licenses/oss-system/LICENSE
 USER 10001:10001
 ENV STUDIO_BIND=0.0.0.0:8080 STUDIO_WEB_DIR=/app/web
 EXPOSE 8080

@@ -23,6 +23,14 @@ def module(name, filename):
 recipe = module("mac_recipe", "native-local-darwin.py")
 portable = module("portable_fixtures", "portable-native-release-test.py")
 MACHO = b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01" + b"\x00" * 24
+# Retained v0.1.14-tracks.1 catalog's measured delivery-image inventory.
+HISTORICAL_DELIVERY_HASHES = {
+    "/usr/local/bin/horde": "782af972b3283dae8eb7e33571f54564bd5b3ab9aa9a54fe300c4ba30f7cb264",
+    "/usr/local/bin/horde-bridge": "017c9c5cf5273c8f41643e53095a6edef1cddd97919ce6c8765320a8a9789b9b",
+    "/usr/local/bin/system-admission": "01aac97c93124adfe65557d4a53384e62be3c4f2673b10d234965bcd5b69e7ee",
+    "/usr/local/bin/system-delivery": "8d14664b44ccb8ebd9e037dbfc98e660050477b82bbedd4d872ba6d610fdc702",
+    "/usr/local/bin/system-worker": "70b12a97ef4c3d7078468803f9092b8379d9e2258791150eafcc1aaee5c59cc6",
+}
 
 
 def bundle(path, name="bin/service", payload=MACHO):
@@ -102,6 +110,36 @@ class PackagingTests(unittest.TestCase):
         self.catalog["profile"]["services"]["studio"]["arguments"] = ["bin/system-worker"]
         with self.assertRaisesRegex(ValueError, "retired publisher reference"):
             recipe.plan(self.manifest, "general-release", self.catalog, self.baseline)
+
+    def test_retirement_preserves_historical_image_hashes(self):
+        self.catalog["profile"]["services"]["admission"].update(
+            artifact="system-helper", executable="bin/system-admission")
+        images = {scope + "/core/deliver": {"keyByteHashesRechecked": copy.deepcopy(HISTORICAL_DELIVERY_HASHES)}
+                  for scope in ("local", "standalone")}
+        self.catalog["applications"]["manifest"]["images"] = images
+        before = copy.deepcopy(self.catalog)
+        result = recipe.retire_publishers(self.catalog)
+        self.assertNotIn("admission", result["profile"]["services"])
+        self.assertEqual(result["applications"]["manifest"]["images"], images)
+        self.assertEqual(self.catalog, before)
+
+    def test_historical_inventory_does_not_exempt_runtime_references(self):
+        for extra in ({"entrypoint": ["/usr/local/bin/system-worker"]},
+                      {"keyByteHashesRechecked": {"/usr/local/bin/system-worker": "run this"}}):
+            with self.subTest(extra=extra):
+                candidate = copy.deepcopy(self.catalog)
+                candidate["applications"]["manifest"]["images"] = {"local/core/deliver": extra}
+                with self.assertRaisesRegex(ValueError, "retired publisher reference"):
+                    recipe.retire_publishers(candidate)
+        for field in ("arguments", "environment"):
+            candidate = copy.deepcopy(self.catalog)
+            candidate["profile"]["services"]["studio"][field] = ["bin/system-admission"]
+            with self.assertRaisesRegex(ValueError, "retired publisher reference"):
+                recipe.retire_publishers(candidate)
+        candidate = copy.deepcopy(self.catalog)
+        candidate["files"].append({"path": "config/other.json", "content": '{"command":"bin/system-worker"}'})
+        with self.assertRaisesRegex(ValueError, "retired publisher reference"):
+            recipe.retire_publishers(candidate)
 
     def test_missing_pin_or_removed_service_does_not_reduce_scope(self):
         self.manifest["tracks"]["general-release"]["components"].pop("studio")

@@ -2,11 +2,28 @@
 import copy
 import json
 from pathlib import PurePosixPath
+import re
 
 
 REMOVED_BINARIES = {"system-worker", "system-admission"}
 REMOVED_FILES = {"config/registry-admission.json", "config/registry-admission-token",
                  "config/preview-pipeline.json"}
+
+
+def runtime_reference_view(catalog):
+    """Exclude known historical hash keys from scanning, without changing evidence."""
+    result = copy.deepcopy(catalog)
+    images = result.get("applications", {}).get("manifest", {}).get("images", {})
+    for image in images.values() if isinstance(images, dict) else []:
+        inventory = image.get("keyByteHashesRechecked", {}) if isinstance(image, dict) else {}
+        if not isinstance(inventory, dict):
+            continue
+        for binary in REMOVED_BINARIES:
+            path = "/usr/local/bin/" + binary
+            value = inventory.get(path)
+            if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value):
+                del inventory[path]
+    return result
 
 
 def retire_publishers(catalog):
@@ -29,6 +46,6 @@ def retire_publishers(catalog):
     for service in services.values():
         if isinstance(service.get("dependsOn"), list):
             service["dependsOn"] = [name for name in service["dependsOn"] if name not in retired]
-    if any(name in json.dumps(result) for name in REMOVED_BINARIES):
+    if any(name in json.dumps(runtime_reference_view(result)) for name in REMOVED_BINARIES):
         raise ValueError("retired publisher reference remains in native catalog")
     return result

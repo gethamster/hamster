@@ -17,7 +17,7 @@ import tempfile
 
 APPLICATION = "system-agent"
 SOURCE_ROOTS = ("src", "agent", "delivery", "extensions", "evals", "vendor")
-SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs")
+SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "LICENSE")
 # Reviewed qualification source participates in the same authored identity as
 # Rust and native agent sources; this is not a general Python payload allowance.
 QUALIFICATION_SOURCE_FILES = frozenset({"evals/fixtures/synthetic_oauth_provider.py"})
@@ -81,7 +81,7 @@ def source_files(root, generated=False):
                 derived = name == "extensions" and path.name in ("_manifest.json", "discovery-manifest.json")
                 if derived and not generated:
                     continue
-                require(path.suffix in (".rs", ".md", ".toml") or path.name == ".gitignore"
+                require(path.suffix in (".rs", ".md", ".toml") or path.name in (".gitignore", "LICENSE")
                         or path.relative_to(root).as_posix() in QUALIFICATION_SOURCE_FILES
                         or (name == "vendor" and path.name in ("LICENSE.txt", "NOTICE.txt"))
                         or (name == "extensions" and path.name == "Cargo.lock")
@@ -96,7 +96,7 @@ def source_files(root, generated=False):
         for path in sorted(identity.rglob("*")):
             require(not path.is_symlink(), "Shared identity source must not contain symlinks")
             if path.is_file():
-                require(path.name == "Cargo.toml" or path.suffix == ".rs", "Unrecognized shared identity source")
+                require(path.name in ("Cargo.toml", "LICENSE") or path.suffix == ".rs", "Unrecognized shared identity source")
                 result[IDENTITY_PREFIX + path.relative_to(identity).as_posix()] = digest(path)
     return result
 
@@ -141,7 +141,7 @@ def valid_execution(execution):
     fields = {"profile", "modelProvider", "modelId", "contextWindowTokens"}
     if (set(execution) not in (fields, fields | {"sandboxBackend"})
             or execution.get("sandboxBackend", "docker") not in ("docker", "process", "ax", "openshell")
-            or execution.get("profile") not in ("studio", "studio", "local")
+            or execution.get("profile") not in ("studio", "local")
             or execution.get("modelProvider") not in ("chatgpt", "openai", "anthropic", "tuara", "vertex")
             or not valid_model_id(execution.get("modelId"), execution.get("modelProvider"))
             or type(execution.get("contextWindowTokens")) is not int
@@ -149,7 +149,7 @@ def valid_execution(execution):
         return False
     return execution["modelProvider"] != "vertex" or (
         execution["modelId"] == "gemini-4-argon" and (
-            (execution.get("sandboxBackend") == "openshell" and execution["profile"] in ("studio", "studio"))
+            (execution.get("sandboxBackend") == "openshell" and execution["profile"] == "studio")
             or (execution.get("sandboxBackend") == "process" and execution["profile"] == "local")))
 
 
@@ -529,7 +529,7 @@ def main():
     package.add_argument("--profile", choices=("release", "dev"), default="release")
     package.add_argument("--allow-dirty", action="store_true")
     package.add_argument("--sandbox-backend", choices=("docker", "process", "ax", "openshell"), default="docker")
-    package.add_argument("--execution-profile", choices=("studio", "studio", "local"), default="studio")
+    package.add_argument("--execution-profile", choices=("studio", "local"), default="studio")
     package.add_argument("--model-provider", choices=("openai", "chatgpt", "anthropic", "tuara", "vertex"), default="chatgpt")
     package.add_argument("--model-id")
     package.add_argument("--context-window", type=int, default=32768)

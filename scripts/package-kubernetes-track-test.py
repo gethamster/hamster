@@ -21,6 +21,7 @@ def package(root):
     (app / 'Cargo.toml').write_text('[package]\nname="fixture"\nversion="0.1.0"\n')
     (app / 'Cargo.lock').write_text('[[package]]\nname = "adam"\nversion = "0.1.29"\nsource = "git+https://github.com/gethamster/adam.git?rev=' + 'c'*40 + '#' + 'c'*40 + '"\n')
     (app / 'build.rs').write_text('fn main() {}\n')
+    (app / 'LICENSE').write_text('fixture source license\n')
     sources = owner.source_files(app)
     compile_dir = app / '.adam/compile'; compile_dir.mkdir(parents=True)
     discovery = app / '.adam/discovery'; discovery.mkdir()

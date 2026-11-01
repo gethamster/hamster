@@ -1,4 +1,5 @@
 [package]
+license-file = "../../LICENSE"
 name = "system-setup"
 version = "0.1.4"
 edition = "2024"

@@ -455,9 +455,97 @@ fn xml(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+fn validate_search_path(search_path: &str) -> Result<()> {
+    ensure!(
+        !search_path.is_empty()
+            && !search_path.chars().any(char::is_control)
+            && std::env::split_paths(search_path).all(|path| path.is_absolute()),
+        "reconciliation PATH must contain absolute directories without control characters"
+    );
+    Ok(())
+}
+
+fn launch_agent_content(label: &str, args: &[&str], search_path: &str) -> String {
+    let arguments = args
+        .iter()
+        .map(|value| format!("<string>{}</string>", xml(value)))
+        .collect::<String>();
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array>{arguments}</array><key>EnvironmentVariables</key><dict><key>PATH</key><string>{}</string></dict><key>StartInterval</key><integer>60</integer><key>RunAtLoad</key><true/></dict></plist>",
+        xml(search_path)
+    )
+}
+
+fn systemd_service_content(
+    executable: &str,
+    scope: &str,
+    state: &str,
+    search_path: &str,
+) -> String {
+    let quote = |value: &str| {
+        value
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('%', "%%")
+    };
+    format!(
+        "[Unit]\nDescription=Reconcile System release track\n[Service]\nType=oneshot\nEnvironment=\"PATH={}\"\nExecStart=\"{}\" reconcile --scope \"{}\" --state-dir \"{}\"\nUMask=0077\n",
+        quote(search_path),
+        quote(executable),
+        quote(scope),
+        quote(state)
+    )
+}
+
+fn install_launch_agent(
+    path: &Path,
+    target: &str,
+    domain: &str,
+    content: &[u8],
+    mut control: impl FnMut(&[&std::ffi::OsStr]) -> Result<bool>,
+) -> Result<()> {
+    use std::ffi::OsStr;
+    let previous = match read_bounded(path, MAX_TARGET_BYTES) {
+        Ok(bytes) => Some(bytes),
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            None
+        }
+        Err(error) => return Err(error),
+    };
+    let changed = previous.as_deref() != Some(content);
+    let loaded = control(&[OsStr::new("print"), OsStr::new(target)])?;
+    if changed && loaded {
+        ensure!(
+            control(&[OsStr::new("bootout"), OsStr::new(target)])?,
+            "cannot reload installation reconciliation"
+        );
+    }
+    // Preserve the old definition if unloading fails; retries must still see a change.
+    if changed {
+        atomic_write(path, content)?;
+    }
+    if changed || !loaded {
+        ensure!(
+            control(&[
+                OsStr::new("bootstrap"),
+                OsStr::new(domain),
+                path.as_os_str()
+            ])?,
+            "cannot enable installation reconciliation"
+        );
+    }
+    Ok(())
+}
+
 /// The owning OS schedules reconciliation; Studio and browsers do not own it.
 pub fn install_reconciler(options: &InstallOptions) -> Result<()> {
     use std::process::Command;
+    let search_path = std::env::var("PATH").context("reconciliation PATH is unavailable")?;
+    validate_search_path(&search_path)?;
     let current = std::env::current_exe()?.canonicalize()?;
     let executable = stage_reconciler(&options.state, &current)?;
     let suffix = format!(
@@ -483,45 +571,26 @@ pub fn install_reconciler(options: &InstallOptions) -> Result<()> {
                 "--state-dir",
                 state,
             ];
-            let arguments = args
-                .iter()
-                .map(|value| format!("<string>{}</string>", xml(value)))
-                .collect::<String>();
-            let content = format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array>{arguments}</array><key>StartInterval</key><integer>60</integer><key>RunAtLoad</key><true/></dict></plist>"
-            );
-            atomic_write(&path, content.as_bytes())?;
+            let content = launch_agent_content(&label, &args, &search_path);
             let domain = format!("gui/{}", unsafe { libc::geteuid() });
-            let observed = Command::new("launchctl")
-                .args(["print", &format!("{domain}/{label}")])
-                .output()?;
-            if !observed.status.success() {
-                ensure!(
-                    Command::new("launchctl")
-                        .arg("bootstrap")
-                        .arg(&domain)
-                        .arg(&path)
-                        .status()?
-                        .success(),
-                    "cannot enable installation reconciliation"
-                );
-            }
+            install_launch_agent(
+                &path,
+                &format!("{domain}/{label}"),
+                &domain,
+                content.as_bytes(),
+                |args| {
+                    Ok(Command::new("launchctl")
+                        .args(args)
+                        .output()?
+                        .status
+                        .success())
+                },
+            )?;
         }
         "linux" => {
             let directory = Path::new(&home).join(".config/systemd/user");
             fs::create_dir_all(&directory)?;
-            let quote = |value: &str| {
-                value
-                    .replace('\\', "\\\\")
-                    .replace('"', "\\\"")
-                    .replace('%', "%%")
-            };
-            let service = format!(
-                "[Unit]\nDescription=Reconcile System release track\n[Service]\nType=oneshot\nExecStart=\"{}\" reconcile --scope \"{}\" --state-dir \"{}\"\nUMask=0077\n",
-                quote(executable),
-                quote(&options.scope),
-                quote(state)
-            );
+            let service = systemd_service_content(executable, &options.scope, state, &search_path);
             let timer = format!(
                 "[Unit]\nDescription=Check System release track\n[Timer]\nOnBootSec=60\nOnUnitActiveSec=60\nRandomizedDelaySec=15\nUnit={id}.service\n[Install]\nWantedBy=timers.target\n"
             );
@@ -569,6 +638,154 @@ fn stage_reconciler(state: &Path, current: &Path) -> Result<std::path::PathBuf> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_agent_preserves_only_the_executable_search_path() {
+        let path = "/opt/homebrew/bin:/private/tools & helpers:/usr/bin";
+        let content = launch_agent_content(
+            "dev.gethamster.system-track-owned",
+            &["/private/system", "reconcile"],
+            path,
+        );
+        assert!(content.contains("<key>EnvironmentVariables</key><dict><key>PATH</key><string>/opt/homebrew/bin:/private/tools &amp; helpers:/usr/bin</string></dict>"));
+        assert!(!content.contains("GH_TOKEN"));
+        assert!(!content.contains("OPENAI_API_KEY"));
+    }
+
+    #[test]
+    fn changed_loaded_launch_agent_reloads_only_its_owned_label() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("owned.plist");
+        fs::write(&path, b"old definition")?;
+        let mut commands = Vec::new();
+        install_launch_agent(
+            &path,
+            "gui/501/dev.gethamster.system-track-owned",
+            "gui/501",
+            b"new definition",
+            |args| {
+                commands.push(
+                    args.iter()
+                        .map(|arg| arg.to_string_lossy().into_owned())
+                        .collect::<Vec<_>>(),
+                );
+                Ok(true)
+            },
+        )?;
+        assert_eq!(
+            commands
+                .iter()
+                .map(|args| args[0].as_str())
+                .collect::<Vec<_>>(),
+            ["print", "bootout", "bootstrap"]
+        );
+        assert_eq!(
+            commands[1],
+            ["bootout", "gui/501/dev.gethamster.system-track-owned"]
+        );
+        assert_eq!(fs::read(&path)?, b"new definition");
+        Ok(())
+    }
+
+    #[test]
+    fn launch_agent_keeps_unchanged_loaded_jobs_and_recovers_missing_jobs() -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("owned.plist");
+        fs::write(&path, b"same definition")?;
+        let inode = fs::metadata(&path)?.ino();
+        let mut commands = Vec::new();
+        install_launch_agent(
+            &path,
+            "gui/501/owned",
+            "gui/501",
+            b"same definition",
+            |args| {
+                commands.push(args[0].to_string_lossy().into_owned());
+                Ok(true)
+            },
+        )?;
+        assert_eq!(commands, ["print"]);
+        assert_eq!(fs::metadata(&path)?.ino(), inode);
+        commands.clear();
+        install_launch_agent(
+            &path,
+            "gui/501/owned",
+            "gui/501",
+            b"same definition",
+            |args| {
+                commands.push(args[0].to_string_lossy().into_owned());
+                Ok(args[0] != std::ffi::OsStr::new("print"))
+            },
+        )?;
+        assert_eq!(commands, ["print", "bootstrap"]);
+        Ok(())
+    }
+
+    #[test]
+    fn launch_agent_reload_failures_remain_retryable() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("owned.plist");
+        fs::write(&path, b"old")?;
+        assert!(
+            install_launch_agent(&path, "gui/501/owned", "gui/501", b"new", |args| {
+                Ok(args[0] != std::ffi::OsStr::new("bootout"))
+            })
+            .is_err()
+        );
+        assert_eq!(fs::read(&path)?, b"old");
+        assert!(
+            install_launch_agent(&path, "gui/501/owned", "gui/501", b"new", |args| {
+                Ok(args[0] != std::ffi::OsStr::new("bootstrap"))
+            })
+            .is_err()
+        );
+        assert_eq!(fs::read(&path)?, b"new");
+        let mut commands = Vec::new();
+        install_launch_agent(&path, "gui/501/owned", "gui/501", b"new", |args| {
+            commands.push(args[0].to_string_lossy().into_owned());
+            Ok(args[0] != std::ffi::OsStr::new("print"))
+        })?;
+        assert_eq!(commands, ["print", "bootstrap"]);
+        Ok(())
+    }
+
+    #[test]
+    fn reconciliation_path_is_validated_and_resolves_tools_without_shell_startup() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        for invalid in [
+            "",
+            ".:/usr/bin",
+            "/usr/bin:",
+            "/usr/bin\nTOKEN=value",
+            "/usr/bin\0",
+        ] {
+            assert!(validate_search_path(invalid).is_err());
+        }
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("tools & helpers");
+        fs::create_dir(&directory)?;
+        let executable = directory.join("gh");
+        fs::write(&executable, b"#!/bin/sh\nprintf found-owned-tool")?;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+        let search_path = format!("{}:/usr/bin:/bin", directory.display());
+        validate_search_path(&search_path)?;
+        let output = std::process::Command::new("gh")
+            .env_clear()
+            .env("PATH", &search_path)
+            .output()?;
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"found-owned-tool");
+        let unit = systemd_service_content(
+            "/private/system",
+            "local",
+            "/private/state",
+            "/tools with space%/bin:/usr/bin",
+        );
+        assert!(unit.contains("Environment=\"PATH=/tools with space%%/bin:/usr/bin\""));
+        assert!(!unit.contains("GH_TOKEN"));
+        Ok(())
+    }
 
     fn snapshot(track: &str, generation: u64, version: &str, artifact: &str) -> Value {
         json!({"track":track,"generation":generation,"manifest_digest":format!("{track}-{generation}"),

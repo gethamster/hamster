@@ -165,24 +165,33 @@ def verify_cli_override(target, evidence_path, source, repo):
                 and artifact['bytes'] > 0, 'Invalid CLI archive identity')
         require(sha(archive) == artifact['sha256'] and archive.stat().st_size == artifact['bytes'],
                 'CLI archive identity differs from provenance')
-        require(set(artifact['members']) == CLI_BINARIES, 'CLI provenance members differ')
+        members = set(artifact['members'])
+        licensed_source = subprocess.check_output(
+            ['git', 'ls-tree', '--name-only', commit, '--', 'LICENSE'], cwd=repo).strip()
+        expected_members = CLI_BINARIES | ({'LICENSE'} if licensed_source else set())
+        require(members == expected_members, 'CLI provenance members differ')
+        if 'LICENSE' in members:
+            license_bytes = subprocess.check_output(['git', 'show', commit + ':LICENSE'], cwd=repo)
+            require(artifact['members']['LICENSE'] == {
+                'sha256': hashlib.sha256(license_bytes).hexdigest(), 'bytes': len(license_bytes)},
+                'CLI license differs from its source commit')
         with tarfile.open(archive, 'r:gz') as tar:
             seen = set()
             for member in tar.getmembers():
                 name = member.name
-                require(name in CLI_BINARIES and name not in seen and member.isfile()
-                        and member.mode & 0o111 and not member.mode & 0o7000,
+                require(name in members and name not in seen and member.isfile()
+                        and (name not in CLI_BINARIES or member.mode & 0o111) and not member.mode & 0o7000,
                         'Unsafe, duplicate, extra or nonexecutable CLI archive member')
                 seen.add(name)
                 identity = artifact['members'][name]
                 require(hexadecimal(identity['sha256'], 64) and type(identity['bytes']) is int
                         and member.size == identity['bytes'], 'Invalid CLI member identity')
                 with tar.extractfile(member) as stream:
-                    digest = hashlib.sha256(verify_cli_binary(stream, target))
+                    digest = hashlib.sha256(verify_cli_binary(stream, target) if name in CLI_BINARIES else b'')
                     for chunk in iter(lambda: stream.read(1024 * 1024), b''):
                         digest.update(chunk)
                 require(digest.hexdigest() == identity['sha256'], 'CLI member hash differs')
-            require(seen == CLI_BINARIES, 'CLI archive members are missing')
+            require(seen == members, 'CLI archive members are missing')
         published = {key: artifact[key] for key in ('sha256', 'bytes', 'sourceCommit', 'platform', 'members')}
         if 'assembledConsumerQualified' in artifact:
             require(type(artifact['assembledConsumerQualified']) is bool, 'Invalid CLI consumer evidence')
@@ -308,6 +317,7 @@ def main():
     platform = run('rustc', '-vV').split('host: ')[1].splitlines()[0]
     cli = out / f'system-{metadata["version"]}-{platform}.tar.gz'
     with tarfile.open(cli, 'w:gz') as archive:
+        archive.add(ROOT / 'LICENSE', arcname='LICENSE')
         for name in ('system',):
             archive.add(target / name, arcname=f'bin/{name}')
     resources = out / 'resources'
@@ -319,6 +329,7 @@ def main():
         shutil.copytree(ROOT / 'signals/charts' / name, resources / 'helm' / name)
     bundle = out / f'system-{metadata["version"]}-resources.tar.gz'
     with tarfile.open(bundle, 'w:gz') as archive:
+        archive.add(ROOT / 'LICENSE', arcname='LICENSE')
         archive.add(resources, arcname='resources')
     shutil.rmtree(resources)
     native_packages = {}
@@ -372,8 +383,8 @@ def main():
         studio_source = bootstrap['sourceCommit']
         source_image = bootstrap['sourceImageId']
     else:
-        studio_source = images['images']['studio/core/signals']['sourceCommit']
-        source_image = images['images']['studio/core/signals']['imageId']
+        studio_source = images['images']['standalone/core/signals']['sourceCommit']
+        source_image = images['images']['standalone/core/signals']['imageId']
     assert source_image.startswith('sha256:') and len(source_image) == 71, 'Invalid bootstrap image identity'
     assert run('docker', 'image', 'inspect', '--format', '{{ index .Config.Labels "org.opencontainers.image.revision" }}', source_image) == studio_source, 'Signals bootstrap source differs from its qualified upstream image'
     assert len(studio_source) == 40 and all(c in '0123456789abcdef' for c in studio_source), 'Invalid qualified Signals source commit'
@@ -384,6 +395,7 @@ def main():
     assert not run('git', 'diff', studio_source, 'HEAD', '--', 'apps/studio'), 'Qualified Studio authored source differs from this distribution'
     studio = out / f'studio-{metadata["version"]}-{platform}.tar.gz'
     with tarfile.open(studio, 'w:gz') as archive:
+        archive.add(ROOT / 'LICENSE', arcname='LICENSE')
         archive.add(Path(args.studio_binary).resolve(), arcname='bin/studio')
         archive.add(ROOT / 'apps/studio/web/dist', arcname='web')
         archive.add(ROOT / 'apps/studio/server/crates/studio-db/migrations', arcname='migrations')
