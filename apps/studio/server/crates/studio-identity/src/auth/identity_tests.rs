@@ -36,6 +36,22 @@ async fn postgres_identity_role_projection_preserves_local_authority() -> anyhow
         let mut tx=pool.begin().await?;
         s.authz.synchronize_identity_role_in_tx(&mut tx,org,user,Some("admin")).await?;tx.commit().await?;
         s.authz.check(user,org,org,"manage_org").await?;
+        for action in ["comment", "edit", "execute", "release", "manage_access", "delegate"] {
+            s.authz.check(user,org,org,action).await?;
+        }
+        let grants:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM authz_grants WHERE org_id=$1 AND subject_id=$2 AND source='tenant_identity' ORDER BY id").bind(org).bind(user).fetch_all(&pool).await?;
+        let mut tx=pool.begin().await?;
+        s.authz.synchronize_identity_role_in_tx(&mut tx,org,user,Some("admin")).await?;tx.commit().await?;
+        let repeated:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM authz_grants WHERE org_id=$1 AND subject_id=$2 AND source='tenant_identity' ORDER BY id").bind(org).bind(user).fetch_all(&pool).await?;
+        assert_eq!(grants,repeated,"unchanged admin synchronization must preserve grants");
+        let mut tx=pool.begin().await?;
+        s.authz.synchronize_identity_role_in_tx(&mut tx,org,user,Some("member")).await?;tx.commit().await?;
+        s.authz.check(user,org,org,"read").await?;
+        for action in ["manage_org", "comment", "execute", "manage_access"] {
+            assert!(s.authz.check(user,org,org,action).await.is_err(),"member downgrade must revoke {action}");
+        }
+        let mut tx=pool.begin().await?;
+        s.authz.synchronize_identity_role_in_tx(&mut tx,org,user,Some("admin")).await?;tx.commit().await?;
         sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2").bind(org).bind(user).execute(&pool).await?;
         let mut tx=pool.begin().await?;
         s.authz.synchronize_identity_role_in_tx(&mut tx,org,user,Some("admin")).await?;tx.commit().await?;
@@ -49,6 +65,7 @@ async fn postgres_identity_role_projection_preserves_local_authority() -> anyhow
         s.authz.synchronize_identity_role_in_tx(&mut tx,org,user,None).await?;tx.commit().await?;
         s.authz.check(user,org,org,"read").await?;
         assert!(s.authz.check(user,org,org,"manage_org").await.is_err(),"provider-owned admin grant must be revoked");
+        assert!(s.authz.check(user,org,org,"execute").await.is_err(),"provider-owned execution grant must be revoked");
         let provider:i64=sqlx::query_scalar("SELECT count(*) FROM authz_grants WHERE org_id=$1 AND subject_id=$2 AND source='tenant_identity'").bind(org).bind(user).fetch_one(&pool).await?;
         assert_eq!(provider,0);Ok(())
     }).await
