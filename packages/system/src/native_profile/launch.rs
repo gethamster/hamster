@@ -95,7 +95,9 @@ fn command_checked(
         }
     }
     if service.role == "agent" {
-        environment.insert("ADAM_SANDBOX".to_owned(), "process".into());
+        let backend = service.agent_backend()?;
+        environment.insert("ADAM_SANDBOX".to_owned(), backend.into());
+        environment.insert("SYSTEM_AGENT_SANDBOX_BACKEND".to_owned(), backend.into());
     }
     let mut command = if service
         .environment

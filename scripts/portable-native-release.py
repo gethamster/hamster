@@ -20,7 +20,7 @@ IDENTIFIER = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?\Z')
 HEX = re.compile(r'[0-9a-f]+\Z')
 MAX_MANIFEST = 2 * 1024 * 1024
 MAX_ARTIFACT = 2 * 1024 * 1024 * 1024
-APPLICATIONS = {'agent', 'bridge', 'clickstack', 'discovery', 'horde', 'releases', 'runs', 'signals', 'studio', 'system-helper', 'walgit'}
+APPLICATIONS = {'agent', 'bridge', 'clickstack', 'discovery', 'horde', 'openshell', 'openshell-kata', 'releases', 'runs', 'sandbox-access', 'sandbox-preview', 'signals', 'studio', 'system-helper', 'walgit'}
 DEPENDENCIES = {'clickhouse', 'codex', 'go', 'mongodb', 'native-tools', 'node', 'postgresql', 'rust', 'rustfs', 'zitadel'}
 REQUIRED_SERVICES = {'admission', 'agent', 'bridge', 'clickhouse', 'clickstack', 'clickstack-api', 'discovery', 'horde', 'horde-setup', 'mongodb', 'postgres', 'releases', 'runs', 'rustfs', 'signals', 'studio', 'walgit', 'identity'}
 
