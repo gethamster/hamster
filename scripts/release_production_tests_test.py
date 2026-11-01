@@ -284,6 +284,118 @@ class ProductionTests(unittest.TestCase):
                 production.protected_report(config)
 
 
+class CohortCleanupTests(unittest.TestCase):
+    def setUp(self):
+        self.digest = 'a' * 64
+        self.tenants = [{'tenant_id': 'release-preview', 'operation_id': 'preview-op'},
+                        {'tenant_id': 'release-early-1', 'operation_id': 'early-op-1'},
+                        {'tenant_id': 'release-early-2', 'operation_id': 'early-op-2'}]
+        self.record = {'digest': self.digest, 'production_test': {'workflow_run_id': 123,
+            'stages': {'developer-preview': {'tenants': self.tenants[:1]},
+                       'early-release': {'tenants': self.tenants[1:]}}}}
+        self.descriptor = {'schema_version': 1, 'release_id': self.digest, 'workflow_run_id': '123',
+            'expires_at': 100, 'systems': {'project_id': 'systems', 'location': 'zone', 'cluster': 'systems'},
+            'sandboxes': {'project_id': 'sandboxes', 'location': 'zone', 'cluster': 'sandboxes'},
+            'resources': [{'cluster': 'systems', 'kind': 'Namespace', 'name': 'release-cohort',
+                           'namespace': None, 'uid': 'resource-uid'}]}
+        self.config = {'protected_tenant_ids': ['stable'], 'preview_host_prefix': 'pv-r' + self.digest[:12],
+                       'release_cohort': self.descriptor}
+        self.events = []
+        self.rollout = types.SimpleNamespace(__file__='/tools/scripts/track_rollout.py', PREFIX='gs://test-artifacts',
+            publisher=types.SimpleNamespace(BusyMutation=RuntimeError),
+            tracks=types.SimpleNamespace(encoded=lambda value: json.dumps(value).encode()),
+            release=types.SimpleNamespace(sign=mock.Mock()),
+            complete_cleanup=mock.Mock(return_value={'status': 'release_complete'}))
+        self.manager = mock.Mock()
+        self.manager.call.side_effect = self.call
+
+    def call(self, method, path, body=None):
+        self.events.append((method, path))
+        tenant = path.split('/')[3]
+        operation = next(row['operation_id'] for row in self.tenants if row['tenant_id'] == tenant)
+        if method == 'DELETE':
+            return {'state': 'deleted', 'operation_id': 'delete-' + tenant}
+        if path.endswith('/deletion'):
+            return {'tenant_id': tenant, 'deleted': True}
+        return {'enrollment': {'release_id': self.digest}, 'operation_id': operation}
+
+    def command(self, arguments, **kwargs):
+        self.events.append(('cohort', arguments))
+        self.assertEqual(arguments[1:4], ['/tools/sandbox-runtime/release_cohort.py', 'cleanup', '--config'])
+        path = Path(arguments[4])
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(path.read_bytes()), self.descriptor)
+        return types.SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({
+            'cleaned': True, 'release_id': self.digest, 'workflow_run_id': '123', 'evidence': []}))
+
+    def test_cohort_cleanup_runs_after_all_tenant_deletions_and_is_bound_by_signed_evidence(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(production, 'stable_selection', return_value={'stable': 'b' * 64}), \
+             mock.patch.object(production.subprocess, 'run', side_effect=self.command):
+            result = production.cleanup(self.record, self.rollout, mock.Mock(), None, Path(temporary),
+                                        self.config, self.manager)
+            receipt = json.loads((Path(temporary) / 'cleanup.json').read_bytes())
+            evidence = json.loads((Path(temporary) / (receipt['evidence']['sha256'] + '.json')).read_bytes())
+        self.assertEqual(result['status'], 'release_complete')
+        cohort_index = next(i for i, event in enumerate(self.events) if event[0] == 'cohort')
+        self.assertEqual(sum(event[0] == 'GET' and event[1].endswith('/deletion')
+                             for event in self.events[:cohort_index]), 3)
+        self.assertEqual(evidence['release_cohort']['receipt']['release_id'], self.digest)
+        self.rollout.release.sign.assert_called_once()
+
+    def test_unverified_tenant_deletion_prevents_cohort_cleanup(self):
+        original = self.call
+        self.manager.call.side_effect = lambda method, path, body=None: (
+            {'tenant_id': path.split('/')[3], 'deleted': False} if path.endswith('/deletion')
+            else original(method, path, body))
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(production, 'stable_selection', return_value={'stable': 'b' * 64}), \
+             mock.patch.object(production.subprocess, 'run') as command:
+            with self.assertRaisesRegex(ValueError, 'not verified'):
+                production.cleanup(self.record, self.rollout, mock.Mock(), None, Path(temporary),
+                                   self.config, self.manager)
+        command.assert_not_called()
+        self.rollout.complete_cleanup.assert_not_called()
+
+    def test_failed_or_mismatched_cohort_cleanup_never_completes_release(self):
+        for result in (types.SimpleNamespace(returncode=1, stdout='', stderr='owner mismatch'),
+                       types.SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({
+                           'cleaned': True, 'release_id': 'c' * 64, 'workflow_run_id': '123'}))):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as temporary, \
+                 mock.patch.object(production, 'stable_selection', return_value={'stable': 'b' * 64}), \
+                 mock.patch.object(production.subprocess, 'run', return_value=result):
+                with self.assertRaises(ValueError):
+                    production.cleanup(self.record, self.rollout, mock.Mock(), None, Path(temporary),
+                                       self.config, self.manager)
+                self.assertTrue((Path(temporary) / 'cohort-cleanup-command.json').exists())
+            self.rollout.complete_cleanup.assert_not_called()
+            self.rollout.release.sign.assert_not_called()
+
+    def test_descriptor_pairing_release_and_run_fail_before_any_mutation(self):
+        for config in ({'preview_host_prefix': self.config['preview_host_prefix']},
+                       dict(self.config, release_cohort=dict(self.descriptor, release_id='b' * 64)),
+                       dict(self.config, release_cohort=dict(self.descriptor, workflow_run_id='999')),
+                       dict(self.config, preview_host_prefix='pv')):
+            with self.subTest(config=config), self.assertRaises(ValueError):
+                production.cleanup(self.record, self.rollout, mock.Mock(), None, Path('/unused'),
+                                   config, self.manager)
+        self.manager.call.assert_not_called()
+
+    def test_cleanup_timeout_preserves_diagnostics_without_signing_completion(self):
+        error = production.subprocess.TimeoutExpired(['cohort-cleanup'], 300, output=b'partial', stderr=b'timed out')
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(production, 'stable_selection', return_value={'stable': 'b' * 64}), \
+             mock.patch.object(production.subprocess, 'run', side_effect=error):
+            with self.assertRaisesRegex(ValueError, 'cohort cleanup failed'):
+                production.cleanup(self.record, self.rollout, mock.Mock(), None, Path(temporary),
+                                   self.config, self.manager)
+            evidence = json.loads((Path(temporary) / 'cohort-cleanup-command.json').read_bytes())
+        self.assertTrue(evidence['timed_out'])
+        self.assertEqual(evidence['stdout'], 'partial')
+        self.rollout.complete_cleanup.assert_not_called()
+        self.rollout.release.sign.assert_not_called()
+
+
 class MutationRetryTests(unittest.TestCase):
     class BusyMutation(RuntimeError):
         pass

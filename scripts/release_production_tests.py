@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import select
 import subprocess
+import sys
 import time
 import uuid
 import urllib.error
@@ -258,6 +259,56 @@ def cohort_preview_prefix(release_id, value='pv'):
     return value
 
 
+def cohort_cleanup_descriptor(record, config):
+    preview_prefix = cohort_preview_prefix(record.get('digest'), config.get('preview_host_prefix', 'pv'))
+    descriptor = config.get('release_cohort')
+    require((preview_prefix == 'pv') == (descriptor is None), 'Isolated preview prefix requires its cleanup descriptor')
+    if descriptor is None:
+        return None
+    workflow = (record.get('production_test') or {}).get('workflow_run_id') or os.environ.get('GITHUB_RUN_ID')
+    fields = {'schema_version', 'release_id', 'workflow_run_id', 'expires_at', 'systems', 'sandboxes', 'resources'}
+    require(isinstance(descriptor, dict) and set(descriptor) == fields and descriptor['schema_version'] == 1
+            and descriptor['release_id'] == record['digest']
+            and workflow is not None and str(descriptor['workflow_run_id']) == str(workflow)
+            and type(descriptor['expires_at']) is int
+            and isinstance(descriptor['resources'], list) and 0 < len(descriptor['resources']) <= 32,
+            'Cohort cleanup descriptor differs from the enrolled release')
+    require(all(isinstance(descriptor[name], dict) and set(descriptor[name]) == {'project_id', 'location', 'cluster'}
+                for name in ('systems', 'sandboxes')), 'Invalid cohort cleanup cluster descriptor')
+    require(all(isinstance(row, dict) and set(row) == {'cluster', 'kind', 'name', 'namespace', 'uid'}
+                and row['cluster'] in ('systems', 'sandboxes')
+                and row['kind'] in ('Namespace', 'ClusterRole', 'ClusterRoleBinding')
+                for row in descriptor['resources']), 'Invalid cohort cleanup resource descriptor')
+    return descriptor
+
+
+def cleanup_cohort(descriptor, record, rollout, storage, directory):
+    if descriptor is None:
+        return None
+    path = directory / 'release-cohort-cleanup-config.json'
+    write_private(path, descriptor)
+    tool = Path(rollout.__file__).resolve().parents[1] / 'sandbox-runtime/release_cohort.py'
+    try:
+        result = subprocess.run([sys.executable, str(tool), 'cleanup', '--config', str(path)],
+                                capture_output=True, text=True, timeout=300)
+        execution = {'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
+    except subprocess.TimeoutExpired as error:
+        text = lambda value: value.decode('utf-8', 'replace') if isinstance(value, bytes) else value or ''
+        execution = {'returncode': None, 'stdout': text(error.stdout), 'stderr': text(error.stderr), 'timed_out': True}
+    require(len(execution['stdout']) <= 65536 and len(execution['stderr']) <= 65536, 'Oversized cohort cleanup diagnostics')
+    write_private(directory / 'cohort-cleanup-command.json', execution)
+    evidence = immutable_json(storage, rollout, directory,
+        rollout.PREFIX + '/releases/tracks/' + record['digest'] + '/cohort-cleanup',
+        execution)
+    require(execution['returncode'] == 0, 'Release-owned cohort cleanup failed')
+    receipt = json.loads(execution['stdout'])
+    require(isinstance(receipt, dict) and receipt.get('cleaned') is True
+            and receipt.get('release_id') == record['digest']
+            and str(receipt.get('workflow_run_id')) == str(record['production_test']['workflow_run_id']),
+            'Cohort cleanup did not verify the enrolled release')
+    return {'receipt': receipt, 'evidence': evidence}
+
+
 def browser_input(directory, context, state):
     identity = context['identity']
     target = identity['target']
@@ -464,6 +515,7 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
     require(set(record['source_entry']['targets']) == TARGETS
             and set(record['entry']['targets']) == TARGETS, 'Complete five-target candidate required')
     preview_host_prefix = cohort_preview_prefix(record['digest'], config.get('preview_host_prefix', 'pv'))
+    cohort_cleanup_descriptor(record, config)
     before = None if baseline else stable_selection(manager, config)
     workflow = (record.get('production_test') or {}).get('workflow_run_id') or int(os.environ['GITHUB_RUN_ID'])
     roles = ['early-1', 'early-2'] if stage == 'early-release' else ['preview']
@@ -567,6 +619,7 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
 
 
 def cleanup(record, rollout, storage, key, directory, config, manager):
+    descriptor = cohort_cleanup_descriptor(record, config)
     incomplete_repair = (record.get('status') == 'cleanup_required'
                          and record.get('baseline_repair', {}).get('status') != 'complete')
     if incomplete_repair:
@@ -601,6 +654,7 @@ def cleanup(record, rollout, storage, key, directory, config, manager):
                 raise RuntimeError('Release-owned tenant cleanup is incomplete')
             receipts.append({'tenant_id': identifier, 'operation_id': tenant['operation_id'],
                 'deletion_operation_id': deleted['operation_id'], 'status': 'absent'})
+    cohort = cleanup_cohort(descriptor, record, rollout, storage, directory)
     after = (release_baseline_repair.protected_state(config) if incomplete_repair
              else stable_selection(manager, config))
     require(after == before, 'Protected stable selection changed during cleanup')
@@ -608,7 +662,8 @@ def cleanup(record, rollout, storage, key, directory, config, manager):
         'workflow_run_id': production['workflow_run_id'], 'release_id': record['digest'],
         'completed_at': int(time.time()), 'tenants': receipts,
         'evidence': immutable_json(storage, rollout, directory,
-            rollout.PREFIX + '/releases/tracks/' + record['digest'] + '/cleanup', receipts)}
+            rollout.PREFIX + '/releases/tracks/' + record['digest'] + '/cleanup',
+            {'tenants': receipts, 'release_cohort': cohort} if cohort else receipts)}
     path, signed = directory / 'cleanup.json', directory / 'cleanup.signed.json'
     path.write_bytes(rollout.tracks.encoded(receipt))
     rollout.release.sign(path, key, signed, validator=lambda value: value)
