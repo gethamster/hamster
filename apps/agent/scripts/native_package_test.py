@@ -69,6 +69,9 @@ class VertexExecutionIdentityTests(unittest.TestCase):
             self.assertEqual(env.get("SYSTEM_AGENT_VERTEX_LOCATION"), "global")
             self.assertEqual(env.get("SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT"),
                              "native-smoke@native-smoke.iam.gserviceaccount.com")
+            self.assertIn("SYSTEM_CALLBACK_SIGNING_KEY", env)
+            self.assertIn("SYSTEM_SESSION_VERIFY_KEY", env)
+            self.assertNotIn("ADAM_STUDIO_SERVICE_SECRET", env)
             self.assertFalse(list(state.iterdir()))
             for key in ("SYSTEM_AGENT_CHATGPT_ACCESS_FILE", "GOOGLE_APPLICATION_CREDENTIALS",
                         "GOOGLE_VERTEX_ACCESS_TOKEN", "STUDIO_TUARA_API_KEY"):
