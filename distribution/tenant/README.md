@@ -24,9 +24,9 @@ The Claude pilot uses `anthropic` / `claude-haiku-5-5`; qualify that exact packa
 and retain its generated revision and deployment ID before installing it.
 
 The sandbox-access image uses the repository root as its Docker context. Its
-recipe copies only `packages/sandbox-access` and the pure shared profile crate
-under `apps/agent/extensions/sandbox-network-profile`; it does not build Studio
-or link the Adam SDK. Both consumers retain their existing lockfiles.
+recipe copies `packages/sandbox-access`, `packages/identity`, and the pure shared
+profile crate under `apps/agent/extensions/sandbox-network-profile`; it does not
+build Studio or link the Adam SDK. Both consumers retain their existing lockfiles.
 
 ## Inputs and secrets
 
@@ -45,24 +45,32 @@ Use `helm template NAME distribution/tenant --namespace team-ID -f PRIVATE.json`
 before applying. Private values, live Secret resources, plan files, tokens,
 certificates, application databases and runtime transcripts never enter Git.
 
-Existing Secret contracts:
+Chart version 0.2.0 uses the same private identity-file contract as hosted
+provisioning. Configure these existing Secrets before installation:
 
 | Secret | Required content |
 | --- | --- |
-| `system-environment` | Foundry/native owner routes, model configuration, pairwise service secrets, federation tenant token and native persistent OAuth/session secrets |
-| `postgres` | `DATABASE_URL` used by Foundry; infrastructure owns the database password, identity verification and recovery policy |
-| `sandbox-access` | `SYSTEM_AGENT_OPENSHELL_TOKEN`, a distinct tenant service credential restricted by the access proxy |
+| `studio-env` | Studio configuration, the System signing root, exact issuer/audience, exchange client ID and organization routes |
+| `native-env` | Runtime configuration, canonical System session principal, System public verification key and runtime callback signing key; no System root or database credential |
+| `runtime-identity` | `studio.json`, `studio.secret`, `runtime.json`, `runtime.secret`, `api.secret`, and `exchange.secret` |
+| `tenant-identity` | Zitadel provisioning `service-key.json`, available only to Studio |
+| `postgres` | `DATABASE_URL` used by Studio |
 | `platform-ca` | `ca.crt`, the trusted CA for the private access endpoint |
 | `studio-tls` | `tls.crt` and `tls.key`, tenant private listener certificate/key with its `studio-internal` DNS SAN |
 
+The identity JSON files use `system-identity::ServiceClient`: exact issuer,
+subject and audience, OAuth client ID, and private credential-file paths. File
+paths resolve beneath `/run/system-identity`. Init containers copy only each
+process's selected files into a memory volume with mode 0600; the runtime never
+receives Studio's provisioning or exchange credential.
+
 The native owner-route configuration must agree with the package identity and
-Foundry routes. The same generated pairwise value populates
-`FOUNDRY_ADAM_SERVICE_SECRET` and `ADAM_FOUNDRY_SERVICE_SECRET`. Set
-`ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON` and
-`FOUNDRY_ORGANIZATION_EXECUTION_JSON` to the verified organization mapping.
-A route records `tenantId`, `projectId`, `runtimeUrl`, `applicationId=system-agent`
-and the actual `source:` application revision. Do not fabricate revisions or
-mark an unenrolled setup server as a functioning native agent.
+Studio routes. `SYSTEM_SESSION_PRINCIPAL` identifies the actual Studio signer.
+`SYSTEM_SESSION_VERIFY_KEY` and `SYSTEM_CALLBACK_SIGNING_KEY` are directional
+Ed25519 keys; the latter identifies the runtime signer when it calls System.
+The System signing root stays in `studio-env`. Never copy `studio-env` into
+`native-env`. A route records the tenant, project, runtime URL, application ID
+and verified application revision.
 
 The selected model provider also requires its own documented credentials.
 For ChatGPT owner access use the existing mounted owner-access file contract;
@@ -86,7 +94,7 @@ broad namespace or cross-cluster ingress to the direct application port.
 ## Runtime boundary
 
 `SYSTEM_AGENT_SANDBOX_BACKEND=openshell` selects the native implementation of
-Adam's `SandboxBackend`. It calls OpenShell v0.1.6 public gRPC through the private
+Adam's `SandboxBackend`. It calls the qualified System OpenShell 0.1.6-system.1 gRPC API through the private
 access proxy. Required configuration is:
 
 - `SYSTEM_AGENT_OPENSHELL_ENDPOINT`: TLS origin, normally
@@ -95,8 +103,12 @@ access proxy. Required configuration is:
 - `SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE` and
   `SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE_VERSION`: approved template identity.
 - `SYSTEM_AGENT_OPENSHELL_IMAGE`: approved guest image digest.
-- `SYSTEM_AGENT_OPENSHELL_TOKEN`, `SYSTEM_AGENT_OPENSHELL_CA_FILE`, and
-  `SYSTEM_AGENT_STATE_DIR`.
+- `SYSTEM_SERVICE_IDENTITY_FILE=/run/system-identity/runtime.json`,
+  `SYSTEM_AGENT_OPENSHELL_CA_FILE`, and `SYSTEM_AGENT_STATE_DIR`.
+
+The runtime obtains short-lived tokens from its tenant's Zitadel instance. The
+gateway admits that exact issuer/subject pair through its private federation
+registry. This profile does not consume a static OpenShell bearer token.
 
 Creation sends an explicit version-1 VM policy with no native filesystem,
 process, or network subpolicy fields. It keeps the selected workload template
