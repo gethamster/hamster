@@ -183,5 +183,70 @@ class ProductionTests(unittest.TestCase):
                 production.protected_report(config)
 
 
+class MutationRetryTests(unittest.TestCase):
+    class BusyMutation(RuntimeError):
+        pass
+
+    def setUp(self):
+        self.rollout = types.SimpleNamespace(publisher=types.SimpleNamespace(BusyMutation=self.BusyMutation))
+        self.clock = 0
+        self.delays = []
+
+    def sleep(self, seconds):
+        self.delays.append(seconds)
+        self.clock += seconds
+
+    def test_busy_fence_resumes_exact_operation_without_repeating_surrounding_work(self):
+        operation = mock.Mock(side_effect=[self.BusyMutation('held'), self.BusyMutation('held'), {'status': 'saved'}])
+        with mock.patch.object(production.time, 'monotonic', side_effect=lambda: self.clock), \
+             mock.patch.object(production.time, 'sleep', side_effect=self.sleep):
+            result = production.retry_mutation(self.rollout, operation, 'same-digest', candidate='same-input')
+        self.assertEqual(result, {'status': 'saved'})
+        self.assertEqual(operation.call_args_list, [mock.call('same-digest', candidate='same-input')] * 3)
+        self.assertEqual(self.delays, [3, 3])
+
+    def test_busy_fence_stops_at_120_seconds_without_removing_a_lock(self):
+        operation = mock.Mock(side_effect=self.BusyMutation('still held'))
+        with mock.patch.object(production.time, 'monotonic', side_effect=lambda: self.clock), \
+             mock.patch.object(production.time, 'sleep', side_effect=self.sleep):
+            with self.assertRaisesRegex(self.BusyMutation, 'still held'):
+                production.retry_mutation(self.rollout, operation)
+        self.assertEqual(self.clock, 120)
+        self.assertEqual(operation.call_count, 40)
+        self.assertTrue(all(0 < delay <= 3 for delay in self.delays))
+
+    def test_unknown_or_failed_mutation_never_retries(self):
+        for error in (RuntimeError('uncertain write'), ValueError('failed gate'), TimeoutError('unknown outcome')):
+            with self.subTest(error=error):
+                operation = mock.Mock(side_effect=error)
+                with mock.patch.object(production.time, 'sleep') as sleep:
+                    with self.assertRaises(type(error)) as raised:
+                        production.retry_mutation(self.rollout, operation)
+                self.assertIs(raised.exception, error)
+                operation.assert_called_once_with()
+                sleep.assert_not_called()
+
+    def test_baseline_proof_retries_only_fenced_write_not_attestation_or_signing(self):
+        import release_baseline_repair as baseline
+        record = {'digest': 'a' * 64, 'production_test': {'workflow_run_id': 123},
+                  'baseline_repair': {'entry_digest': 'b' * 64}}
+        rollout = types.SimpleNamespace(publisher=self.rollout.publisher, PREFIX='gs://test-artifacts',
+            tracks=types.SimpleNamespace(encoded=lambda value: json.dumps(value).encode()),
+            track_baseline=types.SimpleNamespace(validate_proof=lambda value:value),
+            release=types.SimpleNamespace(sign=mock.Mock()),
+            baseline_proof=mock.Mock(side_effect=[self.BusyMutation('held'), record]))
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(baseline, 'protected_state', return_value={'installed_track':'general-release'}) as inspect, \
+             mock.patch.object(production, 'immutable_json', return_value={'uri':'gs://test-artifacts/proof','sha256':'c'*64}) as evidence, \
+             mock.patch.object(production.time, 'sleep'):
+            result = baseline.attest(record, 'before', {}, Path(directory), rollout, mock.Mock(), 'key')
+        self.assertIs(result, record)
+        inspect.assert_called_once()
+        evidence.assert_called_once()
+        rollout.release.sign.assert_called_once()
+        self.assertEqual(rollout.baseline_proof.call_count, 2)
+        self.assertEqual(rollout.baseline_proof.call_args_list[0], rollout.baseline_proof.call_args_list[1])
+
+
 if __name__ == '__main__':
     unittest.main()

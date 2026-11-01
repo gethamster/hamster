@@ -29,6 +29,21 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def retry_mutation(rollout, operation, *args, **kwargs):
+    """Wait only for a busy fence; never replay an uncertain or failed mutation."""
+    deadline = time.monotonic() + 120
+    while True:
+        try:
+            return operation(*args, **kwargs)
+        except rollout.publisher.BusyMutation:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(3, remaining))
+            if time.monotonic() >= deadline:
+                raise
+
+
 def configuration():
     path = Path(os.environ['SYSTEM_RELEASE_TEST_CONFIG_FILE'])
     require(path.stat().st_mode & 0o077 == 0, 'Release test configuration must be private')
@@ -316,7 +331,7 @@ def signed_smoke(reports, contexts, record, stage, workflow, directory, prefix, 
     signed = path.with_suffix('.signed.json')
     path.write_bytes(rollout.tracks.encoded(receipt))
     rollout.release.sign(path, key, signed, validator=rollout.track_tests.validate_receipt)
-    return rollout.public_smoke(record['digest'], signed, key, storage)
+    return retry_mutation(rollout, rollout.public_smoke, record['digest'], signed, key, storage)
 
 
 def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout, storage, key, manager, config):
@@ -362,7 +377,7 @@ def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout
         while any(process.poll() is None for process, _ in processes):
             require(time.time() < record['production_test']['expires_at'], 'Release test deadline expired')
             if time.time() >= next_scan:
-                record = rollout.observe(record['digest'], storage)
+                record = retry_mutation(rollout, rollout.observe, record['digest'], storage)
                 if stable is not None:
                     require(stable_selection(manager, config) == stable, 'Protected stable selection changed')
                 next_scan = time.time() + 45
@@ -410,7 +425,7 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
     tenants = [{'tenant_id': tenant_id(record['digest'], role),
                 'operation_id': operation_id(record['digest'], workflow, tenant_id(record['digest'], role)),
                 'initial_track': 'early-release' if stage == 'early-release' else 'general-release'} for role in roles]
-    record = rollout.update_tests(record['digest'], {'stage': stage, 'workflow_run_id': workflow,
+    record = retry_mutation(rollout, rollout.update_tests, record['digest'], {'stage': stage, 'workflow_run_id': workflow,
                                                    'tenants': tenants}, 'enroll', storage)
     expires = record['production_test']['expires_at']
     for role in roles:
@@ -481,7 +496,7 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
             storage.immutable(state, state_uri)
         context['fixture'] = prepare_fixture(directory, context, state, expires, native_release_id=None)
         contexts.append((context, state))
-    record = rollout.update_tests(record['digest'], {'stage': stage,
+    record = retry_mutation(rollout, rollout.update_tests, record['digest'], {'stage': stage,
         'tenants': [context['identity'] for context, _ in contexts]}, 'bind', storage)
     for context, state in contexts:
         for peer, peer_state in contexts:
@@ -540,7 +555,7 @@ def cleanup(record, rollout, storage, key, directory, config, manager):
     path, signed = directory / 'cleanup.json', directory / 'cleanup.signed.json'
     path.write_bytes(rollout.tracks.encoded(receipt))
     rollout.release.sign(path, key, signed, validator=lambda value: value)
-    return rollout.complete_cleanup(record['digest'], signed, key, storage)
+    return retry_mutation(rollout, rollout.complete_cleanup, record['digest'], signed, key, storage)
 
 
 def next_step(result, rollout, storage, key, directory):

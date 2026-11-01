@@ -29,7 +29,7 @@ def attest(record, phase, config, directory, rollout, storage, key):
     signed = path.with_suffix('.signed.json')
     path.write_bytes(rollout.tracks.encoded(receipt))
     rollout.release.sign(path, key, signed, validator=rollout.track_baseline.validate_proof)
-    return rollout.baseline_proof(record['digest'], signed, key, storage)
+    return production.retry_mutation(rollout, rollout.baseline_proof, record['digest'], signed, key, storage)
 
 
 
@@ -66,12 +66,12 @@ def execute(record, envelope, rollout, storage, key, directory, tools):
         record = attest(record, 'before', config, directory, rollout, storage, key)
         deadline = time.time() + 85
         while time.time() < deadline:
-            record = rollout.observe(record['digest'], storage)
+            record = production.retry_mutation(rollout, rollout.observe, record['digest'], storage)
             if record['baseline_repair']['status'] == 'qualified':
                 break
             time.sleep(5)
         production.require(record['baseline_repair']['status'] == 'qualified', 'Baseline tenant proof did not qualify')
-        rollout.publish(envelope, key, storage, baseline_digest=record['digest'])
+        production.retry_mutation(rollout, rollout.publish, envelope, key, storage, baseline_digest=record['digest'])
         record, _ = rollout.read(storage, rollout.record_uri(record['digest']))
     if record['baseline_repair']['status'] != 'complete':
         restore_protected(record, config, directory, tools)
