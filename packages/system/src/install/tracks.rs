@@ -715,7 +715,7 @@ mod tests {
         )?;
         archive::private_write(
             &root.join("installation.json"),
-            b"{\"schemaVersion\":1,\"scope\":\"local\",\"ready\":true}",
+            b"{\"schemaVersion\":1,\"scope\":\"local\",\"ready\":true,\"portOffset\":0}",
         )?;
         prepare_control(&root)?;
         save_policy(&root, &json!({"automatic":false,"paused":false}))?;
