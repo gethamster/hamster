@@ -445,6 +445,13 @@ pub(crate) fn dispatch(args: &[String]) -> Result<()> {
             return Ok(());
         }
     }
+    // Read-only status must remain available while a reader download needs retry.
+    if state.join("updates/reader-journal.json").exists()
+        && (action == "status"
+            || (action == "update" && options(&args[1..])?.update.action == Action::Status))
+    {
+        return Ok(());
+    }
     if !state.join(CONFIG_FILE).is_file() || state.join("updates/journal.json").exists() {
         return Ok(());
     }
@@ -467,7 +474,8 @@ pub(crate) fn dispatch(args: &[String]) -> Result<()> {
         private_config: None,
     };
     let engine = Engine::new(config, &source, &host)?;
-    let selected = engine.controller_catalog()?;
+    let lease = MaintenanceLease::acquire(&state)?;
+    let selected = engine.controller_catalog_locked()?;
     let baseline: Value = serde_json::from_slice(&fs::read(&engine.config.catalog_path)?)?;
     // Legacy baseline helpers predate portable updates; the bootstrap remains their controller.
     if selected["profile"]["artifacts"]["system-helper"]["sha256"]
@@ -478,6 +486,7 @@ pub(crate) fn dispatch(args: &[String]) -> Result<()> {
     if let Some(launcher) = super::portable_launcher::stage_selected(&state, &selected)?
         && std::env::current_exe()?.canonicalize()? != launcher.canonicalize()?
     {
+        drop(lease);
         use std::os::unix::process::CommandExt;
         let error = selected_command(&launcher, args).exec();
         return Err(error).context("cannot execute selected System CLI");

@@ -21,10 +21,23 @@ struct ReaderJournal {
     previous: Option<Reader>,
 }
 
+// This signed legacy Linux artifact predates semantic helper pins. Its source
+// Cargo.toml declares 0.1.2; recognize only the published immutable identity.
+fn installed_version(pin: &ArtifactPin) -> Result<Version> {
+    if pin.kind == super::super::model::ArtifactKind::Application
+        && pin.version == "git-3db28864a579-99260de496f6"
+        && pin.source_commit == "3db28864a5792178d5bbeb8c0684c8ee1bbeb7fa"
+        && pin.sha256 == "99260de496f61cfd61f2e25181c4f874a090487d651b8f98808a4494d00f52fd"
+        && pin.bytes == 8_361_100
+    {
+        return Ok(Version::new(0, 1, 2));
+    }
+    Version::parse(&pin.version).context("installed reader version must be semantic")
+}
+
 fn compatible_upgrade(next: &ArtifactPin, prior: &ArtifactPin) -> Result<bool> {
     let next_version = Version::parse(&next.version).context("reader version must be semantic")?;
-    let prior_version =
-        Version::parse(&prior.version).context("installed reader version must be semantic")?;
+    let prior_version = installed_version(prior)?;
     if next_version == prior_version {
         ensure!(
             next.kind == prior.kind
@@ -58,8 +71,14 @@ impl Engine<'_> {
     }
 
     /// Preserve the newer independently installed reader across ordinary starts.
-    pub(in crate::host_update) fn controller_catalog(&self) -> Result<Value> {
-        let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+    /// The caller holds the maintenance lease through staging and registration.
+    pub(in crate::host_update) fn controller_catalog_locked(&self) -> Result<Value> {
+        if let Some(pending) = self.state.read::<ReaderJournal>(JOURNAL)? {
+            ensure!(
+                self.state.read::<Reader>(RECORD)?.as_ref() == Some(&pending.requested),
+                "resume the pending reader installation before starting its controller"
+            );
+        }
         let selection = self.initialise()?;
         let selected = selection.current.context("installed release required")?;
         self.verify_receipt(&selected)?;
@@ -76,6 +95,12 @@ impl Engine<'_> {
         } else {
             Ok(selected.catalog)
         }
+    }
+
+    #[cfg(test)]
+    fn controller_catalog(&self) -> Result<Value> {
+        let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+        self.controller_catalog_locked()
     }
 
     /// Replace only the verified reader; service selection and policy stay intact.

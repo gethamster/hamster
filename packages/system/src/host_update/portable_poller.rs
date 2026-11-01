@@ -116,7 +116,8 @@ pub(super) fn register(engine: &Engine<'_>, scope: &str, config: Option<&Path>) 
     if !cfg!(target_os = "macos") || cfg!(test) {
         return Ok(());
     }
-    let selected = engine.controller_catalog()?;
+    let _lease = super::state::MaintenanceLease::acquire(&engine.config.state_dir)?;
+    let selected = engine.controller_catalog_locked()?;
     let launcher = portable_launcher::stage_selected(&engine.config.state_dir, &selected)?
         .context("automatic updates require a verified System helper")?;
     let digest = selected["profile"]["artifacts"]["system-helper"]["sha256"]

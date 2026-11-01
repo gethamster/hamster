@@ -134,7 +134,14 @@ impl Fixture {
         let agent = b"unchanged-agent";
         let (os, arch) = model::platform_parts(platform()).unwrap();
         let artifact = |name: &str, bytes: &[u8], version: &str| json!({"kind":"application","version":version,"uri":format!("gs://oss-foundry-system-artifacts/releases/{id}/{name}.tgz"),"sha256":hash(bytes),"bytes":bytes.len(),"source_commit":"a".repeat(40)});
-        let helper = artifact("helper", &binary, version);
+        let helper = if version == "git-3db28864a579-99260de496f6" {
+            json!({"kind":"application","version":version,
+                "uri":format!("gs://oss-foundry-system-artifacts/releases/{id}/helper.tgz"),
+                "sha256":"99260de496f61cfd61f2e25181c4f874a090487d651b8f98808a4494d00f52fd",
+                "bytes":8_361_100,"source_commit":"3db28864a5792178d5bbeb8c0684c8ee1bbeb7fa"})
+        } else {
+            artifact("helper", &binary, version)
+        };
         let agent_pin = artifact("agent", agent, "0.1.0");
         let row = |pin: &Value, name: &str| json!({"archive":format!("{name}.tgz"),"sha256":pin["sha256"],"bytes":pin["bytes"],"sourceCommit":pin["source_commit"],"platform":{"os":os,"architecture":arch}});
         let catalog = json!({"completeSystem":true,"schemaVersion":1,"profile":{"schemaVersion":1,"name":"reader-test","artifacts":{"system-helper":row(&helper,"helper"),"agent":row(&agent_pin,"agent")},"services":{"agent":{"artifact":"agent"},"admission":{"artifact":"system-helper"}}},"applications":{"manifest":{"applications":{"agent":{"local":{"sourceRevision":owner}}}}}});
@@ -158,6 +165,12 @@ impl Fixture {
         serde_json::to_vec(&json!({"schema_version":1,"key_id":"fixture","payload":STANDARD.encode(raw),"signature":STANDARD.encode(signature.to_der().as_bytes())})).unwrap()
     }
     pub fn new() -> Self {
+        Self::with_old_version("0.1.4")
+    }
+    pub fn legacy() -> Self {
+        Self::with_old_version("git-3db28864a579-99260de496f6")
+    }
+    fn with_old_version(version: &str) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let state = root.join("state");
@@ -168,7 +181,7 @@ impl Fixture {
             .to_public_key_pem(LineEnding::LF)
             .unwrap();
         fs::write(root.join("key.pem"), pem).unwrap();
-        let (old, catalog, mut objects) = Self::release(&key, "old", "0.1.4", "owner-old");
+        let (old, catalog, mut objects) = Self::release(&key, "old", version, "owner-old");
         let (next, next_catalog, more) = Self::release(&key, "next", "0.1.6", "owner-new");
         objects.extend(more);
         let image = root.join("image");

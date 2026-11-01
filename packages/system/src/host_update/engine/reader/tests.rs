@@ -162,3 +162,72 @@ fn installed_reader_cannot_be_replaced_by_older_selected_helper() -> Result<()> 
     assert_eq!(f.host.calls.borrow().len(), 1);
     Ok(())
 }
+
+#[test]
+fn signed_legacy_linux_reader_upgrades_without_accepting_unknown_versions() -> Result<()> {
+    let f = Fixture::legacy();
+    let engine = f.engine();
+    let prior = &f.old.artifacts["system-helper"];
+    assert_eq!(installed_version(prior)?, Version::new(0, 1, 2));
+    for changed in [
+        ArtifactPin {
+            version: "git-unknown".into(),
+            ..prior.clone()
+        },
+        ArtifactPin {
+            source_commit: "b".repeat(40),
+            ..prior.clone()
+        },
+        ArtifactPin {
+            sha256: "c".repeat(64),
+            ..prior.clone()
+        },
+        ArtifactPin {
+            bytes: 42,
+            ..prior.clone()
+        },
+    ] {
+        assert!(compatible_upgrade(&f.next.artifacts["system-helper"], &changed).is_err());
+    }
+    let before = fs::read(engine.state.path("selection.json")?)?;
+    engine.install_reader("next", None)?;
+    assert_eq!(fs::read(engine.state.path("selection.json")?)?, before);
+    assert_eq!(engine.controller_catalog()?, f.next_catalog);
+    Ok(())
+}
+
+#[test]
+fn interrupted_reader_download_holds_controller_until_same_operation_resumes() -> Result<()> {
+    let f = Fixture::new();
+    let archive = f
+        .source
+        .objects
+        .borrow_mut()
+        .remove("releases/next/helper.tgz")
+        .unwrap();
+    let engine = f.engine();
+    let before = fs::read(engine.state.path("selection.json")?)?;
+    assert!(engine.install_reader("next", None).is_err());
+    assert!(engine.state.path(JOURNAL)?.is_file());
+    assert!(!engine.state.path(RECORD)?.exists());
+    drop(engine);
+    let restarted = f.engine();
+    assert!(
+        restarted
+            .controller_catalog()
+            .unwrap_err()
+            .to_string()
+            .contains("resume the pending reader")
+    );
+    assert_eq!(restarted.status()?["recovery_required"], true);
+    assert_eq!(fs::read(restarted.state.path("selection.json")?)?, before);
+    assert!(f.host.calls.borrow().is_empty());
+    f.source
+        .objects
+        .borrow_mut()
+        .insert("releases/next/helper.tgz".into(), archive);
+    restarted.install_reader("next", None)?;
+    assert!(!restarted.state.path(JOURNAL)?.exists());
+    assert_eq!(restarted.controller_catalog()?, f.next_catalog);
+    Ok(())
+}
