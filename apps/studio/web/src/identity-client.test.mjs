@@ -35,6 +35,8 @@ test('failed credentials are submitted exactly once and expiry remains explicit'
 test('WebAuthn converts binary fields without losing credential bindings', () => {
   const options = client.creationOptions({ challenge: 'AQID', user: { id: 'BAU', name: 'owner' }, excludeCredentials: [{ id: 'Bgc', type: 'public-key' }] });
   assert.deepEqual([...new Uint8Array(options.challenge)], [1, 2, 3]);
+  assert.equal(options.authenticatorSelection.residentKey, 'required');
+  assert.equal(options.authenticatorSelection.requireResidentKey, true);
   assert.deepEqual([...new Uint8Array(options.user.id)], [4, 5]);
   assert.deepEqual([...new Uint8Array(options.excludeCredentials[0].id)], [6, 7]);
   const assertion = client.assertionOptions({ publicKey: { challenge: 'AQID', allowCredentials: [{ id: 'Bgc', type: 'public-key' }] } });
@@ -58,4 +60,33 @@ test('signup exposes the actual provider password policy and rejects malformed p
     globalThis.fetch = async () => Response.json({ minLength: 8 });
     await assert.rejects(client.loadPasswordPolicy(), /Password requirements are unavailable/);
   } finally { globalThis.fetch = original; }
+});
+
+test('passkey discovery offers every account and returns only an untrusted account selector', async () => {
+  const previousWindow = globalThis.window;
+  const credentials = Object.getOwnPropertyDescriptor(navigator, 'credentials');
+  const controller = new AbortController();
+  let calls = 0;
+  try {
+    globalThis.window = { PublicKeyCredential: {}, location: { hostname: 'studio.example.test' } };
+    Object.defineProperty(navigator, 'credentials', { configurable: true, value: { get: async options => {
+      calls++;
+      assert.equal(options.mediation, 'conditional');
+      assert.equal(options.signal, controller.signal);
+      assert.equal(options.publicKey.rpId, 'studio.example.test');
+      assert.equal(options.publicKey.userVerification, 'required');
+      assert.deepEqual(options.publicKey.allowCredentials, []);
+      assert.equal(options.publicKey.challenge.byteLength, 32);
+      return { response: { userHandle: new TextEncoder().encode('123456').buffer } };
+    } } });
+    assert.equal(await client.discoverPasskey(controller.signal, 'conditional'), '123456');
+    assert.equal(calls, 1);
+    navigator.credentials.get = async () => ({ response: { userHandle: null } });
+    await assert.rejects(client.discoverPasskey(controller.signal), /cannot identify your account/);
+    navigator.credentials.get = async () => ({ response: { userHandle: new TextEncoder().encode('../user').buffer } });
+    await assert.rejects(client.discoverPasskey(controller.signal), /cannot identify your account/);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window; else globalThis.window = previousWindow;
+    if (credentials) Object.defineProperty(navigator, 'credentials', credentials); else delete navigator.credentials;
+  }
 });

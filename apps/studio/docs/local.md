@@ -30,6 +30,14 @@ to add that sign-in method to an existing account. Connection requires a recent
 local sign-in and successful authentication with the external provider. Matching
 email addresses alone never link accounts or create workspace access.
 
+Passkey sign-in and browser autofill do not require an email. Studio discovers
+an account from the passkey, then asks the dedicated identity service to verify
+a fresh assertion before creating a session. The current ZITADEL Session API
+requires this second confirmation; the discovery result alone never grants
+access. New passkeys request discoverable credentials. For an older passkey that does
+not appear in autofill, enter the account email before choosing **Sign in with
+passkey**, or add a new passkey in **Settings → Security**.
+
 ## Configuration
 
 Required: `DATABASE_URL`, canonical `STUDIO_PUBLIC_ORIGIN`. Optional listener and assets: `STUDIO_BIND`, `STUDIO_WEB_DIR`, `STUDIO_INSTALLATION`.
