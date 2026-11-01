@@ -470,10 +470,9 @@ mod identity_tests {
     fn managed_release_targets_do_not_block_daemon_restart() -> Result<()> {
         let child = std::net::TcpListener::bind(("127.0.0.1", 0))?;
         let target = child.local_addr()?.port();
-        let daemon = std::net::TcpListener::bind(("127.0.0.1", 0))?;
-        let http = daemon.local_addr()?.port();
-        drop(daemon);
-        let mut catalog = release_catalog(http, target)?;
+        // Let the bind probe allocate its idle daemon port atomically. Selecting
+        // and releasing a port first lets parallel fixtures occupy it.
+        let mut catalog = release_catalog(0, target)?;
         // The existing managed application stays listening while its controller restarts.
         check_listener_ports(&catalog, "releases")?;
         let foreign_daemon = occupy_daemon(&mut catalog)?;
