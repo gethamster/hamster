@@ -48,6 +48,7 @@ pub struct Catalog {
     pub schema_version: u32,
     pub entries: Vec<Entry>,
 }
+/// Resolves persisted catalog identities before deriving IDs for new projects.
 pub fn project_id(scope: &str, slug: &str) -> String {
     static IDENTITIES: LazyLock<HashMap<(String, String), String>> = LazyLock::new(|| {
         let catalog: Catalog = serde_json::from_str(PACKAGED).expect("compiled component catalog");

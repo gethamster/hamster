@@ -40,6 +40,9 @@ do not use them to recreate the retired Build workflow or restore
 host or tenant catalog. Keep the [runtime and installer distinction](README.md)
 accurate in documentation, examples, and agent instructions. Instance names and
 resource identifiers belong in operator configuration outside the source tree.
+Renaming a scope or product must preserve stored project, principal, and binding
+identities. Resolve packaged project IDs through the component catalog instead
+of deriving replacements from renamed labels.
 
 Never commit credentials, Kubernetes Secrets, local image locks, tfvars, state,
 SQLite databases, or worker transcripts. Google Cloud access uses CLI tools with
