@@ -27,6 +27,12 @@ jobs:
     if: github.repository == 'gethamster/oss-system' && github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || vars.SYSTEM_RELEASE_AUTOMATION_ENABLED == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      SYSTEM_PROJECT_ID: ${{ vars.SYSTEM_PROJECT_ID }}
+      SYSTEM_ARTIFACT_BUCKET: ${{ vars.SYSTEM_ARTIFACT_BUCKET }}
+      SYSTEM_STATE_BUCKET: ${{ vars.SYSTEM_STATE_BUCKET }}
+      SYSTEM_INSTANCE_ID: ${{ vars.SYSTEM_INSTANCE_ID }}
+      SYSTEM_KMS_KEY: ${{ vars.SYSTEM_KMS_KEY }}
     steps:
       - name: Create release proposal token
         if: github.event_name != 'workflow_dispatch' || !inputs.validate_only
@@ -64,7 +70,24 @@ jobs:
           token: ${{ steps.release-tools-token.outputs.token }}
           persist-credentials: false
       - name: Check release automation
-        run: python3 -B scripts/update-release-tracks-test.py release-tools/scripts
+        run: |
+          env -u SYSTEM_PROJECT_ID -u SYSTEM_ARTIFACT_BUCKET -u SYSTEM_STATE_BUCKET \
+            -u SYSTEM_INSTANCE_ID -u SYSTEM_KMS_KEY \
+            python3 -B scripts/update-release-tracks-test.py release-tools/scripts
+      - name: Validate operator publication settings
+        run: |
+          python3 - <<'PYCONFIG'
+          import sys
+          sys.path[:0] = ['scripts', 'release-tools/scripts']
+          import operator_config
+          import track_catalog
+          operator_config.project()
+          operator_config.bucket('SYSTEM_ARTIFACT_BUCKET')
+          operator_config.bucket('SYSTEM_STATE_BUCKET')
+          operator_config.kms_arguments()
+          track_catalog.load('distribution/tracks.json')
+          print('Publication settings are valid.')
+          PYCONFIG
       - name: Select operation
         id: operation
         env:
