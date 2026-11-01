@@ -39,6 +39,9 @@ jobs:
           repositories: oss-system
           permission-contents: write
           permission-pull-requests: write
+          permission-actions: read
+          permission-checks: read
+          permission-statuses: read
       - uses: actions/checkout@v4
         with:
           ref: main
@@ -60,6 +63,8 @@ jobs:
           path: release-tools
           token: ${{ steps.release-tools-token.outputs.token }}
           persist-credentials: false
+      - name: Check release automation
+        run: python3 -B scripts/update-release-tracks-test.py release-tools/scripts
       - name: Select operation
         id: operation
         env:
