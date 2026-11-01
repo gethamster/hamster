@@ -57,9 +57,9 @@ Flags are namespaced boolean values in the selected entry. Runtime consumers
 recognize an explicit set of supported keys; unknown flags remain disabled.
 Studio reads the installed snapshot for each request and returns permitted
 effective values to authenticated clients. The initial `studio.release-details`
-flag controls optional read-only release diagnostics and is enabled in
-developer preview. Basic update status is
-always available.
+flag controls optional artifact-digest diagnostics and is enabled in
+developer preview. Basic update status, the installed manifest digest, and
+effective feature values remain available on every track.
 
 Container controllers project the installed snapshot through
 `SYSTEM_RELEASE_SNAPSHOT_FILE`; native installations use the updater status
