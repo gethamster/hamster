@@ -43,6 +43,12 @@ materializer rejects a Secret revision that differs from that reviewed digest.
 }
 ```
 
+`preview_host_prefix` defaults to `pv`. An isolated hosted release may set it to
+`pv-r<12 lowercase hex>` and must enroll the matching
+`https://sandbox-access-r<same 12 hex>.internal.tryhamster.dev` Access origin.
+Only that exact prefix is accepted by the public listener and control page; tenant
+origins remain unchanged. Standalone installations retain the `pv` prefix.
+
 Unknown fields, unsupported origins, invalid template identities and credential
 reuse across tenants fail startup. The service accepts at most 128 tenants and
 1 MiB of configuration. Each tenant identity uses the shared `ServiceClient` configuration for its
@@ -82,7 +88,7 @@ The control surface reuses Studio UI components. Its private routes are:
 | Method and path | Operation |
 | --- | --- |
 | `GET /sandbox-previews` | Authenticated control page |
-| `GET /sandbox-previews/session` | Current user, organizations and CSRF token |
+| `GET /sandbox-previews/session` | Current user, organizations, CSRF token and configured preview prefix/domain |
 | `GET /sandbox-previews/conversations?org_id=<UUID>` | Current user's authorized Chief conversations |
 | `POST /sandbox-previews/launch` | Create a bounded launch ticket |
 | `POST /sandbox-previews/revoke` | Cancel an owned preview and its streams |

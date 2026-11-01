@@ -84,7 +84,7 @@ async fn authenticated(
 async fn session(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoResponse> {
     let (_, _, user, _permit) = authenticated(&app, &headers).await?;
     Ok(private_json(
-        json!({"user":{"id":user.id,"name":user.name},"csrfToken":user.csrf,"organizations":user.organizations}),
+        json!({"user":{"id":user.id,"name":user.name},"csrfToken":user.csrf,"organizations":user.organizations,"previewHostPrefix":app.config.preview_host_prefix,"previewDomain":app.config.domain}),
     ))
 }
 
@@ -154,7 +154,7 @@ async fn launch(
             target,
             id,
             input.operation_id,
-            &app.config.domain,
+            &app.config,
         )?)
         .map_err(|_| Error::unavailable())?,
     ))
@@ -188,7 +188,7 @@ async fn consume(
     Form(form): Form<Ticket>,
 ) -> Result<Response<Body>> {
     let host = host(&headers)?;
-    if !policy::preview_host(host, &app.config.domain) {
+    if !policy::preview_host(host, &app.config.domain, &app.config.preview_host_prefix) {
         return Err(Error::not_found());
     }
     let origin = policy::single(&headers, "origin").map_err(|_| Error::denied())?;
@@ -266,7 +266,7 @@ fn watch(app: App, grant: Arc<Grant>) {
 
 async fn guest(State(app): State<App>, request: Request<Body>) -> Result<Response<Body>> {
     let host = host(request.headers())?.to_owned();
-    if !policy::preview_host(&host, &app.config.domain)
+    if !policy::preview_host(&host, &app.config.domain, &app.config.preview_host_prefix)
         || request.uri().path().starts_with(policy::PREFIX)
         || request.uri().path().starts_with("/__preview/")
     {

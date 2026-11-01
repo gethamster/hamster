@@ -133,7 +133,7 @@ pub(crate) fn fixture() -> Fixture {
         inspected: AtomicBool::new(false),
         calls: Default::default(),
     });
-    let identity_files = tempfile::tempdir().unwrap();
+    let identity_files = tempfile::tempdir().expect("identity directory");
     let tenants = ["tenant-a", "tenant-b"]
         .into_iter()
         .map(|id| {
@@ -152,7 +152,7 @@ pub(crate) fn fixture() -> Fixture {
                             id,
                         ),
                     )
-                    .unwrap(),
+                    .expect("fixture identity"),
                     workspace: id.into(),
                     image: format!("registry.test/guest@sha256:{}", "a".repeat(64)),
                     template: "system-agent".into(),
@@ -164,6 +164,7 @@ pub(crate) fn fixture() -> Fixture {
     let config = config::Config {
         deployment_profile: Default::default(),
         domain: "tryhamster.dev".into(),
+        preview_host_prefix: "pv".into(),
         access_origin: "https://access.invalid".into(),
         access_ca: "unused".into(),
         tenants,
@@ -321,6 +322,41 @@ async fn real_user_form_handoff_pins_guest_and_removes_guest_set_cookie() {
             .0,
         StatusCode::FORBIDDEN
     );
+}
+
+#[tokio::test]
+async fn cohort_handoff_preserves_tenant_origin_and_rejects_other_prefixes() {
+    let mut f = fixture();
+    Arc::get_mut(&mut f.app.config)
+        .expect("unshared config")
+        .preview_host_prefix = "pv-r012345abcdef".into();
+    let response = control_router(f.app.clone())
+        .oneshot(control_request(
+            &f,
+            "/sandbox-previews/session",
+            Value::Null,
+        ))
+        .await
+        .expect("HTTP");
+    let session = value(response).await;
+    assert_eq!(session["previewHostPrefix"], "pv-r012345abcdef");
+    assert_eq!(session["previewDomain"], "tryhamster.dev");
+    let launch = issue(&f).await;
+    let (host, cookie) = activate(&f, &launch).await;
+    assert!(host.starts_with("pv-r012345abcdef-"));
+    let response = public_router(f.app.clone())
+        .oneshot(guest_request(&host, &cookie, "/app"))
+        .await
+        .expect("HTTP");
+    assert_eq!(response.status(), StatusCode::OK);
+    for prefix in ["pv", "pv-rfedcba654321"] {
+        let other = host.replacen("pv-r012345abcdef", prefix, 1);
+        let response = public_router(f.app.clone())
+            .oneshot(guest_request(&other, &cookie, "/app"))
+            .await
+            .expect("HTTP");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
 }
 
 #[tokio::test]

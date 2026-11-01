@@ -17,17 +17,31 @@ async fn front(
         request.headers_mut().insert("host", value);
     }
     let host = crate::policy::single(request.headers(), "host").expect("fixture Host");
-    let router = if crate::policy::preview_host(host, "tryhamster.dev") {
-        crate::public_router(app)
-    } else {
-        crate::control_router(app)
-    };
+    let router =
+        if crate::policy::preview_host(host, "tryhamster.dev", &app.config.preview_host_prefix) {
+            crate::public_router(app)
+        } else {
+            crate::control_router(app)
+        };
     router.oneshot(request).await.expect("fixture router")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chromium_real_form_host_cookie_cookie_tossing_and_revocation() {
+    browser_handoff("pv").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chromium_cohort_form_host_cookie_and_revocation() {
+    browser_handoff("pv-r012345abcdef").await;
+}
+
+async fn browser_handoff(prefix: &str) {
     let mut f = fixture();
+    std::sync::Arc::get_mut(&mut f.app.config)
+        .expect("unshared config")
+        .preview_host_prefix = prefix.into();
+    let prefix = prefix.to_owned();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     f.app.web = root.join("web/dist");
     assert!(
@@ -44,7 +58,7 @@ async fn chromium_real_form_host_cookie_cookie_tossing_and_revocation() {
         .await
         .expect("fixture proxy");
     let config = serde_json::json!({"proxy":format!("http://{}",proxy.local_addr().expect("address")),
-        "conversation":f.conversation,"cookie_name":crate::policy::session_name("https://tenant-a.tryhamster.dev")});
+        "preview_host_prefix":prefix,"conversation":f.conversation,"cookie_name":crate::policy::session_name("https://tenant-a.tryhamster.dev")});
     let stop = CancellationToken::new();
     let proxy_stop = stop.clone();
     let proxy_task = tokio::spawn(async move {
@@ -55,6 +69,7 @@ async fn chromium_real_form_host_cookie_cookie_tossing_and_revocation() {
                 break;
             };
             let stop = proxy_stop.clone();
+            let prefix = prefix.clone();
             tokio::spawn(async move {
                 let request = async {
                     let mut bytes = Vec::new();
@@ -66,7 +81,7 @@ async fn chromium_real_form_host_cookie_cookie_tossing_and_revocation() {
                     let authority = text.split_whitespace().nth(1).unwrap_or("");
                     let allowed = authority.strip_suffix(":443").is_some_and(|host| {
                         host == "tenant-a.tryhamster.dev"
-                            || crate::policy::preview_host(host, "tryhamster.dev")
+                            || crate::policy::preview_host(host, "tryhamster.dev", &prefix)
                     });
                     if !text.starts_with("CONNECT ") || !allowed {
                         browser

@@ -38,6 +38,7 @@ fn valid_enrollment_pins_origins_and_private_credentials_without_inference() {
     let directory = tempfile::tempdir().expect("fixture directory");
     let input = input(directory.path());
     let config = load(directory.path(), &input).expect("valid configuration");
+    assert_eq!(config.preview_host_prefix, "pv");
     let tenant = config
         .tenant("tenant-a.tryhamster.dev")
         .expect("own tenant");
@@ -58,6 +59,44 @@ fn valid_enrollment_pins_origins_and_private_credentials_without_inference() {
             .expect("pending configuration")
             .tenants
             .is_empty()
+    );
+}
+
+#[test]
+fn cohort_preview_hosts_require_the_matching_enrolled_access_origin() {
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let mut value = input(directory.path());
+    value["preview_host_prefix"] = json!("pv-r012345abcdef");
+    value["access_origin"] = json!("https://sandbox-access-r012345abcdef.internal.tryhamster.dev");
+    let config = load(directory.path(), &value).expect("cohort configuration");
+    assert_eq!(config.preview_host_prefix, "pv-r012345abcdef");
+    assert!(config.tenant("tenant-a.tryhamster.dev").is_some());
+    for prefix in [
+        "",
+        "pv-",
+        "pv-r012345abcde",
+        "pv-r012345abcdeF",
+        "pv-r012345abcdef-",
+        "other",
+    ] {
+        let mut invalid = value.clone();
+        invalid["preview_host_prefix"] = json!(prefix);
+        assert!(load(directory.path(), &invalid).is_err(), "{prefix}");
+    }
+    for origin in [
+        "https://sandbox-access.internal.tryhamster.dev",
+        "https://sandbox-access-rfedcba654321.internal.tryhamster.dev",
+        "https://sandbox-access-r012345abcdef.internal.tryhamster.dev:8443",
+        "https://sandbox-access-r012345abcdef.internal.tryhamster.dev/other",
+    ] {
+        let mut invalid = value.clone();
+        invalid["access_origin"] = json!(origin);
+        assert!(load(directory.path(), &invalid).is_err(), "{origin}");
+    }
+    value["preview_host_prefix"] = json!("pv");
+    assert!(
+        load(directory.path(), &value).is_err(),
+        "default prefix cannot use cohort Access"
     );
 }
 
@@ -203,13 +242,22 @@ fn standalone_studio_requires_explicit_profile_and_exact_private_origins() {
     renamed["tenants"][0]["origin"] = json!("https://research.example.test");
     let renamed = load(directory.path(), &renamed).expect("operator-selected instance");
     assert_eq!(
-        renamed.tenant("research.example.test").unwrap().workspace,
+        renamed
+            .tenant("research.example.test")
+            .expect("enrolled instance")
+            .workspace,
         "research"
+    );
+    let mut cohort = value.clone();
+    cohort["preview_host_prefix"] = json!("pv-r012345abcdef");
+    assert!(
+        load(directory.path(), &cohort).is_err(),
+        "standalone prefix remains fixed"
     );
     let mut missing_instance = value.clone();
     missing_instance
         .as_object_mut()
-        .unwrap()
+        .expect("fixture object")
         .remove("instance_id");
     assert!(load(directory.path(), &missing_instance).is_err());
     for endpoint in [

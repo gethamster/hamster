@@ -90,16 +90,33 @@ fn strips_authority_in_both_directions_and_denies_tunnel_smuggling() {
 #[test]
 fn hosts_and_sandbox_names_are_exact_not_suffix_matches() {
     let host = format!("pv-{}.tryhamster.dev", "a".repeat(32));
-    assert!(preview_host(&host, "tryhamster.dev"));
+    assert!(preview_host(&host, "tryhamster.dev", "pv"));
     for bad in [
         format!("{host}.attacker"),
         format!("{host}:443"),
         "pv-a.tryhamster.dev".into(),
     ] {
-        assert!(!preview_host(&bad, "tryhamster.dev"));
+        assert!(!preview_host(&bad, "tryhamster.dev", "pv"));
     }
     assert!(sandbox_name("s1234"));
     for bad in ["", "../other", "foreign/name", "-bad", "a:b", "A"] {
         assert!(!sandbox_name(bad));
+    }
+}
+
+#[test]
+fn cohort_hosts_match_only_the_configured_prefix() {
+    let nonce = "a".repeat(32);
+    let host = format!("pv-r012345abcdef-{nonce}.tryhamster.dev");
+    assert!(preview_host(&host, "tryhamster.dev", "pv-r012345abcdef"));
+    for prefix in ["pv", "pv-rfedcba654321", "pv-r012345abcdef-"] {
+        assert!(!preview_host(&host, "tryhamster.dev", prefix), "{prefix}");
+    }
+    for host in [
+        format!("pv-{nonce}.tryhamster.dev"),
+        format!("pv-r012345abcdef-{nonce}.tryhamster.dev.attacker.test"),
+        "pv-r012345abcdef-a.tryhamster.dev".into(),
+    ] {
+        assert!(!preview_host(&host, "tryhamster.dev", "pv-r012345abcdef"));
     }
 }
