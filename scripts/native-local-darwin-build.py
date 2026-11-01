@@ -296,7 +296,8 @@ def build_locked(component, source, commit, tree, version, work, cache, output,
         component_tree = owning.get('sourceTree', tree)
         inputs = [{'sourceCommit':component_commit,'sourceTree':component_tree,
                    'recipeSourceCommit':commit,'recipes':expected_recipes,'toolVersions':tools,'buildSteps':steps,
-                   'builderSha256':assembly.sha(Path(__file__)),'owningBuild':owning,
+                   'builderSha256':assembly.sha(Path(__file__)),
+                   'packagingRecipeSha256':assembly.sha(Path(assembly.__file__)),'owningBuild':owning,
                    'sourceArchive':owning.get('sourceArchive', source_input),
                    'recipeSource':{'sourceCommit':commit,'sourceTree':tree,'archive':source_input}}]
         receipt = {'schemaVersion':1,'artifact':component,'version':version,'sourceCommit':component_commit,

@@ -118,6 +118,7 @@ class BuildTests(unittest.TestCase):
             report = self.build('studio')
         receipt = builder.assembly.load(Path(report['receipt']))
         self.assertEqual(len(receipt['inputs'][0]['buildSteps']),3)
+        self.assertEqual(receipt['inputs'][0]['packagingRecipeSha256'],builder.assembly.sha(Path(builder.assembly.__file__)))
         self.assertEqual(receipt['inputs'][0]['sourceTree'],builder.git(self.source,'rev-parse','HEAD^{tree}'))
         self.assertFalse(report['published']); self.assertFalse(report['runtime_qualified'])
         self.assertTrue(all('SECRET_TOKEN' not in env and 'DATABASE_URL' not in env for _,_,env in self.calls))
