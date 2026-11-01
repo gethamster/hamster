@@ -4,6 +4,7 @@ The SRE rollout is the durable owner. This module performs only its next step;
 tenant creation and deletion resume the same enrolled identities after a retry.
 """
 import hashlib
+import http.client
 import datetime
 import json
 import os
@@ -106,6 +107,12 @@ class Manager:
                 if locked:
                     raise ManagerMutationLocked(error.code, method) from None
                 raise ManagerError(error.code, method) from None
+            except urllib.error.URLError as error:
+                if not isinstance(error.reason, (TimeoutError, ConnectionError)):
+                    raise
+                raise ManagerTransportUncertain(method) from None
+            except (TimeoutError, ConnectionError, http.client.IncompleteRead):
+                raise ManagerTransportUncertain(method) from None
             value = json.loads(raw)
             require(status in (200, 202) and value.get('success') is True,
                     'Tenant manager did not confirm operation')
@@ -121,6 +128,13 @@ class ManagerError(RuntimeError):
 
 class ManagerMutationLocked(ManagerError):
     """The manager confirmed that its mutation fence was busy before effects."""
+
+
+class ManagerTransportUncertain(RuntimeError):
+    """Transport ended without confirming whether the manager committed effects."""
+
+    def __init__(self, method):
+        super().__init__(f'Tenant manager {method} transport ended without confirmation')
 
 
 def stable_selection(manager, config):
@@ -197,20 +211,29 @@ def wait_ready(manager, tenant, track, digest, entry, deadline):
 def provision(manager, tenant, request, deadline):
     path = '/v1/tenants/' + tenant
     while time.time() < deadline:
-        current = manager.call('GET', path, missing=True)
+        try:
+            current = manager.call('GET', path, missing=True)
+        except ManagerTransportUncertain:
+            # Never repeat a write until the same tenant can be reconciled.
+            time.sleep(min(10, max(0, deadline - time.time())))
+            continue
         if current and current['state'] == 'ready':
             return current
         require(not current or current['state'] not in ('deleting', 'deleted'),
                 'Release-owned tenant is already being deleted')
+        if time.time() >= deadline:
+            break
         try:
             current = manager.call('PUT', path, request)
+        except ManagerTransportUncertain:
+            current = None
         except ManagerError as error:
             if error.status not in (429, 503, 504):
                 raise
             current = None
         if current and current['state'] == 'ready':
             return current
-        time.sleep(10)
+        time.sleep(min(10, max(0, deadline - time.time())))
     raise RuntimeError('Release-owned tenant provisioning did not complete')
 
 

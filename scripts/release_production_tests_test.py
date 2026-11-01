@@ -133,6 +133,85 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(len(mutations), 1)
         self.assertEqual(mutations[0].args, ('PUT', '/v1/tenants/release-owned-preview', request))
 
+    def test_timed_out_put_reconciles_ready_tenant_without_another_put(self):
+        manager = mock.Mock()
+        ready = {'state': 'ready', 'operation_id': 'original-operation'}
+        manager.call.side_effect = [None, production.ManagerTransportUncertain('PUT'), ready]
+        request = {'initial_track': 'general-release', 'initial_candidate_digest': 'a' * 64}
+        with mock.patch.object(production.time, 'sleep'):
+            self.assertIs(production.provision(manager, 'release-owned-preview', request, time.time() + 60), ready)
+        self.assertEqual(manager.call.call_args_list, [
+            mock.call('GET', '/v1/tenants/release-owned-preview', missing=True),
+            mock.call('PUT', '/v1/tenants/release-owned-preview', request),
+            mock.call('GET', '/v1/tenants/release-owned-preview', missing=True)])
+
+    def test_repeated_transport_loss_reuses_exact_pending_request_and_operation(self):
+        manager = mock.Mock()
+        ready = {'state': 'ready', 'operation_id': 'original-operation'}
+        manager.call.side_effect = [None, production.ManagerTransportUncertain('PUT'),
+            {'state': 'provisioning', 'operation_id': 'original-operation'},
+            production.ManagerTransportUncertain('PUT'), ready]
+        request = {'initial_track': 'general-release', 'identity_owner': {'subject': 'test-owner'},
+                   'initial_candidate_digest': 'a' * 64}
+        with mock.patch.object(production.time, 'sleep'):
+            result = production.provision(manager, 'release-owned-preview', request, time.time() + 60)
+        self.assertEqual(result['operation_id'], 'original-operation')
+        calls = manager.call.call_args_list
+        self.assertEqual([call.args[0] for call in calls], ['GET', 'PUT', 'GET', 'PUT', 'GET'])
+        self.assertTrue(all(call.args[1] == '/v1/tenants/release-owned-preview' for call in calls))
+        self.assertTrue(all(call.args[2] is request for call in calls if call.args[0] == 'PUT'))
+
+    def test_uncertain_get_never_causes_a_blind_put(self):
+        manager = mock.Mock()
+        manager.call.side_effect = [production.ManagerTransportUncertain('GET'), {'state': 'ready'}]
+        with mock.patch.object(production.time, 'sleep'):
+            production.provision(manager, 'release-owned-preview', {}, time.time() + 60)
+        self.assertEqual([call.args[0] for call in manager.call.call_args_list], ['GET', 'GET'])
+
+    def test_provision_transport_retry_is_bounded_by_existing_deadline(self):
+        manager = mock.Mock()
+        clock = [0]
+        def call(method, *args, **kwargs):
+            if method == 'GET':
+                return None
+            raise production.ManagerTransportUncertain(method)
+        def sleep(seconds):
+            clock[0] += seconds
+        manager.call.side_effect = call
+        with mock.patch.object(production.time, 'time', side_effect=lambda: clock[0]), \
+             mock.patch.object(production.time, 'sleep', side_effect=sleep) as delay:
+            with self.assertRaisesRegex(RuntimeError, 'provisioning did not complete'):
+                production.provision(manager, 'release-owned-preview', {}, 25)
+        self.assertEqual(clock[0], 25)
+        self.assertEqual(delay.call_args_list, [mock.call(10), mock.call(10), mock.call(5)])
+        self.assertEqual(sum(call.args[0] == 'PUT' for call in manager.call.call_args_list), 3)
+
+    def test_provision_failure_and_authorization_responses_do_not_retry(self):
+        for status in (400, 401, 403, 409, 502):
+            with self.subTest(status=status):
+                manager = mock.Mock()
+                manager.call.side_effect = [None, production.ManagerError(status, 'PUT')]
+                with mock.patch.object(production.time, 'sleep') as sleep:
+                    with self.assertRaises(production.ManagerError) as failure:
+                        production.provision(manager, 'release-owned-preview', {}, time.time() + 60)
+                self.assertEqual(failure.exception.status, status)
+                self.assertEqual(manager.call.call_count, 2)
+                sleep.assert_not_called()
+
+    def test_provision_does_not_start_put_if_reconciliation_consumes_deadline(self):
+        manager = mock.Mock()
+        clock = [0]
+        def get(*args, **kwargs):
+            clock[0] = 60
+            return {'state': 'provisioning'}
+        manager.call.side_effect = get
+        with mock.patch.object(production.time, 'time', side_effect=lambda: clock[0]), \
+             mock.patch.object(production.time, 'sleep') as sleep:
+            with self.assertRaisesRegex(RuntimeError, 'provisioning did not complete'):
+                production.provision(manager, 'release-owned-preview', {}, 60)
+        manager.call.assert_called_once_with('GET', '/v1/tenants/release-owned-preview', missing=True)
+        sleep.assert_not_called()
+
     def test_cleanup_deduplicates_baseline_and_preview_ownership(self):
         release = 'a' * 64
         preview = {'tenant_id': 'release-owned-preview', 'operation_id': 'create-preview'}
@@ -313,6 +392,31 @@ class ManagerLockRetryTests(unittest.TestCase):
                 self.assertEqual(failure.exception.status,status)
                 request.assert_called_once()
                 sleep.assert_not_called()
+
+    def test_transport_loss_is_classified_without_replaying_the_request(self):
+        for error in (TimeoutError('timed out'), ConnectionResetError('reset'),
+                      production.http.client.IncompleteRead(b'partial'),
+                      production.urllib.error.URLError(TimeoutError('timed out')),
+                      production.urllib.error.URLError(ConnectionResetError('reset'))):
+            with self.subTest(error=type(error).__name__), \
+                 mock.patch.object(production.subprocess, 'check_output', return_value='fixture-token'), \
+                 mock.patch.object(production.urllib.request, 'urlopen', side_effect=error) as request, \
+                 mock.patch.object(production.time, 'sleep') as sleep:
+                with self.assertRaises(production.ManagerTransportUncertain):
+                    self.manager.call('PUT', '/v1/tenants/test', {'initial_track': 'general-release'})
+                request.assert_called_once()
+                sleep.assert_not_called()
+
+    def test_other_url_errors_are_not_treated_as_uncertain_transport(self):
+        error = production.urllib.error.URLError('unknown host or TLS verification failure')
+        with mock.patch.object(production.subprocess, 'check_output', return_value='fixture-token'), \
+             mock.patch.object(production.urllib.request, 'urlopen', side_effect=error) as request, \
+             mock.patch.object(production.time, 'sleep') as sleep:
+            with self.assertRaises(production.urllib.error.URLError) as failure:
+                self.manager.call('PUT', '/v1/tenants/test', {})
+            self.assertIs(failure.exception, error)
+            request.assert_called_once()
+            sleep.assert_not_called()
 
 
 if __name__ == '__main__':
