@@ -249,9 +249,9 @@ impl ContextClaims {
                 .filter(|v| !v.is_nil())
                 .ok_or(ApiError(StatusCode::BAD_REQUEST, "invalid_context"))
         }
-        let project_id = match headers.get("x-foundry-project-id") {
+        let project_id = match headers.get("x-studio-project-id") {
             Some(v) => {
-                ensure_single(headers, "x-foundry-project-id")?;
+                ensure_single(headers, "x-studio-project-id")?;
                 Some(
                     v.to_str()
                         .ok()
@@ -263,13 +263,13 @@ impl ContextClaims {
             None => None,
         };
         Ok(Self {
-            actor_id: id(headers, "x-foundry-actor-id")?,
-            organization_id: id(headers, "x-foundry-organization-id")?,
-            conversation_id: id(headers, "x-foundry-conversation-id")?,
-            operation_id: id(headers, "x-foundry-operation-id")?,
+            actor_id: id(headers, "x-studio-actor-id")?,
+            organization_id: id(headers, "x-studio-organization-id")?,
+            conversation_id: id(headers, "x-studio-conversation-id")?,
+            operation_id: id(headers, "x-studio-operation-id")?,
             project_id,
-            external_grant_id: if headers.contains_key("x-foundry-external-grant-id") {
-                Some(id(headers, "x-foundry-external-grant-id")?)
+            external_grant_id: if headers.contains_key("x-studio-external-grant-id") {
+                Some(id(headers, "x-studio-external-grant-id")?)
             } else {
                 None
             },
