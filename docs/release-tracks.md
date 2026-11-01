@@ -17,7 +17,13 @@ browser checks that origin before submitting credentials. Each identity must
 be distinct. The workflow uses the ordinary tenant creation and authentication
 paths. Enrollment retains its original workflow run for retry identity; each
 signed smoke also binds the executing run, attempt, and source commit in its
-private evidence.
+private evidence. Each stage records a fixed tenant deadline. Preview and its
+baseline repair share the original two-hour reservation. Fresh early-release
+tenants receive their own two-hour lease when first enrolled after promotion;
+they do not inherit the completed preview tenant's remaining time. Retries retain the
+stage's original deadline, and an expired preview or existing early stage cannot
+be extended by retrying enrollment. Isolated dependency cohorts retain their
+separate configured expiry, which must also cover the test window.
 
 `protected_standalone` maps each separately operated protected installation to
 its operator-supplied project, `report_uri`, and expected instance and

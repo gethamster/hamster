@@ -347,8 +347,10 @@ def refresh_cohort_preview(record, config, contexts, rollout, storage, directory
     descriptor = cohort_enrollment_descriptor(record, config)
     if descriptor is None:
         return None
+    stages = {context['stage'] for context, _ in contexts}
+    require(len(stages) == 1, 'Preview refresh requires one enrolled stage')
     timeout = min(300, descriptor['cohort']['expires_at'] - time.time(),
-                  record['production_test']['expires_at'] - time.time())
+                  stage_expires_at(record, next(iter(stages))) - time.time())
     result = cohort_command('enroll-preview', descriptor, record, rollout, storage, directory, timeout)
     tenants = result['receipt'].get('tenants') if isinstance(result['receipt'], dict) else None
     expected = {context['identity']['tenant_id'] for context, _ in contexts}
@@ -499,6 +501,7 @@ def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout
     attempt = str(time.time_ns())
     cohort_baseline = None
     try:
+        expires = stage_expires_at(record, stage)
         baseline_evidence = None
         if config.get('release_cohort') is not None:
             cohort_baseline = release_fixture_kubernetes.snapshot_cohort(
@@ -519,7 +522,7 @@ def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
             processes.append((process, output))
         pending = {process.stdout: output for process, output in processes}
-        deadline = min(record['production_test']['expires_at'], time.time() + 600)
+        deadline = min(expires, time.time() + 600)
         while pending and time.time() < deadline:
             readable, _, _ = select.select(list(pending), [], [], 5)
             for stream in readable:
@@ -541,7 +544,7 @@ def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout
         stable = None if stage == 'general-release' else stable_selection(manager, config)
         next_scan = 0
         while any(process.poll() is None for process, _ in processes):
-            require(time.time() < record['production_test']['expires_at'], 'Release test deadline expired')
+            require(time.time() < expires, 'Release test deadline expired')
             if time.time() >= next_scan:
                 record = retry_mutation(rollout, rollout.observe, record['digest'], storage)
                 if stable is not None:
@@ -592,6 +595,27 @@ def enrollment_request(record, stage, workflow, digest, expires):
     return request
 
 
+def stage_expires_at(record, stage):
+    production = record.get('production_test') or {}
+    current = production.get('stages', {}).get(stage) or {}
+    return current.get('expires_at', production.get('expires_at'))
+
+
+def enroll_stage(record, stage, workflow, tenants, rollout, storage):
+    production = record.get('production_test') or {}
+    stages = production.get('stages', {})
+    fresh_early = stage == 'early-release' and record.get('status') == 'promoted' and stage not in stages
+    expires = stage_expires_at(record, stage)
+    require(not production or fresh_early or type(expires) is int and time.time() < expires,
+            'Release test ownership expired; cleanup required')
+    updated = retry_mutation(rollout, rollout.update_tests, record['digest'],
+                             {'stage': stage, 'workflow_run_id': workflow, 'tenants': tenants}, 'enroll', storage)
+    require(stage in updated['production_test']['stages'], 'Release test stage was not enrolled')
+    expires = stage_expires_at(updated, stage)
+    require(type(expires) is int and time.time() < expires, 'Release test enrollment returned an expired lease')
+    return updated, expires
+
+
 def run_stage(record, stage, rollout, storage, key, directory, config, manager):
     baseline = stage == 'general-release' and 'baseline_repair' in record
     require(baseline or stage in ('developer-preview', 'early-release'), 'Unsupported release test stage')
@@ -611,14 +635,10 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
     require(live is not None, 'Published track manifest required')
     general = record['baseline_repair']['entry'] if baseline else rollout.verify(live[0], key)['tracks']['general-release']
     general_digest = rollout.tracks.digest(general)
-    expires = (record.get('production_test') or {}).get('expires_at') or int(time.time()) + 7200
-    require(time.time() < expires, 'Release test ownership expired; cleanup required')
     tenants = [{'tenant_id': tenant_id(record['digest'], role),
                 'operation_id': operation_id(record['digest'], workflow, tenant_id(record['digest'], role)),
                 'initial_track': 'early-release' if stage == 'early-release' else 'general-release'} for role in roles]
-    record = retry_mutation(rollout, rollout.update_tests, record['digest'], {'stage': stage, 'workflow_run_id': workflow,
-                                                   'tenants': tenants}, 'enroll', storage)
-    expires = record['production_test']['expires_at']
+    record, expires = enroll_stage(record, stage, workflow, tenants, rollout, storage)
     for role in roles:
         identifier = tenant_id(record['digest'], role)
         require(identifier not in config['protected_tenant_ids'], 'Protected identity cannot be enrolled')

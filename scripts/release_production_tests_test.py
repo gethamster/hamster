@@ -14,6 +14,55 @@ import release_production_tests as production
 
 
 class ProductionTests(unittest.TestCase):
+    def test_fresh_early_enrollment_uses_the_new_sre_lease_after_preview_expires(self):
+        now = int(time.time())
+        record = dict(digest='a' * 64, status='promoted', production_test=dict(
+            workflow_run_id=123, expires_at=now - 10,
+            stages={'developer-preview': {'expires_at': now - 10}}))
+        updated = copy.deepcopy(record)
+        updated['production_test']['expires_at'] = now + 7200
+        updated['production_test']['stages']['early-release'] = {'expires_at': now + 7200}
+        rollout = types.SimpleNamespace(update_tests=mock.Mock(return_value=updated),
+                                        publisher=types.SimpleNamespace(BusyMutation=type('Busy', (Exception,), {})))
+        with mock.patch.object(production.time, 'time', return_value=now):
+            actual, expires = production.enroll_stage(record, 'early-release', 123, ['two tenants'], rollout, 'storage')
+        self.assertIs(actual, updated)
+        self.assertEqual(expires, now + 7200)
+        self.assertEqual(record['production_test']['expires_at'], now - 10)
+        rollout.update_tests.assert_called_once_with(record['digest'],
+            {'stage': 'early-release', 'workflow_run_id': 123, 'tenants': ['two tenants']}, 'enroll', 'storage')
+
+    def test_expired_existing_stage_cannot_borrow_another_stage_deadline(self):
+        now = int(time.time())
+        for stage in ('general-release', 'developer-preview', 'early-release'):
+            record = dict(digest='a' * 64, status='promoted', production_test=dict(
+                expires_at=now + 7200, stages={stage: {'expires_at': now - 1}}))
+            rollout = mock.Mock()
+            with self.subTest(stage=stage), mock.patch.object(production.time, 'time', return_value=now):
+                with self.assertRaisesRegex(ValueError, 'ownership expired'):
+                    production.enroll_stage(record, stage, 123, [], rollout, 'storage')
+            rollout.update_tests.assert_not_called()
+        record['production_test']['stages'] = {}
+        record['production_test']['expires_at'] = now - 1
+        record['status'] = 'preview-qualified'
+        with self.assertRaisesRegex(ValueError, 'ownership expired'):
+            production.enroll_stage(record, 'early-release', 123, [], rollout, 'storage')
+        rollout.update_tests.assert_not_called()
+
+    def test_existing_stage_retries_keep_saved_lease_and_old_schema_fallback(self):
+        now = int(time.time())
+        for saved in ({'expires_at': now + 100}, {}):
+            record = dict(digest='a' * 64, status='promoted', production_test=dict(
+                expires_at=now + 200, stages={'early-release': saved}))
+            rollout = types.SimpleNamespace(update_tests=mock.Mock(return_value=record),
+                publisher=types.SimpleNamespace(BusyMutation=type('Busy', (Exception,), {})))
+            with mock.patch.object(production.time, 'time', return_value=now):
+                _, expires = production.enroll_stage(record, 'early-release', 123, [], rollout, 'storage')
+            self.assertEqual(expires, saved.get('expires_at', now + 200))
+        record['production_test']['stages']['early-release']['expires_at'] = now - 1
+        with self.assertRaisesRegex(ValueError, 'ownership expired'):
+            production.enroll_stage(record, 'early-release', 123, [], rollout, 'storage')
+
     def test_fresh_early_tenants_do_not_inherit_preview_baseline_repair_purpose(self):
         record = {'digest': 'a' * 64, 'baseline_repair': {'entry_digest': 'b' * 64}}
         for stage in ('general-release', 'developer-preview'):
@@ -445,7 +494,7 @@ class CohortCleanupTests(unittest.TestCase):
         self.config['release_test_services'] = {'release_id': self.digest, 'workflow_run_id': '123',
             'expires_at': expires, 'preview_host_prefix': self.config['preview_host_prefix'],
             'private_ca_pem': 'public certificate'}
-        return [(dict(identity=tenant), None) for tenant in self.tenants[1:]]
+        return [(dict(identity=tenant, stage='early-release'), None) for tenant in self.tenants[1:]]
 
     def test_preview_enrollment_uses_minimal_descriptor_after_all_stage_tenants_ready(self):
         contexts = self.enrollment_config()
@@ -464,6 +513,19 @@ class CohortCleanupTests(unittest.TestCase):
         command.assert_called_once()
         self.assertEqual(result['receipt']['tenants'], [row['tenant_id'] for row in self.tenants])
         self.assertEqual(len(evidence['config_sha256']), 64)
+
+    def test_preview_refresh_uses_current_stage_lease_when_old_aggregate_expired(self):
+        contexts = self.enrollment_config()
+        now = int(time.time())
+        self.record['production_test']['stages']['early-release']['expires_at'] = now + 300
+        self.record['production_test']['expires_at'] = now - 1
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(production.subprocess, 'run', return_value=types.SimpleNamespace(
+                 returncode=0, stderr='', stdout=json.dumps({'tenants': [row['tenant_id'] for row in self.tenants]}))) as command:
+            production.refresh_cohort_preview(self.record, self.config, contexts,
+                                              self.rollout, mock.Mock(), Path(temporary))
+        self.assertGreater(command.call_args.kwargs['timeout'], 0)
+        self.assertLessEqual(command.call_args.kwargs['timeout'], 300)
 
     def test_preview_enrollment_requires_every_expected_tenant_and_no_unenrolled_tenant(self):
         contexts = self.enrollment_config()
